@@ -24,6 +24,22 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 1 (`stage1_law4`) & Stage 2 (`stage2_speed`) — Queued for Next Cool GPU 1 Window
-- **Implemented & Compiled:** `kvlink-daemon` (`336 KB`) now supports `save_brick` / `load_brick` (NVMe `.kvb`), `preload_lora`, `use_seq_cp_pool` (warm `seq 0` → `seq 1` fork), and `use_token_pager` (`PagerSystem` token budget).
-- **Holding GPU 1 idle for thermal safety** until chassis temps drop `< 78°C` (GPU 0 currently running RepoQA/SWE-bench at `87°C` / `452 W`).
+## Stage 1 — Engine Law #4 (`Schema-in-Tail`) + Flag Ablations (`GPU 1`, `~28k` tok)
+**Receipt:** [stage1_law4_scoreboard.json](../experiments/results/stage1_law4_scoreboard.json) (`2026-12-06 01:51 EST`)
+
+| Arm | PhA (`pytest`) | PhB (`SPEC v2`) | Audit | Stale Leaks | Ticks | Context Growth | Total Link/PF ms | Wall s | MeanGen | MaxGen | Cutoffs (`64k`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`S1_turn_tape`** *(append-only baseline)* | **YES** | **YES** | **YES** | `0` | `3` | `+2,348` | `10,351.6` | `32.1` | `1,006` | `1,732` | `0` |
+| **`S1_ecs_no_binder`** *(Law #4, no back binder)* | **YES** | **YES** | **YES** | `0` | **`3`** | **`+329`** (`7.1×` less bloat) | **`397.1`** (**`26.1×` faster!**) | `53.0` | `2,059` | `3,046` | `0` |
+| **`S1_ecs_full_law4`** *(Law #4 + Binder + `[STALE]`)* | **YES** | **YES** | **YES** | `0` | `6` | `+599` | **`1,489.3`** (`7.0×` total / `15×` step) | `95.4` | **`1,861`** | **`2,886`** | `0` |
+| **`S1_ecs_no_stale_flags`** *(Binder ON, `[STALE]` OFF)* | **YES** | **YES** | **YES** | `0` | `5` | `+438` | `1,170.0` | `183.7` | `4,383` | `9,887` | `0` |
+
+**Key Stage 1 Proofs:**
+- **Engine Law #4 (`Schema-in-Tail`) lifted KVLink from `1/3` arms passing (Stage 0) to `3/3` arms (`100%`, `0` stale leaks, `0` cutoffs)!**
+- **`S1_ecs_no_binder`** matched `S1_turn_tape`'s `3`-tick perfection at **`26.1×` faster total prefill (`397 ms` vs `10,352 ms`)** and **`7.1×` less context growth (`+329t` vs `+2,348t`)**.
+- **Salsa `[STALE]` flags cut `MeanGen` by `2.36×` (`1,861` vs `4,383` tokens) and wall time by `1.93×` (`95.4 s` vs `183.7 s`)** compared to `S1_ecs_no_stale_flags` (which edited the wrong file first on `phaseB#1` without `[STALE]` conflict flags).
+
+---
+
+## Stage 2 (`stage2_speed`) — Running Live on GPU 1 Now
+Testing `use_seq_cp_pool=True` + `use_nvme_kvb_cache=True` + `preload_lora=True` + `use_token_pager=True` (`16k` budget).

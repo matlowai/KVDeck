@@ -296,13 +296,19 @@ def apply_edits(workdir: Path, action_obj: Dict[str, Any]) -> Tuple[List[str], L
     return changed, errors
 
 
-def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_ticks: int = 4) -> Dict[str, Any]:
+def run_single_config(
+    client: KVLinkDaemonClient,
+    cfg: EngineConfig,
+    max_phase_ticks: int = 4,
+    bg_files: List[Tuple[str, str, Path]] | None = None,
+) -> Dict[str, Any]:
     """Run the full 3-phase executable closed-loop benchmark under one EngineConfig."""
     t_wall0 = time.perf_counter()
     workdir = Path(tempfile.mkdtemp(prefix=f"kvlink_ab_{cfg.name}_"))
+    active_bg = bg_files if bg_files is not None else BG_FILES
     try:
         files = init_workspace(workdir)
-        bg_loaded = [(eid, title, p.read_text(encoding="utf-8", errors="replace")) for eid, title, p in BG_FILES]
+        bg_loaded = [(eid, title, p.read_text(encoding="utf-8", errors="replace")) for eid, title, p in active_bg]
         passed_init, pytest_out = run_pytest(workdir)
         assert not passed_init, "Phase A starter workspace must fail pytest initially!"
 
