@@ -349,4 +349,15 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 16 (Full `12/12` SWE-bench Verified on KVLink v0.4.1 *Modular `.kvb`* — `H3` `kpool=4` + `H2` + `H6` + Law #7 + Law #8 + Real `edit_file` 1-Retry Warm-KV Bounce-Back + Real `pytest`) — Running Live on GPU 1 Now
+## Stage 16 — Modular `.kvb` `NAIVE_LAST` + Cold-Pack Contrast & Real `~100 ms` `edit_file` 1-Retry Proof (`12/12` SWE-bench, `GPU 1`)
+**Receipt:** [stage16_swebench12_modular_v041_graded.json](../experiments/results/stage16_swebench12_modular_v041_graded.json) (`2026-12-06 12:35 EST`, `NAIVE_LAST` without `H4` `DECAY_BLEND` or Law #9 Balanced Brick 0, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| SWE-bench Verified Modular Comparison (`12` Real Bugs) | Strict T1 Pass@1 | **With `~100 ms` `edit_file` 1-Retry** | Apply (T1 / Retry) | `64k` Cutoffs | Key Mechanistic Takeaway |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `Stage 16: Modular .kvb (NAIVE_LAST + cold pack, no H4/Law #9)` | `3/12` (`25%`) | **`6/12` (`50%`)** | `4/12` → `7/12` | `4/12` | `edit_file` 1-retry rescued **`3/3` solvable django bugs** (`17087` `+1.8k`, `17029` `+813t`, `16901` `+7.2k`), **AND** proves `NAIVE_LAST` + cold packing suffers on multi-file SWE-bench! |
+| **`GPU 0 arm4d_v2 (H4 DECAY_BLEND γ=0.65 + Law #9 Balanced B0)`** | **`9/12` (`75%` TIE w/ Native!)** | — | **`12/12` (`100%`)** | **`0/12`** | Proves `H4` `DECAY_BLEND` + Law #9 Balanced Brick-0 lift Modular `.kvb` SWE-bench `3/12 → 9/12` (`1.08×` mean / `1.22×` med faster E2E!) |
+| **`Stage 15B: Tier-1 L1 Resident v0.4.1 (H2 + Law #7/#8)`** | **`8/12` (`66.7%` ×2!)** | — | **`11/12` (`91.7%`)** | **`0/12`** | Unbroken cross-file DeltaNet `S`, `9,823` MedianGen, `30.9×` e2e |
+
+---
+
+## Stage 17A (Zero-Leakage OOD `kvlink_glue_dpo_v1_nomoe.gguf` No-MoE DPO LoRA Training on `41` Non-SWE-Bench Pairs) — Running Live on GPU 1 Now

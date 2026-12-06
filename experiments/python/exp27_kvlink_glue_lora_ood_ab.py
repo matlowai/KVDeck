@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Stage 17B (GPU 1): Held-Out OOD Gate-1 A/B Test of `kvlink_glue_dpo_v1_nomoe.gguf` on SWE-bench Verified!
+
+Tests whether our tiny ~37 MiB zero-leakage No-MoE DPO LoRA (trained STRICTLY on RepoQA + LongBench v2,
+NEVER on SWE-bench!) compresses `<think>` token burn and improves/preserves real `pytest` Pass@1
+when hot-swapped via Gate 1 (bit-exact base KV invariance!) onto KVLink L1 Resident v0.4.1!
+
+Runs paired apples-to-apples (Base vs +kvlink_glue_dpo_v1_nomoe.gguf at scale=0.75 & scale=1.0) on
+a representative 6-task SWE-bench subset spanning both quick wins & heavy thinkers (3 sympy + 3 django),
+verifying:
+  - Gate-1 bit-exact `resident_hash` before & after every LoRA turn
+  - Real `pytest` / `django runtests.py` Pass@1 & Apply rate
+  - MeanGen, MedianGen, MaxGen, and 64k Cutoffs (hard >= 65536 ceiling, official Qwen4 sampling)!
+"""
+from __future__ import annotations
+
+import json
+import re
+import statistics
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, "/mnt/work/AI/hq/labs/kv_bricks")
+
+from eval_swebench_results import apply_model_output
+from prepare_swebench_verified import REPOS_DIR, VENV_DIR, apply_patch, checkout_clean, run_instance_tests
+
+from kvlink.client import HARD_MIN_MAX_NEW, KVLinkDaemonClient
+from kvlink.join_table import rank_files_by_prompt_overlap
+
+PACK_PATH = Path("/mnt/weights/ai/datasets/kv_code_bench/prepared/swebench_verified_exec.json")
+LORA_GGUF = "/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v1_nomoe.gguf"
+LOG_PATH = Path("/mnt/weights/ai/kvlink/logs/stage17b_glue_lora_ood_ab_traces.jsonl")
+OUT_JSON = ROOT / "experiments/results/stage17b_glue_lora_ood_ab_receipt.json"
+
+SUBSET_IDS = [
+    "sympy__sympy-24661",
+    "sympy__sympy-24443",
+    "sympy__sympy-24066",
+    "django__django-17087",
+    "django__django-17029",
+    "django__django-16901",
+]
+
+SYSTEM_BASE = (
+    "<|im_start|>system\n"
+    "You are an expert software engineer fixing real bugs in a Python repository mounted verbatim below.\n"
+    "Produce exact, minimal SEARCH/REPLACE patches whose SEARCH blocks match the source files character-for-character.\n"
+)
+
+
+def parse_brick_path(br: str, idx: int) -> str:
+    m = re.match(r"###\s*FILE:\s*([^\n]+)", br.strip())
+    return m.group(1).strip() if m else f"f{idx:03d}.py"
+
+
+def fmt_turn(prompt: str) -> str:
+    return f"<|im_end|>\n<|im_start|>user\n{prompt}\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
+
+
+def main() -> None:
+    all_tasks = {t["task_id"]: t for t in json.loads(PACK_PATH.read_text(encoding="utf-8"))}
+    tasks = [all_tasks[tid] for tid in SUBSET_IDS]
+    py = VENV_DIR / "bin" / "python"
+    if LOG_PATH.exists():
+        LOG_PATH.unlink()
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    arms = [
+        ("base_v041", "", 1.0),
+        ("glue_dpo_v1_s075", LORA_GGUF, 0.75),
+        ("glue_dpo_v1_s100", LORA_GGUF, 1.00),
+    ]
+    arm_rows: Dict[str, List[Dict[str, Any]]] = {a[0]: [] for a in arms}
+    gate1_exact_all = True
+
+    client = KVLinkDaemonClient(n_ctx=196608, writer_ctx=49152, n_batch=2048, gpu_id=1)
+    try:
+        client.preload_lora(LORA_GGUF)
+        for idx, task in enumerate(tasks):
+            tid = task["task_id"]
+            n_files = len(task["file_bricks"])
+            q = task["questions"][0]
+            parsed = [(parse_brick_path(br, i), br) for i, br in enumerate(task["file_bricks"])]
+            ordered, hot_tabs = rank_files_by_prompt_overlap(q["prompt"], parsed) if n_files >= 2 else (parsed, [])
+
+            files = []
+            if n_files >= 2 and task.get("skeleton_map"):
+                files.append({"id": "__repo_map__", "text": "\n" + task["skeleton_map"] + "\n"})
+            for i, (fpath, br) in enumerate(ordered):
+                files.append({"id": f"f{i:03d}_{Path(fpath).stem}", "text": "\n" + br + "\n"})
+
+            ores = client.resident_open(system_text=SYSTEM_BASE, files=files, slack_tokens=256)
+            base_hash = ores["resident_hash"]
+            rich_binder = (
+                "\n" + task.get("rich_binder", task.get("binder", "")) + "\n"
+                if n_files >= 2
+                else "\n--- END OF REPOSITORY CONTEXT ---\nProduce exact, minimal verbatim SEARCH/REPLACE blocks.\n"
+            )
+
+            for arm_name, lpath, lscale in arms:
+                t0 = time.monotonic()
+                res = client.resident_step(
+                    binder_text=rich_binder,
+                    prompt_text=fmt_turn(q["prompt"]),
+                    lora_path=lpath,
+                    lora_scale=lscale,
+                    max_new=HARD_MIN_MAX_NEW,
+                    temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0,
+                    seed=42 + idx,
+                    capture_raw_output=True,
+                )
+                wall_s = time.monotonic() - t0
+                g1_ok = (res["resident_hash"] == base_hash)
+                gate1_exact_all = gate1_exact_all and g1_ok
+
+                repo_dir = REPOS_DIR / task["repo"].replace("/", "__")
+                checkout_clean(repo_dir, task["base_commit"])
+                ok_apply, reason = apply_model_output(repo_dir, task["touched_files"], res["final_ans"])
+                passed = False
+                if ok_apply:
+                    apply_patch(repo_dir, task["test_patch"])
+                    passed, _ = run_instance_tests(task["repo"], repo_dir, py, task["FAIL_TO_PASS"], task["test_patch"])
+                checkout_clean(repo_dir, task["base_commit"])
+
+                with LOG_PATH.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({"task_id": tid, "arm": arm_name, "gate1_ok": g1_ok, "applied": ok_apply, "passed": passed, "res": res}) + "\n")
+
+                row = {
+                    "task_id": tid,
+                    "ttft_ms": round(res["ttft_ms"], 1),
+                    "gen_tokens": res["gen_tokens"],
+                    "cutoff": res["cutoff"],
+                    "applied": ok_apply,
+                    "reason": reason,
+                    "passed": passed,
+                    "gate1_bit_exact": g1_ok,
+                    "wall_s": round(wall_s, 1),
+                }
+                arm_rows[arm_name].append(row)
+                print(
+                    f"  [{tid:22s} | {arm_name:16s}] app={int(ok_apply)} PASS={int(passed)} "
+                    f"gen={res['gen_tokens']:5d} cut={res['cutoff']} ttft={res['ttft_ms']:5.1f}ms g1={g1_ok}",
+                    flush=True,
+                )
+
+            summary = {}
+            for aname, rows in arm_rows.items():
+                if not rows:
+                    continue
+                gens = [r["gen_tokens"] for r in rows]
+                summary[aname] = {
+                    "n": len(rows),
+                    "applied": f"{sum(1 for r in rows if r['applied'])}/{len(rows)}",
+                    "pass_at_1": f"{sum(1 for r in rows if r['passed'])}/{len(rows)}",
+                    "cutoffs": sum(1 for r in rows if r["cutoff"]),
+                    "mean_gen": round(sum(gens) / len(gens), 1),
+                    "median_gen": round(statistics.median(gens), 1),
+                    "max_gen": max(gens),
+                    "mean_ttft_ms": round(sum(r["ttft_ms"] for r in rows) / len(rows), 1),
+                    "total_wall_s": round(sum(r["wall_s"] for r in rows), 1),
+                }
+            OUT_JSON.write_text(json.dumps({
+                "benchmark": "stage17b_glue_lora_ood_ab",
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "lora_gguf": LORA_GGUF,
+                "gate1_bit_exact_all": gate1_exact_all,
+                "summary": summary,
+                "arms": arm_rows,
+            }, indent=2), encoding="utf-8")
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    main()
