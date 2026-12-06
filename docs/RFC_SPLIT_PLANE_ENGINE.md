@@ -144,6 +144,17 @@ Can a non-turn-based Split-Plane engine work zero-shot on base models, or will i
      - **`skeptic / verifier` LoRA (`dpo_v4_nomoe`):** Audits generated patches against `T1` Reference Specs & `T3` Test Outputs.
 3. **Why KVLink Can *Beat* Native Append-Only Quality:** On sparse-attention models (`Qwen4` `2,048`-tok QSA window, `DeepSeek V4.1` DSA), append-only transcripts waste a large fraction of the top-`k` attention budget on obsolete file versions and old tool dumps. Scrubbing dead state + injecting an explicit Back Join-Table Binder concentrates the Lightning Indexer's `2,048` slots strictly onto live code and active causal links — making KVLink a potential **quality upgrade**, not just a `40–55×` speedup.
 
+### 3.7 Horizon Concept (Phase 7): KV-Native Subagent IPC & Self-Curating Block Manager
+Once Modular Warm-Canonical `.kvb` linking + the ECS/Graph Workspace Kernel are proven, two higher-order unlocks fall straight out of the architecture:
+
+1. **Zero-Loss Subagent Handoffs ("KV-Native Swarm IPC"):**
+   - Today, parallel research subagents read `30k–50k` tokens each and compress their findings into lossy English prose summaries (dropping subtle signatures, line numbers, and edge cases), forcing the coordinator to re-read and re-prefill files anyway.
+   - Under KVLink, subagents explore a `2M`-token codebase, discard dead ends, and deliver a **`KVDelivery` bundle**: the exact minimal set of **pre-warmed `.kvb` bricks** (already aligned to the shared `>= 512t` Brick-0 manifold) + a tiny `50–150`-token **Linkage Delta** (graph edges + `[FINDING]` / `[CONFLICT]` / `[RULED_OUT]` nodes).
+   - The coordinator mounts all subagents' curated `.kvb` blocks directly into GPU VRAM in **`~40–80 ms`** — inheriting verbatim sensory memory with **zero re-prefill cost and zero lossy-summary amnesia**.
+2. **RL-Trained Self-Curating Block Manager (`36.9 MiB` `kvlink-curator` LoRA):**
+   - A tiny, fast (`141 tok/s`, `< 1 ms` hot-swap) Surgical No-MoE LoRA trained strictly for **memory curation** (`keep` / `evict` bricks, `link` cross-table edges, `promote` crisp `T4` ledger deltas, `package_handoff` for subagent deliveries).
+   - **Clean, objective RL/DPO training loop:** Freeze the Base Model completely (guaranteeing **`0.00%` degradation** on base coding/reasoning) and reward the `kvlink-curator` LoRA directly by whether the **frozen Base Model** passes downstream SWE-bench / RepoQA / multi-hop coding tests using the Curator's chosen `.kvb` subset + Back Linkage Binder, penalized by mounted token count and latency.
+
 ---
 
 ## 4. Target Backends & Cross-Model Generalization
@@ -168,3 +179,4 @@ Can a non-turn-based Split-Plane engine work zero-shot on base models, or will i
 | **Phase 5A** | Dual-context Gate 1 fix + `kvlink-server` HTTP daemon (`workspace/open`, `workspace/patch`, `session/step`) inside `backends/llama_cpp` | `KL = 0.000000` across LoRA query + base sync cycles; `inotify` live edit latency `< 500 ms` on `120k` repo. |
 | **Phase 5B** | Split-Plane Agent Harness Prototype (`Segment 0..3` + `mount`/`unmount` tools + automatic Segment 2 resync) | Multi-turn (`20+` turn) edit-and-test coding loop with `0` stale-file hallucinations and `< 6k` Segment 2 growth. |
 | **Phase 6** | Second architecture validation (**DeepSeek V4.1** MLA+DSA or second hybrid/sparse backend) | Confirm Warm-Canonical + Resident Patch laws generalize beyond `Qwen4-35B-A3B`. |
+| **Phase 7 (Horizon)** | **KV-Native Subagent IPC (`KVDelivery` bundles) & RL-Trained `36.9 MiB` `kvlink-curator` LoRA** | Subagents deliver curated `.kvb` blocks + graph edges into coordinator VRAM in `< 80 ms`; Curator LoRA trained against frozen-base-model pass rate beats manual/heuristic paging with `0%` base coding degradation. |
