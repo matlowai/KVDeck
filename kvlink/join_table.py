@@ -312,7 +312,7 @@ def extract_file_join_entry(
 def build_rich_join_table(
     files: Sequence[Tuple[str, str]],
     header_label: str = "LIVE LINKAGE JOIN-TABLE",
-    max_entries: int = 48,
+    max_entries: int = 128,
     min_files: int = 2,
     stale_flags: Optional[Dict[str, str]] = None,
     ruled_out: Optional[Sequence[str]] = None,
