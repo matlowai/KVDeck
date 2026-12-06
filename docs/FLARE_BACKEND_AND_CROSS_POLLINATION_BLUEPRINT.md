@@ -84,12 +84,21 @@ Zero features dropped when bringing `KVLink` (`0b09787` + `hq` `cb69ea7`) onto F
 
 ---
 
-## 5. Immediate Execution Sequence on `blackforge`
+## 5. Execution Receipts & Live Phase 2 Status (`2026-12-06 12:20`)
 
-1. **Build native Linux `flare` binary** (`rustc 1.98.0` already installed on `blackforge` → `CARGO_BUILD_JOBS=8 cargo build --release --manifest-path /mnt/weights/ai/flare/hyperflare-inference/flare-cli/Cargo.toml`).
-2. **Finish `WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202` pull** (`/mnt/weights/ai/flare/models/WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202`, `43.78 GB`).
-3. **Phase 0 Baseline Gate (GPU 0, right after `task-823` SWE-bench `v2` finishes):** Boot stock `flare run` on GPU 0 (`--embedding-table-storage ram --prefix-cache-memory 8G --mtp-draft-tokens 7`) and run our exact **12-task SWE-bench Verified `pytest` suite (`max_new=65536`, `pres_pen=0.0`, `steering_scale=0.0`)** to lock down exact `WARMIND v2` quality (`Pass@1`) + decode speed (`tok/s`) vs `llama.cpp UD-Q6_K_XL`!
-4. **Phase 1–3 Rust/Python Port (`backends/flare/`):**
-   - **Phase 1 (Fastest Win, Rust-only):** Wire Online `<think>` Loop-Breaker + $H_{top20}$ monitor + SSD TBW daily cap + `backends/flare/` OpenAI/HTTP adapter (`Law #7–#9` + `H2` Rich Join-Table + `L1` `message_boundaries` + `/v1/kv/patch`).
-   - **Phase 2:** Add SM120 MRoPE-shift + `DECAY_BLEND`/`NAIVE_ZERO` cubin (`KVB2-FP8` split-precision `.kvb` mount via `InboundTicket`).
-   - **Phase 3:** Enable `~46 ms` Shadow Golden Rebase (`park_with_tokens`) + Two-Tier `GDNRecords` Mid-`<think>` Dead-Branch Rewind (`< 0.2 ms`) + Curator Micro-Model hooks.
+1. **[DONE] Native Linux `flare` Built (`rustc 1.98.0`) & `WARMIND v2` Pulled (`43.78 GB`):**
+   - Stock binary archived at `/mnt/weights/ai/flare/tools/flare-stock`; model at `/mnt/weights/ai/flare/models/WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202`.
+2. **[DONE] Phase 0 Baseline Gate (`12/12` Real `pytest`/`django`, `steering_scale=0.0`, `max_tokens=65536`, official `pres_pen=0.0`):**
+   - Receipts: [`codebench_swebench_flare_p0.json`](../experiments/results/codebench_swebench_flare_p0.json) · [`swebench_flare_p0_graded.json`](../experiments/results/swebench_flare_p0_graded.json).
+   - Stock `Flare Native`: `8/12 (67%)`, `9/12` apply, `3/12` `65k` cutoffs, `23,658` MeanGen, `521.2 tok/s` decode, `53.7s` mean (`2.08×` `llama.cpp` Gold) / `31.8s` med.
+   - **`Flare + KVLink Laws #7/#8/#9`:** **`9/12 (75% — TIES `UD-Q6_K_XL` Gold!)`**, `6/6` `sympy` sweep, `11/12` apply, `1/12` cutoff, **`16,735` MeanGen (`-29%`)**, **`533.0 tok/s` decode (`804.1` peak!)**, **`38.0s` mean (`2.95×` faster!) / `27.3s` med (`3.33×` faster!)** full E2E! On the 2 `F=1` warm prefix hits, stock Flare hit **`11–15 ms` TTFT (`2.2M–2.4M tok/s`)**.
+3. **[DONE] Phase 1 Helios Rust (`kvlink-phase1` `e03015e`, `35 MB` release binary, `7/7` Phase 1 + `7/7` CLI + `249/250` lib tests PASS):**
+   - Implemented `selene` rolling 24h SSD TBW daily write cap (`--prefix-cache-disk-max-write-gb-per-day`), per-step $H_{top20}$ logit entropy monitor (`EntropyTracker`), Online `<think>` Loop-Breaker (`LoopBreakerMode`), `PrefixCheckpointCache::clone_with_replaced_pages` CoW L1 Patch, and `Worker::rebase_with_prefix` / `rewind_dead_branch`.
+4. **[DONE] Standalone `kvlink_flare_adapter` (`20/20` Unit Tests PASS) + 0-Spill SM120 `KVB2-FP8` Cubin (`62 KiB`):**
+   - Built at `/mnt/weights/ai/flare/kvlink_flare_adapter/` (all 9 Engine Laws, `CuratorPolicy` ABC, `KVB2-FP8` codec, sync/async Helios client, `edit_file` bounce-back) and compiled `kvb2_fp8_mrope_shift.cubin` with `nvcc --cubin -arch=sm_120a -O3` (`0` spills across `kvb2_mount_k_mrope_fp8` [37 regs], `kvb2_shift_compressed_k_mrope` [38 regs], `kvb2_compose_gdn_state` [30 regs — `NAIVE_ZERO`, `NAIVE_LAST`, `DECAY_BLEND` `γ=0.65`]).
+5. **[IN PROGRESS — `kvlink-phase2` Rust Build] Fixing 4 Under-the-Hood Helios Warm-Compose Snags:**
+   - **Snag 1 (`scheduler.rs:1675`):** Bypass contiguous token-0 `PrefixHistory` lookup via `publish_synthetic_checkpoint` + `/v1/kv/{extract,mount,patch}` + `kvlink_checkpoint_id` on `/v1/chat/completions`.
+   - **Snag 2 (`checkpoints.rs:92–98`):** Add `force_boundary_snapshots: bool` on `RequestSpec` so `checkpoint_extra_work_fraction` (`0.05`) never silently skips 64-aligned file boundary snapshots.
+   - **Snag 3 (`transfer.rs:9, 58`):** Run `KvLinkGpuComposer` (`kvb2_fp8_mrope_shift.cubin`) on a **normal-priority** CUDA stream **GPU-to-GPU in VRAM** (`6.98M` live FP8 KV capacity on 96 GiB!) instead of bouncing through `NICE=10` lowest-priority host offload slabs (`~2–5 ms` warm compose target!).
+   - **Snag 4 (`dflash2.py:156–188`):** Short-tail (`< 16` tok) draft-prefix clamp for 2 decode steps after mid-stream patch so DFlash2's FP8 sliding ring refreshes cleanly.
+   - **Reporting Standard Locked:** Always report **Cold DB Build (`1×`)** separately from **Warm KVLink Compose** alongside **Prefill Mult**, **Decode `tok/s`**, **Mean/Median Full Wall**, and **`MeanGen`/`MaxGen`/`Cutoffs`**.
