@@ -25,6 +25,9 @@ class EngineConfig:
     use_seq_cp_pool: bool = False
     use_nvme_kvb_cache: bool = False
     preload_lora: bool = False
+    # Engine Law #5: entities smaller than min_brick_tokens route to the causally-fresh S2 tail
+    # (prevents micro-brick Lightning Indexer blind spots AND unlocks 100% seq_cp cache hits on seq 0!)
+    min_brick_tokens: int = 256
 
     # Stage 3 flags (Monorepo Paging)
     use_token_pager: bool = False

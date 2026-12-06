@@ -27,3 +27,9 @@
   - **`M1_kvlink_full_100k` (`124,169` real tokens):** `PhA=YES` (1 step!), `PhB=YES` (1 step!), `Audit=YES`, `0` stale leaks, `0` cutoffs — **`1,579.5 ms` total link/PF vs `M0_turn_tape_100k`'s `53,424.3 ms` (`33.8×` speedup at `124k` tokens!)**.
   - **`M2_kvlink_paged_24k`:** `PhA=YES`, `PhB=YES`, `Audit=YES`, `0` stale leaks, `PeakCtx = 26,367` (`4.7×` smaller VRAM context, `+25` tok growth, `267 ms/step` = `67×`/step vs `100k` native!).
 - **Stage 4A (`exp8_6wave_marathon.py`) Fired Immediately (`02:03`):** 6 consecutive spec waves (`W1..W6`, 5 deleted ghost canaries) comparing `M6_turn_tape` vs. `M6_kvlink_ecs_paged16k`.
+
+## Cycle 3 (`02:14–02:20 EST` — Engine Law #5 `min_brick_tokens=256` Discovery & 7.0× Wall-Time Rescue!)
+- **Stage 4A Initial Run (`02:13`) Caught Real Micro-Brick Bug:** `M6_kvlink_ecs_paged16k` scored `4/6` (`552.4 s`, `MeanGen = 7,312`) because raw `<think>` trace autopsy revealed tiny `45`-tok `config.py` compiled as a standalone `.kvb` micro-brick suffered a Lightning Indexer blind spot (header visible, 3-line body dropped).
+- **Engine Law #5 Implemented (`min_brick_tokens = 256`):** Entities `< 256` tokens now route to the causally-fresh `S2` Inline Tail while large files (`>= 256` tok) stay as `.kvb` bricks on `seq 0` (also fixed ledger canary echo in `done_items`).
+- **Stage 4A Rerun With Engine Law #5 (`02:19`) — COMPLETE SLAM-DUNK:** **`6/6` waves 1-shotted (`100%`)**, **`Final Audit = PASS`**, **`0` stale leaks across all 5 deleted waves**, **`12.9×` less context growth (`+433t` vs `+5,572t`)**, **`15.6×` faster prefill (`1,800 ms` vs `28,009 ms`)**, **`4.8×` lower `MeanGen` (`7,312 → 1,526`)**, and **`7.0×` faster wall time (`552.4 s → 78.4 s`)**!
+- **Stage 3 v2 (`124k` Monorepo + Engine Law #5) Fired Immediately (`02:20`, `task-583`):** Testing whether `M1`/`M2` with Engine Law #5 now beat `124k` Turn Tape on **total end-to-end wall time** as well as `34×` prefill speed!

@@ -136,6 +136,7 @@ class CompileSystem:
         binder_sys: BinderSystem,
         system_prompt: str,
         use_nvme_kvb_cache: bool = False,
+        min_brick_tokens: int = 256,
     ) -> Dict[str, Any]:
         stats: Dict[str, Any] = {
             "primer_rebuilt": False,
@@ -143,6 +144,7 @@ class CompileSystem:
             "compiled_bricks": [],
             "nvme_loaded_bricks": [],
             "reused_bricks": [],
+            "inline_tail_entities": [],
             "compile_total_ms": 0.0,
             "nvme_load_total_ms": 0.0,
             "early_cutoffs": world.early_cutoffs,
@@ -161,7 +163,19 @@ class CompileSystem:
         if use_nvme_kvb_cache:
             self.nvme_cache_dir.mkdir(parents=True, exist_ok=True)
 
+        min_chars = max(0, int(min_brick_tokens) * 4)
         for ent in sorted(world.entities.values(), key=lambda e: (TABLE_ORDER[e.table], e.id)):
+            text = world.render_entity_brick_text(ent)
+            # Engine Law #5: tiny/hot mutable entities (< min_brick_tokens) live in causally-fresh S2 tail!
+            if min_chars > 0 and len(text) < min_chars:
+                if ent.compiled_brick_id:
+                    client.free_brick(ent.compiled_brick_id)
+                    ent.compiled_brick_id = None
+                    ent.compiled_hash = None
+                    ent.compiled_tokens = 0
+                stats["inline_tail_entities"].append(ent.id)
+                continue
+
             if ent.is_dirty:
                 old_id = ent.compiled_brick_id
                 new_id = f"{ent.id}@r{ent.rev}_{ent.content_hash[:6]}"
@@ -182,7 +196,6 @@ class CompileSystem:
                     stats["nvme_load_total_ms"] += float(r["load_ms"])
                     continue
 
-                text = world.render_entity_brick_text(ent)
                 r = client.compile_brick(new_id, text)
                 if old_id and old_id != new_id:
                     client.free_brick(old_id)
@@ -314,6 +327,7 @@ class KVLinkEngine:
         use_nvme_kvb_cache: bool = False,
         use_token_pager: bool = False,
         token_budget: int = 32768,
+        min_brick_tokens: int = 256,
         lora_path: str = "",
         max_new: int = HARD_MIN_MAX_NEW,
         temp: float = 1.0,
@@ -329,6 +343,7 @@ class KVLinkEngine:
             self.binder_sys,
             self.system_prompt,
             use_nvme_kvb_cache=use_nvme_kvb_cache,
+            min_brick_tokens=min_brick_tokens,
         )
         mounted = self.pager_sys.select(
             self.world,
@@ -338,6 +353,13 @@ class KVLinkEngine:
             token_budget=token_budget,
         )
         mounted_ids = [e.id for e in mounted]
+        # Entities routed to causally-fresh S2 tail (Engine Law #5: < min_brick_tokens)
+        inline_chunks = [
+            self.world.render_entity_brick_text(e)
+            for e in mounted
+            if not e.compiled_brick_id
+        ]
+        inline_s2_text = ("\n".join(inline_chunks) + "\n") if inline_chunks else ""
         binder_text = (
             self.binder_sys.render_back_join_binder(
                 self.world,
@@ -352,8 +374,8 @@ class KVLinkEngine:
         tstats = self.think_sys.step(
             world=self.world,
             client=self.client,
-            mounted=mounted,
-            binder_text=binder_text,
+            mounted=[e for e in mounted if e.compiled_brick_id],
+            binder_text=inline_s2_text + binder_text,
             question=question,
             lora_path=lora_path,
             use_seq_cp_pool=use_seq_cp_pool,

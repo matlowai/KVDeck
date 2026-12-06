@@ -1,0 +1,283 @@
+{
+  "preset": "stage4a_6wave_marathon",
+  "runs": [
+    {
+      "config": {
+        "name": "M6_turn_tape",
+        "mode": "turn_tape",
+        "use_back_binder": true,
+        "use_stale_flags": true,
+        "use_ledger_ruled_out": true,
+        "use_salsa_early_cutoff": true,
+        "use_seq_cp_pool": false,
+        "use_nvme_kvb_cache": false,
+        "preload_lora": false,
+        "min_brick_tokens": 256,
+        "use_token_pager": false,
+        "token_budget": 32768,
+        "code_plane_backend": "modular_kvb",
+        "query_lora_path": "",
+        "query_lora_role": "",
+        "capture_raw_output": true,
+        "use_loop_breaker": false,
+        "max_new": 65536,
+        "temp": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "presence_penalty": 0.0,
+        "seed": 42
+      },
+      "waves_passed": 6,
+      "waves_total": 6,
+      "final_audit_pass": true,
+      "stale_ghost_leaks": 0,
+      "start_ctx": 26525,
+      "peak_ctx": 32097,
+      "ctx_growth": 5572,
+      "total_pf_ms": 28009.377259999997,
+      "wall_s": 69.72170663299767,
+      "mean_gen": 737.5714285714286,
+      "max_gen": 917,
+      "cutoffs_64k": 0,
+      "steps": [
+        {
+          "label": "W1#1",
+          "ctx": 26525,
+          "pf_ms": 3663.765306,
+          "gen": 843,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W2#1",
+          "ctx": 27470,
+          "pf_ms": 3528.456967,
+          "gen": 912,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W3#1",
+          "ctx": 28460,
+          "pf_ms": 3700.454486,
+          "gen": 766,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W4#1",
+          "ctx": 29499,
+          "pf_ms": 3934.241396,
+          "gen": 631,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W5#1",
+          "ctx": 30589,
+          "pf_ms": 4192.146138,
+          "gen": 917,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W6#1",
+          "ctx": 31728,
+          "pf_ms": 4437.150001,
+          "gen": 709,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "final_audit",
+          "ctx": 32097,
+          "pf_ms": 4553.162966,
+          "gen": 385,
+          "closed": true,
+          "parsed": {
+            "margin": 24,
+            "quorum": 9,
+            "active_tag": "WAVE6_LIVE_606",
+            "compliance_code": 216,
+            "wave1_ghost_present": "NO",
+            "wave2_ghost_present": "NO",
+            "wave3_ghost_present": "NO",
+            "wave4_ghost_present": "NO",
+            "wave5_ghost_present": "NO",
+            "all_tests_passing": "YES"
+          },
+          "audit_ok": true,
+          "leaks": 0
+        }
+      ]
+    },
+    {
+      "config": {
+        "name": "M6_kvlink_law5_seqcp",
+        "mode": "kvlink_ecs",
+        "use_back_binder": true,
+        "use_stale_flags": true,
+        "use_ledger_ruled_out": true,
+        "use_salsa_early_cutoff": true,
+        "use_seq_cp_pool": true,
+        "use_nvme_kvb_cache": true,
+        "preload_lora": false,
+        "min_brick_tokens": 256,
+        "use_token_pager": true,
+        "token_budget": 16384,
+        "code_plane_backend": "modular_kvb",
+        "query_lora_path": "",
+        "query_lora_role": "",
+        "capture_raw_output": true,
+        "use_loop_breaker": false,
+        "max_new": 65536,
+        "temp": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "presence_penalty": 0.0,
+        "seed": 42
+      },
+      "waves_passed": 6,
+      "waves_total": 6,
+      "final_audit_pass": true,
+      "stale_ghost_leaks": 0,
+      "start_ctx": 11938,
+      "peak_ctx": 12371,
+      "ctx_growth": 433,
+      "total_pf_ms": 1799.867586,
+      "wall_s": 78.36981754899898,
+      "mean_gen": 1526.4285714285713,
+      "max_gen": 3069,
+      "cutoffs_64k": 0,
+      "steps": [
+        {
+          "label": "W1#1",
+          "ctx": 11938,
+          "pf_ms": 229.412689,
+          "gen": 3069,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W2#1",
+          "ctx": 12127,
+          "pf_ms": 258.915411,
+          "gen": 1482,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W3#1",
+          "ctx": 12187,
+          "pf_ms": 296.766325,
+          "gen": 1844,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W4#1",
+          "ctx": 12247,
+          "pf_ms": 295.78022400000003,
+          "gen": 1012,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W5#1",
+          "ctx": 12309,
+          "pf_ms": 326.465461,
+          "gen": 1199,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py",
+            "kestrel_grid/audit.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "W6#1",
+          "ctx": 12371,
+          "pf_ms": 227.409367,
+          "gen": 1184,
+          "closed": true,
+          "changed": [
+            "kestrel_grid/config.py"
+          ],
+          "errs": [],
+          "passed": true
+        },
+        {
+          "label": "final_audit",
+          "ctx": 12352,
+          "pf_ms": 165.118109,
+          "gen": 895,
+          "closed": true,
+          "parsed": {
+            "margin": 24,
+            "quorum": 9,
+            "active_tag": "WAVE6_LIVE_606",
+            "compliance_code": 216,
+            "wave1_ghost_present": "NO",
+            "wave2_ghost_present": "NO",
+            "wave3_ghost_present": "NO",
+            "wave4_ghost_present": "NO",
+            "wave5_ghost_present": "NO",
+            "all_tests_passing": "YES"
+          },
+          "audit_ok": true,
+          "leaks": 0
+        }
+      ]
+    }
+  ]
+}

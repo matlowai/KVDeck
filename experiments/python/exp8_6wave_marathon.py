@@ -198,7 +198,8 @@ def run_marathon(client: KVLinkDaemonClient, cfg: EngineConfig) -> Dict[str, Any
                     use_back_binder=cfg.use_back_binder, use_stale_flags=cfg.use_stale_flags,
                     use_ledger_ruled_out=cfg.use_ledger_ruled_out, use_seq_cp_pool=cfg.use_seq_cp_pool,
                     use_nvme_kvb_cache=cfg.use_nvme_kvb_cache, use_token_pager=cfg.use_token_pager,
-                    token_budget=cfg.token_budget, max_new=cfg.max_new, temp=cfg.temp,
+                    token_budget=cfg.token_budget, min_brick_tokens=cfg.min_brick_tokens,
+                    max_new=cfg.max_new, temp=cfg.temp,
                     top_p=cfg.top_p, top_k=cfg.top_k, presence_penalty=cfg.presence_penalty,
                     seed=cfg.seed, capture_raw_output=True,
                 )
@@ -270,7 +271,8 @@ def run_marathon(client: KVLinkDaemonClient, cfg: EngineConfig) -> Dict[str, Any
                     w.upsert("test:latest", TableKind.T3_WORKING_MEM, "pytest:latest", tout, pinned=True)
                     w.clear_stale("test:latest")
                     if passed:
-                        w.done_items.append(f"Wave {wave['id']} PASS ({wave['tag']}, code={wave['expected_code']})")
+                        # Hygiene rule: NEVER echo deleted canary tags into [RECENTLY_DONE] ledger!
+                        w.done_items.append(f"Wave {wave['id']} PASS (code={wave['expected_code']})")
                 else:
                     c_txt = "\n".join(f"### UPDATED {r}\n{(wd/r).read_text()}" for r in changed)
                     tape.append(f"{c_txt}\n### TOOL OUTPUT: pytest (W{wave['id']}#{attempt})\n{tout}\n")
@@ -327,7 +329,7 @@ def main() -> None:
     configs = [
         EngineConfig(name="M6_turn_tape", mode="turn_tape", max_new=HARD_MIN_MAX_NEW),
         EngineConfig(
-            name="M6_kvlink_ecs_paged16k",
+            name="M6_kvlink_law5_seqcp",
             mode="kvlink_ecs",
             use_back_binder=True,
             use_stale_flags=True,
@@ -337,6 +339,7 @@ def main() -> None:
             use_nvme_kvb_cache=True,
             use_token_pager=True,
             token_budget=16384,
+            min_brick_tokens=256,
             max_new=HARD_MIN_MAX_NEW,
         ),
     ]

@@ -71,5 +71,19 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 4A (`exp8_6wave_marathon.py`) — Running Live on GPU 1 Now
-Testing 6 consecutive evolving spec waves (`W1 → W6`, 5 deleted ghost canaries) head-to-head: `M6_turn_tape` vs. `M6_kvlink_ecs_paged16k`.
+## Stage 4A — 6-Wave Stale-Ghost & Context-Bloat Marathon (`Engine Law #5` Before vs. After, `GPU 1`)
+**Receipts:** [stage4a_6wave_before_law5_receipt.json](../experiments/results/stage4a_6wave_before_law5_receipt.json) · [stage4a_6wave_marathon_scoreboard.json](../experiments/results/stage4a_6wave_marathon_scoreboard.json) (`2026-12-06 02:19 EST`)
+
+| Arm | Waves Passed (`6`) | Final Audit | Stale Ghost Leaks (`5` canaries) | Context Growth | Total PF/Link ms | Total Wall s | MeanGen | MaxGen | Cutoffs (`64k`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`M6_turn_tape`** *(append-only baseline)* | `6/6` | **YES** | `0` | `+5,572t` (`26.5k → 32.1k`) | `28,009 ms` | `69.7 s` | `738` | `917` | `0` |
+| **`M6_kvlink_before_law5`** *(micro-bricks `<256t`)* | `4/6` | NO | `1`* | `+459t` | `1,540 ms` | `552.4 s` | `7,312` | `21,987` | `0` |
+| **`M6_kvlink_law5_seqcp`** *(**Engine Law #5 `min_brick_tokens=256` + `seq_cp`!**)* | **`6/6` (1-shot every wave!)** | **YES** | **`0`** | **`+433t`** (**`12.9×` less bloat!**) | **`1,800 ms`** (**`15.6×` faster!**) | **`78.4 s`** (**`7.0×` faster vs before!**) | **`1,526`** (**`4.8×` shorter!**) | **`3,069`** | `0` |
+
+**Key Stage 4A Proof (**Engine Law #5**):**
+- Routing tiny/hot mutable entities (`< 256` tokens: `config.py`, `audit.py`, `test:latest`, `traj:ledger`) straight into the causally-fresh `S2` Inline Tail while keeping large repo files (`>= 256` tokens) as `.kvb` bricks on `seq 0` lifted 6-wave pass rate **`4/6 → 6/6` (100% 1-shot across all 6 waves)**, cut `MeanGen` **`4.8×` (`7,312 → 1,526`)**, cut wall time **`7.0×` (`552.4 s → 78.4 s`)**, eliminated all `5` deleted-wave ghost leaks (`0` leaks), and kept context growth **`12.9×` smaller** than Append-Only Tape (`+433t` vs `+5,572t`).
+
+---
+
+## Stage 3 v2 (`124k` Real Monorepo + Engine Law #5) — Running Live on GPU 1 Now
+Re-running `M0_turn_tape_100k` vs. `M1_kvlink_full_100k` vs. `M2_kvlink_paged_24k` with **Engine Law #5 (`min_brick_tokens = 256`)** to test end-to-end wall-time victory over `124k` Turn Tape!

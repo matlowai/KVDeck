@@ -405,6 +405,7 @@ def run_single_config(
                     use_nvme_kvb_cache=cfg.use_nvme_kvb_cache,
                     use_token_pager=cfg.use_token_pager,
                     token_budget=cfg.token_budget,
+                    min_brick_tokens=cfg.min_brick_tokens,
                     lora_path=lora,
                     max_new=cfg.max_new,
                     temp=cfg.temp,
