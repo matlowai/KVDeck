@@ -75,6 +75,21 @@ Because `T1` (Reference), `T2` (Current Code), `T3` (Working Memory), and `T4` (
 
    **Empirical motivation (`12/12` LongBench v2 Code):** Front Brick 0 *without* a Back Binder (`arm3_repomap_file`) scored `6/12` (`50%`, `KL = 0.0173`), whereas Front Brick 0 *plus* Back Binder (`arm4_repomap_file_binder`) jumped to `9/12` (`75%`, matching Native's `8k` run, `0/12` cutoffs) and cut KL **`2.3×` (`0.0173 → 0.0076`)**.
 
+### 2.6 Data Model Selection: Relational Planes × Typed Graph × Incremental ECS Kernel
+Comparing data models against GPU KV memory & sparse-attention mechanics:
+
+| Data Model | Strength | Weakness Alone | Role in KVLink |
+| :--- | :--- | :--- | :--- |
+| **Pure Relational (Tables)** | Hard memory lifecycles & hygiene (immutable vs. in-place patched vs. ephemeral overwrite) | Clunky multi-hop dependency walks | **Storage & eviction planes (`T0..T4`)** |
+| **Pure Knowledge Graph** | Natural code/reasoning topology; 1–2 hop working-set paging & binder projection | Mushy lifecycles; stale nodes accumulate | **Typed edges & hyperedges (Orithra folds)** |
+| **Incremental Build Graph (`Salsa` / `Adapton`)** | Memoized dirty-tracking + **early cutoff** (body edits don't invalidate Brick 0; dependent tests/hypotheses auto-flip to `[STALE_SINCE_REV_N]`) | Doesn't define memory eviction policy | **Reactive invalidation & freshness engine** |
+
+**Recommended Core Kernel — ECS-Style World Kernel:** Model every tracked object (`file`, `spec`, `bug`, `test`, `plan_item`) as an **Entity** with composable components (`KVPayload`, `TableKind`, `ASTDigest`, `Edges/Fold`, `Heat/Residency`, `DirtyRev`), driven by a deterministic **4-System Tick**:
+1. **`CompileSystem`** — async-compiles dirty `.kvb` bricks off the parked `>= 512t` primer (with Salsa-style early cutoff when public AST signatures don't change).
+2. **`PagerSystem`** — walks active graph edges & entity heat to mount hot `.kvb` bricks into `S1` and `\n`-scrub cold ones back to L2 NVMe.
+3. **`BinderSystem`** — serializes the active 1–2 hop subgraph + `[STALE]` flags into the `~300t` Back Join-Table Binder.
+4. **`ThinkSystem`** — `seq_cp` fork → `<think>` (`>= 64k`) → apply entity mutations → discard ephemeral `S3`.
+
 ---
 
 ## 3. Core Engine Changes & Design Laws
@@ -113,6 +128,21 @@ The OpenAI `/v1/chat/completions` contract cannot express mutable workspace plan
 Stage 4.5H caught a real `llama.cpp` adapter-clear leak (`KL = 0.00783` after `llama_set_adapters_lora(ctx, nullptr, 0, nullptr)`). Therefore, the engine enforces **dual-context separation**:
 - **Writer Context (Base-Model Only, Never Attaches LoRAs):** Owns all Segment 0 / Segment 1 prefills, in-place patches, and `.kvb` brick builds (`KL = 0.000000` guaranteed).
 - **Reader/Query Context(s):** Shares/copies base KV via `seq_cp` and freely hot-swaps lightweight query-side LoRAs (`36.9 MiB` Surgical No-MoE adapters) with zero KV invalidation.
+
+### 3.6 Base-Model Viability vs. Zero-Invalidation Surgical No-MoE Adapters
+Can a non-turn-based Split-Plane engine work zero-shot on base models, or will it require an adapter — and can an adapter *improve* output quality without degrading general coding/reasoning?
+
+1. **Zero-Shot Base-Model Odds:**
+   - **Single-step / light multi-turn (`T0..T2` + Back Binder): High (`~75–85%`).** Already evidenced by base `Qwen4-35B-A3B` matching Native on `101.8k` LongBench v2 (`10/12` @ `55×`) and `6/6` on HELIOS-9 radical rewrites with zero training.
+   - **Deep autonomous 20–100+ tick ECS loops (`S3` dropped every tick): Moderate (`~40–60%` base-only → `~90%+` with a lightweight query-side adapter).** Base models were RL'd on append-only transcripts, so over long non-turn loops they can redundantly try to re-read already-mounted `S1` files, emit verbose/incomplete `T4` ledger deltas, or under-exploit `[STALE]` / `[LINK]` edges in the Back Binder.
+2. **How to Train/Attach an Adapter With *Zero* Coding Degradation & *Zero* KV Invalidation:**
+   - **Freeze the 256 MoE Experts (`36.9 MiB` Surgical No-MoE LoRA):** Proven on `Qwen4-35B-A3B` (`141 tok/s`, `14/14` strict at `121k` tokens with zero KV invalidation when hot-swapped at query time). Targeting only Attention + GDN + QSA Indexer projections sharpens cross-brick routing without perturbing the model's core coding weights.
+   - **Preserve `<think>` CoT Traces in Training Data:** Never train on no-think-only SFT (which dampened epistemic recall in Nudge Flywheel §12); train with full `<think>` traces + KL/DPO regularization against base reasoning.
+   - **Role-Swapped Multi-Adapter Serving (Strict `0.00%` Codegen Degradation Option):** Because `S0+S1+S2` KV stays base-model-clean and query-side LoRAs hot-swap in `< 1 ms`:
+     - **`kvlink-navigator` LoRA (`36.9 MiB`):** Handles `PagerSystem` decisions (`mount`/`unmount`), emits crisp `T4` ledger deltas, and navigates `[STALE]`/`[LINK]` graph edges.
+     - **Base Model (`0` LoRA):** Runs pure code synthesis / deep `<think>` reasoning steps (mathematically guaranteed `0%` degradation on base coding capability!).
+     - **`skeptic / verifier` LoRA (`dpo_v4_nomoe`):** Audits generated patches against `T1` Reference Specs & `T3` Test Outputs.
+3. **Why KVLink Can *Beat* Native Append-Only Quality:** On sparse-attention models (`Qwen4` `2,048`-tok QSA window, `DeepSeek V4.1` DSA), append-only transcripts waste a large fraction of the top-`k` attention budget on obsolete file versions and old tool dumps. Scrubbing dead state + injecting an explicit Back Join-Table Binder concentrates the Lightning Indexer's `2,048` slots strictly onto live code and active causal links — making KVLink a potential **quality upgrade**, not just a `40–55×` speedup.
 
 ---
 
