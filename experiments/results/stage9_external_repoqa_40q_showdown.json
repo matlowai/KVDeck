@@ -1,0 +1,1589 @@
+{
+  "benchmark": "stage9_external_repoqa_40q_showdown",
+  "timestamp": "2026-12-06T04:35:11-0500",
+  "hard_min_max_new": 65536,
+  "n_ctx": 196608,
+  "repos_completed": 4,
+  "arms": [
+    {
+      "arm": "E2_resident_patch_law6",
+      "n_q": 40,
+      "func_hits": "39/40 (97.5%)",
+      "path_exact": "39/40 (97.5%)",
+      "strict_pass": "39/40 (97.5%)",
+      "cutoffs": 0,
+      "mean_gen": 536.9,
+      "max_gen": 2329,
+      "avg_e2e_tps": 476281.2,
+      "total_wall_s": 294.2,
+      "repos": [
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "repo_tokens": 47196,
+          "open_ms": 6890.3,
+          "n_q": 10,
+          "func_hits": 10,
+          "path_exact": 10,
+          "strict_pass": 10,
+          "cutoffs": 0,
+          "mean_gen": 513.6,
+          "max_gen": 1209,
+          "mean_ttft_ms": 110.6,
+          "avg_e2e_tps": 433446.4,
+          "wall_s": 56.0,
+          "questions": [
+            {
+              "qid": "marshmallow_n00_register",
+              "target_path": "src/marshmallow/class_registry.py",
+              "target_name": "register",
+              "ttft_ms": 115.3,
+              "gen_tokens": 595,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 412948.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "g both the simple class name and the full module-qualified path, exactly as described.\n\nANSWER: src/marshmallow/class_registry.py | register"
+            },
+            {
+              "qid": "marshmallow_n01_store_error",
+              "target_path": "src/marshmallow/error_store.py",
+              "target_name": "store_error",
+              "ttft_ms": 116.0,
+              "gen_tokens": 547,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 410613.5,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "lf.errors` dictionary using the `merge_errors` function, without returning anything.\n\n`ANSWER: src/marshmallow/error_store.py | store_error`"
+            },
+            {
+              "qid": "marshmallow_n02_dict_class",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "dict_class",
+              "ttft_ms": 93.5,
+              "gen_tokens": 310,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 508596.8,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "`. It checks the `self.ordered` flag and returns `OrderedDict` if true, or `dict` otherwise.\n\nANSWER: src/marshmallow/schema.py | dict_class"
+            },
+            {
+              "qid": "marshmallow_n03_options",
+              "target_path": "src/marshmallow/validate.py",
+              "target_name": "options",
+              "ttft_ms": 116.6,
+              "gen_tokens": 670,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 408804.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "meter which can be a callable or an attribute name string, and pairs the choices with labels.\n\nANSWER: src/marshmallow/validate.py | options"
+            },
+            {
+              "qid": "marshmallow_n04__invoke_field_validators",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "_invoke_field_validators",
+              "ttft_ms": 126.7,
+              "gen_tokens": 1209,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 376381.5,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ing values from the data, and handles the `many` case by iterating over items.\n\nANSWER: src/marshmallow/schema.py | _invoke_field_validators"
+            },
+            {
+              "qid": "marshmallow_n05__run_validator",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "_run_validator",
+              "ttft_ms": 108.4,
+              "gen_tokens": 408,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 439410.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "d during execution, it captures the error and stores it using `error_store.store_error`.\n\nANSWER: src/marshmallow/schema.py | _run_validator"
+            },
+            {
+              "qid": "marshmallow_n06_from_iso_time",
+              "target_path": "src/marshmallow/utils.py",
+              "target_name": "from_iso_time",
+              "ttft_ms": 108.5,
+              "gen_tokens": 354,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 438843.8,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " that matches the behavioral description is `from_iso_time` in `src/marshmallow/utils.py`.\n\nANSWER: src/marshmallow/utils.py | from_iso_time"
+            },
+            {
+              "qid": "marshmallow_n07___len__",
+              "target_path": "src/marshmallow/orderedset.py",
+              "target_name": "__len__",
+              "ttft_ms": 99.0,
+              "gen_tokens": 240,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 480279.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "e internal dictionary mapping each unique element to its position in a doubly linked list).\n\nANSWER: src/marshmallow/orderedset.py | __len__"
+            },
+            {
+              "qid": "marshmallow_n08_normalized_messages",
+              "target_path": "src/marshmallow/exceptions.py",
+              "target_name": "normalized_messages",
+              "ttft_ms": 110.5,
+              "gen_tokens": 203,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 430493.6,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "lized_messages` in the `ValidationError` class matches the description exactly.\n\nANSWER: src/marshmallow/exceptions.py | normalized_messages"
+            },
+            {
+              "qid": "marshmallow_n09__normalize_nested_options",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "_normalize_nested_options",
+              "ttft_ms": 111.2,
+              "gen_tokens": 600,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 428092.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " `.` in them). It does not return any value, but modifies the object's state.\n\nANSWER: src/marshmallow/schema.py | _normalize_nested_options"
+            }
+          ]
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "repo_tokens": 62036,
+          "open_ms": 10850.0,
+          "n_q": 10,
+          "func_hits": 10,
+          "path_exact": 10,
+          "strict_pass": 10,
+          "cutoffs": 0,
+          "mean_gen": 503.1,
+          "max_gen": 983,
+          "mean_ttft_ms": 242.5,
+          "avg_e2e_tps": 261050.9,
+          "wall_s": 66.8,
+          "questions": [
+            {
+              "qid": "Ciphey_n00_chars_to_byte",
+              "target_path": "ciphey/basemods/Decoders/base69.py",
+              "target_name": "chars_to_byte",
+              "ttft_ms": 259.5,
+              "gen_tokens": 415,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 243180.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ndex of the second character by 69, and adding the index of the first character.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte"
+            },
+            {
+              "qid": "Ciphey_n01___ge__",
+              "target_path": "ciphey/iface/_modules.py",
+              "target_name": "__ge__",
+              "ttft_ms": 226.5,
+              "gen_tokens": 406,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 278496.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "e current instance with another instance using `self.value.priority() >= other.value.priority()`.\n\nANSWER: ciphey/iface/_modules.py | __ge__"
+            },
+            {
+              "qid": "Ciphey_n02_alpha",
+              "target_path": "ciphey/basemods/Crackers/hash.py",
+              "target_name": "alpha",
+              "ttft_ms": 236.9,
+              "gen_tokens": 983,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 266339.8,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "re is the code for the function:\n```python\ndef alpha(ctext, hashtype):\n    return None\n```\n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha"
+            },
+            {
+              "qid": "Ciphey_n03_strip_punctuation",
+              "target_path": "ciphey/mathsHelper.py",
+              "target_name": "strip_punctuation",
+              "ttft_ms": 232.9,
+              "gen_tokens": 328,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 270881.6,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ctuation characters, and then strips newline characters from the ends via `.strip(\"\\n\")`.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation"
+            },
+            {
+              "qid": "Ciphey_n04_crackOne",
+              "target_path": "ciphey/basemods/Crackers/vigenere.py",
+              "target_name": "crackOne",
+              "ttft_ms": 260.0,
+              "gen_tokens": 841,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 243127.2,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "containing the decrypted text, key info, and the p-value (statistical information).\n\nANSWER: ciphey/basemods/Crackers/vigenere.py | crackOne"
+            },
+            {
+              "qid": "Ciphey_n05_new_sort",
+              "target_path": "ciphey/mathsHelper.py",
+              "target_name": "new_sort",
+              "ttft_ms": 228.1,
+              "gen_tokens": 437,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 276557.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "y value in descending order using a lambda as the key, and returns the result as an `OrderedDict`.\n\nANSWER: ciphey/mathsHelper.py | new_sort"
+            },
+            {
+              "qid": "Ciphey_n06_get_name",
+              "target_path": "ciphey/ciphey.py",
+              "target_name": "get_name",
+              "ttft_ms": 243.6,
+              "gen_tokens": 263,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 259267.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "s the description. It takes `ctx`, `param`, and `value`, and reads from stdin if no value was supplied.\n\nANSWER: ciphey/ciphey.py | get_name"
+            },
+            {
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "target_path": "ciphey/basemods/Crackers/xandy.py",
+              "target_name": "binary_to_ascii",
+              "ttft_ms": 239.8,
+              "gen_tokens": 305,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 263181.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " static method within the `Xandy` class in `ciphey/basemods/Crackers/xandy.py`.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii"
+            },
+            {
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "target_path": "ciphey/basemods/Crackers/soundex.py",
+              "target_name": "getSentenceCombo",
+              "ttft_ms": 262.8,
+              "gen_tokens": 623,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 240602.2,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " description is `getSentenceCombo` in `ciphey/basemods/Crackers/soundex.py`.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | getSentenceCombo"
+            },
+            {
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "target_path": "ciphey/basemods/Crackers/soundex.py",
+              "target_name": "sortlistwithdict",
+              "ttft_ms": 234.9,
+              "gen_tokens": 430,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 268875.2,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "nces by their cumulative word frequency ranks using the provided dictionary.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | sortlistwithdict"
+            }
+          ]
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "repo_tokens": 66112,
+          "open_ms": 11126.9,
+          "n_q": 10,
+          "func_hits": 9,
+          "path_exact": 9,
+          "strict_pass": 9,
+          "cutoffs": 0,
+          "mean_gen": 643.6,
+          "max_gen": 2329,
+          "mean_ttft_ms": 191.7,
+          "avg_e2e_tps": 349832.5,
+          "wall_s": 81.9,
+          "questions": [
+            {
+              "qid": "reactpy_n00_sync_function",
+              "target_path": "src/py/reactpy/reactpy/core/hooks.py",
+              "target_name": "sync_function",
+              "ttft_ms": 187.9,
+              "gen_tokens": 854,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 356033.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "nction` defined within `use_effect` in `src/py/reactpy/reactpy/core/hooks.py`.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | sync_function"
+            },
+            {
+              "qid": "reactpy_n01_custom_vdom_constructor",
+              "target_path": "src/py/reactpy/reactpy/core/vdom.py",
+              "target_name": "custom_vdom_constructor",
+              "ttft_ms": 201.4,
+              "gen_tokens": 487,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 332601.6,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "rguments, and returns a function conforming to `VdomDictConstructor`.\n\nANSWER: src/py/reactpy/reactpy/core/vdom.py | custom_vdom_constructor"
+            },
+            {
+              "qid": "reactpy_n02_image",
+              "target_path": "src/py/reactpy/reactpy/widgets.py",
+              "target_name": "image",
+              "ttft_ms": 211.0,
+              "gen_tokens": 306,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 317489.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "64-encodes the data, and returns a VDOM dict for an `img` element with a data URL source.\n\nANSWER: src/py/reactpy/reactpy/widgets.py | image"
+            },
+            {
+              "qid": "reactpy_n03_use",
+              "target_path": "src/py/reactpy/reactpy/testing/common.py",
+              "target_name": "use",
+              "ttft_ms": 188.7,
+              "gen_tokens": 2329,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 354678.9,
+              "grade": {
+                "func_hit": false,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": "ation`/`prevent_default` flags, and the `target` (unique identifier).\n\nANSWER: src/py/reactpy/reactpy/core/events.py | EventHandler.__init__"
+            },
+            {
+              "qid": "reactpy_n04__equal_files",
+              "target_path": "src/py/reactpy/reactpy/web/module.py",
+              "target_name": "_equal_files",
+              "ttft_ms": 178.5,
+              "gen_tokens": 152,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 374589.5,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "es the description is `_equal_files` in `src/py/reactpy/reactpy/web/module.py`.\n\nANSWER: src/py/reactpy/reactpy/web/module.py | _equal_files"
+            },
+            {
+              "qid": "reactpy_n05_stop_server",
+              "target_path": "src/py/reactpy/reactpy/testing/backend.py",
+              "target_name": "stop_server",
+              "ttft_ms": 187.6,
+              "gen_tokens": 650,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 356642.3,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "r it with a timeout (`self.timeout`), suppressing `asyncio.CancelledError`.\n\nANSWER: src/py/reactpy/reactpy/testing/backend.py | stop_server"
+            },
+            {
+              "qid": "reactpy_n06_create_context",
+              "target_path": "src/py/reactpy/reactpy/core/hooks.py",
+              "target_name": "create_context",
+              "ttft_ms": 192.8,
+              "gen_tokens": 344,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 347090.8,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "t provider) that can be used to provide and consume values across components.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | create_context"
+            },
+            {
+              "qid": "reactpy_n07_set_context_provider",
+              "target_path": "src/py/reactpy/reactpy/core/_life_cycle_hook.py",
+              "target_name": "set_context_provider",
+              "ttft_ms": 189.3,
+              "gen_tokens": 828,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 353358.8,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "type`, enabling child components to access the shared state.\n\nANSWER: src/py/reactpy/reactpy/core/_life_cycle_hook.py | set_context_provider"
+            },
+            {
+              "qid": "reactpy_n08_boolean",
+              "target_path": "src/py/reactpy/reactpy/config.py",
+              "target_name": "boolean",
+              "ttft_ms": 191.7,
+              "gen_tokens": 385,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 349314.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "e and checks against `TRUE_VALUES` and `FALSE_VALUES`, raising a `ValueError` otherwise.\n\nANSWER: src/py/reactpy/reactpy/config.py | boolean"
+            },
+            {
+              "qid": "reactpy_n09_all_implementations",
+              "target_path": "src/py/reactpy/reactpy/backend/utils.py",
+              "target_name": "all_implementations",
+              "ttft_ms": 187.7,
+              "gen_tokens": 101,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 356525.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "res via `logger.debug`, and yields the successfully imported modules.\n\nANSWER: src/py/reactpy/reactpy/backend/utils.py | all_implementations"
+            }
+          ]
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "repo_tokens": 117524,
+          "open_ms": 18376.7,
+          "n_q": 10,
+          "func_hits": 10,
+          "path_exact": 10,
+          "strict_pass": 10,
+          "cutoffs": 0,
+          "mean_gen": 487.4,
+          "max_gen": 775,
+          "mean_ttft_ms": 137.6,
+          "avg_e2e_tps": 860795.1,
+          "wall_s": 89.5,
+          "questions": [
+            {
+              "qid": "black_n00__merge_string_group",
+              "target_path": "src/black/trans.py",
+              "target_name": "_merge_string_group",
+              "ttft_ms": 142.0,
+              "gen_tokens": 775,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 831586.3,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "rged, and otherwise constructs a new line with the merged strings and associated comments.\n\nANSWER: src/black/trans.py | _merge_string_group"
+            },
+            {
+              "qid": "black_n01_convert_unchanged_lines",
+              "target_path": "src/black/ranges.py",
+              "target_name": "convert_unchanged_lines",
+              "ttft_ms": 145.7,
+              "gen_tokens": 668,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 810471.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "lines to the same comment type (normalizing prefixes and indentations along the way).\n\nANSWER: src/black/ranges.py | convert_unchanged_lines"
+            },
+            {
+              "qid": "black_n02_make_simple_prefix",
+              "target_path": "src/black/nodes.py",
+              "target_name": "make_simple_prefix",
+              "ttft_ms": 143.4,
+              "gen_tokens": 98,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 822840.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "s.py`, which generates a normalized prefix string using newlines and an optional form feed.\n\nANSWER: src/black/nodes.py | make_simple_prefix"
+            },
+            {
+              "qid": "black_n03_run_transformer",
+              "target_path": "src/black/linegen.py",
+              "target_name": "run_transformer",
+              "ttft_ms": 151.4,
+              "gen_tokens": 773,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 780202.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "line and retries with `Feature.FORCE_OPTIONAL_PARENTHESES` added, returning the best result.\n\nANSWER: src/black/linegen.py | run_transformer"
+            },
+            {
+              "qid": "black_n04_is_part_of_annotation",
+              "target_path": "src/black/nodes.py",
+              "target_name": "is_part_of_annotation",
+              "ttft_ms": 131.7,
+              "gen_tokens": 625,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 895954.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ecking `get_annotation_type(leaf) is not None`, tracing its position in the syntax tree.\n\nANSWER: src/black/nodes.py | is_part_of_annotation"
+            },
+            {
+              "qid": "black_n05_maybe_install_uvloop",
+              "target_path": "src/black/concurrency.py",
+              "target_name": "maybe_install_uvloop",
+              "ttft_ms": 128.0,
+              "gen_tokens": 125,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 921515.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "stall()` to set it as the default event loop, with a silent `ImportError` fallback.\n\nANSWER: src/black/concurrency.py | maybe_install_uvloop"
+            },
+            {
+              "qid": "black_n06_check_stability_and_equivalence",
+              "target_path": "src/black/__init__.py",
+              "target_name": "check_stability_and_equivalence",
+              "ttft_ms": 141.3,
+              "gen_tokens": 458,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 834884.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "`assert_stable`, and returns nothing (raising `AssertionError` on failure).\n\nANSWER: src/black/__init__.py | check_stability_and_equivalence"
+            },
+            {
+              "qid": "black_n07_visit",
+              "target_path": "src/black/nodes.py",
+              "target_name": "visit",
+              "ttft_ms": 136.2,
+              "gen_tokens": 171,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 866349.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ame>` method, and yields its results \u2014 falling back to `visit_default` when no dedicated visitor exists.\n\nANSWER: src/black/nodes.py | visit"
+            },
+            {
+              "qid": "black_n08___post_init__",
+              "target_path": "src/black/linegen.py",
+              "target_name": "__post_init__",
+              "ttft_ms": 128.0,
+              "gen_tokens": 628,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 921364.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "def`, etc.) to handle various statement types, plus configures preview-feature-based handlers.\n\nANSWER: src/black/linegen.py | __post_init__"
+            },
+            {
+              "qid": "black_n09_should_split_funcdef_with_rhs",
+              "target_path": "src/black/linegen.py",
+              "target_name": "should_split_funcdef_with_rhs",
+              "ttft_ms": 127.8,
+              "gen_tokens": 553,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 922783.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "se leaves, and returns `True` if that section contains a magic trailing comma.\n\nANSWER: src/black/linegen.py | should_split_funcdef_with_rhs"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "E1_modular_kvb_syncfix",
+      "n_q": 40,
+      "func_hits": "30/40 (75.0%)",
+      "path_exact": "32/40 (80.0%)",
+      "strict_pass": "26/40 (65.0%)",
+      "cutoffs": 0,
+      "mean_gen": 3783.9,
+      "max_gen": 33996,
+      "avg_e2e_tps": 402758.8,
+      "total_wall_s": 1623.4,
+      "repos": [
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "repo_tokens": 44424,
+          "compile_ms": 6805.6,
+          "n_q": 10,
+          "func_hits": 9,
+          "path_exact": 10,
+          "strict_pass": 9,
+          "cutoffs": 0,
+          "mean_gen": 761.5,
+          "max_gen": 1099,
+          "mean_pf_ms": 119.8,
+          "avg_e2e_tps": 394517.9,
+          "wall_s": 72.2,
+          "questions": [
+            {
+              "qid": "marshmallow_n00_register",
+              "target_path": "src/marshmallow/class_registry.py",
+              "target_name": "register",
+              "asm_ms": 123.4,
+              "ttft_ms": 99.8,
+              "e2e_prefill_ms": 223.1,
+              "seq_cp_hit": false,
+              "gen_tokens": 589,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 200935.9,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " behavioral description is the `register` function found in the class registry module.\n\nANSWER: src/marshmallow/class_registry.py | register"
+            },
+            {
+              "qid": "marshmallow_n01_store_error",
+              "target_path": "src/marshmallow/error_store.py",
+              "target_name": "store_error",
+              "asm_ms": 6.4,
+              "ttft_ms": 104.9,
+              "e2e_prefill_ms": 111.4,
+              "seq_cp_hit": true,
+              "gen_tokens": 686,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 402917.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "erges them into the `self.errors` dictionary using the `merge_errors` helper function.\n\nANSWER: src/marshmallow/error_store.py | store_error"
+            },
+            {
+              "qid": "marshmallow_n02_dict_class",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "dict_class",
+              "asm_ms": 6.1,
+              "ttft_ms": 90.1,
+              "e2e_prefill_ms": 96.1,
+              "seq_cp_hit": true,
+              "gen_tokens": 496,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 465758.9,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "es the behavioral description is the `dict_class` property method within the `Schema` class.\n\nANSWER: src/marshmallow/schema.py | dict_class"
+            },
+            {
+              "qid": "marshmallow_n03_options",
+              "target_path": "src/marshmallow/validate.py",
+              "target_name": "options",
+              "asm_ms": 5.9,
+              "ttft_ms": 111.4,
+              "e2e_prefill_ms": 117.3,
+              "seq_cp_hit": true,
+              "gen_tokens": 1099,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 382578.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "e, label) pairs for populating form select fields using `zip_longest` and `attrgetter`.\n\nANSWER: src/marshmallow/validate.py | OneOf.options"
+            },
+            {
+              "qid": "marshmallow_n04__invoke_field_validators",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "_invoke_field_validators",
+              "asm_ms": 5.7,
+              "ttft_ms": 117.4,
+              "e2e_prefill_ms": 123.1,
+              "seq_cp_hit": true,
+              "gen_tokens": 794,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 364846.5,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "n place)\n- The procedure matches field-specific validation with error handling\n\nANSWER: src/marshmallow/schema.py | _invoke_field_validators"
+            },
+            {
+              "qid": "marshmallow_n05__run_validator",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "_run_validator",
+              "asm_ms": 5.6,
+              "ttft_ms": 102.6,
+              "e2e_prefill_ms": 108.2,
+              "seq_cp_hit": true,
+              "gen_tokens": 629,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 414531.9,
+              "grade": {
+                "func_hit": false,
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "final_ans": "marshmallow/validate.py`, or `src/marshmallow/error_store.py`.\n\nPlease provide the file contents and I'll locate the exact function for you."
+            },
+            {
+              "qid": "marshmallow_n06_from_iso_time",
+              "target_path": "src/marshmallow/utils.py",
+              "target_name": "from_iso_time",
+              "asm_ms": 5.6,
+              "ttft_ms": 100.0,
+              "e2e_prefill_ms": 105.5,
+              "seq_cp_hit": true,
+              "gen_tokens": 717,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 424809.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " converts the extracted time components to integers, and returns a `datetime.time` object.\n\nANSWER: src/marshmallow/utils.py | from_iso_time"
+            },
+            {
+              "qid": "marshmallow_n07___len__",
+              "target_path": "src/marshmallow/orderedset.py",
+              "target_name": "__len__",
+              "asm_ms": 5.5,
+              "ttft_ms": 100.6,
+              "e2e_prefill_ms": 106.2,
+              "seq_cp_hit": true,
+              "gen_tokens": 672,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 421602.2,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "he internal dictionary tracking unique elements and their links in the doubly linked list).\n\nANSWER: src/marshmallow/orderedset.py | __len__"
+            },
+            {
+              "qid": "marshmallow_n08_normalized_messages",
+              "target_path": "src/marshmallow/exceptions.py",
+              "target_name": "normalized_messages",
+              "asm_ms": 5.4,
+              "ttft_ms": 97.0,
+              "e2e_prefill_ms": 102.4,
+              "seq_cp_hit": true,
+              "gen_tokens": 953,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 437633.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "nary, and returns either `self.messages` or `{self.field_name: self.messages}`.\n\nANSWER: src/marshmallow/exceptions.py | normalized_messages"
+            },
+            {
+              "qid": "marshmallow_n09__normalize_nested_options",
+              "target_path": "src/marshmallow/schema.py",
+              "target_name": "_normalize_nested_options",
+              "asm_ms": 5.3,
+              "ttft_ms": 99.1,
+              "e2e_prefill_ms": 104.4,
+              "seq_cp_hit": true,
+              "gen_tokens": 980,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 429566.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "o nested fields and flattens them by removing dot-delimited child references.\n\nANSWER: src/marshmallow/schema.py | _normalize_nested_options"
+            }
+          ]
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "repo_tokens": 50452,
+          "compile_ms": 10096.6,
+          "n_q": 10,
+          "func_hits": 5,
+          "path_exact": 7,
+          "strict_pass": 4,
+          "cutoffs": 0,
+          "mean_gen": 6009.1,
+          "max_gen": 20670,
+          "mean_pf_ms": 247.3,
+          "avg_e2e_tps": 212419.4,
+          "wall_s": 565.7,
+          "questions": [
+            {
+              "qid": "Ciphey_n00_chars_to_byte",
+              "target_path": "ciphey/basemods/Decoders/base69.py",
+              "target_name": "chars_to_byte",
+              "asm_ms": 147.2,
+              "ttft_ms": 218.5,
+              "e2e_prefill_ms": 365.7,
+              "seq_cp_hit": false,
+              "gen_tokens": 3917,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 140841.2,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "hes this behavior is `chars_to_byte` within the Base69 decoder implementation.\n\n`ANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte`"
+            },
+            {
+              "qid": "Ciphey_n01___ge__",
+              "target_path": "ciphey/iface/_modules.py",
+              "target_name": "__ge__",
+              "asm_ms": 6.5,
+              "ttft_ms": 223.7,
+              "e2e_prefill_ms": 230.2,
+              "seq_cp_hit": true,
+              "gen_tokens": 642,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 223692.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": "I have found the exact function matching the behavioral description.\n\nANSWER: ciphey/basemods/Decoders/bases.py | __ge__"
+            },
+            {
+              "qid": "Ciphey_n02_alpha",
+              "target_path": "ciphey/basemods/Crackers/hash.py",
+              "target_name": "alpha",
+              "asm_ms": 6.1,
+              "ttft_ms": 223.3,
+              "e2e_prefill_ms": 229.4,
+              "seq_cp_hit": true,
+              "gen_tokens": 6215,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 224639.9,
+              "grade": {
+                "func_hit": false,
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "final_ans": "hod within the `HashBuster` class in `ciphey/basemods/Crackers/hash.py`.\n\nANSWER: ciphey/basemods/Crackers/hash.py | HashBuster.attemptCrack"
+            },
+            {
+              "qid": "Ciphey_n03_strip_punctuation",
+              "target_path": "ciphey/mathsHelper.py",
+              "target_name": "strip_punctuation",
+              "asm_ms": 5.9,
+              "ttft_ms": 215.2,
+              "e2e_prefill_ms": 221.1,
+              "seq_cp_hit": true,
+              "gen_tokens": 418,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 232966.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ription is `strip_punctuation` in the `mathsHelper` class within `ciphey/mathsHelper.py`.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation"
+            },
+            {
+              "qid": "Ciphey_n04_crackOne",
+              "target_path": "ciphey/basemods/Crackers/vigenere.py",
+              "target_name": "crackOne",
+              "asm_ms": 6.0,
+              "ttft_ms": 235.9,
+              "e2e_prefill_ms": 241.9,
+              "seq_cp_hit": true,
+              "gen_tokens": 20670,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 213386.4,
+              "grade": {
+                "func_hit": false,
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "final_ans": "tion matching this description is the Vigen\u00e8re cracker's `attemptCrack` method.\n\nANSWER: ciphey/basemods/Crackers/vigenere.py | attemptCrack"
+            },
+            {
+              "qid": "Ciphey_n05_new_sort",
+              "target_path": "ciphey/mathsHelper.py",
+              "target_name": "new_sort",
+              "asm_ms": 5.9,
+              "ttft_ms": 223.2,
+              "e2e_prefill_ms": 229.1,
+              "seq_cp_hit": true,
+              "gen_tokens": 14019,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 224798.9,
+              "grade": {
+                "func_hit": false,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": "=lambda ...)` (stable, so ties keep original relative order) and wraps the result in an `OrderedDict`.\n\nANSWER: ciphey/common.py | sort_dict"
+            },
+            {
+              "qid": "Ciphey_n06_get_name",
+              "target_path": "ciphey/ciphey.py",
+              "target_name": "get_name",
+              "asm_ms": 5.8,
+              "ttft_ms": 229.3,
+              "e2e_prefill_ms": 235.2,
+              "seq_cp_hit": true,
+              "gen_tokens": 1234,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 219256.0,
+              "grade": {
+                "func_hit": false,
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "final_ans": "if `value` is `None` and if `sys.stdin.isatty()` is false, then it reads and strips the standard input.\n\nANSWER: ciphey/ciphey.py | get_text"
+            },
+            {
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "target_path": "ciphey/basemods/Crackers/xandy.py",
+              "target_name": "binary_to_ascii",
+              "asm_ms": 5.9,
+              "ttft_ms": 231.8,
+              "e2e_prefill_ms": 237.8,
+              "seq_cp_hit": true,
+              "gen_tokens": 484,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 216751.9,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ecode it into ASCII text (returning an empty string on a `UnicodeDecodeError`).\n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii"
+            },
+            {
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "target_path": "ciphey/basemods/Crackers/soundex.py",
+              "target_name": "getSentenceCombo",
+              "asm_ms": 5.8,
+              "ttft_ms": 241.5,
+              "e2e_prefill_ms": 247.2,
+              "seq_cp_hit": true,
+              "gen_tokens": 780,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 208893.6,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ly matches the `getSentenceCombo` method within the `Soundex` cracker class.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | getSentenceCombo"
+            },
+            {
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "target_path": "ciphey/basemods/Crackers/soundex.py",
+              "target_name": "sortlistwithdict",
+              "asm_ms": 5.9,
+              "ttft_ms": 229.6,
+              "e2e_prefill_ms": 235.5,
+              "seq_cp_hit": true,
+              "gen_tokens": 11712,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 218967.7,
+              "grade": {
+                "func_hit": false,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": "used in the cracking modules to prioritize the most likely plaintext candidates.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | sort_sentences"
+            }
+          ]
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "repo_tokens": 55808,
+          "compile_ms": 8526.4,
+          "n_q": 10,
+          "func_hits": 8,
+          "path_exact": 9,
+          "strict_pass": 7,
+          "cutoffs": 0,
+          "mean_gen": 2312.9,
+          "max_gen": 10741,
+          "mean_pf_ms": 204.0,
+          "avg_e2e_tps": 286243.2,
+          "wall_s": 225.6,
+          "questions": [
+            {
+              "qid": "reactpy_n00_sync_function",
+              "target_path": "src/py/reactpy/reactpy/core/hooks.py",
+              "target_name": "sync_function",
+              "asm_ms": 155.0,
+              "ttft_ms": 176.7,
+              "e2e_prefill_ms": 331.7,
+              "seq_cp_hit": false,
+              "gen_tokens": 3642,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 170684.6,
+              "grade": {
+                "func_hit": false,
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "final_ans": "in the repository file structure and is the only place where this logic resides.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | sync_effect"
+            },
+            {
+              "qid": "reactpy_n01_custom_vdom_constructor",
+              "target_path": "src/py/reactpy/reactpy/core/vdom.py",
+              "target_name": "custom_vdom_constructor",
+              "asm_ms": 6.4,
+              "ttft_ms": 188.9,
+              "e2e_prefill_ms": 195.3,
+              "seq_cp_hit": true,
+              "gen_tokens": 574,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 290229.3,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "dlers before calling the original function with the processed inputs.\n\nANSWER: src/py/reactpy/reactpy/core/vdom.py | custom_vdom_constructor"
+            },
+            {
+              "qid": "reactpy_n02_image",
+              "target_path": "src/py/reactpy/reactpy/widgets.py",
+              "target_name": "image",
+              "asm_ms": 12.7,
+              "ttft_ms": 202.8,
+              "e2e_prefill_ms": 215.5,
+              "seq_cp_hit": true,
+              "gen_tokens": 1135,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 262935.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ality is located in the `widgets` module.\n\nHere is the exact file path and function name:\n\nANSWER: src/py/reactpy/reactpy/widgets.py | image"
+            },
+            {
+              "qid": "reactpy_n03_use",
+              "target_path": "src/py/reactpy/reactpy/testing/common.py",
+              "target_name": "use",
+              "asm_ms": 6.3,
+              "ttft_ms": 178.5,
+              "e2e_prefill_ms": 184.8,
+              "seq_cp_hit": true,
+              "gen_tokens": 10741,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 306308.0,
+              "grade": {
+                "func_hit": false,
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "final_ans": "andler` using the specified propagation and default prevention flags.\n\nANSWER: src/py/reactpy/reactpy/testing/common.py | StaticEventHandler"
+            },
+            {
+              "qid": "reactpy_n04__equal_files",
+              "target_path": "src/py/reactpy/reactpy/web/module.py",
+              "target_name": "_equal_files",
+              "asm_ms": 12.9,
+              "ttft_ms": 172.8,
+              "e2e_prefill_ms": 185.6,
+              "seq_cp_hit": true,
+              "gen_tokens": 517,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 304706.9,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "s back to a deep content comparison using `filecmp.cmp` with `shallow=False`.\n\n`ANSWER: src/py/reactpy/reactpy/web/module.py | _equal_files`"
+            },
+            {
+              "qid": "reactpy_n05_stop_server",
+              "target_path": "src/py/reactpy/reactpy/testing/backend.py",
+              "target_name": "stop_server",
+              "asm_ms": 6.4,
+              "ttft_ms": 178.6,
+              "e2e_prefill_ms": 184.9,
+              "seq_cp_hit": true,
+              "gen_tokens": 3692,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 306004.4,
+              "grade": {
+                "func_hit": true,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": " completion with a timeout limit to prevent it from hanging indefinitely.\n\nANSWER: src/py/reactpy/reactpy/backend/starlette.py | stop_server"
+            },
+            {
+              "qid": "reactpy_n06_create_context",
+              "target_path": "src/py/reactpy/reactpy/core/hooks.py",
+              "target_name": "create_context",
+              "asm_ms": 6.4,
+              "ttft_ms": 179.3,
+              "e2e_prefill_ms": 185.7,
+              "seq_cp_hit": true,
+              "gen_tokens": 937,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 304866.2,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "`value`), and returns this inner function to be used alongside `use_context`.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | create_context"
+            },
+            {
+              "qid": "reactpy_n07_set_context_provider",
+              "target_path": "src/py/reactpy/reactpy/core/_life_cycle_hook.py",
+              "target_name": "set_context_provider",
+              "asm_ms": 6.3,
+              "ttft_ms": 176.9,
+              "e2e_prefill_ms": 183.2,
+              "seq_cp_hit": true,
+              "gen_tokens": 1171,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 308953.5,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " structure and defines `LifeCycleHook.set_context_provider`.\n\nANSWER: src/py/reactpy/reactpy/core/_life_cycle_hook.py | set_context_provider"
+            },
+            {
+              "qid": "reactpy_n08_boolean",
+              "target_path": "src/py/reactpy/reactpy/config.py",
+              "target_name": "boolean",
+              "asm_ms": 6.3,
+              "ttft_ms": 184.9,
+              "e2e_prefill_ms": 191.2,
+              "seq_cp_hit": true,
+              "gen_tokens": 376,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 296265.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " that matches the behavioral description is `boolean` found in the configuration file.\n\n`ANSWER: src/py/reactpy/reactpy/config.py | boolean`"
+            },
+            {
+              "qid": "reactpy_n09_all_implementations",
+              "target_path": "src/py/reactpy/reactpy/backend/utils.py",
+              "target_name": "all_implementations",
+              "asm_ms": 6.4,
+              "ttft_ms": 175.3,
+              "e2e_prefill_ms": 181.7,
+              "seq_cp_hit": true,
+              "gen_tokens": 344,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 311479.1,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "reactpy/reactpy/backend/utils.py` and is named `all_implementations`.\n\nANSWER: src/py/reactpy/reactpy/backend/utils.py | all_implementations"
+            }
+          ]
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "repo_tokens": 111084,
+          "compile_ms": 15200.0,
+          "n_q": 10,
+          "func_hits": 8,
+          "path_exact": 6,
+          "strict_pass": 6,
+          "cutoffs": 0,
+          "mean_gen": 6052.0,
+          "max_gen": 33996,
+          "mean_pf_ms": 170.4,
+          "avg_e2e_tps": 717854.5,
+          "wall_s": 759.9,
+          "questions": [
+            {
+              "qid": "black_n00__merge_string_group",
+              "target_path": "src/black/trans.py",
+              "target_name": "_merge_string_group",
+              "asm_ms": 242.6,
+              "ttft_ms": 144.5,
+              "e2e_prefill_ms": 387.1,
+              "seq_cp_hit": false,
+              "gen_tokens": 1021,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 288277.6,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "\n- Constructs and returns a new `Line` with merged strings, comments, and remaining leaves\n\nANSWER: src/black/trans.py | _merge_string_group"
+            },
+            {
+              "qid": "black_n01_convert_unchanged_lines",
+              "target_path": "src/black/ranges.py",
+              "target_name": "convert_unchanged_lines",
+              "asm_ms": 12.8,
+              "ttft_ms": 144.6,
+              "e2e_prefill_ms": 157.4,
+              "seq_cp_hit": true,
+              "gen_tokens": 753,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 709085.9,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": " statements, and another using `_convert_unchanged_line_by_line` for unwrapped lines.\n\nANSWER: src/black/ranges.py | convert_unchanged_lines"
+            },
+            {
+              "qid": "black_n02_make_simple_prefix",
+              "target_path": "src/black/nodes.py",
+              "target_name": "make_simple_prefix",
+              "asm_ms": 12.8,
+              "ttft_ms": 135.0,
+              "e2e_prefill_ms": 147.8,
+              "seq_cp_hit": true,
+              "gen_tokens": 396,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 754952.0,
+              "grade": {
+                "func_hit": true,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": "exactly matches the behavioral description is `make_simple_prefix` in `src/black/lines.py`.\n\nANSWER: src/black/lines.py | make_simple_prefix"
+            },
+            {
+              "qid": "black_n03_run_transformer",
+              "target_path": "src/black/linegen.py",
+              "target_name": "run_transformer",
+              "asm_ms": 12.8,
+              "ttft_ms": 149.5,
+              "e2e_prefill_ms": 162.3,
+              "seq_cp_hit": true,
+              "gen_tokens": 1503,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 687960.6,
+              "grade": {
+                "func_hit": true,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": "condary pass with `Feature.FORCE_OPTIONAL_PARENTHESES` if the first attempt is unsatisfactory.\n\nANSWER: src/black/trans.py | run_transformer"
+            },
+            {
+              "qid": "black_n04_is_part_of_annotation",
+              "target_path": "src/black/nodes.py",
+              "target_name": "is_part_of_annotation",
+              "asm_ms": 12.9,
+              "ttft_ms": 123.8,
+              "e2e_prefill_ms": 136.7,
+              "seq_cp_hit": true,
+              "gen_tokens": 33996,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 815649.7,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "ng a boolean. This is `is_part_of_annotation`, which is defined in `src/black/nodes.py`.\n\nANSWER: src/black/nodes.py | is_part_of_annotation"
+            },
+            {
+              "qid": "black_n05_maybe_install_uvloop",
+              "target_path": "src/black/concurrency.py",
+              "target_name": "maybe_install_uvloop",
+              "asm_ms": 12.8,
+              "ttft_ms": 122.9,
+              "e2e_prefill_ms": 135.7,
+              "seq_cp_hit": true,
+              "gen_tokens": 1939,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 821804.6,
+              "grade": {
+                "func_hit": false,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": "`uvloop` and sets it as the default event loop policy if available is `setup_event_loop`.\n\nANSWER: src/blackd/__init__.py | setup_event_loop"
+            },
+            {
+              "qid": "black_n06_check_stability_and_equivalence",
+              "target_path": "src/black/__init__.py",
+              "target_name": "check_stability_and_equivalence",
+              "asm_ms": 12.7,
+              "ttft_ms": 138.8,
+              "e2e_prefill_ms": 151.6,
+              "seq_cp_hit": true,
+              "gen_tokens": 1893,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 736007.9,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": ".e. idempotence). It returns `None` and raises `AssertionError` on failure.\n\nANSWER: src/black/__init__.py | check_stability_and_equivalence"
+            },
+            {
+              "qid": "black_n07_visit",
+              "target_path": "src/black/nodes.py",
+              "target_name": "visit",
+              "asm_ms": 12.8,
+              "ttft_ms": 134.2,
+              "e2e_prefill_ms": 147.0,
+              "seq_cp_hit": true,
+              "gen_tokens": 835,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 758976.2,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "of either the specific visitor method or the `visit_default` method if no specific one is found.\n\nANSWER: src/black/nodes.py | Visitor.visit"
+            },
+            {
+              "qid": "black_n08___post_init__",
+              "target_path": "src/black/linegen.py",
+              "target_name": "__post_init__",
+              "asm_ms": 12.8,
+              "ttft_ms": 122.7,
+              "e2e_prefill_ms": 135.5,
+              "seq_cp_hit": true,
+              "gen_tokens": 17755,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 823041.8,
+              "grade": {
+                "func_hit": false,
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "final_ans": " elements (dots, percent signs, method names, parentheses) based on the formatting mode.\n\nANSWER: src/black/trans.py | StringParser.__init__"
+            },
+            {
+              "qid": "black_n09_should_split_funcdef_with_rhs",
+              "target_path": "src/black/linegen.py",
+              "target_name": "should_split_funcdef_with_rhs",
+              "asm_ms": 12.9,
+              "ttft_ms": 129.6,
+              "e2e_prefill_ms": 142.5,
+              "seq_cp_hit": true,
+              "gen_tokens": 429,
+              "closed_think": true,
+              "cutoff": false,
+              "e2e_equiv_tps": 782788.5,
+              "grade": {
+                "func_hit": true,
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "final_ans": "an indicating whether the line should be split with RHS to respect that comma.\n\nANSWER: src/black/linegen.py | should_split_funcdef_with_rhs"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "gpu0_reference_baselines": {
+    "arm0_native_prefill": {
+      "func": "40/40 (100.0%)",
+      "strict": "40/40 (100.0%)",
+      "cutoffs": 0,
+      "mean_gen": 750,
+      "avg_e2e_tps": 7286
+    },
+    "arm4_pre_syncfix": {
+      "func": "37/40 (92.5%)",
+      "strict": "30/40 (75.0%)",
+      "cutoffs": 0,
+      "mean_gen": 2338,
+      "avg_e2e_tps": 261165
+    }
+  }
+}

@@ -216,4 +216,22 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 9 (External Uncontrolled GitHub RepoQA Showdown: `marshmallow` + `Ciphey` = `20Q`, Sync-Fixed Modular `.kvb` vs. L1 Resident Law #6 vs. Native) — Preparing Now
+## Stage 9 — External Uncontrolled GitHub RepoQA (`40/40Q` Across `4` Real Repos Up to `117.5k` Tokens, `GPU 1` — **CHAMPAGNE GATE #1 CLEARED!!**)
+**Receipt:** [stage9_external_repoqa_40q_showdown.json](../experiments/results/stage9_external_repoqa_40q_showdown.json) (`2026-12-06 04:35 EST`, exact external pack `repoqa_4repos_40q.json`: `marshmallow` `47.2k`, `Ciphey` `62.0k`, `reactpy` `66.1k`, `psf/black` `117.5k`, hard `>= 65,536` floor, `n_ctx = 196608`, `+256` live-editable slack per file)
+
+| Arm | Exact Func (`40Q`) | **Strict Path + Func (`40Q`)** | `64k` Cutoffs | **MeanGen** | MaxGen | **Avg `e2e` Equiv. tok/s** | Speedup vs Native | Total Wall s |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `arm0_native_prefill` *(GPU 0 Normal KV ref)* | `40/40` (`100.0%`) | `40/40` (`100.0%`) | `0/40` | `750.0` | `6,152` | `7,286` | `1.0×` | — |
+| `arm4_repomap_file_binder` *(GPU 0 pre-syncfix `.kvb`)* | `37/40` (`92.5%`) | `30/40` (`75.0%`) | `0/40` | `2,338.0` | `11,824` | `261,165` | `35.8×` | — |
+| `E1_modular_kvb_syncfix` *(GPU 1 `.kvb`, `pres_pen=0`)* | `30/40` (`75.0%`) | `26/40` (`65.0%`) | `0/40` | `3,783.9` | `33,996` | `402,759` | `55.3×` | `1,623.4 s` |
+| **`E2_resident_patch_law6`** *(**L1 Resident Repo + Law #6!**)* | **`39/40` (`97.5%`!!)** | **`39/40` (`97.5%`!!)** | **`0/40`** | **`536.9` (`1.40×` SHORTER!!)** | **`2,329`** | **`476,281`** | **`65.4×`!!** | **`294.2 s` (`4.9 min` for all 40Q!)** |
+
+**Per-Repo Breakdown (`E2_resident_patch_law6`):**
+- `marshmallow-code/marshmallow` (`47.2k` tok): **`10/10` (`100%` strict)** · `MeanGen = 513.6` · **`433k tok/s` (`59×`)** · `56.0 s`
+- `Ciphey/Ciphey` (`62.0k` tok, `44` files): **`10/10` (`100%` strict)** · `MeanGen = 503.1` · **`261k tok/s` (`36×`)** · `66.8 s`
+- `reactive-python/reactpy` (`66.1k` tok, `39` files): **`9/10` (`90%` strict)** · `MeanGen = 643.6` · **`350k tok/s` (`48×`)** · `81.9 s`
+- `psf/black` (**`117.5k` tok**): **`10/10` (`100%` strict!!)** · `MeanGen = 487.4` · **`860,795 tok/s` (`118×` FASTER THAN NATIVE!!)** · `89.5 s`
+
+---
+
+## Stage 10 (External GitHub SWE-bench Verified `12/12` `sympy`+`django` Bugs on L1 Resident Patch) — Running Live on GPU 1 Now
