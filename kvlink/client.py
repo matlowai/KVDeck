@@ -7,24 +7,34 @@ import subprocess
 from typing import Any, Dict, List, Optional
 
 HARD_MIN_MAX_NEW = 65536
+DEFAULT_DAEMON_BIN = os.environ.get("KVLINK_DAEMON_BIN", "/mnt/weights/ai/kvlink/build/kvlink-daemon")
+DEFAULT_MODEL_PATH = os.environ.get(
+    "KVLINK_MODEL_PATH",
+    "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+)
 
 
 class KVLinkDaemonClient:
     def __init__(
         self,
-        daemon_bin: str = "/mnt/weights/ai/kvlink/build/kvlink-daemon",
-        model_path: str = "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+        daemon_bin: Optional[str] = None,
+        model_path: Optional[str] = None,
         n_ctx: int = 131072,
         writer_ctx: int = 32768,
         n_batch: int = 2048,
-        gpu_id: int = 1,
+        gpu_id: Optional[int] = None,
     ) -> None:
+        daemon_bin = daemon_bin or os.environ.get("KVLINK_DAEMON_BIN", DEFAULT_DAEMON_BIN)
+        model_path = model_path or os.environ.get("KVLINK_MODEL_PATH", DEFAULT_MODEL_PATH)
+        resolved_gpu = int(os.environ.get("KVLINK_GPU_ID", "1")) if gpu_id is None else int(gpu_id)
+        omp_threads = str(os.environ.get("KVLINK_OMP_THREADS", "8"))
+
         env = os.environ.copy()
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-        env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
-        env["OMP_NUM_THREADS"] = "8"
-        env["OPENBLAS_NUM_THREADS"] = "8"
-        env["MKL_NUM_THREADS"] = "8"
+        env["CUDA_VISIBLE_DEVICES"] = str(resolved_gpu)
+        env["OMP_NUM_THREADS"] = omp_threads
+        env["OPENBLAS_NUM_THREADS"] = omp_threads
+        env["MKL_NUM_THREADS"] = omp_threads
 
         cmd = [
             daemon_bin,

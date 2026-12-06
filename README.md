@@ -66,5 +66,26 @@ All benchmarks below enforce **`max_new >= 65,536`**, official `Qwen4-35B-A3B` T
 - **[`docs/SCOREBOARD.md`](docs/SCOREBOARD.md)** & **[`docs/MORNING_BRIEFING_2026-12-06.md`](docs/MORNING_BRIEFING_2026-12-06.md)** — Permanent per-stage A/B telemetry tables & executive summary.
 - **[`docs/RFC_SPLIT_PLANE_ENGINE.md`](docs/RFC_SPLIT_PLANE_ENGINE.md)** & **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Split-Plane ECS architecture, `.kvb` contract, and backend adapter spec.
 - **[`kvlink/`](kvlink/)** — Production Python runtime (`ecs.py`, `systems.py`, `join_table.py` [all 9 Laws + `CuratorPolicy`], `client.py`, `watcher.py`, `server.py` OpenAI `/v1/chat/completions` + `/kvlink/resident/{open,open_dir,sync_dir,patch,step}` + `/kvlink/workspace/*`) + zero-GPU unit tests ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py) — `8/8` PASS).
-- **[`backends/llama_cpp/`](backends/llama_cpp/)** — Reference `llama.cpp` backend patch, engine, and stateful dual-context daemon (`daemon/kvlink_daemon.cpp` with `H4 DECAY_BLEND` + `H3 kpool=4` + online loop-breaker).
-- **[`experiments/`](experiments/)** — Reproducible Python benchmark harnesses (`exp1`–`exp32`, `build_kvlink_glue_dpo_dataset.py`, `train_kvlink_glue_dpo_v1.py`) and verified JSON receipts (`experiments/results/`).
+- **[`backends/llama_cpp/`](backends/llama_cpp/)** — Reference `llama.cpp` backend patch, engine, and stateful dual-context daemon (`daemon/kvlink_daemon.cpp` with `H4 DECAY_BLEND` + `H3 kpool=4` + `BpeValidPagePadder` + online `severe_only` loop-breaker).
+- **[`experiments/`](experiments/)** — Reproducible Python benchmark harnesses (`exp1`–`exp36`, `build_kvlink_glue_dpo_v3_dataset.py`) and verified JSON receipts (`experiments/results/`).
+- **[`docs/index.html`](docs/index.html)** — Self-contained GitHub Pages technical report & interactive benchmark showcase (`https://matlowai.github.io/KVLink/`).
+
+---
+
+## License & Citation
+
+- **Code:** Dual-licensed under **[Apache License 2.0](LICENSE-APACHE)** or **[MIT License](LICENSE-MIT)**, at your option. See [NOTICE](NOTICE) and [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Technical Writeups, Reports & Figures (`docs/`):** Licensed under **CC-BY-4.0**.
+
+If you use KVLink, KVBricks (`.kvb` / `KVB2-FP8`), the 9 Empirical Engine Laws, or the `[198, 198]` BPE-valid page/slack padding discovery in your work, please cite:
+
+```bibtex
+@software{matlowai2026kvlink,
+  author       = {Dylan (matlowai)},
+  title        = {{KVLink: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs}},
+  year         = {2026},
+  version      = {0.4.3},
+  url          = {https://github.com/matlowai/KVLink},
+  note         = {Technical Report: https://matlowai.github.io/KVLink/}
+}
+```
