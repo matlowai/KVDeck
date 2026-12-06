@@ -229,6 +229,44 @@ int main(int argc, char ** argv) {
     uint32_t seq0_cursor = 0;
     uint64_t b0_version  = 0;
 
+    // Stage 4B L1 Checkpointed In-Place Resident Repo state on reader_ctx seq 0
+    struct ResidentSlot {
+        std::string id;
+        uint32_t slot_start = 0;
+        uint32_t slot_end   = 0;
+        uint32_t code_tokens = 0;
+        llama_kv_brick * prev_s = nullptr;
+    };
+    std::vector<ResidentSlot> res_slots;
+    std::unordered_map<std::string, size_t> res_slot_by_id;
+    uint32_t res_sys_tokens = 0;
+    uint32_t res_repo_end   = 0;
+    uint32_t res_stale_from = 0;
+    llama_kv_brick * res_end_s = nullptr;
+    bool reader_ctx_lora_tainted = false;
+
+    auto free_resident_state = [&]() {
+        for (auto & sl : res_slots) {
+            if (sl.prev_s) { llama_kv_brick_free(sl.prev_s); sl.prev_s = nullptr; }
+        }
+        res_slots.clear();
+        res_slot_by_id.clear();
+        if (res_end_s) { llama_kv_brick_free(res_end_s); res_end_s = nullptr; }
+        res_sys_tokens = 0;
+        res_repo_end   = 0;
+        res_stale_from = 0;
+    };
+
+    auto round_up_4 = [](size_t n) -> size_t {
+        return (n + 3u) & ~size_t(3u);
+    };
+
+    llama_token nl_tok = 198;
+    {
+        auto nlt = tokenize_text(vocab, "\n", false);
+        if (!nlt.empty()) nl_tok = nlt.front();
+    }
+
     auto ensure_reader_lora = [&](const std::string & path, float scale) -> bool {
         if (path == active_reader_lora) return true;
         if (path.empty()) {
@@ -246,6 +284,7 @@ int main(int argc, char ** argv) {
         float sc = scale;
         if (llama_set_adapters_lora(reader_ctx, &ptr, 1, &sc) != 0) return false;
         active_reader_lora = path;
+        reader_ctx_lora_tainted = true;
         return true;
     };
 
@@ -296,6 +335,7 @@ int main(int argc, char ** argv) {
                 emit_json({{"ok", false}, {"error", "primer decode failed"}});
                 continue;
             }
+            llama_synchronize(writer_ctx);
             const double p_ms = ms_since(t0);
             primer_len = (uint32_t) toks.size();
             llama_kv_brick_extract_stats est{};
@@ -339,6 +379,7 @@ int main(int argc, char ** argv) {
                 emit_json({{"ok", false}, {"error", "brick decode failed"}});
                 continue;
             }
+            llama_synchronize(writer_ctx);
             llama_kv_brick_extract_stats est{};
             llama_kv_brick * br = llama_kv_brick_snapshot_live_range(
                 writer_ctx, primer_len, toks.data(), (int32_t) toks.size(), &est);
@@ -355,6 +396,7 @@ int main(int argc, char ** argv) {
                 bricks.emplace(id, br);
             }
             const uint64_t whash = llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len);
+            const uint64_t bhash = llama_kv_bricks_kv_span_hash(writer_ctx, primer_len, (uint32_t) toks.size());
             emit_json({
                 {"ok", true},
                 {"op", "compile_brick"},
@@ -362,7 +404,8 @@ int main(int argc, char ** argv) {
                 {"tokens", toks.size()},
                 {"compile_ms", c_ms},
                 {"compile_tok_s", c_ms > 0.0 ? (1000.0 * (double) toks.size() / c_ms) : 0.0},
-                {"writer_hash", hex64(whash)}
+                {"writer_hash", hex64(whash)},
+                {"brick_kv_hash", hex64(bhash)}
             });
         } else if (op == "free_brick") {
             const std::string id = req.value("id", "");
@@ -487,6 +530,7 @@ int main(int argc, char ** argv) {
                 emit_json({{"ok", false}, {"error", "failed to set reader LoRA: " + lora_path}});
                 continue;
             }
+            if (res_repo_end > 0) free_resident_state();
 
             llama_kv_brick_compose_stats cstats{};
             double asm_ms = 0.0;
@@ -601,11 +645,13 @@ int main(int argc, char ** argv) {
                 emit_json({{"ok", false}, {"error", "failed to set reader LoRA: " + lora_path}});
                 continue;
             }
+            if (res_repo_end > 0) free_resident_state();
             auto toks = tokenize_text(vocab, full_text, true);
             if ((int32_t) toks.size() + 1024 >= reader_n_ctx) {
                 emit_json({{"ok", false}, {"error", "native prompt exceeds reader_n_ctx"}, {"tokens", toks.size()}});
                 continue;
             }
+            if (res_repo_end > 0) free_resident_state();
             seq0_manifest.clear();
             llama_memory_clear(llama_get_memory(reader_ctx), true);
             const auto t0 = steady_clock::now();
@@ -640,11 +686,291 @@ int main(int argc, char ** argv) {
                 {"raw_text", capture_raw ? raw : ""},
                 {"raw_len", raw.size()}
             });
+        } else if (op == "resident_open") {
+            const std::string system_text = req.value("system_text", "");
+            const uint32_t slack_tokens   = req.value("slack_tokens", 256u);
+            const auto files_j            = req.value("files", json::array());
+            if (!files_j.is_array() || files_j.empty()) {
+                emit_json({{"ok", false}, {"error", "resident_open requires non-empty files array"}});
+                continue;
+            }
+            free_resident_state();
+            seq0_manifest.clear();
+            ensure_reader_lora("", 1.0f);
+            llama_memory_clear(llama_get_memory(reader_ctx), true);
+
+            const auto t0 = steady_clock::now();
+            auto sys_toks = tokenize_text(vocab, system_text, true);
+            while (sys_toks.size() % 4 != 0) sys_toks.push_back(nl_tok);
+            if ((int32_t) sys_toks.size() + 2048 >= reader_n_ctx) {
+                emit_json({{"ok", false}, {"error", "system_text exceeds reader_n_ctx"}});
+                continue;
+            }
+            if (!decode_tokens_at(reader_ctx, sys_toks, 0, n_batch, 0)) {
+                emit_json({{"ok", false}, {"error", "resident system_text decode failed"}});
+                continue;
+            }
+            llama_synchronize(reader_ctx);
+            res_sys_tokens = (uint32_t) sys_toks.size();
+            uint32_t cursor = res_sys_tokens;
+
+            bool failed = false;
+            std::string fail_msg;
+            json slots_meta = json::array();
+            for (const auto & jf : files_j) {
+                const std::string fid   = jf.value("id", "");
+                const std::string ftext = jf.value("text", "");
+                if (fid.empty() || res_slot_by_id.count(fid)) {
+                    failed = true; fail_msg = "empty or duplicate file id: " + fid; break;
+                }
+                auto ftoks = tokenize_text(vocab, ftext, false);
+                const uint32_t code_len = (uint32_t) ftoks.size();
+                const uint32_t cap = (uint32_t) round_up_4(ftoks.size() + (size_t) slack_tokens);
+                if ((int32_t) (cursor + cap + 1024) >= reader_n_ctx) {
+                    failed = true; fail_msg = "resident repo exceeds reader_n_ctx at file: " + fid; break;
+                }
+                llama_kv_brick * prev_s = llama_kv_bricks_snapshot_recr_only(reader_ctx);
+                if (!prev_s) {
+                    failed = true; fail_msg = "snapshot_recr_only failed before file: " + fid; break;
+                }
+                std::vector<llama_token> to_dec = ftoks;
+                while (to_dec.size() < cap) to_dec.push_back(nl_tok);
+                llama_kv_bricks_set_heads(reader_ctx, cursor);
+                if (!decode_tokens_at(reader_ctx, to_dec, (int32_t) cursor, n_batch, 0)) {
+                    llama_kv_brick_free(prev_s);
+                    failed = true; fail_msg = "decode failed for resident file: " + fid; break;
+                }
+                llama_synchronize(reader_ctx);
+                ResidentSlot sl;
+                sl.id = fid;
+                sl.slot_start = cursor;
+                sl.slot_end   = cursor + cap;
+                sl.code_tokens = code_len;
+                sl.prev_s     = prev_s;
+                res_slot_by_id[fid] = res_slots.size();
+                res_slots.push_back(sl);
+                slots_meta.push_back({
+                    {"id", fid},
+                    {"slot_start", sl.slot_start},
+                    {"slot_end", sl.slot_end},
+                    {"code_tokens", sl.code_tokens},
+                    {"slot_cap", cap}
+                });
+                cursor += cap;
+            }
+            if (failed) {
+                free_resident_state();
+                emit_json({{"ok", false}, {"error", fail_msg}});
+                continue;
+            }
+            res_repo_end   = cursor;
+            res_stale_from = cursor;
+            res_end_s      = llama_kv_bricks_snapshot_recr_only(reader_ctx);
+            const double open_ms = ms_since(t0);
+            const uint64_t rhash = llama_kv_bricks_kv_span_hash(reader_ctx, 0, res_repo_end);
+            emit_json({
+                {"ok", true},
+                {"op", "resident_open"},
+                {"sys_tokens", res_sys_tokens},
+                {"repo_tokens", res_repo_end},
+                {"n_files", res_slots.size()},
+                {"slack_tokens", slack_tokens},
+                {"open_ms", open_ms},
+                {"open_tps", open_ms > 0.0 ? (1000.0 * (double) res_repo_end / open_ms) : 0.0},
+                {"resident_hash", hex64(rhash)},
+                {"lora_tainted", reader_ctx_lora_tainted},
+                {"slots", slots_meta}
+            });
+        } else if (op == "resident_patch") {
+            if (res_repo_end == 0 || !res_end_s) {
+                emit_json({{"ok", false}, {"error", "resident_open must be called before resident_patch"}});
+                continue;
+            }
+            std::vector<std::pair<std::string, std::string>> todo;
+            if (req.contains("patches") && req["patches"].is_array()) {
+                for (const auto & p : req["patches"]) {
+                    todo.emplace_back(p.value("id", ""), p.value("text", ""));
+                }
+            } else {
+                todo.emplace_back(req.value("id", ""), req.value("text", ""));
+            }
+            if (todo.empty()) {
+                emit_json({{"ok", false}, {"error", "empty resident_patch request"}});
+                continue;
+            }
+            ensure_reader_lora("", 1.0f);
+            const auto t0 = steady_clock::now();
+            uint32_t min_pos = res_repo_end;
+            bool patched_last = false;
+            bool failed = false;
+            std::string fail_msg;
+            json patch_stats = json::array();
+
+            for (const auto & kv : todo) {
+                auto it = res_slot_by_id.find(kv.first);
+                if (it == res_slot_by_id.end()) {
+                    failed = true; fail_msg = "unknown resident file id: " + kv.first; break;
+                }
+                ResidentSlot & sl = res_slots[it->second];
+                const uint32_t cap = sl.slot_end - sl.slot_start;
+                auto toks = tokenize_text(vocab, kv.second, false);
+                if (toks.size() > cap) {
+                    failed = true;
+                    fail_msg = "slot_overflow for " + kv.first + " (" + std::to_string(toks.size()) + " > " + std::to_string(cap) + ")";
+                    break;
+                }
+                std::vector<llama_token> to_dec = toks;
+                while (to_dec.size() < cap) to_dec.push_back(nl_tok);
+                const auto tp0 = steady_clock::now();
+                if (!llama_kv_bricks_begin_inplace_redecode(reader_ctx, sl.slot_start, cap, sl.prev_s)) {
+                    failed = true; fail_msg = "begin_inplace_redecode failed for " + kv.first; break;
+                }
+                if (!decode_tokens_at(reader_ctx, to_dec, (int32_t) sl.slot_start, n_batch, 0)) {
+                    failed = true; fail_msg = "inplace decode failed for " + kv.first; break;
+                }
+                llama_synchronize(reader_ctx);
+                const double one_ms = ms_since(tp0);
+                const int32_t delta = (int32_t) toks.size() - (int32_t) sl.code_tokens;
+                sl.code_tokens = (uint32_t) toks.size();
+                min_pos = std::min(min_pos, sl.slot_start);
+                if (it->second + 1 == res_slots.size()) patched_last = true;
+                patch_stats.push_back({
+                    {"id", sl.id},
+                    {"code_tokens", sl.code_tokens},
+                    {"slot_cap", cap},
+                    {"delta_tokens", delta},
+                    {"patch_ms", one_ms}
+                });
+            }
+            if (failed) {
+                emit_json({{"ok", false}, {"error", fail_msg}});
+                continue;
+            }
+            if (patched_last) {
+                if (res_end_s) llama_kv_brick_free(res_end_s);
+                res_end_s = llama_kv_bricks_snapshot_recr_only(reader_ctx);
+            }
+            res_stale_from = std::min(res_stale_from, min_pos);
+            llama_kv_bricks_end_inplace_redecode(reader_ctx, res_repo_end, res_stale_from, res_end_s);
+            const double total_ms = ms_since(t0);
+            const uint64_t rhash = llama_kv_bricks_kv_span_hash(reader_ctx, 0, res_repo_end);
+            emit_json({
+                {"ok", true},
+                {"op", "resident_patch"},
+                {"patch_ms", total_ms},
+                {"repo_tokens", res_repo_end},
+                {"stale_from", res_stale_from},
+                {"resident_hash", hex64(rhash)},
+                {"lora_tainted", reader_ctx_lora_tainted},
+                {"patches", patch_stats}
+            });
+        } else if (op == "resident_step") {
+            const int32_t max_new = req.value("max_new", HARD_MIN_MAX_NEW);
+            if (max_new < HARD_MIN_MAX_NEW) {
+                emit_json({{"ok", false}, {"error", "max_new violates 64k (65536) hard minimum standing order"}, {"max_new", max_new}});
+                continue;
+            }
+            if (res_repo_end == 0 || !res_end_s) {
+                emit_json({{"ok", false}, {"error", "resident_open must be called before resident_step"}});
+                continue;
+            }
+            const std::string binder_text = req.value("binder_text", "");
+            const std::string prompt_text = req.value("prompt_text", "");
+            const std::string lora_path   = req.value("lora_path", "");
+            const float lora_scale        = req.value("lora_scale", 1.0f);
+            const float temp              = req.value("temp", 1.0f);
+            const float top_p             = req.value("top_p", 0.95f);
+            const int32_t top_k           = req.value("top_k", 20);
+            const float presence_penalty  = req.value("presence_penalty", 0.0f);
+            const uint32_t seed           = req.value("seed", 42u);
+            const bool capture_raw        = req.value("capture_raw_output", true);
+
+            const std::string tail_text = binder_text + prompt_text;
+            auto tail_toks = tokenize_text(vocab, tail_text, false);
+            if ((int32_t) (res_repo_end + tail_toks.size() + 1024) >= reader_n_ctx) {
+                emit_json({{"ok", false}, {"error", "resident context + tail exceeds reader_n_ctx"}});
+                continue;
+            }
+            llama_kv_bricks_end_inplace_redecode(reader_ctx, res_repo_end, res_stale_from, res_end_s);
+            const uint32_t used_stale_from = res_stale_from;
+            res_stale_from = res_repo_end;
+
+            if (!ensure_reader_lora(lora_path, lora_scale)) {
+                emit_json({{"ok", false}, {"error", "failed to set reader LoRA: " + lora_path}});
+                continue;
+            }
+
+            std::vector<uint32_t> seg_ends;
+            seg_ends.reserve(1 + 2 * res_slots.size());
+            seg_ends.push_back(res_sys_tokens);
+            for (const auto & sl : res_slots) {
+                seg_ends.push_back(sl.slot_start + sl.code_tokens);
+                seg_ends.push_back(sl.slot_end);
+            }
+            llama_kv_bricks_idx_trace_begin(reader_ctx, seg_ends.data(), seg_ends.size());
+            const auto t_ttft = steady_clock::now();
+            if (!decode_tokens_at(reader_ctx, tail_toks, (int32_t) res_repo_end, n_batch, 0)) {
+                emit_json({{"ok", false}, {"error", "resident tail decode failed"}});
+                continue;
+            }
+            const double ttft_ms = ms_since(t_ttft);
+            std::vector<uint64_t> hits(seg_ends.size(), 0);
+            llama_kv_bricks_idx_trace_end(reader_ctx, hits.data(), hits.size());
+
+            const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) (res_repo_end + tail_toks.size()) - 16));
+            std::vector<llama_token> gen_toks;
+            double gen_ms = 0.0;
+            const std::string raw = generate_toks(
+                reader_ctx, vocab, (int32_t) (res_repo_end + tail_toks.size()),
+                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms, 0);
+
+            // Cleanly trim query + generated tail back to res_repo_end without touching [0, res_repo_end)
+            llama_kv_bricks_end_inplace_redecode(reader_ctx, res_repo_end, res_repo_end, res_end_s);
+            const uint64_t rhash = llama_kv_bricks_kv_span_hash(reader_ctx, 0, res_repo_end);
+
+            bool closed_think = false;
+            const std::string final_ans = extract_final_after_think(raw, closed_think);
+            json hit_map = json::object();
+            hit_map["T0:system"] = hits[0];
+            uint64_t total_hits = hits[0];
+            uint64_t slack_hits = 0;
+            for (size_t i = 0; i < res_slots.size(); ++i) {
+                const uint64_t h_code  = hits[1 + 2 * i];
+                const uint64_t h_slack = hits[2 + 2 * i];
+                hit_map[res_slots[i].id] = h_code;
+                total_hits += h_code + h_slack;
+                slack_hits += h_slack;
+            }
+            const uint64_t whash = (primer_len > 0) ? llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len) : 0;
+            emit_json({
+                {"ok", true},
+                {"op", "resident_step"},
+                {"repo_tokens", res_repo_end},
+                {"tail_tokens", tail_toks.size()},
+                {"stale_from_used", used_stale_from},
+                {"ttft_ms", ttft_ms},
+                {"e2e_equiv_tps", ttft_ms > 0.0 ? (1000.0 * (double) (res_repo_end + tail_toks.size()) / ttft_ms) : 0.0},
+                {"gen_tokens", gen_toks.size()},
+                {"gen_ms", gen_ms},
+                {"gen_tps", gen_ms > 0.0 ? (1000.0 * (double) gen_toks.size() / gen_ms) : 0.0},
+                {"closed_think", closed_think},
+                {"cutoff", (int32_t) gen_toks.size() >= avail},
+                {"lora_path", lora_path},
+                {"idx_hits", hit_map},
+                {"idx_slack_hits", slack_hits},
+                {"idx_total_hits", total_hits},
+                {"resident_hash", hex64(rhash)},
+                {"writer_hash", hex64(whash)},
+                {"final_ans", final_ans},
+                {"raw_text", capture_raw ? raw : ""},
+                {"raw_len", raw.size()}
+            });
         } else {
             emit_json({{"ok", false}, {"error", "unknown op: " + op}});
         }
     }
 
+    free_resident_state();
     for (auto & kv : bricks) llama_kv_brick_free(kv.second);
     if (b0_brick) llama_kv_brick_free(b0_brick);
     if (primer_recr_s) llama_kv_brick_free(primer_recr_s);

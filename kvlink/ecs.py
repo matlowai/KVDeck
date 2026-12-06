@@ -197,6 +197,17 @@ class WorldKernel:
         self.edges.append(e)
         return e
 
+    def remove(self, entity_id: str) -> bool:
+        """Remove an entity from the world, its folds, and incident edges."""
+        if entity_id not in self.entities:
+            return False
+        del self.entities[entity_id]
+        for fold in self.folds.values():
+            if entity_id in fold.members:
+                fold.members = [m for m in fold.members if m != entity_id]
+        self.edges = [e for e in self.edges if e.src != entity_id and e.dst != entity_id]
+        return True
+
     def clear_stale(self, entity_id: str) -> None:
         ent = self.entities.get(entity_id)
         if ent:

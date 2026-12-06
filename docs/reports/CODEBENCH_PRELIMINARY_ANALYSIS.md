@@ -51,4 +51,23 @@ Re-running `lbv2_01` (`26.5k`), `lbv2_03` (`50.4k`), `lbv2_04` (`56.0k`), and `l
    - Removing the `8,192` cap allowed `arm0_native_prefill` to recover `lbv2_10` (`101.8k`) cleanly (`4/4`), and allowed `arm6_repomap_ast` to finish a **`10,730`-token `<think>` trace**, jumping `arm6` from `1/4 → 3/4` (`7/12 → 9/12` overall) while revealing its `~2×` higher thinking-token cost (`6,014` vs `3,720` mean gen tok) and elevated NLL (`0.5187` vs `0.3756`).
 3. **Why We Will Re-Run Failing Arms (`arm1`, `arm3`, `arm5`) at `64k` After the Fast 4-Arm Campaign:**
    - Running the 4 surgical arms (`arm0`, `arm2`, `arm4`, `arm6`) through **RepoQA (40Q)** and **SWE-bench Verified (12 repos)** first gives rapid signal on non-MCQ coding tasks.
-   - Afterwards, running the weaker/negative-control arms (`arm1_cold_file`, `arm3_repomap_file` front-only without Back Binder, `arm5_repomap_ast_binder`) under the exact same `64k` harness will cleanly isolate the causal failure modes of missing warm-manifold entry, missing Back Join-Table binding, and sub-file AST splitting.
+    - Afterwards, running the weaker/negative-control arms (`arm1_cold_file`, `arm3_repomap_file` front-only without Back Binder, `arm5_repomap_ast_binder`) under the exact same `64k` harness will cleanly isolate the causal failure modes of missing warm-manifold entry, missing Back Join-Table binding, and sub-file AST splitting.
+
+---
+
+## 4. Completed `40/40Q` RepoQA Sweep (`4` Real GitHub Repos Up to `107k` Tokens, Hard `64k` Floor)
+**Updated:** `2026-12-06 02:11 EST` · **Receipt:** [codebench_repoqa_40q_results.json](../../experiments/results/codebench_repoqa_40q_results.json)  
+**Repos (`10Q` each = `40Q` total):** `marshmallow-code/marshmallow` (`43.5k`), `Ciphey/Ciphey`, `reactive-python/reactpy`, `psf/black` (`107k`) — `temp=1.0, top_p=0.95, top_k=20, presence_penalty=1.5, max_new=65536, n_ctx=196608`.
+
+| Arm | Exact Function (`40Q`) | Strict Path + Func (`40Q`) | `64k` Cutoffs | MeanGen | MaxGen | Mean KL (↓) | Avg `e2e` Equiv. tok/s | Speedup vs Native |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`arm0_native_prefill`** *(normal KV baseline)* | `40/40` (`100.0%`) | `40/40` (`100.0%`) | `0/40` | `750` | `6,152` | `0.0000` | `7,286` | `1.0×` |
+| **`arm2_warm512_neutral`** *(plain `.kvb`, no Binder)* | `33/40` (`82.5%`) | `13/40` (`32.5%`) | `0/40` | `3,087` | `13,737` | `0.0921` | **`314,123`** | **`43.1×`** |
+| **`arm4_repomap_file_binder`** *(whole-file `.kvb` + Binder)* | **`37/40` (`92.5%`)** | **`30/40` (`75.0%`)** | `0/40` | **`2,338`** | **`11,824`** | `0.1204` | **`261,165`** | **`35.8×`** |
+| **`arm6_repomap_ast`** *(AST-split `.kvb` + Binder)* | `37/40` (`92.5%`) | `28/40` (`70.0%`) | `0/40` | `3,908` | `20,801` | `0.0784` | `303,670` | `41.7×` |
+
+**Key RepoQA Takeaways (Directly Validating Engine Laws #2 & #3):**
+- **Zero `64k` cutoffs across all `160` arm-question evaluations (`0/160`)!**
+- **Back Join-Table Binder + Repo-Map (`arm4`) lifted strict full-path attribution by `+42.5 pts` (`32.5% → 75.0%`, `13/40 → 30/40`) and exact function retrieval `+10 pts` (`82.5% → 92.5%`, `33/40 → 37/40`) while cutting `MeanGen` from `3,087 → 2,338`**, at **`35.8×` faster prefill** than Native!
+- **Whole-file bricks (`arm4`) beat AST-split bricks (`arm6`)** on strict path (`30/40` vs `28/40`), `MeanGen` (`2,338` vs `3,908`), and `MaxGen` (`11,824` vs `20,801`), confirming **Engine Law #2**.
+- The remaining `75% vs 100%` strict-path gap and `3.1×` `MeanGen` tax on heavily overlapping multi-file repos is the exact regime solved by **KVLink L1 Checkpointed Resident Patch** (Stage 4B).

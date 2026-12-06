@@ -110,4 +110,46 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Next Up — Stage 4B (L1 Checkpointed Resident Patch vs. Modular `.kvb` Hybrid Showdown on GPU 1)
+## Stage 4B — L1 Checkpointed Resident Patch vs. Modular `.kvb` vs. Native (`GPU 1`, `45.4k` Overlapping HQ×KVLink Repo + Engine Law #6!)
+**Receipts:** [stage4b_before_law6_receipt.json](../experiments/results/stage4b_before_law6_receipt.json) · [stage4b_resident_vs_modular_scoreboard.json](../experiments/results/stage4b_resident_vs_modular_scoreboard.json) (`2026-12-06 02:49 EST`, `10` real heavily-overlapping Python files + live variable-length GROW `+67t` on Slot 3 + SHRINK `-81t` & deleted canary on Slot 7 + `dpo_v4_nomoe` Skeptic LoRA audit)
+
+| Arm | Strict (`10Q`) | File Prov (`7Q`) | Grow (`+67t`) | Shrink Canary (`-81t`) | LoRA Audit | Stale Leaks | Patch ms | Query PF/Link ms | **Total Wall s** | **MeanGen** | MaxGen | `64k` Cutoffs | Gate-1 Bit-Exact |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`R0_native_turn_tape`** *(append-only baseline)* | `10/10` | `7/7` | YES | YES | YES | `0` | — | `61,464.7` (`1.0×`) | `99.7 s` (`1.0×`) | `437.3` | `995` | `0` | — |
+| `R1_kvlink_modular_kvb` *(BEFORE `llama_synchronize` fix)* | `4/10` | `6/7` | NO | NO | NO | `0` | `1,090.4` | `969.0` (`63.4×`) | `811.4 s` | `8,053.4` | `65,536` | `1` *(q02 loop)* | **YES** |
+| **`R1_kvlink_modular_kvb_syncfix`** *(**AFTER 1-line `llama_synchronize` fix!!**)* | **`9/10` (`+50 pts!`)** | **`7/7` (`100%`!)** | **YES** | NO* (`0` leaks) | **YES** | **`0`** | **`1,060.1`** | **`1,187.7` (`51.8×`!)** | **`56.0 s` (`1.78×` FASTER WALL!)** | **`572.9` (`14.1×` shorter!)** | **`2,221`** | **`0`** | **YES** |
+| `R2_kvlink_resident_patch` *(before Law #6: stale `T0` map)* | `8/10` | `7/7` | YES | YES | NO* | `0` | `1,055.9` | `805.1` (`76.3×`) | `51.0 s` (`1.95×`) | `421.4` | `947` | `0` | **YES** (`0x204156d31bf8219a`) |
+| **`R2_kvlink_resident_patch_law6`** *(**Engine Law #6: patchable Slot-0 Repo-Map!**)* | **`10/10` (`100%`!)** | **`7/7` (`100%`)** | **YES** | **YES** | **YES** | **`0`** | **`1,181.2`** | **`740.6` (`83.0×`!!)** | **`39.6 s` (`2.52×` FASTER WALL!)** | **`290.9` (`1.50×` SHORTER!)** | **`661`** | **`0`** | **YES** (`0xd0391323e049f8b4`) |
+
+**Historic Stage 4B Breakthrough (**Engine Law #6** + **1-Line `llama_synchronize` CUDA Stream Race Fix**!):**
+- **Root-Cause Catch of the Night (`llama_synchronize(writer_ctx)`):** Byte-diffing sequential `.kvb` files exposed an async Blackwell CUDA stream race where `llama_kv_brick_snapshot_live_range` ran before layers `L31, L35, L39` (`m = 7..9`) finished computing — leaving `L3..L27` `0/351k` diff while copying the **previous brick's** `L31..L39` KV+Indexer tensors (`345k/351k` diff!) into the next `.kvb` brick! Adding `llama_synchronize(writer_ctx)` made sequential `.kvb` extraction **100% bit-exact SHA-256 across all 12.03 MB** and skyrocketed `R1_kvlink_modular_kvb` from **`4/10 (811.4 s, MeanGen=8,053, 1 cutoff) → 9/10 (56.0 s, 7/7 strict file provenance, MeanGen=572.9, 0 cutoffs, 1.78× faster wall time than Native!)`**!
+  - *(Action item for GPU 0 after its current sweep ends: add `llama_synchronize(ctx)` inside `llama_kv_brick_snapshot_live_range` / `kv-bricks-codebench.cpp` line 336 — likely explains much of RepoQA's `75%` strict-path & `3×` `MeanGen` gap!)*
+- **Engine Law #6 (`Never Freeze Mutable Symbol Maps in T0`):** Moving `__repo_map__` out of immutable `system_text` into patchable **Slot 0** (`+256` slack, `95 ms` patch) lifted L1 Resident Patch to **`10/10` (`100%`)**, **`83.0×` faster query prefill (`36.5–50.1 ms` TTFT)**, **`1.50×` SHORTER `MeanGen` than Native (`290.9` vs `437.3`)**, **`2.52×` faster total end-to-end wall time (`39.6 s` vs `99.7 s`)**, `0` stale leaks, `0` cutoffs, and bit-exact Gate-1 KV hash invariance across the `dpo_v4_nomoe` LoRA swap!
+
+---
+
+## Stage 5B — `WorkspaceFileWatcher` Auto-Recompile + `O(1)` Multi-Branch Forking (`GPU 1`)
+**Receipt:** [stage5b_multibranch_watcher_receipt.json](../experiments/results/stage5b_multibranch_watcher_receipt.json) (`2026-12-06 03:06 EST`, `kvlink/watcher.py` + `exp10_multibranch_fork_proof.py` after `llama_synchronize` fix)
+
+| Metric | Result | Notes |
+| :--- | :---: | :--- |
+| **`WorkspaceFileWatcher` On-Disk Edit Sync** | **PASS (`100%`)** | Auto-recompiled ONLY dirty `code:policy_engine.py` (`139.5 ms`), reused `6/6` static files (`0` recompiled), routed `< 256t` `hot_flags.py` to `S2` Inline Tail (Engine Law #5) |
+| **`O(1)` Multi-Branch Forking (`Branch A ↔ Branch B`)** | **`5/6` PASS · `0` Cross-Branch Leaks** | `6/6` shared static repo `.kvb` bricks (`0` duplicate prefills!), `109–139 ms` `O(diff)` branch compile, **`62.0 ms`** mean branch-switch link time, `26.3 s` total wall (`MeanGen = 595.7`, `MaxGen = 1,627`, `0` cutoffs) |
+| **Role-Swapped LoRA + Gate-1 Bit-Exact** | **PASS (`2/2` LoRA turns)** | `T5_branchA_lora` & `T6_branchB_lora` both exact (`192`/`330` tok); `writer_hash_init == writer_hash_final == 0x9f8daf82b3011d1d` |
+
+---
+
+## Stage 5C — `kvlink/server.py v0.3` OpenAI `/v1/chat/completions` + 15-Turn Live Coding-Agent Marathon (`GPU 1`, `40.7k` Repo)
+**Receipt:** [stage5c_15turn_http_marathon_receipt.json](../experiments/results/stage5c_15turn_http_marathon_receipt.json) (`2026-12-06 03:17 EST`, `POST /v1/chat/completions` + `POST /kvlink/resident/{open,patch}` over HTTP `127.0.0.1:18096`)
+
+| Metric | Result | Notes |
+| :--- | :---: | :--- |
+| **Executable `pytest` Waves (`3` evolving specs)** | **`3/3` (`100%`, ALL 1-shotted!)** | Wave 1 (`ORBIT_ALPHA_101`), Wave 2 (`SOLAR_BETA_202`), Wave 3 (`ZENITH_GAMMA_303`) all applied to disk, verified via `python3 -B`, and patched in-place into L1 Resident KV |
+| **15-Turn Accuracy & Stale Hygiene** | **`13/15` PASS · `0` Stale Leaks** | `T09..T15` = `7/7` straight perfection (incl. `T12` & `T13` `dpo_v4_nomoe` Skeptic LoRA audits + post-LoRA base turns); `2` turns (`T03`, `T08`) emitted Qwen4 native `<tool_call>` instead of JSON |
+| **Live HTTP Latency (`40,740` tok)** | **`49.2 ms` mean base TTFT** | `open = 6.14 s` (once), `5` live multi-file patches = `1,208 ms` total, **all `15` turns TTFT = `1,063 ms` total (`~79×` faster than `15 × 5.6 s` Native prefill!)** |
+| **Total 15-Turn End-to-End Wall Time** | **`59.7 s` (`MeanGen = 346.3`)** | Full 15-turn session + initial open + 5 live patches + 3 live `pytest` runs (`MaxGen = 1,353`, **`0` `64k` cutoffs**) |
+| **Safety & Standing Order Gates** | **ALL PASS** | HTTP `400` hard-floor guard (`max_tokens < 65536` rejected), **Gate-1 bit-exact `resident_hash = 0x634cb28dbaf6703a`** before & after LoRA turns |
+
+---
+
+## Stage 6 (`124k` Crown-Jewel 3-Way Showdown: L1 Resident Law #6 vs. Sync-Fixed Modular `.kvb` vs. Native `124k`) — Running Live on GPU 1 Now

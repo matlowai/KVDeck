@@ -1,0 +1,250 @@
+{
+  "benchmark": "stage5b_multibranch_watcher_proof",
+  "timestamp": "2026-12-06T03:06:38-0500",
+  "hard_min_max_new": 65536,
+  "watcher_ok": true,
+  "watcher_init_sync": {
+    "events": [
+      {
+        "rel": "hot_flags.py",
+        "kind": "created",
+        "ast_changed": true
+      },
+      {
+        "rel": "policy_engine.py",
+        "kind": "created",
+        "ast_changed": true
+      },
+      {
+        "rel": "hq/overnight_runner.py",
+        "kind": "created",
+        "ast_changed": true
+      },
+      {
+        "rel": "hq/overnight_watchdog.py",
+        "kind": "created",
+        "ast_changed": true
+      },
+      {
+        "rel": "hq/slot_broker.py",
+        "kind": "created",
+        "ast_changed": true
+      },
+      {
+        "rel": "kvlink/client.py",
+        "kind": "created",
+        "ast_changed": true
+      },
+      {
+        "rel": "kvlink/ecs.py",
+        "kind": "created",
+        "ast_changed": true
+      },
+      {
+        "rel": "kvlink/server.py",
+        "kind": "created",
+        "ast_changed": true
+      }
+    ],
+    "compiled": [
+      {
+        "entity": "code:hq/overnight_runner.py",
+        "brick_id": "code:hq/overnight_runner.py@r3_217736",
+        "tokens": 3471,
+        "compile_ms": 453.926469,
+        "compile_tok_s": 7646.612914304409
+      },
+      {
+        "entity": "code:hq/overnight_watchdog.py",
+        "brick_id": "code:hq/overnight_watchdog.py@r4_3323d1",
+        "tokens": 2207,
+        "compile_ms": 331.860218,
+        "compile_tok_s": 6650.390376107088
+      },
+      {
+        "entity": "code:hq/slot_broker.py",
+        "brick_id": "code:hq/slot_broker.py@r5_960e35",
+        "tokens": 4295,
+        "compile_ms": 564.966588,
+        "compile_tok_s": 7602.219478508347
+      },
+      {
+        "entity": "code:kvlink/client.py",
+        "brick_id": "code:kvlink/client.py@r6_9230da",
+        "tokens": 2109,
+        "compile_ms": 298.631305,
+        "compile_tok_s": 7062.220084394702
+      },
+      {
+        "entity": "code:kvlink/ecs.py",
+        "brick_id": "code:kvlink/ecs.py@r7_2c6bf9",
+        "tokens": 2237,
+        "compile_ms": 323.303295,
+        "compile_tok_s": 6919.199508931699
+      },
+      {
+        "entity": "code:kvlink/server.py",
+        "brick_id": "code:kvlink/server.py@r8_82e886",
+        "tokens": 2806,
+        "compile_ms": 384.619919,
+        "compile_tok_s": 7295.513990267364
+      },
+      {
+        "entity": "code:policy_engine.py",
+        "brick_id": "code:policy_engine.py@r2_2805be",
+        "tokens": 653,
+        "compile_ms": 144.213572,
+        "compile_tok_s": 4528.006559604529
+      }
+    ],
+    "reused": [],
+    "inline_skipped": [
+      "code:hot_flags.py"
+    ],
+    "compile_ms": 2501.5,
+    "writer_hash": "0x9f8daf82b3011d1d"
+  },
+  "watcher_edit_sync": {
+    "events": [
+      {
+        "rel": "hot_flags.py",
+        "kind": "modified",
+        "ast_changed": false
+      },
+      {
+        "rel": "policy_engine.py",
+        "kind": "modified",
+        "ast_changed": false
+      }
+    ],
+    "compiled": [
+      {
+        "entity": "code:policy_engine.py",
+        "brick_id": "code:policy_engine.py@r10_622e55",
+        "tokens": 662,
+        "compile_ms": 139.52997,
+        "compile_tok_s": 4744.500410915304
+      }
+    ],
+    "reused": [
+      "code:hq/overnight_runner.py",
+      "code:hq/overnight_watchdog.py",
+      "code:hq/slot_broker.py",
+      "code:kvlink/client.py",
+      "code:kvlink/ecs.py",
+      "code:kvlink/server.py"
+    ],
+    "inline_skipped": [
+      "code:hot_flags.py"
+    ],
+    "compile_ms": 139.5,
+    "writer_hash": "0x9f8daf82b3011d1d"
+  },
+  "shared_bricks_count": 6,
+  "shared_bricks_recompiled_on_fork": 0,
+  "branch_a_compile_ms": 109.0,
+  "branch_b_compile_ms": 139.2,
+  "preload_lora_ms": 12.0,
+  "turns_passed": "5/6",
+  "total_cross_branch_leaks": 0,
+  "mean_switch_asm_ms": 62.0,
+  "mean_gen": 595.7,
+  "max_gen": 1627,
+  "cutoffs": 0,
+  "gate1_writer_hash_bit_exact": true,
+  "writer_hash_init": "0x9f8daf82b3011d1d",
+  "writer_hash_final": "0x9f8daf82b3011d1d",
+  "total_wall_s": 26.3,
+  "turns": [
+    {
+      "id": "T1_branchA_base",
+      "branch": "A",
+      "lora": false,
+      "passed": true,
+      "cross_branch_leaks": [],
+      "linked_tokens": 18609,
+      "asm_ms": 63.4,
+      "ttft_ms": 60.0,
+      "gen_tokens": 413,
+      "closed_think": true,
+      "cutoff": false,
+      "writer_hash": "0x9f8daf82b3011d1d",
+      "final_ans": "```json\n{\"branch_codename\": \"HYPERION_A_701\", \"max_batch_slots\": 128, \"allow_overcommit\": true, \"vram_reserve_gb\": 6.0}\n```"
+    },
+    {
+      "id": "T2_branchB_base",
+      "branch": "B",
+      "lora": false,
+      "passed": true,
+      "cross_branch_leaks": [],
+      "linked_tokens": 18610,
+      "asm_ms": 62.7,
+      "ttft_ms": 71.3,
+      "gen_tokens": 381,
+      "closed_think": true,
+      "cutoff": false,
+      "writer_hash": "0x9f8daf82b3011d1d",
+      "final_ans": "```json\n{\"branch_codename\": \"AEGIS_B_909\", \"max_batch_slots\": 16, \"allow_overcommit\": false, \"vram_reserve_gb\": 6.0}\n```"
+    },
+    {
+      "id": "T3_branchA_eval",
+      "branch": "A",
+      "lora": false,
+      "passed": true,
+      "cross_branch_leaks": [],
+      "linked_tokens": 18609,
+      "asm_ms": 62.0,
+      "ttft_ms": 52.8,
+      "gen_tokens": 631,
+      "closed_think": true,
+      "cutoff": false,
+      "writer_hash": "0x9f8daf82b3011d1d",
+      "final_ans": "{\n  \"branch_codename\": \"HYPERION_A_701\",\n  \"admitted_for_140_slots\": \"YES\",\n  \"quota_policy_mode\": \"throughput_burst\"\n}"
+    },
+    {
+      "id": "T4_branchB_eval",
+      "branch": "B",
+      "lora": false,
+      "passed": false,
+      "cross_branch_leaks": [],
+      "linked_tokens": 18610,
+      "asm_ms": 61.6,
+      "ttft_ms": 53.1,
+      "gen_tokens": 1627,
+      "closed_think": true,
+      "cutoff": false,
+      "writer_hash": "0x9f8daf82b3011d1d",
+      "final_ans": "```json\n{\n  \"branch_codename\": \"unknown\",\n  \"admitted_for_20_slots\": \"YES\",\n  \"quota_policy_mode\": \"unknown\"\n}\n```"
+    },
+    {
+      "id": "T5_branchA_lora",
+      "branch": "A",
+      "lora": true,
+      "passed": true,
+      "cross_branch_leaks": [],
+      "linked_tokens": 18609,
+      "asm_ms": 60.9,
+      "ttft_ms": 365.5,
+      "gen_tokens": 192,
+      "closed_think": true,
+      "cutoff": false,
+      "writer_hash": "0x9f8daf82b3011d1d",
+      "final_ans": "{\"branch_codename\": \"HYPERION_A_701\", \"heartbeat_grace_seconds\": 15, \"watcher_flag\": \"flag_v2_live_saved\"}"
+    },
+    {
+      "id": "T6_branchB_lora",
+      "branch": "B",
+      "lora": true,
+      "passed": true,
+      "cross_branch_leaks": [],
+      "linked_tokens": 18610,
+      "asm_ms": 61.2,
+      "ttft_ms": 83.8,
+      "gen_tokens": 330,
+      "closed_think": true,
+      "cutoff": false,
+      "writer_hash": "0x9f8daf82b3011d1d",
+      "final_ans": "{\"branch_codename\": \"AEGIS_B_909\", \"heartbeat_grace_seconds\": 45, \"watcher_flag\": \"flag_v2_live_saved\"}"
+    }
+  ]
+}

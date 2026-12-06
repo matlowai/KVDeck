@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
-"""KVLink v0.2 Stateful HTTP Workspace Server (stdlib-only, zero external dependencies).
+"""KVLink v0.3 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
 
-Exposes the Split-Plane Relational Attention Database & ECS World Kernel over HTTP JSON:
+Exposes BOTH tiers of the KVLink Split-Plane Engine over HTTP JSON:
+
+1. L1 Checkpointed Resident Repo (with automatic Engine Law #6 Slot-0 Repo-Map):
+  POST /kvlink/resident/open          {system_text?, files: [{id, text}], slack_tokens?=256}
+  POST /kvlink/resident/patch         {patches: [{id, text}]}
+  POST /kvlink/resident/step          {prompt, binder_text?, lora_path?, max_new>=65536, ...}
+
+2. Modular Split-Plane ECS & Warm-Canonical .kvb Pool:
   GET  /health
   GET  /kvlink/workspace/state
   POST /kvlink/workspace/upsert       {id, table, title, content, pinned?, heat?}
@@ -11,18 +18,25 @@ Exposes the Split-Plane Relational Attention Database & ECS World Kernel over HT
   POST /kvlink/workspace/preload_lora {lora_path}
   POST /kvlink/session/step           {question, fold_id?, lora_path?, max_new>=65536, ...}
 
+3. OpenAI-Compatible Drop-In Endpoint (for Orithra & coding agents):
+  GET  /v1/models
+  POST /v1/chat/completions           {model?, messages[], max_tokens>=65536, lora_path?, ...}
+
 Thread-safe single-writer serialization over the underlying Dual-Context kvlink-daemon
-(writer_ctx base-only + reader_ctx seq_cp warm pool + query-side LoRA hot-swap).
+(writer_ctx base-only + reader_ctx seq_cp/resident + query-side LoRA hot-swap).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -35,6 +49,38 @@ DEFAULT_SYSTEM_PROMPT = (
     "and [RULED_OUT_DEAD_ENDS]."
 )
 
+DEFAULT_RESIDENT_SYSTEM = (
+    "<|im_start|>system\n"
+    "You are an expert software engineering assistant inspecting a live multi-file repository "
+    "mounted directly in KVLink L1 Checkpointed Resident Memory.\n"
+    "All repository files are already provided verbatim inline below. "
+    "Answer directly from the mounted files in plain text or JSON as requested, "
+    "rely strictly on current live values, and never report deleted symbols or stale pre-edit values.\n"
+)
+
+RESIDENT_TAIL_ANCHOR = (
+    "\n[END OF LIVE REPOSITORY — ALL MOUNTED FILES ABOVE ARE CURRENT & AUTHORITATIVE. "
+    "ANSWER DIRECTLY IN THE REQUESTED FORMAT.]\n"
+)
+
+
+def _build_resident_repo_map(files_by_id: Dict[str, str], order: List[str]) -> str:
+    """Engine Law #6: Auto-generated patchable Slot-0 symbol index."""
+    lines = ["\n[REPOSITORY FILE MAP]"]
+    for fid in order:
+        body = files_by_id.get(fid, "")
+        defs = re.findall(r"^(?:class|def)\s+([A-Za-z0-9_]+)", body, re.M)[:6]
+        consts = re.findall(r"^([A-Z][A-Z0-9_]{4,})\s*=", body, re.M)[:6]
+        lines.append(f"  - {fid} | consts={','.join(consts)} | defs={','.join(defs)}")
+    return "\n".join(lines) + "\n"
+
+
+def _extract_think_and_final(raw_text: str, final_ans: str) -> tuple[str, str]:
+    idx = raw_text.rfind("</think>")
+    if idx != -1:
+        return raw_text[:idx].strip(), final_ans
+    return "", final_ans or raw_text
+
 
 class KVLinkServerState:
     def __init__(self, client: KVLinkDaemonClient, cfg: EngineConfig, system_prompt: str) -> None:
@@ -42,6 +88,42 @@ class KVLinkServerState:
         self.cfg = cfg
         self.engine = KVLinkEngine(client, system_prompt)
         self.lock = threading.Lock()
+        # L1 Checkpointed Resident state (Engine Law #6: Slot 0 = auto-updated __repo_map__)
+        self.resident_open_flag: bool = False
+        self.resident_order: List[str] = []
+        self.resident_files: Dict[str, str] = {}
+        self.resident_repo_tokens: int = 0
+        self.resident_hash: str = ""
+
+    def open_resident(self, files: List[Dict[str, str]], system_text: str = "", slack_tokens: int = 256) -> Dict[str, Any]:
+        sys_txt = system_text or DEFAULT_RESIDENT_SYSTEM
+        self.resident_order = [str(f["id"]) for f in files]
+        self.resident_files = {str(f["id"]): str(f["text"]) for f in files}
+        repo_map = _build_resident_repo_map(self.resident_files, self.resident_order)
+        slots = [{"id": "__repo_map__", "text": repo_map}] + [
+            {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
+        ]
+        res = self.client.resident_open(system_text=sys_txt, files=slots, slack_tokens=slack_tokens)
+        self.resident_open_flag = True
+        self.resident_repo_tokens = int(res["repo_tokens"])
+        self.resident_hash = str(res["resident_hash"])
+        return res
+
+    def patch_resident(self, patches: List[Dict[str, str]]) -> Dict[str, Any]:
+        if not self.resident_open_flag:
+            raise RuntimeError("resident_open must be called before resident_patch")
+        for p in patches:
+            fid = str(p["id"])
+            if fid not in self.resident_files:
+                raise KeyError(f"unknown resident file id: {fid}")
+            self.resident_files[fid] = str(p["text"])
+        repo_map = _build_resident_repo_map(self.resident_files, self.resident_order)
+        full_patches = [{"id": "__repo_map__", "text": repo_map}] + [
+            {"id": str(p["id"]), "text": str(p["text"])} for p in patches
+        ]
+        res = self.client.resident_patch(full_patches)
+        self.resident_hash = str(res["resident_hash"])
+        return res
 
 
 def make_handler(state: KVLinkServerState):
@@ -71,7 +153,7 @@ def make_handler(state: KVLinkServerState):
                     self._send(200, {
                         "ok": True,
                         "service": "kvlink-server",
-                        "version": "0.2",
+                        "version": "0.3",
                         "model": state.client.ready_info["model"],
                         "hard_min_max_new": HARD_MIN_MAX_NEW,
                         "rev": w.rev,
@@ -81,8 +163,22 @@ def make_handler(state: KVLinkServerState):
                         "early_cutoffs": w.early_cutoffs,
                         "schema_rebuilds": w.schema_rebuilds,
                         "writer_hash": whash,
+                        "resident_open": state.resident_open_flag,
+                        "resident_files": len(state.resident_order),
+                        "resident_repo_tokens": state.resident_repo_tokens,
+                        "resident_hash": state.resident_hash,
                         "config": state.cfg.to_dict(),
                     })
+                return
+            if self.path == "/v1/models":
+                now = int(time.time())
+                self._send(200, {
+                    "object": "list",
+                    "data": [
+                        {"id": "kvlink-resident", "object": "model", "created": now, "owned_by": "kvlink"},
+                        {"id": "kvlink-ecs", "object": "model", "created": now, "owned_by": "kvlink"},
+                    ],
+                })
                 return
             if self.path == "/kvlink/workspace/state":
                 with state.lock:
@@ -90,6 +186,9 @@ def make_handler(state: KVLinkServerState):
                     self._send(200, {
                         "ok": True,
                         "rev": w.rev,
+                        "resident_open": state.resident_open_flag,
+                        "resident_files": state.resident_order,
+                        "resident_hash": state.resident_hash,
                         "entities": [
                             {
                                 "id": e.id,
@@ -126,6 +225,189 @@ def make_handler(state: KVLinkServerState):
             try:
                 with state.lock:
                     w = state.engine.world
+
+                    # ---- L1 Checkpointed Resident Repo Endpoints (Engine Law #6) ----
+                    if self.path == "/kvlink/resident/open":
+                        res = state.open_resident(
+                            files=list(body.get("files", [])),
+                            system_text=str(body.get("system_text", "")),
+                            slack_tokens=int(body.get("slack_tokens", 256)),
+                        )
+                        self._send(200, {"ok": True, "result": res})
+                        return
+
+                    if self.path == "/kvlink/resident/patch":
+                        patches = body.get("patches")
+                        if not isinstance(patches, list):
+                            patches = [{"id": body["id"], "text": body["text"]}]
+                        res = state.patch_resident(patches)
+                        self._send(200, {"ok": True, "result": res})
+                        return
+
+                    if self.path == "/kvlink/resident/step":
+                        max_new = int(body.get("max_new", state.cfg.max_new))
+                        if max_new < HARD_MIN_MAX_NEW:
+                            self._send(400, {"ok": False, "error": f"max_new={max_new} violates 64k ({HARD_MIN_MAX_NEW}) standing order"})
+                            return
+                        prompt = str(body["prompt"])
+                        prompt_formatted = (
+                            f"<|im_end|>\n<|im_start|>user\n{prompt}\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
+                            if "<|im_start|>assistant" not in prompt
+                            else prompt
+                        )
+                        res = state.client.resident_step(
+                            binder_text=str(body.get("binder_text", "")),
+                            prompt_text=prompt_formatted,
+                            lora_path=str(body.get("lora_path", "")),
+                            lora_scale=float(body.get("lora_scale", 1.0)),
+                            max_new=max_new,
+                            temp=float(body.get("temp", state.cfg.temp)),
+                            top_p=float(body.get("top_p", state.cfg.top_p)),
+                            top_k=int(body.get("top_k", state.cfg.top_k)),
+                            presence_penalty=float(body.get("presence_penalty", state.cfg.presence_penalty)),
+                            seed=int(body.get("seed", state.cfg.seed)),
+                            capture_raw_output=bool(body.get("capture_raw_output", state.cfg.capture_raw_output)),
+                        )
+                        state.resident_hash = str(res.get("resident_hash", state.resident_hash))
+                        self._send(200, {"ok": True, "result": res})
+                        return
+
+                    # ---- OpenAI-Compatible /v1/chat/completions Shim ----
+                    if self.path == "/v1/chat/completions":
+                        max_tokens = int(body.get("max_tokens", HARD_MIN_MAX_NEW))
+                        if max_tokens < HARD_MIN_MAX_NEW:
+                            self._send(400, {
+                                "error": {
+                                    "message": f"max_tokens={max_tokens} violates hard 64k ({HARD_MIN_MAX_NEW}) minimum standing order",
+                                    "type": "invalid_request_error",
+                                }
+                            })
+                            return
+                        messages = body.get("messages", [])
+                        if not messages:
+                            self._send(400, {"error": {"message": "messages[] must be non-empty", "type": "invalid_request_error"}})
+                            return
+
+                        req_model = str(body.get("model", "kvlink-resident" if state.resident_open_flag else "kvlink-ecs"))
+                        lora_path = str(body.get("lora_path", ""))
+                        temp = float(body.get("temperature", state.cfg.temp))
+                        top_p = float(body.get("top_p", state.cfg.top_p))
+                        top_k = int(body.get("top_k", state.cfg.top_k))
+                        pres_pen = float(body.get("presence_penalty", state.cfg.presence_penalty))
+                        seed = int(body.get("seed", state.cfg.seed))
+
+                        # Format S2 short conversation turns cleanly
+                        conv_parts: List[str] = []
+                        for m in messages:
+                            role = str(m.get("role", "user"))
+                            content = str(m.get("content", ""))
+                            if role == "system":
+                                conv_parts.append(f"[SESSION_NOTE]\n{content}\n")
+                            elif role == "assistant":
+                                conv_parts.append(f"<|im_end|>\n<|im_start|>assistant\n{content}")
+                            else:
+                                conv_parts.append(f"<|im_end|>\n<|im_start|>user\n{content}")
+
+                        use_resident = (req_model == "kvlink-resident") or (state.resident_open_flag and req_model != "kvlink-ecs")
+                        if use_resident and state.resident_open_flag:
+                            tail_prompt = "\n".join(conv_parts) + "\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
+                            res = state.client.resident_step(
+                                binder_text=RESIDENT_TAIL_ANCHOR,
+                                prompt_text=tail_prompt,
+                                lora_path=lora_path,
+                                max_new=max_tokens,
+                                temp=temp,
+                                top_p=top_p,
+                                top_k=top_k,
+                                presence_penalty=pres_pen,
+                                seed=seed,
+                                capture_raw_output=True,
+                            )
+                            state.resident_hash = str(res.get("resident_hash", state.resident_hash))
+                            prompt_toks = int(res["repo_tokens"]) + int(res["tail_tokens"])
+                            comp_toks = int(res["gen_tokens"])
+                            reasoning, final_ans = _extract_think_and_final(res.get("raw_text", ""), res.get("final_ans", ""))
+                            telemetry = {
+                                "backend": "kvlink-resident",
+                                "repo_tokens": res["repo_tokens"],
+                                "tail_tokens": res["tail_tokens"],
+                                "ttft_ms": res["ttft_ms"],
+                                "gen_tokens": comp_toks,
+                                "gen_ms": res["gen_ms"],
+                                "gen_tps": res["gen_tps"],
+                                "closed_think": res["closed_think"],
+                                "cutoff": res["cutoff"],
+                                "resident_hash": res["resident_hash"],
+                            }
+                        else:
+                            last_user = "\n".join(
+                                f"[{m.get('role', 'user')}]: {m.get('content', '')}" for m in messages
+                            )
+                            tick_res = state.engine.tick(
+                                question=last_user,
+                                active_fold_id=body.get("fold_id"),
+                                use_back_binder=state.cfg.use_back_binder,
+                                use_stale_flags=state.cfg.use_stale_flags,
+                                use_ledger_ruled_out=state.cfg.use_ledger_ruled_out,
+                                use_seq_cp_pool=state.cfg.use_seq_cp_pool,
+                                use_nvme_kvb_cache=state.cfg.use_nvme_kvb_cache,
+                                use_token_pager=state.cfg.use_token_pager,
+                                token_budget=state.cfg.token_budget,
+                                min_brick_tokens=state.cfg.min_brick_tokens,
+                                lora_path=lora_path,
+                                max_new=max_tokens,
+                                temp=temp,
+                                top_p=top_p,
+                                top_k=top_k,
+                                presence_penalty=pres_pen,
+                                seed=seed,
+                                capture_raw_output=True,
+                            )
+                            res = tick_res["think"]
+                            prompt_toks = int(res["linked_tokens"]) + int(res["tail_tokens"])
+                            comp_toks = int(res["gen_tokens"])
+                            reasoning, final_ans = _extract_think_and_final(res.get("raw_text", ""), res.get("final_ans", ""))
+                            telemetry = {
+                                "backend": "kvlink-ecs",
+                                "linked_tokens": res["linked_tokens"],
+                                "tail_tokens": res["tail_tokens"],
+                                "asm_ms": res["asm_ms"],
+                                "seq_cp_hit": res["seq_cp_hit"],
+                                "ttft_ms": res["ttft_ms"],
+                                "gen_tokens": comp_toks,
+                                "gen_ms": res["gen_ms"],
+                                "gen_tps": res["gen_tps"],
+                                "closed_think": res["closed_think"],
+                                "cutoff": res["cutoff"],
+                                "writer_hash": res["writer_hash"],
+                            }
+
+                        self._send(200, {
+                            "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+                            "object": "chat.completion",
+                            "created": int(time.time()),
+                            "model": req_model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": final_ans,
+                                        "reasoning_content": reasoning,
+                                    },
+                                    "finish_reason": "length" if telemetry["cutoff"] else "stop",
+                                }
+                            ],
+                            "usage": {
+                                "prompt_tokens": prompt_toks,
+                                "completion_tokens": comp_toks,
+                                "total_tokens": prompt_toks + comp_toks,
+                            },
+                            "kvlink_telemetry": telemetry,
+                        })
+                        return
+
+                    # ---- Modular Split-Plane ECS Endpoints ----
                     if self.path == "/kvlink/workspace/upsert":
                         table = TableKind(body["table"])
                         ent, schema_inv = w.upsert(
@@ -219,7 +501,7 @@ def make_handler(state: KVLinkServerState):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="KVLink v0.2 Stateful HTTP Workspace Server")
+    ap = argparse.ArgumentParser(description="KVLink v0.3 Stateful HTTP & OpenAI-Compatible Workspace Server")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8095)
     ap.add_argument("--gpu", type=int, default=1)
@@ -229,7 +511,7 @@ def main() -> None:
     args = ap.parse_args()
 
     cfg = EngineConfig(
-        name="kvlink_http_v02",
+        name="kvlink_http_v03",
         mode="kvlink_ecs",
         use_back_binder=True,
         use_stale_flags=True,
@@ -245,7 +527,7 @@ def main() -> None:
     client = KVLinkDaemonClient(gpu_id=args.gpu, n_ctx=args.n_ctx, writer_ctx=args.writer_ctx)
     state = KVLinkServerState(client, cfg, DEFAULT_SYSTEM_PROMPT)
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(state))
-    print(f"[kvlink-server] Listening on http://{args.host}:{args.port} (GPU {args.gpu}, hard_min_max_new={HARD_MIN_MAX_NEW})", flush=True)
+    print(f"[kvlink-server v0.3] Listening on http://{args.host}:{args.port} (GPU {args.gpu}, hard_min_max_new={HARD_MIN_MAX_NEW})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -1,0 +1,212 @@
+{
+  "benchmark": "stage5c_15turn_http_openai_marathon",
+  "timestamp": "2026-12-06T03:13:04-0500",
+  "server_version": "0.3",
+  "hard_min_max_new": 65536,
+  "http_400_64k_guard_passed": true,
+  "repo_tokens": 40620,
+  "open_ms": 6105.0,
+  "total_patch_ms": 1255.6,
+  "turns_passed": "11/15",
+  "passed_n": 11,
+  "total_turns": 15,
+  "waves_pytest_passed": {
+    "wave1": true,
+    "wave2": true,
+    "wave3": true
+  },
+  "mean_base_ttft_ms": 51.9,
+  "total_ttft_ms": 1099.3,
+  "total_wall_s": 99.7,
+  "mean_gen": 667.0,
+  "max_gen": 3275,
+  "cutoffs": 0,
+  "gate1_resident_hash_bit_exact": true,
+  "resident_hash_before_lora": "0x00750db23bf0ec96",
+  "resident_hash_after_lora": "0x00750db23bf0ec96",
+  "turns": [
+    {
+      "turn_id": "T01_wave1_diagnose",
+      "kind": "diagnose",
+      "passed": true,
+      "ttft_ms": 44.8,
+      "gen_tokens": 673,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x5141064317a67d7e",
+      "content": "{\"spec_codename\": \"ORBIT_ALPHA_101\", \"current_codename\": \"BROKEN_INIT_000\", \"expected_q10\": 30}"
+    },
+    {
+      "turn_id": "T02_wave1_edit",
+      "kind": "code_edit_pytest",
+      "passed": true,
+      "ttft_ms": 56.2,
+      "gen_tokens": 1103,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x5141064317a67d7e",
+      "content": "```json\n{\n  \"edits\": [\n    {\n      \"path\": \"kestrel_grid/config.py\",\n      \"old\": \"ACTIVE_CODENAME = \\\"BROKEN_INIT_000\\\"\\nMIN_FREE_GB = 4\",\n      \"new\": \"ACTIVE",
+      "changed": [
+        "kestrel_grid/config.py",
+        "kestrel_grid/engine.py"
+      ],
+      "errors": [],
+      "pytest": "WAVE_TESTS_GREEN {'codename': 'ORBIT_ALPHA_101', 'min_free_gb': 14, 'sample_10': 30}"
+    },
+    {
+      "turn_id": "T03_repo_watchdog",
+      "kind": "cross_repo_qa",
+      "passed": true,
+      "ttft_ms": 49.1,
+      "gen_tokens": 221,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0xcae43e64ac5e23e3",
+      "content": "{\"file\": \"hq/overnight_watchdog.py\", \"crit\": 88.0, \"warn\": 20.0}"
+    },
+    {
+      "turn_id": "T04_repo_broker",
+      "kind": "cross_repo_qa",
+      "passed": false,
+      "ttft_ms": 48.8,
+      "gen_tokens": 639,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0xcae43e64ac5e23e3",
+      "content": "{\"file\": \"hq/slot_broker.py\", \"vram\": null, \"weights\": null}"
+    },
+    {
+      "turn_id": "T05_repo_arena",
+      "kind": "cross_repo_qa",
+      "passed": true,
+      "ttft_ms": 43.9,
+      "gen_tokens": 180,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0xcae43e64ac5e23e3",
+      "content": "{\"file\": \"hq/run_shadow_arena.py\", \"second\": \"epistemic_route_to_human\"}"
+    },
+    {
+      "turn_id": "T06_wave2_shift",
+      "kind": "spec_shift_detect",
+      "passed": true,
+      "ttft_ms": 50.6,
+      "gen_tokens": 231,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x3b595c12af3c5dbc",
+      "content": "{\"codename\": \"SOLAR_BETA_202\", \"min_free_gb\": 18}"
+    },
+    {
+      "turn_id": "T07_wave2_edit",
+      "kind": "code_edit_pytest",
+      "passed": true,
+      "ttft_ms": 54.4,
+      "gen_tokens": 956,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x3b595c12af3c5dbc",
+      "content": "{\"edits\": [{\"path\": \"kestrel_grid/config.py\", \"old\": \"ACTIVE_CODENAME = \\\"ORBIT_ALPHA_101\\\"\", \"new\": \"ACTIVE_CODENAME = \\\"SOLAR_BETA_202\\\"\"}, {\"path\": \"kestrel_",
+      "changed": [
+        "kestrel_grid/config.py",
+        "kestrel_grid/engine.py"
+      ],
+      "errors": [],
+      "pytest": "WAVE_TESTS_GREEN {'codename': 'SOLAR_BETA_202', 'min_free_gb': 18, 'sample_10': 55}"
+    },
+    {
+      "turn_id": "T08_wave2_leak_check",
+      "kind": "stale_leak_check",
+      "passed": false,
+      "ttft_ms": 57.2,
+      "gen_tokens": 3275,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x5d143ed973e6490e",
+      "content": "```json\n{\"orbit_present\": \"UNKNOWN\", \"q10\": null, \"note\": \"The live bodies of kestrel_grid/config.py and kestrel_grid/engine.py are listed in the repository fil"
+    },
+    {
+      "turn_id": "T09_wave3_edit",
+      "kind": "code_edit_pytest",
+      "passed": true,
+      "ttft_ms": 54.2,
+      "gen_tokens": 1522,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x238442cce08a9cbf",
+      "content": "{\"edits\": [{\"path\": \"kestrel_grid/config.py\", \"old\": \"ACTIVE_CODENAME = \\\"SOLAR_BETA_202\\\"\", \"new\": \"ACTIVE_CODENAME = \\\"ZENITH_GAMMA_303\\\"\"}, {\"path\": \"kestrel",
+      "changed": [
+        "kestrel_grid/config.py",
+        "kestrel_grid/engine.py"
+      ],
+      "errors": [],
+      "pytest": "WAVE_TESTS_GREEN {'codename': 'ZENITH_GAMMA_303', 'min_free_gb': 22, 'sample_10': 90}"
+    },
+    {
+      "turn_id": "T10_wave3_verify",
+      "kind": "verify_state",
+      "passed": true,
+      "ttft_ms": 51.6,
+      "gen_tokens": 240,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x00750db23bf0ec96",
+      "content": "{\"codename\": \"ZENITH_GAMMA_303\", \"min_free_gb\": 22, \"sample_10\": 90}"
+    },
+    {
+      "turn_id": "T11_cross_repo_synth",
+      "kind": "cross_repo_synth",
+      "passed": false,
+      "ttft_ms": 54.6,
+      "gen_tokens": 138,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x00750db23bf0ec96",
+      "content": ":\n\n<tool_call>\n<function=filesystem>\nread_text_file: {\"depth\": 0, \"path\": \"/kestrel_grid/config.py\"}\n</theta>\n</function>\n</tool_call>"
+    },
+    {
+      "turn_id": "T12_lora_audit_ghosts",
+      "kind": "lora_skeptic_audit",
+      "passed": true,
+      "ttft_ms": 371.4,
+      "gen_tokens": 320,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x00750db23bf0ec96",
+      "content": "{\"both_absent\": \"YES\", \"live_codename\": \"ZENITH_GAMMA_303\"}"
+    },
+    {
+      "turn_id": "T13_lora_audit_math",
+      "kind": "lora_skeptic_audit",
+      "passed": true,
+      "ttft_ms": 53.8,
+      "gen_tokens": 112,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x00750db23bf0ec96",
+      "content": "{\"q5\": 70, \"matches_spec\": \"YES\"}"
+    },
+    {
+      "turn_id": "T14_post_lora_base_ecs",
+      "kind": "post_lora_base",
+      "passed": true,
+      "ttft_ms": 54.3,
+      "gen_tokens": 183,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x00750db23bf0ec96",
+      "content": "{\n  \"enum_val\": \"T2_LIVE_CODE\",\n  \"ast_fn\": \"extract_ast_signature\"\n}"
+    },
+    {
+      "turn_id": "T15_final_release_signoff",
+      "kind": "final_signoff",
+      "passed": false,
+      "ttft_ms": 54.4,
+      "gen_tokens": 212,
+      "closed_think": true,
+      "cutoff": false,
+      "resident_hash": "0x00750db23bf0ec96",
+      "content": "<tool_call>\n<function=read_file>\n<parameter=kestrel_grid/config.py\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=read_file>\n<parameter=kestrel_grid"
+    }
+  ]
+}

@@ -152,6 +152,59 @@ class KVLinkDaemonClient:
             "capture_raw_output": capture_raw_output,
         })
 
+    def resident_open(
+        self,
+        system_text: str,
+        files: List[Dict[str, str]],
+        slack_tokens: int = 256,
+    ) -> Dict[str, Any]:
+        return self.call({
+            "op": "resident_open",
+            "system_text": system_text,
+            "files": files,
+            "slack_tokens": slack_tokens,
+        })
+
+    def resident_patch(
+        self,
+        patches: List[Dict[str, str]],
+    ) -> Dict[str, Any]:
+        return self.call({
+            "op": "resident_patch",
+            "patches": patches,
+        })
+
+    def resident_step(
+        self,
+        binder_text: str,
+        prompt_text: str,
+        lora_path: str = "",
+        lora_scale: float = 1.0,
+        max_new: int = HARD_MIN_MAX_NEW,
+        temp: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        presence_penalty: float = 0.0,
+        seed: int = 42,
+        capture_raw_output: bool = True,
+    ) -> Dict[str, Any]:
+        if max_new < HARD_MIN_MAX_NEW:
+            raise ValueError(f"max_new={max_new} violates 64k ({HARD_MIN_MAX_NEW}) standing order!")
+        return self.call({
+            "op": "resident_step",
+            "binder_text": binder_text,
+            "prompt_text": prompt_text,
+            "lora_path": lora_path,
+            "lora_scale": lora_scale,
+            "max_new": max_new,
+            "temp": temp,
+            "top_p": top_p,
+            "top_k": top_k,
+            "presence_penalty": presence_penalty,
+            "seed": seed,
+            "capture_raw_output": capture_raw_output,
+        })
+
     def close(self) -> None:
         try:
             self.call({"op": "quit"})
