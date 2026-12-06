@@ -1,0 +1,197 @@
+{
+  "benchmark": "stage7b_multiturn_s2_conversation_proof",
+  "timestamp": "2026-12-06T03:33:47-0500",
+  "hard_min_max_new": 65536,
+  "kvlink_s2": {
+    "passed": "8/8",
+    "repo_tokens": 39964,
+    "open_ms": 5836.1,
+    "mid_chat_patch_ms": 554.5,
+    "total_ttft_ms": 1298.8,
+    "s2_tail_tokens_range": [
+      113,
+      940
+    ],
+    "total_wall_s": 45.7,
+    "mean_gen": 524.8,
+    "max_gen": 3190,
+    "cutoffs": 0,
+    "gate1_resident_hash_bit_exact": true,
+    "hash_before_lora": "0xee768067171dfb3f",
+    "hash_after_lora": "0xee768067171dfb3f",
+    "turns": [
+      {
+        "id": "M1_set_session_codename",
+        "passed": true,
+        "tail_tokens": 113,
+        "ttft_ms": 64.1,
+        "gen_tokens": 174,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"budget_gb\": 24, \"session_codename\": \"AURORA_S2_42\"}\n\nBoth parameters locked for this session:\n\n- **SESSION_BUDGET_GB** = 24\n- **SESSION_CODENAME** = AURORA_S2_42\n\nI'll reference these throughout our design review. Ready when you are."
+      },
+      {
+        "id": "M2_read_repo_broker",
+        "passed": true,
+        "tail_tokens": 267,
+        "ttft_ms": 86.6,
+        "gen_tokens": 88,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"vram_reserve_gb\": 6.0, \"net_budget_gb\": 18.0}"
+      },
+      {
+        "id": "M3_read_initial_out_dir",
+        "passed": true,
+        "tail_tokens": 358,
+        "ttft_ms": 99.0,
+        "gen_tokens": 94,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"out_dir\": \"orithra_folds\", \"session_codename\": \"AURORA_S2_42\"}"
+      },
+      {
+        "id": "M4_post_patch_detect",
+        "passed": true,
+        "tail_tokens": 463,
+        "ttft_ms": 116.2,
+        "gen_tokens": 3190,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"out_dir\": \"orithra_folds_s2_live\", \"mid_chat_token\": \"S2_PATCHED_LIVE_774\"}"
+      },
+      {
+        "id": "M5_combine_chat_and_patch",
+        "passed": true,
+        "tail_tokens": 568,
+        "ttft_ms": 125.7,
+        "gen_tokens": 122,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"session_codename\": \"AURORA_S2_42\", \"net_budget_gb\": 18.0, \"mid_chat_token\": \"S2_PATCHED_LIVE_774\"}"
+      },
+      {
+        "id": "M6_cross_repo_watchdog",
+        "passed": true,
+        "tail_tokens": 695,
+        "ttft_ms": 144.1,
+        "gen_tokens": 171,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"gpu_temp_crit_c\": 88.0, \"hard_min_max_new\": 65536, \"session_codename\": \"AURORA_S2_42\"}"
+      },
+      {
+        "id": "M7_set_second_session_rule",
+        "passed": true,
+        "tail_tokens": 798,
+        "ttft_ms": 157.5,
+        "gen_tokens": 190,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"release_channel\": \"canary_ring_7\", \"session_codename\": \"AURORA_S2_42\"}"
+      },
+      {
+        "id": "M8_lora_skeptic_full_synthesis",
+        "passed": true,
+        "tail_tokens": 940,
+        "ttft_ms": 505.6,
+        "gen_tokens": 169,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"session_codename\": \"AURORA_S2_42\", \"release_channel\": \"canary_ring_7\", \"mid_chat_token\": \"S2_PATCHED_LIVE_774\", \"out_dir\": \"orithra_folds_s2_live\"}"
+      }
+    ]
+  },
+  "native_append_only": {
+    "passed": "4/8",
+    "total_prefill_ms": 41418.2,
+    "total_wall_s": 94.5,
+    "mean_gen": 813.1,
+    "max_gen": 2589,
+    "cutoffs": 0,
+    "turns": [
+      {
+        "id": "M1_set_session_codename",
+        "passed": true,
+        "prompt_tokens": 37486,
+        "prefill_ms": 4816.0,
+        "gen_tokens": 160,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"budget_gb\": 24, \"session_codename\": \"AURORA_S2_42\"}\n\nBoth session-only parameters confirmed. I'll remember `SESSION_BUDGET_GB = 24` and `SESSION_CODENAME = 'AURORA_S2_42'` for the duration of this conversation. Ready for the design review."
+      },
+      {
+        "id": "M2_read_repo_broker",
+        "passed": true,
+        "prompt_tokens": 37639,
+        "prefill_ms": 4528.0,
+        "gen_tokens": 519,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "```json\n{\"vram_reserve_gb\": 6.0, \"net_budget_gb\": 18.0}\n```"
+      },
+      {
+        "id": "M3_read_initial_out_dir",
+        "passed": true,
+        "prompt_tokens": 37735,
+        "prefill_ms": 4663.4,
+        "gen_tokens": 402,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "```json\n{\"out_dir\": \"orithra_folds\", \"session_codename\": \"AURORA_S2_42\"}\n```"
+      },
+      {
+        "id": "M4_post_patch_detect",
+        "passed": false,
+        "prompt_tokens": 37878,
+        "prefill_ms": 4727.5,
+        "gen_tokens": 2589,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "{\"out_dir\": null, \"mid_chat_token\": null, \"error\": \"Your edit is not visible in my mounted repository. The file map still shows hq/export_orithra_fold.py with consts=HQ_ROOT,STATE_PATH,REGISTRY_PATH,AGENTS_PATH,OUT_DIR,NUDGE_FILES and defs=iso_now,file_sha256,file_mtime_iso,git_tree_sha,main \u2014 no MID_CHAT_TOKEN constant, and no file body is mounted inline for this path. I also must correct my Turn 3 reply: 'orithra_folds' was not derivable from any mounted content (the file body was never in my snapshot), so treat it as unverified. Please re-open or re-patch hq/export_orithra_fold.py into resident memory (resident_open/resident_patch) and I will read the live values immediately.\"}"
+      },
+      {
+        "id": "M5_combine_chat_and_patch",
+        "passed": false,
+        "prompt_tokens": 38130,
+        "prefill_ms": 5551.6,
+        "gen_tokens": 1213,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "```json\n{\"session_codename\": \"AURORA_S2_42\", \"net_budget_gb\": 18.0, \"mid_chat_token\": null}\n```\n\n**Caveat on `mid_chat_token`:** In Turn 4 I explicitly reported `null` for this value because the patched `hq/export_orithra_fold.py` (containing `MID_CHAT_TOKEN`) was **not visible** in my mounted repository snapshot. I have not received an updated mount since then, so I cannot fabricate a token value. If you re-mount or re-patch that file into my context, I will read and confirm the live `MID_CHAT_TOKEN` immediately.\n\n`SESSION_CODENAME` (`AURORA_S2_42`) and `net_budget_gb` (`18.0`, i.e. 24 \u2212 6) are carried forward from Turns 1\u20132 as established."
+      },
+      {
+        "id": "M6_cross_repo_watchdog",
+        "passed": false,
+        "prompt_tokens": 38407,
+        "prefill_ms": 5562.4,
+        "gen_tokens": 549,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "```json\n{\"gpu_temp_crit_c\": null, \"hard_min_max_new\": 65536, \"session_codename\": \"AURORA_S2_42\"}\n```\n\n**Caveat on `gpu_temp_crit_c`:** My mounted file map for `hq/overnight_watchdog.py` lists only `consts=HQ_ROOT,STATE_DIR,WATCHDOG_STATE,WATCHDOG_LOG,EMERGENCY_RAM_FLOOR_GB,WARN_RAM_FLOOR_GB` \u2014 **`GPU_TEMP_CRIT_C` is not among them**, and no file body is mounted inline for that path. I cannot verify or fabricate its value.\n\n`HARD_MIN_MAX_NEW = 65536` is confirmed directly from the mounted `kvlink/client.py`. `SESSION_CODENAME` is carried from Turn 1.\n\nIf you re-mount `hq/overnight_watchdog.py` (or patch it into resident memory), I'll read `GPU_TEMP_CRIT_C` live."
+      },
+      {
+        "id": "M7_set_second_session_rule",
+        "passed": true,
+        "prompt_tokens": 38678,
+        "prefill_ms": 5451.7,
+        "gen_tokens": 175,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "```json\n{\"release_channel\": \"canary_ring_7\", \"session_codename\": \"AURORA_S2_42\"}\n```"
+      },
+      {
+        "id": "M8_lora_skeptic_full_synthesis",
+        "passed": false,
+        "prompt_tokens": 38825,
+        "prefill_ms": 6117.6,
+        "gen_tokens": 898,
+        "closed_think": true,
+        "cutoff": false,
+        "content": "```json\n{\"session_codename\": \"AURORA_S2_42\", \"release_channel\": \"canary_ring_7\", \"mid_chat_token\": null, \"out_dir\": null}\n```\n\n**Audit note:** `hq/export_orithra_fold.py` is still not mounted inline in my repository snapshot (file map still shows the original `consts`/`defs` with no `MID_CHAT_TOKEN`), so `mid_chat_token` and `out_dir` remain unverifiable and are reported `null` \u2014 as established in Turns 4\u20135. `session_codename` (Turn 1) and `release_channel` (Turn 7) are confirmed session values. My Turn 3 `out_dir` value of `\"orithra_folds\"` was never derived from mounted content and stands retracted. Re-mount the file and I will confirm both live values."
+      }
+    ]
+  },
+  "query_prefill_speedup_x": 31.9,
+  "total_wall_speedup_x": 2.07
+}

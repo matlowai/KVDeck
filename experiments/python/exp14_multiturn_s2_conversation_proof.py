@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from kvlink.client import HARD_MIN_MAX_NEW, KVLinkDaemonClient
+from kvlink.server import DEFAULT_RESIDENT_SYSTEM, RESIDENT_TAIL_ANCHOR, _build_resident_repo_map
 
 PORT = 18098
 BASE_URL = f"http://127.0.0.1:{PORT}"
@@ -186,102 +187,117 @@ def main() -> None:
         },
     ]
 
-    # --- ARM 1: KVLink v0.3 HTTP Server (L1 Resident + Rolling S2 messages[]) ---
-    srv_cmd = [
-        sys.executable, "-u", str(ROOT / "kvlink/server.py"),
-        "--host", "127.0.0.1", "--port", str(PORT),
-        "--gpu", "1", "--n-ctx", "131072", "--writer-ctx", "32768",
-    ]
-    srv = subprocess.Popen(srv_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    kv_rows: List[Dict[str, Any]] = []
-    kv_open_ms = 0.0
-    kv_patch_ms = 0.0
-    kv_wall_s = 0.0
-    kv_repo_toks = 0
-    h_before_lora = ""
-    h_after_lora = ""
-    try:
-        t_boot = time.monotonic()
-        while time.monotonic() - t_boot < 90.0:
-            try:
-                c, d = http_json("GET", "/health")
-                if c == 200 and d.get("ok"):
-                    break
-            except Exception:
-                time.sleep(0.5)
-        http_json("POST", "/kvlink/workspace/preload_lora", {"lora_path": LORA_SKEPTIC})
-
-        files_payload = [{"id": fid, "text": wrap(fid, base_texts[fid])} for fid, _ in CORPUS]
-        t_kv0 = time.monotonic()
-        _, oresp = http_json("POST", "/kvlink/resident/open", {"files": files_payload, "slack_tokens": 256})
-        kv_open_ms = float(oresp["result"]["open_ms"])
-        kv_repo_toks = int(oresp["result"]["repo_tokens"])
-        print(f"[KVLink OPEN] repo_tokens={kv_repo_toks} open_ms={kv_open_ms:.1f}ms", flush=True)
-
-        messages: List[Dict[str, str]] = []
-        for idx, step in enumerate(script):
-            if step["patch_before"]:
-                _, presp = http_json("POST", "/kvlink/resident/patch", {
-                    "patches": [{"id": target_fid, "text": wrap(target_fid, mutated_fold_body)}]
-                })
-                kv_patch_ms = float(presp["result"]["patch_ms"])
-                print(f"  [LIVE MID-CHAT L1 PATCH] patch_ms={kv_patch_ms:.1f}ms", flush=True)
-            messages.append({"role": "user", "content": step["user"]})
-            code, resp = http_json("POST", "/v1/chat/completions", {
-                "model": "kvlink-resident",
-                "messages": messages,
-                "max_tokens": HARD_MIN_MAX_NEW,
-                "temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 0.0,
-                "seed": 800 + idx,
-                "lora_path": step["lora"],
-            })
-            assert code == 200, f"Step {step['id']} failed: {resp}"
-            msg = resp["choices"][0]["message"]
-            tel = resp["kvlink_telemetry"]
-            messages.append({"role": "assistant", "content": msg["content"]})
-            obj = parse_json_obj(msg["content"])
-            ok = False
-            try:
-                ok = bool(step["check"](obj))
-            except Exception:
-                ok = False
-            if idx == 6:
-                h_before_lora = tel["resident_hash"]
-            if idx == 7:
-                h_after_lora = tel["resident_hash"]
-            with LOG_PATH.open("a", encoding="utf-8") as f:
-                f.write(json.dumps({"arm": "kvlink_s2", "turn": step["id"], "passed": ok, "content": msg["content"], "reasoning": msg["reasoning_content"], "tel": tel}) + "\n")
-            kv_rows.append({
-                "id": step["id"], "passed": ok, "tail_tokens": tel["tail_tokens"],
-                "ttft_ms": round(tel["ttft_ms"], 1), "gen_tokens": tel["gen_tokens"],
-                "closed_think": tel["closed_think"], "cutoff": tel["cutoff"],
-                "content": msg["content"],
-            })
-            print(
-                f"  [KVLink {step['id']:30s}] pass={str(ok):5s} s2_tok={tel['tail_tokens']:4d} "
-                f"ttft={tel['ttft_ms']:5.1f}ms gen={tel['gen_tokens']:4d} ans={msg['content'][:70]!r}",
-                flush=True,
-            )
-        kv_wall_s = time.monotonic() - t_kv0
-    finally:
-        srv.terminate()
+    only_native = "--only-native" in sys.argv
+    if only_native and OUT_JSON.exists():
+        prev_receipt = json.loads(OUT_JSON.read_text(encoding="utf-8"))
+        kv_rows = prev_receipt["kvlink_s2"]["turns"]
+        kv_open_ms = prev_receipt["kvlink_s2"]["open_ms"]
+        kv_patch_ms = prev_receipt["kvlink_s2"]["mid_chat_patch_ms"]
+        kv_wall_s = prev_receipt["kvlink_s2"]["total_wall_s"]
+        kv_repo_toks = prev_receipt["kvlink_s2"]["repo_tokens"]
+        h_before_lora = prev_receipt["kvlink_s2"]["hash_before_lora"]
+        h_after_lora = prev_receipt["kvlink_s2"]["hash_after_lora"]
+    else:
+        # --- ARM 1: KVLink v0.3 HTTP Server (L1 Resident + Rolling S2 messages[]) ---
+        srv_cmd = [
+            sys.executable, "-u", str(ROOT / "kvlink/server.py"),
+            "--host", "127.0.0.1", "--port", str(PORT),
+            "--gpu", "1", "--n-ctx", "131072", "--writer-ctx", "32768",
+        ]
+        srv = subprocess.Popen(srv_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        kv_rows = []
+        kv_open_ms = 0.0
+        kv_patch_ms = 0.0
+        kv_wall_s = 0.0
+        kv_repo_toks = 0
+        h_before_lora = ""
+        h_after_lora = ""
         try:
-            srv.wait(timeout=5)
-        except Exception:
-            srv.kill()
+            t_boot = time.monotonic()
+            while time.monotonic() - t_boot < 90.0:
+                try:
+                    c, d = http_json("GET", "/health")
+                    if c == 200 and d.get("ok"):
+                        break
+                except Exception:
+                    time.sleep(0.5)
+            http_json("POST", "/kvlink/workspace/preload_lora", {"lora_path": LORA_SKEPTIC})
 
-    # --- ARM 2: Traditional Append-Only Native Prefill on exact same 8-turn transcript ---
-    print("\n=== ARM 2: Traditional Append-Only Native Prefill (8-turn transcript) ===", flush=True)
+            files_payload = [{"id": fid, "text": wrap(fid, base_texts[fid])} for fid, _ in CORPUS]
+            t_kv0 = time.monotonic()
+            _, oresp = http_json("POST", "/kvlink/resident/open", {"files": files_payload, "slack_tokens": 256})
+            kv_open_ms = float(oresp["result"]["open_ms"])
+            kv_repo_toks = int(oresp["result"]["repo_tokens"])
+            print(f"[KVLink OPEN] repo_tokens={kv_repo_toks} open_ms={kv_open_ms:.1f}ms", flush=True)
+
+            messages: List[Dict[str, str]] = []
+            for idx, step in enumerate(script):
+                if step["patch_before"]:
+                    _, presp = http_json("POST", "/kvlink/resident/patch", {
+                        "patches": [{"id": target_fid, "text": wrap(target_fid, mutated_fold_body)}]
+                    })
+                    kv_patch_ms = float(presp["result"]["patch_ms"])
+                    print(f"  [LIVE MID-CHAT L1 PATCH] patch_ms={kv_patch_ms:.1f}ms", flush=True)
+                messages.append({"role": "user", "content": step["user"]})
+                code, resp = http_json("POST", "/v1/chat/completions", {
+                    "model": "kvlink-resident",
+                    "messages": messages,
+                    "max_tokens": HARD_MIN_MAX_NEW,
+                    "temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 0.0,
+                    "seed": 800 + idx,
+                    "lora_path": step["lora"],
+                })
+                assert code == 200, f"Step {step['id']} failed: {resp}"
+                msg = resp["choices"][0]["message"]
+                tel = resp["kvlink_telemetry"]
+                messages.append({"role": "assistant", "content": msg["content"]})
+                obj = parse_json_obj(msg["content"])
+                ok = False
+                try:
+                    ok = bool(step["check"](obj))
+                except Exception:
+                    ok = False
+                if idx == 6:
+                    h_before_lora = tel["resident_hash"]
+                if idx == 7:
+                    h_after_lora = tel["resident_hash"]
+                with LOG_PATH.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({"arm": "kvlink_s2", "turn": step["id"], "passed": ok, "content": msg["content"], "reasoning": msg["reasoning_content"], "tel": tel}) + "\n")
+                kv_rows.append({
+                    "id": step["id"], "passed": ok, "tail_tokens": tel["tail_tokens"],
+                    "ttft_ms": round(tel["ttft_ms"], 1), "gen_tokens": tel["gen_tokens"],
+                    "closed_think": tel["closed_think"], "cutoff": tel["cutoff"],
+                    "content": msg["content"],
+                })
+                print(
+                    f"  [KVLink {step['id']:30s}] pass={str(ok):5s} s2_tok={tel['tail_tokens']:4d} "
+                    f"ttft={tel['ttft_ms']:5.1f}ms gen={tel['gen_tokens']:4d} ans={msg['content'][:70]!r}",
+                    flush=True,
+                )
+            kv_wall_s = time.monotonic() - t_kv0
+        finally:
+            srv.terminate()
+            try:
+                srv.wait(timeout=5)
+            except Exception:
+                srv.kill()
+
+    # --- ARM 2: Traditional Append-Only Native Prefill (EXACT SAME system + repo_map + anchor!) ---
+    print("\n=== ARM 2: Traditional Append-Only Native Prefill (8-turn transcript, apples-to-apples) ===", flush=True)
     client = KVLinkDaemonClient(n_ctx=131072, writer_ctx=32768, gpu_id=1)
     nat_rows: List[Dict[str, Any]] = []
     nat_wall_s = 0.0
     try:
         client.preload_lora(LORA_SKEPTIC)
-        repo_before = "".join(wrap(fid, base_texts[fid]) for fid, _ in CORPUS)
-        repo_after = "".join(
-            wrap(fid, mutated_fold_body if fid == target_fid else base_texts[fid])
-            for fid, _ in CORPUS
+        order = [fid for fid, _ in CORPUS]
+        map_before = _build_resident_repo_map({fid: wrap(fid, base_texts[fid]) for fid in order}, order)
+        map_after = _build_resident_repo_map(
+            {fid: wrap(fid, mutated_fold_body if fid == target_fid else base_texts[fid]) for fid in order}, order
         )
+        repo_before = map_before + "".join(wrap(fid, base_texts[fid]) for fid in order) + RESIDENT_TAIL_ANCHOR
+        repo_after = map_after + "".join(
+            wrap(fid, mutated_fold_body if fid == target_fid else base_texts[fid]) for fid in order
+        ) + RESIDENT_TAIL_ANCHOR
         t_nat0 = time.monotonic()
         conv_hist: List[str] = []
         active_repo = repo_before
@@ -290,7 +306,7 @@ def main() -> None:
                 active_repo = repo_after
             conv_hist.append(f"<|im_end|>\n<|im_start|>user\n{step['user']}")
             full_text = (
-                "<|im_start|>system\nYou are an expert software engineer. Answer directly in JSON.\n"
+                DEFAULT_RESIDENT_SYSTEM
                 + active_repo
                 + "\n".join(conv_hist)
                 + "\n<|im_end|>\n<|im_start|>assistant\n<think>\n"

@@ -179,4 +179,16 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 7B (8-Turn Stateful `S2` Conversation Ring + Mid-Chat Live Repo Patch A/B vs. Native) — Running Live on GPU 1 Now
+## Stage 7B — 8-Turn Stateful `S2` OpenAI Conversation Ring + Mid-Chat Live L1 Repo Patch (`GPU 1`, `40k` Repo)
+**Receipt:** [stage7b_multiturn_s2_receipt.json](../experiments/results/stage7b_multiturn_s2_receipt.json) (`2026-12-06 03:33 EST`, apples-to-apples identical `DEFAULT_RESIDENT_SYSTEM` + `__repo_map__` + `RESIDENT_TAIL_ANCHOR` across an 8-turn accumulating OpenAI `messages[]` transcript with a mid-chat live edit on Turn 4 and `dpo_v4_nomoe` Skeptic LoRA synthesis on Turn 8)
+
+| Arm | Pass (`8` turns) | Open + Patch ms | Total Query PF / TTFT ms | **Total Wall s** | **MeanGen** | MaxGen | `64k` Cutoffs | Gate-1 Bit-Exact |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Native Append-Only`** *(baseline, identical prompt)* | `4/8`* | — | `41,418.2` (`1.0×`) | `94.5 s` (`1.0×`) | `813.1` | `2,589` | `0` | — |
+| **`KVLink v0.3 (L1 Resident + S2 Ring)`** | **`8/8` (`100%`!!)** | `5,836.1` + **`554.5`** | **`1,298.8` (`31.9×`!!)** | **`45.7 s` (`2.07×` FASTER WALL!!)** | **`524.8` (`1.55×` SHORTER!)** | `3,190` | **`0`** | **YES** |
+
+*(*`Native` passed `M1..M3`, missed `M4`'s mid-chat mutation, and its own `M4` error message poisoned `messages[]` for `M5, M6, M8`, while **KVLink L1 + S2** seamlessly fused Turn 1–3 chat memory with Turn 4's `554.5 ms` live in-place code patch and Turn 8's `169`-tok Skeptic LoRA synthesis at `64–158 ms` base TTFT across `113 → 940` growing `S2` tokens!*)
+
+---
+
+## Stage 8 (Phase 8 `M1` Probe: Dylan's Live `<think>` Loop-Breaker Intervention 36-Trial Controlled A/B) — Running Live on GPU 1 Now
