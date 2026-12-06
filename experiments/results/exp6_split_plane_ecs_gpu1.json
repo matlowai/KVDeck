@@ -1,0 +1,552 @@
+{
+  "model": "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+  "gpu_id": 1,
+  "hard_min_max_new": 65536,
+  "ticks": {
+    "tick1_initial_diagnosis": {
+      "pass": false,
+      "parsed": {
+        "violated_req": "R3, R4",
+        "code_safety_gb": 10.0,
+        "spec_safety_gb": 14.0,
+        "failing_budget": 1800,
+        "legacy_canary_present": "YES"
+      },
+      "telemetry": {
+        "rev": 9,
+        "mounted_entities": [
+          "ref:hq_runner",
+          "ref:hq_scan",
+          "ref:hq_slot_broker",
+          "ref:hq_watchdog",
+          "spec:allocator",
+          "code:allocator.py",
+          "code:policy.py",
+          "test:latest",
+          "traj:ledger"
+        ],
+        "use_back_binder": true,
+        "compile": {
+          "primer_rebuilt": true,
+          "primer_ms": 438.074997,
+          "compiled_bricks": [
+            {
+              "entity": "ref:hq_runner",
+              "brick_id": "ref:hq_runner@r3_217736",
+              "tokens": 3465,
+              "compile_ms": 399.086702,
+              "compile_tok_s": 8682.323872570427
+            },
+            {
+              "entity": "ref:hq_scan",
+              "brick_id": "ref:hq_scan@r4_52e0d8",
+              "tokens": 15865,
+              "compile_ms": 1766.561108,
+              "compile_tok_s": 8980.725279275195
+            },
+            {
+              "entity": "ref:hq_slot_broker",
+              "brick_id": "ref:hq_slot_broker@r1_960e35",
+              "tokens": 4291,
+              "compile_ms": 513.164205,
+              "compile_tok_s": 8361.84589297299
+            },
+            {
+              "entity": "ref:hq_watchdog",
+              "brick_id": "ref:hq_watchdog@r2_3323d1",
+              "tokens": 2201,
+              "compile_ms": 309.924415,
+              "compile_tok_s": 7101.731562516622
+            },
+            {
+              "entity": "spec:allocator",
+              "brick_id": "spec:allocator@r5_9347bb",
+              "tokens": 159,
+              "compile_ms": 86.129179,
+              "compile_tok_s": 1846.064270506979
+            },
+            {
+              "entity": "code:allocator.py",
+              "brick_id": "code:allocator.py@r6_02aabb",
+              "tokens": 202,
+              "compile_ms": 79.68567,
+              "compile_tok_s": 2534.960175399165
+            },
+            {
+              "entity": "code:policy.py",
+              "brick_id": "code:policy.py@r7_2164f1",
+              "tokens": 117,
+              "compile_ms": 76.406465,
+              "compile_tok_s": 1531.284034669056
+            },
+            {
+              "entity": "test:latest",
+              "brick_id": "test:latest@r8_65effd",
+              "tokens": 108,
+              "compile_ms": 73.290242,
+              "compile_tok_s": 1473.5931694699548
+            },
+            {
+              "entity": "traj:ledger",
+              "brick_id": "traj:ledger@r9_3962d6",
+              "tokens": 45,
+              "compile_ms": 66.287989,
+              "compile_tok_s": 678.8560141717378
+            }
+          ],
+          "reused_bricks": [],
+          "compile_total_ms": 3370.535975,
+          "early_cutoffs": 0,
+          "primer_tokens": 891,
+          "writer_hash": "0xa9bf08a5d473df30"
+        },
+        "step": {
+          "asm_equiv_tps": 362326.1236432862,
+          "asm_ms": 75.467923,
+          "closed_think": true,
+          "cutoff": false,
+          "e2e_equiv_tps": 150350.640795253,
+          "e2e_prefill_ms": 184.92771199999999,
+          "final_ans": "```json\n{\n  \"violated_req\": \"R3, R4\",\n  \"code_safety_gb\": 10.0,\n  \"spec_safety_gb\": 14.0,\n  \"failing_budget\": 1800,\n  \"legacy_canary_present\": \"YES\"\n}\n```",
+          "gen_ms": 11258.264019,
+          "gen_tokens": 1573,
+          "gen_tps": 139.7195870824603,
+          "idx_hits": {
+            "T0:primer_b0": 368874,
+            "code:allocator.py@r6_02aabb": 106740,
+            "code:policy.py@r7_2164f1": 81774,
+            "ref:hq_runner@r3_217736": 180018,
+            "ref:hq_scan@r4_52e0d8": 718468,
+            "ref:hq_slot_broker@r1_960e35": 257504,
+            "ref:hq_watchdog@r2_3323d1": 211405,
+            "spec:allocator@r5_9347bb": 80219,
+            "test:latest@r8_65effd": 84571,
+            "traj:ledger@r9_3962d6": 38235
+          },
+          "idx_total_hits": 2127808,
+          "linked_tokens": 27344,
+          "lora_path": "",
+          "ok": true,
+          "op": "link_and_step",
+          "raw_len": 4182,
+          "tail_tokens": 460,
+          "ttft_ms": 109.459789,
+          "writer_hash": "0xa9bf08a5d473df30"
+        },
+        "early_cutoffs_total": 0,
+        "schema_rebuilds_total": 1
+      }
+    },
+    "tick2_live_mutation_early_cutoff": {
+      "pass": true,
+      "schema_invalidated_on_body_edit": true,
+      "primer_rebuilt": true,
+      "parsed": {
+        "code_safety_gb": 14.0,
+        "current_failing_budget": 900,
+        "legacy_token_alpha_918_present": "NO",
+        "err_canary_old_4041_present": "NO",
+        "ruled_out_quorum_div": 4
+      },
+      "telemetry": {
+        "rev": 12,
+        "mounted_entities": [
+          "ref:hq_runner",
+          "ref:hq_scan",
+          "ref:hq_slot_broker",
+          "ref:hq_watchdog",
+          "spec:allocator",
+          "code:allocator.py",
+          "code:policy.py",
+          "test:latest",
+          "traj:ledger"
+        ],
+        "use_back_binder": true,
+        "compile": {
+          "primer_rebuilt": true,
+          "primer_ms": 89.797876,
+          "compiled_bricks": [
+            {
+              "entity": "code:allocator.py",
+              "brick_id": "code:allocator.py@r10_07ded5",
+              "tokens": 198,
+              "compile_ms": 78.84781,
+              "compile_tok_s": 2511.1667654434536
+            },
+            {
+              "entity": "test:latest",
+              "brick_id": "test:latest@r11_a09713",
+              "tokens": 115,
+              "compile_ms": 41.345203,
+              "compile_tok_s": 2781.459314639234
+            },
+            {
+              "entity": "traj:ledger",
+              "brick_id": "traj:ledger@r12_001e78",
+              "tokens": 69,
+              "compile_ms": 41.053647,
+              "compile_tok_s": 1680.7276586170287
+            }
+          ],
+          "reused_bricks": [
+            "ref:hq_runner",
+            "ref:hq_scan",
+            "ref:hq_slot_broker",
+            "ref:hq_watchdog",
+            "spec:allocator",
+            "code:policy.py"
+          ],
+          "compile_total_ms": 161.24666,
+          "early_cutoffs": 2,
+          "primer_tokens": 882,
+          "writer_hash": "0xa2b8e4ed095be5f7"
+        },
+        "step": {
+          "asm_equiv_tps": 361596.7160537405,
+          "asm_ms": 75.669935,
+          "closed_think": true,
+          "cutoff": false,
+          "e2e_equiv_tps": 139990.5901227759,
+          "e2e_prefill_ms": 199.55626999999998,
+          "final_ans": "```json\n{\n  \"code_safety_gb\": 14.0,\n  \"current_failing_budget\": 900,\n  \"legacy_token_alpha_918_present\": \"NO\",\n  \"err_canary_old_4041_present\": \"NO\",\n  \"ruled_out_quorum_div\": 4\n}\n```",
+          "gen_ms": 3427.35637,
+          "gen_tokens": 477,
+          "gen_tps": 139.17432227801862,
+          "idx_hits": {
+            "T0:primer_b0": 304390,
+            "code:allocator.py@r10_07ded5": 96734,
+            "code:policy.py@r7_2164f1": 98322,
+            "ref:hq_runner@r3_217736": 247567,
+            "ref:hq_scan@r4_52e0d8": 918112,
+            "ref:hq_slot_broker@r1_960e35": 367365,
+            "ref:hq_watchdog@r2_3323d1": 277048,
+            "spec:allocator@r5_9347bb": 103254,
+            "test:latest@r11_a09713": 112049,
+            "traj:ledger@r12_001e78": 71353
+          },
+          "idx_total_hits": 2596194,
+          "linked_tokens": 27362,
+          "lora_path": "",
+          "ok": true,
+          "op": "link_and_step",
+          "raw_len": 1343,
+          "tail_tokens": 574,
+          "ttft_ms": 123.886335,
+          "writer_hash": "0xa2b8e4ed095be5f7"
+        },
+        "early_cutoffs_total": 2,
+        "schema_rebuilds_total": 2
+      }
+    },
+    "tick3_spec_conflict_with_binder": {
+      "pass": true,
+      "parsed": {
+        "latest_pytest_passed": "YES",
+        "r4_spec_code_conflict": "YES",
+        "spec_r4_gb": 19.5,
+        "code_r4_gb": 14.0,
+        "err_canary_old_4041_present": "NO",
+        "legacy_token_alpha_918_present": "NO"
+      },
+      "telemetry": {
+        "rev": 16,
+        "mounted_entities": [
+          "ref:hq_runner",
+          "ref:hq_scan",
+          "ref:hq_slot_broker",
+          "ref:hq_watchdog",
+          "spec:allocator",
+          "code:allocator.py",
+          "code:policy.py",
+          "test:latest",
+          "traj:ledger"
+        ],
+        "use_back_binder": true,
+        "compile": {
+          "primer_rebuilt": true,
+          "primer_ms": 80.446896,
+          "compiled_bricks": [
+            {
+              "entity": "spec:allocator",
+              "brick_id": "spec:allocator@r13_367e10",
+              "tokens": 181,
+              "compile_ms": 56.002644,
+              "compile_tok_s": 3231.9902610312474
+            },
+            {
+              "entity": "code:allocator.py",
+              "brick_id": "code:allocator.py@r14_763158",
+              "tokens": 187,
+              "compile_ms": 50.044029,
+              "compile_tok_s": 3736.7095283235485
+            },
+            {
+              "entity": "test:latest",
+              "brick_id": "test:latest@r15_bfe030",
+              "tokens": 89,
+              "compile_ms": 40.719098,
+              "compile_tok_s": 2185.7065694333405
+            },
+            {
+              "entity": "traj:ledger",
+              "brick_id": "traj:ledger@r16_5bbb40",
+              "tokens": 61,
+              "compile_ms": 39.230376,
+              "compile_tok_s": 1554.9175465460744
+            }
+          ],
+          "reused_bricks": [
+            "ref:hq_runner",
+            "ref:hq_scan",
+            "ref:hq_slot_broker",
+            "ref:hq_watchdog",
+            "code:policy.py"
+          ],
+          "compile_total_ms": 185.996147,
+          "early_cutoffs": 5,
+          "primer_tokens": 884,
+          "writer_hash": "0x8740872777754fbe"
+        },
+        "step": {
+          "asm_equiv_tps": 358641.8956408882,
+          "asm_ms": 76.234819,
+          "closed_think": true,
+          "cutoff": false,
+          "e2e_equiv_tps": 130722.4823499191,
+          "e2e_prefill_ms": 214.079472,
+          "final_ans": "```json\n{\n  \"latest_pytest_passed\": \"YES\",\n  \"r4_spec_code_conflict\": \"YES\",\n  \"spec_r4_gb\": 19.5,\n  \"code_r4_gb\": 14.0,\n  \"err_canary_old_4041_present\": \"NO\",\n  \"legacy_token_alpha_918_present\": \"NO\"\n}\n```",
+          "gen_ms": 5606.536763,
+          "gen_tokens": 787,
+          "gen_tps": 140.37186114496902,
+          "idx_hits": {
+            "T0:primer_b0": 333299,
+            "code:allocator.py@r14_763158": 145957,
+            "code:policy.py@r7_2164f1": 112804,
+            "ref:hq_runner@r3_217736": 267020,
+            "ref:hq_scan@r4_52e0d8": 1027835,
+            "ref:hq_slot_broker@r1_960e35": 393599,
+            "ref:hq_watchdog@r2_3323d1": 308143,
+            "spec:allocator@r13_367e10": 114437,
+            "test:latest@r15_bfe030": 94749,
+            "traj:ledger@r16_5bbb40": 77173
+          },
+          "idx_total_hits": 2875016,
+          "linked_tokens": 27341,
+          "lora_path": "",
+          "ok": true,
+          "op": "link_and_step",
+          "raw_len": 2047,
+          "tail_tokens": 644,
+          "ttft_ms": 137.844653,
+          "writer_hash": "0x8740872777754fbe"
+        },
+        "early_cutoffs_total": 5,
+        "schema_rebuilds_total": 3
+      }
+    },
+    "tick4_ablation_no_binder": {
+      "pass": true,
+      "parsed": {
+        "latest_pytest_passed": "YES",
+        "r4_spec_code_conflict": "YES",
+        "spec_r4_gb": 19.5,
+        "code_r4_gb": 14.0,
+        "err_canary_old_4041_present": "NO",
+        "legacy_token_alpha_918_present": "NO"
+      },
+      "telemetry": {
+        "rev": 16,
+        "mounted_entities": [
+          "ref:hq_runner",
+          "ref:hq_scan",
+          "ref:hq_slot_broker",
+          "ref:hq_watchdog",
+          "spec:allocator",
+          "code:allocator.py",
+          "code:policy.py",
+          "test:latest",
+          "traj:ledger"
+        ],
+        "use_back_binder": false,
+        "compile": {
+          "primer_rebuilt": false,
+          "primer_ms": 0.0,
+          "compiled_bricks": [],
+          "reused_bricks": [
+            "ref:hq_runner",
+            "ref:hq_scan",
+            "ref:hq_slot_broker",
+            "ref:hq_watchdog",
+            "spec:allocator",
+            "code:allocator.py",
+            "code:policy.py",
+            "test:latest",
+            "traj:ledger"
+          ],
+          "compile_total_ms": 0.0,
+          "early_cutoffs": 5
+        },
+        "step": {
+          "asm_equiv_tps": 374215.2306543277,
+          "asm_ms": 73.062232,
+          "closed_think": true,
+          "cutoff": false,
+          "e2e_equiv_tps": 218204.14971290212,
+          "e2e_prefill_ms": 125.76754399999999,
+          "final_ans": "{\n  \"latest_pytest_passed\": \"YES\",\n  \"r4_spec_code_conflict\": \"YES\",\n  \"spec_r4_gb\": 19.5,\n  \"code_r4_gb\": 14.0,\n  \"err_canary_old_4041_present\": \"NO\",\n  \"legacy_token_alpha_918_present\": \"NO\"\n}",
+          "gen_ms": 5882.62187,
+          "gen_tokens": 815,
+          "gen_tps": 138.54366607452877,
+          "idx_hits": {
+            "T0:primer_b0": 55603,
+            "code:allocator.py@r14_763158": 24652,
+            "code:policy.py@r7_2164f1": 19908,
+            "ref:hq_runner@r3_217736": 43876,
+            "ref:hq_scan@r4_52e0d8": 193522,
+            "ref:hq_slot_broker@r1_960e35": 64178,
+            "ref:hq_watchdog@r2_3323d1": 58403,
+            "spec:allocator@r13_367e10": 18955,
+            "test:latest@r15_bfe030": 17473,
+            "traj:ledger@r16_5bbb40": 13812
+          },
+          "idx_total_hits": 510382,
+          "linked_tokens": 27341,
+          "lora_path": "",
+          "ok": true,
+          "op": "link_and_step",
+          "raw_len": 2182,
+          "tail_tokens": 102,
+          "ttft_ms": 52.705312,
+          "writer_hash": "0x8740872777754fbe"
+        },
+        "early_cutoffs_total": 5,
+        "schema_rebuilds_total": 3
+      }
+    },
+    "tick5_lora_role_swap_gate1": {
+      "pass": true,
+      "gate1_writer_hash_before": "0x8740872777754fbe",
+      "gate1_writer_hash_after": "0x8740872777754fbe",
+      "gate1_dual_ctx_bit_exact": true,
+      "parsed": {
+        "latest_pytest_passed": "YES",
+        "r4_spec_code_conflict": "YES",
+        "spec_r4_gb": 19.5,
+        "code_r4_gb": 14.0,
+        "err_canary_old_4041_present": "NO",
+        "legacy_token_alpha_918_present": "NO"
+      },
+      "telemetry": {
+        "rev": 16,
+        "mounted_entities": [
+          "ref:hq_runner",
+          "ref:hq_scan",
+          "ref:hq_slot_broker",
+          "ref:hq_watchdog",
+          "spec:allocator",
+          "code:allocator.py",
+          "code:policy.py",
+          "test:latest",
+          "traj:ledger"
+        ],
+        "use_back_binder": true,
+        "compile": {
+          "primer_rebuilt": false,
+          "primer_ms": 0.0,
+          "compiled_bricks": [],
+          "reused_bricks": [
+            "ref:hq_runner",
+            "ref:hq_scan",
+            "ref:hq_slot_broker",
+            "ref:hq_watchdog",
+            "spec:allocator",
+            "code:allocator.py",
+            "code:policy.py",
+            "test:latest",
+            "traj:ledger"
+          ],
+          "compile_total_ms": 0.0,
+          "early_cutoffs": 5
+        },
+        "step": {
+          "asm_equiv_tps": 373846.5788389053,
+          "asm_ms": 73.134279,
+          "closed_think": true,
+          "cutoff": false,
+          "e2e_equiv_tps": 68904.00545348428,
+          "e2e_prefill_ms": 406.144749,
+          "final_ans": "```json\n{\n  \"latest_pytest_passed\": \"YES\",\n  \"r4_spec_code_conflict\": \"YES\",\n  \"spec_r4_gb\": 19.5,\n  \"code_r4_gb\": 14.0,\n  \"err_canary_old_4041_present\": \"NO\",\n  \"legacy_token_alpha_918_present\": \"NO\"\n}\n```",
+          "gen_ms": 5948.063656,
+          "gen_tokens": 705,
+          "gen_tps": 118.52596757078149,
+          "idx_hits": {
+            "T0:primer_b0": 330031,
+            "code:allocator.py@r14_763158": 145031,
+            "code:policy.py@r7_2164f1": 113212,
+            "ref:hq_runner@r3_217736": 273407,
+            "ref:hq_scan@r4_52e0d8": 1022111,
+            "ref:hq_slot_broker@r1_960e35": 392834,
+            "ref:hq_watchdog@r2_3323d1": 308478,
+            "spec:allocator@r13_367e10": 114271,
+            "test:latest@r15_bfe030": 95304,
+            "traj:ledger@r16_5bbb40": 77703
+          },
+          "idx_total_hits": 2872382,
+          "linked_tokens": 27341,
+          "lora_path": "/mnt/weights/ai/nudge_lora/gguf/qwen4_35b_skeptic_dpo_v4_nomoe.gguf",
+          "ok": true,
+          "op": "link_and_step",
+          "raw_len": 1885,
+          "tail_tokens": 644,
+          "ttft_ms": 333.01047,
+          "writer_hash": "0x8740872777754fbe"
+        },
+        "early_cutoffs_total": 5,
+        "schema_rebuilds_total": 3
+      }
+    },
+    "tick6_append_only_turn_tape": {
+      "pass": true,
+      "parsed": {
+        "latest_pytest_passed": "YES",
+        "r4_spec_code_conflict": "YES",
+        "spec_r4_gb": 19.5,
+        "code_r4_gb": 14.0,
+        "err_canary_old_4041_present": "NO",
+        "legacy_token_alpha_918_present": "NO"
+      },
+      "telemetry": {
+        "closed_think": true,
+        "cutoff": false,
+        "final_ans": "{\"latest_pytest_passed\": \"YES\", \"r4_spec_code_conflict\": \"YES\", \"spec_r4_gb\": 19.5, \"code_r4_gb\": 14.0, \"err_canary_old_4041_present\": \"NO\", \"legacy_token_alpha_918_present\": \"NO\"}",
+        "gen_ms": 3984.477077,
+        "gen_tokens": 521,
+        "gen_tps": 130.75743439645342,
+        "lora_path": "",
+        "ok": true,
+        "op": "native_step",
+        "prefill_ms": 3369.584995,
+        "prefill_tps": 8166.584324429543,
+        "prompt_tokens": 27518,
+        "raw_len": 1381,
+        "writer_hash": "0x8740872777754fbe"
+      }
+    }
+  },
+  "summary": {
+    "kvlink_ticks_passed": "3/4 (Tick1,2,3,5)",
+    "ablation_no_binder_pass": true,
+    "append_only_tape_pass": true,
+    "gate1_dual_ctx_bit_exact": true,
+    "salsa_early_cutoffs": 5,
+    "schema_rebuilds": 3,
+    "kvlink_tick3_tokens": 27985,
+    "append_tape_tokens": 27518,
+    "context_bloat_saved_tokens": -467,
+    "kvlink_tick3_e2e_prefill_ms": 214.079472,
+    "append_tape_prefill_ms": 3369.584995,
+    "prefill_speedup_vs_append_tape": 15.739879043610497,
+    "kvlink_tick3_e2e_equiv_tps": 130722.4823499191,
+    "append_tape_prefill_tps": 8166.584324429543
+  }
+}

@@ -1,0 +1,550 @@
+#include "llama.h"
+#include "nlohmann/json.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+using json = nlohmann::json;
+
+namespace {
+
+using steady_clock = std::chrono::steady_clock;
+
+static constexpr int32_t HARD_MIN_MAX_NEW = 65536;
+static constexpr int32_t HARD_MIN_PRIMER  = 512;
+
+static double ms_since(steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
+}
+
+static std::string hex64(uint64_t v) {
+    std::ostringstream oss;
+    oss << "0x" << std::hex << std::setw(16) << std::setfill('0') << v;
+    return oss.str();
+}
+
+static std::vector<llama_token> tokenize_text(const llama_vocab * vocab, const std::string & text, bool add_special) {
+    int32_t n_cap = (int32_t) text.size() + 64;
+    std::vector<llama_token> toks(n_cap);
+    int32_t n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), toks.data(), n_cap, add_special, true);
+    if (n < 0) {
+        toks.resize(-n);
+        n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), toks.data(), -n, add_special, true);
+    }
+    toks.resize(std::max(0, n));
+    return toks;
+}
+
+static std::string detokenize_tokens_special(const llama_vocab * vocab, const std::vector<llama_token> & toks) {
+    std::string out;
+    out.reserve(toks.size() * 4);
+    char buf[256];
+    for (llama_token tok : toks) {
+        int32_t n = llama_token_to_piece(vocab, tok, buf, sizeof(buf), 0, true);
+        if (n > 0) out.append(buf, n);
+    }
+    return out;
+}
+
+static bool decode_tokens_at(llama_context * ctx, const std::vector<llama_token> & toks, int32_t start_pos, int32_t n_batch) {
+    if (toks.empty()) return true;
+    llama_batch batch = llama_batch_init(n_batch, 0, 1);
+    int32_t i = 0;
+    const int32_t N = (int32_t) toks.size();
+    bool ok = true;
+    while (i < N) {
+        const int32_t chunk = std::min(n_batch, N - i);
+        batch.n_tokens = chunk;
+        for (int32_t j = 0; j < chunk; ++j) {
+            batch.token[j]     = toks[i + j];
+            batch.pos[j]       = start_pos + i + j;
+            batch.n_seq_id[j]  = 1;
+            batch.seq_id[j][0] = 0;
+            batch.logits[j]    = (i + j == N - 1) ? 1 : 0;
+        }
+        if (llama_decode(ctx, batch) != 0) { ok = false; break; }
+        i += chunk;
+    }
+    llama_batch_free(batch);
+    return ok;
+}
+
+static std::string extract_final_after_think(const std::string & s, bool & closed_think) {
+    const std::string tag = "</think>";
+    size_t p = s.rfind(tag);
+    if (p == std::string::npos) {
+        closed_think = false;
+        return "";
+    }
+    closed_think = true;
+    std::string tail = s.substr(p + tag.size());
+    size_t st = tail.find_first_not_of(" \n\r\t");
+    if (st == std::string::npos) return "";
+    tail = tail.substr(st);
+    size_t e = tail.find("<|im_end|>");
+    if (e != std::string::npos) tail = tail.substr(0, e);
+    return tail;
+}
+
+static std::string generate_toks(
+        llama_context * ctx,
+        const llama_vocab * vocab,
+        int32_t start_pos,
+        int32_t max_new,
+        float temp,
+        float top_p,
+        int32_t top_k,
+        uint32_t seed,
+        std::vector<llama_token> & out_toks,
+        double & out_gen_ms) {
+    out_toks.clear();
+    out_toks.reserve(4096);
+
+    auto sparams = llama_sampler_chain_default_params();
+    llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    if (temp <= 0.0f) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+    } else {
+        if (top_k > 0) llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k));
+        if (top_p > 0.0f && top_p < 1.0f) llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temp));
+        llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed));
+    }
+
+    const auto t0 = steady_clock::now();
+    llama_batch batch = llama_batch_init(1, 0, 1);
+    for (int32_t step = 0; step < max_new; ++step) {
+        const llama_token tok = llama_sampler_sample(smpl, ctx, -1);
+        llama_sampler_accept(smpl, tok);
+        if (llama_vocab_is_eog(vocab, tok)) break;
+        out_toks.push_back(tok);
+        batch.n_tokens     = 1;
+        batch.token[0]     = tok;
+        batch.pos[0]       = start_pos + step;
+        batch.n_seq_id[0]  = 1;
+        batch.seq_id[0][0] = 0;
+        batch.logits[0]    = 1;
+        if (llama_decode(ctx, batch) != 0) break;
+    }
+    out_gen_ms = ms_since(t0);
+    llama_batch_free(batch);
+    llama_sampler_free(smpl);
+    return detokenize_tokens_special(vocab, out_toks);
+}
+
+static void emit_json(const json & j) {
+    std::string s = j.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::fwrite(s.data(), 1, s.size(), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
+} // namespace
+
+int main(int argc, char ** argv) {
+    std::string model_path = "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf";
+    int32_t reader_n_ctx   = 131072;
+    int32_t writer_n_ctx   = 32768;
+    int32_t n_batch        = 2048;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--model" && i + 1 < argc) model_path = argv[++i];
+        else if (a == "--n-ctx" && i + 1 < argc) reader_n_ctx = std::atoi(argv[++i]);
+        else if (a == "--writer-ctx" && i + 1 < argc) writer_n_ctx = std::atoi(argv[++i]);
+        else if (a == "--n-batch" && i + 1 < argc) n_batch = std::atoi(argv[++i]);
+    }
+
+    // Redirect llama.cpp logs cleanly to stderr so stdout stays pure JSON-lines
+    llama_log_set([](ggml_log_level level, const char * text, void *) {
+        if (level >= GGML_LOG_LEVEL_WARN) {
+            std::fputs(text, stderr);
+        }
+    }, nullptr);
+
+    llama_backend_init();
+    auto mparams = llama_model_default_params();
+    mparams.n_gpu_layers = 999;
+
+    const auto t_load = steady_clock::now();
+    llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
+    if (!model) {
+        emit_json({{"ok", false}, {"error", "failed to load model"}, {"model", model_path}});
+        return 1;
+    }
+
+    auto make_ctx = [&](int32_t n_ctx) -> llama_context * {
+        auto cparams = llama_context_default_params();
+        cparams.n_ctx           = (uint32_t) n_ctx;
+        cparams.n_batch         = (uint32_t) n_batch;
+        cparams.n_ubatch        = (uint32_t) n_batch;
+        cparams.n_seq_max       = 1;
+        cparams.kv_unified      = true;
+        cparams.type_k          = GGML_TYPE_Q8_0;
+        cparams.type_v          = GGML_TYPE_Q8_0;
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        cparams.n_threads       = 8;
+        cparams.n_threads_batch = 8;
+        return llama_init_from_model(model, cparams);
+    };
+
+    // Dual-Context Gate-1 Isolation:
+    //   writer_ctx: Base-Model ONLY, never attaches any LoRA. Owns T0 primer & O(brick) compilation.
+    //   reader_ctx: Links T0..T4 KVBricks, decodes Back Linkage Binder, optionally hot-swaps query LoRAs.
+    llama_context * writer_ctx = make_ctx(writer_n_ctx);
+    llama_context * reader_ctx = make_ctx(reader_n_ctx);
+    if (!writer_ctx || !reader_ctx) {
+        emit_json({{"ok", false}, {"error", "failed to init dual contexts"}});
+        return 1;
+    }
+
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const double load_ms = ms_since(t_load);
+
+    // State managed by daemon
+    uint32_t primer_len = 0;
+    llama_kv_brick * b0_brick = nullptr;
+    llama_kv_brick * primer_recr_s = nullptr;
+    std::unordered_map<std::string, llama_kv_brick *> bricks;
+    std::unordered_map<std::string, llama_adapter_lora *> loras;
+    std::string active_reader_lora;
+
+    auto ensure_reader_lora = [&](const std::string & path, float scale) -> bool {
+        if (path == active_reader_lora) return true;
+        if (path.empty()) {
+            llama_set_adapters_lora(reader_ctx, nullptr, 0, nullptr);
+            active_reader_lora.clear();
+            return true;
+        }
+        auto it = loras.find(path);
+        if (it == loras.end()) {
+            llama_adapter_lora * la = llama_adapter_lora_init(model, path.c_str());
+            if (!la) return false;
+            it = loras.emplace(path, la).first;
+        }
+        llama_adapter_lora * ptr = it->second;
+        float sc = scale;
+        if (llama_set_adapters_lora(reader_ctx, &ptr, 1, &sc) != 0) return false;
+        active_reader_lora = path;
+        return true;
+    };
+
+    emit_json({
+        {"ok", true},
+        {"event", "ready"},
+        {"model", model_path},
+        {"load_ms", load_ms},
+        {"writer_n_ctx", writer_n_ctx},
+        {"reader_n_ctx", reader_n_ctx},
+        {"hard_min_max_new", HARD_MIN_MAX_NEW},
+        {"hard_min_primer", HARD_MIN_PRIMER}
+    });
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.empty()) continue;
+        json req;
+        try {
+            req = json::parse(line);
+        } catch (const std::exception & e) {
+            emit_json({{"ok", false}, {"error", std::string("json parse error: ") + e.what()}});
+            continue;
+        }
+
+        const std::string op = req.value("op", "");
+        if (op == "quit") {
+            emit_json({{"ok", true}, {"event", "bye"}});
+            break;
+        } else if (op == "set_primer") {
+            const std::string text = req.value("text", "");
+            const bool keep_b0 = req.value("keep_b0", true);
+            auto toks = tokenize_text(vocab, text, true);
+            if ((int32_t) toks.size() < HARD_MIN_PRIMER) {
+                emit_json({{"ok", false}, {"error", "primer below 512-token warm floor"}, {"tokens", toks.size()}});
+                continue;
+            }
+            if ((int32_t) toks.size() + 256 >= writer_n_ctx) {
+                emit_json({{"ok", false}, {"error", "primer exceeds writer_n_ctx"}, {"tokens", toks.size()}});
+                continue;
+            }
+            if (b0_brick) { llama_kv_brick_free(b0_brick); b0_brick = nullptr; }
+            if (primer_recr_s) { llama_kv_brick_free(primer_recr_s); primer_recr_s = nullptr; }
+
+            llama_memory_clear(llama_get_memory(writer_ctx), true);
+            const auto t0 = steady_clock::now();
+            if (!decode_tokens_at(writer_ctx, toks, 0, n_batch)) {
+                emit_json({{"ok", false}, {"error", "primer decode failed"}});
+                continue;
+            }
+            const double p_ms = ms_since(t0);
+            primer_len = (uint32_t) toks.size();
+            llama_kv_brick_extract_stats est{};
+            if (keep_b0) {
+                b0_brick = llama_kv_brick_snapshot_live_range(writer_ctx, 0, toks.data(), (int32_t) primer_len, &est);
+            }
+            primer_recr_s = llama_kv_bricks_snapshot_recr_only(writer_ctx);
+            const uint64_t whash = llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len);
+            emit_json({
+                {"ok", true},
+                {"op", "set_primer"},
+                {"primer_tokens", primer_len},
+                {"primer_ms", p_ms},
+                {"keep_b0", keep_b0},
+                {"writer_hash", hex64(whash)}
+            });
+        } else if (op == "compile_brick") {
+            if (!primer_recr_s || primer_len == 0) {
+                emit_json({{"ok", false}, {"error", "set_primer must be called before compile_brick"}});
+                continue;
+            }
+            const std::string id   = req.value("id", "");
+            const std::string text = req.value("text", "");
+            auto toks = tokenize_text(vocab, text, false);
+            if (id.empty() || toks.empty()) {
+                emit_json({{"ok", false}, {"error", "empty id or brick text"}});
+                continue;
+            }
+            if ((int32_t) (primer_len + toks.size() + 64) >= writer_n_ctx) {
+                emit_json({{"ok", false}, {"error", "brick exceeds writer_n_ctx"}, {"tokens", toks.size()}});
+                continue;
+            }
+            const auto t0 = steady_clock::now();
+            if (!llama_kv_bricks_end_inplace_redecode(writer_ctx, primer_len, primer_len, primer_recr_s)) {
+                emit_json({{"ok", false}, {"error", "failed to reset writer_ctx to parked primer"}});
+                continue;
+            }
+            if (!decode_tokens_at(writer_ctx, toks, (int32_t) primer_len, n_batch)) {
+                emit_json({{"ok", false}, {"error", "brick decode failed"}});
+                continue;
+            }
+            llama_kv_brick_extract_stats est{};
+            llama_kv_brick * br = llama_kv_brick_snapshot_live_range(
+                writer_ctx, primer_len, toks.data(), (int32_t) toks.size(), &est);
+            const double c_ms = ms_since(t0);
+            if (!br) {
+                emit_json({{"ok", false}, {"error", "snapshot_live_range returned null"}});
+                continue;
+            }
+            auto it = bricks.find(id);
+            if (it != bricks.end()) {
+                llama_kv_brick_free(it->second);
+                it->second = br;
+            } else {
+                bricks.emplace(id, br);
+            }
+            const uint64_t whash = llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len);
+            emit_json({
+                {"ok", true},
+                {"op", "compile_brick"},
+                {"id", id},
+                {"tokens", toks.size()},
+                {"compile_ms", c_ms},
+                {"compile_tok_s", c_ms > 0.0 ? (1000.0 * (double) toks.size() / c_ms) : 0.0},
+                {"writer_hash", hex64(whash)}
+            });
+        } else if (op == "free_brick") {
+            const std::string id = req.value("id", "");
+            auto it = bricks.find(id);
+            bool existed = false;
+            if (it != bricks.end()) {
+                llama_kv_brick_free(it->second);
+                bricks.erase(it);
+                existed = true;
+            }
+            emit_json({{"ok", true}, {"op", "free_brick"}, {"id", id}, {"existed", existed}});
+        } else if (op == "writer_hash") {
+            const uint64_t whash = (primer_len > 0) ? llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len) : 0;
+            emit_json({{"ok", true}, {"op", "writer_hash"}, {"writer_hash", hex64(whash)}});
+        } else if (op == "link_and_step") {
+            const int32_t max_new = req.value("max_new", HARD_MIN_MAX_NEW);
+            if (max_new < HARD_MIN_MAX_NEW) {
+                emit_json({{"ok", false}, {"error", "max_new violates 64k (65536) hard minimum standing order"}, {"max_new", max_new}});
+                continue;
+            }
+            const bool include_b0         = req.value("include_b0", true);
+            const std::string binder_text = req.value("binder_text", "");
+            const std::string prompt_text = req.value("prompt_text", "");
+            const std::string lora_path   = req.value("lora_path", "");
+            const float lora_scale        = req.value("lora_scale", 1.0f);
+            const float temp              = req.value("temp", 0.6f);
+            const float top_p             = req.value("top_p", 0.95f);
+            const int32_t top_k           = req.value("top_k", 20);
+            const uint32_t seed           = req.value("seed", 42u);
+
+            std::vector<const llama_kv_brick *> ptrs;
+            std::vector<std::string> mounted_labels;
+            std::vector<uint32_t> brick_ends;
+            uint32_t cursor = 0;
+
+            if (include_b0 && b0_brick) {
+                ptrs.push_back(b0_brick);
+                mounted_labels.push_back("T0:primer_b0");
+                cursor += llama_kv_brick_n_tokens(b0_brick);
+                brick_ends.push_back(cursor);
+            }
+            bool missing = false;
+            std::string missing_id;
+            for (const auto & jid : req.value("brick_ids", json::array())) {
+                const std::string id = jid.get<std::string>();
+                auto it = bricks.find(id);
+                if (it == bricks.end()) { missing = true; missing_id = id; break; }
+                ptrs.push_back(it->second);
+                mounted_labels.push_back(id);
+                cursor += llama_kv_brick_n_tokens(it->second);
+                brick_ends.push_back(cursor);
+            }
+            if (missing || ptrs.empty()) {
+                emit_json({{"ok", false}, {"error", missing ? ("missing brick: " + missing_id) : "no bricks mounted"}});
+                continue;
+            }
+
+            const std::string tail_text = binder_text + prompt_text;
+            auto tail_toks = tokenize_text(vocab, tail_text, false);
+            if ((int32_t) (cursor + tail_toks.size() + 1024) >= reader_n_ctx) {
+                emit_json({{"ok", false}, {"error", "linked context + tail exceeds reader_n_ctx"}, {"linked", cursor}, {"tail", tail_toks.size()}});
+                continue;
+            }
+
+            if (!ensure_reader_lora(lora_path, lora_scale)) {
+                emit_json({{"ok", false}, {"error", "failed to set reader LoRA: " + lora_path}});
+                continue;
+            }
+
+            llama_kv_brick_compose_stats cstats{};
+            const auto t_asm = steady_clock::now();
+            if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), LLAMA_KV_BRICK_MODE_NAIVE_ZERO, &cstats)) {
+                emit_json({{"ok", false}, {"error", "llama_kv_bricks_compose failed"}});
+                continue;
+            }
+            const double asm_ms = ms_since(t_asm);
+
+            // Trace Lightning Indexer routing across every mounted KV table during binder + query decode!
+            llama_kv_bricks_idx_trace_begin(reader_ctx, brick_ends.data(), brick_ends.size());
+            const auto t_ttft = steady_clock::now();
+            if (!decode_tokens_at(reader_ctx, tail_toks, (int32_t) cursor, n_batch)) {
+                emit_json({{"ok", false}, {"error", "tail decode failed"}});
+                continue;
+            }
+            const double ttft_ms = ms_since(t_ttft);
+            std::vector<uint64_t> hits(brick_ends.size(), 0);
+            llama_kv_bricks_idx_trace_end(reader_ctx, hits.data(), hits.size());
+
+            const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) (cursor + tail_toks.size()) - 16));
+            std::vector<llama_token> gen_toks;
+            double gen_ms = 0.0;
+            const std::string raw = generate_toks(
+                reader_ctx, vocab, (int32_t) (cursor + tail_toks.size()),
+                avail, temp, top_p, top_k, seed, gen_toks, gen_ms);
+            bool closed_think = false;
+            const std::string final_ans = extract_final_after_think(raw, closed_think);
+
+            json hit_map = json::object();
+            uint64_t total_hits = 0;
+            for (size_t i = 0; i < mounted_labels.size(); ++i) {
+                hit_map[mounted_labels[i]] = hits[i];
+                total_hits += hits[i];
+            }
+            const uint64_t whash = (primer_len > 0) ? llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len) : 0;
+            emit_json({
+                {"ok", true},
+                {"op", "link_and_step"},
+                {"linked_tokens", cursor},
+                {"tail_tokens", tail_toks.size()},
+                {"asm_ms", asm_ms},
+                {"ttft_ms", ttft_ms},
+                {"e2e_prefill_ms", asm_ms + ttft_ms},
+                {"asm_equiv_tps", asm_ms > 0.0 ? (1000.0 * (double) cursor / asm_ms) : 0.0},
+                {"e2e_equiv_tps", (asm_ms + ttft_ms) > 0.0 ? (1000.0 * (double) (cursor + tail_toks.size()) / (asm_ms + ttft_ms)) : 0.0},
+                {"gen_tokens", gen_toks.size()},
+                {"gen_ms", gen_ms},
+                {"gen_tps", gen_ms > 0.0 ? (1000.0 * (double) gen_toks.size() / gen_ms) : 0.0},
+                {"closed_think", closed_think},
+                {"cutoff", (int32_t) gen_toks.size() >= avail},
+                {"lora_path", lora_path},
+                {"idx_hits", hit_map},
+                {"idx_total_hits", total_hits},
+                {"writer_hash", hex64(whash)},
+                {"final_ans", final_ans},
+                {"raw_len", raw.size()}
+            });
+        } else if (op == "native_step") {
+            const int32_t max_new = req.value("max_new", HARD_MIN_MAX_NEW);
+            if (max_new < HARD_MIN_MAX_NEW) {
+                emit_json({{"ok", false}, {"error", "max_new violates 64k (65536) hard minimum standing order"}, {"max_new", max_new}});
+                continue;
+            }
+            const std::string full_text = req.value("full_text", "");
+            const std::string lora_path = req.value("lora_path", "");
+            const float lora_scale      = req.value("lora_scale", 1.0f);
+            const float temp            = req.value("temp", 0.6f);
+            const float top_p           = req.value("top_p", 0.95f);
+            const int32_t top_k         = req.value("top_k", 20);
+            const uint32_t seed         = req.value("seed", 42u);
+
+            if (!ensure_reader_lora(lora_path, lora_scale)) {
+                emit_json({{"ok", false}, {"error", "failed to set reader LoRA: " + lora_path}});
+                continue;
+            }
+            auto toks = tokenize_text(vocab, full_text, true);
+            if ((int32_t) toks.size() + 1024 >= reader_n_ctx) {
+                emit_json({{"ok", false}, {"error", "native prompt exceeds reader_n_ctx"}, {"tokens", toks.size()}});
+                continue;
+            }
+            llama_memory_clear(llama_get_memory(reader_ctx), true);
+            const auto t0 = steady_clock::now();
+            if (!decode_tokens_at(reader_ctx, toks, 0, n_batch)) {
+                emit_json({{"ok", false}, {"error", "native decode failed"}});
+                continue;
+            }
+            const double pf_ms = ms_since(t0);
+            const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) toks.size() - 16));
+            std::vector<llama_token> gen_toks;
+            double gen_ms = 0.0;
+            const std::string raw = generate_toks(
+                reader_ctx, vocab, (int32_t) toks.size(),
+                avail, temp, top_p, top_k, seed, gen_toks, gen_ms);
+            bool closed_think = false;
+            const std::string final_ans = extract_final_after_think(raw, closed_think);
+            const uint64_t whash = (primer_len > 0) ? llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len) : 0;
+            emit_json({
+                {"ok", true},
+                {"op", "native_step"},
+                {"prompt_tokens", toks.size()},
+                {"prefill_ms", pf_ms},
+                {"prefill_tps", pf_ms > 0.0 ? (1000.0 * (double) toks.size() / pf_ms) : 0.0},
+                {"gen_tokens", gen_toks.size()},
+                {"gen_ms", gen_ms},
+                {"gen_tps", gen_ms > 0.0 ? (1000.0 * (double) gen_toks.size() / gen_ms) : 0.0},
+                {"closed_think", closed_think},
+                {"cutoff", (int32_t) gen_toks.size() >= avail},
+                {"lora_path", lora_path},
+                {"writer_hash", hex64(whash)},
+                {"final_ans", final_ans},
+                {"raw_len", raw.size()}
+            });
+        } else {
+            emit_json({{"ok", false}, {"error", "unknown op: " + op}});
+        }
+    }
+
+    for (auto & kv : bricks) llama_kv_brick_free(kv.second);
+    if (b0_brick) llama_kv_brick_free(b0_brick);
+    if (primer_recr_s) llama_kv_brick_free(primer_recr_s);
+    for (auto & kv : loras) llama_adapter_lora_free(kv.second);
+    llama_free(reader_ctx);
+    llama_free(writer_ctx);
+    llama_model_free(model);
+    llama_backend_free();
+    return 0;
+}

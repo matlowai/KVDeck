@@ -1,0 +1,144 @@
+"""Persistent JSON-lines client for kvlink-daemon."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from typing import Any, Dict, List, Optional
+
+HARD_MIN_MAX_NEW = 65536
+
+
+class KVLinkDaemonClient:
+    def __init__(
+        self,
+        daemon_bin: str = "/mnt/weights/ai/kvlink/build/kvlink-daemon",
+        model_path: str = "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+        n_ctx: int = 131072,
+        writer_ctx: int = 32768,
+        n_batch: int = 2048,
+        gpu_id: int = 1,
+    ) -> None:
+        env = os.environ.copy()
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+        env["OMP_NUM_THREADS"] = "8"
+        env["OPENBLAS_NUM_THREADS"] = "8"
+        env["MKL_NUM_THREADS"] = "8"
+
+        cmd = [
+            daemon_bin,
+            "--model", model_path,
+            "--n-ctx", str(n_ctx),
+            "--writer-ctx", str(writer_ctx),
+            "--n-batch", str(n_batch),
+        ]
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        ready = self._read_reply()
+        if not ready.get("ok") or ready.get("event") != "ready":
+            err = self.proc.stderr.read() if self.proc.stderr else ""
+            raise RuntimeError(f"kvlink-daemon failed to start: {ready} | stderr={err[-800:]}")
+        self.ready_info = ready
+
+    def _read_reply(self) -> Dict[str, Any]:
+        assert self.proc.stdout is not None
+        line = self.proc.stdout.readline()
+        if not line:
+            err = self.proc.stderr.read() if self.proc.stderr else ""
+            raise RuntimeError(f"kvlink-daemon EOF | stderr={err[-800:]}")
+        return json.loads(line)
+
+    def call(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        self.proc.stdin.flush()
+        resp = self._read_reply()
+        if not resp.get("ok"):
+            raise RuntimeError(f"kvlink-daemon error for {payload.get('op')}: {resp}")
+        return resp
+
+    def set_primer(self, text: str, keep_b0: bool = True) -> Dict[str, Any]:
+        return self.call({"op": "set_primer", "text": text, "keep_b0": keep_b0})
+
+    def compile_brick(self, brick_id: str, text: str) -> Dict[str, Any]:
+        return self.call({"op": "compile_brick", "id": brick_id, "text": text})
+
+    def free_brick(self, brick_id: str) -> Dict[str, Any]:
+        return self.call({"op": "free_brick", "id": brick_id})
+
+    def writer_hash(self) -> str:
+        return self.call({"op": "writer_hash"})["writer_hash"]
+
+    def link_and_step(
+        self,
+        brick_ids: List[str],
+        binder_text: str,
+        prompt_text: str,
+        include_b0: bool = True,
+        lora_path: str = "",
+        lora_scale: float = 1.0,
+        max_new: int = HARD_MIN_MAX_NEW,
+        temp: float = 0.6,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        seed: int = 42,
+    ) -> Dict[str, Any]:
+        if max_new < HARD_MIN_MAX_NEW:
+            raise ValueError(f"max_new={max_new} violates 64k ({HARD_MIN_MAX_NEW}) standing order!")
+        return self.call({
+            "op": "link_and_step",
+            "include_b0": include_b0,
+            "brick_ids": brick_ids,
+            "binder_text": binder_text,
+            "prompt_text": prompt_text,
+            "lora_path": lora_path,
+            "lora_scale": lora_scale,
+            "max_new": max_new,
+            "temp": temp,
+            "top_p": top_p,
+            "top_k": top_k,
+            "seed": seed,
+        })
+
+    def native_step(
+        self,
+        full_text: str,
+        lora_path: str = "",
+        lora_scale: float = 1.0,
+        max_new: int = HARD_MIN_MAX_NEW,
+        temp: float = 0.6,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        seed: int = 42,
+    ) -> Dict[str, Any]:
+        if max_new < HARD_MIN_MAX_NEW:
+            raise ValueError(f"max_new={max_new} violates 64k ({HARD_MIN_MAX_NEW}) standing order!")
+        return self.call({
+            "op": "native_step",
+            "full_text": full_text,
+            "lora_path": lora_path,
+            "lora_scale": lora_scale,
+            "max_new": max_new,
+            "temp": temp,
+            "top_p": top_p,
+            "top_k": top_k,
+            "seed": seed,
+        })
+
+    def close(self) -> None:
+        try:
+            self.call({"op": "quit"})
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=5)
+        except Exception:
+            self.proc.kill()
