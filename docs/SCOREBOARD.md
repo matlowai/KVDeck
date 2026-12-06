@@ -56,5 +56,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 3 (`stage3_monorepo_100k`) — Running Live on GPU 1 Now
-Testing `M0_turn_tape_100k` vs. `M1_kvlink_full_100k` vs. `M2_kvlink_paged_24k` across `~101k` real HQ × KVLink source tokens (`n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor).
+## Stage 3 — `124k` Real Monorepo Showdown (`Turn Tape` vs `Full 124k KVLink` vs `Paged 24k KVLink`, `GPU 1`)
+**Receipt:** [stage3_monorepo_100k_scoreboard.json](../experiments/results/stage3_monorepo_100k_scoreboard.json) (`2026-12-06 02:02 EST`, `12` real HQ × KVLink source files + `kestrel_grid/`, `n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor)
+
+| Arm | PhA (`pytest`) | PhB (`SPEC v2`) | Audit | Stale Leaks | Ticks | Peak Ctx | Growth | Total Link/PF ms | Wall s | MeanGen | MaxGen | Cutoffs (`64k`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`M0_turn_tape_100k`** *(append-only baseline)* | **YES** *(1 step)* | **YES** *(1 step)* | **YES** | `0` | `3` | `123,306` | `+2,385` | `53,424.3` (`17.8 s/step`) | `88.4` | `955` | `1,241` | `0` |
+| **`M1_kvlink_full_100k`** *(124k `.kvb` + `seq_cp` + NVMe + Binder)* | **YES** *(1 step!)* | **YES** *(1 step!)* | **YES** | `0` | **`3`** | `124,169` | **`+520`** | **`1,579.5`** (**`33.8×` faster!! `527 ms/step`**) | `116.4` | `2,553` | `4,473` | `0` |
+| **`M2_kvlink_paged_24k`** *(24k token-budgeted virtual-memory pager)* | **YES** *(2 steps)* | **YES** *(3 steps)* | **YES** | `0` | `6` | **`26,367`** (`4.7×` smaller!) | **`+25`** | **`1,601.7`** (`267 ms/step` = **`67×`/step!**) | `229.7` | `4,722` | `10,813` | `0` |
+
+**Key Stage 3 Proofs:**
+- **`M1_kvlink_full_100k` matched `M0_turn_tape_100k`'s 3-tick, 100% executable `pytest` perfection across `124,169` real monorepo tokens at `33.8×` faster total prefill (`1.58 s` vs `53.42 s`, `517–533 ms/step`, `0` stale leaks, `0` cutoffs)!**
+- **`M2_kvlink_paged_24k`** kept peak VRAM context `4.7×` smaller (`26.4k` vs `124k`, `+25` token growth!) and swept all 3 phases `100%` GREEN (`0` stale leaks, `240–295 ms/step`), while surfacing a clean optimization target (`MeanGen = 4,722` vs `M1`'s `2,553`).
+
+---
+
+## Stage 4A (`exp8_6wave_marathon.py`) — Running Live on GPU 1 Now
+Testing 6 consecutive evolving spec waves (`W1 → W6`, 5 deleted ghost canaries) head-to-head: `M6_turn_tape` vs. `M6_kvlink_ecs_paged16k`.

@@ -21,3 +21,9 @@
   - `S2_ecs_token_pager_16k` paged `28k → 13.4k`, one-shotted Phase A & Phase B (`3` ticks total, `608 ms` link time, `52.9 s` wall, `0` stale leaks).
   - `S2_ecs_seqcp_nvme_lora` passed Audit with `dpo_v4_nomoe` in **`406` output tokens** (`2.7×` shorter than base ECS).
 - **Stage 3 (`exp7_monorepo_100k_paging.py`) Fired Immediately (`01:55`, `task-509`):** `M0_turn_tape_100k` vs. `M1_kvlink_full_100k` vs. `M2_kvlink_paged_24k` over `~101k` real HQ × KVLink tokens (`n_ctx=196608`, hard `64k` floor).
+
+## Cycle 2 (`02:02 EST` — `124k` Monorepo `33.8×` Breakthrough!)
+- **Stage 3 (`stage3_monorepo_100k`) Completed `100%` GREEN (`02:02`):**
+  - **`M1_kvlink_full_100k` (`124,169` real tokens):** `PhA=YES` (1 step!), `PhB=YES` (1 step!), `Audit=YES`, `0` stale leaks, `0` cutoffs — **`1,579.5 ms` total link/PF vs `M0_turn_tape_100k`'s `53,424.3 ms` (`33.8×` speedup at `124k` tokens!)**.
+  - **`M2_kvlink_paged_24k`:** `PhA=YES`, `PhB=YES`, `Audit=YES`, `0` stale leaks, `PeakCtx = 26,367` (`4.7×` smaller VRAM context, `+25` tok growth, `267 ms/step` = `67×`/step vs `100k` native!).
+- **Stage 4A (`exp8_6wave_marathon.py`) Fired Immediately (`02:03`):** 6 consecutive spec waves (`W1..W6`, 5 deleted ghost canaries) comparing `M6_turn_tape` vs. `M6_kvlink_ecs_paged16k`.
