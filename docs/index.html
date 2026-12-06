@@ -230,6 +230,7 @@
         <a class="btn" href="#matrix">3×3 Benchmark Matrix</a>
         <a class="btn" href="#bpe-poison">[198, 198] BPE Discovery</a>
         <a class="btn" href="#laws">The 9 Engine Laws</a>
+        <a class="btn" href="#roadmap">Roadmap &amp; Moonshots</a>
         <a class="btn" href="#cite">Cite KVLink</a>
       </div>
 
@@ -582,8 +583,52 @@
       </div>
     </section>
 
+    <section id="roadmap">
+      <h2>6. Open Research, Contributor Tracks &amp; Moonshots</h2>
+      <p>
+        KVLink is built in the open. All contributor-ready engineering tracks are mirrored in
+        <a href="https://github.com/matlowai/KVLink/issues">GitHub Issues</a>, and our full long-term
+        research agenda lives in <a href="https://github.com/matlowai/KVLink/blob/main/ROADMAP.md"><code>ROADMAP.md</code></a>:
+      </p>
+      <div class="grid">
+        <div class="card">
+          <h3>Multi-Backend &amp; Architecture #2</h3>
+          <p>
+            Port the <code>KVB2-FP8</code> / <code>/v1/kv/{extract,mount,patch}</code> contract to
+            <strong>vLLM, SGLang, MLX, and upstream <code>llama.cpp</code></strong>, and validate the 9 Laws
+            on <strong>DeepSeek MLA+DSA</strong> (zero recurrent SSM state!) plus Llama-3 / Gemma BPE/SentencePiece seam audits.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Tier-3 QSA Demand Paging (1M+ Context)</h3>
+          <p>
+            Keep only <strong>64 B/tok</strong> QSA pooled indexer keys in VRAM (<code>64 MB</code> per 1M tokens!)
+            and demand-page <code>H3</code>-aligned <code>.kvb</code> bricks from pinned DDR5, Intel Optane, or
+            read-mostly commit-pinned Gen5 NVMe (with mandatory SSD TBW write-endurance guardrails).
+          </p>
+        </div>
+        <div class="card">
+          <h3>Self-Editing <code>&lt;think&gt;</code> KV &amp; Shadow Rebase</h3>
+          <p>
+            Pause mid-thought for <code>~15–50 ms</code> inline <code>&lt;kv_fetch&gt;</code> mounts, physically
+            rewind dead reasoning branches (<code>[RULED_OUT]</code> rollback), or swap in a speculative Shadow
+            Golden Prefill via <code>~320 ms</code> mid-decode rebase when logit entropy spikes.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Moonshots: <code>.kvb</code> Registries &amp; Subagent IPC</h3>
+          <p>
+            Precompiled commit-pinned <code>.kvb</code> package registries (mount PyTorch/Django docs in 2 ms),
+            <strong>KV-Native Subagent IPC</strong> (<code>KVDelivery</code> bundles in &lt;80 ms), learned
+            <code>CuratorPolicy</code> / <code>ReasoningLoopPolicy</code> micro-models, and
+            <code>KVLink × DeTangle × Plato's Key</code> mechanistic weight transfer.
+          </p>
+        </div>
+      </div>
+    </section>
+
     <section id="cite">
-      <h2>6. Quickstart &amp; Citation</h2>
+      <h2>7. Quickstart &amp; Citation</h2>
       <pre>git clone https://github.com/matlowai/KVLink.git
 cd KVLink
 python3 tests/test_kvlink_unit.py   # 8/8 zero-GPU unit tests in ~2 seconds</pre>
