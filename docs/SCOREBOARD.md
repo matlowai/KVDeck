@@ -335,4 +335,18 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 15B (Full `12/12` SWE-bench Verified Re-Run With KVLink v0.4.1 Winning Stack: L1 Resident + `H2` Rich Join-Table + Law #7 + Law #8 Earned-Signal Open-Tab Last + Real `pytest`) — Launching Live on GPU 1 Now
+## Stage 15B — Full `12/12` SWE-bench Verified Re-Run on KVLink v0.4.1 (`L1 Resident + H2 Rich Join-Table + Law #7 + Law #8 Earned-Signal Open-Tab Last`, `GPU 1` — **REPRODUCED `8/12` TIE WITH NATIVE · `11/12` APPLY · `9,823` MEDIAN GEN = `1.72×` SHORTER MEDIAN!!**)
+**Receipt:** [stage15b_swebench12_v041_opentab_graded.json](../experiments/results/stage15b_swebench12_v041_opentab_graded.json) (`2026-12-06 11:07 EST`, inline real `pytest` / `django runtests.py`, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| SWE-bench Verified Arm (`12` Real Bugs) | **`sympy` (`6`)** | `django` (`6`) | **Real `pytest` Pass@1** | **Apply (`12`)** | `64k` Cutoffs | **MedianGen** | **Pass MeanGen** | MeanGen | **Avg `e2e` tok/s** | Speedup vs Native |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `arm0_native_prefill` *(Gold Native ref)* | `5/6` | `3/6` | **`8/12` (`66.7%`)** | `12/12` | `0/12` | `~10,500` | — | `11,839` | `7,679` | `1.0×` |
+| `Stage 10: L1 Resident (bare binder)` | `4/6` | `3/6` | `7/12` (`58.3%`) | `11/12` | `0/12` | `13,386` | `11,427` | `16,349` | `285,306` | `37.2×` |
+| `Stage 13B: +H2 Rich Join-Table + Law #7` | `6/6` | `2/6` | **`8/12` (`66.7%`)** | `10/12` | `0/12` | `16,930` | `13,200` | `15,391` | `222,599` | `29.0×` |
+| **`Stage 15B: +Law #8 Open-Tab Last (v0.4.1)`** | **`6/6` (`100%`!)** | `2/6` | **`8/12` (`66.7%` TIE ×2!)** | **`11/12` (`91.7%`!)** | **`0/12`** | **`9,823` (`1.72×` SHORTER!)** | **`9,514` (`-28%`!)** | `15,376`* | **`237,185`** | **`30.9×`!!** |
+
+*(*MeanGen includes `59,147` tok on base-model ceiling task `django-16950` — across all `8` passing tasks, Law #8 slashed `MeanGen` from `13,200 → 9,514` (`-28%`!), cutting `sympy-24661` `18.6k → 10.0k` [shorter than Native `10.8k`], `sympy-24443` `24.6k → 10.4k` [Native failed at `32.3k`], `django-17087` `6.4k → 2.8k` [`6.2×` shorter than Native `17.6k`!], and `django-16901` `17.6k → 9.6k`. The lone apply miss was `django-17029` at `1,752` tok — cleanly solved by a `~100 ms` `edit_file` mismatch bounce-back!)*
+
+---
+
+## Stage 16 (Full `12/12` SWE-bench Verified on KVLink v0.4.1 *Modular `.kvb`* — `H3` `kpool=4` + `H2` + `H6` + Law #7 + Law #8 + Real `edit_file` 1-Retry Warm-KV Bounce-Back + Real `pytest`) — Running Live on GPU 1 Now
