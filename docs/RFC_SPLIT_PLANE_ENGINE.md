@@ -155,6 +155,16 @@ Once Modular Warm-Canonical `.kvb` linking + the ECS/Graph Workspace Kernel are 
    - A tiny, fast (`141 tok/s`, `< 1 ms` hot-swap) Surgical No-MoE LoRA trained strictly for **memory curation** (`keep` / `evict` bricks, `link` cross-table edges, `promote` crisp `T4` ledger deltas, `package_handoff` for subagent deliveries).
    - **Clean, objective RL/DPO training loop:** Freeze the Base Model completely (guaranteeing **`0.00%` degradation** on base coding/reasoning) and reward the `kvlink-curator` LoRA directly by whether the **frozen Base Model** passes downstream SWE-bench / RepoQA / multi-hop coding tests using the Curator's chosen `.kvb` subset + Back Linkage Binder, penalized by mounted token count and latency.
 
+### 3.8 Exploratory Concept: `<think>` Stream Loop-Breaker & Natural Thought-Injection *(Open Design Thread)*
+> **Status:** Early brainstorm — **needs deeper design thought before committing to an approach.** Always log full raw `<think>` traces (`capture_raw_output=True` default ON) first so we can inspect actual loop failure signatures before building interventions, and keep any future loop-breaker strictly behind an explicit `EngineConfig.use_loop_breaker` toggle with `loop_nudges` telemetry so raw un-nudged baselines stay unmasked.
+
+Motivation: On `64k`-budget thinking runs (`Qwen4-35B-A3B` on RepoQA `arm2_warm512_neutral`), a model can get trapped in a local minimum inside `<think>` and burn `65,536` tokens (~8 minutes) even when NLL is low (`0.13`). Rather than distorting code/JSON tokens with blunt global `repeat_penalty`/`presence_penalty`, a stream-watcher can leave healthy reasoning 100% untouched and intervene *only* when looping is detected by force-decoding ~20 tokens of natural first-person meta-cognition straight into the live KV stream (`"Wait — I'm going in circles here. Let me stop re-verifying, commit to the strongest direct evidence, and move on."`), escalating to clean `</think>\n` closure if it still loops.
+
+Candidate detector options to evaluate later:
+- **Option A — Tier 0 Zero-Model Stream Detector (`< 0.1 ms` in C++ `generate_toks`):** Rolling token n-gram / paragraph SimHash similarity over the last ~`1k` `<think>` tokens to catch verbatim and near-verbatim loops at zero GPU cost.
+- **Option B — Tier 1 Semantic Indecision Classifier (Hidden-State Probe / Nudge Flywheel):** Lightweight linear probe over Qwen4's own sentence-end hidden states (or a tiny `Nudge Flywheel`-trained classifier) to catch paraphrased oscillation loops (*"maybe A... wait maybe B... wait A..."*).
+- **Option C — KVLink Pager Escalation Hook:** When a loop keeps referencing an unmounted symbol, instead of only nudging the model to guess, trigger `PagerSystem` to hot-mount the missing `.kvb` brick or retry `S3` with a `[RULED_OUT]` breadcrumb.
+
 ---
 
 ## 4. Target Backends & Cross-Model Generalization

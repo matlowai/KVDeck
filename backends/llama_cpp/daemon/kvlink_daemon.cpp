@@ -381,6 +381,7 @@ int main(int argc, char ** argv) {
             const float top_p             = req.value("top_p", 0.95f);
             const int32_t top_k           = req.value("top_k", 20);
             const uint32_t seed           = req.value("seed", 42u);
+            const bool capture_raw        = req.value("capture_raw_output", true);
 
             std::vector<const llama_kv_brick *> ptrs;
             std::vector<std::string> mounted_labels;
@@ -476,6 +477,7 @@ int main(int argc, char ** argv) {
                 {"idx_total_hits", total_hits},
                 {"writer_hash", hex64(whash)},
                 {"final_ans", final_ans},
+                {"raw_text", capture_raw ? raw : ""},
                 {"raw_len", raw.size()}
             });
         } else if (op == "native_step") {
@@ -491,6 +493,7 @@ int main(int argc, char ** argv) {
             const float top_p           = req.value("top_p", 0.95f);
             const int32_t top_k         = req.value("top_k", 20);
             const uint32_t seed         = req.value("seed", 42u);
+            const bool capture_raw      = req.value("capture_raw_output", true);
 
             if (!ensure_reader_lora(lora_path, lora_scale)) {
                 emit_json({{"ok", false}, {"error", "failed to set reader LoRA: " + lora_path}});
@@ -531,6 +534,7 @@ int main(int argc, char ** argv) {
                 {"lora_path", lora_path},
                 {"writer_hash", hex64(whash)},
                 {"final_ans", final_ans},
+                {"raw_text", capture_raw ? raw : ""},
                 {"raw_len", raw.size()}
             });
         } else {

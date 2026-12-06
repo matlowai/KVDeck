@@ -75,6 +75,8 @@ class BinderSystem:
         world: WorldKernel,
         active_fold_id: Optional[str],
         mounted_ids: List[str],
+        use_stale_flags: bool = True,
+        use_ledger_ruled_out: bool = True,
     ) -> str:
         mounted_set = set(mounted_ids)
         lines = [
@@ -87,7 +89,10 @@ class BinderSystem:
         lines.append("- [MOUNTED_TABLES]:")
         for eid in mounted_ids:
             ent = world.entities[eid]
-            stale_tag = f" [STALE_SINCE_REV_{ent.stale_since_rev}: {ent.stale_reason}]" if ent.stale_since_rev else " [FRESH]"
+            if use_stale_flags and ent.stale_since_rev:
+                stale_tag = f" [STALE_SINCE_REV_{ent.stale_since_rev}: {ent.stale_reason}]"
+            else:
+                stale_tag = " [FRESH]"
             lines.append(f"  * [{ent.table.value}] {ent.id} (rev={ent.rev}){stale_tag}")
 
         relevant_edges = [
@@ -97,13 +102,17 @@ class BinderSystem:
         if relevant_edges:
             lines.append("- [CROSS_TABLE_EDGES]:")
             for e in relevant_edges:
-                st = f" [STALE_SINCE_REV_{e.stale_since_rev} — CONFLICT CHECK NEEDED]" if e.stale_since_rev else ""
+                st = (
+                    f" [STALE_SINCE_REV_{e.stale_since_rev} — CONFLICT CHECK NEEDED]"
+                    if (use_stale_flags and e.stale_since_rev)
+                    else ""
+                )
                 nt = f" ({e.note})" if e.note else ""
                 lines.append(f"  * [{e.src}] --{e.rel}--> [{e.dst}]{nt}{st}")
 
         if world.done_items:
             lines.append("- [RECENTLY_DONE]: " + " | ".join(world.done_items[-6:]))
-        if world.ruled_out:
+        if use_ledger_ruled_out and world.ruled_out:
             lines.append("- [RULED_OUT_DEAD_ENDS]: " + " | ".join(world.ruled_out[-6:]))
         if world.future_plans:
             lines.append("- [FUTURE_PLANS]: " + " | ".join(world.future_plans[:6]))
@@ -197,9 +206,10 @@ class ThinkSystem:
         question: str,
         lora_path: str = "",
         max_new: int = HARD_MIN_MAX_NEW,
-        temp: float = 0.0,
+        temp: float = 0.6,
         top_p: float = 0.95,
         seed: int = 42,
+        capture_raw_output: bool = True,
     ) -> Dict[str, Any]:
         brick_ids = [e.compiled_brick_id for e in mounted if e.compiled_brick_id]
         prompt_text = (
@@ -216,6 +226,7 @@ class ThinkSystem:
             temp=temp,
             top_p=top_p,
             seed=seed,
+            capture_raw_output=capture_raw_output,
         )
 
 
@@ -236,16 +247,25 @@ class KVLinkEngine:
         question: str,
         active_fold_id: Optional[str] = None,
         use_back_binder: bool = True,
+        use_stale_flags: bool = True,
+        use_ledger_ruled_out: bool = True,
         lora_path: str = "",
         max_new: int = HARD_MIN_MAX_NEW,
-        temp: float = 0.0,
+        temp: float = 0.6,
         seed: int = 42,
+        capture_raw_output: bool = True,
     ) -> Dict[str, Any]:
         cstats = self.compile_sys.sync(self.world, self.client, self.binder_sys, self.system_prompt)
         mounted = self.pager_sys.select(self.world, active_fold_id=active_fold_id, hops=2)
         mounted_ids = [e.id for e in mounted]
         binder_text = (
-            self.binder_sys.render_back_join_binder(self.world, active_fold_id, mounted_ids)
+            self.binder_sys.render_back_join_binder(
+                self.world,
+                active_fold_id,
+                mounted_ids,
+                use_stale_flags=use_stale_flags,
+                use_ledger_ruled_out=use_ledger_ruled_out,
+            )
             if use_back_binder
             else ""
         )
@@ -259,11 +279,14 @@ class KVLinkEngine:
             max_new=max_new,
             temp=temp,
             seed=seed,
+            capture_raw_output=capture_raw_output,
         )
         return {
             "rev": self.world.rev,
             "mounted_entities": mounted_ids,
             "use_back_binder": use_back_binder,
+            "use_stale_flags": use_stale_flags,
+            "use_ledger_ruled_out": use_ledger_ruled_out,
             "compile": cstats,
             "step": tstats,
             "early_cutoffs_total": self.world.early_cutoffs,
