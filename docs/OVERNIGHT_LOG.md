@@ -9,3 +9,15 @@
   2. Implemented & compiled **Stage 2** daemon ops in `backends/llama_cpp/daemon/kvlink_daemon.cpp` (`336 KB`): `save_brick` / `load_brick` (NVMe `.kvb` cache), `preload_lora`, and `use_seq_cp_pool` (`n_seq_max=2`, `seq 0` warm pool → `seq 1` ephemeral `S3`).
   3. Implemented **Stage 3** token-budgeted graph-hop `PagerSystem` (`use_token_pager`, `token_budget`) in `kvlink/systems.py` + added `--preset stage1_law4` and `--preset stage2_speed` in `experiments/python/run_ab_bench.py`.
 - **Next Wakeup (`02:00 EST`):** Check `overnight_status.py`; if GPU 0 has eased off / temps `< 78°C`, fire `--preset stage1_law4` and `--preset stage2_speed` on GPU 1.
+
+## Cycle 1 (`01:44–01:56 EST` — Reactive Back-to-Back Progression, Zero Idle Gap!)
+- **Owner Steering:** Dylan confirmed GPU 1 Max-Q thermal throttling is fine (`sudo nvidia-smi -i 1 -pl 250`) and directed continuous back-to-back GPU 1 progression on reactive task completions (30-min cron = failsafe only).
+- **Stage 1 (`stage1_law4`) Completed `100%` GREEN (`01:51`, commit `069c941`):**
+  - **Engine Law #4 (`Schema-in-Tail`)** lifted KVLink from `1/3 → 3/3` arms passing (`0` stale leaks, `0` cutoffs).
+  - `S1_ecs_no_binder` tied `S1_turn_tape`'s `3`-tick perfection at **`26.1×` faster total prefill (`397 ms` vs `10,352 ms`)** and **`7.1×` less context growth (`+329t` vs `+2,348t`)**.
+  - `[STALE]` flags cut `MeanGen` **`2.36×` (`1,861` vs `4,383`)** and wall time **`1.93×` (`95.4 s` vs `183.7 s`)**.
+- **Stage 2 (`stage2_speed`) Completed `100%` GREEN (`01:55`):**
+  - NVMe `.kvb` cache (`34` `.kvb` files on `/mnt/weights/ai/kvlink/kvb_cache/`) cut startup compile **`6.7×` (`5,198 ms → 777 ms`)**.
+  - `S2_ecs_token_pager_16k` paged `28k → 13.4k`, one-shotted Phase A & Phase B (`3` ticks total, `608 ms` link time, `52.9 s` wall, `0` stale leaks).
+  - `S2_ecs_seqcp_nvme_lora` passed Audit with `dpo_v4_nomoe` in **`406` output tokens** (`2.7×` shorter than base ECS).
+- **Stage 3 (`exp7_monorepo_100k_paging.py`) Fired Immediately (`01:55`, `task-509`):** `M0_turn_tape_100k` vs. `M1_kvlink_full_100k` vs. `M2_kvlink_paged_24k` over `~101k` real HQ × KVLink tokens (`n_ctx=196608`, hard `64k` floor).

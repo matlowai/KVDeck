@@ -41,5 +41,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 2 (`stage2_speed`) — Running Live on GPU 1 Now
-Testing `use_seq_cp_pool=True` + `use_nvme_kvb_cache=True` + `preload_lora=True` + `use_token_pager=True` (`16k` budget).
+## Stage 2 — `seq_cp` Warm Pool + NVMe `.kvb` Cache + `preload_lora` + Token-Budgeted Pager (`GPU 1`, `~28k` repo)
+**Receipt:** [stage2_speed_scoreboard.json](../experiments/results/stage2_speed_scoreboard.json) (`2026-12-06 01:55 EST`, `34` compact `.kvb` files cached under `/mnt/weights/ai/kvlink/kvb_cache/`)
+
+| Arm | PhA (`pytest`) | PhB (`SPEC v2`) | Audit | Stale Leaks | Ticks | Peak Ctx | Compile ms | Total Link/PF ms | Wall s | MeanGen | MaxGen | Cutoffs (`64k`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`S2_ecs_seqcp_nvme_lora`** *(cold NVMe cache + `dpo_v4_nomoe` audit)* | **YES** | **YES** | **YES** (`406` tok!) | `0` | `5` | `29,358` | `5,198.2` *(cold build)* | `1,610.0` | `110.9` | `2,569` | `7,379` | `0` |
+| **`S2_ecs_token_pager_16k`** *(warm NVMe cache + `16k` graph pager!)* | **YES** *(1 step!)* | **YES** *(1 step!)* | **YES** | `0` | **`3`** | **`13,443`** | **`777.4`** (**`6.7×` NVMe hit!**) | **`608.0`** (**`17.0×` vs tape!**) | **`52.9`** | `2,384` | `4,315` | `0` |
+
+**Key Stage 2 Proofs:**
+- **NVMe `.kvb` Cache (`14.1 KB/tok`):** Cut startup compile time **`6.7×` (`5,198 ms → 777 ms`)** on warm cache hit with `0%` accuracy drop.
+- **Token-Budgeted Graph Pager (`16k` budget over `28k` repo):** Automatically evicted `~16k` irrelevant HQ files while keeping all active `fold:kestrel` entities mounted — **one-shotted Phase A (`1` step), one-shotted Phase B (`1` step), passed Audit (`0` stale leaks) in `3` ticks (`52.9 s` total, `608 ms` link time)**!
+- **Role-Swapped `dpo_v4_nomoe` Skeptic LoRA (`preload_lora`):** Passed Phase C Audit in just **`406` output tokens** (`2.7×` shorter than base ECS's `1,106` tok!).
+
+---
+
+## Stage 3 (`stage3_monorepo_100k`) — Running Live on GPU 1 Now
+Testing `M0_turn_tape_100k` vs. `M1_kvlink_full_100k` vs. `M2_kvlink_paged_24k` across `~101k` real HQ × KVLink source tokens (`n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor).
