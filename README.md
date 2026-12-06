@@ -31,18 +31,20 @@ All benchmarks below were measured on `blackforge` (`RTX PRO 6000 96 GiB` Blackw
 
 ## Repository Layout
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — KVLink modes, `.kvb` KVBrick contract, and backend adapter interface.
+- [docs/RFC_SPLIT_PLANE_ENGINE.md](docs/RFC_SPLIT_PLANE_ENGINE.md) — **Forward Trajectory RFC:** Split-Plane Workspace Engine (Pinned AST Repo-Map Brick 0 w/ `>= 512t` warm floor + Mutable Code State Plane + Compact Trajectory Ledger w/ `~200 ms` causal resync + Stateful Workspace Daemon API + DeepSeek V4.1 MLA/DSA generalization).
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — KVLink modes (Resident Patch + Modular Link), `.kvb` KVBrick contract, and backend adapter interface.
+- [docs/reports/CODEBENCH_PRELIMINARY_ANALYSIS.md](docs/reports/CODEBENCH_PRELIMINARY_ANALYSIS.md) — **Live CodeBench Interim Analysis (`5/12` LongBench v2 Code, `26.5k–56.0k` tok):** `arm4_repomap_file_binder` undefeated at **`5/5` (100%)**, lowest NLL (`0.4149`), lowest KL (`0.0123`), **`29.5×` faster e2e (`224k tok/s`)** while Cold (`4/5`), No-Binder (`3/5`), and Sub-File AST splits (`3/5`) crack at `50k+`.
 - [docs/reports/PHASE45_RESIDENT_REPO_REPORT.md](docs/reports/PHASE45_RESIDENT_REPO_REPORT.md) — Phase 4.5A–4.5H fresh-eyes audit, Mythos 5.2 production gates, and `117k` Checkpointed Resident Repo breakthrough.
 - [docs/reports/WARM_CANONICAL_PLATO_REPORT.md](docs/reports/WARM_CANONICAL_PLATO_REPORT.md) — HELIOS-9 4-chunk radical rewrite showdown, 10-layer OOD QSA geometry X-Ray, Plato's Key test, and Warm-Canonical KVBricks revival.
 - [backends/llama_cpp/](backends/llama_cpp/) — Reference `llama.cpp` backend patch, engine implementation, benchmark drivers, and Phase 3/4 legacy snapshots.
 - [experiments/python/](experiments/python/) — Phase 1–2 prototypes (Pre-RoPE, DeltaNet Monoid SegTree, Hot-Suffix), HELIOS-9 dossier generator, and Plato's Key OOD fitter.
-- [experiments/results/](experiments/results/) — Raw JSON telemetry and verification receipts across every campaign stage.
+- [experiments/results/](experiments/results/) — Raw JSON telemetry and verification receipts across every campaign stage (including `codebench_lbv2_5task_preview.json`).
 
 ---
 
-## Immediate Roadmap
+## Forward Engine Trajectory (See [RFC_SPLIT_PLANE_ENGINE.md](docs/RFC_SPLIT_PLANE_ENGINE.md))
 
-1. **Close Gate 1 (`cleared_lora` sync isolation):** Run Resident Patch sync on an isolated base-only context so query-side hot-swapped LoRAs achieve `KL = 0.000000` on sync.
-2. **CodeBench / SWE-bench Validation:** Measure KVLink Resident Patch and Warm-Canonical KVBricks on real multi-file coding benchmarks (in progress).
-3. **`primer = 512` + Path Binder Sweep:** Pair the shorter `512`-token warm primer (which beat `6.8k` on off-domain attribution without a binder) with a leak-free Path Binder on `code35k`.
-4. **HTTP Daemon Endpoints (`kvlink-llama`):** Expose `/kvlink/sync`, `/kvlink/query`, `/kvlink/brick/build`, and `/kvlink/brick/mount` cleanly inside `llama-server`.
+1. **Finish CodeBench Acid Tests (In Progress):** Complete 12/12 LongBench v2 Code (`25k–99k`), RepoQA (`40Q`), and SWE-bench Verified (`12` self-verified `sympy`/`django` repos).
+2. **Enforce Empirical Brick-0 & Granularity Laws:** Keep **whole-file KVBricks** (AST powers Brick 0 structural maps & invalidation, not sub-file chopping), enforce a **`>= 512`-token warm floor** on Brick 0, and use `>= 16k–32k` `<think>` budgets.
+3. **Close Gate 1 (`cleared_lora` dual-context isolation) & Build Stateful `kvlink-server`:** Move beyond stateless `messages[]` to a **Split-Plane Workspace Engine** (`workspace/open`, `workspace/patch`, `workspace/mount`, `session/step`) where edits mutate Segment 1 in-place (`~380 ms`), `read_file` mounts `.kvb` bricks instead of bloating chat, and tiny `2k–4k`-token Segment 2 conversation history resyncs causally in `~200 ms`.
+4. **Cross-Architecture Validation:** Port KVLink's backend adapter to **DeepSeek V4.1** (`MLA + DSA` sparse indexer, zero recurrent SSM state) and wire directly into **Orithra**.
