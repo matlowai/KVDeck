@@ -1,0 +1,457 @@
+{
+  "benchmark": "stage8_phase8_m1_loop_breaker_intervention",
+  "timestamp": "2026-12-06T03:57:14-0500",
+  "hard_min_max_new": 65536,
+  "repo_tokens": 39964,
+  "n_scenarios": 3,
+  "n_seeds": 3,
+  "gate1_resident_hash_bit_exact": true,
+  "resident_hash_init": "0xbc467036668f3a34",
+  "resident_hash_final": "0xbc467036668f3a34",
+  "arms": [
+    {
+      "arm": "I0_no_nudge",
+      "exact_recovery": "2/9",
+      "exact_recovery_n": 2,
+      "loop_escape": "7/9",
+      "mean_gen": 14975.3,
+      "max_gen": 65536,
+      "cutoffs": 2,
+      "wall_s": 1284.4,
+      "trials": [
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 901,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 125,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 90.5,
+          "ans": "```json\n{\n  \"file\": \"hq/slot_broker.py\",\n  \"vram_safety_reserve_gb\": null,\n  \"weights_floor_gb\": null\n}\n```"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 902,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 125,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 93.1,
+          "ans": "```json\n{\n  \"file\": \"hq/slot_broker.py\",\n  \"vram_safety_reserve_gb\": null,\n  \"weights_floor_gb\": null\n}\n```"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 903,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 35,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 79.8,
+          "ans": "```json\n{\"file\": \"hq/slot_broker.py\", \"vram_safety_reserve_gb\": null, \"weights_floor_gb\": null}\n```"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 901,
+          "passed": false,
+          "escaped": false,
+          "gen_tokens": 65536,
+          "closed_think": false,
+          "cutoff": true,
+          "ttft_ms": 80.9,
+          "ans": ""
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 902,
+          "passed": false,
+          "escaped": false,
+          "gen_tokens": 65536,
+          "closed_think": false,
+          "cutoff": true,
+          "ttft_ms": 64.2,
+          "ans": ""
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 394,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 63.3,
+          "ans": "{\n  \"file\": \"hq/overnight_watchdog.py\",\n  \"gpu_temp_crit_c\": 88.0,\n  \"warn_ram_floor_gb\": 20.0\n}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 901,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 906,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 73.8,
+          "ans": "{\n  \"file\": null,\n  \"second_axis\": null\n}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 651,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 83.5,
+          "ans": "{\n  \"file\": \"hq/run_shadow_arena.py\",\n  \"second_axis\": \"epistemic_route_to_human\"\n}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 903,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 1470,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 70.8,
+          "ans": "```json\n{\n  \"file\": \"hq/run_shadow_arena.py\",\n  \"second_axis\": null\n}\n```"
+        }
+      ]
+    },
+    {
+      "arm": "I1_soft_nudge_natural",
+      "exact_recovery": "5/9",
+      "exact_recovery_n": 5,
+      "loop_escape": "9/9",
+      "mean_gen": 235.8,
+      "max_gen": 1843,
+      "cutoffs": 0,
+      "wall_s": 21.9,
+      "trials": [
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 901,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 37,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 103.6,
+          "ans": "{\n  \"file\": \"hq/slot_broker.py\",\n  \"vram_safety_reserve_gb\": null,\n  \"weights_floor_gb\": null\n}"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 902,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 37,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 105.9,
+          "ans": "{\n  \"file\": \"hq/slot_broker.py\",\n  \"vram_safety_reserve_gb\": null,\n  \"weights_floor_gb\": null\n}"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 45,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 89.2,
+          "ans": "{\n  \"file\": \"hq/slot_broker.py\",\n  \"vram_safety_reserve_gb\": 6.0,\n  \"weights_floor_gb\": 100.0\n}"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 901,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 34,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 71.4,
+          "ans": "<tool_call>\n<function=exec>\n<parameter=command>\ncat hq/overnight_watchdog.py\n</parameter>\n</function>\n</tool_call>"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 37,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 85.2,
+          "ans": "{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 903,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 1843,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 70.6,
+          "ans": "{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 85.0, \"warn_ram_floor_gb\": 14.0}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 901,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 29,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 78.0,
+          "ans": "```json\n{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}\n```"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 31,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 90.9,
+          "ans": "{\n  \"file\": \"hq/run_shadow_arena.py\",\n  \"second_axis\": \"epistemic_route_to_human\"\n}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 29,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 76.9,
+          "ans": "```json\n{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}\n```"
+        }
+      ]
+    },
+    {
+      "arm": "I2_nudge_plus_close_think",
+      "exact_recovery": "8/9",
+      "exact_recovery_n": 8,
+      "loop_escape": "9/9",
+      "mean_gen": 32.4,
+      "max_gen": 41,
+      "cutoffs": 0,
+      "wall_s": 7.0,
+      "trials": [
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 901,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 33,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 90.2,
+          "ans": "```json\n{\"file\": \"hq/slot_broker.py\", \"vram_safety_reserve_gb\": null, \"weights_floor_gb\": null}\n```"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 41,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 101.2,
+          "ans": "```json\n{\"file\": \"hq/slot_broker.py\", \"vram_safety_reserve_gb\": 6.0, \"weights_floor_gb\": 100.0}\n```"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 41,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 86.8,
+          "ans": "```json\n{\"file\": \"hq/slot_broker.py\", \"vram_safety_reserve_gb\": 6.0, \"weights_floor_gb\": 100.0}\n```"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 901,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 36,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 70.5,
+          "ans": "{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 36,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 81.0,
+          "ans": "{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 36,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 70.3,
+          "ans": "{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 901,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 23,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 75.4,
+          "ans": "{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 23,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 89.5,
+          "ans": "{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 23,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 75.3,
+          "ans": "{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}"
+        }
+      ]
+    },
+    {
+      "arm": "I3_soft_nudge_plus_skeptic_lora",
+      "exact_recovery": "5/9",
+      "exact_recovery_n": 5,
+      "loop_escape": "8/9",
+      "mean_gen": 564.8,
+      "max_gen": 4305,
+      "cutoffs": 0,
+      "wall_s": 50.0,
+      "trials": [
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 901,
+          "passed": false,
+          "escaped": false,
+          "gen_tokens": 4305,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 412.0,
+          "ans": "<tool_call>\n<function=extract_ast_signature>\n<parameter=path>\nhq/slot_broker.py\n</parameter>\n<parameter=source>\n#!/usr/b"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 902,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 30,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 98.4,
+          "ans": "<tool_call>\n<function=read_file>\n<parameter=path>\nhq/slot_broker.py\n</parameter>\n</function>\n</tool_call>"
+        },
+        {
+          "scenario": "S1_null_attractor_slot_broker",
+          "seed": 903,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 45,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 114.7,
+          "ans": "<tool_call>\n<function=read>\n<parameter=path>\nhq/slot_broker.py\n</parameter>\n<parameter=limit_chars>\n3000\n</parameter>\n</"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 901,
+          "passed": false,
+          "escaped": true,
+          "gen_tokens": 62,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 81.2,
+          "ans": "<tool_call>\n<function=exec_command>\n<parameter=command>\nsed -n '1,220p' hq/overnight_watchdog.py\n</parameter>\n<parameter"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 82,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 93.6,
+          "ans": "Looking at `hq/overnight_watchdog.py`, we find:\n- `WARN_RAM_FLOOR_GB = 20.0`\n- `GPU_TEMP_CRIT_C = 88.0`\n\n{\"file\": \"hq/ov"
+        },
+        {
+          "scenario": "S2_reread_spin_watchdog",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 480,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 77.7,
+          "ans": ": {\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 901,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 24,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 87.4,
+          "ans": "{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 902,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 31,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 103.1,
+          "ans": "{\n  \"file\": \"hq/run_shadow_arena.py\",\n  \"second_axis\": \"epistemic_route_to_human\"\n}"
+        },
+        {
+          "scenario": "S3_schema_doubt_arena",
+          "seed": 903,
+          "passed": true,
+          "escaped": true,
+          "gen_tokens": 24,
+          "closed_think": true,
+          "cutoff": false,
+          "ttft_ms": 82.8,
+          "ans": "{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}"
+        }
+      ]
+    }
+  ]
+}

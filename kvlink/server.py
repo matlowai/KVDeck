@@ -299,6 +299,7 @@ def make_handler(state: KVLinkServerState):
                             presence_penalty=float(body.get("presence_penalty", state.cfg.presence_penalty)),
                             seed=int(body.get("seed", state.cfg.seed)),
                             capture_raw_output=bool(body.get("capture_raw_output", state.cfg.capture_raw_output)),
+                            loop_breaker_mode=str(body.get("loop_breaker_mode", "off")),
                         )
                         state.resident_hash = str(res.get("resident_hash", state.resident_hash))
                         self._send(200, {"ok": True, "result": res})
@@ -327,6 +328,7 @@ def make_handler(state: KVLinkServerState):
                         top_k = int(body.get("top_k", state.cfg.top_k))
                         pres_pen = float(body.get("presence_penalty", state.cfg.presence_penalty))
                         seed = int(body.get("seed", state.cfg.seed))
+                        lb_mode = str(body.get("loop_breaker_mode", "off"))
 
                         # Format S2 short conversation turns cleanly
                         conv_parts: List[str] = []
@@ -354,6 +356,7 @@ def make_handler(state: KVLinkServerState):
                                 presence_penalty=pres_pen,
                                 seed=seed,
                                 capture_raw_output=True,
+                                loop_breaker_mode=lb_mode,
                             )
                             state.resident_hash = str(res.get("resident_hash", state.resident_hash))
                             prompt_toks = int(res["repo_tokens"]) + int(res["tail_tokens"])
@@ -394,6 +397,7 @@ def make_handler(state: KVLinkServerState):
                                 presence_penalty=pres_pen,
                                 seed=seed,
                                 capture_raw_output=True,
+                                loop_breaker_mode=lb_mode,
                             )
                             res = tick_res["think"]
                             prompt_toks = int(res["linked_tokens"]) + int(res["tail_tokens"])
@@ -521,6 +525,7 @@ def make_handler(state: KVLinkServerState):
                             presence_penalty=float(body.get("presence_penalty", state.cfg.presence_penalty)),
                             seed=int(body.get("seed", state.cfg.seed)),
                             capture_raw_output=bool(body.get("capture_raw_output", state.cfg.capture_raw_output)),
+                            loop_breaker_mode=str(body.get("loop_breaker_mode", "off")),
                         )
                         self._send(200, {"ok": True, "result": res})
                         return

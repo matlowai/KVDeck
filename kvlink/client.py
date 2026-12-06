@@ -102,6 +102,7 @@ class KVLinkDaemonClient:
         presence_penalty: float = 0.0,
         seed: int = 42,
         capture_raw_output: bool = True,
+        loop_breaker_mode: str = "off",
     ) -> Dict[str, Any]:
         if max_new < HARD_MIN_MAX_NEW:
             raise ValueError(f"max_new={max_new} violates 64k ({HARD_MIN_MAX_NEW}) standing order!")
@@ -121,6 +122,7 @@ class KVLinkDaemonClient:
             "presence_penalty": presence_penalty,
             "seed": seed,
             "capture_raw_output": capture_raw_output,
+            "loop_breaker_mode": loop_breaker_mode,
         })
 
     def native_step(
@@ -187,6 +189,7 @@ class KVLinkDaemonClient:
         presence_penalty: float = 0.0,
         seed: int = 42,
         capture_raw_output: bool = True,
+        loop_breaker_mode: str = "off",
     ) -> Dict[str, Any]:
         if max_new < HARD_MIN_MAX_NEW:
             raise ValueError(f"max_new={max_new} violates 64k ({HARD_MIN_MAX_NEW}) standing order!")
@@ -203,6 +206,7 @@ class KVLinkDaemonClient:
             "presence_penalty": presence_penalty,
             "seed": seed,
             "capture_raw_output": capture_raw_output,
+            "loop_breaker_mode": loop_breaker_mode,
         })
 
     def close(self) -> None:

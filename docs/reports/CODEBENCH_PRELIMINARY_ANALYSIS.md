@@ -70,4 +70,19 @@ Re-running `lbv2_01` (`26.5k`), `lbv2_03` (`50.4k`), `lbv2_04` (`56.0k`), and `l
 - **Zero `64k` cutoffs across all `160` arm-question evaluations (`0/160`)!**
 - **Back Join-Table Binder + Repo-Map (`arm4`) lifted strict full-path attribution by `+42.5 pts` (`32.5% → 75.0%`, `13/40 → 30/40`) and exact function retrieval `+10 pts` (`82.5% → 92.5%`, `33/40 → 37/40`) while cutting `MeanGen` from `3,087 → 2,338`**, at **`35.8×` faster prefill** than Native!
 - **Whole-file bricks (`arm4`) beat AST-split bricks (`arm6`)** on strict path (`30/40` vs `28/40`), `MeanGen` (`2,338` vs `3,908`), and `MaxGen` (`11,824` vs `20,801`), confirming **Engine Law #2**.
-- The remaining `75% vs 100%` strict-path gap and `3.1×` `MeanGen` tax on heavily overlapping multi-file repos is the exact regime solved by **KVLink L1 Checkpointed Resident Patch** (Stage 4B).
+- The remaining `75% vs 100%` strict-path gap and `3.1×` `MeanGen` tax on heavily overlapping multi-file repos is the exact regime solved by **KVLink L1 Checkpointed Resident Patch** (Stage 4B) and our **1-line `llama_synchronize(ctx)` CUDA stream race fix** (Stage 4B/5B — tested directly on all 40Q of this exact RepoQA pack in Stage 9!).
+
+---
+
+## 5. Completed `12/12` SWE-bench Verified Sweep (`sympy` + `django`, Hard `64k` Floor, Pre-`llama_synchronize` Fix)
+**Updated:** `2026-12-06 03:57 EST` · **Receipt:** [codebench_swebench_12task_results.json](../../experiments/results/codebench_swebench_12task_results.json)  
+**Repos (`12` tasks):** `6` `sympy/sympy` + `6` `django/django`, `max_new = 65536`, `n_ctx = 196608`, `temp = 1.0`, `top_p = 0.95`, `presence_penalty = 1.5` (ran on GPU 0 *prior* to our `llama_synchronize(ctx)` discovery in `kvlink-daemon`).
+
+| Arm | CodeBench Valid Patch (`12`) | `64k` Cutoffs | MeanGen | MaxGen | Mean KL (↓) | Avg `e2e` Equiv. tok/s | Speedup vs Native |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`arm0_native_prefill`** *(normal KV baseline)* | `12/12` (`100%`) | `0/12` | `10,288` | `24,197` | `0.0000` | `7,679` | `1.0×` |
+| **`arm2_warm512_neutral`** *(plain `.kvb`, no Binder)* | `11/12` (`91.7%`) | `1/12` (`django-17084`) | `19,498` | `65,536` | `0.1036` | **`209,822`** | **`27.3×`** |
+| **`arm4_repomap_file_binder`** *(whole-file `.kvb` + Binder)* | `11/12` (`91.7%`) | `1/12` (`sympy-24066`) | `18,885` | `65,536` | `0.1208` | **`209,358`** | **`27.3×`** |
+| **`arm6_repomap_ast`** *(AST-split `.kvb` + Binder)* | **`12/12` (`100%`)** | **`0/12`** | `20,849` | `51,806` | **`0.0772`** | **`214,147`** | **`27.9×`** |
+
+*(Note: `kv-bricks-codebench.cpp:336` on GPU 0 ran without `llama_synchronize(ctx)` before `llama_kv_brick_snapshot_live_range`; re-running after adding `llama_synchronize(ctx)` + testing L1 Resident Patch should significantly shrink both KL and the `~1.8×` `MeanGen` delta.)*

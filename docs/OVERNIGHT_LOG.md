@@ -74,4 +74,15 @@
   - Apples-to-apples 8-turn accumulating OpenAI `messages[]` conversation + Turn 4 live mid-chat repo patch (`554.5 ms`) + Turn 8 `dpo_v4_nomoe` Skeptic LoRA synthesis (`169` tok):
     - **`KVLink v0.3 (L1 Resident 40k + S2 Ring)`:** **`8/8` (`100%`)**, **`1,298.8 ms` total TTFT vs Native `41,418.2 ms` (`31.9×` faster prefill!)**, **`45.7 s` total wall incl. open & patch vs Native `94.5 s` (`2.07×` faster end-to-end!)**, **`MeanGen = 524.8` vs Native `813.1` (`1.55×` shorter!)**, `0` cutoffs, Gate-1 bit-exact!
     - `Native Append-Only`: `4/8` (missed `M4` mid-chat mutation; `M4` error reply poisoned subsequent `messages[]` turns).
-- **Stage 8 (`exp15_loop_breaker_intervention.py` — Phase 8 `M1` Live `<think>` Loop-Breaker 36-Trial Controlled A/B) Fired Immediately (`03:34`, `task-970`):** Testing Dylan's exact `"Wait a minute — I'm stuck in a loop..."` injection idea across 3 trapped-`<think>` local-minimum scenarios × 3 seeds × 4 arms (`I0` no nudge, `I1` natural soft nudge inside `<think>`, `I2` nudge + `</think>`, `I3` natural nudge + `dpo_v4_nomoe` Skeptic LoRA swap) under hard `64k` floor!
+- **Stage 8 (`exp15_loop_breaker_intervention.py` — Dylan's `<think>` Loop-Breaker 36-Trial Controlled A/B) Completed WITH MASSIVE VALIDATION (`03:57`):**
+  - `I0_no_nudge` (control): **`2/9` (`22%`)** recovery, **`2` real `65,536`-token cutoffs**, `MeanGen = 14,975`, burned **`1,284.4 s` (`21.4 min`)**!
+  - `I1_soft_nudge_natural` (`"Wait a minute — I'm stuck in a loop..."` inside `<think>`): **`5/9` (`2.5×`)**, **`9/9` escape**, `0` cutoffs, **`MeanGen = 235.8` (`63.5×` shorter)**, **`21.9 s` (`58.6×` faster)**!
+  - `I2_nudge_plus_close_think` (nudge + `</think>`): **`8/9` (`89%`, `4.0×` control!!)**, **`9/9` escape**, `0` cutoffs, **`MeanGen = 32.4` (`462×` shorter!!)**, **`7.0 s` (`183.5×` faster!!)**!
+  - `I3_soft_nudge_plus_skeptic_lora`: `5/9` + all `4/4` remaining turns emitted `read_file`/`exec_command` tool calls instead of guessing `null`!
+- **Stage 8B (`kvlink_daemon.cpp` Live Online C++ `<think>` Loop-Breaker + `exp16_live_daemon_loop_breaker_e2e.py`) Completed `100%` SLAM-DUNK (`04:00`):**
+  - Part 1 (Zero False Positives): **`4/4` normal multi-file queries PASS with `0` false-positive triggers** while `loop_breaker_mode = "nudge_close_think"` was armed.
+  - Part 2 (Live Online Catch & Rescue on exact `s=901, 902` `65,536`-tok cutoff seeds): **`4/4` (`100%`) RESCUED, `0` cutoffs** — C++ 10-gram×4 detector fired automatically at **`token 48`**:
+    - `"nudge_close_think"`: exact JSON (`88.0, 20.0`) in **`124` tokens (`677–698 ms` — `~930×` faster than `65,536` tok / `10.5 min`!!)**
+    - `"soft_nudge"` (without forcing `</think>`): exact JSON in **`463–765` tokens (`3.2–5.5 s`)**!
+- **Stage 9 Starting Next (`04:02`):** Run **External Uncontrolled GitHub RepoQA (`marshmallow` + `Ciphey` = `20Q`)** on GPU 1 comparing **`E0_native`** vs. **`E1_modular_kvb_syncfix`** (with our `llama_synchronize` fix!) vs. **`E2_resident_patch_law6`** (L1 Resident Patch) — directly testing Champagne Gate #1 on external GitHub repositories!
+- **GPU 0 Sync (Read-Only):** GPU 0 completed `12/12` SWE-bench Verified (`codebench_swebench_12task_results.json` copied read-only into `experiments/results/`).

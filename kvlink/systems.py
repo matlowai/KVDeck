@@ -281,6 +281,7 @@ class ThinkSystem:
         presence_penalty: float = 0.0,
         seed: int = 42,
         capture_raw_output: bool = True,
+        loop_breaker_mode: str = "off",
     ) -> Dict[str, Any]:
         brick_ids = [e.compiled_brick_id for e in mounted if e.compiled_brick_id]
         prompt_text = (
@@ -301,6 +302,7 @@ class ThinkSystem:
             presence_penalty=presence_penalty,
             seed=seed,
             capture_raw_output=capture_raw_output,
+            loop_breaker_mode=loop_breaker_mode,
         )
 
 
@@ -336,6 +338,7 @@ class KVLinkEngine:
         presence_penalty: float = 0.0,
         seed: int = 42,
         capture_raw_output: bool = True,
+        loop_breaker_mode: str = "off",
     ) -> Dict[str, Any]:
         cstats = self.compile_sys.sync(
             self.world,
@@ -386,6 +389,7 @@ class KVLinkEngine:
             presence_penalty=presence_penalty,
             seed=seed,
             capture_raw_output=capture_raw_output,
+            loop_breaker_mode=loop_breaker_mode,
         )
         return {
             "rev": self.world.rev,

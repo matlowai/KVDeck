@@ -191,4 +191,29 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 8 (Phase 8 `M1` Probe: Dylan's Live `<think>` Loop-Breaker Intervention 36-Trial Controlled A/B) — Running Live on GPU 1 Now
+## Stage 8 — Phase 8 `M1` Probe: Dylan's Live `<think>` Loop-Breaker Intervention (`36`-Trial Controlled A/B, `GPU 1`)
+**Receipt:** [stage8_loop_breaker_receipt.json](../experiments/results/stage8_loop_breaker_receipt.json) (`2026-12-06 03:57 EST`, `3` trapped-`<think>` local-minimum scenarios × `3` seeds × `4` arms = `36` trials on `40k` L1 Resident repo, hard `>= 65,536` floor, Gate-1 bit-exact `0xbc467036668f3a34`)
+
+| Arm | Exact Answer Recovery (`9`) | Loop Escape (`9`) | **MeanGen** | MaxGen | `64k` Cutoffs | **Total Wall s** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`I0_no_nudge`** *(control — no intervention)* | `2/9` (`22%`) | `7/9` | `14,975.3` | `65,536` | **`2`** | `1,284.4 s` (`21.4 min`) |
+| **`I1_soft_nudge_natural`** *(inject `"Wait a minute — I'm stuck in a loop..."` inside `<think>`)* | **`5/9` (`56%`, `2.5×`!)** | **`9/9` (`100%`)** | **`235.8` (`63.5×` shorter!)** | `1,843` | **`0`** | **`21.9 s` (`58.6×` faster!)** |
+| **`I2_nudge_plus_close_think`** *(nudge + `</think>`)* | **`8/9` (`89%`, `4.0×`!!)** | **`9/9` (`100%`)** | **`32.4` (`462×` shorter!!)** | **`41`** | **`0`** | **`7.0 s` (`183.5×` faster!!)** |
+| **`I3_soft_nudge_plus_skeptic_lora`** *(nudge + `dpo_v4_nomoe` LoRA)* | **`5/9` (`56%`)*** | `8/9` | `564.8` | `4,305` | **`0`** | `50.0 s` (`25.7×`) |
+
+*(**Key Mechanistic Insights:** (1) Dylan's natural `<think>` loop-breaker works dramatically — lifting exact answer recovery **`4.0×` (`2/9 → 8/9`)**, cutting `64k` cutoffs `2 → 0`, and collapsing total wall time **`183.5×` (`1,284.4 s → 7.0 s`)**, proving Qwen4 still held the exact KV answers in memory while trapped in the local minimum! (2) In `I3`, **all `4/4` non-JSON outputs were `dpo_v4_nomoe` firing `<tool_call><function=read_file>` / `<function=exec_command>`** instead of hallucinating `null` — directly validating Dylan's Phase 8 hypothesis that tiny No-MoE LoRAs can steer hesitation into real verification tool calls!)*
+
+---
+
+## Stage 8B — Online C++ `<think>` Loop-Breaker Wired Live Into `kvlink-daemon` (`GPU 1`)
+**Receipt:** [stage8b_online_loop_breaker_receipt.json](../experiments/results/stage8b_online_loop_breaker_receipt.json) (`2026-12-06 04:00 EST`, live 10-token ngram `×4` detector inside `generate_toks()` in `kvlink_daemon.cpp`, `loop_breaker_mode = "off" | "soft_nudge" | "nudge_close_think"`, default `"off"`)
+
+| Check | Result | Telemetry |
+| :--- | :---: | :--- |
+| **Part 1 — Normal Clean Queries (`4` multi-file Qs)** | **`4/4` PASS · `0` False Positives** | `lb_triggers = 0` on every normal query (`35–198` tok) with `loop_breaker_mode = "nudge_close_think"` armed |
+| **Part 2 — Live Rescue of `65,536`-tok Loop Seeds (`s=901, 902`, `"nudge_close_think"`)** | **`2/2` (`100%`) RESCUED!** | Fired automatically at **`token 48`**, emitted exact JSON (`88.0, 20.0`) in **`124` tokens (`677–698 ms` — `~930×` faster than the `65,536`-tok / `10.5 min` cutoff!)**, `0` cutoffs |
+| **Part 2 — Live Rescue of `65,536`-tok Loop Seeds (`s=901, 902`, `"soft_nudge"` only)** | **`2/2` (`100%`) RESCUED!** | Fired automatically at **`token 48`**, naturally closed `</think>` without forcing it, exact JSON in **`463–765` tokens (`3.2–5.5 s`)**, `0` cutoffs |
+
+---
+
+## Stage 9 (External Uncontrolled GitHub RepoQA Showdown: `marshmallow` + `Ciphey` = `20Q`, Sync-Fixed Modular `.kvb` vs. L1 Resident Law #6 vs. Native) — Preparing Now

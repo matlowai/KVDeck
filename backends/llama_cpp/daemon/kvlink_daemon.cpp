@@ -97,6 +97,28 @@ static std::string extract_final_after_think(const std::string & s, bool & close
     return tail;
 }
 
+static bool has_token_ngram_loop(const std::vector<llama_token> & toks, int32_t ngram = 10, int32_t min_reps = 4, int32_t window = 512) {
+    const int32_t n = (int32_t) toks.size();
+    if (n < ngram * min_reps) return false;
+    const int32_t start = std::max(0, n - window);
+    const int32_t tail_off = n - ngram;
+    int32_t reps = 0;
+    for (int32_t i = start; i <= tail_off; ) {
+        bool eq = true;
+        for (int32_t j = 0; j < ngram; ++j) {
+            if (toks[i + j] != toks[tail_off + j]) { eq = false; break; }
+        }
+        if (eq) {
+            reps++;
+            if (reps >= min_reps) return true;
+            i += ngram;
+        } else {
+            i++;
+        }
+    }
+    return false;
+}
+
 static std::string generate_toks(
         llama_context * ctx,
         const llama_vocab * vocab,
@@ -109,9 +131,19 @@ static std::string generate_toks(
         uint32_t seed,
         std::vector<llama_token> & out_toks,
         double & out_gen_ms,
-        llama_seq_id seq_id = 0) {
+        llama_seq_id seq_id = 0,
+        const std::string & loop_breaker_mode = "off",
+        int32_t * out_lb_triggers = nullptr,
+        int32_t * out_lb_at_token = nullptr) {
     out_toks.clear();
     out_toks.reserve(4096);
+    if (out_lb_triggers) *out_lb_triggers = 0;
+    if (out_lb_at_token) *out_lb_at_token = -1;
+
+    const auto close_think_toks = tokenize_text(vocab, "</think>", false);
+    const bool lb_enabled = (loop_breaker_mode == "soft_nudge" || loop_breaker_mode == "nudge_close_think");
+    bool seen_close_think = false;
+    int32_t lb_triggers = 0;
 
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
@@ -129,18 +161,51 @@ static std::string generate_toks(
 
     const auto t0 = steady_clock::now();
     llama_batch batch = llama_batch_init(1, 0, 1);
-    for (int32_t step = 0; step < max_new; ++step) {
+    int32_t cur_step = 0;
+    while (cur_step < max_new) {
         const llama_token tok = llama_sampler_sample(smpl, ctx, -1);
         llama_sampler_accept(smpl, tok);
         if (llama_vocab_is_eog(vocab, tok)) break;
         out_toks.push_back(tok);
         batch.n_tokens     = 1;
         batch.token[0]     = tok;
-        batch.pos[0]       = start_pos + step;
+        batch.pos[0]       = start_pos + cur_step;
         batch.n_seq_id[0]  = 1;
         batch.seq_id[0][0] = seq_id;
         batch.logits[0]    = 1;
         if (llama_decode(ctx, batch) != 0) break;
+        cur_step++;
+
+        if (!seen_close_think && !close_think_toks.empty() && out_toks.size() >= close_think_toks.size()) {
+            bool match = true;
+            const size_t base = out_toks.size() - close_think_toks.size();
+            for (size_t k = 0; k < close_think_toks.size(); ++k) {
+                if (out_toks[base + k] != close_think_toks[k]) { match = false; break; }
+            }
+            if (match) seen_close_think = true;
+        }
+
+        // Stage 8B Online <think> Loop-Breaker (feature-flagged, max 1 injection before </think>)
+        if (lb_enabled && !seen_close_think && lb_triggers == 0 && out_toks.size() >= 48 && (out_toks.size() % 8 == 0)) {
+            if (has_token_ngram_loop(out_toks, 10, 4, 512)) {
+                const std::string nudge = (loop_breaker_mode == "nudge_close_think")
+                    ? "\nWait a minute — I'm stuck in a loop. Let me stop repeating myself and directly output the exact JSON answer from the mounted repository file above now.\n</think>\n"
+                    : "\nWait a minute — I'm stuck in a loop repeating myself! Let me break out of this rut, look directly at the mounted repository file above once, read the exact live values, and move on to the final JSON answer.\n";
+                auto inj = tokenize_text(vocab, nudge, false);
+                if (!inj.empty() && cur_step + (int32_t) inj.size() + 16 < max_new) {
+                    if (!decode_tokens_at(ctx, inj, start_pos + cur_step, 512, seq_id)) break;
+                    for (llama_token itok : inj) {
+                        llama_sampler_accept(smpl, itok);
+                        out_toks.push_back(itok);
+                    }
+                    if (out_lb_at_token) *out_lb_at_token = cur_step;
+                    cur_step += (int32_t) inj.size();
+                    lb_triggers = 1;
+                    if (out_lb_triggers) *out_lb_triggers = lb_triggers;
+                    if (loop_breaker_mode == "nudge_close_think") seen_close_think = true;
+                }
+            }
+        }
     }
     out_gen_ms = ms_since(t0);
     llama_batch_free(batch);
@@ -488,6 +553,7 @@ int main(int argc, char ** argv) {
             const float presence_penalty  = req.value("presence_penalty", 0.0f);
             const uint32_t seed           = req.value("seed", 42u);
             const bool capture_raw        = req.value("capture_raw_output", true);
+            const std::string lb_mode     = req.value("loop_breaker_mode", "off");
 
             std::vector<const llama_kv_brick *> ptrs;
             std::vector<std::string> mounted_labels;
@@ -582,9 +648,10 @@ int main(int argc, char ** argv) {
             const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) (cursor + tail_toks.size()) - 16));
             std::vector<llama_token> gen_toks;
             double gen_ms = 0.0;
+            int32_t lb_triggers = 0, lb_at_token = -1;
             const std::string raw = generate_toks(
                 reader_ctx, vocab, (int32_t) (cursor + tail_toks.size()),
-                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms, run_seq);
+                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms, run_seq, lb_mode, &lb_triggers, &lb_at_token);
             if (use_seq_cp_pool) {
                 llama_memory_seq_rm(llama_get_memory(reader_ctx), 1, -1, -1);
             }
@@ -617,6 +684,9 @@ int main(int argc, char ** argv) {
                 {"gen_tps", gen_ms > 0.0 ? (1000.0 * (double) gen_toks.size() / gen_ms) : 0.0},
                 {"closed_think", closed_think},
                 {"cutoff", (int32_t) gen_toks.size() >= avail},
+                {"loop_breaker_mode", lb_mode},
+                {"loop_breaker_triggers", lb_triggers},
+                {"loop_breaker_at_token", lb_at_token},
                 {"lora_path", lora_path},
                 {"idx_hits", hit_map},
                 {"idx_total_hits", total_hits},
@@ -884,6 +954,7 @@ int main(int argc, char ** argv) {
             const float presence_penalty  = req.value("presence_penalty", 0.0f);
             const uint32_t seed           = req.value("seed", 42u);
             const bool capture_raw        = req.value("capture_raw_output", true);
+            const std::string lb_mode     = req.value("loop_breaker_mode", "off");
 
             const std::string tail_text = binder_text + prompt_text;
             auto tail_toks = tokenize_text(vocab, tail_text, false);
@@ -920,9 +991,10 @@ int main(int argc, char ** argv) {
             const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) (res_repo_end + tail_toks.size()) - 16));
             std::vector<llama_token> gen_toks;
             double gen_ms = 0.0;
+            int32_t lb_triggers = 0, lb_at_token = -1;
             const std::string raw = generate_toks(
                 reader_ctx, vocab, (int32_t) (res_repo_end + tail_toks.size()),
-                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms, 0);
+                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms, 0, lb_mode, &lb_triggers, &lb_at_token);
 
             // Cleanly trim query + generated tail back to res_repo_end without touching [0, res_repo_end)
             llama_kv_bricks_end_inplace_redecode(reader_ctx, res_repo_end, res_repo_end, res_end_s);
@@ -955,6 +1027,9 @@ int main(int argc, char ** argv) {
                 {"gen_tps", gen_ms > 0.0 ? (1000.0 * (double) gen_toks.size() / gen_ms) : 0.0},
                 {"closed_think", closed_think},
                 {"cutoff", (int32_t) gen_toks.size() >= avail},
+                {"loop_breaker_mode", lb_mode},
+                {"loop_breaker_triggers", lb_triggers},
+                {"loop_breaker_at_token", lb_at_token},
                 {"lora_path", lora_path},
                 {"idx_hits", hit_map},
                 {"idx_slack_hits", slack_hits},

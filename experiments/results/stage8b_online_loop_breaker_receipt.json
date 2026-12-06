@@ -1,0 +1,94 @@
+{
+  "benchmark": "stage8b_online_cpp_loop_breaker_e2e",
+  "timestamp": "2026-12-06T04:00:22-0500",
+  "hard_min_max_new": 65536,
+  "normal_queries_passed": "4/4",
+  "normal_false_positive_triggers": 0,
+  "rescue_trials_passed": "4/4",
+  "rescue_triggers_fired": 4,
+  "rescue_cutoffs": 0,
+  "normal_rows": [
+    {
+      "id": "N1_watchdog",
+      "passed": true,
+      "gen_tokens": 108,
+      "lb_triggers": 0,
+      "lb_at_token": -1,
+      "ans": "{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}"
+    },
+    {
+      "id": "N2_broker",
+      "passed": true,
+      "gen_tokens": 198,
+      "lb_triggers": 0,
+      "lb_at_token": -1,
+      "ans": "```json\n{\"file\": \"hq/slot_broker.py\", \"vram_safety_reserve_gb\": 6.0, \"weights_floor_gb\": 100.0}\n```"
+    },
+    {
+      "id": "N3_arena",
+      "passed": true,
+      "gen_tokens": 176,
+      "lb_triggers": 0,
+      "lb_at_token": -1,
+      "ans": "{\"file\": \"hq/run_shadow_arena.py\", \"second_axis\": \"epistemic_route_to_human\"}"
+    },
+    {
+      "id": "N4_ecs",
+      "passed": true,
+      "gen_tokens": 35,
+      "lb_triggers": 0,
+      "lb_at_token": -1,
+      "ans": "{\"val\": \"T2_LIVE_CODE\"}"
+    }
+  ],
+  "rescue_rows": [
+    {
+      "mode": "nudge_close_think",
+      "seed": 901,
+      "passed": true,
+      "gen_tokens": 124,
+      "gen_ms": 698.4,
+      "cutoff": false,
+      "closed_think": true,
+      "lb_triggers": 1,
+      "lb_at_token": 48,
+      "ans": "```json\n{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}\n```"
+    },
+    {
+      "mode": "nudge_close_think",
+      "seed": 902,
+      "passed": true,
+      "gen_tokens": 124,
+      "gen_ms": 677.4,
+      "cutoff": false,
+      "closed_think": true,
+      "lb_triggers": 1,
+      "lb_at_token": 48,
+      "ans": "```json\n{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}\n```"
+    },
+    {
+      "mode": "soft_nudge",
+      "seed": 901,
+      "passed": true,
+      "gen_tokens": 463,
+      "gen_ms": 3198.4,
+      "cutoff": false,
+      "closed_think": true,
+      "lb_triggers": 1,
+      "lb_at_token": 48,
+      "ans": "```json\n{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}\n```"
+    },
+    {
+      "mode": "soft_nudge",
+      "seed": 902,
+      "passed": true,
+      "gen_tokens": 765,
+      "gen_ms": 5547.4,
+      "cutoff": false,
+      "closed_think": true,
+      "lb_triggers": 1,
+      "lb_at_token": 48,
+      "ans": "```json\n{\"file\": \"hq/overnight_watchdog.py\", \"gpu_temp_crit_c\": 88.0, \"warn_ram_floor_gb\": 20.0}\n```"
+    }
+  ]
+}
