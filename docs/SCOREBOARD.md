@@ -85,5 +85,29 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 3 v2 (`124k` Real Monorepo + Engine Law #5) — Running Live on GPU 1 Now
-Re-running `M0_turn_tape_100k` vs. `M1_kvlink_full_100k` vs. `M2_kvlink_paged_24k` with **Engine Law #5 (`min_brick_tokens = 256`)** to test end-to-end wall-time victory over `124k` Turn Tape!
+## Stage 3 v2 — `124k` Real Monorepo Victory With Engine Law #5 (`GPU 1`, `min_brick_tokens=256`!)
+**Receipt:** [stage3_monorepo_100k_scoreboard.json](../experiments/results/stage3_monorepo_100k_scoreboard.json) (`2026-12-06 02:23 EST`, `12` real HQ × KVLink source files + `kestrel_grid/`, `n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor)
+
+| Arm | PhA (`pytest`) | PhB (`SPEC v2`) | Audit | Stale Leaks | Ticks | Peak Ctx | Growth | Total Link/PF ms | **Total Wall s** | MeanGen | MaxGen | Cutoffs (`64k`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`M0_turn_tape_100k`** *(append-only baseline)* | YES *(1-shot)* | YES *(1-shot)* | YES | `0` | `3` | `123,665` | `+2,467` | `55,248.1` (`18.4 s/step`) | **`90.5 s`** (`1.0×`) | `955` | `1,828` | `0` |
+| **`M1_kvlink_full_100k`** *(Full 124k KVLink + Law #5)* | **YES** *(1-shot!)* | **YES** *(1-shot!)* | **YES** | **`0`** | **`3`** | `124,432` | **`+513`** | **`1,793.6`** (**`30.8×` faster!**) | **`51.4 s` (`1.76×` faster total wall!)** | **`1,292`** | **`1,555`** | **`0`** |
+| **`M2_kvlink_paged_24k`** *(24k Virtual-Memory Pager + Law #5)* | **YES** *(1-shot!)* | **YES** *(1-shot!)* | **YES** | **`0`** | **`3`** | **`26,850`** (`4.6×` smaller!) | **`+515`** | **`1,099.2`** (**`50.3×` faster prefill!**) | **`34.1 s` (`2.65×` FASTER TOTAL WALL!!)** | **`1,359`** | **`1,670`** | **`0`** |
+
+**Historic Milestone:** With **Engine Law #4 (`Schema-in-Tail`) + Engine Law #5 (`min_brick_tokens = 256`)**, BOTH `M1_kvlink_full_100k` (`51.4 s`) and **`M2_kvlink_paged_24k` (`34.1 s` — `2.65×` faster total end-to-end wall time including all `<think>` generation, `pytest` execution, and `.kvb` linking!)** beat Traditional Append-Only Turn Tape (`90.5 s`) on a real `124k`-token monorepo with **100% 1-shot accuracy, `0` stale leaks, `0` cutoffs, and lower `MaxGen` than Native (`1,555`/`1,670` vs `1,828`)**!
+
+---
+
+## Stage 5A — Stateful HTTP Workspace Server (`kvlink/server.py`, Live GPU 1 Smoke)
+**Receipt:** [stage5a_http_server_smoke.json](../experiments/results/stage5a_http_server_smoke.json) (`2026-12-06 02:24 EST`, `POST /kvlink/workspace/{upsert,link,fold,preload_lora}` + `/kvlink/session/step` on `127.0.0.1:18095`)
+
+| Check | Result | Telemetry |
+| :--- | :---: | :--- |
+| **`/kvlink/health` + `preload_lora`** | **PASS** | `hard_min_max_new = 65536`, `dpo_v4_nomoe` (`36.9 MiB`) preloaded in **`65.1 ms`** |
+| **Step 1 (`base` model, initial conflict)** | **PASS** | `asm = 39.7 ms` (`compose = 38.4 ms`, `seq_cp = 1.35 ms`), `ttft = 91.7 ms`, `gen = 367`, `closed_think = true`, exact JSON `conflict: YES (48 vs 32)` |
+| **Step 2 (mutated hot entity + `dpo_v4_nomoe` LoRA)** | **PASS** | **`seq_cp_hit = true` (`compose = 0.0 ms`, `asm = 1.64 ms`!)**, `ttft = 414.3 ms`, `gen = 285`, `closed_think = true`, exact JSON `conflict: NO (48 vs 48)` |
+| **Phase 5 Gate 1 (`writer_ctx` bit-exact hash)** | **CLOSED (BIT-EXACT)** | `writer_hash_step1 == writer_hash_step2 == 0xb6b1a1f479d4075f` across LoRA swap |
+
+---
+
+## Next Up — Stage 4B (L1 Checkpointed Resident Patch vs. Modular `.kvb` Hybrid Showdown on GPU 1)

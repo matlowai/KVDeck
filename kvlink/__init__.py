@@ -1,6 +1,7 @@
 """KVLink Split-Plane ECS World Kernel."""
 from .ecs import Edge, Entity, Fold, TableKind, WorldKernel
 from .client import KVLinkDaemonClient, HARD_MIN_MAX_NEW
+from .config import EngineConfig
 from .systems import BinderSystem, CompileSystem, KVLinkEngine, PagerSystem, ThinkSystem
 
 __all__ = [
@@ -11,6 +12,7 @@ __all__ = [
     "WorldKernel",
     "KVLinkDaemonClient",
     "HARD_MIN_MAX_NEW",
+    "EngineConfig",
     "CompileSystem",
     "PagerSystem",
     "BinderSystem",

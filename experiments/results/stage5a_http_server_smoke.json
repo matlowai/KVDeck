@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "gate1_writer_hash_bit_exact": true,
+  "writer_hash_step1": "0xb6b1a1f479d4075f",
+  "writer_hash_step2": "0xb6b1a1f479d4075f",
+  "step2_seq_cp_cache_hit": true,
+  "step1": {
+    "asm_ms": 39.703087000000004,
+    "compose_ms": 38.3517,
+    "seq_cp_ms": 1.351387,
+    "seq_cp_hit": false,
+    "ttft_ms": 91.73469,
+    "gen_tokens": 367,
+    "closed_think": true,
+    "final_ans": "{\n  \"conflict\": \"YES\",\n  \"spec_limit\": 48,\n  \"code_limit\": 32,\n  \"token_floor\": 65536\n}"
+  },
+  "step2": {
+    "asm_ms": 1.635561,
+    "compose_ms": 0.0,
+    "seq_cp_ms": 1.635561,
+    "seq_cp_hit": true,
+    "ttft_ms": 414.27394,
+    "gen_tokens": 285,
+    "closed_think": true,
+    "final_ans": "{\"conflict\": \"NO\", \"spec_limit\": 48, \"code_limit\": 48, \"token_floor\": 65536}"
+  },
+  "preload_lora_ms": 65.08019
+}

@@ -32,4 +32,17 @@
 - **Stage 4A Initial Run (`02:13`) Caught Real Micro-Brick Bug:** `M6_kvlink_ecs_paged16k` scored `4/6` (`552.4 s`, `MeanGen = 7,312`) because raw `<think>` trace autopsy revealed tiny `45`-tok `config.py` compiled as a standalone `.kvb` micro-brick suffered a Lightning Indexer blind spot (header visible, 3-line body dropped).
 - **Engine Law #5 Implemented (`min_brick_tokens = 256`):** Entities `< 256` tokens now route to the causally-fresh `S2` Inline Tail while large files (`>= 256` tok) stay as `.kvb` bricks on `seq 0` (also fixed ledger canary echo in `done_items`).
 - **Stage 4A Rerun With Engine Law #5 (`02:19`) — COMPLETE SLAM-DUNK:** **`6/6` waves 1-shotted (`100%`)**, **`Final Audit = PASS`**, **`0` stale leaks across all 5 deleted waves**, **`12.9×` less context growth (`+433t` vs `+5,572t`)**, **`15.6×` faster prefill (`1,800 ms` vs `28,009 ms`)**, **`4.8×` lower `MeanGen` (`7,312 → 1,526`)**, and **`7.0×` faster wall time (`552.4 s → 78.4 s`)**!
-- **Stage 3 v2 (`124k` Monorepo + Engine Law #5) Fired Immediately (`02:20`, `task-583`):** Testing whether `M1`/`M2` with Engine Law #5 now beat `124k` Turn Tape on **total end-to-end wall time** as well as `34×` prefill speed!
+- **Stage 3 v2 (`124k` Monorepo + Engine Law #5) Fired Immediately (`02:20`, `task-573`):** Testing whether `M1`/`M2` with Engine Law #5 now beat `124k` Turn Tape on **total end-to-end wall time** as well as `34×` prefill speed!
+
+## Cycle 4 (`02:23 EST` — HISTORIC `2.65×` END-TO-END WALL-TIME VICTORY AT `124k` TOKENS!)
+- **Stage 3 v2 (`stage3_monorepo_100k` + Engine Law #5) Completed `100%` 1-SHOT GREEN (`02:23`):**
+  - `M0_turn_tape_100k`: `3` ticks, `55.2 s` prefill, **`90.5 s` total wall**, `MaxGen = 1,828`.
+  - **`M1_kvlink_full_100k` (`124,432t`):** `3` ticks (1-shot every phase!), **`1.79 s` link (`30.8×` faster prefill)**, **`51.4 s` total wall (`1.76×` faster end-to-end!)**, `MaxGen = 1,555`, `0` leaks, `0` cutoffs.
+  - **`M2_kvlink_paged_24k` (`26,850t`, `4.6×` smaller VRAM!):** `3` ticks (1-shot every phase!), **`1.10 s` link (`50.3×` faster prefill!)**, **`34.1 s` total wall (`2.65×` FASTER END-TO-END WALL TIME!!)**, `MaxGen = 1,670`, `0` leaks, `0` cutoffs.
+- **Stage 5A (`kvlink/server.py` Stateful HTTP Workspace Server) Completed `100%` GREEN (`02:24`):**
+  - `GET /kvlink/health` verified `hard_min_max_new = 65536`.
+  - `POST /kvlink/workspace/preload_lora` loaded `dpo_v4_nomoe` (`36.9 MiB`) in **`65.1 ms`**.
+  - Step 1 (`base`): `asm = 39.7 ms`, `ttft = 91.7 ms`, `gen = 367`, exact JSON `conflict: YES`.
+  - Step 2 (mutated hot entity routed to `S2` Inline Tail per Engine Law #5 + `dpo_v4_nomoe` LoRA): **`seq_cp_hit = true` (`compose = 0.0 ms`, `asm = 1.64 ms`!)**, `gen = 285`, exact JSON `conflict: NO`.
+  - **Gate 1 Bit-Exact:** `writer_hash_step1 == writer_hash_step2 == 0xb6b1a1f479d4075f`.
+- **Stage 4B Starting Next (`02:26`):** Expose L1 Checkpointed Resident Patch (`resident_open`, `resident_patch`, `resident_step`) in `kvlink_daemon.cpp` and run a direct Hybrid A/B Showdown (`resident_patch` vs. `modular_kvb` Law #5 vs. `turn_tape`) on GPU 1!

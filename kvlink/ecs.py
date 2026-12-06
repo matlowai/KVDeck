@@ -119,6 +119,8 @@ class WorldKernel:
         content: str,
         pinned: bool = False,
         heat: float = 1.0,
+        use_salsa_early_cutoff: bool = True,
+        use_stale_flags: bool = True,
     ) -> Tuple[Entity, bool]:
         """Insert or mutate an entity. Returns (entity, schema_invalidated)."""
         self.rev += 1
@@ -157,14 +159,21 @@ class WorldKernel:
         ent.heat = max(ent.heat, heat)
 
         # Salsa-style early cutoff: body-only edits do NOT dirty Brick 0 (T0 Schema)!
-        schema_invalidated = (old_ast_hash != new_ast_hash) and (table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE))
-        if schema_invalidated:
+        if not use_salsa_early_cutoff:
+            schema_invalidated = True
             self.schema_dirty = True
         else:
-            self.early_cutoffs += 1
+            schema_invalidated = (old_ast_hash != new_ast_hash) and (
+                table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)
+            )
+            if schema_invalidated:
+                self.schema_dirty = True
+            else:
+                self.early_cutoffs += 1
 
-        # Dirty-propagate to dependent edges & entities!
-        self._propagate_staleness(entity_id, self.rev)
+        # Dirty-propagate to dependent edges & entities when enabled!
+        if use_stale_flags:
+            self._propagate_staleness(entity_id, self.rev)
         return ent, schema_invalidated
 
     def _propagate_staleness(self, changed_id: str, rev: int) -> None:
