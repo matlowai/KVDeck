@@ -92,18 +92,23 @@ class KVLinkServerState:
         self.resident_open_flag: bool = False
         self.resident_order: List[str] = []
         self.resident_files: Dict[str, str] = {}
+        self.resident_system_text: str = DEFAULT_RESIDENT_SYSTEM
+        self.resident_slack_tokens: int = 256
         self.resident_repo_tokens: int = 0
         self.resident_hash: str = ""
+        self.resident_compactions: int = 0
 
     def open_resident(self, files: List[Dict[str, str]], system_text: str = "", slack_tokens: int = 256) -> Dict[str, Any]:
         sys_txt = system_text or DEFAULT_RESIDENT_SYSTEM
+        self.resident_system_text = sys_txt
+        self.resident_slack_tokens = int(slack_tokens)
         self.resident_order = [str(f["id"]) for f in files]
         self.resident_files = {str(f["id"]): str(f["text"]) for f in files}
         repo_map = _build_resident_repo_map(self.resident_files, self.resident_order)
         slots = [{"id": "__repo_map__", "text": repo_map}] + [
             {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
         ]
-        res = self.client.resident_open(system_text=sys_txt, files=slots, slack_tokens=slack_tokens)
+        res = self.client.resident_open(system_text=sys_txt, files=slots, slack_tokens=self.resident_slack_tokens)
         self.resident_open_flag = True
         self.resident_repo_tokens = int(res["repo_tokens"])
         self.resident_hash = str(res["resident_hash"])
@@ -121,9 +126,36 @@ class KVLinkServerState:
         full_patches = [{"id": "__repo_map__", "text": repo_map}] + [
             {"id": str(p["id"]), "text": str(p["text"])} for p in patches
         ]
-        res = self.client.resident_patch(full_patches)
-        self.resident_hash = str(res["resident_hash"])
-        return res
+        try:
+            res = self.client.resident_patch(full_patches)
+            res["auto_compacted"] = False
+            self.resident_hash = str(res["resident_hash"])
+            return res
+        except RuntimeError as e:
+            if "slot_overflow" not in str(e):
+                raise
+            # Automatic transparent L1 compaction: re-open all live files with fresh slack!
+            slots = [{"id": "__repo_map__", "text": repo_map}] + [
+                {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
+            ]
+            open_res = self.client.resident_open(
+                system_text=self.resident_system_text,
+                files=slots,
+                slack_tokens=self.resident_slack_tokens,
+            )
+            self.resident_compactions += 1
+            self.resident_repo_tokens = int(open_res["repo_tokens"])
+            self.resident_hash = str(open_res["resident_hash"])
+            return {
+                "ok": True,
+                "op": "resident_patch",
+                "auto_compacted": True,
+                "compaction_count": self.resident_compactions,
+                "patch_ms": open_res["open_ms"],
+                "repo_tokens": open_res["repo_tokens"],
+                "resident_hash": open_res["resident_hash"],
+                "patches": [{"id": str(p["id"]), "compacted": True} for p in patches],
+            }
 
 
 def make_handler(state: KVLinkServerState):

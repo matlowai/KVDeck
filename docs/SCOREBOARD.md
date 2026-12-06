@@ -152,4 +152,31 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 6 (`124k` Crown-Jewel 3-Way Showdown: L1 Resident Law #6 vs. Sync-Fixed Modular `.kvb` vs. Native `124k`) — Running Live on GPU 1 Now
+## Stage 6 — `128k` Crown-Jewel Python+C++ Monorepo Showdown (`GPU 1`, `n_ctx=196608`, Sync-Fixed + Law #6!)
+**Receipt:** [stage6_124k_crown_showdown.json](../experiments/results/stage6_124k_crown_showdown.json) (`2026-12-06 03:24 EST`, `12` real HQ Python + KVLink C++/Python files = `128,388` tokens + live GROW `+65t` + SHRINK `-80t` deleted canary + cross-language Python/C++ synthesis + `dpo_v4_nomoe` Skeptic LoRA audit)
+
+| Arm | Pass (`6Q`) | Stale Leaks | Initial Open ms | Live Patch ms | Query PF/Link ms | **Total Wall s** | **MeanGen** | MaxGen | `64k` Cutoffs | Gate-1 Bit-Exact |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`C0_native_124k`** *(append-only baseline)* | `6/6` | `0` | — | — | `113,904.5` (`1.0×`) | **`135.7 s`** (`1.0×`) | `293.7` | `358` | `0` | — |
+| `C1_modular_kvb_124k_syncfix` *(full 124k `.kvb`, no paging)* | `3/6` | `0` | `18,575.3` | `1,149.6` | `1,013.6` (`112×`) | `180.1 s` | `2,128.3` | `4,070` | `0` | **YES** |
+| **`C3_resident_patch_124k_law6`** *(**L1 Resident Patch + Law #6!**)* | **`6/6` (`100%`!!)** | **`0`** | `17,867.4` | **`1,424.4`** | **`842.8` (`135.2×`!!)** | **`53.2 s` (`2.55×` FASTER WALL!!)** | **`303.0` (`1.03×` Native!!)** | **`459`** | **`0`** | **YES** (`0xf4e50c60e583c61b`) |
+
+**Crown-Jewel Architectural Proof (`128,388` Tokens):**
+- **`C3_resident_patch_124k_law6`** achieved **`6/6` (`100%`)** across `128.4k` real Python+C++ tokens (early Python, mid C++ `kvlink_daemon.cpp`, live GROW, live SHRINK deleted canary, 3-file cross-language synthesis, and `dpo_v4_nomoe` Skeptic LoRA audit) at **`56.6–77.7 ms` base TTFT (`135.2×` faster query prefill!)**, **`MeanGen = 303.0` vs Native `293.7` (`1.03×` — ZERO thought tax at `128k`!)**, **`53.2 s` total wall including cold open & live patch (`2.55×` faster end-to-end than Native `135.7 s`, and `4.1×` faster on warm turns!)**, **`0` stale leaks**, **`0` cutoffs**, and **bit-exact Gate-1 `resident_hash = 0xf4e50c60e583c61b`**!
+- **Optimal Production Split Confirmed:** Use **L1 Resident Patch + Law #6** for active live repos up to `128k+` (`100%` accuracy, `1.0×` Native `MeanGen`, `135×` query PF); use **Sync-Fixed Modular `.kvb` + Token-Budgeted Pager (`<= 24k–32k`)** for `> 128k` virtual-memory overflow (`2.65×` wall, `4.6×` less VRAM, Stage 3 v2) and `O(1)` multi-branch forking (`62 ms` switch, Stage 5B).
+
+---
+
+## Stage 7A — `10`-Wave L1 Resident Stress Test + Transparent `slot_overflow` Auto-Compaction (`GPU 1`, `48.9k` Repo)
+**Receipt:** [stage7a_10wave_compaction_receipt.json](../experiments/results/stage7a_10wave_compaction_receipt.json) (`2026-12-06 03:27 EST`, `kvlink/server.py v0.3` auto-compaction over HTTP `/v1/chat/completions` + `/kvlink/resident/patch`)
+
+| Metric | Result | Notes |
+| :--- | :---: | :--- |
+| **10 Consecutive Mutation + Audit Waves** | **`10/10` (`100%`!!)** | Waves 1–8 steadily grew `hq/export_orithra_fold.py`, Wave 9 shrank back to 0 helpers, Wave 10 ran `dpo_v4_nomoe` Skeptic LoRA audit |
+| **Transparent `slot_overflow` Auto-Compaction** | **`2` compactions · `0` errors** | Waves 4 & 5 overflowed `+256t` slack → auto-compacted cleanly (`6.6–6.7 s`) → Waves 6–9 immediately resumed **`680–691 ms` fast patches** (`637.8 ms` mean fast patch!) |
+| **Live HTTP Latency & Stale Hygiene** | **`58.5 ms` mean base TTFT · `0` leaks** | `0` leaks across all `9` superseded wave tags (`WAVE_01..WAVE_08`), `66.4 s` total wall (`MeanGen = 350.5`, `MaxGen = 914`, `0` cutoffs) |
+| **Phase 5 Gate 1 (`resident_hash`)** | **CLOSED (BIT-EXACT)** | `0x97d85e04b53577d5 == 0x97d85e04b53577d5` before & after Wave 10 Skeptic LoRA audit |
+
+---
+
+## Stage 7B (8-Turn Stateful `S2` Conversation Ring + Mid-Chat Live Repo Patch A/B vs. Native) — Running Live on GPU 1 Now

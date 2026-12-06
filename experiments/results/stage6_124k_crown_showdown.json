@@ -1,0 +1,266 @@
+{
+  "benchmark": "stage6_124k_crown_showdown",
+  "timestamp": "2026-12-06T03:24:40-0500",
+  "hard_min_max_new": 65536,
+  "n_ctx": 196608,
+  "arms": [
+    {
+      "arm": "C0_native_124k",
+      "passed": "6/6",
+      "passed_n": 6,
+      "total_q": 6,
+      "stale_leaks": 0,
+      "initial_load_ms": 0.0,
+      "mutation_ms": 0.0,
+      "total_query_pf_ms": 113904.5,
+      "mean_query_pf_ms": 18984.1,
+      "total_wall_s": 135.7,
+      "mean_gen": 293.7,
+      "max_gen": 358,
+      "cutoffs": 0,
+      "repo_tokens": 125168,
+      "queries": [
+        {
+          "id": "q01_slot_broker",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 19009.893507,
+          "gen_tokens": 209,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"file\": \"hq/slot_broker.py\", \"vram\": 6.0, \"weights\": 100.0}"
+        },
+        {
+          "id": "q02_daemon_cpp",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 18855.201744,
+          "gen_tokens": 352,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"file\": \"kvlink/kvlink_daemon.cpp\", \"hard_min_max_new\": 65536, \"hard_min_primer\": 512}"
+        },
+        {
+          "id": "q03_grow_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 18676.173692,
+          "gen_tokens": 358,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"file\": \"hq/export_orithra_fold.py\", \"out_dir_subdir\": \"orithra_folds_crown124k\", \"crown_sig\": \"kvlink_crown_124k_991\"}"
+        },
+        {
+          "id": "q04_shrink_canary_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 18436.398477,
+          "gen_tokens": 283,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"present\": \"NO\", \"systems_rev\": \"crown_rev_v2_live\"}"
+        },
+        {
+          "id": "q05_cross_lang_synth",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 18554.222614,
+          "gen_tokens": 323,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"crown_sig\": \"kvlink_crown_124k_991\", \"systems_rev\": \"crown_rev_v2_live\", \"hard_min_max_new\": 65536}"
+        },
+        {
+          "id": "q06_lora_skeptic_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 20372.592888,
+          "gen_tokens": 237,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"canary_absent\": \"YES\", \"out_dir_updated\": \"YES\", \"crown_sig\": \"kvlink_crown_124k_991\"}"
+        }
+      ]
+    },
+    {
+      "arm": "C1_modular_kvb_124k_syncfix",
+      "passed": "3/6",
+      "passed_n": 3,
+      "total_q": 6,
+      "stale_leaks": 0,
+      "initial_load_ms": 18575.3,
+      "mutation_ms": 1149.6,
+      "total_query_pf_ms": 1013.6,
+      "mean_query_pf_ms": 168.9,
+      "total_wall_s": 180.1,
+      "mean_gen": 2128.3,
+      "max_gen": 4070,
+      "cutoffs": 0,
+      "repo_tokens": 125316,
+      "gate1_hash_bit_exact": true,
+      "hash_before_lora": "0x13d252e099765d2e",
+      "hash_after_lora": "0x13d252e099765d2e",
+      "queries": [
+        {
+          "id": "q01_slot_broker",
+          "passed": false,
+          "leaks": [],
+          "query_pf_ms": 395.27554499999997,
+          "asm_ms": 278.762656,
+          "seq_cp_hit": false,
+          "ttft_ms": 116.512889,
+          "gen_tokens": 4070,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"file\": \"hq/slot_broker.py\", \"vram\": 6.0, \"weights\": null}"
+        },
+        {
+          "id": "q02_daemon_cpp",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 115.449172,
+          "asm_ms": 18.255121,
+          "seq_cp_hit": true,
+          "ttft_ms": 97.194051,
+          "gen_tokens": 1781,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "```json\n{\"file\": \"kvlink/kvlink_daemon.cpp\", \"hard_min_max_new\": 65536, \"hard_min_primer\": 512}\n```"
+        },
+        {
+          "id": "q03_grow_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 113.133655,
+          "asm_ms": 17.340876,
+          "seq_cp_hit": true,
+          "ttft_ms": 95.792779,
+          "gen_tokens": 828,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"file\": \"hq/export_orithra_fold.py\", \"out_dir_subdir\": \"orithra_folds_crown124k\", \"crown_sig\": \"kvlink_crown_124k_991\"}"
+        },
+        {
+          "id": "q04_shrink_canary_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 117.840472,
+          "asm_ms": 16.937064,
+          "seq_cp_hit": true,
+          "ttft_ms": 100.903408,
+          "gen_tokens": 264,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "```json\n{\"present\": \"NO\", \"systems_rev\": \"crown_rev_v2_live\"}\n```"
+        },
+        {
+          "id": "q05_cross_lang_synth",
+          "passed": false,
+          "leaks": [],
+          "query_pf_ms": 123.54654,
+          "asm_ms": 16.706239,
+          "seq_cp_hit": true,
+          "ttft_ms": 106.840301,
+          "gen_tokens": 2577,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"crown_sig\": \"crown_124k_v1\", \"systems_rev\": \"crown_sys_rev_3\", \"hard_min_max_new\": 65536}"
+        },
+        {
+          "id": "q06_lora_skeptic_124k",
+          "passed": false,
+          "leaks": [],
+          "query_pf_ms": 148.38203399999998,
+          "asm_ms": 17.267466,
+          "seq_cp_hit": true,
+          "ttft_ms": 131.114568,
+          "gen_tokens": 3250,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"canary_absent\": \"YES\", \"out_dir_updated\": \"YES\", \"crown_sig\": \"crown_rev_v2_live\"}"
+        }
+      ]
+    },
+    {
+      "arm": "C3_resident_patch_124k_law6",
+      "passed": "6/6",
+      "passed_n": 6,
+      "total_q": 6,
+      "stale_leaks": 0,
+      "initial_load_ms": 17867.4,
+      "mutation_ms": 1424.4,
+      "total_query_pf_ms": 842.8,
+      "mean_query_pf_ms": 140.5,
+      "total_wall_s": 53.2,
+      "mean_gen": 303.0,
+      "max_gen": 459,
+      "cutoffs": 0,
+      "repo_tokens": 128388,
+      "gate1_hash_bit_exact": true,
+      "hash_before_lora": "0xf4e50c60e583c61b",
+      "hash_after_lora": "0xf4e50c60e583c61b",
+      "queries": [
+        {
+          "id": "q01_slot_broker",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 74.520735,
+          "gen_tokens": 324,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "```json\n{\"file\": \"hq/slot_broker.py\", \"vram\": 6.0, \"weights\": 100.0}\n```"
+        },
+        {
+          "id": "q02_daemon_cpp",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 56.567363,
+          "gen_tokens": 274,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"file\": \"kvlink/kvlink_daemon.cpp\", \"hard_min_max_new\": 65536, \"hard_min_primer\": 512}"
+        },
+        {
+          "id": "q03_grow_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 61.855667,
+          "gen_tokens": 235,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"file\": \"hq/export_orithra_fold.py\", \"out_dir_subdir\": \"orithra_folds_crown124k\", \"crown_sig\": \"kvlink_crown_124k_991\"}"
+        },
+        {
+          "id": "q04_shrink_canary_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 76.938743,
+          "gen_tokens": 283,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"present\": \"NO\", \"systems_rev\": \"crown_rev_v2_live\"}"
+        },
+        {
+          "id": "q05_cross_lang_synth",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 77.686751,
+          "gen_tokens": 243,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"crown_sig\": \"kvlink_crown_124k_991\", \"systems_rev\": \"crown_rev_v2_live\", \"hard_min_max_new\": 65536}"
+        },
+        {
+          "id": "q06_lora_skeptic_124k",
+          "passed": true,
+          "leaks": [],
+          "query_pf_ms": 495.221985,
+          "gen_tokens": 459,
+          "closed_think": true,
+          "cutoff": false,
+          "final_ans": "{\"canary_absent\": \"YES\", \"out_dir_updated\": \"YES\", \"crown_sig\": \"kvlink_crown_124k_991\"}"
+        }
+      ]
+    }
+  ]
+}
