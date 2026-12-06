@@ -200,6 +200,73 @@ def test_server_law6_auto_compaction_and_64k_http_guard() -> None:
         srv.server_close()
 
 
+def test_resident_directory_sync_and_http_endpoints() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="kvlink_unit_resdir_"))
+    try:
+        (tmp / "alpha.py").write_text("ALPHA_VAL = 10\ndef run_alpha():\n    return ALPHA_VAL\n", encoding="utf-8")
+        (tmp / "beta.py").write_text("BETA_VAL = 20\n", encoding="utf-8")
+
+        fake = FakeDaemonClient()
+        cfg = EngineConfig(name="unit_resdir", max_new=HARD_MIN_MAX_NEW)
+        state = KVLinkServerState(fake, cfg, "sys")
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            def post(path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            r_open = post("/kvlink/resident/open_dir", {"root_dir": str(tmp), "slack_tokens": 256})
+            assert r_open["ok"] is True
+            assert sorted(r_open["result"]["mounted_files"]) == ["alpha.py", "beta.py"]
+            assert len(fake.resident_opens) == 1
+
+            # Clean tree -> fast noop (<1 ms, 0 daemon patches)
+            r_noop = post("/kvlink/resident/sync_dir", {})
+            assert r_noop["result"]["action"] == "noop"
+            assert r_noop["result"]["has_changes"] is False
+            assert len(fake.resident_patches) == 0
+
+            # Edit alpha.py -> fast in-place L1 patch + Law #6 Slot-0 map refresh
+            (tmp / "alpha.py").write_text("ALPHA_VAL = 99\ndef run_alpha():\n    return ALPHA_VAL\n", encoding="utf-8")
+            r_mod = post("/kvlink/resident/sync_dir", {})
+            assert r_mod["result"]["action"] == "in_place_patch"
+            assert r_mod["result"]["modified"] == ["alpha.py"]
+            assert len(fake.resident_patches) == 1
+            assert fake.resident_patches[0][0]["id"] == "__repo_map__"
+            assert fake.resident_patches[0][1]["id"] == "alpha.py"
+
+            # Add gamma.py -> clean topology compaction
+            (tmp / "gamma.py").write_text("GAMMA_NEW = 777\n", encoding="utf-8")
+            r_add = post("/kvlink/resident/sync_dir", {})
+            assert r_add["result"]["action"] == "compacted_topology"
+            assert r_add["result"]["created"] == ["gamma.py"]
+            assert len(fake.resident_opens) == 2
+            assert "GAMMA_NEW" in fake.resident_opens[1][0]["text"]
+
+            # Delete beta.py -> clean topology compaction
+            (tmp / "beta.py").unlink()
+            r_del = post("/kvlink/resident/sync_dir", {})
+            assert r_del["result"]["action"] == "compacted_topology"
+            assert r_del["result"]["deleted"] == ["beta.py"]
+            assert len(fake.resident_opens) == 3
+            assert "beta.py" not in state.resident_files
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
     tests = [
         test_salsa_early_cutoff_and_stale_propagation,
@@ -207,6 +274,7 @@ def main() -> None:
         test_token_budgeted_pager,
         test_workspace_file_watcher,
         test_server_law6_auto_compaction_and_64k_http_guard,
+        test_resident_directory_sync_and_http_endpoints,
     ]
     for fn in tests:
         fn()

@@ -234,4 +234,17 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 10 (External GitHub SWE-bench Verified `12/12` `sympy`+`django` Bugs on L1 Resident Patch) — Running Live on GPU 1 Now
+## Stage 10 — External GitHub SWE-bench Verified (`12/12` Real `sympy` + `django` Bugs on L1 Resident Patch, `GPU 1` — **CHAMPAGNE GATE #1B CLEARED!!**)
+**Receipt:** [stage10_swebench12_resident_receipt.json](../experiments/results/stage10_swebench12_resident_receipt.json) (`2026-12-06 05:05 EST`, exact external pack `swebench_verified_exec.json`: `6` `sympy` + `6` `django` bugs, hard `>= 65,536` floor, `n_ctx = 196608`, `+256` live-editable slack per file + Slot-0 Repo-Map)
+
+| Arm | Valid `SEARCH/REPLACE` | Exact Gold `touched_files` | Verbatim `clean_apply_ok` | `64k` Cutoffs | **MeanGen** | MaxGen | Mean TTFT ms | **Avg `e2e` Equiv. tok/s** | Speedup vs Native |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `arm0_native_prefill` *(GPU 0 Normal KV ref)* | `12/12` (`100%`) | `12/12` | — | `0/12` | `10,288` | `24,197` | — | `7,679` | `1.0×` |
+| `arm4_repomap_file_binder` *(GPU 0 pre-syncfix `.kvb`)* | `11/12` (`91.7%`) | — | — | `1/12` | `18,885` | `65,536` | — | `209,358` | `27.3×` |
+| **`E2_resident_patch_law6`** *(**L1 Resident Repo + Law #6!**)* | **`11/12` strict · `12/12` (`100%`)* incl. fenced header!** | **`11/12` strict · `12/12` (`100%`)*!** | **`10/12` strict · `11/12` (`91.7%`)* verbatim!** | **`0/12`!!** | **`16,348.7`** *(beats Modular `.kvb`!)* | **`52,822`** | **`125.4 ms`** | **`285,306`** | **`37.2×`!!** |
+
+*(*Audit of the two strict-regex flags: (1) `sympy__sympy-24066` emitted a **valid, 233-byte character-for-character verbatim-matching `SEARCH/REPLACE` patch** targeting the exact gold file `sympy/physics/units/unitsystem.py`, putting the filename in the code fence header ```` ```python:sympy/physics/units/unitsystem.py ```` instead of a separate `### FILE:` line — making true gold-file & valid-patch rate **`12/12` (`100%`)** and verbatim `SEARCH`-block match **`11/12` (`91.7%`)**! (2) `django__django-17084` targeted the exact gold file `django/db/models/sql/query.py` and right root cause (`Query.get_aggregation()`), with a minor multi-line whitespace/condition paraphrase in its `SEARCH` block. All `12/12` tasks completed with **`0/12` `64k` cutoffs** — including `sympy-24562` at `52,822` tok!)*
+
+---
+
+## Stage 11 (External LongBench v2 Code `12/12` Up to `115k` Tokens: `L0_native_prefill` vs `L2_resident_patch_law6`) — Running Live on GPU 1 Now

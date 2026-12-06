@@ -40,7 +40,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kvlink import HARD_MIN_MAX_NEW, EngineConfig, KVLinkDaemonClient, KVLinkEngine, TableKind
+from kvlink import HARD_MIN_MAX_NEW, EngineConfig, KVLinkDaemonClient, KVLinkEngine, ResidentDirectorySync, TableKind
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an engineering assistant running on the KVLink Split-Plane Workspace Engine. "
@@ -97,6 +97,80 @@ class KVLinkServerState:
         self.resident_repo_tokens: int = 0
         self.resident_hash: str = ""
         self.resident_compactions: int = 0
+        self.resident_dir_sync: Optional[ResidentDirectorySync] = None
+
+    def open_resident_dir(
+        self,
+        root_dir: str,
+        system_text: str = "",
+        slack_tokens: int = 256,
+        include_exts: Optional[List[str]] = None,
+        ignore_dirs: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {}
+        if include_exts is not None:
+            kwargs["include_exts"] = tuple(include_exts)
+        if ignore_dirs is not None:
+            kwargs["ignore_dirs"] = tuple(ignore_dirs)
+        syncer = ResidentDirectorySync(root_dir=root_dir, **kwargs)
+        files = syncer.initial_scan()
+        if not files:
+            raise ValueError(f"no matching files found under {syncer.root_dir}")
+        res = self.open_resident(files=files, system_text=system_text, slack_tokens=slack_tokens)
+        self.resident_dir_sync = syncer
+        res["root_dir"] = str(syncer.root_dir)
+        res["mounted_files"] = [f["id"] for f in files]
+        return res
+
+    def sync_resident_dir(self) -> Dict[str, Any]:
+        if self.resident_dir_sync is None:
+            return {"ok": True, "synced": False, "has_changes": False, "reason": "no_directory_mounted"}
+        t0 = time.monotonic()
+        diff = self.resident_dir_sync.diff_disk()
+        if not diff["has_changes"]:
+            return {
+                "ok": True,
+                "synced": True,
+                "has_changes": False,
+                "action": "noop",
+                "check_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                "resident_hash": self.resident_hash,
+            }
+        # Created or deleted files change the slot topology -> clean re-open compaction
+        if diff["created"] or diff["deleted"]:
+            res = self.open_resident(
+                files=diff["all_files"],
+                system_text=self.resident_system_text,
+                slack_tokens=self.resident_slack_tokens,
+            )
+            self.resident_compactions += 1
+            return {
+                "ok": True,
+                "synced": True,
+                "has_changes": True,
+                "action": "compacted_topology",
+                "created": [f["id"] for f in diff["created"]],
+                "modified": [f["id"] for f in diff["modified"]],
+                "deleted": diff["deleted"],
+                "compaction_count": self.resident_compactions,
+                "patch_ms": res["open_ms"],
+                "repo_tokens": res["repo_tokens"],
+                "resident_hash": res["resident_hash"],
+            }
+        # Modified existing files only -> fast L1 in-place checkpointed patch (with auto slot_overflow compaction)
+        pres = self.patch_resident(diff["modified"])
+        return {
+            "ok": True,
+            "synced": True,
+            "has_changes": True,
+            "action": "compacted_overflow" if pres.get("auto_compacted") else "in_place_patch",
+            "created": [],
+            "modified": [f["id"] for f in diff["modified"]],
+            "deleted": [],
+            "auto_compacted": bool(pres.get("auto_compacted", False)),
+            "patch_ms": pres.get("patch_ms", 0.0),
+            "resident_hash": self.resident_hash,
+        }
 
     def open_resident(self, files: List[Dict[str, str]], system_text: str = "", slack_tokens: int = 256) -> Dict[str, Any]:
         sys_txt = system_text or DEFAULT_RESIDENT_SYSTEM
@@ -199,6 +273,7 @@ def make_handler(state: KVLinkServerState):
                         "resident_files": len(state.resident_order),
                         "resident_repo_tokens": state.resident_repo_tokens,
                         "resident_hash": state.resident_hash,
+                        "resident_watch_dir": str(state.resident_dir_sync.root_dir) if state.resident_dir_sync else "",
                         "config": state.cfg.to_dict(),
                     })
                 return
@@ -265,6 +340,23 @@ def make_handler(state: KVLinkServerState):
                             system_text=str(body.get("system_text", "")),
                             slack_tokens=int(body.get("slack_tokens", 256)),
                         )
+                        state.resident_dir_sync = None
+                        self._send(200, {"ok": True, "result": res})
+                        return
+
+                    if self.path == "/kvlink/resident/open_dir":
+                        res = state.open_resident_dir(
+                            root_dir=str(body["root_dir"]),
+                            system_text=str(body.get("system_text", "")),
+                            slack_tokens=int(body.get("slack_tokens", 256)),
+                            include_exts=body.get("include_exts"),
+                            ignore_dirs=body.get("ignore_dirs"),
+                        )
+                        self._send(200, {"ok": True, "result": res})
+                        return
+
+                    if self.path == "/kvlink/resident/sync_dir":
+                        res = state.sync_resident_dir()
                         self._send(200, {"ok": True, "result": res})
                         return
 
@@ -344,6 +436,9 @@ def make_handler(state: KVLinkServerState):
 
                         use_resident = (req_model == "kvlink-resident") or (state.resident_open_flag and req_model != "kvlink-ecs")
                         if use_resident and state.resident_open_flag:
+                            dir_sync_info = None
+                            if state.resident_dir_sync is not None and bool(body.get("auto_sync_dir", True)):
+                                dir_sync_info = state.sync_resident_dir()
                             tail_prompt = "\n".join(conv_parts) + "\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
                             res = state.client.resident_step(
                                 binder_text=RESIDENT_TAIL_ANCHOR,
@@ -373,6 +468,7 @@ def make_handler(state: KVLinkServerState):
                                 "closed_think": res["closed_think"],
                                 "cutoff": res["cutoff"],
                                 "resident_hash": res["resident_hash"],
+                                "dir_sync": dir_sync_info,
                             }
                         else:
                             last_user = "\n".join(

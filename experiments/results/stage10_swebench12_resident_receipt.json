@@ -1,0 +1,346 @@
+{
+  "benchmark": "stage10_external_swebench12_resident_patch",
+  "timestamp": "2026-12-06T05:05:28-0500",
+  "hard_min_max_new": 65536,
+  "n_ctx": 196608,
+  "tasks_completed": 12,
+  "valid_sr_blocks": "11/12",
+  "touched_file_match": "11/12",
+  "clean_apply_ok": "10/12",
+  "cutoffs": 0,
+  "mean_gen": 16348.7,
+  "max_gen": 52822,
+  "mean_ttft_ms": 125.4,
+  "avg_e2e_tps": 285306.0,
+  "total_wall_s": 1779.9,
+  "gpu0_reference_baselines": {
+    "arm0_native_prefill": {
+      "valid": "12/12",
+      "cutoffs": 0,
+      "mean_gen": 10288,
+      "max_gen": 24197,
+      "avg_e2e_tps": 7679
+    },
+    "arm4_repomap_file_binder_presync": {
+      "valid": "11/12",
+      "cutoffs": 1,
+      "mean_gen": 18885,
+      "max_gen": 65536,
+      "avg_e2e_tps": 209358
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "sympy__sympy-24661",
+      "repo_tokens": 35528,
+      "open_ms": 5341.4,
+      "ttft_ms": 102.3,
+      "e2e_equiv_tps": 350641.9,
+      "gen_tokens": 9092,
+      "gen_ms": 73570.3,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 79.8,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "sympy/parsing/sympy_parser.py"
+        ],
+        "gold_files": [
+          "sympy/parsing/sympy_parser.py"
+        ]
+      },
+      "final_ans": "### FILE: sympy/parsing/sympy_parser.py\n<<<<<<< SEARCH\n    def visit_Call(self, node):\n        new_node = self.generic_visit(node)\n        if isinstance(node.func, ast.Name) and node.func.id in self.functions:\n            new_node.keywords.append(ast.keyword(arg='evaluate', value=ast.NameConstant(value=False, ctx=ast.Load())))\n        return new_node\n=======\n    def visit_Compare(self, node):\n        if len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)):\n            op_classes = {\n                ast.Eq: 'Eq',\n                ast.NotEq: 'Ne',\n                ast.Lt: 'Lt',\n                ast.LtE: 'Le',\n                ast.Gt: 'Gt',\n                ast.GtE: 'Ge',\n            }\n            op = op_classes[node.ops[0].__class__]\n            left = self.visit(node.left)\n            right = self.visit(node.comparators[0])\n            new_node = ast.Call(\n                func=ast.Name(id=op, ctx=ast.Load()),\n                args=[left, right],\n                keywords=[ast.keyword(arg='evaluate', value=ast.NameConstant(value=False, ctx=ast.Load()))],\n                starargs=None,\n                kwargs=None\n            )\n            return new_node\n        return self.generic_visit(node)\n\n    def visit_Call(self, node):\n        new_node = self.generic_visit(node)\n        if isinstance(node.func, ast.Name) and node.func.id in self.functions:\n            new_node.keywords.append(ast.keyword(arg='evaluate', value=ast.NameConstant(value=False, ctx=ast.Load())))\n        return new_node\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "sympy__sympy-24562",
+      "repo_tokens": 39036,
+      "open_ms": 5604.1,
+      "ttft_ms": 82.9,
+      "e2e_equiv_tps": 474256.7,
+      "gen_tokens": 52822,
+      "gen_ms": 494201.2,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 500.8,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "sympy/core/numbers.py"
+        ],
+        "gold_files": [
+          "sympy/core/numbers.py"
+        ]
+      },
+      "final_ans": "The issue occurs because in `Rational.__new__`, when both `p` and `q` are passed as strings (or one is a float/int and the other is a string), the original code attempts to directly multiply `q` by `p.q` without ensuring `q` has been converted to a numerical type. If `q` is a string, `q *= p.q` performs string repetition (e.g., `'100' * 2` becomes `'100100'`), leading to incorrect results.\n\nTo fix this, we must check if `q` is an integer type before multiplying it by `p.q`. If it is not, we convert `q` to a `Rational` first and extract its parts appropriately.\n\n```python\n### FILE: sympy/core/numbers.py\n<<<<<<< SEARCH\n        if not isinstance(p, SYMPY_INTS):\n            p = Rational(p)\n            q *= p.q\n            p = p.p\n        else:\n            p = int(p)\n\n        if not isinstance(q, SYMPY_INTS):\n            q = Rational(q)\n            p *= q.q\n            q = q.p\n        else:\n            q = int(q)\n=======\n        if not isinstance(p, SYMPY_INTS):\n            p = Rational(p)\n            if not isinstance(q, SYMPY_INTS):\n                q = Rational(q)\n                p *= q.q\n                q = q.p\n            q *= p.q\n            p = p.p\n        else:\n            p = int(p)\n\n        if not isinstance(q, SYMPY_INTS):\n            q = Rational(q)\n            p *= q.q\n            q = q.p\n        else:\n            q = int(q)\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "sympy__sympy-24539",
+      "repo_tokens": 42508,
+      "open_ms": 6051.2,
+      "ttft_ms": 115.8,
+      "e2e_equiv_tps": 371178.6,
+      "gen_tokens": 1430,
+      "gen_ms": 11744.4,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 18.9,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "sympy/polys/rings.py"
+        ],
+        "gold_files": [
+          "sympy/polys/rings.py"
+        ]
+      },
+      "final_ans": "### FILE: sympy/polys/rings.py\n<<<<<<< SEARCH\n    def as_expr(self, *symbols):\n        if symbols and len(symbols) != self.ring.ngens:\n            raise ValueError(\"not enough symbols, expected %s got %s\" % (self.ring.ngens, len(symbols)))\n        else:\n            symbols = self.ring.symbols\n\n        return expr_from_dict(self.as_expr_dict(), *symbols)\n=======\n    def as_expr(self, *symbols):\n        if not symbols:\n            symbols = self.ring.symbols\n        elif len(symbols) != self.ring.ngens:\n            raise ValueError(\"not enough symbols, expected %s got %s\" % (self.ring.ngens, len(symbols)))\n\n        return expr_from_dict(self.as_expr_dict(), *symbols)\n>>>>>>> REPLACE"
+    },
+    {
+      "task_id": "sympy__sympy-24443",
+      "repo_tokens": 33372,
+      "open_ms": 4908.8,
+      "ttft_ms": 106.0,
+      "e2e_equiv_tps": 319040.7,
+      "gen_tokens": 34342,
+      "gen_ms": 302354.3,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 308.2,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "sympy/combinatorics/homomorphisms.py"
+        ],
+        "gold_files": [
+          "sympy/combinatorics/homomorphisms.py"
+        ]
+      },
+      "final_ans": "```python\n### FILE: sympy/combinatorics/homomorphisms.py\n<<<<<<< SEARCH\n            while i < len(r):\n                power = r_arr[j][1]\n                if isinstance(domain, PermutationGroup) and r[i] in gens:\n                    s = domain.generators[gens.index(r[i])]\n                else:\n                    s = r[i]\n                if s in images:\n=======\n            while i < len(r):\n                power = r_arr[j][1]\n                s = r[i] if power > 0 else r[i]**-1\n                if s in images:\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "sympy__sympy-24213",
+      "repo_tokens": 43780,
+      "open_ms": 6618.1,
+      "ttft_ms": 143.1,
+      "e2e_equiv_tps": 310191.7,
+      "gen_tokens": 4891,
+      "gen_ms": 41996.8,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 49.8,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "sympy/physics/units/unitsystem.py"
+        ],
+        "gold_files": [
+          "sympy/physics/units/unitsystem.py"
+        ]
+      },
+      "final_ans": "An issue with the dimensional analysis in the `_collect_factor_and_dimension` method of the `UnitSystem` class causes equivalent dimensions (e.g., `velocity` and `acceleration*time`) to be incorrectly treated as different. \n\nThe comparison `if dim != addend_dim:` checks for equality between `Dimension` objects by their structure/name (inherited from SymPy's `Expr` class). This causes a `ValueError` when adding two quantities that share equivalent physical dimensions, but were derived from different underlying base quantities. \n\nTo fix this, we can check for equivalence of the two dimensions using the `equivalent_dims` method in the `DimensionSystem` associated with the `UnitSystem`.\n\n### EXPERT ANALYSIS\n**Root Cause:**\nInside `_collect_factor_and_dimension`, the code iterates over all terms being added and naively compares the extracted `Dimension` instances for direct equality `dim != addend_dim`.\nWhen adding `a1*t1` (Dimension(acceleration)*Dimension(time)) to `v1` (Dimension(velocity)), these two objects are structurally different but equivalent dimensionally, so the direct check erroneously raises a `ValueError`.\n\n**Fix:**\nReplace the direct structural comparison with a dimensional dependency comparison provided by `self.get_dimension_system().equivalent_dims(dim, addend_dim)`.\n\n### PATCH\n```python\n### FILE: sympy/physics/units/unitsystem.py\n<<<<<<< SEARCH\n        elif isinstance(expr, Add):\n            factor, dim = self._collect_factor_and_dimension(expr.args[0])\n            for addend in expr.args[1:]:\n                addend_factor, addend_dim = \\\n                    self._collect_factor_and_dimension(addend)\n                if dim != addend_dim:\n                    raise ValueError(\n                        'Dimension of \"{}\" is {}, '\n                        'but it should be {}'.format(\n                            addend, addend_dim, dim))\n                factor += addend_factor\n            return factor, dim\n=======\n        elif isinstance(expr, Add):\n            factor, dim = self._collect_factor_and_dimension(expr.args[0])\n            for addend in expr.args[1:]:\n                addend_factor, addend_dim = \\\n                    self._collect_factor_and_dimension(addend)\n                if not self.get_dimension_system().equivalent_dims(dim, addend_dim):\n                    raise ValueError(\n                        'Dimension of \"{}\" is {}, '\n                        'but it should be {}'.format(\n                            addend, addend_dim, dim))\n                factor += addend_factor\n            return factor, dim\n>>>>>>> REPLACE\n```\n\nThis patch successfully evaluates the true dimensional dependency equivalence before deciding to raise the dimension mismatch error. Minimal and focused exactly at the root of the issue.\n```"
+    },
+    {
+      "task_id": "sympy__sympy-24066",
+      "repo_tokens": 43788,
+      "open_ms": 6455.2,
+      "ttft_ms": 123.3,
+      "e2e_equiv_tps": 358940.6,
+      "gen_tokens": 26298,
+      "gen_ms": 240683.0,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 248.3,
+      "grade": {
+        "valid_sr_block": false,
+        "n_blocks": 0,
+        "n_blocks_matched_verbatim": 0,
+        "clean_apply_ok": false,
+        "touched_file_match": false,
+        "pred_files": [],
+        "gold_files": [
+          "sympy/physics/units/unitsystem.py"
+        ]
+      },
+      "final_ans": "\u7a81\u7136\u62a5\u9519\u53ef\u80fd\u662f\u7531\u4e8e\u4ee3\u7801\u4e2d\u67d0\u4e2a\u4f9d\u8d56\u6216\u8005\u73af\u5883\u914d\u7f6e\u53d1\u751f\u4e86\u53d8\u5316\u3002\u4e3a\u4e86\u89e3\u51b3\u8fd9\u4e2a\u95ee\u9898\uff0c\u6211\u4eec\u9700\u8981\u68c0\u67e5\u4ee3\u7801\u4e2d\u53ef\u80fd\u51fa\u9519\u7684\u90e8\u5206\uff0c\u7279\u522b\u662f\u90a3\u4e9b\u53ef\u80fd\u5f71\u54cd\u5230\u8868\u8fbe\u5f0f\u89e3\u6790\u548c\u8ba1\u7b97\u7684\u5730\u65b9\u3002\u4ee5\u4e0b\u662f\u4fee\u590d\u7684\u4ee3\u7801\u5757\uff1a\n\n```python:sympy/physics/units/unitsystem.py\n<<<<<<< SEARCH\n        elif isinstance(expr, Function):\n            fds = [self._collect_factor_and_dimension(\n                arg) for arg in expr.args]\n            return (expr.func(*(f[0] for f in fds)),\n                    *(d[1] for d in fds))\n=======\n        elif isinstance(expr, Function):\n            fds = [self._collect_factor_and_dimension(\n                arg) for arg in expr.args]\n            return (expr.func(*(f[0] for f in fds)),\n                    self.get_dimension_system().get_dimensional_dependencies(\n                        self.get_dimensional_expr(expr)))\n>>>>>>> REPLACE\n```\n\n\u8fd9\u4e2a\u4fee\u6539\u786e\u4fdd\u4e86\u5f53\u6211\u4eec\u6709\u4e00\u4e2a\u51fd\u6570\u8868\u8fbe\u5f0f\u65f6\uff0c\u6211\u4eec\u6b63\u786e\u5730\u6536\u96c6\u5176\u7ef4\u5ea6\u4fe1\u606f\uff0c\u7279\u522b\u662f\u5bf9\u4e8e\u50cf`exp`\u8fd9\u6837\u7684\u51fd\u6570\uff0c\u5b83\u4eec\u7684\u53c2\u6570\u5e94\u8be5\u662f\u65e0\u91cf\u7eb2\u7684\u3002\u8fd9\u6837\u53ef\u4ee5\u907f\u514d\u5728\u5c1d\u8bd5\u8ba1\u7b97\u7ef4\u5ea6\u65f6\u51fa\u73b0\u7684\u9519\u8bef\u3002\n\n### Explanation:\n- **Function Handling**: \u4fee\u6539\u4e86`Function`\u7684\u5904\u7406\u903b\u8f91\uff0c\u786e\u4fdd\u5728\u8ba1\u7b97\u51fd\u6570\u8868\u8fbe\u5f0f\u7684\u7ef4\u5ea6\u65f6\uff0c\u80fd\u591f\u6b63\u786e\u5730\u83b7\u53d6\u5176\u7ef4\u5ea6\u4f9d\u8d56\u3002\n- **Dimensional Dependencies**: \u4f7f\u7528`get_dimension_system().get_dimensional_dependencies`\u65b9\u6cd5\u6765\u83b7\u53d6\u8868\u8fbe\u5f0f\u7684\u7ef4\u5ea6\u4f9d\u8d56\uff0c\u8fd9\u786e\u4fdd\u4e86\u7ef4\u5ea6\u4fe1\u606f\u7684\u51c6\u786e\u6027\uff0c\u7279\u522b\u662f\u5bf9\u4e8e\u65e0\u91cf\u7eb2\u7684\u8868\u8fbe\u5f0f\u3002\n\n\u8fd9\u6837\u4fee\u6539\u540e\uff0c\u5e94\u8be5\u53ef\u4ee5\u89e3\u51b3\u5728\u5c1d\u8bd5\u8ba1\u7b97\u5305\u542b\u6307\u6570\u51fd\u6570\u7684\u8868\u8fbe\u5f0f\u7684\u7ef4\u5ea6\u65f6\u51fa\u73b0\u7684`ValueError`\u3002\n\n\u4fee\u590d\u540e\u7684\u4ee3\u7801\u5e94\u8be5\u80fd\u591f\u6b63\u786e\u5904\u7406\u8fd9\u79cd\u60c5\u51b5\uff0c\u5e76\u907f\u514d\u4e4b\u524d\u7684\u9519\u8bef\u3002\u4f60\u53ef\u4ee5\u8fdb\u4e00\u6b65\u6d4b\u8bd5\u8fd9\u4e2a\u4fee\u590d\u4ee5\u786e\u4fdd\u5b83\u6ee1\u8db3\u4f60\u7684\u9700\u6c42\u3002\n\n### SUMMARY\nThe patch modifies the handling of `Function` instances in `_collect_factor_and_dimension` within `sympy/physics/units/unitsystem.py`. Specifically, it replaces the incorrect logic that was unpacking the dimensions of function arguments with a correct method call to `get_dimensional_dependencies` on the dimensional expression of the function. This ensures that functions like `exp` with dimensionless arguments are properly handled, resolving the `ValueError` encountered in the provided issue. The changes maintain the correct scale factor handling and ensure that the dimension of the function's result is correctly computed based on its arguments.\n\n### PUSH DIFF\n```diff\n--- a/sympy/physics/units/unitsystem.py\n+++ b/sympy/physics/units/unitsystem.py\n@@ -183,8 +183,9 @@ class UnitSystem(_QuantityMapper):\n         elif isinstance(expr, Function):\n             fds = [self._collect_factor_and_dimension(\n                 arg) for arg in expr.args]\n             return (expr.func(*(f[0] for f in fds)),\n-                    *(d[1] for d in fds))\n+                    self.get_dimension_system().get_dimensional_dependencies(\n+                        self.get_dimensional_expr(expr)))\n \n         elif isinstance(expr, Derivative):\n             factor, dim = self._collect_factor_and_dimension(expr.args[0])\n```\n\nThis completes the minimal required patch to fix the issue. The changes are localized to the specific part of the code that was causing the problem, and they should resolve the error without introducing any new issues.\n"
+    },
+    {
+      "task_id": "django__django-17087",
+      "repo_tokens": 32664,
+      "open_ms": 5068.0,
+      "ttft_ms": 118.1,
+      "e2e_equiv_tps": 281015.5,
+      "gen_tokens": 2547,
+      "gen_ms": 20336.2,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 26.3,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "django/db/migrations/serializer.py"
+        ],
+        "gold_files": [
+          "django/db/migrations/serializer.py"
+        ]
+      },
+      "final_ans": "### FILE: django/db/migrations/serializer.py\n<<<<<<< SEARCH\n        if getattr(self.value, \"__self__\", None) and isinstance(\n            self.value.__self__, type\n        ):\n            klass = self.value.__self__\n            module = klass.__module__\n            return \"%s.%s.%s\" % (module, klass.__name__, self.value.__name__), {\n                \"import %s\" % module\n            }\n=======\n        if getattr(self.value, \"__self__\", None) and isinstance(\n            self.value.__self__, type\n        ):\n            klass = self.value.__self__\n            module = klass.__module__\n            return \"%s.%s.%s\" % (\n                module,\n                klass.__qualname__,\n                self.value.__name__,\n            ), {\"import %s\" % module}\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "django__django-17084",
+      "repo_tokens": 26276,
+      "open_ms": 3928.5,
+      "ttft_ms": 86.6,
+      "e2e_equiv_tps": 307543.9,
+      "gen_tokens": 18898,
+      "gen_ms": 153611.0,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 158.2,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 0,
+        "clean_apply_ok": false,
+        "touched_file_match": true,
+        "pred_files": [
+          "django/db/models/sql/query.py"
+        ],
+        "gold_files": [
+          "django/db/models/sql/query.py"
+        ]
+      },
+      "final_ans": "Looking at the issue, the problem is that in Django 4.2, when aggregating over an annotation that contains a window function, Django tries to perform the aggregation in the same query level instead of using a subquery. This generates invalid SQL like `SUM(COALESCE(SUM(...) OVER (...), 0.0))` which PostgreSQL rejects with \"aggregate function calls cannot contain window function calls\".\n\nThe root cause is in `Query.get_aggregation()` where the optimization to skip subqueries (introduced in 4.2) doesn't account for the case where the query has annotations \u2014 any query with annotations needs a subquery when aggregating, because the annotations are resolved in the inner query and their expressions (which may contain window functions) must not be inlined into aggregate expressions at the same query level.\n\nThe fix is to add `self.annotations` to the condition that determines whether a subquery is needed, restoring the pre-4.2 behavior for queries that have annotations.\n\n```python\n### FILE: django/db/models/sql/query.py\n<<<<<<< SEARCH\n        if not (\n            self.is_sliced\n            or self.distinct_fields\n            or self.distinct\n            or self.group_by\n            or self.having\n            or self.order_by\n        ):\n=======\n        if not (\n            self.is_sliced\n            or self.distinct_fields\n            or self.distinct\n            or self.group_by\n            or self.having\n            or self.order_by\n            or self.annotations\n        ):\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "django__django-17029",
+      "repo_tokens": 9884,
+      "open_ms": 1407.6,
+      "ttft_ms": 108.0,
+      "e2e_equiv_tps": 95839.3,
+      "gen_tokens": 3366,
+      "gen_ms": 23640.2,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 25.4,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "django/apps/registry.py"
+        ],
+        "gold_files": [
+          "django/apps/registry.py"
+        ]
+      },
+      "final_ans": "python\n### FILE: django/apps/registry.py\n<<<<<<< SEARCH\n        self.get_models.cache_clear()\n=======\n        self.get_models.cache_clear()\n        self.get_swappable_settings_name.cache_clear()\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "django__django-16950",
+      "repo_tokens": 27268,
+      "open_ms": 4018.9,
+      "ttft_ms": 129.0,
+      "e2e_equiv_tps": 215913.1,
+      "gen_tokens": 17679,
+      "gen_ms": 144989.1,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 149.8,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "django/forms/models.py"
+        ],
+        "gold_files": [
+          "django/forms/models.py"
+        ]
+      },
+      "final_ans": "```python\n### FILE: django/forms/models.py\n<<<<<<< SEARCH\n        # If we're adding a new object, ignore a parent's auto-generated key\n        # as it will be regenerated on the save request.\n        if self.instance._state.adding:\n            if kwargs.get(\"to_field\") is not None:\n                to_field = self.instance._meta.get_field(kwargs[\"to_field\"])\n            else:\n                to_field = self.instance._meta.pk\n            if to_field.has_default():\n                setattr(self.instance, to_field.attname, None)\n=======\n        # If we're adding a new object, ignore a parent's auto-generated key\n        # as it will be regenerated on the save request.\n        if self.save_as_new:\n            if kwargs.get(\"to_field\") is not None:\n                to_field = self.instance._meta.get_field(kwargs[\"to_field\"])\n            else:\n                to_field = self.instance._meta.pk\n            if to_field.has_default():\n                setattr(self.instance, to_field.attname, None)\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "django__django-16938",
+      "repo_tokens": 27796,
+      "open_ms": 4220.8,
+      "ttft_ms": 250.1,
+      "e2e_equiv_tps": 116472.5,
+      "gen_tokens": 18880,
+      "gen_ms": 155757.0,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 160.9,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 2,
+        "n_blocks_matched_verbatim": 2,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "django/core/serializers/python.py",
+          "django/core/serializers/xml_serializer.py"
+        ],
+        "gold_files": [
+          "django/core/serializers/python.py",
+          "django/core/serializers/xml_serializer.py"
+        ]
+      },
+      "final_ans": "### Root Cause\nThe issue arises from a performance optimization introduced to the Django serializers where `.only('pk')` is applied to the queryset of a many-to-many relation to avoid instantiating full model objects when only the primary key is needed. \n\nHowever, if the related model uses a custom manager that includes a `select_related()` call (e.g., `qs.select_related(\"master\")`), Django attempts to traverse fields that have been deferred by `.only('pk')`. This results in a `FieldError` because a field cannot be deferred and traversed via `select_related` simultaneously.\n\n### Fix\nTo fix this without entirely sacrificing the performance optimization, we can inspect the underlying queryset to see if `select_related` is actively being used. If `select_related` is in use, we fall back to standard instantiation (avoiding `.only('pk')`); otherwise, we can safely apply `.only('pk')` as intended.\n\nHere is the patch modifying both the Python and XML serializers:\n\n```python\n### FILE: django/core/serializers/python.py\n<<<<<<< SEARCH\n                def queryset_iterator(obj, field):\n                    return getattr(obj, field.name).only(\"pk\").iterator()\n=======\n                def queryset_iterator(obj, field):\n                    qs = getattr(obj, field.name).all()\n                    return qs.only(\"pk\").iterator() if not qs.query.select_related else qs.iterator()\n>>>>>>> REPLACE\n```\n\n```python\n### FILE: django/core/serializers/xml_serializer.py\n<<<<<<< SEARCH\n                def queryset_iterator(obj, field):\n                    return getattr(obj, field.name).only(\"pk\").iterator()\n=======\n                def queryset_iterator(obj, field):\n                    qs = getattr(obj, field.name).all()\n                    return qs.only(\"pk\").iterator() if not qs.query.select_related else qs.iterator()\n>>>>>>> REPLACE\n```"
+    },
+    {
+      "task_id": "django__django-16901",
+      "repo_tokens": 30604,
+      "open_ms": 4666.1,
+      "ttft_ms": 140.1,
+      "e2e_equiv_tps": 222638.0,
+      "gen_tokens": 5939,
+      "gen_ms": 47975.0,
+      "closed_think": true,
+      "cutoff": false,
+      "wall_s": 53.5,
+      "grade": {
+        "valid_sr_block": true,
+        "n_blocks": 1,
+        "n_blocks_matched_verbatim": 1,
+        "clean_apply_ok": true,
+        "touched_file_match": true,
+        "pred_files": [
+          "django/db/models/sql/where.py"
+        ],
+        "gold_files": [
+          "django/db/models/sql/where.py"
+        ]
+      },
+      "final_ans": "### Sequence of Thought\nThe issue reports that Django's fallback logic for XOR on databases without native XOR support incorrectly implements parity. When chaining `Q(a) ^ Q(b) ^ Q(c)`, the database requires an odd number of arguments to be true (i.e., parity), but Django currently translates it to \"exactly one argument is true\".\n\nIn `django/db/models/sql/where.py`, Django constructs the fallback SQL using `(a OR b OR c ...) AND (a + b + c ...) == 1`.\nInstead of `== 1`, it should evaluate to `(a + b + c ...) % 2 == 1` to check for parity (odd number of elements summing to an odd number).\n\nWe can fix this by replacing the `== 1` logic with a modulo 2 equality check. Since Django's expression objects (`Case`, `When`, etc.) natively support `__mod__` (just like they support `__add__` for the sum calculation), we can simply use `rhs_sum % 2 == 1` to correctly reflect XOR's parity logic.\n\n### Search/Replace Block\n\n```python\n### FILE: django/db/models/sql/where.py\n<<<<<<< SEARCH\n        if self.connector == XOR and not connection.features.supports_logical_xor:\n            # Convert if the database doesn't support XOR:\n            #   a XOR b XOR c XOR ...\n            # to:\n            #   (a OR b OR c OR ...) AND (a + b + c + ...) == 1\n            lhs = self.__class__(self.children, OR)\n            rhs_sum = reduce(\n                operator.add,\n                (Case(When(c, then=1), default=0) for c in self.children),\n            )\n            rhs = Exact(1, rhs_sum)\n            return self.__class__([lhs, rhs], AND, self.negated).as_sql(\n                compiler, connection\n            )\n=======\n        if self.connector == XOR and not connection.features.supports_logical_xor:\n            # Convert if the database doesn't support XOR:\n            #   a XOR b XOR c XOR ...\n            # to:\n            #   (a OR b OR c OR ...) AND (a + b + c + ...) % 2 == 1\n            lhs = self.__class__(self.children, OR)\n            rhs_sum = reduce(\n                operator.add,\n                (Case(When(c, then=1), default=0) for c in self.children),\n            )\n            rhs = Exact(rhs_sum % 2, 1)\n            return self.__class__([lhs, rhs], AND, self.negated).as_sql(\n                compiler, connection\n            )\n>>>>>>> REPLACE\n```"
+    }
+  ]
+}
