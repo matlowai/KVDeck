@@ -1,0 +1,531 @@
+{
+  "dataset_path": "/mnt/weights/ai/kvlink/datasets/kvlink_glue_dpo_v3_no_django.jsonl",
+  "zero_django_leakage": true,
+  "zero_synthetic_splicing": true,
+  "grounded_source_in_prompt": true,
+  "timestamp": "2026-12-06T18:27:13-0500",
+  "total_pairs": 51,
+  "by_suite": {
+    "repoqa": 37,
+    "lbv2": 6,
+    "sympy_swebench": 8
+  },
+  "rejected_wrong_count": 41,
+  "mean_chosen_gen": 2075.5,
+  "mean_rejected_gen": 5480.0,
+  "mean_chosen_doubt_d": 0.927,
+  "mean_rejected_doubt_d": 1.497,
+  "max_total_chars": 49322,
+  "pairs_meta": [
+    {
+      "id": "repoqa::Ciphey_n00_chars_to_byte",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 425,
+      "rejected_gen": 3917,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 3.284,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n01___ge__",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 513,
+      "rejected_gen": 642,
+      "chosen_doubt_d": 0.462,
+      "rejected_doubt_d": 0.798,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n02_alpha",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1013,
+      "rejected_gen": 6215,
+      "chosen_doubt_d": 2.317,
+      "rejected_doubt_d": 3.018,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n03_strip_punctuation",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 295,
+      "rejected_gen": 418,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 0.572,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n04_crackOne",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1427,
+      "rejected_gen": 4614,
+      "chosen_doubt_d": 1.128,
+      "rejected_doubt_d": 2.817,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n05_new_sort",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 613,
+      "rejected_gen": 14019,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 6.086,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n06_get_name",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 282,
+      "rejected_gen": 1234,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 2.394,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n07_binary_to_ascii",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 783,
+      "rejected_gen": 740,
+      "chosen_doubt_d": 0.335,
+      "rejected_doubt_d": 1.548,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n08_getSentenceCombo",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 545,
+      "rejected_gen": 780,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 1.255,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::Ciphey_n09_sortlistwithdict",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1077,
+      "rejected_gen": 1830,
+      "chosen_doubt_d": 2.02,
+      "rejected_doubt_d": 1.947,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n00__merge_string_group",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1316,
+      "rejected_gen": 1021,
+      "chosen_doubt_d": 0.354,
+      "rejected_doubt_d": 0.228,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n01_convert_unchanged_lines",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 859,
+      "rejected_gen": 753,
+      "chosen_doubt_d": 0.583,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n02_make_simple_prefix",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1386,
+      "rejected_gen": 396,
+      "chosen_doubt_d": 1.845,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n03_run_transformer",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1602,
+      "rejected_gen": 1503,
+      "chosen_doubt_d": 2.039,
+      "rejected_doubt_d": 0.319,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n05_maybe_install_uvloop",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 709,
+      "rejected_gen": 1939,
+      "chosen_doubt_d": 1.718,
+      "rejected_doubt_d": 3.743,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n06_check_stability_and_equivalence",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1077,
+      "rejected_gen": 1893,
+      "chosen_doubt_d": 1.764,
+      "rejected_doubt_d": 2.109,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n07_visit",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1116,
+      "rejected_gen": 835,
+      "chosen_doubt_d": 0.665,
+      "rejected_doubt_d": 0.907,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::black_n09_should_split_funcdef_with_rhs",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 665,
+      "rejected_gen": 553,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n00_register",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 708,
+      "rejected_gen": 595,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n01_store_error",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 688,
+      "rejected_gen": 686,
+      "chosen_doubt_d": 1.032,
+      "rejected_doubt_d": 0.988,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n02_dict_class",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 261,
+      "rejected_gen": 496,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 0.999,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n03_options",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 956,
+      "rejected_gen": 1099,
+      "chosen_doubt_d": 1.321,
+      "rejected_doubt_d": 0.931,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n04__invoke_field_validators",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1393,
+      "rejected_gen": 1209,
+      "chosen_doubt_d": 0.468,
+      "rejected_doubt_d": 0.172,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n05__run_validator",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 428,
+      "rejected_gen": 629,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 1.403,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n06_from_iso_time",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 441,
+      "rejected_gen": 717,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 0.356,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n07___len__",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 899,
+      "rejected_gen": 672,
+      "chosen_doubt_d": 1.123,
+      "rejected_doubt_d": 1.223,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n08_normalized_messages",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 763,
+      "rejected_gen": 953,
+      "chosen_doubt_d": 0.88,
+      "rejected_doubt_d": 1.257,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::marshmallow_n09__normalize_nested_options",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1480,
+      "rejected_gen": 980,
+      "chosen_doubt_d": 1.727,
+      "rejected_doubt_d": 1.633,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n00_sync_function",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1903,
+      "rejected_gen": 1682,
+      "chosen_doubt_d": 1.626,
+      "rejected_doubt_d": 2.755,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n01_custom_vdom_constructor",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 346,
+      "rejected_gen": 574,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n02_image",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 441,
+      "rejected_gen": 1135,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 3.049,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n03_use",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 956,
+      "rejected_gen": 2329,
+      "chosen_doubt_d": 0.929,
+      "rejected_doubt_d": 1.795,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n04__equal_files",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 280,
+      "rejected_gen": 517,
+      "chosen_doubt_d": 0.0,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n06_create_context",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 345,
+      "rejected_gen": 937,
+      "chosen_doubt_d": 0.7,
+      "rejected_doubt_d": 1.014,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n07_set_context_provider",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 372,
+      "rejected_gen": 1171,
+      "chosen_doubt_d": 1.28,
+      "rejected_doubt_d": 2.222,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n08_boolean",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 1362,
+      "rejected_gen": 385,
+      "chosen_doubt_d": 3.218,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "repoqa::reactpy_n09_all_implementations",
+      "suite": "repoqa",
+      "chosen_source": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "chosen_gen": 563,
+      "rejected_gen": 344,
+      "chosen_doubt_d": 1.243,
+      "rejected_doubt_d": 0.0,
+      "rejected_wrong": true
+    },
+    {
+      "id": "lbv2::lbv2_03_66f530ce",
+      "suite": "lbv2",
+      "chosen_source": "stage11_lbv2_12q_traces.jsonl",
+      "chosen_gen": 2116,
+      "rejected_gen": 10443,
+      "chosen_doubt_d": 0.499,
+      "rejected_doubt_d": 2.723,
+      "rejected_wrong": false
+    },
+    {
+      "id": "lbv2::lbv2_04_66ecf139",
+      "suite": "lbv2",
+      "chosen_source": "stage11_lbv2_12q_traces.jsonl",
+      "chosen_gen": 1815,
+      "rejected_gen": 15549,
+      "chosen_doubt_d": 0.565,
+      "rejected_doubt_d": 1.963,
+      "rejected_wrong": false
+    },
+    {
+      "id": "lbv2::lbv2_06_66fcf36f",
+      "suite": "lbv2",
+      "chosen_source": "stage20_lbv2_12q_modular_v042_traces.jsonl",
+      "chosen_gen": 1565,
+      "rejected_gen": 4532,
+      "chosen_doubt_d": 0.921,
+      "rejected_doubt_d": 1.836,
+      "rejected_wrong": false
+    },
+    {
+      "id": "lbv2::lbv2_07_66fa7c81",
+      "suite": "lbv2",
+      "chosen_source": "stage20_lbv2_12q_modular_v042_traces.jsonl",
+      "chosen_gen": 2247,
+      "rejected_gen": 5367,
+      "chosen_doubt_d": 1.808,
+      "rejected_doubt_d": 1.558,
+      "rejected_wrong": true
+    },
+    {
+      "id": "lbv2::lbv2_08_66fa50ac",
+      "suite": "lbv2",
+      "chosen_source": "stage20_lbv2_12q_modular_v042_traces.jsonl",
+      "chosen_gen": 5082,
+      "rejected_gen": 1160,
+      "chosen_doubt_d": 2.238,
+      "rejected_doubt_d": 0.85,
+      "rejected_wrong": true
+    },
+    {
+      "id": "lbv2::lbv2_10_66f3cb88",
+      "suite": "lbv2",
+      "chosen_source": "stage20_lbv2_12q_modular_v042_traces.jsonl",
+      "chosen_gen": 5979,
+      "rejected_gen": 26161,
+      "chosen_doubt_d": 1.695,
+      "rejected_doubt_d": 2.627,
+      "rejected_wrong": false
+    },
+    {
+      "id": "sympy::sympy__sympy-24213::p0",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage23_swebench12_resident_bpe_valid_traces.jsonl",
+      "chosen_gen": 3818,
+      "rejected_gen": 14568,
+      "chosen_doubt_d": 0.61,
+      "rejected_doubt_d": 2.052,
+      "rejected_wrong": true
+    },
+    {
+      "id": "sympy::sympy__sympy-24213::p1",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage18_swebench12_modular_decay_blend_law9_traces.jsonl",
+      "chosen_gen": 4850,
+      "rejected_gen": 13734,
+      "chosen_doubt_d": 1.339,
+      "rejected_doubt_d": 1.363,
+      "rejected_wrong": false
+    },
+    {
+      "id": "sympy::sympy__sympy-24213::p2",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage23_swebench12_resident_bpe_valid_traces.jsonl",
+      "chosen_gen": 3818,
+      "rejected_gen": 11974,
+      "chosen_doubt_d": 0.61,
+      "rejected_doubt_d": 3.782,
+      "rejected_wrong": false
+    },
+    {
+      "id": "sympy::sympy__sympy-24562::p0",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage23_swebench12_resident_bpe_valid_traces.jsonl",
+      "chosen_gen": 10548,
+      "rejected_gen": 52822,
+      "chosen_doubt_d": 1.093,
+      "rejected_doubt_d": 0.386,
+      "rejected_wrong": false
+    },
+    {
+      "id": "sympy::sympy__sympy-24562::p1",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage24_swebench12_modular_v043_bpe_valid_traces.jsonl",
+      "chosen_gen": 11309,
+      "rejected_gen": 19056,
+      "chosen_doubt_d": 1.544,
+      "rejected_doubt_d": 1.329,
+      "rejected_wrong": false
+    },
+    {
+      "id": "sympy::sympy__sympy-24661::p0",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage23_swebench12_resident_bpe_valid_traces.jsonl",
+      "chosen_gen": 7658,
+      "rejected_gen": 6218,
+      "chosen_doubt_d": 1.277,
+      "rejected_doubt_d": 1.29,
+      "rejected_wrong": true
+    },
+    {
+      "id": "sympy::sympy__sympy-24661::p1",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage17b_glue_lora_ood_ab_traces.jsonl",
+      "chosen_gen": 7099,
+      "rejected_gen": 18882,
+      "chosen_doubt_d": 1.04,
+      "rejected_doubt_d": 2.147,
+      "rejected_wrong": false
+    },
+    {
+      "id": "sympy::sympy__sympy-24661::p2",
+      "suite": "sympy_swebench",
+      "chosen_source": "stage23_swebench12_resident_bpe_valid_traces.jsonl",
+      "chosen_gen": 7658,
+      "rejected_gen": 18602,
+      "chosen_doubt_d": 1.277,
+      "rejected_doubt_d": 1.625,
+      "rejected_wrong": false
+    }
+  ]
+}

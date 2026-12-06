@@ -64,17 +64,28 @@ def fmt_edit_retry(orig_prompt: str, prev_ans: str, feedback: str) -> str:
 
 
 def main() -> None:
+    resume = "--resume" in sys.argv
     tasks = json.loads(PACK_PATH.read_text(encoding="utf-8"))
     py = VENV_DIR / "bin" / "python"
-    if LOG_PATH.exists():
-        LOG_PATH.unlink()
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     rows: List[Dict[str, Any]] = []
+    done_ids = set()
+    if resume and OUT_JSON.exists():
+        prev = json.loads(OUT_JSON.read_text(encoding="utf-8"))
+        rows = list(prev.get("tasks", []))
+        done_ids = {r["task_id"] for r in rows}
+        print(f"Resuming Stage 24 with {len(rows)} completed tasks...", flush=True)
+    else:
+        if LOG_PATH.exists():
+            LOG_PATH.unlink()
+
     client = KVLinkDaemonClient(n_ctx=196608, writer_ctx=49152, n_batch=2048, gpu_id=1)
     try:
         for idx, task in enumerate(tasks):
             tid = task["task_id"]
+            if tid in done_ids:
+                continue
             n_files = len(task["file_bricks"])
             q = task["questions"][0]
             parsed = [(parse_brick_path(br, i), br) for i, br in enumerate(task["file_bricks"])]
