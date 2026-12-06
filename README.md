@@ -56,6 +56,7 @@ All benchmarks below enforce **`max_new >= 65,536`**, official `Qwen4-35B-A3B` T
 
 ## Repository Map & Deep-Dive Docs
 
+- **[`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md)** — **Canonical Bridge Between GPU 0 (`Flare/Helios`) & GPU 1 (`KVLink Reference + Adapters`) Orchestrators:** shared Python/HTTP/RPC contract, 9-Law parity, file ownership, reporting standard, and append-only status log.
 - **[`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md)** — Full chronological arXiv research narrative: all 9 Laws, forensic failure autopsies, Tier-3 QSA Optane/NVMe Block Paging (`64 B/tok` VRAM indexer + SSD TBW endurance guardrail), Shadow Golden Rebase, and Mid-`<think>` KV Surgery/Rewind.
 - **[`docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md)** — Complete `KVLink × Flare (Helios/Hyperflare)` backend blueprint (`KVB2-FP8` split-precision `.kvb`, `88×` smaller `GDNRecords` Dead-Branch Rewind, `~46 ms` Shadow Golden Rebase, `WARMIND DUO` `core_parameters`, `G0–G5` verification gates).
 - **[`docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md`](docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md)** — Deep `qwen4exp.cpp` mechanistic audit (`H1–H6`), `arm4d_v2` `DECAY_BLEND` `9/12` (`75%`) modular breakthrough, and Flare Phase 0 `2.95×/3.33×` E2E proof.

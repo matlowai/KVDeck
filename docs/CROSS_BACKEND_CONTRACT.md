@@ -1,0 +1,81 @@
+# KVLink Cross-Backend Interface & Orchestrator Coordination Contract
+
+> **Purpose:** Single canonical bridge file kept in `matlowai/KVLink` (`main`) so **both orchestrators** — **GPU 0 (`Flare / Helios / WARMIND`)** and **GPU 1 (`KVLink Reference Engine / llama.cpp / LoRA / ECS Server`)** — stay 100% aligned on API surfaces, all 9 Engine Laws, telemetry reporting, file ownership, and active milestones without merge conflicts or interface drift.
+
+---
+
+## 1. Active Lane Ownership & Zero-Conflict Git Rules
+
+| Lane | Hardware | Primary Directories & Files Owned | Read-Only From Other Lane |
+| :--- | :---: | :--- | :--- |
+| **GPU 0 Orchestrator (`Flare / Helios`)** | **GPU 0** (`RTX PRO 6000 96 GiB`) | `/mnt/weights/ai/flare/*` (`hyperflare-inference`, `kvlink_flare_adapter`, `kvb2_fp8_mrope_shift.cubin`) · `/mnt/work/AI/hq/labs/kv_bricks/*` · `docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md` · `docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md` | `docs/SCOREBOARD.md`, `docs/KVLINK_ENGINEERING_JOURNEY.md`, `kvlink/*`, `backends/llama_cpp/*` |
+| **GPU 1 Orchestrator (`KVLink Reference + Adapters`)** | **GPU 1** (`RTX PRO 6000 Max-Q`, `250 W` cap) | `kvlink/*` · `backends/llama_cpp/*` · `tests/*` · `experiments/python/exp*`, `build_kvlink_glue_dpo_dataset.py` · `docs/SCOREBOARD.md` · `docs/OVERNIGHT_LOG.md` · `docs/KVLINK_ENGINEERING_JOURNEY.md` · `docs/MORNING_BRIEFING_2026-12-06.md` · `README.md` | `/mnt/weights/ai/flare/*`, `docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`, `docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md` |
+
+- **Shared Bridge File (`docs/CROSS_BACKEND_CONTRACT.md`):** Either orchestrator may append to **§5 (Live Status & Interface Changelog)** after running `git pull --rebase` (never overwrite the other lane's section!).
+- **Strict Hardware Isolation:** GPU 0 lane NEVER touches GPU 1; GPU 1 lane NEVER touches GPU 0. Both enforce `MemAvailable >= 14 GiB`, `/mnt/work >= 15 GB` (code & docs only — all weights, `.kvb`, datasets, logs, builds go to `/mnt/weights`), no `git worktree`, no touching `/mnt/vault` or ComfyUI ports (`:8188`, `:8189`, `:8753`).
+
+---
+
+## 2. Shared Interface Contract (`kvlink/` Reference ↔ `kvlink_flare_adapter/` ↔ `backends/flare/`)
+
+When we migrate `kvlink/server.py` and Orithra cleanly onto `backends/flare/`, **both** backends MUST honor this identical contract so upper layers (`WorldKernel`, `ResidentDirectorySync`, `CuratorPolicy`, OpenAI `/v1/chat/completions`, and agent benchmarks) swap backends with a 1-line config change:
+
+### 2.1 Shared Python Policy & Law Primitives (Canonical Names)
+Both `kvlink/join_table.py` and `kvlink_flare_adapter/laws.py` standardize on these exact names & semantics:
+- **Hard Floors & Sampling:** `HARD_MIN_MAX_NEW = 65536` (`64k` zero-exception floor), `temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`, `capture_raw_output=True`.
+- **Law #1–#9 Primitives:**
+  - `extract_file_join_entry(...)` & `build_rich_join_table(..., min_files=2)` (**Law #3 / `H2` + Law #7**)
+  - `pack_cohesive_files(..., target_chars=18000, max_chars=32000)` (**Law #2 / `H6`**)
+  - `rank_files_by_prompt_overlap(prompt, files)` (**Law #8**, ZERO oracle!)
+  - `build_balanced_brick0(...)` & `verify_referential_integrity(...)` (**Law #9**, round-robin balanced `~550–680t` Brick 0, zero phantom files!)
+  - `CuratorPolicy` / `HeuristicCuratorPolicy` (pluggable seam for future learned Curator Micro-Model)
+  - `extract_local_mismatch_window(repo_dir, ans, context_lines=22)` (real IDE `edit_file` bounce-back)
+- **Guards A–C:**
+  - **Guard A:** Explicit GPU sync / CUDA Fence before every brick snapshot (`llama_synchronize` on `llama.cpp`; Fence retirement on Helios).
+  - **Guard B:** `len % 4 == 0` (`H3` `kpool=4`) on `llama.cpp` · `len % 64 == 0` (`page_tokens=64`, satisfies `kpool=4` automatically) on Flare.
+  - **Guard C:** `parse_special = False` on ALL repo code, skeletons, binders, and issue prompts (never let literal `<|im_end|>`/`<think>` strings in code hijack the KV plane).
+
+### 2.2 Shared HTTP / Runtime Control Surface (Backend-Agnostic)
+1. **OpenAI Drop-In Endpoint:**
+   - `GET /v1/models` · `POST /v1/chat/completions`
+   - Must reject `max_tokens < 65536` with **HTTP `400`**!
+   - Optional KVLink extensions: `kvlink_checkpoint_id`, `loop_breaker_mode` (`"off" | "soft_nudge" | "nudge_close_think"`), `auto_sync_dir`, `lora_path` (on `llama.cpp`) / `core_parameters` (`steering_scale`, `dpo_scale` on Flare).
+   - Must return `kvlink_telemetry` (`ttft_ms`, `gen_tokens`, `gen_ms`, `gen_tps`, `closed_think`, `cutoff`, `loop_breaker_triggers`, `resident_hash` / `checkpoint_id`).
+2. **Tier-1 (`L1 Checkpointed Resident`) Control Ops:**
+   - `kvlink/server.py`: `/kvlink/resident/{open, open_dir, sync_dir, patch, step}`
+   - Flare Helios (`kvlink-phase2`): `RequestSpec.message_boundaries` + `force_boundary_snapshots=True` + `/v1/kv/patch` (CoW `PageId` replacement via `PrefixCheckpointCache::clone_with_replaced_pages`).
+3. **Tier-2 (`Modular .kvb` / `KVB2-FP8`) Control Ops:**
+   - `llama.cpp` daemon: `set_primer`, `compile_brick`, `link_and_step` (with `gdn_compose_mode: "naive_last" | "naive_zero" | "decay_blend"`, `gamma=0.65`).
+   - Flare Helios (`kvlink-phase2`): `/v1/kv/{extract, mount, patch}` + GPU-to-GPU VRAM `KvLinkGpuComposer` (`kvb2_fp8_mrope_shift.cubin`: `NAIVE_ZERO`, `NAIVE_LAST`, `DECAY_BLEND` `γ=0.65`) + `KVB2-FP8` header tagging `core_parameters_fp32_digest` so LoRA/DUO scales never cross-contaminate KV!
+4. **Storage Endurance Guardrail (`G5`):**
+   - RAM-first for all mutable workspace edits; consumer SSD NVMe caches MUST enforce a daily GB TBW budget (`--prefix-cache-disk-max-write-gb-per-day` in `selene`) and emit an explicit write-endurance warning on TLC/QLC NAND.
+
+---
+
+## 3. Mandatory Benchmark Reporting Standard (Both Lanes!)
+
+Every benchmark table or JSON receipt MUST report:
+1. **Cold DB Build (`1×`)** separately from **Warm KVLink Compose (`ms` + Prefill Mult)** and **Warm Total PF w/ TTFT (`ms` + TTFT Mult)**.
+2. **Decode `tok/s`** + **Mean & Median Full End-to-End Wall Clock (`s` + Mult)**.
+3. **Mandatory Output Telemetry:** `MeanGen`, `MedianGen`, `MaxGen`, and `Cutoffs` (`64k` ceiling hits / `closed_think=False`), plus **real execution `pytest` Pass@1 & Apply rate** on SWE-bench.
+
+---
+
+## 4. Adapter / Fine-Tune Portability Bridge (`llama.cpp` GGUF ↔ Flare `WARMIND` Sidecar)
+
+GPU 1's **No-MoE DPO LoRA track** (`kvlink_glue_dpo_v1_nomoe.gguf`, `~37 MiB`, trained strictly on zero-leakage non-SWE-bench KVLink traces to cut doubt-spinning while preserving Gate-1 bit-exact base KV):
+- **Dataset format:** Standard prompt/chosen/rejected JSONL under `/mnt/weights/ai/kvlink/datasets/kvlink_glue_dpo_v1_no_swebench.jsonl` (`41` zero-leakage OOD pairs; `mean_chosen=2,540` vs `mean_rejected=6,271` = `2.47×` shorter).
+- **Portability to Flare:** Keeping LoRA targets strictly on attention/GDN projections (`No-MoE`, low rank) means any winning adapter discovered on GPU 1 (`llama.cpp` Gate-1 hot-swap) can later be exported as a **WARMIND-style rank-`r` sidecar** controlled via Helios `core_parameters` (`dpo_scale`) with automatic `core_parameters_fp32_digest` KV isolation!
+
+---
+
+## 5. Live Status & Interface Changelog (Append-Only Between Both Orchestrators)
+
+- **`2026-12-06 12:25 EST` — GPU 0 (`Flare` Lane, `9c156e1`):**
+  - Landed `arm4d_v2` `DECAY_BLEND` (`9/12 = 75%`, `12/12` apply, `1.08×` mean / `1.22×` med E2E), Flare Phase 0 (`9/12 = 75%`, `2.95×` mean / `3.33×` med E2E, `533 tok/s`), Phase 1 Helios Rust (`e03015e`, `selene` SSD TBW cap, `EntropyTracker`, `LoopBreakerMode`, CoW L1 patch, `rebase_with_prefix`/`rewind_dead_branch`), `kvlink_flare_adapter` (`20/20` unit tests), and 0-spill SM120 `kvb2_fp8_mrope_shift.cubin`.
+  - **Active now:** Building `kvlink-phase2` (4 Helios warm-compose snag fixes: `/v1/kv/{extract,mount,patch}`, `force_boundary_snapshots`, GPU-to-GPU VRAM `KvLinkGpuComposer`, DFlash2 2-step post-patch ring clamp) → next: live GPU 0 benchmark of real VRAM-to-VRAM warm `.kvb` compose.
+- **`2026-12-06 12:27 EST` — GPU 1 (`KVLink Reference + Adapters` Lane, `6ccbbd7`):**
+  - Landed Complete External Trifecta (`RepoQA 40Q`: `40/40 = 100%` Modular v0.4 & `39/40` strict L1 Resident `65×`; `LongBench v2 12Q`: `9/12` `93.5×` & `1.21×` cold wall; `SWE-bench 12`: `8/12` ×2 on L1 Resident v0.4.1 `30.9×`, `9,823` MedianGen), Stage 8/8B live C++ Loop-Breaker, `ResidentDirectorySync` + Unified Law #5, `parse_special=false`, `H3` `kpool=4` causal proof, `440`-episode Phase 8 corpus, and `48`-pair (`41` OOD) `kvlink_glue_dpo_v1` dataset.
+  - **Active now:** Finishing Stage 16 (`10/12` done, Tier-2 Modular `.kvb` `NAIVE_LAST` SWE-bench contrast receipt) → **Next queued on GPU 1 (zero overlap with GPU 0!):**
+    1. Sync `build_balanced_brick0` + `verify_referential_integrity` (**Law #9**) + `DECAY_BLEND` (`H4` `γ=0.65`) parity into `kvlink/join_table.py` & `kvlink_daemon.cpp` (`llama.cpp` reference).
+    2. Train & evaluate **`kvlink_glue_dpo_v1_nomoe.gguf` (`~37 MiB`, `~3.5 min` on GPU 1)** strictly on the `41` non-SWE-bench OOD pairs and A/B test Gate-1 hot-swapped on SWE-bench `12/12`!
