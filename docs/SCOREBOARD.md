@@ -279,4 +279,19 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 13B (External SWE-bench Verified `12/12` on L1 Resident Patch + `H2` Rich Join-Table + Engine Law #7 Single-File Guard) — Running Live on GPU 1 Now
+## Stage 13B — External SWE-bench Verified (`12/12` Real `sympy` + `django` Bugs) on KVLink L1 Resident + `H2` Rich Join-Table + Engine Law #7 (`GPU 1` — **TIES GOLD NATIVE `8/12` REAL `pytest` PASS@1 + `6/6` `100%` `sympy` SWEEP!!**)
+**Receipts:** [stage13b_swebench12_resident_richbinder_receipt.json](../experiments/results/stage13b_swebench12_resident_richbinder_receipt.json) · [stage13b_swebench12_resident_richbinder_pytest_graded.json](../experiments/results/stage13b_swebench12_resident_richbinder_pytest_graded.json) (`2026-12-06 10:06 EST`, hard `>= 65,536` floor, `n_ctx = 196608`, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`)
+
+| Arm (`12` Real `sympy` + `django` Bugs) | **`sympy` (`6`)** | **`django` (`6`)** | **Real `pytest` Pass@1 (`12`)** | Apply (`12`) | `64k` Cutoffs | **MeanGen** | **MaxGen** | **Avg `e2e` tok/s** | Speedup vs Native |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `arm0_native_prefill` *(Gold Native KV ref)* | `5/6` | `3/6` | **`8/12` (`66.7%`)** | `12/12` | `0/12` | `11,839` | `32,281` | `7,679` | `1.0×` |
+| `Stage 10: L1 Resident (bare binder)` | `4/6` | `3/6` | `7/12` (`58.3%`) | `11/12` | `0/12` | `16,349` | `52,822` | `285,306` | `37.2×` |
+| **`Stage 13B: L1 Resident + H2 Rich Join-Table + Law #7`** | **`6/6` (`100%`!!)** | `2/6` | **`8/12` (`66.7%` TIES NATIVE!!)** | `10/12` | **`0/12`** | **`15,391`** | **`32,012` (`-20.8k`!)** | **`222,599`** | **`29.0×`!!** |
+
+- **Direct Paired Gains (`Stage 10 → Stage 13B`, same seeds `42..53`):**
+  - **`sympy` clean sweep (`4/6 → 6/6` = `100%`!!):** Flipped BOTH `sympy-24443` and `sympy-24066` from `FAIL → PASS`, while **Engine Law #7 (`Single-File Guard`)** slashed `sympy-24562` **`6.35×` (`52,822 → 8,317` tok)** while still passing `pytest`!
+  - **`MaxGen` dropped `-20,810` tokens (`52,822 → 32,012`)**, matching Native's `MaxGen` (`32,281`), with **`0/12` cutoffs** and **`29.0×` effective `e2e` prefill throughput**.
+
+---
+
+## Stage 14 (Complete `40/40Q` External RepoQA Across All 4 Repos up to `110k+` on KVLink v0.4 Modular `.kvb` `H3+H2+H6`) — Running Live on GPU 1 Now

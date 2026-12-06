@@ -33,8 +33,10 @@ def normalize_fenced_file_header(ans: str) -> str:
 
 
 def main() -> None:
+    in_json = Path(sys.argv[1]) if len(sys.argv) > 1 else IN_JSON
+    out_json = Path(sys.argv[2]) if len(sys.argv) > 2 else OUT_JSON
     pack = {t["task_id"]: t for t in json.loads(PACK_PATH.read_text(encoding="utf-8"))}
-    src = json.loads(IN_JSON.read_text(encoding="utf-8"))
+    src = json.loads(in_json.read_text(encoding="utf-8"))
     py = VENV_DIR / "bin" / "python"
 
     rows = []
@@ -105,7 +107,8 @@ def main() -> None:
     n = len(rows)
     gens = [r["gen_tokens"] for r in rows]
     summary = {
-        "benchmark": "stage10_swebench12_resident_pytest_graded",
+        "benchmark": out_json.stem,
+        "source_receipt": in_json.name,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "n": n,
         "applied_strict": f"{applied_strict}/{n}",
@@ -120,8 +123,8 @@ def main() -> None:
         "mean_wall_s": round(sum(r["wall_s"] for r in rows) / n, 1),
         "tasks": rows,
     }
-    OUT_JSON.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"\nSTAGE 10 REAL PYTEST SUMMARY: strict={summary['pass_at_1_strict']} (apply {summary['applied_strict']}) | tolerant={summary['pass_at_1_tolerant']} (apply {summary['applied_tolerant']}) | cutoffs={summary['cutoffs']} | MeanGen={summary['mean_gen']}")
+    out_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"\nREAL PYTEST SUMMARY ({in_json.name}): strict={summary['pass_at_1_strict']} (apply {summary['applied_strict']}) | tolerant={summary['pass_at_1_tolerant']} (apply {summary['applied_tolerant']}) | cutoffs={summary['cutoffs']} | MeanGen={summary['mean_gen']}")
 
 
 if __name__ == "__main__":
