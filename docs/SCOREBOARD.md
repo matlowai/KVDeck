@@ -438,4 +438,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 22 (`build_kvlink_glue_dpo_v2` + `train_v2` + Held-Out `django 6/6` OOD Showdown) — Preparing & Launching on GPU 1 Now!
+## Stage 22A & 22B — Multi-Horizon Zero-`django`-Leakage `kvlink_glue_dpo_v2_nomoe.gguf` (`62` Pairs) & Held-Out `django 6/6` OOD Showdown (`GPU 1`)
+**Receipts:** [stage22a_kvlink_glue_dpo_v2_train_receipt.json](../experiments/results/stage22a_kvlink_glue_dpo_v2_train_receipt.json) · [stage22b_django6_ood_v2_ab_receipt.json](../experiments/results/stage22b_django6_ood_v2_ab_receipt.json) (`2026-12-06 16:26 EST`, trained on `62` pairs [`37` RepoQA + `8` LongBench v2 + `17` `sympy`], `Epoch 2 pref_acc = 93.55%` in `259.2 s`, **ZERO `django` leakage**, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| Held-Out OOD `django 6/6` Arm | Apply | **Real `django` Pass@1** | Cutoffs | **MeanGen** | **MaxGen** | Total Wall | **Gate-1 Bit-Exact** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `base_v041` *(no adapter)* | `5/6` | **`4/6` (`66.7%`! Solves `17084` + `17029` `686t`!)** | `0/6` | `13,833.0` | `31,446` | `700.9 s` | **`6/6` (`True`)** |
+| **`glue_dpo_v2_s050`** (`36.91 MiB`, `scale=0.50`) | `5/6` | `3/6` (`50.0%`) | **`0/6`** | **`10,139.7` (`-26.7%`!)** | **`16,530` (`-47.4%`!!)** | **`577.7 s` (`1.21×` faster!)** | **`6/6` (`True`)** |
+| `glue_dpo_v2_s075` (`36.91 MiB`, `scale=0.75`) | `5/6` | `2/6` (`33.3%`) | `0/6` | `23,798.8` | `50,206` | `1,406.5 s` | **`6/6` (`True`)** |
+
+- **Key Scientific Takeaways (Cross-Pollinated with GPU 0 Lesson #1):**
+  - **`base_v041` solved `django-17084` (`PASS=1`, `31,446t`)** + `django-17029` (`686t`), bringing L1 Resident's SWE-bench union to **`11/12` (`91.7%`)**!
+  - **`v2 @ s=0.50`** cut `MeanGen` **`-26.7%`** (`13,833 → 10,140`) and **`MaxGen` `-47.4%`** (`31,446 → 16,530`, cutting `16950` nearly in half!) with `18/18` Gate-1 bit-exact KV invariance and `0` cutoffs.
+  - **Root-Cause Audit Triggered by GPU 0's `9/12` Lesson #1 (`[198, 198]` Newline BPE Poison):** All `v1`/`v2` traces came from L1/Modular runs that still had **`[198, 198]` unmerged newline padding** (including `+256t` `[198, 198]` slack per file in `resident_open`/`resident_patch`!). We have now replaced **all 5 padding sites** in `kvlink_daemon.cpp` (v0.4.3) with seam-verified **`bpe_valid_pad_tokens`** + added `severe_only` (`24×6/1024/8192`) loop-breaker parity!
+
+---
+
+## Stage 23 (`exp34`: Full `12/12` SWE-bench L1 Resident v0.4.3 With Seam-Verified `BpeValidPagePadder` `+256t` Slack vs Stage 15B `[198, 198]` Slack) — Running Live on GPU 1 Now!
