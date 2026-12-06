@@ -1,0 +1,3420 @@
+{
+  "max_new": 65536,
+  "model": "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+  "n_ctx": 196608,
+  "pack": "/mnt/weights/ai/datasets/kv_code_bench/prepared/repoqa_4repos_40q.json",
+  "presence_penalty": 0.0,
+  "seed": 42,
+  "tasks": [
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 8036.45251098618,
+          "asm_ms": 5415.44916,
+          "closed_think": 10,
+          "cold_prefill_ms": 5415.44916,
+          "cold_prefill_tps": 8036.45251098618,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 7963.559881542785,
+          "max_gen_tokens": 1189,
+          "mean_gen_tokens": 546.1,
+          "mean_kl": 0.0,
+          "mean_nll": 0.37963962519715444,
+          "mean_ttft_ms": 49.569078999999995,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "final_ans": "The function described is `register` in `src/marshmallow/class_registry.py`. It is responsible for adding Schema classes to the internal `_registry` dictionary so they can be looked up by class name or fully-qualified module path, primarily for use with `fields.Nested`.\n\nANSWER: src/marshmallow/class_registry.py | register",
+              "gen_ms": 2647.390548,
+              "gen_tokens": 397,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.5003492537871596,
+              "qid": "marshmallow_n00_register",
+              "ttft_ms": 58.256876
+            },
+            {
+              "final_ans": "Based on the provided repository source code, the function that matches the behavioral description is `store_error` within the `ErrorStore` class, found in the `src/marshmallow/error_store.py` file.\n\nANSWER: src/marshmallow/error_store.py | store_error",
+              "gen_ms": 3595.649374,
+              "gen_tokens": 546,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.26123460025563955,
+              "qid": "marshmallow_n01_store_error",
+              "ttft_ms": 51.591987
+            },
+            {
+              "final_ans": "The function that matches the behavioral description is the `dict_class` property of the `Schema` class.\n\nANSWER: src/marshmallow/schema.py | dict_class",
+              "gen_ms": 2276.103468,
+              "gen_tokens": 345,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.25967477976578807,
+              "qid": "marshmallow_n02_dict_class",
+              "ttft_ms": 50.269333
+            },
+            {
+              "final_ans": "The description provided identifies the `options` method belonging to the `OneOf` validator class. This method is used to generate (value, label) pairs for populating form elements, supporting either a callable or an attribute name to extract the choice values.\n\nANSWER: src/marshmallow/validate.py | OneOf.options",
+              "gen_ms": 7889.923668,
+              "gen_tokens": 1189,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.410555030543683,
+              "qid": "marshmallow_n03_options",
+              "ttft_ms": 50.797471
+            },
+            {
+              "final_ans": "The function matching this description is `_invoke_field_validators`, a private helper method of the `Schema` class in `src/marshmallow/schema.py`. It iterates over registered field validators (`self._hooks[VALIDATES]`), resolves the corresponding field object, retrieves the value from the data, invokes the validator via `_call_and_store` (which captures `ValidationError`s into the `ErrorStore`), and removes the field from the data when the validated value is `missing`. It handles both single-item and collection (`many=True`) cases, exactly as described.\n\nANSWER: src/marshmallow/schema.py | _invoke_field_validators",
+              "gen_ms": 5596.677178,
+              "gen_tokens": 850,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.44861000063636874,
+              "qid": "marshmallow_n04__invoke_field_validators",
+              "ttft_ms": 56.012636
+            },
+            {
+              "final_ans": "The described function matches the `_run_validator` method in the `Schema` class, which is responsible for running schema-level validators and catching any `ValidationError`s to store them appropriately in the error store.\n\nANSWER: src/marshmallow/schema.py | _run_validator",
+              "gen_ms": 2153.659924,
+              "gen_tokens": 328,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.49180670241517443,
+              "qid": "marshmallow_n05__run_validator",
+              "ttft_ms": 46.256291
+            },
+            {
+              "final_ans": "Based on the behavioral description provided, the exact function is `from_iso_time` located in `src/marshmallow/utils.py`. It uses `_iso8601_time_re` to parse the time string, raises a `ValueError` if invalid, and constructs a `datetime.time` object from the parsed components.\n\nANSWER: src/marshmallow/utils.py | from_iso_time",
+              "gen_ms": 2566.67113,
+              "gen_tokens": 390,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.5267852436796411,
+              "qid": "marshmallow_n06_from_iso_time",
+              "ttft_ms": 44.152141
+            },
+            {
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is the `__len__` method of the `OrderedSet` class in `src/marshmallow/orderedset.py`. This method returns the count of unique elements by evaluating the length of the internal `self.map` dictionary.\n\nANSWER: src/marshmallow/orderedset.py | __len__",
+              "gen_ms": 2828.531436,
+              "gen_tokens": 430,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.12693642136547592,
+              "qid": "marshmallow_n07___len__",
+              "ttft_ms": 40.409964
+            },
+            {
+              "final_ans": "The function matching the description is `normalized_messages` in the `ValidationError` class. It checks if the `field_name` is `SCHEMA` and if `messages` is a dictionary; if both are true, it returns the messages directly, otherwise it wraps them in a dictionary keyed by `field_name`.\n\nANSWER: src/marshmallow/exceptions.py | normalized_messages",
+              "gen_ms": 2641.245354,
+              "gen_tokens": 401,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.33691470822010583,
+              "qid": "marshmallow_n08_normalized_messages",
+              "ttft_ms": 49.65797
+            },
+            {
+              "final_ans": "The function described is `Schema._normalize_nested_options` in the schema module. It:\n1. If `self.only` is set, applies the \"only\" option to nested fields via `__apply_nested_option(..., \"intersection\")`, then strips child (dot-delimited) names to leave only top-level field names.\n2. If `self.exclude` is set, applies the \"exclude\" option to nested fields via `__apply_nested_option(..., \"union\")`, then filters the exclude set to remove dot-delimited (nested) entries.\n\nIt takes no parameters (operates on `self`) and returns `None`, modifying internal state.\n\nANSWER: src/marshmallow/schema.py | _normalize_nested_options",
+              "gen_ms": 3972.221001,
+              "gen_tokens": 585,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.4335295113025081,
+              "qid": "marshmallow_n09__normalize_nested_options",
+              "ttft_ms": 48.286121
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 43521
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 388340.10464267194,
+          "asm_ms": 112.06929050000001,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 288421.0046592494,
+          "extract_bodies_ms": 5661.62305,
+          "extract_body_tps": 7681.012956169874,
+          "extract_prefix_ms": 52.434014,
+          "max_gen_tokens": 11097,
+          "mean_gen_tokens": 2930.3,
+          "mean_kl": 0.0013364507568809072,
+          "mean_nll": 0.46436230193250133,
+          "mean_ttft_ms": 38.824712700000006,
+          "n_bricks": 12,
+          "n_q": 10,
+          "path_exact": 9,
+          "questions": [
+            {
+              "asm_ms": 106.647564,
+              "final_ans": "The described function is `register`, which is responsible for adding a schema class to marshmallow's centralized class registry. It takes the class name and the class itself as arguments, constructs a fully qualified module path, and updates the internal registry while avoiding duplicate entries for the same module.\n\nANSWER: src/marshmallow/class_registry.py | register",
+              "gen_ms": 73790.233924,
+              "gen_tokens": 11097,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0009477597182832142,
+              "nll": 0.6905840817019748,
+              "qid": "marshmallow_n00_register",
+              "ttft_ms": 39.631753
+            },
+            {
+              "asm_ms": 111.967586,
+              "final_ans": "The function described in the prompt is `store_error`, which is a method of the `ErrorStore` class. It takes error `messages`, an optional `field_name` (defaulting to `SCHEMA`), and an optional `index`. It formats these messages into a dictionary structure and then merges them with the internal `self.errors` dictionary using the `merge_errors` function.\n\nBased on the provided source code, it is located in the file `src/marshmallow/validate.py` (as labeled in your prompt).\n\nANSWER: src/marshmallow/validate.py | store_error",
+              "gen_ms": 12426.195928,
+              "gen_tokens": 1844,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0010170392502929719,
+              "nll": 0.3417731977824845,
+              "qid": "marshmallow_n01_store_error",
+              "ttft_ms": 39.932912
+            },
+            {
+              "asm_ms": 111.724884,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is the `dict_class` property within the `Schema` class, which determines whether to use `OrderedDict` or the standard `dict` based on the `self.ordered` flag.\n\nANSWER: src/marshmallow/schema.py | dict_class",
+              "gen_ms": 5242.215946,
+              "gen_tokens": 787,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0006605477069189301,
+              "nll": 0.28308964636270106,
+              "qid": "marshmallow_n02_dict_class",
+              "ttft_ms": 34.554913
+            },
+            {
+              "asm_ms": 111.992263,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is the `options` method of the `OneOf` class, which generates a sequence of (value, label) pairs to easily populate form select fields. \n\n`ANSWER: src/marshmallow/validate.py | options`",
+              "gen_ms": 12309.124464,
+              "gen_tokens": 1856,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00173922440162761,
+              "nll": 0.48221475722748464,
+              "qid": "marshmallow_n03_options",
+              "ttft_ms": 40.056386
+            },
+            {
+              "asm_ms": 112.656854,
+              "final_ans": "Looking at the behavioral description, I need to find a function that:\n\n1. Takes an error store, data (single or collection), and a `many` boolean\n2. Iterates over registered validation hooks (`VALIDATES`)\n3. Identifies the field for each validator, retrieves the value, calls the validator\n4. Removes values marked as `missing` from the data\n5. Stores errors in the error handling object\n6. Has no direct return value — modifies data and error store in place\n\nThis matches the `_invoke_field_validators` method in the `Schema` class:\n\n```python\ndef _invoke_field_validators(self, *, error_store: ErrorStore, data, many: bool):\n    for attr_name in self._hooks[VALIDATES]:\n        validator = getattr(self, attr_name)\n        validator_kwargs = validator.__marshmallow_hook__[VALIDATES]\n        fie",
+              "gen_ms": 10791.414268,
+              "gen_tokens": 1611,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0006066738734723637,
+              "nll": 0.530580558325548,
+              "qid": "marshmallow_n04__invoke_field_validators",
+              "ttft_ms": 43.098177
+            },
+            {
+              "asm_ms": 112.937493,
+              "final_ans": "Based on the behavioral description provided, the function that matches this description is `_run_validator` found in the `marshmallow/schema.py` file. It is responsible for invoking schema-level validation functions and handling any `ValidationError` by storing the errors in the provided error store.\n\nANSWER: src/marshmallow/schema.py | _run_validator",
+              "gen_ms": 3251.926212,
+              "gen_tokens": 488,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0013877410888802895,
+              "nll": 0.5194896072578564,
+              "qid": "marshmallow_n05__run_validator",
+              "ttft_ms": 39.249863
+            },
+            {
+              "asm_ms": 114.008732,
+              "final_ans": "Based on the provided behavioral description, the function that parses an ISO8601-formatted string into a time object is `from_iso_time`.\n\nHere is a brief confirmation of how it matches the description:\n1. **Purpose**: Converts an ISO8601 string to a `datetime.time` object.\n2. **Input**: Takes a string `value`.\n3. **Output**: Returns a time object constructed via `dt.time(**kw)`.\n4. **Procedure**: It first matches the input string against `_iso8601_time_re`. If there is no match, it raises a `ValueError`. If a match is found, it extracts the groups, pads/converts the `microsecond` component to the proper precision (as an integer), and constructs the `dt.time` object with these extracted values.\n\nANSWER: src/marshmallow/utils.py | from_iso_time",
+              "gen_ms": 16114.874706,
+              "gen_tokens": 2424,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0013304690416807818,
+              "nll": 0.6651013508122477,
+              "qid": "marshmallow_n06_from_iso_time",
+              "ttft_ms": 39.786713
+            },
+            {
+              "asm_ms": 113.012505,
+              "final_ans": "Based on the behavioral description provided, the method in question calculates the size of a custom set-like data structure by determining the number of keys in an internal dictionary that maps elements to their positions in a doubly linked list. This perfectly describes the length evaluation method of the `OrderedSet` class used within the `marshmallow` library.\n\nANSWER: src/marshmallow/orderedset.py | __len__",
+              "gen_ms": 42662.925551,
+              "gen_tokens": 6380,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002182966179859803,
+              "nll": 0.1542395501622147,
+              "qid": "marshmallow_n07___len__",
+              "ttft_ms": 34.208427
+            },
+            {
+              "asm_ms": 113.324141,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `normalized_messages` within the `ValidationError` class in `src/marshmallow/exceptions.py`. It checks whether the error is schema-level and already formatted as a dictionary; if so, it returns it directly, otherwise it wraps the messages in a dictionary using the field name as the key.\n\nANSWER: src/marshmallow/exceptions.py | normalized_messages",
+              "gen_ms": 3483.02031,
+              "gen_tokens": 521,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00031365169662611245,
+              "nll": 0.3933303045789593,
+              "qid": "marshmallow_n08_normalized_messages",
+              "ttft_ms": 38.013587
+            },
+            {
+              "asm_ms": 112.420883,
+              "final_ans": "Based on the provided source code, the function that matches your description is `_normalize_nested_options` in the `Schema` class. It normalizes the `only` and `exclude` options for nested fields by applying them recursively and then flattening the resulting collection down to the top-level schema fields.\n\nANSWER: src/marshmallow/schema.py | _normalize_nested_options",
+              "gen_ms": 15321.997055,
+              "gen_tokens": 2295,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.003178434611166994,
+              "nll": 0.5832199651135427,
+              "qid": "marshmallow_n09__normalize_nested_options",
+              "ttft_ms": 39.714396
+            }
+          ],
+          "strict_pass": 9,
+          "tokens": 43521
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 391036.37543344306,
+          "asm_ms": 112.7337577,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 271730.0500108114,
+          "extract_bodies_ms": 5560.690256,
+          "extract_body_tps": 7820.431996383436,
+          "extract_prefix_ms": 81.747273,
+          "max_gen_tokens": 17834,
+          "mean_gen_tokens": 2336.8,
+          "mean_kl": 0.0010661480082234565,
+          "mean_nll": 0.41386730883086276,
+          "mean_ttft_ms": 49.4971034,
+          "n_bricks": 12,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "asm_ms": 106.649307,
+              "final_ans": "The function that matches the behavioral description is the `register` function found in the `src/marshmallow/class_registry.py` file.\n\nANSWER: src/marshmallow/class_registry.py | register",
+              "gen_ms": 3568.298163,
+              "gen_tokens": 546,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0010761187095651278,
+              "nll": 0.6312740295369634,
+              "qid": "marshmallow_n00_register",
+              "ttft_ms": 52.138883
+            },
+            {
+              "asm_ms": 112.315585,
+              "final_ans": "The function described is the `store_error` method in the `ErrorStore` class, which is responsible for accumulating and merging error messages under the appropriate field name, schema identifier, and optional index.\n\nANSWER: src/marshmallow/error_store.py | store_error",
+              "gen_ms": 3685.391441,
+              "gen_tokens": 544,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0010763710889621788,
+              "nll": 0.28791576000483937,
+              "qid": "marshmallow_n01_store_error",
+              "ttft_ms": 51.002987
+            },
+            {
+              "asm_ms": 113.715055,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is the `dict_class` property in the `Schema` class within `src/marshmallow/schema.py`. It checks the `self.ordered` flag and returns `OrderedDict` if true, or `dict` otherwise.\n\nANSWER: src/marshmallow/schema.py | dict_class",
+              "gen_ms": 2340.940899,
+              "gen_tokens": 356,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00022060010720230383,
+              "nll": 0.23547730090085414,
+              "qid": "marshmallow_n02_dict_class",
+              "ttft_ms": 45.566552
+            },
+            {
+              "asm_ms": 113.623768,
+              "final_ans": "Based on the provided source code and the behavioral description, the exact function is `OneOf.options` in the `src/marshmallow/validate.py` file.\n\nANSWER: src/marshmallow/validate.py | OneOf.options",
+              "gen_ms": 7051.915315,
+              "gen_tokens": 1057,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0018350436892849284,
+              "nll": 0.41408236309333746,
+              "qid": "marshmallow_n03_options",
+              "ttft_ms": 51.68807
+            },
+            {
+              "asm_ms": 113.487144,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `_invoke_field_validators` in the `Schema` class within `src/marshmallow/schema.py`. It iterates over `self._hooks[VALIDATES]`, extracts and validates the value for the corresponding field, handles `ValidationError` through `self._call_and_store` (which updates the `error_store`), and removes the field from the data if the validated value is `missing`.\n\nANSWER: src/marshmallow/schema.py | _invoke_field_validators",
+              "gen_ms": 5336.594966,
+              "gen_tokens": 802,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00020001845036102736,
+              "nll": 0.4782423382944733,
+              "qid": "marshmallow_n04__invoke_field_validators",
+              "ttft_ms": 54.666116
+            },
+            {
+              "asm_ms": 114.523652,
+              "final_ans": "The exact function matching the behavioral description is `_run_validator` in `src/marshmallow/schema.py`. It executes a validator function, handles the `pass_original` logic, and stores any `ValidationError` messages in the provided `error_store`.\n\nANSWER: src/marshmallow/schema.py | _run_validator",
+              "gen_ms": 2612.996875,
+              "gen_tokens": 392,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0006297687553299473,
+              "nll": 0.5284840942561287,
+              "qid": "marshmallow_n05__run_validator",
+              "ttft_ms": 50.115002
+            },
+            {
+              "asm_ms": 113.467906,
+              "final_ans": "The function described is **`from_iso_time`** found in the file **`src/marshmallow/utils.py`**.\n\nThis function is responsible for parsing a string in ISO8601 format into a Python `datetime.time` object. According to the behavioral description:\n1.  **Regex Matching**: It uses a regular expression (specifically `_iso8601_time_re` defined within the same module) to match the input string.\n2.  **Error Handling**: If the regex match fails, it raises a `ValueError` with a message indicating the input is not a valid ISO8601-formatted time string.\n3.  **Component Extraction**: It extracts the `hour`, `minute`, `second`, and `microsecond` groups from the match.\n4.  **Microsecond Adjustment**: It handles microsecond precision by left-justifying the microsecond string with zeros (`ljust(6, \"0\")`).\n5.",
+              "gen_ms": 123829.349058,
+              "gen_tokens": 17834,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0013343094801599221,
+              "nll": 0.607665106217484,
+              "qid": "marshmallow_n06_from_iso_time",
+              "ttft_ms": 49.195799
+            },
+            {
+              "asm_ms": 113.140717,
+              "final_ans": "The exact function that matches the behavioral description is the `__len__` method of the `OrderedSet` class, which returns the number of items in the set by taking the length of its internal dictionary (`self.map`).\n\nANSWER: src/marshmallow/orderedset.py | __len__",
+              "gen_ms": 2298.901362,
+              "gen_tokens": 341,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0020178934882013667,
+              "nll": 0.10635178629691706,
+              "qid": "marshmallow_n07___len__",
+              "ttft_ms": 44.09836
+            },
+            {
+              "asm_ms": 113.261868,
+              "final_ans": "Based on the provided source code, the method that perfectly matches the behavioral description is `normalized_messages` from the `ValidationError` class in the `exceptions` module.\n\nIt takes no external inputs (operates on `self`), returns either the dictionary directly if it's a schema-level dictionary, or wraps the messages in a dictionary mapping the field name to the error messages.\n\nANSWER: src/marshmallow/exceptions.py | ValidationError.normalized_messages",
+              "gen_ms": 4994.13459,
+              "gen_tokens": 742,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00020752111254968456,
+              "nll": 0.3441584360311918,
+              "qid": "marshmallow_n08_normalized_messages",
+              "ttft_ms": 47.176425
+            },
+            {
+              "asm_ms": 113.152575,
+              "final_ans": "Based on the provided repository source code, the function that matches your behavioral description is `_normalize_nested_options` from the `Schema` class in `src/marshmallow/schema.py`. This method takes `self` as its only argument, applies nested `only` and `exclude` options recursively, and then modifies `self.only` and `self.exclude` to keep only the top-level field names.\n\nANSWER: src/marshmallow/schema.py | _normalize_nested_options",
+              "gen_ms": 4999.36,
+              "gen_tokens": 754,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002063835200618076,
+              "nll": 0.5050218736764386,
+              "qid": "marshmallow_n09__normalize_nested_options",
+              "ttft_ms": 49.32284
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 44083
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 369790.0368503174,
+          "asm_ms": 120.1681916,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 278486.5926663714,
+          "extract_bodies_ms": 5816.167024,
+          "extract_body_tps": 7537.782154311117,
+          "extract_prefix_ms": 73.804095,
+          "max_gen_tokens": 1658,
+          "mean_gen_tokens": 630.5,
+          "mean_kl": 0.0007760594340169918,
+          "mean_nll": 0.4384570951387703,
+          "mean_ttft_ms": 39.3978384,
+          "n_bricks": 24,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "asm_ms": 113.94681,
+              "final_ans": "The function described is the `register` function, which adds a class to the registry of serializer classes under both its simple class name and its fully-qualified module path. \n\nANSWER: src/marshmallow/class_registry.py | register",
+              "gen_ms": 1750.729457,
+              "gen_tokens": 262,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0009299870851308263,
+              "nll": 0.6637697925748124,
+              "qid": "marshmallow_n00_register",
+              "ttft_ms": 39.987053
+            },
+            {
+              "asm_ms": 119.572589,
+              "final_ans": "The function described is the `store_error` method of the `ErrorStore` class, which is responsible for accumulating and merging error messages by field name (or schema), and optionally by index.\n\nANSWER: src/marshmallow/error_store.py | store_error",
+              "gen_ms": 5041.726304,
+              "gen_tokens": 759,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00020775803027567937,
+              "nll": 0.30989877884303646,
+              "qid": "marshmallow_n01_store_error",
+              "ttft_ms": 40.357436
+            },
+            {
+              "asm_ms": 120.860301,
+              "final_ans": "The described behavior matches the `dict_class` property in the `Schema` class, which checks the `self.ordered` flag to determine whether to return `OrderedDict` or the standard `dict`.\n\nANSWER: src/marshmallow/schema.py | dict_class",
+              "gen_ms": 3180.235952,
+              "gen_tokens": 477,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0002156935665057503,
+              "nll": 0.2540689152796027,
+              "qid": "marshmallow_n02_dict_class",
+              "ttft_ms": 35.866702
+            },
+            {
+              "asm_ms": 120.533874,
+              "final_ans": "The function described is `options`, which is a method of the `OneOf` class in `src/marshmallow/validate.py`.\n\nANSWER: src/marshmallow/validate.py | options",
+              "gen_ms": 3701.490023,
+              "gen_tokens": 563,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0012277563953043006,
+              "nll": 0.4306578811863224,
+              "qid": "marshmallow_n03_options",
+              "ttft_ms": 40.729982
+            },
+            {
+              "asm_ms": 121.129382,
+              "final_ans": "Based on the provided source code, the exact function that matches the behavioral description is the `_invoke_field_validators` method of the `Schema` class in `src/marshmallow/schema.py`. It iterates over the registered `VALIDATES` hooks, identifies the corresponding field, retrieves the value (handling `many=True` by iterating over the items), removes the value if it evaluates to missing, and captures errors using the `error_store` object.\n\nANSWER: src/marshmallow/schema.py | _invoke_field_validators",
+              "gen_ms": 6418.981248,
+              "gen_tokens": 976,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 9.529245527668238e-05,
+              "nll": 0.5281720758731064,
+              "qid": "marshmallow_n04__invoke_field_validators",
+              "ttft_ms": 43.915147
+            },
+            {
+              "asm_ms": 120.891587,
+              "final_ans": "The function that matches the given behavioral description is `_run_validator` located in `src/marshmallow/schema.py`.\n\nANSWER: src/marshmallow/schema.py | _run_validator",
+              "gen_ms": 2065.52095,
+              "gen_tokens": 313,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00024051352146257799,
+              "nll": 0.5805395732322286,
+              "qid": "marshmallow_n05__run_validator",
+              "ttft_ms": 39.970428
+            },
+            {
+              "asm_ms": 121.06757,
+              "final_ans": "The function `from_iso_time` located in `src/marshmallow/utils.py` matches the provided behavioral description. It utilizes the `_iso8601_time_re` regular expression to validate and parse ISO8601-formatted time strings, extracts the time components, adjusts the microsecond precision, and returns a `datetime.time` object, raising a `ValueError` if the input is invalid.\n\nANSWER: src/marshmallow/utils.py | from_iso_time",
+              "gen_ms": 11195.426088,
+              "gen_tokens": 1658,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.001429822771101169,
+              "nll": 0.5869756931292867,
+              "qid": "marshmallow_n06_from_iso_time",
+              "ttft_ms": 40.05859
+            },
+            {
+              "asm_ms": 121.054872,
+              "final_ans": "Based on the provided source code, the exact function that matches the description is the `__len__` method of the `OrderedSet` class, which returns the number of keys in the internal dictionary `self.map`.\n\nANSWER: src/marshmallow/orderedset.py | __len__",
+              "gen_ms": 2493.636754,
+              "gen_tokens": 369,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0009607432306184605,
+              "nll": 0.13150454062804098,
+              "qid": "marshmallow_n07___len__",
+              "ttft_ms": 34.507773
+            },
+            {
+              "asm_ms": 120.57858,
+              "final_ans": "The description matches the `normalized_messages` method of the `ValidationError` class in `src/marshmallow/exceptions.py`. This method ensures that the error messages are returned in a consistent dictionary format, handling both schema-level errors (when `field_name` is `SCHEMA` and the messages are already a dictionary) and field-level errors (by wrapping the messages in a dictionary using the field name as the key).\n\nANSWER: src/marshmallow/exceptions.py | normalized_messages",
+              "gen_ms": 3704.664713,
+              "gen_tokens": 548,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.000645649361332558,
+              "nll": 0.35789419564307945,
+              "qid": "marshmallow_n08_normalized_messages",
+              "ttft_ms": 38.25692
+            },
+            {
+              "asm_ms": 122.046351,
+              "final_ans": "The behavior described matches the method that flattens nested schema options for inclusion (`only`) and exclusion (`exclude`). \n\nANSWER: src/marshmallow/schema.py | _normalize_nested_options",
+              "gen_ms": 2540.443767,
+              "gen_tokens": 380,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0018073779231619137,
+              "nll": 0.5410895049981866,
+              "qid": "marshmallow_n09__normalize_nested_options",
+              "ttft_ms": 40.328353
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 44437
+        }
+      },
+      "ast_tokens": 43841,
+      "b0_raw_tokens": 596,
+      "b0_repomap_tokens": 596,
+      "file_tokens": 43487,
+      "n_ast_bricks": 23,
+      "n_file_bricks": 11,
+      "suite": "repoqa",
+      "task_id": "repoqa_marshmallow-code_marshmallow"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7604.291807760313,
+          "asm_ms": 6439.784432,
+          "closed_think": 10,
+          "cold_prefill_ms": 6439.784432,
+          "cold_prefill_tps": 7604.291807760313,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 7552.464773164291,
+          "max_gen_tokens": 660,
+          "mean_gen_tokens": 462.1,
+          "mean_kl": 0.0,
+          "mean_nll": 0.2800406317981689,
+          "mean_ttft_ms": 44.19152429999999,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "final_ans": "The function described is `chars_to_byte` found in `ciphey/basemods/Decoders/base69.py`.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 1729.423311,
+              "gen_tokens": 257,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.15225867744654395,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 34.989653
+            },
+            {
+              "final_ans": "Based on the provided source code, the exact function that matches your behavioral description is the `__ge__` method (greater than or equal to comparison) in the `DecoderComparer` class. \n\n`ANSWER: ciphey/iface/_modules.py | __ge__`",
+              "gen_ms": 3494.315882,
+              "gen_tokens": 515,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.33777224483008655,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 44.837513
+            },
+            {
+              "final_ans": "Based on the provided repository source code, the function that matches your description is `alpha` (as well as the identically defined `delta`) located in the HashBuster cracker module. Both serve as stubs that take the ciphertext and hash type as arguments but simply return `None`.\n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha",
+              "gen_ms": 4542.47495,
+              "gen_tokens": 657,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3247091642680459,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 45.89352
+            },
+            {
+              "final_ans": "The function that perfectly matches your description is `strip_punctuation`, located in the `ciphey/mathsHelper.py` file. It uses a translation table built with `string.punctuation` to remove all punctuation characters and trims newline characters from the ends of the string.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation",
+              "gen_ms": 3151.798471,
+              "gen_tokens": 461,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3399849274329778,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 31.82626
+            },
+            {
+              "final_ans": "Based on the provided repository source code, the function matching your description is the `crackOne` function, which is designed specifically for decrypting text encrypted with the Vigenère cipher (a polyalphabetic substitution cipher). It correctly takes `ctext`, `analysis`, and `real_ctext`, finds candidate keys via `cipheycore.vigenere_crack`, limits them, decrypts, and uses `fix_case` before returning the `CrackResult` list.\n\nANSWER: ciphey/basemods/Crackers/vigenere.py | crackOne",
+              "gen_ms": 4508.527843,
+              "gen_tokens": 660,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.4649611752205078,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 47.921448
+            },
+            {
+              "final_ans": "The described function sorts a dictionary by its values in descending order and returns the result as an `OrderedDict`. This perfectly matches the behavior of the `new_sort` method found in `ciphey/mathsHelper.py`.\n\nANSWER: ciphey/mathsHelper.py | new_sort",
+              "gen_ms": 3089.687511,
+              "gen_tokens": 453,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.16686452021976228,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 45.387414
+            },
+            {
+              "final_ans": "I've reviewed the repository source code and identified the function matching your description.\n\nThe function is located in `ciphey/ciphey.py` and is named `get_name`. This function:\n\n1. Takes three parameters: `ctx` (context), `param` (parameter object), and `value`\n2. Checks if `value` is not provided AND if stdin is not a tty (indicating piped input)\n3. If both conditions are true, it reads from stdin, strips whitespace, and returns the result\n4. Otherwise, it returns the provided value\n\nThis function is used as a callback for the `text_stdin` command-line argument in the Click CLI framework.\n\nANSWER: ciphey/ciphey.py | get_name",
+              "gen_ms": 2483.571578,
+              "gen_tokens": 360,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.19685705833976208,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 46.124455
+            },
+            {
+              "final_ans": "Based on the repository source code provided, the exact function matching the description is `binary_to_ascii` located in `ciphey/basemods/Crackers/xandy.py`.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii",
+              "gen_ms": 2736.513821,
+              "gen_tokens": 403,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3225204707448417,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 43.613797
+            },
+            {
+              "final_ans": "The function matching the behavioral description is `getSentenceCombo` found in `ciphey/basemods/Crackers/soundex.py`.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | getSentenceCombo",
+              "gen_ms": 3211.738429,
+              "gen_tokens": 481,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.19553740466817682,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 52.729835
+            },
+            {
+              "final_ans": "Looking at the codebase, I can identify the function that matches your description.\n\nThe function `sortlistwithdict` in the Soundex cracker module takes a list of sentences and a dictionary of word frequencies, then sorts the sentences based on the frequency ranks of their words.\n\n`ANSWER: ciphey/basemods/Crackers/soundex.py | sortlistwithdict`",
+              "gen_ms": 2561.70076,
+              "gen_tokens": 374,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.29894067481098435,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 48.591348
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 48970
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 361888.5495004416,
+          "asm_ms": 135.317904,
+          "closed_think": 7,
+          "correct": 6,
+          "cutoffs": 3,
+          "e2e_eff_tps": 278355.186368827,
+          "extract_bodies_ms": 6892.85616,
+          "extract_body_tps": 7099.524328388132,
+          "extract_prefix_ms": 44.765225,
+          "max_gen_tokens": 65536,
+          "mean_gen_tokens": 23354.0,
+          "mean_kl": 0.01821574662138042,
+          "mean_nll": 0.4256602152851777,
+          "mean_ttft_ms": 40.6084031,
+          "n_bricks": 45,
+          "n_q": 10,
+          "path_exact": 2,
+          "questions": [
+            {
+              "asm_ms": 133.067003,
+              "final_ans": "Based on the behavioral description and the context of the Ciphey repository, the function that converts a pair of Base69 encoded characters into a single byte value by multiplying the position of the second character by 69 and adding the position of the first character is `chars_to_byte` found in the Base69 decoder module.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 9758.527258,
+              "gen_tokens": 1408,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.06429861045678154,
+              "nll": 0.43695926917251215,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 35.907744
+            },
+            {
+              "asm_ms": 135.212917,
+              "final_ans": "Based on the source code provided in the repository, the function that matches the description is `__ge__` within the `DecoderComparer` class, which compares the `priority` of the current instance against another instance and returns a boolean.\n\nANSWER: ciphey/basemods/Crackers/ausearch.py | __ge__",
+              "gen_ms": 125336.290747,
+              "gen_tokens": 18044,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.011012395229994346,
+              "nll": 0.5126963058437504,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 34.972868
+            },
+            {
+              "asm_ms": 135.493767,
+              "final_ans": "Based on the behavioral description provided, the function serves as a placeholder or stub for cryptographic hash cracking, accepting a ciphertext and a hash type, but returning `None` without any operational code. \n\nAssuming this aligns with a stub or template method within the `ciphey` project's hash-related decoding or cracking modules (such as those intended for future hash type integration), it corresponds to the `decode` (or `crack`) function in the hash module.\n\nANSWER: ciphey/basemods/Decoders/hash.py | decode\n*(or ciphey/basemods/Crackers/hash.py | crack depending on the exact framework routing)*",
+              "gen_ms": 61517.845611,
+              "gen_tokens": 9022,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "kl": 0.023473846388503267,
+              "nll": 0.4616749348553942,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 37.673129
+            },
+            {
+              "asm_ms": 137.081307,
+              "final_ans": "",
+              "gen_ms": 492233.02142,
+              "gen_tokens": 65536,
+              "grade": {
+                "base_exact": false,
+                "closed_think": false,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0035359787725631046,
+              "nll": 0.4566668914282861,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 35.587986
+            },
+            {
+              "asm_ms": 135.751361,
+              "final_ans": "",
+              "gen_ms": 492975.702695,
+              "gen_tokens": 65536,
+              "grade": {
+                "base_exact": false,
+                "closed_think": false,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0025669442847252545,
+              "nll": 0.5368017677444704,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 45.311782
+            },
+            {
+              "asm_ms": 134.946021,
+              "final_ans": "The function described is `new_sort` from the `Imperfection` module in the `ciphey` repository. It sorts a dictionary in descending order of its values using `OrderedDict` and a lambda function as the sorting key.\n\nANSWER: ciphey/basemods/Crackers/imperfection.py | new_sort",
+              "gen_ms": 3473.461528,
+              "gen_tokens": 512,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.06102626974246213,
+              "nll": 0.4448415810432255,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 43.99707
+            },
+            {
+              "asm_ms": 135.076555,
+              "final_ans": "",
+              "gen_ms": 493103.711383,
+              "gen_tokens": 65536,
+              "grade": {
+                "base_exact": false,
+                "closed_think": false,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0015222579374554008,
+              "nll": 0.35957654728126665,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 42.410462
+            },
+            {
+              "asm_ms": 135.735159,
+              "final_ans": "Based on the repository source code provided, the function that matches your behavioral description is the `binary_to_ascii` function, which takes a binary string, converts it to an integer using base 2, calculates the byte size, creates a byte array, and safely decodes it into an ASCII text string (returning an empty string upon a `UnicodeDecodeError`).\n\nANSWER: ciphey/basemods/Decoders/bases.py | binary_to_ascii",
+              "gen_ms": 39853.142595,
+              "gen_tokens": 5892,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0033151747618540162,
+              "nll": 0.3798548486515805,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 40.161485
+            },
+            {
+              "asm_ms": 135.82929,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `getSentenceCombo`, which uses recursion to generate all possible sentence combinations from a list of word lists (derived from Soundex code matches) and calculates their frequencies by summing word ranks.\n\nANSWER: ciphey/basemods/Decoders/base69.py | getSentenceCombo",
+              "gen_ms": 4857.433769,
+              "gen_tokens": 725,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0017667058092019675,
+              "nll": 0.2329242386528576,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 47.505507
+            },
+            {
+              "asm_ms": 134.98566,
+              "final_ans": "The function that matches the behavioral description is the `sortlistwithdict` method in the `Brandon` class. This function sorts a list of sentences based on the sum of frequency ranks of the words in each sentence, prioritizing sentences with lower cumulative ranks (higher priority).\n\nThe function takes two parameters: `listtosort` (the list of sentences) and `hashes` (a dictionary mapping words to their frequency ranks), and returns the sentences sorted from most likely to least likely based on word frequency sums.\n\nANSWER: ciphey/basemods/Crackers/brandon.py | sortlistwithdict",
+              "gen_ms": 8989.572578,
+              "gen_tokens": 1329,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.009639282830263184,
+              "nll": 0.43460576817843427,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 42.555998
+            }
+          ],
+          "strict_pass": 1,
+          "tokens": 48970
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 366066.1189575637,
+          "asm_ms": 137.66638700000001,
+          "closed_think": 10,
+          "correct": 9,
+          "cutoffs": 0,
+          "e2e_eff_tps": 174568.38241968892,
+          "extract_bodies_ms": 6612.750504,
+          "extract_body_tps": 7400.248953956301,
+          "extract_prefix_ms": 147.326213,
+          "max_gen_tokens": 26533,
+          "mean_gen_tokens": 6000.2,
+          "mean_kl": 0.028803146273984948,
+          "mean_nll": 0.3593302195299669,
+          "mean_ttft_ms": 151.01704640000003,
+          "n_bricks": 45,
+          "n_q": 10,
+          "path_exact": 7,
+          "questions": [
+            {
+              "asm_ms": 129.509976,
+              "final_ans": "Based on the provided description, the function converts a pair of characters into a single byte value using a 69-character alphabet (position of the second character multiplied by 69, plus the position of the first). This perfectly matches the Base69 decoding logic in the Ciphey repository.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 18610.885135,
+              "gen_tokens": 2723,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.08505958020613429,
+              "nll": 0.3482547193841916,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 146.477526
+            },
+            {
+              "asm_ms": 137.80527,
+              "final_ans": "Based on the AST skeleton and the provided code, the function that matches the behavioral description is `__ge__` within the `DecoderComparer` class, located in `ciphey/iface/_modules.py`.\n\nANSWER: ciphey/iface/_modules.py | DecoderComparer.__ge__",
+              "gen_ms": 6216.59346,
+              "gen_tokens": 924,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.015774209533936462,
+              "nll": 0.40706413546756687,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 144.201538
+            },
+            {
+              "asm_ms": 137.035139,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `alpha` (or `delta`), which acts as a stub for cryptographic hash cracking by taking a ciphertext and hash type, but simply returning `None`. \n\nHere is the confirmation:\nThe function `alpha` in the file `ciphey/basemods/Crackers/xandy.py` perfectly matches your description. It is designed for a specific type of cryptographic hash cracking but is currently implemented as a placeholder (stub) that takes a ciphertext (`ctext`) and hash type (`hashtype`), only to return `None` without executing any operational code.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | alpha",
+              "gen_ms": 22734.429725,
+              "gen_tokens": 3336,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.05511174948161634,
+              "nll": 0.3703819903795931,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 149.031969
+            },
+            {
+              "asm_ms": 137.643558,
+              "final_ans": "Based on the repository source code and the behavioral description, the function that removes all punctuation characters using a translation table and trims newline characters is the `strip_punctuation` method belonging to the `mathsHelper` class.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation",
+              "gen_ms": 3837.002902,
+              "gen_tokens": 572,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.010708202777319868,
+              "nll": 0.3784198778282916,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 144.165284
+            },
+            {
+              "asm_ms": 137.874943,
+              "final_ans": "Based on the repository map and the behavioral description provided, the function in question is the `attemptCrack` method from the Vigenère cipher cracker module. Vigenère is a classic polyalphabetic substitution cipher, and this specific cracker's `attemptCrack` function expects three parameters (the ciphertext string, a windowed statistical analysis result, and the original ciphertext for case preservation) in order to evaluate candidate keys and decrypt the text. \n\nAlthough the file content for `vigenere.py` is not printed in the provided block, it is listed in the AST map and fits the description perfectly.\n\nANSWER: ciphey/basemods/Crackers/vigenere.py | attemptCrack",
+              "gen_ms": 45878.680231,
+              "gen_tokens": 6718,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "kl": 0.009275038893435995,
+              "nll": 0.5072583182706115,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 158.759981
+            },
+            {
+              "asm_ms": 138.168932,
+              "final_ans": "Based on the analysis of the repository structure and behavior described, the function that matches the given behavioral description is **`new_sort`** from the `ciphey/mathsHelper.py` file. \n\nThis function takes a dictionary, sorts it based on values in descending order (using a lambda key function on `x[1]` and setting `reverse=True`), and utilizes `OrderedDict` to preserve the insertion order.\n\nANSWER: ciphey/mathsHelper.py | new_sort",
+              "gen_ms": 95620.742131,
+              "gen_tokens": 13847,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.08574608817510837,
+              "nll": 0.27527216398883375,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 146.948709
+            },
+            {
+              "asm_ms": 137.815835,
+              "final_ans": "Based on the provided description, the matching function is `get_name` in the `ciphey/ciphey.py` file, which is used as a callback for the `text_stdin` argument in the `main` click command. It takes `ctx`, `param`, and `value` as inputs, and returns the provided `value` or reads from standard input if the `value` is missing and standard input is not a terminal (tty).\n\nANSWER: ciphey/ciphey.py | get_name",
+              "gen_ms": 2601.811275,
+              "gen_tokens": 388,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00370857039729576,
+              "nll": 0.2813431474478668,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 153.615311
+            },
+            {
+              "asm_ms": 137.855044,
+              "final_ans": "Based on the provided code, the exact function matching the behavioral description is `binary_to_ascii` within the `Xandy` class in `ciphey/basemods/Crackers/xandy.py`. It performs the exact steps described: converts the binary string to an integer, calculates the byte length, converts it to bytes, and attempts to decode it into ASCII text, returning an empty string on `UnicodeDecodeError`.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii",
+              "gen_ms": 3456.012109,
+              "gen_tokens": 514,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.003815593108578427,
+              "nll": 0.3564858074180546,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 150.008577
+            },
+            {
+              "asm_ms": 137.642526,
+              "final_ans": "Based on the behavioral description provided, the function that matches this description is `getSentenceCombo` from the `Brandon` class, which is located in the `ciphey/basemods/Checkers/brandon.py` file. \n\nThis function recursively generates all sentence combinations from a given list of word lists (derived from soundex code mappings). It calculates a net frequency score based on the rarity of the words in the provided dictionary, adding a penalty of 5000 for words not found in the frequency list. The resulting sentences and their corresponding frequency scores are stored in the provided output list and dictionary, respectively.\n\nANSWER: ciphey/basemods/Checkers/brandon.py | getSentenceCombo",
+              "gen_ms": 30176.523194,
+              "gen_tokens": 4447,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.002769936983731329,
+              "nll": 0.21523049762630345,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 162.520095
+            },
+            {
+              "asm_ms": 145.312647,
+              "final_ans": "Based on the provided repository source code and the behavioral description, the function that matches the purpose of organizing a list of sentences based on the cumulative frequency of the words they contain is `sortlistwithdict` in `ciphey/basemods/Crackers/caesar.py`.\n\n### Confirmation\nThe function `sortlistwithdict` accurately matches the given behavioral description. It takes a list of sentences and a dictionary (`hashes`) mapping words to their frequency ranks as inputs. It utilizes Python's `sorted` function with a lambda key that accesses the rank value for each word in a given sentence, effectively sorting the list from the lowest frequency sum (indicating highest likelihood/relevance) to the highest.\n\nANSWER: ciphey/basemods/Crackers/caesar.py | sortlistwithdict",
+              "gen_ms": 188013.630496,
+              "gen_tokens": 26533,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.016062493182692594,
+              "nll": 0.45359153748835546,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 154.441474
+            }
+          ],
+          "strict_pass": 6,
+          "tokens": 50395
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 365260.4228209606,
+          "asm_ms": 138.15895959999997,
+          "closed_think": 10,
+          "correct": 9,
+          "cutoffs": 0,
+          "e2e_eff_tps": 283920.8888043053,
+          "extract_bodies_ms": 6725.289237,
+          "extract_body_tps": 7286.675453360876,
+          "extract_prefix_ms": 142.59432,
+          "max_gen_tokens": 23536,
+          "mean_gen_tokens": 5355.8,
+          "mean_kl": 0.03364122233847691,
+          "mean_nll": 0.36556199763741815,
+          "mean_ttft_ms": 39.5806925,
+          "n_bricks": 48,
+          "n_q": 10,
+          "path_exact": 7,
+          "questions": [
+            {
+              "asm_ms": 129.881261,
+              "final_ans": "Based on the description provided, the function corresponds to the Base69 decoding logic where a pair of characters is converted into a single byte. Although the specific file was not included in the prompt's provided files, we can confidently identify it from the repository structure and the algorithm described.\n\nThe exact function is `chars_to_byte` (or `char_to_byte` depending on the specific naming convention used in the ciphey repo for this transformation), located in the Base69 decoder.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 49380.730956,
+              "gen_tokens": 7211,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0969397721035374,
+              "nll": 0.34742952881875105,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 36.706346
+            },
+            {
+              "asm_ms": 139.067114,
+              "final_ans": "Based on the provided file contents and the behavioral description, the function that matches is `__ge__` inside the `DecoderComparer` class in `ciphey/iface/_modules.py`. \n\nANSWER: ciphey/iface/_modules.py | __ge__",
+              "gen_ms": 3540.164477,
+              "gen_tokens": 514,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.02686304650981959,
+              "nll": 0.40267255074010827,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 36.001405
+            },
+            {
+              "asm_ms": 138.966124,
+              "final_ans": "The description matches the `alpha` (and identically `delta`) stub function in `ciphey/basemods/Crackers/hash.py`, which accepts a ciphertext (`ctext`) and hash type (`hashtype`) but simply returns `None` as a placeholder.\n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha",
+              "gen_ms": 5315.316499,
+              "gen_tokens": 776,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.037419290528377676,
+              "nll": 0.40282839663173614,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 38.211073
+            },
+            {
+              "asm_ms": 139.031241,
+              "final_ans": "Based on the behavioral description provided, the function matches the characteristics of a utility designed to strip punctuation from a string using a translation table (e.g., `str.maketrans` with `string.punctuation`) and trim newline characters from the ends. Although the file for `ciphey/common.py` is not explicitly printed in the provided excerpts, the skeleton map and the specific nature of this utility point directly to it.\n\nANSWER: ciphey/common.py | strip_punctuation",
+              "gen_ms": 167855.678868,
+              "gen_tokens": 23536,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.009936616550941644,
+              "nll": 0.3621984772432348,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 35.877169
+            },
+            {
+              "asm_ms": 139.106513,
+              "final_ans": "The function described is the `attemptCrack` method of the Vigenère cracker, which is a polyalphabetic substitution cipher. It takes the ciphertext, an analysis of the text, and the real ciphertext (for case correction), and returns a list of `CrackResult` objects. \n\nANSWER: ciphey/basemods/Crackers/vigenere.py | attemptCrack",
+              "gen_ms": 10465.613669,
+              "gen_tokens": 1513,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "kl": 0.008297589504118609,
+              "nll": 0.5139706777020545,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 43.973866
+            },
+            {
+              "asm_ms": 138.89013,
+              "final_ans": "The function that matches the behavioral description is `new_sort`, which is a static method of the `Imperfection` class in `ciphey/basemods/Searchers/imperfection.py`. It takes a dictionary, sorts its items by their values in descending order using `key=lambda x: x[1], reverse=True`, and returns the result as an `OrderedDict`.\n\nANSWER: ciphey/basemods/Searchers/imperfection.py | new_sort",
+              "gen_ms": 3047.965475,
+              "gen_tokens": 446,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.1354447742391994,
+              "nll": 0.28345981676640536,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 36.687308
+            },
+            {
+              "asm_ms": 138.670352,
+              "final_ans": "The function described is `get_name` located in the file `ciphey/ciphey.py`. It serves as a callback for a Click argument to handle reading input from standard input when no text argument is provided via the command line.\n\nANSWER: ciphey/ciphey.py | get_name",
+              "gen_ms": 3267.876185,
+              "gen_tokens": 477,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.004264238911409583,
+              "nll": 0.26163026527313593,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 41.36435
+            },
+            {
+              "asm_ms": 138.832584,
+              "final_ans": "The function described is `binary_to_ascii`, which performs the conversion of a binary string to ASCII text using base 2 integer conversion, byte array creation, and UTF-8 decoding, handling `UnicodeDecodeError` by returning an empty string.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii",
+              "gen_ms": 5356.504435,
+              "gen_tokens": 786,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0028380334129985345,
+              "nll": 0.3997759283233619,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 39.306908
+            },
+            {
+              "asm_ms": 139.183198,
+              "final_ans": "Based on the repository structure and the detailed behavioral description, the function in question is designed to recursively generate sentences from soundex codes and score them based on word frequencies. This matches the `getSentenceCombo` function, which is part of the Soundex cracker module.\n\nCONFIRMATION: The function perfectly matches the logic of recursively combining lists of soundex words and accumulating their frequency dictionary ranks.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | getSentenceCombo",
+              "gen_ms": 22236.008495,
+              "gen_tokens": 3237,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0013623350688176915,
+              "nll": 0.22885315047798682,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 45.858099
+            },
+            {
+              "asm_ms": 139.961079,
+              "final_ans": "Based on the provided behavioral description, the function that matches the description is `sortlistwithdict`. It calculates the sum of the frequency ranks of the words in each sentence using the provided dictionary (`hashes`) and sorts the sentences based on these ranks.\n\nANSWER: ciphey/basemods/Crackers/brandon.py | sortlistwithdict",
+              "gen_ms": 105351.685719,
+              "gen_tokens": 15062,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.01304652655554907,
+              "nll": 0.4528011843974073,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 41.820401
+            }
+          ],
+          "strict_pass": 6,
+          "tokens": 50464
+        }
+      },
+      "ast_tokens": 49005,
+      "b0_raw_tokens": 1459,
+      "b0_repomap_tokens": 1459,
+      "file_tokens": 48936,
+      "n_ast_bricks": 47,
+      "n_file_bricks": 44,
+      "suite": "repoqa",
+      "task_id": "repoqa_Ciphey_Ciphey"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7614.110325796682,
+          "asm_ms": 7199.265266,
+          "closed_think": 9,
+          "cold_prefill_ms": 7199.265266,
+          "cold_prefill_tps": 7614.110325796682,
+          "correct": 9,
+          "cutoffs": 1,
+          "e2e_eff_tps": 7574.484991949401,
+          "max_gen_tokens": 65536,
+          "mean_gen_tokens": 7652.0,
+          "mean_kl": 0.0,
+          "mean_nll": 0.2533772336369703,
+          "mean_ttft_ms": 37.6624008,
+          "n_q": 10,
+          "path_exact": 9,
+          "questions": [
+            {
+              "final_ans": "The function described in the prompt is the nested synchronous wrapper function defined within `use_effect` in `reactpy/core/hooks.py`. It is responsible for taking an asynchronous effect function (`async_function`), creating an asyncio task to execute it, and returning a cleanup function (`clean_future`) that handles task cancellation and any provided cleanup logic.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | sync_function",
+              "gen_ms": 27063.434743,
+              "gen_tokens": 3847,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.10924027897536466,
+              "qid": "reactpy_n00_sync_function",
+              "ttft_ms": 44.482145
+            },
+            {
+              "final_ans": "The function you are looking for is `custom_vdom_constructor`, which wraps a function taking attributes, children, key, and event handlers, returning a properly cast VDOM dictionary constructor.\n\nANSWER: src/py/reactpy/reactpy/core/vdom.py | custom_vdom_constructor",
+              "gen_ms": 2758.026873,
+              "gen_tokens": 397,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.20988741592257595,
+              "qid": "reactpy_n01_custom_vdom_constructor",
+              "ttft_ms": 51.464948
+            },
+            {
+              "final_ans": "The function described is the `image` utility found in `src/py/reactpy/reactpy/widgets.py`. It constructs a virtual DOM image element by converting the provided string or bytes data into a base64-encoded data URL, while also handling special formatting for SVG images.\n\nANSWER: src/py/reactpy/reactpy/widgets.py | image",
+              "gen_ms": 5143.38988,
+              "gen_tokens": 734,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.2708408135486496,
+              "qid": "reactpy_n02_image",
+              "ttft_ms": 18.857672
+            },
+            {
+              "final_ans": "The description perfectly matches the `use` method of the `StaticEventHandler` class found in the `reactpy/testing/common.py` file. \n\nHere is how it maps to the provided behavioral description:\n1. **Purpose**: The `use` method is designed to create an `EventHandler` object that maintains a static unique identifier (target ID), which is useful for programmatically triggering events during testing, and allows you to configure it to prevent default actions or stop event propagation.\n2. **Input**: The method takes a `function` (which defines the event's behavior) and optional boolean flags `stop_propagation` and `prevent_default`.\n3. **Output**: It outputs an `EventHandler` object that encapsulates the provided function (wrapped via `to_event_handler_function`), the control flags, and a unique",
+              "gen_ms": 25820.943466,
+              "gen_tokens": 3688,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.2655890615860436,
+              "qid": "reactpy_n03_use",
+              "ttft_ms": 35.936467
+            },
+            {
+              "final_ans": "",
+              "gen_ms": 503487.869646,
+              "gen_tokens": 65536,
+              "grade": {
+                "base_exact": false,
+                "closed_think": false,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0,
+              "nll": 0.2139985462643336,
+              "qid": "reactpy_n04__equal_files",
+              "ttft_ms": 32.215082
+            },
+            {
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is the nested function `stop_server` within the `__aenter__` method of the `BackendFixture` class.\n\n`ANSWER: src/py/reactpy/reactpy/testing/backend.py | stop_server`",
+              "gen_ms": 4024.121015,
+              "gen_tokens": 585,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3226983015488869,
+              "qid": "reactpy_n05_stop_server",
+              "ttft_ms": 35.139858
+            },
+            {
+              "final_ans": "Based on the description, this function creates a new context type for managing shared state across components. It takes a default value and returns a context object that can serve as both a provider (accepting children and an optional value override) and be consumed by a context-reading function.\n\nThe exact function is `create_context` in `src/py/reactpy/reactpy/core/hooks.py`, which:\n\n- Takes a `default_value` parameter\n- Defines an inner `context` function that acts as a context provider\n- The inner function accepts `*children`, `value` (defaulting to `default_value`), and `key` parameters\n- Returns the `context` function as the context object for use with `use_context`\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | create_context",
+              "gen_ms": 3524.367655,
+              "gen_tokens": 512,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.21650934124782814,
+              "qid": "reactpy_n06_create_context",
+              "ttft_ms": 37.712869
+            },
+            {
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `set_context_provider` within the `LifeCycleHook` class in `src/py/reactpy/reactpy/core/_life_cycle_hook.py`.\n\nANSWER: src/py/reactpy/reactpy/core/_life_cycle_hook.py | set_context_provider",
+              "gen_ms": 3702.932382,
+              "gen_tokens": 534,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.35863457746708366,
+              "qid": "reactpy_n07_set_context_provider",
+              "ttft_ms": 46.842548
+            },
+            {
+              "final_ans": "The function that matches the behavioral description is the `boolean` function located in `src/py/reactpy/reactpy/config.py`. It accurately takes a string, boolean, or integer as input, checks its type to perform early returns for booleans and integers, and then performs lowercase matching against predefined string sets (`TRUE_VALUES` and `FALSE_VALUES`) for string inputs, raising a `ValueError` if no match is found.\n\nANSWER: src/py/reactpy/reactpy/config.py | boolean",
+              "gen_ms": 2287.256319,
+              "gen_tokens": 337,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.22587926110218282,
+              "qid": "reactpy_n08_boolean",
+              "ttft_ms": 38.316801
+            },
+            {
+              "final_ans": "This function matches the description as it iterates over the `SUPPORTED_BACKENDS` list, attempts to import each one, and yields the corresponding backend module if the import is successful.\n\nANSWER: src/py/reactpy/reactpy/backend/utils.py | all_implementations",
+              "gen_ms": 2391.749871,
+              "gen_tokens": 350,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.340494738706754,
+              "qid": "reactpy_n09_all_implementations",
+              "ttft_ms": 35.655618
+            }
+          ],
+          "strict_pass": 9,
+          "tokens": 54816
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 379593.3674745585,
+          "asm_ms": 144.40715959999997,
+          "closed_think": 10,
+          "correct": 8,
+          "cutoffs": 0,
+          "e2e_eff_tps": 299719.1610792663,
+          "extract_bodies_ms": 6919.513421,
+          "extract_body_tps": 7917.030673535853,
+          "extract_prefix_ms": 60.419487,
+          "max_gen_tokens": 8644,
+          "mean_gen_tokens": 3609.9,
+          "mean_kl": 0.005429422646233235,
+          "mean_nll": 0.3378275884535975,
+          "mean_ttft_ms": 38.48405029999999,
+          "n_bricks": 40,
+          "n_q": 10,
+          "path_exact": 3,
+          "questions": [
+            {
+              "asm_ms": 138.505095,
+              "final_ans": "Based on the description provided, the exact function that wraps an asynchronous effect function into a synchronous one, handling task creation and cleanup, is the `use_effect` hook (or its internal helper `sync_function` depending on the specific granularity of the extraction, but typically the top-level function `use_effect` is the target in such context). \n\nIn the ReactPy library, this logic resides in the core hooks module.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | use_effect",
+              "gen_ms": 43847.372808,
+              "gen_tokens": 6253,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.011405306783604163,
+              "nll": 0.13169477473261104,
+              "qid": "reactpy_n00_sync_function",
+              "ttft_ms": 39.480919
+            },
+            {
+              "asm_ms": 145.690872,
+              "final_ans": "Based on the provided behavioral description and the structure of the ReactPy codebase, the function that matches this description is `custom_vdom_constructor`. It transforms a custom constructor function (which takes `attributes`, `children`, `key`, and `event_handlers`) into a standard `VdomDictConstructor` interface by wrapping it to preprocess and route the arguments appropriately.\n\nANSWER: reactpy/core/vdom.py | custom_vdom_constructor",
+              "gen_ms": 15078.438759,
+              "gen_tokens": 2165,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.004341364480585412,
+              "nll": 0.2711454616402066,
+              "qid": "reactpy_n01_custom_vdom_constructor",
+              "ttft_ms": 42.949887
+            },
+            {
+              "asm_ms": 145.368821,
+              "final_ans": "Based on the provided repository source code, the function that matches your description is `image`, which creates a VDOM dictionary for an image element and encodes the provided string or bytes into a base64 data URL.\n\nANSWER: src/py/reactpy/reactpy/core/types.py | image",
+              "gen_ms": 3000.550545,
+              "gen_tokens": 437,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0018826776548172494,
+              "nll": 0.2985575580915379,
+              "qid": "reactpy_n02_image",
+              "ttft_ms": 26.708241
+            },
+            {
+              "asm_ms": 144.757799,
+              "final_ans": "Based on the behavioral description provided, the function that matches the criteria is the `EventHandler` class (or its `__init__` method), which is responsible for encapsulating the event handler function, controlling event propagation and default actions, and generating a unique identifier for the event target.\n\nANSWER: src/py/reactpy/reactpy/core/events.py | EventHandler",
+              "gen_ms": 31757.78696,
+              "gen_tokens": 4568,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.003136721049423059,
+              "nll": 0.29363857700628077,
+              "qid": "reactpy_n03_use",
+              "ttft_ms": 39.83743
+            },
+            {
+              "asm_ms": 144.828094,
+              "final_ans": "Based on the provided source code, the function that matches your description is `_equal_files`, which determines if two files are identical by resolving their paths and checking if they are symbolic links or by performing a deep comparison using `filecmp.cmp`.\n\nANSWER: src/py/reactpy/reactpy/backend/utils.py | _equal_files",
+              "gen_ms": 4760.076274,
+              "gen_tokens": 689,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.010203571967257609,
+              "nll": 0.34663993053367087,
+              "qid": "reactpy_n04__equal_files",
+              "ttft_ms": 36.517094
+            },
+            {
+              "asm_ms": 144.639482,
+              "final_ans": "Based on the provided source code, there is no function that matches the behavioral description. The provided files (`src/py/reactpy/reactpy/core/vdom.py` and `src/py/reactpy/reactpy/_console/rewrite_keys.py`) only contain utilities for creating VDOM constructors, validating virtual DOM properties, and rewriting import keys/hooks in ReactPy components. There are no asynchronous server tasks, cancellations, or timeout cleanups defined in the provided snippets. \n\nHowever, assuming this is a truncated context from the broader ReactPy codebase, the description closely aligns with a server shutdown or cleanup routine, such as `serve_and_cleanup` (or a similar teardown method) found in the backend utility modules (e.g., `src/py/reactpy/reactpy/backend/utils.py`), which manages the cancellation a",
+              "gen_ms": 54727.264572,
+              "gen_tokens": 7886,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.002055954400979212,
+              "nll": 0.3870638377820195,
+              "qid": "reactpy_n05_stop_server",
+              "ttft_ms": 38.752902
+            },
+            {
+              "asm_ms": 144.668536,
+              "final_ans": "Based on the provided source code, the function that generates a new context type by defining an inner context provider function is `create_context`. \n\nHere is the relevant excerpt from the codebase:\n```python\ndef create_context(default_value: _Type) -> Context[_Type]:\n    \"\"\"Return a new context type for use in :func:`use_context`\"\"\"\n\n    def context(\n        *children: Any,\n        value: _Type = default_value,\n        key: Key | None = None,\n    ) -> _ContextProvider[_Type]:\n        return _ContextProvider(\n            *children,\n            value=value,\n            key=key,\n            type=context,\n        )\n\n    context.__qualname__ = \"context\"\n\n    return context\n```\n\nANSWER: src/py/reactpy/reactpy/core/layout.py | create_context",
+              "gen_ms": 60090.700091,
+              "gen_tokens": 8644,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.007223892671836696,
+              "nll": 0.36800130315605495,
+              "qid": "reactpy_n06_create_context",
+              "ttft_ms": 41.389948
+            },
+            {
+              "asm_ms": 144.786722,
+              "final_ans": "Based on the behavioral description and the docstring matching the provided criteria, the exact function is `set_context_provider` which assigns a context provider to the layout/hook by mapping the provider's type to the provider itself in the `_context_providers` dictionary.\n\nANSWER: src/py/reactpy/reactpy/core/layout.py | set_context_provider",
+              "gen_ms": 32224.591481,
+              "gen_tokens": 4614,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0037116003725592268,
+              "nll": 0.5305999749775531,
+              "qid": "reactpy_n07_set_context_provider",
+              "ttft_ms": 38.019387
+            },
+            {
+              "asm_ms": 145.50854,
+              "final_ans": "The function that matches the behavioral description is `boolean` found in the `src/py/reactpy/reactpy/config.py` file. \n\nANSWER: src/py/reactpy/reactpy/config.py | boolean",
+              "gen_ms": 3683.144845,
+              "gen_tokens": 529,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.004851567721623795,
+              "nll": 0.28832132747874867,
+              "qid": "reactpy_n08_boolean",
+              "ttft_ms": 42.274228
+            },
+            {
+              "asm_ms": 145.317635,
+              "final_ans": "ANSWER: src/py/reactpy/reactpy/backend/utils.py | all_implementations",
+              "gen_ms": 2175.702373,
+              "gen_tokens": 314,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.005481569359645931,
+              "nll": 0.46261313913729163,
+              "qid": "reactpy_n09_all_implementations",
+              "ttft_ms": 38.910467
+            }
+          ],
+          "strict_pass": 3,
+          "tokens": 54816
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 383096.5553023568,
+          "asm_ms": 145.54033240000004,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 227623.23350540345,
+          "extract_bodies_ms": 7077.692321,
+          "extract_body_tps": 7740.093453548134,
+          "extract_prefix_ms": 91.033217,
+          "max_gen_tokens": 6753,
+          "mean_gen_tokens": 1867.6,
+          "mean_kl": 0.002460268001216434,
+          "mean_nll": 0.3127927823363382,
+          "mean_ttft_ms": 99.40830109999999,
+          "n_bricks": 40,
+          "n_q": 10,
+          "path_exact": 8,
+          "questions": [
+            {
+              "asm_ms": 137.293927,
+              "final_ans": "Based on the behavioral description provided, the exact function that matches is the nested `sync_function` found within `add_effect` (which is part of `use_effect`) in `reactpy/core/hooks.py`. This function acts as a synchronous wrapper for asynchronous effects, creating an asyncio task and defining an internal cleanup function (`clean_future`) to handle task cancellation and subsequent cleanup execution.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | sync_function",
+              "gen_ms": 18948.799235,
+              "gen_tokens": 2734,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0024068674080182603,
+              "nll": 0.1626392250539883,
+              "qid": "reactpy_n00_sync_function",
+              "ttft_ms": 104.333323
+            },
+            {
+              "asm_ms": 146.519178,
+              "final_ans": "The file and function described correspond to the `custom_vdom_constructor` function in `src/py/reactpy/reactpy/core/vdom.py`. This function takes a custom VDOM dictionary constructor (which accepts attributes, children, key, and event handlers) and returns a wrapper function that conforms to the `VdomDictConstructor` protocol, parsing `attributes_and_children` into those four components before invoking the wrapped function.\n\nANSWER: src/py/reactpy/reactpy/core/vdom.py | custom_vdom_constructor",
+              "gen_ms": 3094.861255,
+              "gen_tokens": 448,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0009582465726174573,
+              "nll": 0.21529429004225165,
+              "qid": "reactpy_n01_custom_vdom_constructor",
+              "ttft_ms": 108.418631
+            },
+            {
+              "asm_ms": 146.63389,
+              "final_ans": "The function that matches the behavioral description is `image` in `src/py/reactpy/reactpy/widgets.py`. It constructs an HTML `<img>` VDOM element by base64-encoding a given string or bytes image source and formatting it into a data URL.\n\nANSWER: src/py/reactpy/reactpy/widgets.py | image",
+              "gen_ms": 2369.282596,
+              "gen_tokens": 346,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.000828595000627818,
+              "nll": 0.2960356586839852,
+              "qid": "reactpy_n02_image",
+              "ttft_ms": 73.290991
+            },
+            {
+              "asm_ms": 146.27932,
+              "final_ans": "The exact function that matches the behavioral description is `StaticEventHandler.use`.\n\nANSWER: src/py/reactpy/reactpy/testing/common.py | StaticEventHandler.use",
+              "gen_ms": 3853.473277,
+              "gen_tokens": 559,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0024241238804047225,
+              "nll": 0.3520298489106217,
+              "qid": "reactpy_n03_use",
+              "ttft_ms": 86.573801
+            },
+            {
+              "asm_ms": 147.134026,
+              "final_ans": "The exact function matching the behavioral description is `_equal_files` in `src/py/reactpy/reactpy/web/module.py`.\n\nANSWER: src/py/reactpy/reactpy/web/module.py | _equal_files",
+              "gen_ms": 2014.911028,
+              "gen_tokens": 295,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0044228603801863345,
+              "nll": 0.3498730126652547,
+              "qid": "reactpy_n04__equal_files",
+              "ttft_ms": 102.152036
+            },
+            {
+              "asm_ms": 146.076949,
+              "final_ans": "The function described is `stop_server`, which is defined as a nested coroutine inside the `__aenter__` method of the `DisplayFixture` class. \n\nIt takes no arguments (relying on closure variables like `server_future` and `self.timeout`), cancels the server task, and then awaits its cancellation using `asyncio.wait_for` with a specific timeout to ensure clean and bounded shutdown.\n\nANSWER: src/py/reactpy/reactpy/testing/display.py | stop_server",
+              "gen_ms": 7025.320899,
+              "gen_tokens": 1017,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.002310552597554142,
+              "nll": 0.3417787413839195,
+              "qid": "reactpy_n05_stop_server",
+              "ttft_ms": 102.123503
+            },
+            {
+              "asm_ms": 145.908968,
+              "final_ans": "Based on the behavioral description provided, the function that matches is **`create_context`**. \n\nThis function is used to generate a new context type, which can then be provided to descendant components via its inner function acting as a context provider, and consumed using `use_context`. Although the implementation file is not directly printed in the prompt's provided file contents, we can confirm its location via the `src/py/reactpy/reactpy/__init__.py` imports where it is explicitly imported from `reactpy.core.hooks`.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | create_context",
+              "gen_ms": 18260.916651,
+              "gen_tokens": 2651,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.005506682237634609,
+              "nll": 0.283820374321509,
+              "qid": "reactpy_n06_create_context",
+              "ttft_ms": 104.014566
+            },
+            {
+              "asm_ms": 146.022928,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `set_context_provider` within the `Layout` class.\n\nHere is the exact function from `src/py/reactpy/reactpy/core/layout.py`:\n\n```python\n    def set_context_provider(self, provider: ContextProviderType[Any]) -> None:\n        \"\"\"Set a context provider for this hook\n\n        The context provider will be used to provide state to any child components\n        of this hook's component which request a context provider of the same type.\n        \"\"\"\n        self._context_providers[provider.type] = provider\n```\n\nANSWER: src/py/reactpy/reactpy/core/layout.py | set_context_provider",
+              "gen_ms": 47024.069889,
+              "gen_tokens": 6753,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0020639834297546196,
+              "nll": 0.45748854585658644,
+              "qid": "reactpy_n07_set_context_provider",
+              "ttft_ms": 104.39228
+            },
+            {
+              "asm_ms": 147.08912,
+              "final_ans": "The function described matches the `boolean` function found in `src/py/reactpy/reactpy/config.py`, which takes a string, boolean, or integer and evaluates it to a boolean value based on predefined true/false value sets.\n\nANSWER: src/py/reactpy/reactpy/config.py | boolean",
+              "gen_ms": 2534.361521,
+              "gen_tokens": 365,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0031152631947943057,
+              "nll": 0.2546705720352254,
+              "qid": "reactpy_n08_boolean",
+              "ttft_ms": 106.426297
+            },
+            {
+              "asm_ms": 146.445018,
+              "final_ans": "The function matching the description is `all_implementations` found in `src/py/reactpy/reactpy/backend/utils.py`. It iterates through the `SUPPORTED_BACKENDS` tuple, attempts to import each backend's primary library (e.g., `fastapi`, `sanic`) to check for availability, and if successful, constructs and yields the corresponding ReactPy backend module (e.g., `reactpy.backend.fastapi`).\n\nANSWER: src/py/reactpy/reactpy/backend/utils.py | all_implementations",
+              "gen_ms": 24555.259009,
+              "gen_tokens": 3508,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0005655053105720677,
+              "nll": 0.41429755441004046,
+              "qid": "reactpy_n09_all_implementations",
+              "ttft_ms": 102.357583
+            }
+          ],
+          "strict_pass": 8,
+          "tokens": 55756
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 375976.83793595416,
+          "asm_ms": 148.929387,
+          "closed_think": 10,
+          "correct": 9,
+          "cutoffs": 0,
+          "e2e_eff_tps": 298344.05203277554,
+          "extract_bodies_ms": 7432.125781,
+          "extract_body_tps": 7402.996346032912,
+          "extract_prefix_ms": 90.657537,
+          "max_gen_tokens": 18577,
+          "mean_gen_tokens": 6882.3,
+          "mean_kl": 0.0034232735524484213,
+          "mean_nll": 0.31897389674761323,
+          "mean_ttft_ms": 38.7532553,
+          "n_bricks": 50,
+          "n_q": 10,
+          "path_exact": 7,
+          "questions": [
+            {
+              "asm_ms": 139.998635,
+              "final_ans": "The provided description perfectly matches the behavior of the nested function `sync_function` (which acts as the wrapper around the asynchronous effect function) within the `use_effect` hook. Specifically:\n- **Purpose & Procedure**: It wraps an asynchronous function (`async_function`) into a synchronous function (`sync_function`).\n- **Task Creation**: Inside this synchronous function, an `asyncio` task is created to run the asynchronous function (`task = asyncio.create_task(async_function())`).\n- **Cleanup Process**: A cleanup function (`clean_future`) is defined and returned, which correctly cancels the task and, if the task completed successfully, runs any cleanup coroutine returned by the original effect function.\n\nThis logic is located in the `use_effect` function definition in `src/p",
+              "gen_ms": 103242.658047,
+              "gen_tokens": 14528,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00043632531302668855,
+              "nll": 0.14820589638445525,
+              "qid": "reactpy_n00_sync_function",
+              "ttft_ms": 39.64264
+            },
+            {
+              "asm_ms": 149.582973,
+              "final_ans": "Based on the behavioral description provided, the exact function that matches is `custom_vdom_constructor`, which acts as a decorator/higher-order function to wrap a custom VDOM dictionary constructor. It takes the provided function, wraps it, separates the attributes and children, extracts the key, segregates the event handlers, and returns a new function adhering to the `VdomDictConstructor` interface. \n\nAlthough the provided snippet was from `flask.py`, the target function resides in the VDOM core file.\n\nANSWER: src/py/reactpy/reactpy/core/vdom.py | custom_vdom_constructor",
+              "gen_ms": 56703.63932,
+              "gen_tokens": 8076,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002418335811075639,
+              "nll": 0.22355480658722193,
+              "qid": "reactpy_n01_custom_vdom_constructor",
+              "ttft_ms": 43.208223
+            },
+            {
+              "asm_ms": 149.994717,
+              "final_ans": "The function that matches the behavioral description is `image` in `src/py/reactpy/reactpy/widgets.py`. It takes a format, a string or bytes value, and optional attributes, encodes the value into a base64 data URI, and returns an HTML `<img>` VDOM dictionary.\n\nANSWER: src/py/reactpy/reactpy/widgets.py | image",
+              "gen_ms": 3569.764567,
+              "gen_tokens": 520,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.000726618135912687,
+              "nll": 0.2831263131608973,
+              "qid": "reactpy_n02_image",
+              "ttft_ms": 27.207887
+            },
+            {
+              "asm_ms": 149.59448,
+              "final_ans": "Based on the repository architecture and the provided description, the function in question is the `use` method belonging to the `StaticEventHandler` class. This class is designed for testing purposes, where it generates a unique target identifier (`uuid4().hex`) upon object instantiation in its `__init__` method. When the `use` method is called, it takes a function and optional `stop_propagation` and `prevent_default` flags, wrapping them into an `EventHandler` that is associated with that unique identifier. \n\nAlthough the specific block for this file was omitted from the provided text snippet, it is located in the testing backend module.\n\nANSWER: src/py/reactpy/reactpy/testing/backend.py | use",
+              "gen_ms": 97327.367951,
+              "gen_tokens": 13648,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.014359883960128128,
+              "nll": 0.3191398451253474,
+              "qid": "reactpy_n03_use",
+              "ttft_ms": 39.847176
+            },
+            {
+              "asm_ms": 149.350455,
+              "final_ans": "Based on the provided repository source code, the function that matches the behavioral description is `are_files_equal` located in `src/py/reactpy/reactpy/web/module.py`. \n\nIt takes two file paths, resolves them, explicitly checks if either file is a symbolic link to verify their resolved paths for equality, and if not, it utilizes `filecmp.cmp` to perform a deep comparison of the files' contents.\n\nANSWER: src/py/reactpy/reactpy/web/module.py | are_files_equal",
+              "gen_ms": 134179.737548,
+              "gen_tokens": 18577,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "kl": 0.0036451275366635376,
+              "nll": 0.3765092168359403,
+              "qid": "reactpy_n04__equal_files",
+              "ttft_ms": 36.299109
+            },
+            {
+              "asm_ms": 150.335556,
+              "final_ans": "Brief confirmation: \nThe function matching the described behavior is `stop_server`, which is a nested asynchronous function defined inside `DisplayFixture.__aenter__`. It takes no arguments, utilizes the closure context (such as `server_future` and the class's `self.timeout` attribute) to gracefully cancel the server task and waits for its completion within a specified timeout limit, suppressing the `asyncio.CancelledError`.\n\nANSWER: src/py/reactpy/reactpy/testing/display.py | stop_server",
+              "gen_ms": 30468.508661,
+              "gen_tokens": 4323,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0032441569914723888,
+              "nll": 0.355226875625021,
+              "qid": "reactpy_n05_stop_server",
+              "ttft_ms": 39.578604
+            },
+            {
+              "asm_ms": 150.497138,
+              "final_ans": "The function described in the prompt is `create_context`, which generates a new context type to be used with a context consumer function. It takes a default value, defines an inner `context` function that acts as a provider, and returns this inner function.\n\nAlthough the code snippet was provided under a mislabeled file header (`src/py/reactpy/reactpy/core/layout.py`), this function is actually located in the hooks module.\n\nANSWER: src/py/reactpy/reactpy/core/hooks.py | create_context",
+              "gen_ms": 10718.703257,
+              "gen_tokens": 1508,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0047081015655283266,
+              "nll": 0.3304314021964303,
+              "qid": "reactpy_n06_create_context",
+              "ttft_ms": 41.534985
+            },
+            {
+              "asm_ms": 149.749251,
+              "final_ans": "The function that matches the behavioral description is `set_context_provider`, which assigns a context provider to the hook, allowing child components to access the shared state.\n\n```python\n    def set_context_provider(self, provider: ContextProviderType[Any]) -> None:\n        \"\"\"Set a context provider for this hook\n\n        The context provider will be used to provide state to any child components\n        of this hook's component which request a context provider of the same type.\n        \"\"\"\n        self._context_providers[provider.type] = provider\n```\n\nThis method is located in the `Layout` class, which manages the state and lifecycle of components within the VDOM tree, specifically in `src/py/reactpy/reactpy/core/layout.py`.\n\nANSWER: src/py/reactpy/reactpy/core/layout.py | set_context_",
+              "gen_ms": 41771.997856,
+              "gen_tokens": 5936,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.00189864616990687,
+              "nll": 0.4611074439255831,
+              "qid": "reactpy_n07_set_context_provider",
+              "ttft_ms": 38.447796
+            },
+            {
+              "asm_ms": 150.078943,
+              "final_ans": "The described function is `boolean` found in `src/py/reactpy/reactpy/config.py`.\n\nANSWER: src/py/reactpy/reactpy/config.py | boolean",
+              "gen_ms": 4747.960267,
+              "gen_tokens": 662,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002109269856535272,
+              "nll": 0.2739650192989017,
+              "qid": "reactpy_n08_boolean",
+              "ttft_ms": 42.624
+            },
+            {
+              "asm_ms": 150.111722,
+              "final_ans": "The function that matches the described behavior is `all_implementations` located in the `src/py/reactpy/reactpy/backend/utils.py` file. \n\nIt iterates over `SUPPORTED_BACKENDS`, attempts to import each one, constructs the full module path (e.g., `reactpy.backend.fastapi`), yields the successfully imported module, and logs a debug message and continues to the next iteration if an `ImportError` occurs.\n\nANSWER: src/py/reactpy/reactpy/backend/utils.py | all_implementations",
+              "gen_ms": 7420.906063,
+              "gen_tokens": 1045,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0006862701842346817,
+              "nll": 0.41847214833633445,
+              "qid": "reactpy_n09_all_implementations",
+              "ttft_ms": 39.142133
+            }
+          ],
+          "strict_pass": 6,
+          "tokens": 55994
+        }
+      },
+      "ast_tokens": 55020,
+      "b0_raw_tokens": 974,
+      "b0_repomap_tokens": 974,
+      "file_tokens": 54782,
+      "n_ast_bricks": 49,
+      "n_file_bricks": 39,
+      "suite": "repoqa",
+      "task_id": "repoqa_reactive-python_reactpy"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7290.231643582028,
+          "asm_ms": 15141.21984,
+          "closed_think": 10,
+          "cold_prefill_ms": 15141.21984,
+          "cold_prefill_tps": 7290.231643582028,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 7269.580061777644,
+          "max_gen_tokens": 1107,
+          "mean_gen_tokens": 586.3,
+          "mean_kl": 0.0,
+          "mean_nll": 0.3378116090746887,
+          "mean_ttft_ms": 43.013508,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `_merge_string_group` in `src/black/trans.py`, which is a method of the `StringMerger` class.\n\nANSWER: src/black/trans.py | _merge_string_group",
+              "gen_ms": 4891.335382,
+              "gen_tokens": 578,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.39641273124656307,
+              "qid": "black_n00__merge_string_group",
+              "ttft_ms": 45.458412
+            },
+            {
+              "final_ans": "Based on the repository source code provided, the function that matches the behavioral description is `convert_unchanged_lines` found in `src/black/ranges.py`. \n\nThis function implements the logic to convert unformatted (unchanged) lines into `STANDALONE_COMMENT` tokens using two passes: a top-level statement visitor pass (`_TopLevelStatementsVisitor`) and a line-by-line pass (`_convert_unchanged_line_by_line`).\n\nANSWER: src/black/ranges.py | convert_unchanged_lines",
+              "gen_ms": 6599.731875,
+              "gen_tokens": 782,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.5849681990356075,
+              "qid": "black_n01_convert_unchanged_lines",
+              "ttft_ms": 44.414914
+            },
+            {
+              "final_ans": "The function described matches `make_simple_prefix` in `src/black/nodes.py`:\n\n```python\ndef make_simple_prefix(nl_count: int, form_feed: bool, empty_line: str = \"\\n\") -> str:\n    \"\"\"Generate a normalized prefix string.\"\"\"\n    if form_feed:\n        return (empty_line * (nl_count - 1)) + \"\\f\" + empty_line\n    return empty_line * nl_count\n```\n\nIt takes `nl_count` (integer), `form_feed` (boolean), and an optional `empty_line` string defaulting to `\"\\n\"`, and returns either a newline-based string or one that includes a form feed (`\\f`) character before the final newline.\n\nANSWER: src/black/nodes.py | make_simple_prefix",
+              "gen_ms": 3376.87882,
+              "gen_tokens": 395,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.2643092309901277,
+              "qid": "black_n02_make_simple_prefix",
+              "ttft_ms": 51.793028
+            },
+            {
+              "final_ans": "The function that matches the behavioral description is `run_transformer`, which is responsible for running a given transformation over a line of code. It checks if the result is short enough, and if not, recursively attempts a transformation with `Feature.FORCE_OPTIONAL_PARENTHESES` enabled to see if that yields a better result. \n\n`ANSWER: src/black/linegen.py | run_transformer`",
+              "gen_ms": 9427.237903,
+              "gen_tokens": 1107,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.524588418647267,
+              "qid": "black_n03_run_transformer",
+              "ttft_ms": 56.005326
+            },
+            {
+              "final_ans": "The function that matches the description is `is_part_of_annotation` in `src/black/nodes.py`. It takes a `Leaf` (syntax element) and returns a boolean indicating whether it is part of a type annotation, by checking if `get_annotation_type` returns a non-None value (i.e., either \"return\" or \"param\").\n\nANSWER: src/black/nodes.py | is_part_of_annotation",
+              "gen_ms": 3706.795801,
+              "gen_tokens": 436,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.20322607511838728,
+              "qid": "black_n04_is_part_of_annotation",
+              "ttft_ms": 37.696305
+            },
+            {
+              "final_ans": "The described function attempts to import `uvloop` and installs it as the event loop policy if available; on `ImportError`, it silently does nothing. This is `maybe_install_uvloop` in `src/black/concurrency.py`.\n\nANSWER: src/black/concurrency.py | maybe_install_uvloop",
+              "gen_ms": 885.651131,
+              "gen_tokens": 102,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.38856861244255775,
+              "qid": "black_n05_maybe_install_uvloop",
+              "ttft_ms": 35.801035
+            },
+            {
+              "final_ans": "Based on the provided source code, the function that matches the description is `check_stability_and_equivalence` located in `src/black/__init__.py`. This function takes the original and transformed contents as strings, the formatting configuration (`mode`), and optional `lines` to focus on, and it performs both the equivalence and stability checks by calling `assert_equivalent` and `assert_stable`.\n\nANSWER: src/black/__init__.py | check_stability_and_equivalence",
+              "gen_ms": 3892.197546,
+              "gen_tokens": 458,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.36408752334791616,
+              "qid": "black_n06_check_stability_and_equivalence",
+              "ttft_ms": 40.91576
+            },
+            {
+              "final_ans": "The function described is the `visit` method of the `Visitor` class in `src/black/nodes.py`. It acts as the main dispatch method for the lib2to3 visitor pattern: it resolves the node type to a visitor method name (using `token.tok_name` for types < 256 and `type_repr` otherwise), then either delegates to the specific `visit_<name>` method or falls back to `visit_default`, yielding results of the generic type `T`.\n\nANSWER: src/black/nodes.py | Visitor.visit",
+              "gen_ms": 6195.211754,
+              "gen_tokens": 726,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.14573924599616286,
+              "qid": "black_n07_visit",
+              "ttft_ms": 42.176793
+            },
+            {
+              "final_ans": "The description matches the `__post_init__` method of the `LineGenerator` class in `src/black/linegen.py`. It sets `self.current_line = Line(mode=self.mode)`, then binds `v = self.visit_stmt` and uses `functools.partial` to create specialized `visit_*` methods for `assert_stmt`, `if_stmt`, `while_stmt`, `for_stmt`, `try_stmt`, `except_clause`, `with_stmt`, `classdef`, `expr_stmt`, `return_stmt`, `import_from`, `del_stmt`, and conditionally `visit_guard` when `Preview.remove_redundant_guard_parens` is enabled — exactly as described.\n\nANSWER: src/black/linegen.py | LineGenerator.__post_init__",
+              "gen_ms": 4078.518642,
+              "gen_tokens": 471,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.2982780896589115,
+              "qid": "black_n08___post_init__",
+              "ttft_ms": 36.870311
+            },
+            {
+              "final_ans": "The function described is **`should_split_funcdef_with_rhs`** in **`src/black/linegen.py`**.\n\nIt matches the description precisely:\n1. **Purpose**: Its docstring states it checks whether a funcdef has a magic trailing comma in the return type, in which case the line should be split with RHS (right-hand split) to respect the comma.\n2. **Input**: Takes `line: Line` and `mode: Mode`.\n3. **Output**: Returns a `bool` (`result.magic_trailing_comma is not None`).\n4. **Procedure**: It scans the leaves of the line, tracking when it enters the return type section (after the `RARROW` token), collects the return type leaves, reconstructs a line from them using `get_leaves_inside_matching_brackets`, and then checks whether a magic trailing comma (the specific punctuation mark) exists in that section.\n\n",
+              "gen_ms": 6892.805986,
+              "gen_tokens": 808,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.2079379642633861,
+              "qid": "black_n09_should_split_funcdef_with_rhs",
+              "ttft_ms": 39.003196
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 110383
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 478902.1105404261,
+          "asm_ms": 230.4917802,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 394685.13224374934,
+          "extract_bodies_ms": 13430.600309,
+          "extract_body_tps": 8216.23735806164,
+          "extract_prefix_ms": 44.711497,
+          "max_gen_tokens": 15417,
+          "mean_gen_tokens": 4498.0,
+          "mean_kl": 0.34388783945592893,
+          "mean_nll": 0.4990713815914608,
+          "mean_ttft_ms": 49.1817899,
+          "n_bricks": 25,
+          "n_q": 10,
+          "path_exact": 4,
+          "questions": [
+            {
+              "asm_ms": 211.495628,
+              "final_ans": "Based on the behavioral description provided, the function that matches is `_merge_string_group` within the `StringMerger` class in `src/black/strings.py`. It takes a line of code and a list of string indices, validates and merges string groups, updates a dictionary with the merged strings, and reconstructs the line with comments, returning a `TResult[Line]` accordingly.\n\nANSWER: src/black/strings.py | _merge_string_group",
+              "gen_ms": 21480.375118,
+              "gen_tokens": 2462,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.22902170535562194,
+              "nll": 0.4550684434683386,
+              "qid": "black_n00__merge_string_group",
+              "ttft_ms": 51.126303
+            },
+            {
+              "asm_ms": 231.143379,
+              "final_ans": "The requested function matches the behavioral description provided, specifically modifying the input tree in place to convert unchanged lines into `STANDALONE_COMMENT` nodes across two distinct passes.\n\nANSWER: src/black/lines.py | convert_unchanged_lines",
+              "gen_ms": 7388.478293,
+              "gen_tokens": 865,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.6112513791579508,
+              "nll": 0.7249176905376872,
+              "qid": "black_n01_convert_unchanged_lines",
+              "ttft_ms": 52.73843
+            },
+            {
+              "asm_ms": 231.901341,
+              "final_ans": "The function matching the behavioral description is `make_simple_prefix`. Based on the provided source code, this function is imported from the `black.nodes` module (as seen in the `normalize_trailing_prefix` function's usage), which indicates it is defined in `src/black/nodes.py`.\n\nANSWER: src/black/nodes.py | make_simple_prefix",
+              "gen_ms": 135584.80758,
+              "gen_tokens": 15417,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.1727228901653182,
+              "nll": 0.4766592496678482,
+              "qid": "black_n02_make_simple_prefix",
+              "ttft_ms": 50.711904
+            },
+            {
+              "asm_ms": 232.99768,
+              "final_ans": "Based on the behavioral description provided, the function that matches the exact logic and purpose is `run_transformer`.\n\nHere is how it aligns with the description:\n1. **Purpose & Procedure**: The function applies a given `transform` to the line. It evaluates the result by checking if the line string remains unchanged (raising `CannotTransform` if so) and verifies if it meets structural criteria using `is_line_short_enough`. If the initial transformations don't fully satisfy the constraints (e.g., length), it clones the original line, adds a feature (like `Feature.FORCE_OPTIONAL_PARENTHESES`), and recursively attempts a secondary transformation.\n2. **Input**: It takes a `line`, a `transform` function, a `mode`, a collection of `features`, and an optional `line_str` representation. \n3. **",
+              "gen_ms": 78938.735928,
+              "gen_tokens": 9026,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.035782687149576296,
+              "nll": 0.6249587153059483,
+              "qid": "black_n03_run_transformer",
+              "ttft_ms": 54.320352
+            },
+            {
+              "asm_ms": 233.120183,
+              "final_ans": "Based on the description provided, the function that determines if a given syntax element is part of a type annotation (returning a boolean) and is imported in the provided code is `is_part_of_annotation` located in the `src/black/nodes.py` file. \n\n`ANSWER: src/black/nodes.py | is_part_of_annotation`",
+              "gen_ms": 13792.761282,
+              "gen_tokens": 1611,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.3837379389497117,
+              "nll": 0.37991247275088263,
+              "qid": "black_n04_is_part_of_annotation",
+              "ttft_ms": 46.679956
+            },
+            {
+              "asm_ms": 234.565761,
+              "final_ans": "The function described is `maybe_install_uvloop`, which attempts to import `uvloop` and install it as the default event loop, catching the `ImportError` if it's not available.\n\nANSWER: src/black/__init__.py | maybe_install_uvloop",
+              "gen_ms": 2370.872671,
+              "gen_tokens": 275,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 1.175781570414906,
+              "nll": 0.9285996542610478,
+              "qid": "black_n05_maybe_install_uvloop",
+              "ttft_ms": 44.658329
+            },
+            {
+              "asm_ms": 233.719908,
+              "final_ans": "The function that matches the described behavior is `check_stability_and_equivalence`, which performs the equivalence and stability checks on the source and destination strings.\n\nANSWER: src/black/__init__.py | check_stability_and_equivalence",
+              "gen_ms": 5085.516972,
+              "gen_tokens": 597,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.1241120065504746,
+              "nll": 0.3855216902279659,
+              "qid": "black_n06_check_stability_and_equivalence",
+              "ttft_ms": 49.137695
+            },
+            {
+              "asm_ms": 233.090228,
+              "final_ans": "The function described matches the `visit` method of the `Visitor` class, which is responsible for traversing the syntax tree and dispatching to specific `visit_*` methods based on the node type, falling back to `visit_default` if no specific method is found. It specifically checks if `node.type < 256` to use `token.tok_name` or falls back to `type_repr(node.type)`.\n\nThis function is located in the `src/black/nodes.py` file.\n\nANSWER: src/black/nodes.py | visit",
+              "gen_ms": 64667.004216,
+              "gen_tokens": 7451,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.4120041285526389,
+              "nll": 0.31783124664541795,
+              "qid": "black_n07_visit",
+              "ttft_ms": 50.228214
+            },
+            {
+              "asm_ms": 231.249209,
+              "final_ans": "Based on the behavioral description provided, the exact function that matches is the `__post_init__` method of the `LineGenerator` class.\n\nANSWER: src/black/__init__.py | __post_init__",
+              "gen_ms": 8646.838393,
+              "gen_tokens": 1003,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.2608149361918129,
+              "nll": 0.41610256623099984,
+              "qid": "black_n08___post_init__",
+              "ttft_ms": 45.541457
+            },
+            {
+              "asm_ms": 231.634485,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `should_split_funcdef_with_rhs`, which scans a line of code to identify the return type section (after the `RARROW` token) and checks if it contains a magic trailing comma (`result.magic_trailing_comma is not None`). If so, it returns a boolean indicating that the line should be split. \n\nThe exact function and file path are:\n\nANSWER: src/black/__init__.py | should_split_funcdef_with_rhs",
+              "gen_ms": 54604.873789,
+              "gen_tokens": 6273,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0336491520712782,
+              "nll": 0.2811420868184714,
+              "qid": "black_n09_should_split_funcdef_with_rhs",
+              "ttft_ms": 46.675259
+            }
+          ],
+          "strict_pass": 4,
+          "tokens": 110383
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 495466.7182331246,
+          "asm_ms": 224.12605309999998,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 371443.49439431593,
+          "extract_bodies_ms": 13748.230424,
+          "extract_body_tps": 8026.4147891619605,
+          "extract_prefix_ms": 81.166899,
+          "max_gen_tokens": 32641,
+          "mean_gen_tokens": 7807.0,
+          "mean_kl": 0.4489711562601867,
+          "mean_nll": 0.4283921224414744,
+          "mean_ttft_ms": 74.83462779999999,
+          "n_bricks": 25,
+          "n_q": 10,
+          "path_exact": 8,
+          "questions": [
+            {
+              "asm_ms": 205.789102,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `_merge_string_group` (a method of the `StringMerger` class).\n\nANSWER: src/black/trans.py | _merge_string_group",
+              "gen_ms": 7900.175679,
+              "gen_tokens": 927,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.3100469839570824,
+              "nll": 0.41804649309142555,
+              "qid": "black_n00__merge_string_group",
+              "ttft_ms": 96.327713
+            },
+            {
+              "asm_ms": 225.477123,
+              "final_ans": "The function described is `convert_unchanged_lines`, located in `src/black/ranges.py`.\n\nIt matches the description as follows:\n1.  **Purpose**: It converts unchanged lines into `STANDALONE_COMMENT` (a \"fake\" token) to preserve their original formatting, similar to `# fmt: off`.\n2.  **Input**: It takes `src_node` (a `Node` representing the source tree) and `lines` (a collection of `Tuple[int, int]` line ranges).\n3.  **Output**: It returns `None`, modifying the node tree in place.\n4.  **Procedure**: It performs a two-pass process: first using `_TopLevelStatementsVisitor` to handle entire top-level blocks efficiently, and then calling `_convert_unchanged_line_by_line` for a more granular pass on the remaining unchanged code.\n\nANSWER: src/black/ranges.py | convert_unchanged_lines",
+              "gen_ms": 32208.598832,
+              "gen_tokens": 3705,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.6897753075878515,
+              "nll": 0.6629207872548041,
+              "qid": "black_n01_convert_unchanged_lines",
+              "ttft_ms": 100.400403
+            },
+            {
+              "asm_ms": 225.474309,
+              "final_ans": "Based on the behavioral description and the provided source code, the exact function that matches the description is `make_simple_prefix`. \n\nAlthough the prompt concatenated a large block containing multiple modules, this specific function is officially defined in `src/black/nodes.py` (which contains the `Visitor` class, `whitespace`, `preceding_leaf`, and other AST-related utilities). \n\n### CONFIRMATION\nThe function `make_simple_prefix` takes the number of new lines (`nl_count`), a boolean for the form feed (`form_feed`), and an optional `empty_line` string. It conditionally constructs and returns a string composed of new lines and optionally a `\\f` (form feed) character.\n\nANSWER: src/black/nodes.py | make_simple_prefix",
+              "gen_ms": 62016.378878,
+              "gen_tokens": 7138,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.19418210970422034,
+              "nll": 0.40005279863848625,
+              "qid": "black_n02_make_simple_prefix",
+              "ttft_ms": 66.388158
+            },
+            {
+              "asm_ms": 224.51035,
+              "final_ans": "The function described is `run_transformer` found in `src/black/lines.py`. It is responsible for applying a given transformation to a line, verifying if the result meets length and structural requirements (specifically checking if it is \"short enough\"), and if not, performing a secondary transformation using the `Feature.FORCE_OPTIONAL_PARENTHESES` feature as a \"second opinion\" to find the optimal split.\n\nANSWER: src/black/lines.py | run_transformer",
+              "gen_ms": 201477.258339,
+              "gen_tokens": 22672,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.04500805906292812,
+              "nll": 0.6706457651142159,
+              "qid": "black_n03_run_transformer",
+              "ttft_ms": 105.850528
+            },
+            {
+              "asm_ms": 226.131259,
+              "final_ans": "Based on the provided repository source code and behavioral description, the exact function that matches is `is_part_of_annotation` located in `src/black/nodes.py`.\n\nANSWER: src/black/nodes.py | is_part_of_annotation",
+              "gen_ms": 14504.369394,
+              "gen_tokens": 1688,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.4182712548539699,
+              "nll": 0.3729955718837131,
+              "qid": "black_n04_is_part_of_annotation",
+              "ttft_ms": 62.172004
+            },
+            {
+              "asm_ms": 225.505735,
+              "final_ans": "The function that matches the behavioral description is `maybe_install_uvloop` in `src/black/concurrency.py`. It attempts to import `uvloop` (a high-performance event loop implementation for asyncio) and installs it as the default event loop policy if available, silently ignoring the `ImportError` if it is not.\n\nANSWER: src/black/concurrency.py | maybe_install_uvloop",
+              "gen_ms": 3342.334717,
+              "gen_tokens": 395,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 1.8322331001152485,
+              "nll": 0.5642023568670789,
+              "qid": "black_n05_maybe_install_uvloop",
+              "ttft_ms": 59.968734
+            },
+            {
+              "asm_ms": 224.825901,
+              "final_ans": "ANSWER: src/black/__init__.py | check_stability_and_equivalence",
+              "gen_ms": 3042.990782,
+              "gen_tokens": 355,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.16008426279762986,
+              "nll": 0.33664174863801866,
+              "qid": "black_n06_check_stability_and_equivalence",
+              "ttft_ms": 65.953849
+            },
+            {
+              "asm_ms": 228.232066,
+              "final_ans": "Based on the behavioral description provided, the exact function that matches is the `visit` method of the `Visitor` class. Although its full file content isn't entirely displayed in the prompt, it resides in the `src/black/nodes.py` file and serves as the core traversal logic for node visitors in Black, dynamically dispatching to specific `visit_*` methods or falling back to `visit_default`.\n\nANSWER: src/black/nodes.py | Visitor.visit",
+              "gen_ms": 12958.78368,
+              "gen_tokens": 1510,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.43876833373709945,
+              "nll": 0.25394006702559874,
+              "qid": "black_n07_visit",
+              "ttft_ms": 66.034189
+            },
+            {
+              "asm_ms": 225.366798,
+              "final_ans": "The function that matches the given behavioral description is `__post_init__` within the `LineGenerator` class, which is responsible for setting up the initial line state and configuring the visitor methods (using `partial`) for various Python statement types such as assertions, if statements, while loops, etc. \n\nAlthough the file might appear under a different header in the provided text, in the Black repository, this code resides in `src/black/linegen.py`.\n\nANSWER: src/black/linegen.py | __post_init__",
+              "gen_ms": 61165.972507,
+              "gen_tokens": 7039,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.3790394362557774,
+              "nll": 0.330498324478292,
+              "qid": "black_n08___post_init__",
+              "ttft_ms": 61.998094
+            },
+            {
+              "asm_ms": 229.947888,
+              "final_ans": "The function that matches the behavioral description is `should_split_funcdef_with_rhs`. It is designed to determine if a function definition line should be split (specifically using a right-hand-side split) by checking for a \"magic trailing comma\" (the specific punctuation mark) within the function's return type annotation. It iterates through the line's leaves to isolate the return type section (following the `->` token) and returns `True` if a trailing comma is found there.\n\nANSWER: src/black/ranges.py | should_split_funcdef_with_rhs",
+              "gen_ms": 292780.786766,
+              "gen_tokens": 32641,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.022302714530059897,
+              "nll": 0.2739773114231107,
+              "qid": "black_n09_should_split_funcdef_with_rhs",
+              "ttft_ms": 63.252606
+            }
+          ],
+          "strict_pass": 8,
+          "tokens": 111047
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 449354.8372386988,
+          "asm_ms": 249.0771006,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 374800.17024307523,
+          "extract_bodies_ms": 14728.962808,
+          "extract_body_tps": 7551.5161148745565,
+          "extract_prefix_ms": 80.862907,
+          "max_gen_tokens": 13273,
+          "mean_gen_tokens": 3208.3,
+          "mean_kl": 0.25890992384098116,
+          "mean_nll": 0.47588807524124477,
+          "mean_ttft_ms": 49.546029499999996,
+          "n_bricks": 59,
+          "n_q": 10,
+          "path_exact": 9,
+          "questions": [
+            {
+              "asm_ms": 233.880061,
+              "final_ans": "The described function perfectly matches the `_merge_string_group` method found in the `src/black/trans.py` file. It iterates over the provided string indices, validates if each string group can be merged using `_validate_msg`, merges valid groups via `_merge_one_string_group`, returns an error if no groups could be merged, and constructs the resulting new line.\n\nANSWER: src/black/trans.py | _merge_string_group",
+              "gen_ms": 18859.332268,
+              "gen_tokens": 2161,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.19520316805327861,
+              "nll": 0.5191943608628348,
+              "qid": "black_n00__merge_string_group",
+              "ttft_ms": 51.334726
+            },
+            {
+              "asm_ms": 249.245018,
+              "final_ans": "The function described matches the `convert_unchanged_lines` function, which takes a parsed source node and a collection of line ranges, converting unchanged lines into `STANDALONE_COMMENT` nodes in two passes (first for top-level statements, then for individual unwrapped lines).\n\nANSWER: src/black/lines.py | convert_unchanged_lines",
+              "gen_ms": 69378.789039,
+              "gen_tokens": 7995,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.21693798652049134,
+              "nll": 0.6867566915408782,
+              "qid": "black_n01_convert_unchanged_lines",
+              "ttft_ms": 53.392798
+            },
+            {
+              "asm_ms": 249.904643,
+              "final_ans": "Based on the provided behavioral description and the AST of Black's codebase, the function that matches this description is `make_simple_prefix`.\n\nIt takes three parameters: `nl_count` (integer for the number of newlines), `form_feed` (boolean for whether a form feed should be included), and `empty_line` (a string defaulting to `\"\\n\"`). If `form_feed` is True, it formats the string as `empty_line * (nl_count - 1) + \"\\f\" + empty_line`. Otherwise, it simply returns `empty_line * nl_count`. \n\nThis function is typically found in the `black.nodes` module and imported by other modules (such as `src/black/lines.py`) for handling prefix newlines during formatting.\n\nANSWER: src/black/nodes.py | make_simple_prefix",
+              "gen_ms": 116465.52742,
+              "gen_tokens": 13273,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.14013332324828215,
+              "nll": 0.4337544630748414,
+              "qid": "black_n02_make_simple_prefix",
+              "ttft_ms": 51.340455
+            },
+            {
+              "asm_ms": 253.06439,
+              "final_ans": "The exact function matching the provided description is `run_transformer`.\n\nANSWER: src/black/linegen.py | run_transformer",
+              "gen_ms": 2513.768688,
+              "gen_tokens": 293,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.03493113850850292,
+              "nll": 0.7561650823601743,
+              "qid": "black_n03_run_transformer",
+              "ttft_ms": 54.910093
+            },
+            {
+              "asm_ms": 250.192082,
+              "final_ans": "The function that matches the behavioral description is `is_part_of_annotation` in `src/black/nodes.py`, which delegates the check to `get_annotation_type` and returns `True` if the element is part of a return type or parameter type annotation.\n\nANSWER: src/black/nodes.py | is_part_of_annotation",
+              "gen_ms": 5102.754675,
+              "gen_tokens": 598,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.32460054793605525,
+              "nll": 0.3884546438133895,
+              "qid": "black_n04_is_part_of_annotation",
+              "ttft_ms": 46.446939
+            },
+            {
+              "asm_ms": 250.962322,
+              "final_ans": "Based on the provided repository context and AST map, the function that matches the behavioral description is `maybe_install_uvloop`. It attempts to import the `uvloop` package to use it as the event loop for performance improvements, falling back to the default if it's not installed.\n\nANSWER: src/black/concurrency.py | maybe_install_uvloop",
+              "gen_ms": 11979.842914,
+              "gen_tokens": 1379,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 1.1364830362881546,
+              "nll": 0.6793969229650068,
+              "qid": "black_n05_maybe_install_uvloop",
+              "ttft_ms": 44.934421
+            },
+            {
+              "asm_ms": 249.892314,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `check_stability_and_equivalence`, which performs stability and equivalence checks on the original and reformatted contents. \n\nANSWER: src/black/__init__.py | check_stability_and_equivalence",
+              "gen_ms": 11902.911165,
+              "gen_tokens": 1369,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.13349666276901537,
+              "nll": 0.34448416548492783,
+              "qid": "black_n06_check_stability_and_equivalence",
+              "ttft_ms": 49.441249
+            },
+            {
+              "asm_ms": 251.254157,
+              "final_ans": "Based on the behavioral description and the AST imports, the function that perfectly matches this description is the `visit` method of the `Visitor` class, which is defined in `src/black/nodes.py`. \n\nThis method determines the node's type (using `token.tok_name` if the type is `< 256`, otherwise casting to a string representation), constructs the expected `visit_` method name, and uses `getattr` to invoke it. If the specific method isn't found, it falls back to `visit_default`.\n\nANSWER: src/black/nodes.py | Visitor.visit",
+              "gen_ms": 31509.164432,
+              "gen_tokens": 3633,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.21372511047970666,
+              "nll": 0.3287027788943976,
+              "qid": "black_n07_visit",
+              "ttft_ms": 50.716613
+            },
+            {
+              "asm_ms": 250.774492,
+              "final_ans": "The description corresponds to the `__post_init__` method of the `LineGenerator` class in Black. This method initializes the current line state and assigns partial functions from `visit_stmt` to various visitor methods (e.g., `visit_assert_stmt`, `visit_if_stmt`, `visit_for_stmt`, etc.) to handle specific statement types properly according to the formatting mode.\n\nANSWER: src/black/linegen.py | __post_init__",
+              "gen_ms": 6307.671899,
+              "gen_tokens": 729,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.16767729257142427,
+              "nll": 0.36098119041999,
+              "qid": "black_n08___post_init__",
+              "ttft_ms": 45.683309
+            },
+            {
+              "asm_ms": 251.601527,
+              "final_ans": "The described function is `should_split_funcdef_with_rhs` which examines the return type of a function definition for a magic trailing comma to determine if it should be split using the right-hand side (RHS) strategy.\n\nANSWER: src/black/linegen.py | should_split_funcdef_with_rhs",
+              "gen_ms": 5660.013155,
+              "gen_tokens": 653,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.025910972034900604,
+              "nll": 0.2609904529960078,
+              "qid": "black_n09_should_split_funcdef_with_rhs",
+              "ttft_ms": 47.259692
+            }
+          ],
+          "strict_pass": 9,
+          "tokens": 111924
+        }
+      },
+      "ast_tokens": 111226,
+      "b0_raw_tokens": 698,
+      "b0_repomap_tokens": 698,
+      "file_tokens": 110349,
+      "n_ast_bricks": 58,
+      "n_file_bricks": 24,
+      "suite": "repoqa",
+      "task_id": "repoqa_psf_black"
+    }
+  ],
+  "temp": 1.0,
+  "top_p": 0.949999988079071
+}

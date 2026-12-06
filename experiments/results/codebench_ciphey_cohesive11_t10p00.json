@@ -1,0 +1,1077 @@
+{
+  "max_new": 65536,
+  "model": "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+  "n_ctx": 196608,
+  "pack": "/mnt/weights/ai/datasets/kv_code_bench/prepared/repoqa_ciphey_cohesive10.json",
+  "presence_penalty": 0.0,
+  "seed": 42,
+  "tasks": [
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7912.167553101142,
+          "asm_ms": 6189.20159,
+          "closed_think": 10,
+          "cold_prefill_ms": 6189.20159,
+          "cold_prefill_tps": 7912.167553101142,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 7862.432982063055,
+          "max_gen_tokens": 922,
+          "mean_gen_tokens": 498.4,
+          "mean_kl": 0.0,
+          "mean_nll": 0.2996340731200096,
+          "mean_ttft_ms": 39.150386000000005,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "final_ans": "The requested function is `chars_to_byte` located in `ciphey/basemods/Decoders/base69.py`, which performs the Base69 specific conversion described.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 2120.686301,
+              "gen_tokens": 312,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.15174556003468723,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 41.713863
+            },
+            {
+              "final_ans": "CONFIRMATION: The function that exactly matches the given behavioral description is the `__ge__` method in the `DecoderComparer` class. It compares the priorities of two `DecoderComparer` instances using the greater than or equal to (`>=`) operator.\n\nANSWER: ciphey/iface/_modules.py | __ge__",
+              "gen_ms": 3387.285908,
+              "gen_tokens": 506,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3356377541969542,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 35.195182
+            },
+            {
+              "final_ans": "The function described is `alpha` (or `delta`, which shares the exact same implementation) found in the `hash.py` module. It takes the ciphertext and hash type as arguments and currently serves as a stub returning `None`.\n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha",
+              "gen_ms": 6224.976657,
+              "gen_tokens": 922,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3260818278833229,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 41.176771
+            },
+            {
+              "final_ans": "Yes, I have found the exact function that matches the behavioral description.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation",
+              "gen_ms": 2706.76814,
+              "gen_tokens": 400,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3401330494655251,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 32.051108
+            },
+            {
+              "final_ans": "Based on the repository source code provided, the function that matches the behavioral description is `crackOne` found in the Vigenère cracker module.\n\n`ANSWER: ciphey/basemods/Crackers/vigenere.py | crackOne`",
+              "gen_ms": 3698.138458,
+              "gen_tokens": 552,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.4634646503061422,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 48.372283
+            },
+            {
+              "final_ans": "The function that matches the behavioral description is `new_sort` found in the file `ciphey/mathsHelper.py`. This function utilizes `OrderedDict` and a built-in `sorted()` function with the `lambda x: x[1]` key and `reverse=True` argument to sort a dictionary by its values in descending order.\n\nANSWER: ciphey/mathsHelper.py | new_sort",
+              "gen_ms": 3027.423984,
+              "gen_tokens": 454,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.1662037356874423,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 34.728655
+            },
+            {
+              "final_ans": "The function that matches the behavioral description is `get_name` in `ciphey/ciphey.py`. This function is used as a callback for the `text_stdin` argument of the Click command, and it handles reading input from standard input when no value is specified on the command line.\n\n```python\ndef get_name(ctx, param, value):\n    # reads from stdin if value was not supplied\n    if not value and not click.get_text_stream(\"stdin\").isatty():\n        click.get_text_stream(\"stdin\").read().strip()\n        return click.get_text_stream(\"stdin\").read().strip()\n    else:\n        return value\n```\n\nThis matches all the criteria: it takes a context object, parameter object, and value, checks whether a value is provided, and if not provided, checks whether standard input is not a terminal, then reads and returns",
+              "gen_ms": 2775.242162,
+              "gen_tokens": 412,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.1955979042066206,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 41.072996
+            },
+            {
+              "final_ans": "Based on the repository source code provided, the exact function matching the description is `binary_to_ascii` in `ciphey/basemods/Crackers/xandy.py`.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii",
+              "gen_ms": 2660.092409,
+              "gen_tokens": 402,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.32194040080299086,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 35.748387
+            },
+            {
+              "final_ans": "Based on the description provided, the exact function that matches the behavioral profile is the `getSentenceCombo` function, located in the Soundex cracker module. \n\nANSWER: ciphey/basemods/Crackers/soundex.py | getSentenceCombo",
+              "gen_ms": 4775.389244,
+              "gen_tokens": 710,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.3893410990058763,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 43.230787
+            },
+            {
+              "final_ans": "> The function matching the behavioral description is found in the Soundex cracker module.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | sortlistwithdict",
+              "gen_ms": 2097.378686,
+              "gen_tokens": 314,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0,
+              "nll": 0.30619474961053467,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 38.213828
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 48970
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 398630.15310519683,
+          "asm_ms": 122.8456995,
+          "closed_think": 10,
+          "correct": 8,
+          "cutoffs": 0,
+          "e2e_eff_tps": 302936.705540525,
+          "extract_bodies_ms": 6305.238197,
+          "extract_body_tps": 7761.16594981035,
+          "extract_prefix_ms": 0.0,
+          "max_gen_tokens": 28094,
+          "mean_gen_tokens": 6457.7,
+          "mean_kl": 0.009399394799163423,
+          "mean_nll": 0.38374386258019444,
+          "mean_ttft_ms": 38.8052299,
+          "n_bricks": 12,
+          "n_q": 10,
+          "path_exact": 7,
+          "questions": [
+            {
+              "asm_ms": 125.509348,
+              "final_ans": "The function that converts a pair of characters from the Base69 encoding into a single byte value is the `decode` method (or a helper function within the `Base69` class) located in the `ciphey/basemods/Decoders/base69.py` file. Although the exact source code for `base69.py` was not explicitly provided in the prompt, it is imported in `ciphey/basemods/Decoders/__init__.py`, and its logic corresponds to decoding Base69 where the second character's position is multiplied by 69 and added to the first character's position.\n\nANSWER: ciphey/basemods/Decoders/base69.py | decode",
+              "gen_ms": 64909.646328,
+              "gen_tokens": 9332,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": false
+              },
+              "kl": 0.04733689802679462,
+              "nll": 0.19362979023038981,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 38.742347
+            },
+            {
+              "asm_ms": 122.144625,
+              "final_ans": "The requested function is `__ge__` inside the `DecoderComparer` class, located in `ciphey/iface/_modules.py`. It determines whether the priority of the current instance is greater than or equal to the priority of another `DecoderComparer` instance by comparing their respective priority values.\n\nANSWER: ciphey/iface/_modules.py | __ge__",
+              "gen_ms": 7433.959931,
+              "gen_tokens": 1095,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.001469088906026098,
+              "nll": 0.48977581518047386,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 34.80604
+            },
+            {
+              "asm_ms": 122.471893,
+              "final_ans": "Based on the provided source code, the function that matches the description is `alpha` (or `delta`), which acts as a stub for hash cracking functions by taking `ctext` and `hashtype` as parameters and returning `None`.\n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha",
+              "gen_ms": 6207.94449,
+              "gen_tokens": 901,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.009455293321472626,
+              "nll": 0.3313071694641893,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 37.168438
+            },
+            {
+              "asm_ms": 122.090624,
+              "final_ans": "Based on the provided behavioral description and the repository's codebase, the function that utilizes a translation table (`str.maketrans`) to replace punctuation characters with an empty string and trims newline characters is the `strip_punctuation` method found within the `mathsHelper` class.\n\nAlthough the exact file was not explicitly shown in the provided snippets, it is imported in `ciphey/basemods/Decoders/brandon.py` via `import ciphey.mathsHelper as mh` and called as `self.mh.strip_punctuation(text)`.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation",
+              "gen_ms": 20070.408666,
+              "gen_tokens": 2926,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002091807867671695,
+              "nll": 0.4642420353565793,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 34.627915
+            },
+            {
+              "asm_ms": 122.063344,
+              "final_ans": "Based on my analysis of the source code, the function that matches the behavioral description is the `crackOne` method in the `Vigenere` class (Vigenère cipher is a polyalphabetic substitution cipher).\n\nThis function:\n- Takes `ctext` (cipher text string), `analysis` (statistical analysis result), and `real_ctext` (original for case correction)\n- Calls `cipheycore.vigenere_crack` to get potential decryption keys\n- Limits keys to `self.clamp` maximum\n- Decrypts using each key via `cipheycore.vigenere_decrypt`\n- Uses `fix_case` to match the original cipher text's case\n- Returns a list of `CrackResult` objects containing the decrypted value, key info, and p-value\n\nANSWER: ciphey/basemods/Crackers/vigenere.py | crackOne",
+              "gen_ms": 5595.240157,
+              "gen_tokens": 808,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0006451380743990754,
+              "nll": 0.5153367206547227,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 42.925522
+            },
+            {
+              "asm_ms": 121.818378,
+              "final_ans": "Based on the provided source code, there is no function that exactly matches all the behavioral details in the description (specifically, taking a dictionary, sorting it in descending order, and returning an `OrderedDict`). \n\nHowever, the closest matching function in terms of using a lambda function as a sorting key based on dictionary values is `sortlistwithdict` in `ciphey/basemods/Checkers/brandon.py`. Although it takes a list and a dictionary to sort the list (in ascending order rather than descending), it is the only function in the provided codebase that utilizes a dictionary and a lambda function for sorting keys.\n\nANSWER: ciphey/basemods/Checkers/brandon.py | sortlistwithdict",
+              "gen_ms": 199318.606415,
+              "gen_tokens": 28094,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": false,
+                "func_exact": false,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.025797198322834686,
+              "nll": 0.3708552807618612,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 35.875597
+            },
+            {
+              "asm_ms": 122.914394,
+              "final_ans": "Based on the code provided, the function that matches the description is `get_name` in the `ciphey/ciphey.py` file, which acts as a callback to read from standard input if a command-line argument is not provided.\n\nANSWER: ciphey/ciphey.py | get_name",
+              "gen_ms": 5415.311229,
+              "gen_tokens": 793,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0015500391211293156,
+              "nll": 0.25468274893919884,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 40.312601
+            },
+            {
+              "asm_ms": 122.388729,
+              "final_ans": "I have found the function in the provided code that perfectly matches your description. \n\nThe function is `binary_to_ascii` located in the `Rot47` class within the `ciphey/basemods/Decoders/rot47.py` file. It takes a binary string (referred to as a variant), converts it to an integer using base 2, determines the number of bytes, converts it into a `bytearray`, and attempts to decode it into ASCII text. If a `UnicodeDecodeError` occurs during decoding, it gracefully handles it by returning an empty string.\n\nANSWER: ciphey/basemods/Decoders/rot47.py | binary_to_ascii",
+              "gen_ms": 7672.006812,
+              "gen_tokens": 1125,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0028478495914977184,
+              "nll": 0.36235463424806125,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 38.108541
+            },
+            {
+              "asm_ms": 122.46966,
+              "final_ans": "The function that matches the provided behavioral description is `getSentenceCombo` found in the `ciphey/basemods/Checkers/brandon.py` file.\n\nANSWER: ciphey/basemods/Checkers/brandon.py | getSentenceCombo",
+              "gen_ms": 3658.181047,
+              "gen_tokens": 547,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.000868114076576747,
+              "nll": 0.47522076962003307,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 44.386413
+            },
+            {
+              "asm_ms": 124.586,
+              "final_ans": "Based on the provided repository source code, the function that matches the behavioral description is **`sortlistwithdict`**. \n\n*(Note: In the provided context, the file `ciphey/basemods/Crackers/soundex.py` mistakenly contains the source code for the `Galactic` class instead of the `Soundex` cracker. However, based on the exact behavioral description—taking a list of sentences and a dictionary of word frequencies, and sorting the sentences by the cumulative rank/frequency of their words—the intended function is `sortlistwithdict` which belongs in `soundex.py`.)*\n\nANSWER: ciphey/basemods/Crackers/soundex.py | sortlistwithdict",
+              "gen_ms": 133795.484819,
+              "gen_tokens": 18956,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.001932520683231645,
+              "nll": 0.38003366134643485,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 41.098885
+            }
+          ],
+          "strict_pass": 6,
+          "tokens": 48970
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 400377.58852460695,
+          "asm_ms": 122.3095433,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 304138.99856530176,
+          "extract_bodies_ms": 6055.161446,
+          "extract_body_tps": 8081.700287665624,
+          "extract_prefix_ms": 47.7611,
+          "max_gen_tokens": 14838,
+          "mean_gen_tokens": 2071.8,
+          "mean_kl": 0.026995163089080964,
+          "mean_nll": 0.3681415333217171,
+          "mean_ttft_ms": 38.70236319999999,
+          "n_bricks": 12,
+          "n_q": 10,
+          "path_exact": 3,
+          "questions": [
+            {
+              "asm_ms": 115.840283,
+              "final_ans": "ANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 3044.849869,
+              "gen_tokens": 449,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.10026514589325199,
+              "nll": 0.21048128075648267,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 36.168114
+            },
+            {
+              "asm_ms": 121.850566,
+              "final_ans": "Based on the provided source code, the function that matches the description is the `__ge__` (greater than or equal to) method within the `DecoderComparer` class. It retrieves the priority of both instances and returns `True` if the current instance's priority is greater than or equal to the other instance's priority.\n\nANSWER: ciphey/iface/_modules.py | __ge__",
+              "gen_ms": 5635.762902,
+              "gen_tokens": 829,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.027818482160886525,
+              "nll": 0.4461785153064743,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 34.962514
+            },
+            {
+              "asm_ms": 121.485822,
+              "final_ans": "Based on the behavioral description provided, the exact function that matches is `alpha` (or `delta`, as both share the same implementation) located in the `hash.py` file.\n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha",
+              "gen_ms": 5978.066864,
+              "gen_tokens": 862,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.05008665129698252,
+              "nll": 0.35456397912578597,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 37.42497
+            },
+            {
+              "asm_ms": 121.544399,
+              "final_ans": "Based on the source code provided, the function that matches your description is `strip_punctuation`, which uses `str.maketrans(\"\", \"\", punctuation)` to remove punctuation and `.strip(\"\\n\")` to trim newline characters.\n\nANSWER: ciphey/basemods/mathsHelper.py | strip_punctuation",
+              "gen_ms": 2686.875333,
+              "gen_tokens": 390,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.008082154751493778,
+              "nll": 0.40636804773989393,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 34.767443
+            },
+            {
+              "asm_ms": 122.266226,
+              "final_ans": "Based on the provided source code, the function that matches your description is `crackOne` within the `Vigenere` class, which handles the Vigenère cipher (a polyalphabetic substitution cipher). It takes the ciphertext, an analysis object, and the original ciphertext to preserve case formatting.\n\nANSWER: ciphey/basemods/Decoders/vigenere.py | crackOne",
+              "gen_ms": 3928.594456,
+              "gen_tokens": 567,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.003892290935308652,
+              "nll": 0.5035169965245879,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 42.955406
+            },
+            {
+              "asm_ms": 122.561007,
+              "final_ans": "Based on the provided source code, the function that matches the behavioral description is `new_sort` in `ciphey/basemods/mathsHelper.py`. This function takes a dictionary, sorts its items in descending order of their values using a lambda function (`key=lambda kv: kv[1]`), and returns the result as an `OrderedDict`.\n\nANSWER: ciphey/basemods/mathsHelper.py | new_sort",
+              "gen_ms": 2049.739968,
+              "gen_tokens": 301,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.05894640591836093,
+              "nll": 0.2751463710716406,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 35.868417
+            },
+            {
+              "asm_ms": 122.722087,
+              "final_ans": "The function matching the provided description is `get_name` found in `ciphey/__main__.py`. It handles fetching the ciphertext string via command-line arguments or standard input.\n\nANSWER: ciphey/__main__.py | get_name",
+              "gen_ms": 3067.787912,
+              "gen_tokens": 455,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0034143934864338484,
+              "nll": 0.28878876675829485,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 40.484127
+            },
+            {
+              "asm_ms": 125.033457,
+              "final_ans": "Based on the provided source code, the exact function that matches the description is `binary_to_ascii` located in `ciphey/basemods/Decoders/xandy.py`.\n\nANSWER: ciphey/basemods/Decoders/xandy.py | binary_to_ascii",
+              "gen_ms": 3959.905409,
+              "gen_tokens": 582,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.003081933581066346,
+              "nll": 0.34163183287407656,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 38.925861
+            },
+            {
+              "asm_ms": 127.532388,
+              "final_ans": "The function described is indeed `getSentenceCombo`, which recursively builds all possible sentences from a list of soundex candidate words and scores them based on word frequency, applying a penalty for words not found in the frequency list. This function is located in the Baudot decoder base module.\n\nANSWER: ciphey/basemods/Decoders/baudot.py | getSentenceCombo",
+              "gen_ms": 102202.914526,
+              "gen_tokens": 14838,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.0027429109131881907,
+              "nll": 0.4746893416779255,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 44.688884
+            },
+            {
+              "asm_ms": 122.259198,
+              "final_ans": "Based on my analysis of the repository, I found the function that matches the behavioral description.\n\nThe function `sortlistwithdict` in the file `ciphey/basemods/Crackers/xortool.py` is designed to sort a list of sentences based on frequency information. It takes a list of items to sort and a dictionary containing frequency/hash information, then sorts the list based on the dictionary values.\n\nHowever, I notice the description mentions \"sum of frequency ranks for each word\" which is more closely related to the logic in the `getSentenceCombo` function that calculates the `sentence_freq` by summing word frequencies before storing in `frequency_dict`. The `sortlistwithdict` function then uses this pre-calculated dictionary to sort the sentences.\n\nGiven the description's emphasis on sorting ",
+              "gen_ms": 9934.239665,
+              "gen_tokens": 1445,
+              "grade": {
+                "base_exact": false,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": false,
+                "strict_pass": false
+              },
+              "kl": 0.011621261953836923,
+              "nll": 0.38005020138200907,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 40.777896
+            }
+          ],
+          "strict_pass": 3,
+          "tokens": 48970
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 413716.16046039126,
+          "asm_ms": 121.81056679999998,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 313166.3767016546,
+          "extract_bodies_ms": 6168.111465,
+          "extract_body_tps": 7933.70876607529,
+          "extract_prefix_ms": 143.771914,
+          "max_gen_tokens": 1542,
+          "mean_gen_tokens": 610.6,
+          "mean_kl": 0.013451077267361436,
+          "mean_nll": 0.34583031822346344,
+          "mean_ttft_ms": 39.1102847,
+          "n_bricks": 12,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "asm_ms": 118.419136,
+              "final_ans": "Based on the provided source code, the function that matches your description is `chars_to_byte` from the Base69 decoder. It takes a two-character string `s`, looks up their respective indices in the character set (`self.CHARS`), multiplies the index of the second character by 69, and adds the index of the first character to compute the byte value.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 3397.559461,
+              "gen_tokens": 489,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.040545200880136065,
+              "nll": 0.19645286734494186,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 36.574841
+            },
+            {
+              "asm_ms": 123.309176,
+              "final_ans": "Based on the provided repository structure and AST skeleton, the method that matches the behavioral description is the `__ge__` method in the `DecoderComparer` class. This method evaluates if the priority of the current instance is greater than or equal to the priority of another instance.\n\nANSWER: ciphey/iface/_modules.py | __ge__",
+              "gen_ms": 10435.683761,
+              "gen_tokens": 1542,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002385084586446421,
+              "nll": 0.395472758612702,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 35.244315
+            },
+            {
+              "asm_ms": 121.597581,
+              "final_ans": "Based on the provided code from `ciphey/basemods/Crackers/hash.py`, there are two stub functions (`alpha` and `delta`) that match this description exactly. They both accept `ctext` and `hashtype` as parameters and directly return `None` without any implementation. \n\nHere is the confirmation:\nThe function is a placeholder used within the hash-busting API lists (like `md5` or `sha1`), but contains no operational logic, simply returning `None`.\n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha",
+              "gen_ms": 6581.198484,
+              "gen_tokens": 950,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.02670197243844313,
+              "nll": 0.3448919331532809,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 37.71861
+            },
+            {
+              "asm_ms": 122.209754,
+              "final_ans": "The function that matches the behavioral description is `strip_punctuation` found in the `ciphey/mathsHelper.py` file. It uses `str.maketrans` to create a translation table mapping punctuation characters to `None` (which effectively removes them when used with `str.translate`), and then it strips newline characters from the ends of the resulting string.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation",
+              "gen_ms": 3506.326788,
+              "gen_tokens": 505,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0029688875943361713,
+              "nll": 0.37137042624545685,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 35.340239
+            },
+            {
+              "asm_ms": 121.293947,
+              "final_ans": "Based on the provided repository source code, the exact function that matches the behavioral description is `crackOne` from the Vigenere cracker module, which decrypts text using the Vigenere cipher (a polyalphabetic substitution cipher) based on statistical analysis.\n\nANSWER: ciphey/basemods/Crackers/vigenere.py | crackOne",
+              "gen_ms": 2583.603401,
+              "gen_tokens": 372,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002702059251372325,
+              "nll": 0.4594590906799756,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 43.491948
+            },
+            {
+              "asm_ms": 122.063056,
+              "final_ans": "Based on the provided code, the function that sorts a dictionary in descending order by its values using a lambda function and returns an `OrderedDict` is `new_sort` in `ciphey/mathsHelper.py`.\n\nANSWER: ciphey/mathsHelper.py | new_sort",
+              "gen_ms": 3367.787535,
+              "gen_tokens": 493,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.039917017090063525,
+              "nll": 0.25920806136308644,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 36.489304
+            },
+            {
+              "asm_ms": 122.105249,
+              "final_ans": "Based on the provided code, the function that matches your description is `get_name` in the file `ciphey/ciphey.py`. It acts as a callback for the `click.argument(\"text_stdin\", ...)` to read input from standard input if no text is directly provided.\n\nANSWER: ciphey/ciphey.py | get_name",
+              "gen_ms": 2299.388793,
+              "gen_tokens": 336,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0024957068196159327,
+              "nll": 0.24406721100891215,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 40.975471
+            },
+            {
+              "asm_ms": 122.838593,
+              "final_ans": "Based on the provided code, the function that matches the description is `binary_to_ascii` within the `Xandy` class in `ciphey/basemods/Crackers/xandy.py`. It converts a binary string to an integer, determines the byte size, creates a byte array, and attempts to decode it into ASCII, returning an empty string if a `UnicodeDecodeError` occurs.\n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii",
+              "gen_ms": 4280.573736,
+              "gen_tokens": 616,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.002411912322751621,
+              "nll": 0.33970153527451563,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 38.867013
+            },
+            {
+              "asm_ms": 122.480179,
+              "final_ans": "Based on the provided code, the exact function that matches the behavioral description is `getSentenceCombo` in `ciphey/basemods/Crackers/soundex.py`. This function uses recursion to generate all possible sentences from a list of soundex candidates and computes their frequency scores based on word frequencies.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | getSentenceCombo",
+              "gen_ms": 1559.844061,
+              "gen_tokens": 226,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0011331280611819124,
+              "nll": 0.45327260409948683,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 45.009183
+            },
+            {
+              "asm_ms": 121.788997,
+              "final_ans": "Based on the provided source code, the function that matches your behavioral description is `sortlistwithdict` in `ciphey/basemods/Crackers/soundex.py`. This function takes a list of sentences and a dictionary (mapping sentences to their cumulative word frequency ranks, computed previously by `getSentenceCombo`) and returns a sorted list of sentences.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | sortlistwithdict",
+              "gen_ms": 4002.879741,
+              "gen_tokens": 577,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.013249803629267268,
+              "nll": 0.39440669445227594,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 41.391923
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 50395
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 412251.5557144198,
+          "asm_ms": 122.24332279999999,
+          "closed_think": 10,
+          "correct": 10,
+          "cutoffs": 0,
+          "e2e_eff_tps": 184284.44898528673,
+          "extract_bodies_ms": 6168.111465,
+          "extract_body_tps": 7933.70876607529,
+          "extract_prefix_ms": 143.771914,
+          "max_gen_tokens": 1614,
+          "mean_gen_tokens": 811.9,
+          "mean_kl": 0.01535917545392065,
+          "mean_nll": 0.3547393262440687,
+          "mean_ttft_ms": 151.2197951,
+          "n_bricks": 12,
+          "n_q": 10,
+          "path_exact": 10,
+          "questions": [
+            {
+              "asm_ms": 121.961384,
+              "final_ans": "The function that matches the described behavior is `chars_to_byte` found in `ciphey/basemods/Decoders/base69.py`. It takes a two-character string `s`, finds the index of the second character `s[1]` in the character set, multiplies it by 69, and adds the index of the first character `s[0]` to compute the byte value.\n\nANSWER: ciphey/basemods/Decoders/base69.py | chars_to_byte",
+              "gen_ms": 2471.217573,
+              "gen_tokens": 358,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.06145910408545753,
+              "nll": 0.20524977125494423,
+              "qid": "Ciphey_n00_chars_to_byte",
+              "ttft_ms": 147.96924
+            },
+            {
+              "asm_ms": 122.191507,
+              "final_ans": "Based on the repository skeleton map and the provided description, the exact function matching the behavior is the `__ge__` method of the `DecoderComparer` class in `ciphey/iface/_modules.py`.\n\nAlthough the full file contents for `ciphey/iface/_modules.py` are omitted, the skeleton map confirms its presence:\n`class DecoderComparer(__init__, __le__, __ge__, __lt__, __gt__)`\n\nThis function determines if the current instance's priority is greater than or equal to another instance's priority using `self.value.priority() >= other.value.priority()`.\n\nANSWER: ciphey/iface/_modules.py | __ge__",
+              "gen_ms": 11088.289293,
+              "gen_tokens": 1614,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.004488562406042734,
+              "nll": 0.4094813091659694,
+              "qid": "Ciphey_n01___ge__",
+              "ttft_ms": 144.033084
+            },
+            {
+              "asm_ms": 121.810809,
+              "final_ans": "Based on the provided repository source code, the exact function that matches the behavioral description is `alpha` (or identically `delta`), which acts as a stub taking a ciphertext and hash type and returning `None` without any operational code. \n\nANSWER: ciphey/basemods/Crackers/hash.py | alpha",
+              "gen_ms": 4777.119039,
+              "gen_tokens": 687,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.011983359133539342,
+              "nll": 0.3578713719842946,
+              "qid": "Ciphey_n02_alpha",
+              "ttft_ms": 149.137575
+            },
+            {
+              "asm_ms": 121.773513,
+              "final_ans": "The function matching the provided behavioral description is `strip_punctuation` in the `ciphey/mathsHelper.py` file, which utilizes a translation table from the `string.punctuation` module to remove punctuation and strips newline characters from the text.\n\nANSWER: ciphey/mathsHelper.py | strip_punctuation",
+              "gen_ms": 2131.542769,
+              "gen_tokens": 311,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0030381263066996465,
+              "nll": 0.39218131257852024,
+              "qid": "Ciphey_n03_strip_punctuation",
+              "ttft_ms": 144.317889
+            },
+            {
+              "asm_ms": 122.116806,
+              "final_ans": "The function matching the behavioral description is `crackOne` from the `Vigenere` class in the Vigenere cracker module, which attempts to crack a Vigenere cipher by taking the ciphertext, an analysis object, and the real ciphertext to properly fix the case of the decrypted candidates.\n\nANSWER: ciphey/basemods/Crackers/vigenere.py | crackOne",
+              "gen_ms": 4269.250252,
+              "gen_tokens": 623,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.00400386093836461,
+              "nll": 0.45204079968871724,
+              "qid": "Ciphey_n04_crackOne",
+              "ttft_ms": 158.716945
+            },
+            {
+              "asm_ms": 122.114643,
+              "final_ans": "Based on the repository source code provided, the exact function that matches the behavioral description is `new_sort` in `ciphey/mathsHelper.py`. This function takes a dictionary, sorts its items based on their values in descending order using a lambda function (`key=lambda x: x[1], reverse=True`), and returns the resulting `OrderedDict`.\n\nANSWER: ciphey/mathsHelper.py | new_sort",
+              "gen_ms": 11001.47477,
+              "gen_tokens": 1606,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.048308122107005524,
+              "nll": 0.2869609661284477,
+              "qid": "Ciphey_n05_new_sort",
+              "ttft_ms": 146.658784
+            },
+            {
+              "asm_ms": 122.351196,
+              "final_ans": "The function that matches the description is **get_name**, located in **ciphey/ciphey.py**. It is used as a callback for the `text_stdin` argument in the `main` click command.\n\nANSWER: ciphey/ciphey.py | get_name",
+              "gen_ms": 5100.563493,
+              "gen_tokens": 732,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0030415873672831103,
+              "nll": 0.2591338185001746,
+              "qid": "Ciphey_n06_get_name",
+              "ttft_ms": 153.880916
+            },
+            {
+              "asm_ms": 122.756471,
+              "final_ans": "Based on the provided repository source code, the function that matches the behavioral description is `binary_to_ascii` in `ciphey/basemods/Crackers/xandy.py`. \n\nANSWER: ciphey/basemods/Crackers/xandy.py | binary_to_ascii",
+              "gen_ms": 2528.879645,
+              "gen_tokens": 378,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.003919258571742702,
+              "nll": 0.356171888319557,
+              "qid": "Ciphey_n07_binary_to_ascii",
+              "ttft_ms": 150.164208
+            },
+            {
+              "asm_ms": 122.595521,
+              "final_ans": "Based on the repository source code provided, the exact function that matches the behavioral description is `getSentenceCombo` in `ciphey/basemods/Crackers/soundex.py`. \n\nANSWER: ciphey/basemods/Crackers/soundex.py | getSentenceCombo",
+              "gen_ms": 4120.251534,
+              "gen_tokens": 606,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.0009592965405318878,
+              "nll": 0.44061594365405793,
+              "qid": "Ciphey_n08_getSentenceCombo",
+              "ttft_ms": 162.723877
+            },
+            {
+              "asm_ms": 122.761378,
+              "final_ans": "The function described is located in `ciphey/basemods/Crackers/soundex.py`. It sorts a list of sentences based on their cumulative frequency ranks as calculated by the accompanying logic in the `Soundex` class.\n\nANSWER: ciphey/basemods/Crackers/soundex.py | sortlistwithdict",
+              "gen_ms": 8318.034473,
+              "gen_tokens": 1204,
+              "grade": {
+                "base_exact": true,
+                "closed_think": true,
+                "correct": true,
+                "func_exact": true,
+                "kind": "repoqa_snf",
+                "path_exact": true,
+                "strict_pass": true
+              },
+              "kl": 0.012390477082539462,
+              "nll": 0.3876860811660047,
+              "qid": "Ciphey_n09_sortlistwithdict",
+              "ttft_ms": 154.595433
+            }
+          ],
+          "strict_pass": 10,
+          "tokens": 50395
+        }
+      },
+      "ast_tokens": 48936,
+      "b0_raw_tokens": 1459,
+      "b0_repomap_tokens": 1459,
+      "file_tokens": 48936,
+      "n_ast_bricks": 11,
+      "n_file_bricks": 11,
+      "suite": "repoqa",
+      "task_id": "repoqa_Ciphey_cohesive10"
+    }
+  ],
+  "temp": 1.0,
+  "top_p": 0.949999988079071
+}
