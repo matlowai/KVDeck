@@ -74,6 +74,15 @@ class KVLinkDaemonClient:
     def free_brick(self, brick_id: str) -> Dict[str, Any]:
         return self.call({"op": "free_brick", "id": brick_id})
 
+    def save_brick(self, brick_id: str, path: str) -> Dict[str, Any]:
+        return self.call({"op": "save_brick", "id": brick_id, "path": path})
+
+    def load_brick(self, brick_id: str, path: str) -> Dict[str, Any]:
+        return self.call({"op": "load_brick", "id": brick_id, "path": path})
+
+    def preload_lora(self, lora_path: str) -> Dict[str, Any]:
+        return self.call({"op": "preload_lora", "lora_path": lora_path})
+
     def writer_hash(self) -> str:
         return self.call({"op": "writer_hash"})["writer_hash"]
 
@@ -83,6 +92,7 @@ class KVLinkDaemonClient:
         binder_text: str,
         prompt_text: str,
         include_b0: bool = True,
+        use_seq_cp_pool: bool = False,
         lora_path: str = "",
         lora_scale: float = 1.0,
         max_new: int = HARD_MIN_MAX_NEW,
@@ -98,6 +108,7 @@ class KVLinkDaemonClient:
         return self.call({
             "op": "link_and_step",
             "include_b0": include_b0,
+            "use_seq_cp_pool": use_seq_cp_pool,
             "brick_ids": brick_ids,
             "binder_text": binder_text,
             "prompt_text": prompt_text,

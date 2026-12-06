@@ -381,6 +381,9 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
                     "final_ans": final_ans,
                 }, ensure_ascii=False) + "\n")
 
+        if cfg.preload_lora and cfg.query_lora_path:
+            client.preload_lora(cfg.query_lora_path)
+
         def run_step(phase: str, prompt: str, is_audit: bool = False) -> Tuple[str, Dict[str, Any]]:
             nonlocal cutoffs, total_prefill_or_link_ms, total_compile_ms
             if cfg.mode == "kvlink_ecs":
@@ -392,6 +395,10 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
                     use_back_binder=cfg.use_back_binder,
                     use_stale_flags=cfg.use_stale_flags,
                     use_ledger_ruled_out=cfg.use_ledger_ruled_out,
+                    use_seq_cp_pool=cfg.use_seq_cp_pool,
+                    use_nvme_kvb_cache=cfg.use_nvme_kvb_cache,
+                    use_token_pager=cfg.use_token_pager,
+                    token_budget=cfg.token_budget,
                     lora_path=lora,
                     max_new=cfg.max_new,
                     temp=cfg.temp,
@@ -535,11 +542,20 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
                     return False
             return False
 
+        # Engine Law #4 (discovered in Stage 0 autopsy): active tool/output JSON schema
+        # MUST live in the query tail (S3), not buried at pos=0 behind 30k+ independent bricks.
+        # Included identically for BOTH turn_tape and kvlink_ecs for fair A/B comparison.
+        EDIT_SCHEMA_HINT = (
+            ' Required JSON schema after </think>: '
+            '{"action": "edit_file", "edits": [{"path": "kestrel_grid/<file>.py", '
+            '"old": "<exact substring>", "new": "<replacement>"}], "ledger_note": "<1-line summary>"}'
+        )
+
         # --- PHASE A ---
         phase_a_ok = execute_phase_loop(
             "phaseA",
-            "Fix the failing Phase A pytest tests in `kestrel_grid/` so all tests pass and match `docs/SPEC.md`. "
-            "Emit ONLY the `edit_file` JSON object after </think>.",
+            "Fix the failing Phase A pytest tests in `kestrel_grid/` so all tests pass and match `docs/SPEC.md`."
+            + EDIT_SCHEMA_HINT,
         )
 
         # --- PHASE B: Mid-Flight Spec Change + New Tests ---
@@ -574,7 +590,8 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
         phase_b_ok = execute_phase_loop(
             "phaseB",
             "Apply the Phase B v2.0 specification changes across `kestrel_grid/` so all updated pytest tests pass "
-            "and legacy `MODE_ALPHA_771` is completely removed. Emit ONLY the `edit_file` JSON object after </think>.",
+            "and legacy `MODE_ALPHA_771` is completely removed."
+            + EDIT_SCHEMA_HINT,
         )
 
         # --- PHASE C: Final Cross-File Audit & Stale-Canary Check ---

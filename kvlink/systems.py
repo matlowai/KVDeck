@@ -1,10 +1,11 @@
 """KVLink 4-System Tick: CompileSystem, PagerSystem, BinderSystem, ThinkSystem."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .client import HARD_MIN_MAX_NEW, KVLinkDaemonClient
-from .ecs import Entity, TableKind, WorldKernel
+from .ecs import Entity, TableKind, WorldKernel, sha256_short
 
 # Neutral warm-floor padding (~520 tokens) used ONLY when the T0 Entity Registry
 # is shorter than the 512-token warm-manifold entry threshold.
@@ -124,23 +125,31 @@ class BinderSystem:
 class CompileSystem:
     """Compiles dirty entities into Warm-Canonical .kvb bricks in O(brick) via writer_ctx."""
 
+    def __init__(self, nvme_cache_dir: str = "/mnt/weights/ai/kvlink/kvb_cache") -> None:
+        self.nvme_cache_dir = Path(nvme_cache_dir)
+        self.last_primer_hash = "init"
+
     def sync(
         self,
         world: WorldKernel,
         client: KVLinkDaemonClient,
         binder_sys: BinderSystem,
         system_prompt: str,
+        use_nvme_kvb_cache: bool = False,
     ) -> Dict[str, Any]:
         stats: Dict[str, Any] = {
             "primer_rebuilt": False,
             "primer_ms": 0.0,
             "compiled_bricks": [],
+            "nvme_loaded_bricks": [],
             "reused_bricks": [],
             "compile_total_ms": 0.0,
+            "nvme_load_total_ms": 0.0,
             "early_cutoffs": world.early_cutoffs,
         }
         if world.schema_dirty:
             t0_text = binder_sys.render_t0_registry(world, system_prompt)
+            self.last_primer_hash = sha256_short(t0_text)
             r = client.set_primer(t0_text, keep_b0=True)
             world.schema_dirty = False
             world.schema_rebuilds += 1
@@ -148,13 +157,31 @@ class CompileSystem:
             stats["primer_ms"] = r["primer_ms"]
             stats["primer_tokens"] = r["primer_tokens"]
             stats["writer_hash"] = r["writer_hash"]
-            # Notice: existing bricks remain reusable unless we want full rebuild;
-            # here we only recompile dirty entities so body edits stay O(edited_brick)!
+
+        if use_nvme_kvb_cache:
+            self.nvme_cache_dir.mkdir(parents=True, exist_ok=True)
 
         for ent in sorted(world.entities.values(), key=lambda e: (TABLE_ORDER[e.table], e.id)):
             if ent.is_dirty:
                 old_id = ent.compiled_brick_id
                 new_id = f"{ent.id}@r{ent.rev}_{ent.content_hash[:6]}"
+                cache_file = self.nvme_cache_dir / f"{self.last_primer_hash}_{ent.id.replace(':', '_').replace('/', '_')}_{ent.content_hash}.kvb"
+                if use_nvme_kvb_cache and cache_file.exists():
+                    r = client.load_brick(new_id, str(cache_file))
+                    if old_id and old_id != new_id:
+                        client.free_brick(old_id)
+                    ent.compiled_brick_id = new_id
+                    ent.compiled_hash = ent.content_hash
+                    ent.compiled_tokens = int(r["tokens"])
+                    stats["nvme_loaded_bricks"].append({
+                        "entity": ent.id,
+                        "brick_id": new_id,
+                        "tokens": ent.compiled_tokens,
+                        "load_ms": r["load_ms"],
+                    })
+                    stats["nvme_load_total_ms"] += float(r["load_ms"])
+                    continue
+
                 text = world.render_entity_brick_text(ent)
                 r = client.compile_brick(new_id, text)
                 if old_id and old_id != new_id:
@@ -162,6 +189,8 @@ class CompileSystem:
                 ent.compiled_brick_id = new_id
                 ent.compiled_hash = ent.content_hash
                 ent.compiled_tokens = int(r["tokens"])
+                if use_nvme_kvb_cache:
+                    client.save_brick(new_id, str(cache_file))
                 stats["compiled_bricks"].append({
                     "entity": ent.id,
                     "brick_id": new_id,
@@ -177,21 +206,47 @@ class CompileSystem:
 
 
 class PagerSystem:
-    """Selects mounted T1..T4 entities via pinned + active fold + 1-2 hop graph neighborhood."""
+    """Selects mounted T1..T4 entities via pinned + active fold + 1-2 hop graph neighborhood + optional token budget."""
 
-    def select(self, world: WorldKernel, active_fold_id: Optional[str], hops: int = 2) -> List[Entity]:
+    def select(
+        self,
+        world: WorldKernel,
+        active_fold_id: Optional[str],
+        hops: int = 2,
+        use_token_pager: bool = False,
+        token_budget: int = 32768,
+    ) -> List[Entity]:
+        fold_members = set(world.folds[active_fold_id].members) if (active_fold_id and active_fold_id in world.folds) else set()
         seeds: List[str] = [e.id for e in world.entities.values() if e.pinned]
-        if active_fold_id and active_fold_id in world.folds:
-            seeds.extend(world.folds[active_fold_id].members)
-        # Always include active Working Memory (T3) and Trajectory (T4)
+        seeds.extend(fold_members)
         for e in world.entities.values():
             if e.table in (TableKind.T3_WORKING_MEM, TableKind.T4_TRAJECTORY):
                 seeds.append(e.id)
         selected_ids = world.neighborhood(seeds, hops=hops)
-        return sorted(
-            [world.entities[eid] for eid in selected_ids],
-            key=lambda e: (TABLE_ORDER[e.table], e.id),
-        )
+        candidates = [world.entities[eid] for eid in selected_ids]
+
+        if not use_token_pager:
+            return sorted(candidates, key=lambda e: (TABLE_ORDER[e.table], e.id))
+
+        # Priority-ordered token-budgeted mounting:
+        # 1. T3 Working Mem + T4 Trajectory + direct active fold members (always included)
+        # 2. Remaining graph neighbors ranked by (1-hop vs 2-hop, heat desc, smaller first)
+        hop1 = world.neighborhood(list(fold_members), hops=1) if fold_members else set()
+
+        def priority_key(e: Entity):
+            must = 0 if (e.table in (TableKind.T3_WORKING_MEM, TableKind.T4_TRAJECTORY) or e.id in fold_members) else 1
+            in_hop1 = 0 if e.id in hop1 else 1
+            return (must, in_hop1, -e.heat, TABLE_ORDER[e.table], e.id)
+
+        mounted: List[Entity] = []
+        used_tokens = 0
+        for ent in sorted(candidates, key=priority_key):
+            est_toks = ent.compiled_tokens or max(1, len(ent.content) // 4)
+            is_must = (ent.table in (TableKind.T3_WORKING_MEM, TableKind.T4_TRAJECTORY) or ent.id in fold_members)
+            if is_must or (used_tokens + est_toks <= token_budget):
+                mounted.append(ent)
+                used_tokens += est_toks
+        return sorted(mounted, key=lambda e: (TABLE_ORDER[e.table], e.id))
 
 
 class ThinkSystem:
@@ -205,6 +260,7 @@ class ThinkSystem:
         binder_text: str,
         question: str,
         lora_path: str = "",
+        use_seq_cp_pool: bool = False,
         max_new: int = HARD_MIN_MAX_NEW,
         temp: float = 1.0,
         top_p: float = 0.95,
@@ -223,6 +279,7 @@ class ThinkSystem:
             binder_text=binder_text,
             prompt_text=prompt_text,
             include_b0=True,
+            use_seq_cp_pool=use_seq_cp_pool,
             lora_path=lora_path,
             max_new=max_new,
             temp=temp,
@@ -253,6 +310,10 @@ class KVLinkEngine:
         use_back_binder: bool = True,
         use_stale_flags: bool = True,
         use_ledger_ruled_out: bool = True,
+        use_seq_cp_pool: bool = False,
+        use_nvme_kvb_cache: bool = False,
+        use_token_pager: bool = False,
+        token_budget: int = 32768,
         lora_path: str = "",
         max_new: int = HARD_MIN_MAX_NEW,
         temp: float = 1.0,
@@ -262,8 +323,20 @@ class KVLinkEngine:
         seed: int = 42,
         capture_raw_output: bool = True,
     ) -> Dict[str, Any]:
-        cstats = self.compile_sys.sync(self.world, self.client, self.binder_sys, self.system_prompt)
-        mounted = self.pager_sys.select(self.world, active_fold_id=active_fold_id, hops=2)
+        cstats = self.compile_sys.sync(
+            self.world,
+            self.client,
+            self.binder_sys,
+            self.system_prompt,
+            use_nvme_kvb_cache=use_nvme_kvb_cache,
+        )
+        mounted = self.pager_sys.select(
+            self.world,
+            active_fold_id=active_fold_id,
+            hops=2,
+            use_token_pager=use_token_pager,
+            token_budget=token_budget,
+        )
         mounted_ids = [e.id for e in mounted]
         binder_text = (
             self.binder_sys.render_back_join_binder(
@@ -283,6 +356,7 @@ class KVLinkEngine:
             binder_text=binder_text,
             question=question,
             lora_path=lora_path,
+            use_seq_cp_pool=use_seq_cp_pool,
             max_new=max_new,
             temp=temp,
             top_p=top_p,

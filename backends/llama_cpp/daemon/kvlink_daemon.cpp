@@ -57,7 +57,7 @@ static std::string detokenize_tokens_special(const llama_vocab * vocab, const st
     return out;
 }
 
-static bool decode_tokens_at(llama_context * ctx, const std::vector<llama_token> & toks, int32_t start_pos, int32_t n_batch) {
+static bool decode_tokens_at(llama_context * ctx, const std::vector<llama_token> & toks, int32_t start_pos, int32_t n_batch, llama_seq_id seq_id = 0) {
     if (toks.empty()) return true;
     llama_batch batch = llama_batch_init(n_batch, 0, 1);
     int32_t i = 0;
@@ -70,7 +70,7 @@ static bool decode_tokens_at(llama_context * ctx, const std::vector<llama_token>
             batch.token[j]     = toks[i + j];
             batch.pos[j]       = start_pos + i + j;
             batch.n_seq_id[j]  = 1;
-            batch.seq_id[j][0] = 0;
+            batch.seq_id[j][0] = seq_id;
             batch.logits[j]    = (i + j == N - 1) ? 1 : 0;
         }
         if (llama_decode(ctx, batch) != 0) { ok = false; break; }
@@ -108,7 +108,8 @@ static std::string generate_toks(
         float presence_penalty,
         uint32_t seed,
         std::vector<llama_token> & out_toks,
-        double & out_gen_ms) {
+        double & out_gen_ms,
+        llama_seq_id seq_id = 0) {
     out_toks.clear();
     out_toks.reserve(4096);
 
@@ -137,7 +138,7 @@ static std::string generate_toks(
         batch.token[0]     = tok;
         batch.pos[0]       = start_pos + step;
         batch.n_seq_id[0]  = 1;
-        batch.seq_id[0][0] = 0;
+        batch.seq_id[0][0] = seq_id;
         batch.logits[0]    = 1;
         if (llama_decode(ctx, batch) != 0) break;
     }
@@ -188,12 +189,12 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
-    auto make_ctx = [&](int32_t n_ctx) -> llama_context * {
+    auto make_ctx = [&](int32_t n_ctx, int32_t n_seq_max) -> llama_context * {
         auto cparams = llama_context_default_params();
         cparams.n_ctx           = (uint32_t) n_ctx;
         cparams.n_batch         = (uint32_t) n_batch;
         cparams.n_ubatch        = (uint32_t) n_batch;
-        cparams.n_seq_max       = 1;
+        cparams.n_seq_max       = (uint32_t) n_seq_max;
         cparams.kv_unified      = true;
         cparams.type_k          = GGML_TYPE_Q8_0;
         cparams.type_v          = GGML_TYPE_Q8_0;
@@ -205,9 +206,9 @@ int main(int argc, char ** argv) {
 
     // Dual-Context Gate-1 Isolation:
     //   writer_ctx: Base-Model ONLY, never attaches any LoRA. Owns T0 primer & O(brick) compilation.
-    //   reader_ctx: Links T0..T4 KVBricks, decodes Back Linkage Binder, optionally hot-swaps query LoRAs.
-    llama_context * writer_ctx = make_ctx(writer_n_ctx);
-    llama_context * reader_ctx = make_ctx(reader_n_ctx);
+    //   reader_ctx: Links T0..T4 KVBricks (seq 0 warm pool + seq 1 ephemeral S3 query), hot-swaps LoRAs.
+    llama_context * writer_ctx = make_ctx(writer_n_ctx, 1);
+    llama_context * reader_ctx = make_ctx(reader_n_ctx, 2);
     if (!writer_ctx || !reader_ctx) {
         emit_json({{"ok", false}, {"error", "failed to init dual contexts"}});
         return 1;
@@ -223,6 +224,10 @@ int main(int argc, char ** argv) {
     std::unordered_map<std::string, llama_kv_brick *> bricks;
     std::unordered_map<std::string, llama_adapter_lora *> loras;
     std::string active_reader_lora;
+    // Stage 2 seq_cp warm-workspace cache on reader_ctx seq 0
+    std::vector<std::string> seq0_manifest;
+    uint32_t seq0_cursor = 0;
+    uint64_t b0_version  = 0;
 
     auto ensure_reader_lora = [&](const std::string & path, float scale) -> bool {
         if (path == active_reader_lora) return true;
@@ -298,6 +303,8 @@ int main(int argc, char ** argv) {
                 b0_brick = llama_kv_brick_snapshot_live_range(writer_ctx, 0, toks.data(), (int32_t) primer_len, &est);
             }
             primer_recr_s = llama_kv_bricks_snapshot_recr_only(writer_ctx);
+            b0_version++;
+            seq0_manifest.clear();
             const uint64_t whash = llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len);
             emit_json({
                 {"ok", true},
@@ -367,6 +374,56 @@ int main(int argc, char ** argv) {
                 existed = true;
             }
             emit_json({{"ok", true}, {"op", "free_brick"}, {"id", id}, {"existed", existed}});
+        } else if (op == "save_brick") {
+            const std::string id   = req.value("id", "");
+            const std::string path = req.value("path", "");
+            auto it = bricks.find(id);
+            if (it == bricks.end() || path.empty()) {
+                emit_json({{"ok", false}, {"error", "unknown brick or empty path"}});
+                continue;
+            }
+            uint64_t out_bytes = 0;
+            const auto t0 = steady_clock::now();
+            if (!llama_kv_brick_save_compact(it->second, path.c_str(), false, false, &out_bytes)) {
+                emit_json({{"ok", false}, {"error", "llama_kv_brick_save_compact failed"}});
+                continue;
+            }
+            emit_json({{"ok", true}, {"op", "save_brick"}, {"id", id}, {"path", path}, {"bytes", out_bytes}, {"save_ms", ms_since(t0)}});
+        } else if (op == "load_brick") {
+            const std::string id   = req.value("id", "");
+            const std::string path = req.value("path", "");
+            if (id.empty() || path.empty()) {
+                emit_json({{"ok", false}, {"error", "empty id or path"}});
+                continue;
+            }
+            double load_ms = 0.0;
+            llama_kv_brick * br = llama_kv_brick_load(path.c_str(), &load_ms);
+            if (!br) {
+                emit_json({{"ok", false}, {"error", "llama_kv_brick_load failed: " + path}});
+                continue;
+            }
+            auto it = bricks.find(id);
+            if (it != bricks.end()) { llama_kv_brick_free(it->second); it->second = br; }
+            else { bricks.emplace(id, br); }
+            emit_json({{"ok", true}, {"op", "load_brick"}, {"id", id}, {"path", path}, {"tokens", llama_kv_brick_n_tokens(br)}, {"load_ms", load_ms}});
+        } else if (op == "preload_lora") {
+            const std::string path = req.value("lora_path", "");
+            if (path.empty()) {
+                emit_json({{"ok", false}, {"error", "empty lora_path"}});
+                continue;
+            }
+            const auto t0 = steady_clock::now();
+            auto it = loras.find(path);
+            bool already = (it != loras.end());
+            if (!already) {
+                llama_adapter_lora * la = llama_adapter_lora_init(model, path.c_str());
+                if (!la) {
+                    emit_json({{"ok", false}, {"error", "failed to preload lora: " + path}});
+                    continue;
+                }
+                loras.emplace(path, la);
+            }
+            emit_json({{"ok", true}, {"op", "preload_lora"}, {"lora_path", path}, {"already_loaded", already}, {"load_ms", ms_since(t0)}});
         } else if (op == "writer_hash") {
             const uint64_t whash = (primer_len > 0) ? llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len) : 0;
             emit_json({{"ok", true}, {"op", "writer_hash"}, {"writer_hash", hex64(whash)}});
@@ -377,6 +434,7 @@ int main(int argc, char ** argv) {
                 continue;
             }
             const bool include_b0         = req.value("include_b0", true);
+            const bool use_seq_cp_pool    = req.value("use_seq_cp_pool", false);
             const std::string binder_text = req.value("binder_text", "");
             const std::string prompt_text = req.value("prompt_text", "");
             const std::string lora_path   = req.value("lora_path", "");
@@ -390,12 +448,14 @@ int main(int argc, char ** argv) {
 
             std::vector<const llama_kv_brick *> ptrs;
             std::vector<std::string> mounted_labels;
+            std::vector<std::string> manifest_key;
             std::vector<uint32_t> brick_ends;
             uint32_t cursor = 0;
 
             if (include_b0 && b0_brick) {
                 ptrs.push_back(b0_brick);
                 mounted_labels.push_back("T0:primer_b0");
+                manifest_key.push_back("T0:v" + std::to_string(b0_version));
                 cursor += llama_kv_brick_n_tokens(b0_brick);
                 brick_ends.push_back(cursor);
             }
@@ -407,6 +467,7 @@ int main(int argc, char ** argv) {
                 if (it == bricks.end()) { missing = true; missing_id = id; break; }
                 ptrs.push_back(it->second);
                 mounted_labels.push_back(id);
+                manifest_key.push_back(id);
                 cursor += llama_kv_brick_n_tokens(it->second);
                 brick_ends.push_back(cursor);
             }
@@ -428,17 +489,45 @@ int main(int argc, char ** argv) {
             }
 
             llama_kv_brick_compose_stats cstats{};
-            const auto t_asm = steady_clock::now();
-            if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), LLAMA_KV_BRICK_MODE_NAIVE_ZERO, &cstats)) {
-                emit_json({{"ok", false}, {"error", "llama_kv_bricks_compose failed"}});
-                continue;
+            double asm_ms = 0.0;
+            double seq_cp_ms = 0.0;
+            bool seq_cp_hit = false;
+            llama_seq_id run_seq = 0;
+
+            if (use_seq_cp_pool) {
+                llama_memory_t mem = llama_get_memory(reader_ctx);
+                llama_memory_seq_rm(mem, 1, -1, -1);
+                if (manifest_key == seq0_manifest && seq0_cursor == cursor) {
+                    seq_cp_hit = true;
+                } else {
+                    const auto t_asm = steady_clock::now();
+                    if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), LLAMA_KV_BRICK_MODE_NAIVE_ZERO, &cstats)) {
+                        emit_json({{"ok", false}, {"error", "llama_kv_bricks_compose failed"}});
+                        continue;
+                    }
+                    asm_ms = ms_since(t_asm);
+                    seq0_manifest = manifest_key;
+                    seq0_cursor = cursor;
+                }
+                const auto t_cp = steady_clock::now();
+                llama_memory_seq_cp(mem, 0, 1, -1, -1);
+                seq_cp_ms = ms_since(t_cp);
+                run_seq = 1;
+            } else {
+                seq0_manifest.clear();
+                const auto t_asm = steady_clock::now();
+                if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), LLAMA_KV_BRICK_MODE_NAIVE_ZERO, &cstats)) {
+                    emit_json({{"ok", false}, {"error", "llama_kv_bricks_compose failed"}});
+                    continue;
+                }
+                asm_ms = ms_since(t_asm);
+                run_seq = 0;
             }
-            const double asm_ms = ms_since(t_asm);
 
             // Trace Lightning Indexer routing across every mounted KV table during binder + query decode!
             llama_kv_bricks_idx_trace_begin(reader_ctx, brick_ends.data(), brick_ends.size());
             const auto t_ttft = steady_clock::now();
-            if (!decode_tokens_at(reader_ctx, tail_toks, (int32_t) cursor, n_batch)) {
+            if (!decode_tokens_at(reader_ctx, tail_toks, (int32_t) cursor, n_batch, run_seq)) {
                 emit_json({{"ok", false}, {"error", "tail decode failed"}});
                 continue;
             }
@@ -451,7 +540,10 @@ int main(int argc, char ** argv) {
             double gen_ms = 0.0;
             const std::string raw = generate_toks(
                 reader_ctx, vocab, (int32_t) (cursor + tail_toks.size()),
-                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms);
+                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms, run_seq);
+            if (use_seq_cp_pool) {
+                llama_memory_seq_rm(llama_get_memory(reader_ctx), 1, -1, -1);
+            }
             bool closed_think = false;
             const std::string final_ans = extract_final_after_think(raw, closed_think);
 
@@ -461,17 +553,21 @@ int main(int argc, char ** argv) {
                 hit_map[mounted_labels[i]] = hits[i];
                 total_hits += hits[i];
             }
+            const double total_asm_ms = asm_ms + seq_cp_ms;
             const uint64_t whash = (primer_len > 0) ? llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len) : 0;
             emit_json({
                 {"ok", true},
                 {"op", "link_and_step"},
                 {"linked_tokens", cursor},
                 {"tail_tokens", tail_toks.size()},
-                {"asm_ms", asm_ms},
+                {"asm_ms", total_asm_ms},
+                {"compose_ms", asm_ms},
+                {"seq_cp_ms", seq_cp_ms},
+                {"seq_cp_hit", seq_cp_hit},
                 {"ttft_ms", ttft_ms},
-                {"e2e_prefill_ms", asm_ms + ttft_ms},
-                {"asm_equiv_tps", asm_ms > 0.0 ? (1000.0 * (double) cursor / asm_ms) : 0.0},
-                {"e2e_equiv_tps", (asm_ms + ttft_ms) > 0.0 ? (1000.0 * (double) (cursor + tail_toks.size()) / (asm_ms + ttft_ms)) : 0.0},
+                {"e2e_prefill_ms", total_asm_ms + ttft_ms},
+                {"asm_equiv_tps", total_asm_ms > 0.0 ? (1000.0 * (double) cursor / total_asm_ms) : 0.0},
+                {"e2e_equiv_tps", (total_asm_ms + ttft_ms) > 0.0 ? (1000.0 * (double) (cursor + tail_toks.size()) / (total_asm_ms + ttft_ms)) : 0.0},
                 {"gen_tokens", gen_toks.size()},
                 {"gen_ms", gen_ms},
                 {"gen_tps", gen_ms > 0.0 ? (1000.0 * (double) gen_toks.size() / gen_ms) : 0.0},
@@ -510,6 +606,7 @@ int main(int argc, char ** argv) {
                 emit_json({{"ok", false}, {"error", "native prompt exceeds reader_n_ctx"}, {"tokens", toks.size()}});
                 continue;
             }
+            seq0_manifest.clear();
             llama_memory_clear(llama_get_memory(reader_ctx), true);
             const auto t0 = steady_clock::now();
             if (!decode_tokens_at(reader_ctx, toks, 0, n_batch)) {
