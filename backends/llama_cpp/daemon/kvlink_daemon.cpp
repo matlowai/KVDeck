@@ -294,6 +294,7 @@ int main(int argc, char ** argv) {
     std::unordered_map<std::string, llama_kv_brick *> bricks;
     std::unordered_map<std::string, llama_adapter_lora *> loras;
     std::string active_reader_lora;
+    float active_reader_lora_scale = 0.0f;
     // Stage 2 seq_cp warm-workspace cache on reader_ctx seq 0
     std::vector<std::string> seq0_manifest;
     uint32_t seq0_cursor = 0;
@@ -338,10 +339,13 @@ int main(int argc, char ** argv) {
     }
 
     auto ensure_reader_lora = [&](const std::string & path, float scale) -> bool {
-        if (path == active_reader_lora) return true;
+        if (path == active_reader_lora && (path.empty() || std::fabs(scale - active_reader_lora_scale) < 1e-6f)) {
+            return true;
+        }
         if (path.empty()) {
             llama_set_adapters_lora(reader_ctx, nullptr, 0, nullptr);
             active_reader_lora.clear();
+            active_reader_lora_scale = 0.0f;
             return true;
         }
         auto it = loras.find(path);
@@ -354,6 +358,7 @@ int main(int argc, char ** argv) {
         float sc = scale;
         if (llama_set_adapters_lora(reader_ctx, &ptr, 1, &sc) != 0) return false;
         active_reader_lora = path;
+        active_reader_lora_scale = sc;
         reader_ctx_lora_tainted = true;
         return true;
     };
@@ -558,6 +563,7 @@ int main(int argc, char ** argv) {
             }
             const bool include_b0         = req.value("include_b0", true);
             const bool use_seq_cp_pool    = req.value("use_seq_cp_pool", false);
+            const std::string gdn_mode_req = req.value("gdn_compose_mode", "decay_blend");
             const std::string binder_text = req.value("binder_text", "");
             const std::string prompt_text = req.value("prompt_text", "");
             const std::string lora_path   = req.value("lora_path", "");
@@ -600,6 +606,33 @@ int main(int argc, char ** argv) {
                 continue;
             }
 
+            // Resolve H4 Gated DeltaNet compose mode (Law #7: single-brick contexts use NAIVE_LAST)
+            llama_kv_brick_compose_mode compose_mode = LLAMA_KV_BRICK_MODE_DECAY_BLEND;
+            std::string resolved_gdn_mode = "decay_blend";
+            if (gdn_mode_req == "naive_zero" || gdn_mode_req == "NAIVE_ZERO") {
+                compose_mode = LLAMA_KV_BRICK_MODE_NAIVE_ZERO;
+                resolved_gdn_mode = "naive_zero";
+            } else if (gdn_mode_req == "naive_last" || gdn_mode_req == "NAIVE_LAST") {
+                compose_mode = LLAMA_KV_BRICK_MODE_NAIVE_LAST;
+                resolved_gdn_mode = "naive_last";
+            } else if (gdn_mode_req == "naive_add" || gdn_mode_req == "NAIVE_ADD") {
+                compose_mode = LLAMA_KV_BRICK_MODE_NAIVE_ADD;
+                resolved_gdn_mode = "naive_add";
+            } else if (gdn_mode_req == "affine_exact" || gdn_mode_req == "AFFINE_EXACT") {
+                compose_mode = LLAMA_KV_BRICK_MODE_AFFINE_EXACT;
+                resolved_gdn_mode = "affine_exact";
+            } else {
+                // Default "decay_blend" / "auto" (H4 gamma=0.65, Law #7 single-brick NAIVE_LAST)
+                if (ptrs.size() <= 1) {
+                    compose_mode = LLAMA_KV_BRICK_MODE_NAIVE_LAST;
+                    resolved_gdn_mode = "naive_last";
+                } else {
+                    compose_mode = LLAMA_KV_BRICK_MODE_DECAY_BLEND;
+                    resolved_gdn_mode = "decay_blend";
+                }
+            }
+            manifest_key.push_back("GDN_MODE:" + resolved_gdn_mode);
+
             auto tail_toks = tokenize_text(vocab, binder_text, false, false);
             auto prompt_toks_only = tokenize_text(vocab, prompt_text, false, true);
             tail_toks.insert(tail_toks.end(), prompt_toks_only.begin(), prompt_toks_only.end());
@@ -627,7 +660,7 @@ int main(int argc, char ** argv) {
                     seq_cp_hit = true;
                 } else {
                     const auto t_asm = steady_clock::now();
-                    if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), LLAMA_KV_BRICK_MODE_NAIVE_ZERO, &cstats)) {
+                    if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), compose_mode, &cstats)) {
                         emit_json({{"ok", false}, {"error", "llama_kv_bricks_compose failed"}});
                         continue;
                     }
@@ -642,7 +675,7 @@ int main(int argc, char ** argv) {
             } else {
                 seq0_manifest.clear();
                 const auto t_asm = steady_clock::now();
-                if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), LLAMA_KV_BRICK_MODE_NAIVE_ZERO, &cstats)) {
+                if (!llama_kv_bricks_compose(reader_ctx, ptrs.data(), ptrs.size(), compose_mode, &cstats)) {
                     emit_json({{"ok", false}, {"error", "llama_kv_bricks_compose failed"}});
                     continue;
                 }
@@ -685,6 +718,7 @@ int main(int argc, char ** argv) {
             emit_json({
                 {"ok", true},
                 {"op", "link_and_step"},
+                {"gdn_compose_mode", resolved_gdn_mode},
                 {"linked_tokens", cursor},
                 {"tail_tokens", tail_toks.size()},
                 {"asm_ms", total_asm_ms},

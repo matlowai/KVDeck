@@ -360,4 +360,14 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 17A (Zero-Leakage OOD `kvlink_glue_dpo_v1_nomoe.gguf` No-MoE DPO LoRA Training on `41` Non-SWE-Bench Pairs) — Running Live on GPU 1 Now
+## Stage 17A — Zero-Leakage OOD `kvlink_glue_dpo_v1_nomoe.gguf` No-MoE DPO LoRA Training (`GPU 1` — **95.1% Epoch-2 Pref Acc in `171.4 s`!**)
+**Receipt:** [stage17a_kvlink_glue_dpo_v1_train_receipt.json](../experiments/results/stage17a_kvlink_glue_dpo_v1_train_receipt.json) (`2026-12-06 12:45 EST`, trained on `Qwen4-35B-A3B-FP8` via Unsloth Blackwell on `41/41` strictly zero-SWE-bench-leakage RepoQA + LongBench v2 pairs, `r=8`, `alpha=16`, `No-MoE`, `beta=0.25`, `sft_weight=0.10`, `lr=2.5e-5`, `2 epochs`)
+
+| Metric | Value | Notes |
+| :--- | :---: | :--- |
+| **Dataset (`zero_swebench_leakage = true`)** | `41` OOD pairs | `37` RepoQA + `4` LongBench v2 (`mean_chosen=2,540` vs `mean_rejected=6,271` = `2.47×` shorter; **0 SWE-bench pairs**) |
+| **Training Time / Peak VRAM** | **`171.4 s`** (`2.86 min`) · `72.58 GiB` | `Epoch 1 pref_acc = 53.7%` → **`Epoch 2 pref_acc = 95.1%`** (`loss 0.6926 → 0.6871`) |
+| **Lossless GGUF Export (`--no-moe`)** | **`36.91 MiB`** (`10.8 s`) | Verified `212` base weight targets (`424` GGUF tensors, `19.34M` params) → `/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v1_nomoe.gguf` |
+
+- **KVLink v0.4.2 Cross-Backend Contract Parity (`docs/CROSS_BACKEND_CONTRACT.md` §2):** Synced Law #9 (`build_balanced_brick0`, `verify_referential_integrity`), `CuratorPolicy`/`HeuristicCuratorPolicy`, and `extract_local_mismatch_window` into `kvlink/join_table.py` (**`8/8` zero-GPU unit tests PASS**), wired **`H4` `DECAY_BLEND` (`γ=0.65`)** + Law #7 single-brick auto-guard into `kvlink_daemon.cpp`, AND caught & fixed an Ugly-Twin `ensure_reader_lora` scale-cache bug (comparing both `path` and `scale` when sweeping LoRA scales live!).
+- **Stage 17B (OOD Gate-1 SWE-bench A/B at `scale=0.75` & `1.00`) — Running Live on GPU 1 Now!** *(Early preview on `sympy-24661` before scale-cache fix: `base 10,030t → glue_dpo_v1 s=0.75 7,099t [-29.2%!]`, `PASS=1`, `Gate-1 bit-exact=True`!)*
