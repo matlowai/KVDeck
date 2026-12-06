@@ -45,7 +45,12 @@ Every single law below emerged from a real failure mode we caught by insisting o
 
 ### Law #7 — Single-File Threshold Guard (`min_files >= 2`) (**Hypothesis H5**)
 - **Failure observed:** On `F = 1` single-file SWE-bench tasks (`django-17084`, `sympy-24562`) where there are zero brick seams and nothing to map across files, prepending a `1,057`-tok Brick 0 skeleton + multi-file Join-Table added prompt noise (`django-17084` jumped `16.7k → 48.2k` on GPU 0; `sympy-24562` hit `52.8k` in Stage 10).
-- **Fix:** Skip Slot-0 `__repo_map__` and multi-file Back Join-Table whenever `n_files < 2` (`kvlink/join_table.py`, `kvlink/server.py`, `exp22`).
+- **Fix:** Skip Slot-0 `__repo_map__` and multi-file Back Join-Table whenever `n_files < 2` (`kvlink/join_table.py`, `kvlink/server.py`, `exp22`) — immediately slashing `sympy-24562` **`6.35×` (`52,822 → 8,317` tok)** while passing `pytest`.
+
+### Law #8 — Earned-Signal "Open-Tab Last" Ordering (ZERO Oracle!)
+- **Failure observed:** In Stage 13B, 2 multi-file django tasks (`django-17029`, `django-16938`) hit `search_mismatch` on verbatim 15-line `SEARCH` blocks when the edited file sat far earlier in context than the last DeltaNet state.
+- **Fix (`rank_files_by_prompt_overlap` in `kvlink/join_table.py`):** Rank mounted files purely by lexical/symbol overlap with the active user prompt or IDE open tabs (zero peeking at gold labels!) and mount the hottest 1–2 files **last** right before the Back Join-Table so all 30 Gated DeltaNet layers enter `<think>` causally warm on the exact file under the cursor.
+- **Proof (Stage 15A):** On the 4 failed Stage 13B edge cases, Turn-1 verbatim apply jumped **`2/4 (50%) → 4/4 (100%!!)`**, flipping `django-17029` straight to **`PASS=1` in `890` tokens (`8.7 s`, `2.3×` shorter!)** — leaving only the 3 base-model ceiling django bugs that Gold Native (`arm0`) also fails (`0/3`)!
 
 ---
 
@@ -83,7 +88,11 @@ Every single law below emerged from a real failure mode we caught by insisting o
 ---
 
 ## 5. Next Frontiers on the Paper & Systems Roadmap
-1. **Stage 13B (Running Live on GPU 1):** Full `12/12` SWE-bench Verified on **L1 Resident Patch + `H2` Rich Join-Table + Law #7 Single-File Guard** + real `pytest` Pass@1 grading.
-2. **Decode-Side Multiplier (`H6` Native 2B MTP):** Enabling Qwen4's native `nextn_predict_layers = 1` speculative head (`~1.6×` raw decode tok/s) on top of KVLink's `25×–135×` prefill & `1.3×–4.9×` thinking-token compression.
-3. **Architecture #2 (Champagne Gate #4 — DeepSeek V4.1):** Prove KVLink's Split-Plane & Join-Table laws generalize cleanly across a second non-Qwen hybrid/sparse architecture.
-4. **Phase 8 Mechanistic Steering & Plato's Key Weight Diagnostics:** Using our `309`-episode raw `<think>` corpus (`phase8_m1_trace_corpus_manifest.json`) + `dpo_v4_nomoe` LoRA probes to study how cross-model representation alignment (`Plato's Key`) can guide targeted weight-level interventions for tool-use hesitation and loop escape.
+1. **Stage 15B (Running Live on GPU 1):** Full `12/12` SWE-bench Verified re-run with **KVLink v0.4.1** (L1 Resident + `H2` Rich Join-Table + Law #7 Single-File Guard + Law #8 Earned-Signal Open-Tab Last) + inline real `pytest` Pass@1 grading — targeting `9/12` (`75%`, beating Gold Native's `8/12`!).
+2. **Tier-3 Architecture Synthesis — QSA Host-RAM / Optane / Gen5 NVMe Block Paging (`inference.rs` × KVLink):**
+   - Independent Rust engine [`inference.rs`](https://github.com/christopherthompson81/inference.rs) (u/TheActualStudy) demonstrated that Qwen4's QSA sparse indexer only needs **`64 B/token`** in VRAM (1 pooled key per 4-token block) and achieves a **`98%` VRAM hot-block cache hit rate** during decode (`only ~3–5%` decode slowdown at `1M` context on a `24 GB` 3090 — AND works cleanly with speculative drafters like DFlash 2 / Native 2B MTP!).
+   - **KVLink solves `inference.rs`'s `31.6-minute` 983K prefill wall:** Storing pre-compiled, **`H3` (`len % 4 == 0`) 4-token page-aligned `.kvb` bricks** on **Intel Optane / Gen5 NVMe** means `1,000,000` tokens need only **`64 MB` VRAM** for indexer keys + `14.1 GB` cold on NVMe (`0 GB` host RAM!), mountable in **`~50 ms`** (`~38,000×` faster than `31.6 min`!). At `98%` VRAM hit rate (`~10` missed 4-token blocks = `~564 KB/tok` at `100 tok/s`), sustained storage read bandwidth is only **`~56 MB/s`** (`< 1%` of Gen4/Gen5 NVMe, and `~0.1 ms` random latency on Optane!).
+3. **Tiny `~37 MiB` No-MoE "KVLink-Native Agent" LoRA (Gate-1 Zero-Base-KV-Pollution):** Train a query-side No-MoE adapter on our `309+`-episode raw `<think>` corpus to eliminate contradictory-glue doubt-spinning and steer uncertainty directly into `50 ms` warm-KV `read_file` / `run_tests` tool calls.
+4. **Decode-Side Multiplier (`H6` Native 2B MTP):** Enabling Qwen4's native `nextn_predict_layers = 1` speculative head (`~1.5–1.6×` raw decode tok/s) on top of KVLink's `25×–135×` prefill & `1.3×–4.9×` thinking-token compression.
+5. **Architecture #2 (Champagne Gate #4 — DeepSeek V4.1):** Prove KVLink's Split-Plane & Join-Table laws generalize cleanly across a second non-Qwen hybrid/sparse architecture.
+6. **Phase 8 Mechanistic Steering & Plato's Key Weight Diagnostics:** Using our raw `<think>` corpus + `dpo_v4_nomoe` LoRA probes to study cross-model representation alignment (`Plato's Key`) for targeted weight-level interventions on tool-use hesitation and loop escape.

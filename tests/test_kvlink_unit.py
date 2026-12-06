@@ -28,6 +28,7 @@ from kvlink import (
     WorldKernel,
     build_rich_join_table,
     pack_cohesive_files,
+    rank_files_by_prompt_overlap,
 )
 from kvlink.server import KVLinkServerState, make_handler
 
@@ -304,6 +305,14 @@ def test_h2_rich_join_table_and_h6_cohesive_packer() -> None:
     assert len(packed) == 2
     assert sorted(packed[0]["members"]) == ["other/c.py"]
     assert sorted(packed[1]["members"]) == ["pkg/a.py", "pkg/b.py"]
+
+    # Engine Law #8: Earned-Signal Open-Tab Last ordering places prompt-mentioned file last!
+    ordered, hot = rank_files_by_prompt_overlap(
+        "Fix bug in registry.py where clear_cache skips swappable settings",
+        [("apps/registry.py", "def clear_cache(): pass\n"), ("apps/config.py", "def load(): pass\n"), ("apps/utils.py", "x = 1\n")],
+    )
+    assert ordered[-1][0] == "apps/registry.py"
+    assert "apps/registry.py" in hot
 
 
 def main() -> None:

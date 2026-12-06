@@ -1,0 +1,117 @@
+{
+  "benchmark": "stage15a_agentic_edgecase_ab",
+  "timestamp": "2026-12-06T10:35:00-0500",
+  "baseline_stage13b_on_these_4": "0/4 (0.0%)",
+  "turn1_pass": "1/4",
+  "final_agentic_pass": "1/4",
+  "cutoffs": 0,
+  "tasks": [
+    {
+      "task_id": "django__django-17029",
+      "n_files": 5,
+      "hot_tabs_earned": [
+        "django/apps/config.py",
+        "django/apps/registry.py"
+      ],
+      "repo_tokens": 9884,
+      "open_ms": 1941.4,
+      "turn1": {
+        "ttft_ms": 118.5,
+        "gen_tokens": 890,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true
+      },
+      "turn2": null,
+      "final_passed": true,
+      "total_wall_s": 8.9
+    },
+    {
+      "task_id": "django__django-16938",
+      "n_files": 12,
+      "hot_tabs_earned": [
+        "django/core/serializers/base.py",
+        "django/core/serializers/python.py"
+      ],
+      "repo_tokens": 27796,
+      "open_ms": 4022.9,
+      "turn1": {
+        "ttft_ms": 347.1,
+        "gen_tokens": 15306,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": false
+      },
+      "turn2": {
+        "repair_mode": "pytest_traceback_repair",
+        "ttft_ms": 449.3,
+        "gen_tokens": 10518,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": false,
+        "test_tail": " ON (\"serializers_topic\".\"category_id\" = \"serializers_category\".\"id\") WHERE \"serializers_article_topics\".\"article_id\" = 1'\n\n----------------------------------------------------------------------\nRan 135 tests in 0.240s\n\nFAILED (failures=6, skipped=26)\nDestroying test database for alias 'default'...\n"
+      },
+      "final_passed": false,
+      "total_wall_s": 225.4
+    },
+    {
+      "task_id": "django__django-17084",
+      "n_files": 1,
+      "hot_tabs_earned": [],
+      "repo_tokens": 24996,
+      "open_ms": 3395.5,
+      "turn1": {
+        "ttft_ms": 78.0,
+        "gen_tokens": 25637,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false
+      },
+      "turn2": {
+        "repair_mode": "pytest_traceback_repair",
+        "ttft_ms": 136.9,
+        "gen_tokens": 18257,
+        "cutoff": false,
+        "applied": false,
+        "reason": "search_mismatch:django/db/models/sql/compiler.py",
+        "passed": false,
+        "test_tail": ""
+      },
+      "final_passed": false,
+      "total_wall_s": 379.9
+    },
+    {
+      "task_id": "django__django-16950",
+      "n_files": 5,
+      "hot_tabs_earned": [
+        "django/forms/models.py"
+      ],
+      "repo_tokens": 27268,
+      "open_ms": 4019.3,
+      "turn1": {
+        "ttft_ms": 166.8,
+        "gen_tokens": 22156,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false
+      },
+      "turn2": {
+        "repair_mode": "pytest_traceback_repair",
+        "ttft_ms": 240.1,
+        "gen_tokens": 2958,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false,
+        "test_tail": "   self.assertIsNone(formset.forms[0].fields[\"parent\"].initial)\nAssertionError: UUID('4b8d9c51-9ecf-4e21-8eca-cca27bde4fa1') is not None\n\n----------------------------------------------------------------------\nRan 7 tests in 0.009s\n\nFAILED (failures=5)\nDestroying test database for alias 'default'...\n"
+      },
+      "final_passed": false,
+      "total_wall_s": 224.6
+    }
+  ]
+}
