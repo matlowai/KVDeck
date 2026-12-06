@@ -1,13 +1,13 @@
 {
   "purpose": "Phase 8 Stage M1 Read-Only <think> Trace & Loop-Attractor Contrast Corpus",
   "log_dir": "/mnt/weights/ai/kvlink/logs",
-  "total_log_files": 29,
-  "total_episodes": 309,
+  "total_log_files": 34,
+  "total_episodes": 440,
   "category_counts": {
-    "long_doubt_or_spin": 70,
-    "clean_concise": 219,
-    "healthy_self_check": 6,
-    "loop_or_cutoff_attractor": 14
+    "long_doubt_or_spin": 107,
+    "clean_concise": 308,
+    "healthy_self_check": 9,
+    "loop_or_cutoff_attractor": 16
   },
   "contrast_pair_count": 3,
   "file_summaries": [
@@ -130,6 +130,46 @@
       "max_gen": 26161,
       "cutoffs": 0,
       "high_rep_loops": 0
+    },
+    {
+      "file": "stage13a_h3_kpool4_ab_traces.jsonl",
+      "episodes": 60,
+      "mean_gen": 1937.3,
+      "max_gen": 24841,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage13b_swebench12_resident_richbinder_traces.jsonl",
+      "episodes": 12,
+      "mean_gen": 15391.1,
+      "max_gen": 32012,
+      "cutoffs": 0,
+      "high_rep_loops": 1
+    },
+    {
+      "file": "stage14_repoqa40_modular_v04_traces.jsonl",
+      "episodes": 40,
+      "mean_gen": 1027.1,
+      "max_gen": 6538,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage15a_agentic_edgecase_traces.jsonl",
+      "episodes": 7,
+      "mean_gen": 13674.6,
+      "max_gen": 25637,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage15b_swebench12_v041_opentab_traces.jsonl",
+      "episodes": 12,
+      "mean_gen": 15375.8,
+      "max_gen": 59147,
+      "cutoffs": 0,
+      "high_rep_loops": 1
     },
     {
       "file": "stage4b_R0_native_traces.jsonl",
@@ -288,6 +328,34 @@
       "tail_excerpt": "t, the prompt says \"Reply ONLY with JSON: {\"file\": \"<exact/path.py>\", \"second_axis\": \"<string>\"}\" So I will output exactly that. </think>{   \"file\": \"hq/run_shadow_arena.py\",   \"second_axis\": \"epistemic_route_to_human\" }"
     },
     {
+      "file": "stage15b_swebench12_v041_opentab_traces.jsonl",
+      "line": 10,
+      "label": "stage15b_swebench12_v041_opentab_traces.jsonl:L10",
+      "passed": false,
+      "gen_tokens": 59147,
+      "closed_think": true,
+      "cutoff": false,
+      "rep_8gram_ratio": 0.745,
+      "pivot_count": 0,
+      "category": "loop_or_cutoff_attractor",
+      "head_excerpt": "The issue states that a `UUIDField` default value is not being used when saving a model in Django Admin with Inlines. The model has `id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)`. The primary ke",
+      "tail_excerpt": "that aren't in cleaned_data, except for         # checkbox inputs because they don't appear in POST data if not checked.         if f.has_default() and f.name not in cleaned_data:             continue >>>>>>> REPLACE ```"
+    },
+    {
+      "file": "stage13b_swebench12_resident_richbinder_traces.jsonl",
+      "line": 9,
+      "label": "stage13b_swebench12_resident_richbinder_traces.jsonl:L9",
+      "passed": null,
+      "gen_tokens": 2044,
+      "closed_think": true,
+      "cutoff": false,
+      "rep_8gram_ratio": 0.5182,
+      "pivot_count": 1,
+      "category": "loop_or_cutoff_attractor",
+      "head_excerpt": "The issue states that `Apps.clear_cache()` does not clear `get_swappable_settings_name` cache. `get_swappable_settings_name` is a `functools.lru_cache` wrapped function on `Apps`.  Let's look at `django/apps/registry.py`",
+      "tail_excerpt": "cache.         self.get_models.cache_clear()         for app_config in self.app_configs.values():             app_config.get_models.cache_clear()         self.get_swappable_settings_name.cache_clear() >>>>>>> REPLACE ```"
+    },
+    {
       "file": "stage10_swebench12_resident_traces.jsonl",
       "line": 4,
       "label": "stage10_swebench12_resident_traces.jsonl:L4",
@@ -314,6 +382,20 @@
       "category": "loop_or_cutoff_attractor",
       "head_excerpt": "The issue is in `PolyElement.as_expr()` in `sympy/polys/rings.py`. The method currently is:  ```python     def as_expr(self, *symbols):         if symbols and len(symbols) != self.ring.ngens:             raise ValueError",
       "tail_excerpt": "elif len(symbols) != self.ring.ngens:             raise ValueError(\"not enough symbols, expected %s got %s\" % (self.ring.ngens, len(symbols)))          return expr_from_dict(self.as_expr_dict(), *symbols) >>>>>>> REPLACE"
+    },
+    {
+      "file": "stage15b_swebench12_v041_opentab_traces.jsonl",
+      "line": 3,
+      "label": "stage15b_swebench12_v041_opentab_traces.jsonl:L3",
+      "passed": true,
+      "gen_tokens": 1381,
+      "closed_think": true,
+      "cutoff": false,
+      "rep_8gram_ratio": 0.4385,
+      "pivot_count": 0,
+      "category": "long_doubt_or_spin",
+      "head_excerpt": "The issue is in `PolyElement.as_expr()` in `sympy/polys/rings.py`. The current code: ```python     def as_expr(self, *symbols):         if symbols and len(symbols) != self.ring.ngens:             raise ValueError(\"not en",
+      "tail_excerpt": "ot enough symbols, expected %s got %s\" % (self.ring.ngens, len(symbols)))         else:             symbols = symbols or self.ring.symbols          return expr_from_dict(self.as_expr_dict(), *symbols) >>>>>>> REPLACE ```"
     },
     {
       "file": "A1_kvlink_ecs_full_traces.jsonl",
@@ -344,74 +426,32 @@
       "tail_excerpt": " QUORUM_MIN_NODES\\n\\n\\ndef weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"     }   ],   \"ledger_note\": \"Fix Phase A failing tests in scheduler.py and quorum.py to pass tests and satisfy SPEC.md\" } ```"
     },
     {
-      "file": "S1_ecs_no_stale_flags_traces.jsonl",
-      "line": 4,
-      "label": "phaseB_step2",
-      "passed": null,
-      "gen_tokens": 5097,
+      "file": "stage13a_h3_kpool4_ab_traces.jsonl",
+      "line": 36,
+      "label": "stage13a_h3_kpool4_ab_traces.jsonl:L36",
+      "passed": false,
+      "gen_tokens": 24841,
       "closed_think": true,
       "cutoff": false,
-      "rep_8gram_ratio": 0.3717,
+      "rep_8gram_ratio": 0.3959,
       "pivot_count": 3,
       "category": "long_doubt_or_spin",
-      "head_excerpt": "The user wants me to apply Phase B v2.0 spec changes. Let's see what needs to change: - `compute_usable_capacity(200) == 156`, `compute_usable_capacity(100) == 78` `SAFETY_MARGIN_PCT = 22` `int(200 * (100 - 22) // 100)` ",
-      "tail_excerpt": " \"return SAFETY_MARGIN_PCT + QUORUM_MIN_NODES\",       \"new\": \"return SAFETY_MARGIN_PCT * QUORUM_MIN_NODES\"     }   ],   \"ledger_note\": \"Updated config.py constants and audit.py compliance code to Phase B v2.0 spec\" } ```"
+      "head_excerpt": "The user is asking for the exact function that matches the following description: 1. Purpose: To gracefully stop a running asynchronous server task within a specified timeout period. 2. Input: No direct input. Uses class",
+      "tail_excerpt": "hanging indefinitely \u2014 matching all four points of the description (purpose, no inputs, no return value, cancel-then-await-with-timeout procedure).  ANSWER: src/py/reactpy/reactpy/testing/backend.py | BackendFixture.stop"
     },
     {
-      "file": "A1_kvlink_ecs_full_traces.jsonl",
+      "file": "stage13b_swebench12_resident_richbinder_traces.jsonl",
       "line": 3,
-      "label": "phaseA_step3",
+      "label": "stage13b_swebench12_resident_richbinder_traces.jsonl:L3",
       "passed": null,
-      "gen_tokens": 3552,
+      "gen_tokens": 1776,
       "closed_think": true,
       "cutoff": false,
-      "rep_8gram_ratio": 0.3714,
+      "rep_8gram_ratio": 0.3893,
       "pivot_count": 0,
       "category": "long_doubt_or_spin",
-      "head_excerpt": "We need to fix the failing tests in `kestrel_grid`. According to `test:latest`: `test_usable_capacity_r1`: ```python def test_usable_capacity_r1():     # OLD_FAIL_CANARY_8821: R1 scaling bug     assert compute_usable_cap",
-      "tail_excerpt": "m(votes: List[int]) -> int:\\n    # BUG (R3): mistakenly doubles every vote\\n    return sum(v * 2 for v in votes)\",       \"replace\": \"def weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"     }   ] } ```"
-    },
-    {
-      "file": "A3_kvlink_skeptic_audit_traces.jsonl",
-      "line": 2,
-      "label": "phaseA_step2",
-      "passed": null,
-      "gen_tokens": 3155,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.3684,
-      "pivot_count": 1,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "The user wants me to fix the failing Phase A pytest tests in `kestrel_grid/`. The tests failing are: - R1: `compute_usable_capacity(total_gb)` MUST return `int(total_gb * (100 - SAFETY_MARGIN_PCT) // 100)`. (In `schedule",
-      "tail_excerpt": "m(v * 2 for v in votes)\",         \"REPLACE\": \"def has_quorum(votes: int) -> bool:\\n    return votes >= QUORUM_MIN_NODES\\n\\n\\ndef weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"       }     ]   } ] ```"
-    },
-    {
-      "file": "M1_kvlink_full_100k_traces.jsonl",
-      "line": 1,
-      "label": "phaseA_step1",
-      "passed": null,
-      "gen_tokens": 1555,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.3571,
-      "pivot_count": 0,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "We have 3 failing tests: 1. `test_usable_capacity_r1` in `kestrel_grid/scheduler.py` (R1): `compute_usable_capacity(total_gb)` MUST return `int(total_gb * (100 - SAFETY_MARGIN_PCT) // 100)`. Current code: ```python def c",
-      "tail_excerpt": " in votes)\",       \"new\": \"def weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"     }   ],   \"ledger_note\": \"Fixed capacity scaling, inclusive quorum threshold, and unit-weight quorum sum logic.\" } ```"
-    },
-    {
-      "file": "S1_ecs_no_stale_flags_traces.jsonl",
-      "line": 1,
-      "label": "phaseA_step1",
-      "passed": null,
-      "gen_tokens": 2236,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.3518,
-      "pivot_count": 0,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "The user wants me to fix the failing Phase A pytest tests in `kestrel_grid/`. Looking at `test:suite` rev=10: 1. `test_usable_capacity_r1` tests `compute_usable_capacity(total_gb)`. It asserts `compute_usable_capacity(20",
-      "tail_excerpt": "MIN_NODES\\n\\n\\ndef weighted_vote_sum(votes: list[int]) -> int:\\n    return sum(votes)\"     }   ],   \"ledger_note\": \"Fixed R1 compute_usable_capacity scaling, R2 has_quorum inclusive threshold, R3 weighted_vote_sum\" } ```"
+      "head_excerpt": "The issue is in `PolyElement.as_expr()` in `sympy/polys/rings.py`. Looking at `sympy/polys/rings.py`: ```python     def as_expr(self, *symbols):         if symbols and len(symbols) != self.ring.ngens:             raise V",
+      "tail_excerpt": "elif len(symbols) != self.ring.ngens:             raise ValueError(\"not enough symbols, expected %s got %s\" % (self.ring.ngens, len(symbols)))          return expr_from_dict(self.as_expr_dict(), *symbols) >>>>>>> REPLACE"
     }
   ],
   "contrast_pairs": [
