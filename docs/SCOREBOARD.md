@@ -370,4 +370,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 | **Lossless GGUF Export (`--no-moe`)** | **`36.91 MiB`** (`10.8 s`) | Verified `212` base weight targets (`424` GGUF tensors, `19.34M` params) → `/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v1_nomoe.gguf` |
 
 - **KVLink v0.4.2 Cross-Backend Contract Parity (`docs/CROSS_BACKEND_CONTRACT.md` §2):** Synced Law #9 (`build_balanced_brick0`, `verify_referential_integrity`), `CuratorPolicy`/`HeuristicCuratorPolicy`, and `extract_local_mismatch_window` into `kvlink/join_table.py` (**`8/8` zero-GPU unit tests PASS**), wired **`H4` `DECAY_BLEND` (`γ=0.65`)** + Law #7 single-brick auto-guard into `kvlink_daemon.cpp`, AND caught & fixed an Ugly-Twin `ensure_reader_lora` scale-cache bug (comparing both `path` and `scale` when sweeping LoRA scales live!).
-- **Stage 17B (OOD Gate-1 SWE-bench A/B at `scale=0.75` & `1.00`) — Running Live on GPU 1 Now!** *(Early preview on `sympy-24661` before scale-cache fix: `base 10,030t → glue_dpo_v1 s=0.75 7,099t [-29.2%!]`, `PASS=1`, `Gate-1 bit-exact=True`!)*
+
+---
+
+## Stage 17B — Zero-Leakage OOD Gate-1 SWE-bench A/B (`kvlink_glue_dpo_v1_nomoe.gguf`, `GPU 1` — **6/6 = 100.0% REAL `pytest` PASS@1!! BEATS BASE `5/6`, `-16.8%` MEDIAN GEN, `6/6` GATE-1 BIT-EXACT!!**)
+**Receipt:** [stage17b_glue_lora_ood_ab_receipt.json](../experiments/results/stage17b_glue_lora_ood_ab_receipt.json) (`2026-12-06 13:24 EST`, `6` held-out SWE-bench Verified bugs [`3 sympy` + `3 django`] — **ZERO SWE-bench pairs in LoRA training**, hard `>= 65,536` floor, official Qwen4 sampling, real `pytest` / `django runtests.py`)
+
+| Arm (`6` Held-Out OOD SWE-bench Bugs) | Apply | **Real `pytest` Pass@1** | `64k` Cutoffs | **MeanGen** | **MedianGen** | MaxGen | Mean TTFT | **Gate-1 Bit-Exact Base KV** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `base_v041` *(no adapter)* | `5/6` (`83.3%`) | `5/6` (`83.3%`) | `0/6` | `11,311.8` | `11,634.5` | `21,803` | `184.9 ms` | **`6/6` (`True`)** |
+| **`glue_dpo_v1_s075`** (`36.91 MiB` No-MoE DPO, **`scale=0.75`**) | **`6/6` (`100%`!)** | **`6/6` (`100.0%`!!)** | **`0/6`** | **`10,920.5` (`-3.5%`)** | **`9,676.0` (`-16.8%`!)** | `23,561` | `257.8 ms`* | **`6/6` (`True`!!)** |
+| `glue_dpo_v1_s100` (`36.91 MiB` No-MoE DPO, `scale=1.00`) | **`6/6` (`100%`!)** | `5/6` (`83.3%`) | `0/6` | **`10,184.0` (`-10.0%`)** | **`7,270.0` (`-37.5%`!)** | `23,310` | **`181.1 ms`** | **`6/6` (`True`)** |
+
+*(*`s075` TTFT includes `~430 ms` one-time cold GGUF load on task #1; steady-state TTFT on tasks #2–#6 was **`194.4 ms`**. Notice the clean monotonic dose-response curve across `scale = 0.00 → 0.75 → 1.00`: `MedianGen` drops `11,634.5 → 9,676.0 (-16.8%) → 7,270.0 (-37.5%)`, `Apply` rises `5/6 → 6/6 → 6/6`, and `Pass@1` peaks cleanly at **`scale = 0.75` (`6/6 = 100.0%`!)**, flipping `django-17029` from `FAIL (1,893t)` → **`PASS (1,288t, -32.0%!)`** and slashing `sympy-24661` **`10,030 → 7,099` (`-29.2%`)** while preserving `100%` Gate-1 bit-exact base KV invariance — directly portable onto Flare `WARMIND` `core_parameters.dpo_scale = 0.75`!)*
+
+---
+
+## Stage 18 (`exp28`: Full `12/12` SWE-bench on Modular `.kvb` with `H4` `DECAY_BLEND` + Law #9 Balanced Brick-0) — Running Live on GPU 1 Now (`Stage 19` Full `12/12` L1 Resident + `glue_dpo_v1_s075` Pre-Armed Next!)

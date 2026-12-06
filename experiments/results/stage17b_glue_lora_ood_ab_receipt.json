@@ -1,0 +1,247 @@
+{
+  "benchmark": "stage17b_glue_lora_ood_ab",
+  "timestamp": "2026-12-06T13:24:38-0500",
+  "lora_gguf": "/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v1_nomoe.gguf",
+  "gate1_bit_exact_all": true,
+  "summary": {
+    "base_v041": {
+      "n": 6,
+      "applied": "5/6",
+      "pass_at_1": "5/6",
+      "cutoffs": 0,
+      "mean_gen": 11311.8,
+      "median_gen": 11634.5,
+      "max_gen": 21803,
+      "mean_ttft_ms": 184.9,
+      "total_wall_s": 581.0
+    },
+    "glue_dpo_v1_s075": {
+      "n": 6,
+      "applied": "6/6",
+      "pass_at_1": "6/6",
+      "cutoffs": 0,
+      "mean_gen": 10920.5,
+      "median_gen": 9676.0,
+      "max_gen": 23561,
+      "mean_ttft_ms": 257.8,
+      "total_wall_s": 626.3
+    },
+    "glue_dpo_v1_s100": {
+      "n": 6,
+      "applied": "6/6",
+      "pass_at_1": "5/6",
+      "cutoffs": 0,
+      "mean_gen": 10184.0,
+      "median_gen": 7270.0,
+      "max_gen": 23310,
+      "mean_ttft_ms": 181.1,
+      "total_wall_s": 590.7
+    }
+  },
+  "arms": {
+    "base_v041": [
+      {
+        "task_id": "sympy__sympy-24661",
+        "ttft_ms": 147.6,
+        "gen_tokens": 10030,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 82.2
+      },
+      {
+        "task_id": "sympy__sympy-24443",
+        "ttft_ms": 159.2,
+        "gen_tokens": 16349,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 135.2
+      },
+      {
+        "task_id": "sympy__sympy-24066",
+        "ttft_ms": 202.5,
+        "gen_tokens": 21803,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 198.5
+      },
+      {
+        "task_id": "django__django-17087",
+        "ttft_ms": 234.7,
+        "gen_tokens": 4557,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 38.5
+      },
+      {
+        "task_id": "django__django-17029",
+        "ttft_ms": 123.9,
+        "gen_tokens": 1893,
+        "cutoff": false,
+        "applied": false,
+        "reason": "search_mismatch:django/apps/registry.py",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 13.8
+      },
+      {
+        "task_id": "django__django-16901",
+        "ttft_ms": 241.3,
+        "gen_tokens": 13239,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 112.8
+      }
+    ],
+    "glue_dpo_v1_s075": [
+      {
+        "task_id": "sympy__sympy-24661",
+        "ttft_ms": 574.9,
+        "gen_tokens": 7099,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 64.9
+      },
+      {
+        "task_id": "sympy__sympy-24443",
+        "ttft_ms": 167.5,
+        "gen_tokens": 17460,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 163.2
+      },
+      {
+        "task_id": "sympy__sympy-24066",
+        "ttft_ms": 210.5,
+        "gen_tokens": 23561,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 234.6
+      },
+      {
+        "task_id": "django__django-17087",
+        "ttft_ms": 226.5,
+        "gen_tokens": 3862,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 36.0
+      },
+      {
+        "task_id": "django__django-17029",
+        "ttft_ms": 138.6,
+        "gen_tokens": 1288,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 10.6
+      },
+      {
+        "task_id": "django__django-16901",
+        "ttft_ms": 228.9,
+        "gen_tokens": 12253,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 117.0
+      }
+    ],
+    "glue_dpo_v1_s100": [
+      {
+        "task_id": "sympy__sympy-24661",
+        "ttft_ms": 133.2,
+        "gen_tokens": 6218,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 56.8
+      },
+      {
+        "task_id": "sympy__sympy-24443",
+        "ttft_ms": 163.3,
+        "gen_tokens": 16771,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 157.4
+      },
+      {
+        "task_id": "sympy__sympy-24066",
+        "ttft_ms": 207.5,
+        "gen_tokens": 23310,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 235.9
+      },
+      {
+        "task_id": "django__django-17087",
+        "ttft_ms": 216.0,
+        "gen_tokens": 4701,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 46.8
+      },
+      {
+        "task_id": "django__django-17029",
+        "ttft_ms": 133.3,
+        "gen_tokens": 1782,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 14.4
+      },
+      {
+        "task_id": "django__django-16901",
+        "ttft_ms": 233.5,
+        "gen_tokens": 8322,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 79.4
+      }
+    ]
+  }
+}
