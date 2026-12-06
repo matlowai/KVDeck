@@ -46,6 +46,37 @@ With **KVLink Resident Patch** (`24/24` at `117k`, `0` stale leaks, `383 ms` mid
 
 ---
 
+## 2.5 The Relational Attention Database & Cross-Table KV Binding
+
+Generalizing beyond source code alone, a non-turn-based KVLink engine stops looking like a chat log and becomes a **Relational Attention Database** — a set of typed KV tables with distinct mutation cadences whose foreign-key joins are compiled directly into GPU attention space:
+
+| KV Table | Contents | Mutation Cadence | Backing Mode |
+| :--- | :--- | :--- | :--- |
+| **`T0` Schema & Entity Registry** *(Brick 0)* | Global catalog of mounted IDs (AST repo map + table/entity primary keys, enforced `>= 512t` warm floor) | Structural / plan shifts (`~40 ms`) | Pinned root brick |
+| **`T1` Reference** | Specs, docs, APIs, external libs, unchanged modules | Rarely — compile once to `.kvb` | Modular Warm-Canonical `.kvb` |
+| **`T2` Current Code** | Active files currently being edited/debugged | On every save (`~150–380 ms`) | Hot `.kvb` or L1 Resident Patch |
+| **`T3` Working Memory** | Current failing stack trace, active hypotheses, live constraints | Overwritten every step (dead traces scrubbed!) | Small mutable brick (`0.5k–2k` tok) |
+| **`T4` Trajectory Tables** | Split cleanly into **Recently Done** (verified receipts), **Recent General Trajectory** (macro arc / ruled-out dead ends), and **Future Plans** (ordered next steps) | Compact delta per milestone (`~50–100t`) | Causally resynced tail (`1k–3k` tok) |
+
+### The Front-Registry + Back-Join-Table Linkage Trick
+Because `T1` (Reference), `T2` (Current Code), `T3` (Working Memory), and `T4` (Trajectory) are compiled into independent bricks, their internal KV rows never directly attended to each other during prefill. To maintain sharp cross-table attention as live linkages mutate, KVLink generalizes the **AST Repo-Map + Binder** discovery into a two-sided sandwich:
+
+1. **Front Anchor (`T0` Brick 0, `>= 512t`):** Assigns stable primary keys (`[SPEC:R4]`, `[CODE:slot_broker.py]`, `[PLAN:P2]`) *before* bricks are compiled so every table's headers land on the same warm manifold.
+2. **Back Join-Table (`Live Linkage Binder`, `~200–400` tokens, decoded fresh at the tail in `~30 ms`):**
+   ```text
+   ### LIVE LINKAGE GRAPH (rev 14)
+   - [GOAL] Fix R4 memory floor -> [CODE:slot_broker.py::RAM_FLOOR_GB] (edited rev 14)
+   - [SPEC:spec.md#R4] <-> [CODE:slot_broker.py] (verify docstring sync)
+   - [DONE#3] Bumped 14.0->19.5 -> [TEST:latest] PASS (12/12)
+   - [RULED_OUT] Empty-gap rm() leaks deleted canaries
+   - [NEXT#1] Patch docstring + run integration suite
+   ```
+   Because this tiny Join-Table Binder sits **after** `T1 + T2 + T3 + T4`, decoding it in `~30 ms` attends backward across every mounted table simultaneously — fusing the current live cross-table linkages directly into both **DeltaNet's final recurrent state `S`** and **QSA's Lightning Indexer keys** right before `<think>` begins, without recompiling `100k+` tokens of bricks.
+
+   **Empirical motivation (`12/12` LongBench v2 Code):** Front Brick 0 *without* a Back Binder (`arm3_repomap_file`) scored `6/12` (`50%`, `KL = 0.0173`), whereas Front Brick 0 *plus* Back Binder (`arm4_repomap_file_binder`) jumped to `9/12` (`75%`, matching Native's `8k` run, `0/12` cutoffs) and cut KL **`2.3×` (`0.0173 → 0.0076`)**.
+
+---
+
 ## 3. Core Engine Changes & Design Laws
 
 ### 3.1 Whole-File KVBricks + AST Structural Bindings (Not Sub-File Chunks)
@@ -102,7 +133,8 @@ Stage 4.5H caught a real `llama.cpp` adapter-clear leak (`KL = 0.00783` after `l
 
 | Phase | Milestone | Exit Gate |
 | :--- | :--- | :--- |
-| **Phase 4.6 (In Progress)** | Complete 12/12 LongBench v2 Code (`25k–99k`) + RepoQA (`40Q`) + SWE-bench Verified (`12` self-verified `sympy`/`django` repos) | Verify `arm4` / Resident Patch parity vs Native Prefill on real `FAIL_TO_PASS` unit tests; validate `>= 512t` Brick-0 warm floor & hard `max_new >= 65536` (`64k`) standing order. |
+| **Phase 4.6A (In Progress)** | Fast 4-arm `64k`-compliant sweep (`arm0`, `arm2`, `arm4`, `arm6` @ `--max-new 65536`, `n_ctx=196608`, `b0 >= 512t`) across LongBench v2 clipped tasks (`4/4` done!), RepoQA (`40Q`), and SWE-bench Verified (`12` `sympy`/`django` repos) | Verify `arm2`/`arm4`/Resident Patch parity vs Native on real `FAIL_TO_PASS` unit tests with `0` cutoffs and full `MeanGen`/`MaxGen` telemetry. |
+| **Phase 4.6B (Diagnostic Ablation)** | **Failure-Mode & Negative-Control Sweep (`64k`):** Re-run the weaker/failing arms (`arm1_cold_file`, `arm3_repomap_file` no-binder, `arm5_repomap_ast_binder`) on the exact same `64k` RepoQA + SWE-bench + LongBench suites | Causally isolate *why* each failure happens: `arm1` vs `arm2` (Warm Manifold), `arm3` vs `arm4` (Back Join-Table Binder), `arm4` vs `arm5`/`arm6` (Whole-File vs Sub-File AST continuity). |
 | **Phase 5A** | Dual-context Gate 1 fix + `kvlink-server` HTTP daemon (`workspace/open`, `workspace/patch`, `session/step`) inside `backends/llama_cpp` | `KL = 0.000000` across LoRA query + base sync cycles; `inotify` live edit latency `< 500 ms` on `120k` repo. |
 | **Phase 5B** | Split-Plane Agent Harness Prototype (`Segment 0..3` + `mount`/`unmount` tools + automatic Segment 2 resync) | Multi-turn (`20+` turn) edit-and-test coding loop with `0` stale-file hallucinations and `< 6k` Segment 2 growth. |
 | **Phase 6** | Second architecture validation (**DeepSeek V4.1** MLA+DSA or second hybrid/sparse backend) | Confirm Warm-Canonical + Resident Patch laws generalize beyond `Qwen4-35B-A3B`. |

@@ -1,0 +1,3215 @@
+{
+  "max_new": 8192,
+  "model": "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+  "n_ctx": 147456,
+  "pack": "/mnt/weights/ai/datasets/kv_code_bench/prepared/longbench_v2_code_12q.json",
+  "seed": 42,
+  "tasks": [
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 8133.114270421978,
+          "asm_ms": 4108.635252,
+          "closed_think": 1,
+          "cold_prefill_ms": 4108.635252,
+          "cold_prefill_tps": 8133.114270421978,
+          "correct": 1,
+          "e2e_eff_tps": 8049.1183524817125,
+          "mean_kl": 0.0,
+          "mean_nll": 0.1449358985281016,
+          "mean_ttft_ms": 42.875328,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Looking at the TCP connection termination code in this codebase, I need to analyze each statement carefully.\n\n## Analysis\n\n**Option A:** \"When one party is ready to terminate, it first enters FIN_WAIT_1...\"\n\nLooking at `shutdown()`:\n```cpp\nelse if (tcp->state == TCPState::ESTABLISHED) {\n    send_pkt_directly(tcp);\n    if(tcp->send.size == 0){\n      send_fin_pkt(tcp);\n      tcp->set_state(TCPState::FIN_WAIT_1);\n    }\n    else if(tcp->send.size > 0){\n      tcp->shutdown_waiting = true;  // Does NOT enter FIN_WAIT_1!\n    }\n}\n```\nWhen there is pending data, the party does **not** enter FIN_WAIT_1 first — it sets `shutdown_waiting` and stays in ESTABLISHED. So A is not always accurate.\n\n**Option B:** \"After receiving FIN, the other party returns ACK and meanwhile sends FIN...\"\n\nLooking at `pr",
+              "gen_ms": 46342.729914,
+              "gen_tokens": 7482,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0,
+              "nll": 0.1449358985281016,
+              "qid": "lbv2_00_66f3ad93",
+              "ttft_ms": 42.875328
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 33416
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 339331.8793323814,
+          "asm_ms": 98.475864,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 247612.60868063883,
+          "extract_bodies_ms": 4539.519695,
+          "extract_body_tps": 7353.641407651167,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.11763780464058314,
+          "mean_nll": 0.26466071057705237,
+          "mean_ttft_ms": 36.476876,
+          "n_bricks": 14,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 98.475864,
+              "final_ans": "An analysis of the code and TCP connection termination process:\n\n1. **Option A**: In the provided code, when one party is ready to terminate the connection, it calls `shutdown()`. However, it doesn't always enter the `FIN_WAIT_1` state. If the connection is in the `ESTABLISHED` state, it enters `FIN_WAIT_1` after sending the FIN packet. But if the connection is in the `CLOSE_WAIT` state (meaning the other party has already sent a FIN), it enters the `LAST_ACK` state instead. Therefore, Option A is incorrect.\n2. **Option B**: When a party receives a FIN signal, it responds with an ACK and transitions to the `CLOSE_WAIT` state. It does not immediately send a FIN signal back. It only sends a FIN when its application is also ready to close the connection (which would then transition it to `LAS",
+              "gen_ms": 23349.360475,
+              "gen_tokens": 3681,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.11763780464058314,
+              "nll": 0.26466071057705237,
+              "qid": "lbv2_00_66f3ad93",
+              "ttft_ms": 36.476876
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 33416
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 393633.66575250344,
+          "asm_ms": 84.891113,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 290470.3212236144,
+          "extract_bodies_ms": 4105.689234,
+          "extract_body_tps": 8130.668956519468,
+          "extract_prefix_ms": 50.040956,
+          "mean_kl": 0.06497378704055605,
+          "mean_nll": 0.20873354866429394,
+          "mean_ttft_ms": 30.1499,
+          "n_bricks": 14,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 84.891113,
+              "final_ans": "Based on the provided source code for the TCP implementation, here is the analysis of each option:\n\n* **A is incorrect**: According to the code in `shutdown()`, if there is still data in the sending buffer (`tcp->send.size > 0`), the connection does not immediately transition to the `FIN_WAIT_1` state. Instead, it sets `tcp->shutdown_waiting = true` and remains in the `ESTABLISHED` state until all data is flushed.\n* **B is incorrect**: When a party receives a FIN signal, the code handles it by sending an ACK and transitioning to the `CLOSE_WAIT` state (`tcp->set_state(TCPState::CLOSE_WAIT);`). It does not simultaneously send a FIN signal. The FIN is only sent later when the application explicitly calls to close/shutdown the connection.\n* **C is correct**: The `tcp->shutdown_waiting` flag i",
+              "gen_ms": 13560.854118,
+              "gen_tokens": 2142,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.06497378704055605,
+              "nll": 0.20873354866429394,
+              "qid": "lbv2_00_66f3ad93",
+              "ttft_ms": 30.1499
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 33416
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 393101.85684082744,
+          "asm_ms": 85.596136,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 277473.03636720043,
+          "extract_bodies_ms": 4182.761224,
+          "extract_body_tps": 7980.852411191809,
+          "extract_prefix_ms": 36.418659,
+          "mean_kl": 0.14060633910300202,
+          "mean_nll": 0.14888600898851345,
+          "mean_ttft_ms": 35.669701,
+          "n_bricks": 14,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 85.596136,
+              "final_ans": "Based on the provided code, here is the analysis of each statement:\n\n* **A is incorrect**: According to the `shutdown` function, when a party is ready to terminate the connection, it doesn't immediately enter the `FIN_WAIT_1` state. If there is still unsent data in the send buffer (`tcp->send.size > 0`), it sets `tcp->shutdown_waiting = true` and remains in the `ESTABLISHED` state until all data is sent. It only enters `FIN_WAIT_1` after the FIN packet is actually sent.\n* **B is incorrect**: In the `process_tcp_after_established` function, when a FIN packet is received, the code sends an ACK (`send_ack_pkt(tcp)`) and transitions to the `CLOSE_WAIT` state. It does **not** immediately send a FIN signal at the same time. The FIN is only sent later when the application layer explicitly calls `",
+              "gen_ms": 11373.179691,
+              "gen_tokens": 1806,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.14060633910300202,
+              "nll": 0.14888600898851345,
+              "qid": "lbv2_00_66f3ad93",
+              "ttft_ms": 35.669701
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 33648
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 380910.9545249511,
+          "asm_ms": 88.335606,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 251131.75351896056,
+          "extract_bodies_ms": 4182.761224,
+          "extract_body_tps": 7980.852411191809,
+          "extract_prefix_ms": 36.418659,
+          "mean_kl": 0.038130218771957373,
+          "mean_nll": 0.1633241211447757,
+          "mean_ttft_ms": 45.64984,
+          "n_bricks": 14,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 88.335606,
+              "final_ans": "Based on the provided codebase, let's analyze the options:\n\n* **A is incorrect**: According to the `shutdown` function in `src\\lab\\tcp.cpp`, when a party is ready to terminate the connection, it does not immediately enter the `FIN_WAIT_1` state. If there is still data in the sending buffer (`tcp->send.size > 0`), it instead sets `tcp->shutdown_waiting = true` and waits to send the remaining data. It only enters `FIN_WAIT_1` and sends the FIN packet after all data has been sent (`tcp->send.size == 0`).\n* **B is incorrect**: In `process_tcp_after_established`, when the FIN bit is received and the state is `ESTABLISHED`, the TCP transitions to the `CLOSE_WAIT` state. It does not immediately send a FIN packet; it must wait for the application layer to call `shutdown` or `close` before sending ",
+              "gen_ms": 14095.112307,
+              "gen_tokens": 2232,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.038130218771957373,
+              "nll": 0.1633241211447757,
+              "qid": "lbv2_00_66f3ad93",
+              "ttft_ms": 45.64984
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 33648
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 367550.6194244886,
+          "asm_ms": 91.794159,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 246126.14129973453,
+          "extract_bodies_ms": 4376.53049,
+          "extract_body_tps": 7648.295853640905,
+          "extract_prefix_ms": 31.206958,
+          "mean_kl": 0.0551091134691081,
+          "mean_nll": 0.14512244301203228,
+          "mean_ttft_ms": 45.285957,
+          "n_bricks": 20,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 91.794159,
+              "final_ans": "Based on the provided codebase, we can analyze the options as follows:\n\n* **A is incorrect**: According to the `shutdown(TCP* tcp)` function, the sender first attempts to send all remaining data in the buffer (`send_pkt_directly(tcp)`), and only when the buffer is empty (`tcp->send.size == 0`) does it send the FIN packet (`send_fin_pkt(tcp)`) and **then** transition to the `FIN_WAIT_1` state (`tcp->set_state(TCPState::FIN_WAIT_1)`). It does not enter the state *before* sending the FIN.\n* **B is incorrect**: When a party receives a FIN packet in the `ESTABLISHED` state, the code shows it only sends an ACK packet (`send_ack_pkt(tcp)`) and transitions to the `CLOSE_WAIT` state (`tcp->set_state(TCPState::CLOSE_WAIT)`). It does **not** immediately send a FIN signal; it waits for the application",
+              "gen_ms": 11226.11618,
+              "gen_tokens": 1790,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0551091134691081,
+              "nll": 0.14512244301203228,
+              "qid": "lbv2_00_66f3ad93",
+              "ttft_ms": 45.285957
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 33739
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 381909.72452818404,
+          "asm_ms": 88.342867,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 271650.4148773896,
+          "extract_bodies_ms": 4376.53049,
+          "extract_body_tps": 7648.295853640905,
+          "extract_prefix_ms": 31.206958,
+          "mean_kl": 0.058984674908872756,
+          "mean_nll": 0.1614361663802901,
+          "mean_ttft_ms": 35.857201,
+          "n_bricks": 20,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 88.342867,
+              "final_ans": "Based on the provided source code, we can analyze the statements as follows:\n\n* **A is incorrect**: According to the `shutdown(TCP* tcp)` function, when one party is ready to terminate the connection (in `ESTABLISHED` state), it does not immediately enter the `FIN_WAIT_1` state. Instead, it first attempts to send all pending data via `send_pkt_directly(tcp)`. If the send buffer is not empty (`tcp->send.size > 0`), it sets `tcp->shutdown_waiting = true` and waits. Only when all data has been sent (`tcp->send.size == 0`) does it send the FIN packet and enter the `FIN_WAIT_1` state.\n* **B is incorrect**: When a party receives a FIN signal while in the `ESTABLISHED` state, the `process_tcp_after_established` function shows it only replies with an ACK packet (`send_ack_pkt(tcp)`) and transition",
+              "gen_ms": 12978.927134,
+              "gen_tokens": 2054,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.058984674908872756,
+              "nll": 0.1614361663802901,
+              "qid": "lbv2_00_66f3ad93",
+              "ttft_ms": 35.857201
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 33739
+        }
+      },
+      "ast_tokens": 33473,
+      "b0_repomap_tokens": 266,
+      "file_tokens": 33382,
+      "n_ast_bricks": 19,
+      "n_file_bricks": 13,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_00_66f3ad93"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7736.642485093481,
+          "asm_ms": 3425.387699,
+          "closed_think": 1,
+          "cold_prefill_ms": 3425.387699,
+          "cold_prefill_tps": 7736.642485093481,
+          "correct": 1,
+          "e2e_eff_tps": 7622.969819272282,
+          "mean_kl": 0.0,
+          "mean_nll": 0.21979379559477394,
+          "mean_ttft_ms": 51.078905,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "To determine how the two copies of the file are distributed across the three Raspberry Pi devices, we can trace the provided `Scheduler` code step by step.\n\n**Initial State:**\n- `pi1` capacity: 800 bytes\n- `pi2` capacity: 700 bytes\n- `pi3` capacity: 500 bytes\n- File size: 900 bytes (9 blocks of 100 bytes each)\n- `n_chunks` = 9\n- `chunk_size` = 100\n- `n_backups` = 2 (two copies to be allocated)\n\n**Iteration 1 (`i = 0`, Copy 1):**\n1. The scheduler first queries the capacities of all Pis since `allocated` and `exclude_pi_names` are both empty.\n   - `capacities` = `[('pi1', 800), ('pi2', 700), ('pi3', 500)]`\n   - `n_empty_chunks` = `[('pi1', 8), ('pi2', 7), ('pi3', 5)]` (calculated as capacity // 100)\n2. The total empty chunks available is `8 + 7 + 5 = 20`, which is sufficient (`20 >= 9`).\n3. ",
+              "gen_ms": 24122.589982,
+              "gen_tokens": 3900,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0,
+              "nll": 0.21979379559477394,
+              "qid": "lbv2_01_6708a096",
+              "ttft_ms": 51.078905
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 26501
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 360693.13949154207,
+          "asm_ms": 73.472426,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 229429.3586000614,
+          "extract_bodies_ms": 3257.790474,
+          "extract_body_tps": 8124.217997206901,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.006699507398537026,
+          "mean_nll": 0.2433207737954106,
+          "mean_ttft_ms": 42.035895,
+          "n_bricks": 10,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 73.472426,
+              "final_ans": "Based on the provided code, we can trace the execution of the `allocate_chunks` method in the `Scheduler` class to see how the file chunks are distributed.\n\n1. **Initial State:**\n   - File size requires 9 chunks (9 * 100 bytes).\n   - Available Raspberry Pi capacities: `pi1` = 800 bytes (8 chunks), `pi2` = 700 bytes (7 chunks), `pi3` = 500 bytes (5 chunks).\n   - `n_backups` = 2.\n\n2. **First Copy Allocation (`i = 0`):**\n   - The scheduler retrieves the capacities and sorts the available empty chunks in descending order: `pi1` (8), `pi2` (7), `pi3` (5).\n   - It iterates through the sorted list:\n     - `pi1`: It takes all 8 chunks (800 bytes). `cnt_allocated` becomes 8.\n     - `pi2`: The next required chunk count is 1 (9 - 8). Since 8 + 7 >= 9, it allocates exactly 1 chunk (100 bytes) from `pi",
+              "gen_ms": 22971.137189,
+              "gen_tokens": 3706,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.006699507398537026,
+              "nll": 0.2433207737954106,
+              "qid": "lbv2_01_6708a096",
+              "ttft_ms": 42.035895
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 26501
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 366084.9588964268,
+          "asm_ms": 72.3903,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 274929.1609500417,
+          "extract_bodies_ms": 3289.116,
+          "extract_body_tps": 8046.842981518438,
+          "extract_prefix_ms": 44.024504,
+          "mean_kl": 0.013183088552659932,
+          "mean_nll": 0.2301851220292688,
+          "mean_ttft_ms": 24.001803,
+          "n_bricks": 10,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 72.3903,
+              "final_ans": "Based on the provided scheduler's allocation strategy in `Scheduler.allocate_chunks`, we can trace the distribution of the two copies step by step. \n\n**Initial State:**\n- `pi1` capacity: 800 bytes (8 chunks)\n- `pi2` capacity: 700 bytes (7 chunks)\n- `pi3` capacity: 500 bytes (5 chunks)\n- File size: 900 bytes (9 chunks of 100 bytes)\n- Number of backups (copies): 2\n\n**Iteration 1 (Copy 1):**\n1. `allocated` is empty. The scheduler fetches all capacities: `[(pi1, 800), (pi2, 700), (pi3, 500)]`.\n2. It calculates empty chunks available: `[(pi1, 8), (pi2, 7), (pi3, 5)]`. Total chunks available = 20, which is `>= 9`.\n3. It sorts the available chunks in descending order: `[(pi1, 8), (pi2, 7), (pi3, 5)]`.\n4. It iterates to allocate chunks:\n   - `pi1` takes 8 chunks (800 bytes). Remaining needed: 1.\n ",
+              "gen_ms": 33608.85175,
+              "gen_tokens": 5382,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.013183088552659932,
+              "nll": 0.2301851220292688,
+              "qid": "lbv2_01_6708a096",
+              "ttft_ms": 24.001803
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 26501
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 378692.94408323104,
+          "asm_ms": 70.870082,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 236844.34587471123,
+          "extract_bodies_ms": 3289.712229,
+          "extract_body_tps": 8045.384567891333,
+          "extract_prefix_ms": 48.264865,
+          "mean_kl": 0.002634589971507308,
+          "mean_nll": 0.24826767652285453,
+          "mean_ttft_ms": 42.444846,
+          "n_bricks": 10,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 70.870082,
+              "final_ans": "Based on the provided code for the `Scheduler` class, we can trace the allocation strategy step-by-step to see how the file chunks are distributed. \n\n**Initial State:**\n- File size: 900 bytes, divided into 9 chunks of 100 bytes each (`n_chunks = 9`).\n- Number of copies to store: 2 (`n_backups = 2`).\n- Available capacities: pi1 = 800 bytes, pi2 = 700 bytes, pi3 = 500 bytes.\n\n**Allocation for Copy 1 (`i = 0`):**\n1. The scheduler first retrieves the capacities of all available Pis: `pi1: 800`, `pi2: 700`, `pi3: 500`.\n2. It calculates the maximum number of empty chunks per Pi: `pi1: 8`, `pi2: 7`, `pi3: 5`.\n3. The Pis are sorted by their available chunk capacity in descending order: `[(pi1, 8), (pi2, 7), (pi3, 5)]`.\n4. To prevent assigning the same chunk to the same Pi in subsequent backups, th",
+              "gen_ms": 28401.872861,
+              "gen_tokens": 4560,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.002634589971507308,
+              "nll": 0.24826767652285453,
+              "qid": "lbv2_01_6708a096",
+              "ttft_ms": 42.444846
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 26838
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 362121.32176090486,
+          "asm_ms": 74.113283,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 155839.9949347066,
+          "extract_bodies_ms": 3289.712229,
+          "extract_body_tps": 8045.384567891333,
+          "extract_prefix_ms": 48.264865,
+          "mean_kl": 0.005207860784840431,
+          "mean_nll": 0.23636221224333376,
+          "mean_ttft_ms": 98.101815,
+          "n_bricks": 10,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 74.113283,
+              "final_ans": "Based on the provided code for the `Scheduler` class, we can trace how the chunks are allocated across the slave Raspberry Pi devices.\n\n1. **Initialization**:\n   - `chunk_size` = 100 bytes.\n   - `n_chunks` = 9.\n   - `n_backups` = 2.\n   - Initial capacities: `pi1` = 800, `pi2` = 700, `pi3` = 500.\n   - Empty chunk counts: `pi1` = 8, `pi2` = 7, `pi3` = 5.\n\n2. **Allocating Copy 1 (`i = 0`)**:\n   - `allocated` = `set()`.\n   - The scheduler first retrieves the capacities of all Pi devices not in `allocated` (all of them).\n   - Empty chunks available: `pi1`(8), `pi2`(7), `pi3`(5). Total = 20.\n   - Since 20 >= 9, it proceeds to allocate.\n   - It sorts the available Pi devices by capacity descending: `[(pi1, 8), (pi2, 7), (pi3, 5)]`.\n   - It marks the Pi with the most empty chunks (`pi1`) to be exc",
+              "gen_ms": 26738.902229,
+              "gen_tokens": 4299,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.005207860784840431,
+              "nll": 0.23636221224333376,
+              "qid": "lbv2_01_6708a096",
+              "ttft_ms": 98.101815
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 26838
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 331399.6562657046,
+          "asm_ms": 81.315715,
+          "closed_think": 0,
+          "correct": 0,
+          "e2e_eff_tps": 161312.97990693833,
+          "extract_bodies_ms": 3594.963316,
+          "extract_body_tps": 7392.843170809146,
+          "extract_prefix_ms": 35.954546,
+          "mean_kl": 0.005428812132168941,
+          "mean_nll": 0.28136050218171693,
+          "mean_ttft_ms": 85.738418,
+          "n_bricks": 20,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 81.315715,
+              "final_ans": "",
+              "gen_ms": 49996.161346,
+              "gen_tokens": 8192,
+              "grade": {
+                "closed_think": false,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": ""
+              },
+              "kl": 0.005428812132168941,
+              "nll": 0.28136050218171693,
+              "qid": "lbv2_01_6708a096",
+              "ttft_ms": 85.738418
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 26948
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 335141.6989749002,
+          "asm_ms": 80.40778,
+          "closed_think": 0,
+          "correct": 0,
+          "e2e_eff_tps": 219478.80056154905,
+          "extract_bodies_ms": 3594.963316,
+          "extract_body_tps": 7392.843170809146,
+          "extract_prefix_ms": 35.954546,
+          "mean_kl": 0.0016305517339848864,
+          "mean_nll": 0.3101804535980907,
+          "mean_ttft_ms": 42.37401,
+          "n_bricks": 20,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 80.40778,
+              "final_ans": "",
+              "gen_ms": 50087.232076,
+              "gen_tokens": 8192,
+              "grade": {
+                "closed_think": false,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": ""
+              },
+              "kl": 0.0016305517339848864,
+              "nll": 0.3101804535980907,
+              "qid": "lbv2_01_6708a096",
+              "ttft_ms": 42.37401
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 26948
+        }
+      },
+      "ast_tokens": 26577,
+      "b0_repomap_tokens": 371,
+      "file_tokens": 26467,
+      "n_ast_bricks": 19,
+      "n_file_bricks": 9,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_01_6708a096"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7546.787505914533,
+          "asm_ms": 4216.761102,
+          "closed_think": 1,
+          "cold_prefill_ms": 4216.761102,
+          "cold_prefill_tps": 7546.787505914533,
+          "correct": 1,
+          "e2e_eff_tps": 7415.853125774517,
+          "mean_kl": 0.0,
+          "mean_nll": 0.4089454771280756,
+          "mean_ttft_ms": 74.451178,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Based on the provided code and README, the StoryMaker repository achieves character consistency by extracting facial features and cropping the character's portrait (which includes clothing, hairstyles, and bodies). \n\nIn the `pipeline_sdxl_storymaker.py` file, the `crop_image` method uses `insightface` to detect facial landmarks and extract the face embedding, as well as cropping the original image based on a mask to capture the character's full appearance. These features are then passed into the `faceid_plus` model (found in `ip_adapter/ip_adapter_faceid.py`). \n\nThe `faceid_plus` module utilizes a `FacePerceiverResampler` and a `Resampler` combined with a position embedding (`self.pos_embed`) to merge the facial identity embeddings (`id_embeds`, `face_embeds`) with the CLIP image embedding",
+              "gen_ms": 5798.626974,
+              "gen_tokens": 919,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0,
+              "nll": 0.4089454771280756,
+              "qid": "lbv2_02_66fcfb5f",
+              "ttft_ms": 74.451178
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 31823
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 378799.11479349877,
+          "asm_ms": 84.010228,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 237972.28202832997,
+          "extract_bodies_ms": 3899.595158,
+          "extract_body_tps": 8151.871851308725,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.003895532232255449,
+          "mean_nll": 0.7828725008590789,
+          "mean_ttft_ms": 49.71543,
+          "n_bricks": 13,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 84.010228,
+              "final_ans": "Based on the provided source code, the correct answer is **D**.\n\n**Reasoning:**\nThe code explicitly implements a `FacePerceiverResampler` class and utilizes a `faceid_plus` model (imported from `ip_adapter.ip_adapter_faceid`). This architecture is designed to merge two distinct sets of conditional information: facial identity embeddings (`id_embeddings_dim`) and image prompt embeddings derived from character images (`clip_embeddings_dim`). \n\nBy passing the facial identity embeddings as the latent queries (`latents`) and the CLIP image embeddings of the character (capturing clothing, hairstyle, body, etc.) as the cross-attention inputs (`x`), the Perceiver Resampler integrates these features to generate a unified embedding (`image_prompt_embeds`). This allows the diffusion model to maintain",
+              "gen_ms": 7881.449239,
+              "gen_tokens": 1250,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.003895532232255449,
+              "nll": 0.7828725008590789,
+              "qid": "lbv2_02_66fcfb5f",
+              "ttft_ms": 49.71543
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 31823
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 387039.18948450167,
+          "asm_ms": 82.221648,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 332557.65807093127,
+          "extract_bodies_ms": 3937.89193,
+          "extract_body_tps": 8072.593297399099,
+          "extract_prefix_ms": 44.013918,
+          "mean_kl": 0.000742888755839531,
+          "mean_nll": 0.8384346851820391,
+          "mean_ttft_ms": 13.470029,
+          "n_bricks": 13,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 82.221648,
+              "final_ans": "Based on the provided code and the architecture of the \"StoryMaker\" repository, the correct method for achieving character consistency is described in **Option D**. \n\nHere is the analysis of the code that supports this:\n1. **Position-Aware Perceiver Resampler (PPR):** The code defines a `FacePerceiverResampler` class and utilizes a `Resampler` (from `ip_adapter.resampler`) to process and fuse different embeddings. \n2. **Integrating Identity and Clothing/Body:** In the `faceid_plus` class, the model takes `id_embeds` (facial identity features extracted via InsightFace), `clip_image_embeds` (visual features of the character/clothing/body), and `clip_face_embeds`. It fuses these through the `perceiver_resampler` and `resample` modules.\n3. **Position Embeddings:** The code explicitly defines `",
+              "gen_ms": 5924.153922,
+              "gen_tokens": 936,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.000742888755839531,
+              "nll": 0.8384346851820391,
+              "qid": "lbv2_02_66fcfb5f",
+              "ttft_ms": 13.470029
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 31823
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 394493.3142013434,
+          "asm_ms": 81.7479,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 245659.090221605,
+          "extract_bodies_ms": 4011.133402,
+          "extract_body_tps": 7925.191414513818,
+          "extract_prefix_ms": 52.17369,
+          "mean_kl": 0.0003307206068465085,
+          "mean_nll": 0.7227429561947574,
+          "mean_ttft_ms": 49.527519,
+          "n_bricks": 13,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 81.7479,
+              "final_ans": "Based on the provided code and the technical details of the repository, StoryMaker achieves character consistency by combining facial identity embeddings with visual features extracted from cropped character images (which capture clothing, hairstyles, and bodies). This is implemented using a Position-Aware Perceiver Resampler (PPR) architecture—specifically seen in the `FacePerceiverResampler` and `Resampler` classes in the provided code—which effectively integrates these multiple conditional inputs into a cohesive set of image prompt embeddings for the Stable Diffusion model.\n\nThis approach directly matches the methodology described in the StoryMaker technical report.\n\nFINAL_CHOICE: D",
+              "gen_ms": 3753.290522,
+              "gen_tokens": 597,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0003307206068465085,
+              "nll": 0.7227429561947574,
+              "qid": "lbv2_02_66fcfb5f",
+              "ttft_ms": 49.527519
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 32249
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 388062.873622125,
+          "asm_ms": 83.102513,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 169111.7053318442,
+          "extract_bodies_ms": 4011.133402,
+          "extract_body_tps": 7925.191414513818,
+          "extract_prefix_ms": 52.17369,
+          "mean_kl": 0.0013132007740675332,
+          "mean_nll": 0.6881350370481556,
+          "mean_ttft_ms": 107.593926,
+          "n_bricks": 13,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 83.102513,
+              "final_ans": "Based on the provided code and the repository's documentation, the correct method used by StoryMaker to achieve character consistency is described in Option D. \n\nThe repository integrates facial identity information (extracted via InsightFace and processed into embeddings) and cropped character images (which include clothing, hairstyles, and bodies). To fuse these distinct conditional features, the architecture employs a Position-Aware Perceiver Resampler (implemented as `FacePerceiverResampler` and `Resampler` in the code, combined within the `faceid_plus` module). This allows the model to effectively merge the identity and appearance features, enabling the generation of consistent characters across diverse scenes and environments in a story.\n\nFINAL_CHOICE: D",
+              "gen_ms": 3974.284862,
+              "gen_tokens": 630,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0013132007740675332,
+              "nll": 0.6881350370481556,
+              "qid": "lbv2_02_66fcfb5f",
+              "ttft_ms": 107.593926
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 32249
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 357065.00252440764,
+          "asm_ms": 90.571744,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 199841.42206216676,
+          "extract_bodies_ms": 4288.890333,
+          "extract_body_tps": 7433.158118944142,
+          "extract_prefix_ms": 34.563159,
+          "mean_kl": 0.0007980753274753029,
+          "mean_nll": 0.7373298997114238,
+          "mean_ttft_ms": 71.256568,
+          "n_bricks": 21,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 90.571744,
+              "final_ans": "Looking at the code and the README:\n\n- The README states: *\"StoryMaker is a personalized solution that preserves not only the consistency of faces but also clothing, hairstyles, and bodies in multi-character scenes, enabling the potential to make a story composed of a series of images.\"*\n- The `faceid_plus` module combines **face identity embeddings** (`id_embeds`, from InsightFace) with **CLIP image embeddings** (`clip_embeds`) via:\n  - `FacePerceiverResampler` (a perceiver resampler over face/ID features),\n  - `Resampler` (the standard IP-Adapter resampler over CLIP image tokens),\n  - `self.pos_embed` / `self.bg_embed` — **learned positional embeddings** added to the concatenated tokens (`cat = torch.cat([out, clip], dim=1) + self.pos_embed[:B]`), which is exactly the \"Position-Aware\" ",
+              "gen_ms": 4527.528474,
+              "gen_tokens": 713,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0007980753274753029,
+              "nll": 0.7373298997114238,
+              "qid": "lbv2_02_66fcfb5f",
+              "ttft_ms": 71.256568
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 32340
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 376788.1885081793,
+          "asm_ms": 85.830716,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 236959.7961436486,
+          "extract_bodies_ms": 4288.890333,
+          "extract_body_tps": 7433.158118944142,
+          "extract_prefix_ms": 34.563159,
+          "mean_kl": 0.0006198454898979519,
+          "mean_nll": 0.8093815281323596,
+          "mean_ttft_ms": 50.648132,
+          "n_bricks": 21,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 85.830716,
+              "final_ans": "Based on the provided code and the project's architecture, StoryMaker achieves character consistency by leveraging both facial identity information and visual features from cropped character images (which capture clothing, hairstyles, and bodies). It specifically introduces a Position-Aware Perceiver Resampler (PPR) to merge these conditional features effectively. This is reflected in the code where `FacePerceiverResampler` and `Resampler` are used to process `faceid_embeds` and `clip_embeds`, allowing the model to generate consistent characters across diverse scenes and environments.\n\nFINAL_CHOICE: D",
+              "gen_ms": 3937.75099,
+              "gen_tokens": 616,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0006198454898979519,
+              "nll": 0.8093815281323596,
+              "qid": "lbv2_02_66fcfb5f",
+              "ttft_ms": 50.648132
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 32340
+        }
+      },
+      "ast_tokens": 31880,
+      "b0_repomap_tokens": 460,
+      "file_tokens": 31789,
+      "n_ast_bricks": 20,
+      "n_file_bricks": 12,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_02_66fcfb5f"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7498.703058084816,
+          "asm_ms": 6719.828697,
+          "closed_think": 1,
+          "cold_prefill_ms": 6719.828697,
+          "cold_prefill_tps": 7498.703058084816,
+          "correct": 1,
+          "e2e_eff_tps": 7432.253057966929,
+          "mean_kl": 0.0,
+          "mean_nll": 0.4175216956578378,
+          "mean_ttft_ms": 60.080384,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Based on the provided codebase, the overall process for generating stylized narrative images from character portraits involves the combination of two primary modules: `story_diffusion.py` and `style_transfer.py`. \n\nHere is the step-by-step breakdown of how this is implemented in the code:\n\n1. **Extracting the Face & Image Recognition (`story_diffusion.py`)**: \n   The process starts by using the `FaceSegmentation` node (`facesegmentation.segment(area=\"face\", ...)`) to extract the facial features from the uploaded portrait. Then, an image recognition/captioning model (`Joy_caption`) is used to analyze the face and generate a descriptive prompt (`person_img_description`) of the subject's appearance.\n2. **Flux Model Generation (`story_diffusion.py`)**: \n   Using the generated description and t",
+              "gen_ms": 7720.196437,
+              "gen_tokens": 1132,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0,
+              "nll": 0.4175216956578378,
+              "qid": "lbv2_03_66f530ce",
+              "ttft_ms": 60.080384
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 50390
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 408936.0255579903,
+          "asm_ms": 123.222208,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 288121.3689109953,
+          "extract_bodies_ms": 6693.427694,
+          "extract_body_tps": 7523.200713012737,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.008198961799522212,
+          "mean_nll": 0.7082454897201188,
+          "mean_ttft_ms": 51.669367,
+          "n_bricks": 27,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 123.222208,
+              "final_ans": "Based on the provided codebase, the `comicper_realvision` function implements the process described in **Option D**. \n\nHere is the step-by-step breakdown of how it matches the code:\n1. **Interpret the portrait using a LLM multimodal model:** The code uses the `joy_caption` node, which is initialized with the multimodal LLM `unsloth/Meta-Llama-3.1-8B-bnb-4bit` to analyze the uploaded portrait and generate a description (`person_img_description`).\n2. **Use Stable Diffusion base 1.5 to generate portrait images with annotated prompts:** It utilizes the `majicMIX realistic 麦橘写实_v7.safetensors` (a popular SD 1.5 model) combined with WD14 Tagger and user prompts to process and generate the base portrait.\n3. **Apply a cartoonish model to regenerate for stylization:** It then loads `cartoon",
+              "gen_ms": 35038.892013,
+              "gen_tokens": 5089,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.008198961799522212,
+              "nll": 0.7082454897201188,
+              "qid": "lbv2_03_66f530ce",
+              "ttft_ms": 51.669367
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 50390
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 424159.23100832093,
+          "asm_ms": 118.799725,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 341012.99931537535,
+          "extract_bodies_ms": 6313.113085,
+          "extract_body_tps": 7976.413430585649,
+          "extract_prefix_ms": 44.240356,
+          "mean_kl": 0.02474487112247688,
+          "mean_nll": 0.7090984611509122,
+          "mean_ttft_ms": 28.965903,
+          "n_bricks": 27,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 118.799725,
+              "final_ans": "Based on the provided codebase, the overall process for generating stylized narrative images from character portraits involves several key steps corresponding to the routers and functions defined:\n\n1. **Face Extraction & Captioning**: The `flux_story_diffusion` function first uses `facesegmentation` to extract the face from the uploaded portrait. It then passes this cropped face into `joy_caption` (a vision-language model) to generate a detailed textual description (`person_img_description`) of the character's appearance.\n2. **Prompt Expansion & Generation**: An LLM (`text2text`) expands the user's brief action prompts into four detailed scene descriptions. The `flux_story_diffusion` function then loops through these four prompts to generate four distinct portrait images using the characte",
+              "gen_ms": 16504.063207,
+              "gen_tokens": 2407,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.02474487112247688,
+              "nll": 0.7090984611509122,
+              "qid": "lbv2_03_66f530ce",
+              "ttft_ms": 28.965903
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 50390
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 441341.1906923743,
+          "asm_ms": 116.252462,
+          "closed_think": 0,
+          "correct": 0,
+          "e2e_eff_tps": 305936.72276661394,
+          "extract_bodies_ms": 6421.602098,
+          "extract_body_tps": 7841.656837580035,
+          "extract_prefix_ms": 95.058793,
+          "mean_kl": 0.000542413173306227,
+          "mean_nll": 0.6287647100678516,
+          "mean_ttft_ms": 51.452152,
+          "n_bricks": 27,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 116.252462,
+              "final_ans": "",
+              "gen_ms": 57005.398249,
+              "gen_tokens": 8192,
+              "grade": {
+                "closed_think": false,
+                "correct": false,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": ""
+              },
+              "kl": 0.000542413173306227,
+              "nll": 0.6287647100678516,
+              "qid": "lbv2_03_66f530ce",
+              "ttft_ms": 51.452152
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 51307
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 417007.999666179,
+          "asm_ms": 123.036009,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 224307.72647018638,
+          "extract_bodies_ms": 6421.602098,
+          "extract_body_tps": 7841.656837580035,
+          "extract_prefix_ms": 95.058793,
+          "mean_kl": 0.0002099276362344068,
+          "mean_nll": 0.6445571207543631,
+          "mean_ttft_ms": 105.698867,
+          "n_bricks": 27,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 123.036009,
+              "final_ans": "Based on the provided codebase, the correct description of the overall process is outlined in **Option C**. \n\nHere is the step-by-step breakdown of how the code implements this process in the `flux_story_diffusion` function:\n\n1. **Extract the face:** The code uses the `facesegmentation.segment()` node with `area=\"face\"` to isolate the subject's face from the uploaded portrait.\n2. **Image recognition model for descriptive prompts:** It passes the segmented face into `joy_caption.gen()`, a multimodal image recognition model, to generate a base description of the character's appearance. This is then expanded into narrative action prompts using `text2text()`.\n3. **Generation of four distinct images:** The pipeline runs an iterative generation loop over the expanded prompts (`for prompt in prom",
+              "gen_ms": 19477.57324,
+              "gen_tokens": 2815,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0002099276362344068,
+              "nll": 0.6445571207543631,
+              "qid": "lbv2_03_66f530ce",
+              "ttft_ms": 105.698867
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 51307
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 397655.54147966823,
+          "asm_ms": 129.360702,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 225828.83508877084,
+          "extract_bodies_ms": 6942.307544,
+          "extract_body_tps": 7272.797939301434,
+          "extract_prefix_ms": 88.426892,
+          "mean_kl": 0.010725004853301818,
+          "mean_nll": 0.8106927052179125,
+          "mean_ttft_ms": 98.426861,
+          "n_bricks": 40,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 129.360702,
+              "final_ans": "Based on the provided code, the method for generating stylized narrative images from character portraits is implemented in the `comicper_realvision` function. We can trace the overall process directly from the code:\n\n1. **Interpret the portrait using a LLM multimodal model**: The code initializes and runs `JoyCaption` using the `unsloth/Meta-Llama-3.1-8B-bnb-4bit` model, which is a multimodal LLM used to interpret and describe the input portrait.\n2. **Use Stable Diffusion base 1.5 to generate portrait images with annotated prompts**: The pipeline loads `epicrealism_naturalSinRC1VAE.safetensors` (an SD 1.5 checkpoint) to generate the initial portrait. The annotated prompts are generated using the `WD14Tagger|pysssss` node (an image recognition model) and combined with the LLM's description.",
+              "gen_ms": 54375.551415,
+              "gen_tokens": 7759,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.010725004853301818,
+              "nll": 0.8106927052179125,
+              "qid": "lbv2_03_66f530ce",
+              "ttft_ms": 98.426861
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 51441
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 422950.0120790005,
+          "asm_ms": 121.624302,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 296658.94930102536,
+          "extract_bodies_ms": 6942.307544,
+          "extract_body_tps": 7272.797939301434,
+          "extract_prefix_ms": 88.426892,
+          "mean_kl": 0.0034469106730458366,
+          "mean_nll": 0.8978670214350846,
+          "mean_ttft_ms": 51.776838,
+          "n_bricks": 40,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 121.624302,
+              "final_ans": "Based on the provided code, we can map the components described in the options directly to the implemented functions and models:\n\n1. **Extracting the face**: The code initializes `FaceSegmentation` and calls `facesegmentation.segment(area=\"face\", ...)` to isolate and focus on the facial features of the subject.\n2. **Image recognition model for descriptive prompts**: It utilizes the `WD14Tagger|pysssss` node (`wd14taggerpysssss.tag(...)`) to analyze the image and generate detailed text tags/descriptions (e.g., character and appearance traits).\n3. **Flux model generating four distinct portrait images**: The `flux_generation` endpoint leverages `flux1-dev.safetensors` via `UNETLoader` and generates multiple variations by defaulting to `samples: int=4`.\n4. **Reactor face-swapping**: The code e",
+              "gen_ms": 30690.935681,
+              "gen_tokens": 4418,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0034469106730458366,
+              "nll": 0.8978670214350846,
+              "qid": "lbv2_03_66f530ce",
+              "ttft_ms": 51.776838
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 51441
+        }
+      },
+      "ast_tokens": 50490,
+      "b0_repomap_tokens": 951,
+      "file_tokens": 50356,
+      "n_ast_bricks": 39,
+      "n_file_bricks": 26,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_03_66f530ce"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7598.641957191062,
+          "asm_ms": 7367.763913,
+          "closed_think": 1,
+          "cold_prefill_ms": 7367.763913,
+          "cold_prefill_tps": 7598.641957191062,
+          "correct": 1,
+          "e2e_eff_tps": 7556.9311596631,
+          "mean_kl": 0.0,
+          "mean_nll": 0.21618495515887462,
+          "mean_ttft_ms": 40.666681,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Looking at each option against the code:\n\n**A. React frontend with chatbox, timer, and login panels:**\n- `ChatBox.tsx` — implemented with message subscription and input\n- `Timer.tsx` — implemented with countdown and stopwatch modes\n- `LoginPage.tsx` — implemented with login/register form\n- ✅ **Implemented**\n\n**B. JWT signing/verifying and file upload/download in backend:**\n- `authenticate.ts` — uses `jwt.verify()` to authenticate requests\n- `user.ts` — uses `jwt.sign()` to create tokens on login/register\n- `file.ts` — has `/upload/:room`, `/list`, `/download` routes with multer\n- ✅ **Implemented**\n\n**C. Sending password-reset email after getting user's uuid & email address from the database:**\n- The `user` table schema is:\n  ```sql\n  create table if not exists public.user (",
+              "gen_ms": 9339.926477,
+              "gen_tokens": 1344,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0,
+              "nll": 0.21618495515887462,
+              "qid": "lbv2_04_66ecf139",
+              "ttft_ms": 40.666681
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 55985
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 481726.9900115283,
+          "asm_ms": 116.217279,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 365549.1729094926,
+          "extract_bodies_ms": 7100.974036,
+          "extract_body_tps": 7879.341582766492,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.005108210307756561,
+          "mean_nll": 0.286758214759411,
+          "mean_ttft_ms": 36.935851,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 116.217279,
+              "final_ans": "Looking at the code carefully:\n\n**Option A** - React framework with chatbox, countdown timer, and login panels: All implemented (`ChatBox`, `Timer` with countdown, `LoginPage` components using React).\n\n**Option B** - JWT signing/verification and file upload/download: Implemented (`jwt.sign`/`jwt.verify` in `LoginPage` and `authenticate.ts`, file upload/download endpoints in `file.ts` and `FileShare` component).\n\n**Option C** - Sending password-reset email after getting user's uuid & **email address stored in the database**: Looking at the database schema:\n```sql\ncreate table if not exists public.user (\n  uuid uuid default gen_random_uuid() not null,\n  username text not null unique,\n  password text not null,\n  primary key (uuid)\n);\n```\nThere is **no email column** in the database. The passw",
+              "gen_ms": 14214.498057,
+              "gen_tokens": 2029,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.005108210307756561,
+              "nll": 0.286758214759411,
+              "qid": "lbv2_04_66ecf139",
+              "ttft_ms": 36.935851
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 55985
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 483040.06929754873,
+          "asm_ms": 115.901358,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 397890.9371026999,
+          "extract_bodies_ms": 7122.709504,
+          "extract_body_tps": 7855.297196744976,
+          "extract_prefix_ms": 44.235149,
+          "mean_kl": 0.007276560357376839,
+          "mean_nll": 0.28357430227813185,
+          "mean_ttft_ms": 24.803028,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 115.901358,
+              "final_ans": "An analysis of the provided codebase reveals the following:\n\n* **A is implemented:** The frontend uses the React framework and includes components for a chatbox (`ChatBox.tsx`), a timer with a countdown feature (`Timer.tsx`), and a login page (`LoginPage.tsx`).\n* **B is implemented:** The backend successfully signs and verifies JSON Web Tokens (JWT) for user authentication (`user.ts`, `authenticate.ts`) and includes endpoints for uploading and downloading files (`file.ts`).\n* **D is a true statement:** When deployed behind an Nginx reverse proxy (which listens on port 443 for HTTPS), the application routes traffic internally. Thus, exposing inbound ports 8888 or 20248 to the public internet is not required.\n\n**C is NOT implemented:** The database schema for the `user` table only contains `",
+              "gen_ms": 18928.462484,
+              "gen_tokens": 2708,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.007276560357376839,
+              "nll": 0.28357430227813185,
+              "qid": "lbv2_04_66ecf139",
+              "ttft_ms": 24.803028
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 55985
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 481492.19060195104,
+          "asm_ms": 116.363258,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 364120.7922051323,
+          "extract_bodies_ms": 7204.507122,
+          "extract_body_tps": 7766.110721043715,
+          "extract_prefix_ms": 32.424015,
+          "mean_kl": 0.02312902573756933,
+          "mean_nll": 0.3269221320256397,
+          "mean_ttft_ms": 37.508757,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 116.363258,
+              "final_ans": "Looking at this codebase, I need to analyze each option against the actual implementation.\n\n**Option A - React Framework (chatbox, countdown, login):**\n- `ChatBox.tsx` - implements chat functionality with subscriptions ✓\n- `Timer.tsx` - implements `Countdown` and `Stopwatch` components ✓\n- `LoginPage.tsx` - implements login form with ProForm ✓\n- **Implemented**\n\n**Option B - JWT signing/verifying + file upload/download:**\n- `LoginPage.tsx` - `jwt.sign(payload, ...)` for token creation ✓\n- `authenticate.ts` - `jwt.verify(token, ...)` for validation ✓\n- `FileShare.tsx` + `file.ts` - upload via `multer`, download via `res.download()` ✓\n- **Implemented**\n\n**Option C - Password-reset email:**\n- `changePassword.ts` - `/change-password/request` handler:\n  - Fetches user by username (e",
+              "gen_ms": 45101.669641,
+              "gen_tokens": 6384,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.02312902573756933,
+              "nll": 0.3269221320256397,
+              "qid": "lbv2_04_66ecf139",
+              "ttft_ms": 37.508757
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 56028
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 467365.03210164973,
+          "asm_ms": 119.880599,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 333852.729319056,
+          "extract_bodies_ms": 7204.507122,
+          "extract_body_tps": 7766.110721043715,
+          "extract_prefix_ms": 32.424015,
+          "mean_kl": 0.016838981851867888,
+          "mean_nll": 0.3419154594759782,
+          "mean_ttft_ms": 47.941902,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 119.880599,
+              "final_ans": "Looking at the code:\n\n- **A** is implemented: `ChatBox.tsx`, `Timer.tsx` (countdown/stopwatch), `LoginPage.tsx` all use React.\n- **B** is implemented: `user/index.tsx` signs JWT (`jwt.sign(payload, process.env.JWT_SECRET!)`), `authenticate.ts` verifies it, and `file.tsx` provides upload/download endpoints.\n- **C** is **not** implemented: the `user` table schema only has `uuid`, `username`, `password` — there is no email column. `changePassword.tsx` merely validates that the *username* looks like an email (`/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/`) and sends to it; no email address is retrieved from the database.\n- **D** describes deployment networking, not a code function.\n\nFINAL_CHOICE: C",
+              "gen_ms": 3975.746801,
+              "gen_tokens": 564,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.016838981851867888,
+              "nll": 0.3419154594759782,
+              "qid": "lbv2_04_66ecf139",
+              "ttft_ms": 47.941902
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 56028
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 423636.39546716807,
+          "asm_ms": 132.861578,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 324686.74017368327,
+          "extract_bodies_ms": 7123.196885,
+          "extract_body_tps": 7890.839030206028,
+          "extract_prefix_ms": 20.003653,
+          "mean_kl": 0.017691593195645224,
+          "mean_nll": 0.5691657935586553,
+          "mean_ttft_ms": 40.490127,
+          "n_bricks": 28,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 132.861578,
+              "final_ans": "Based on the provided code, let's analyze the options to determine which function is NOT implemented:\n\n* **A. Using React Framework in frontend structure and building chatbox, time counting down and login panels:** This is implemented. The file contains React components such as `ChatBox`, `Countdown`, and `LoginPage` utilizing React and Ant Design.\n* **B. Signing and verifying Json Web Token to authenticate user and Being able to serve for uploading/downloading files with backend:** This is implemented. The code uses `jsonwebtoken` to sign and verify JWTs (e.g., in `LoginPage` and the `authenticate` middleware) and uses `multer` with Express to handle file uploading and downloading on the backend.\n* **C. Sending password-reset email to the address in backend after getting user's uuid & ema",
+              "gen_ms": 23362.946611,
+              "gen_tokens": 3302,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.017691593195645224,
+              "nll": 0.5691657935586553,
+              "qid": "lbv2_04_66ecf139",
+              "ttft_ms": 40.490127
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 56285
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 453279.9262176087,
+          "asm_ms": 124.172717,
+          "closed_think": 0,
+          "correct": 0,
+          "e2e_eff_tps": 349209.10017386125,
+          "extract_bodies_ms": 7123.196885,
+          "extract_body_tps": 7890.839030206028,
+          "extract_prefix_ms": 20.003653,
+          "mean_kl": 0.01010052934908287,
+          "mean_nll": 0.5953205457379701,
+          "mean_ttft_ms": 37.005786,
+          "n_bricks": 28,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 124.172717,
+              "final_ans": "",
+              "gen_ms": 57176.20446,
+              "gen_tokens": 8192,
+              "grade": {
+                "closed_think": false,
+                "correct": false,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": ""
+              },
+              "kl": 0.01010052934908287,
+              "nll": 0.5953205457379701,
+              "qid": "lbv2_04_66ecf139",
+              "ttft_ms": 37.005786
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 56285
+        }
+      },
+      "ast_tokens": 56208,
+      "b0_repomap_tokens": 77,
+      "file_tokens": 55951,
+      "n_ast_bricks": 27,
+      "n_file_bricks": 3,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_04_66ecf139"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7486.325610491791,
+          "asm_ms": 8653.24371,
+          "closed_think": 1,
+          "cold_prefill_ms": 8653.24371,
+          "cold_prefill_tps": 7486.325610491791,
+          "correct": 1,
+          "e2e_eff_tps": 7459.896073266419,
+          "mean_kl": 0.0,
+          "mean_nll": 0.3355383831386176,
+          "mean_ttft_ms": 30.657428,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Looking at the BLIP architecture, the \"middleware\" is the multimodal BERT encoder (`text_encoder`, a `BertModel` from `models/med.py`) that fuses image and text features via cross-attention.\n\nTracing the module hierarchy inside this middleware:\n\n- **`BertLayer`** — wraps the self-attention block, the cross-attention block, and the feed-forward network. It is a container, not the attention computation itself.\n- **`BertAttention`** — a wrapper combining `BertSelfAttention` (the `self` submodule) and `BertSelfOutput` (dense projection + residual + LayerNorm). It delegates the actual attention math.\n- **`BertSelfAttention`** — contains the *actual* attention computation: the `query`/`key`/`value` linear projections, the `q @ k.transpose(-2,-1)` dot product, scaling, softmax, dropout, and",
+              "gen_ms": 11978.719006,
+              "gen_tokens": 1674,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0,
+              "nll": 0.3355383831386176,
+              "qid": "lbv2_05_66ed3e90",
+              "ttft_ms": 30.657428
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 64781
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 492949.29781985993,
+          "asm_ms": 131.415138,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 396267.66884259396,
+          "extract_bodies_ms": 8021.488798,
+          "extract_body_tps": 8071.693625769743,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.00047039921357091256,
+          "mean_nll": 0.7749755226100582,
+          "mean_ttft_ms": 32.062746,
+          "n_bricks": 12,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 131.415138,
+              "final_ans": "Based on the provided code for the BLIP architecture, the \"middleware\" that handles multimodal fusion (where image features and text features interact) is the cross-attention mechanism in the text encoder. \n\nIn the provided HuggingFace-style BERT implementation, the cross-attention layer is managed by `BertLayer` which instantiates `BertAttention`, which in turn relies on the `BertSelfAttention` class to perform the actual attention computations (calculating Query, Key, and Value, applying the attention mask, taking the softmax, and computing the context layer). \n\nNotice that `BertSelfAttention` takes an `is_cross_attention` boolean flag in its `__init__` method to adjust its Key and Value projection dimensions (`self.key` and `self.value` use `config.encoder_width` instead of `config.hidd",
+              "gen_ms": 10254.42388,
+              "gen_tokens": 1422,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.00047039921357091256,
+              "nll": 0.7749755226100582,
+              "qid": "lbv2_05_66ed3e90",
+              "ttft_ms": 32.062746
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 64781
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 491975.5343234707,
+          "asm_ms": 131.675247,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 454315.3867359292,
+          "extract_bodies_ms": 8066.387857,
+          "extract_body_tps": 8026.765033845061,
+          "extract_prefix_ms": 44.324391,
+          "mean_kl": 0.00024341797104312815,
+          "mean_nll": 0.7641654701421245,
+          "mean_ttft_ms": 10.915125,
+          "n_bricks": 12,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 131.675247,
+              "final_ans": "To modify the internal computation logic of the attention mechanism (such as how the query, key, and value are computed, the attention scores calculated, or the softmax and dropout applied), you should modify the `BertSelfAttention` class. \n\nIn the provided code, `BertSelfAttention` contains the core logic for the attention mechanism, including the linear projections for queries, keys, and values (`self.query`, `self.key`, `self.value`), the matrix multiplication to compute attention scores, the softmax function, and the final multiplication with the values to produce the context layer. \n\nThe `BertAttention` class simply wraps `BertSelfAttention` and its output layer (which handles residual connections and layer normalization), while `BertLayer` wraps the attention and the feed-forward net",
+              "gen_ms": 6528.160961,
+              "gen_tokens": 900,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.00024341797104312815,
+              "nll": 0.7641654701421245,
+              "qid": "lbv2_05_66ed3e90",
+              "ttft_ms": 10.915125
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 64781
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 502070.547894724,
+          "asm_ms": 129.533589,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 401752.48715893173,
+          "extract_bodies_ms": 8156.544632,
+          "extract_body_tps": 7938.042752317278,
+          "extract_prefix_ms": 44.31058,
+          "mean_kl": 0.0002276374583175615,
+          "mean_nll": 0.5600129790246745,
+          "mean_ttft_ms": 32.344687,
+          "n_bricks": 12,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 129.533589,
+              "final_ans": "Based on the provided code for BLIP's architecture, the middleware (the mixture of encoder-decoder model) is implemented using a modified BERT architecture, which is defined in `models/med.py`. \n\nIf you want to modify the internal computation logic of the attention mechanism (e.g., how query, key, and value are computed, scaled dot-product, softmax, or the attention weights multiplication), you need to look at the core attention class where these tensor operations take place. \n\nIn the provided code, the **`BertSelfAttention`** class contains the `forward` method where the actual mathematical operations of the attention mechanism occur (e.g., `attention_scores = torch.matmul(query_layer, key_layer.transpose(-1, -2))` and `attention_probs = nn.Softmax(dim=-1)(attention_scores)`). \n\n- `BertLa",
+              "gen_ms": 6332.913838,
+              "gen_tokens": 871,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0002276374583175615,
+              "nll": 0.5600129790246745,
+              "qid": "lbv2_05_66ed3e90",
+              "ttft_ms": 32.344687
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 65035
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 468690.14016692666,
+          "asm_ms": 138.759053,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 346880.16613295785,
+          "extract_bodies_ms": 8156.544632,
+          "extract_body_tps": 7938.042752317278,
+          "extract_prefix_ms": 44.31058,
+          "mean_kl": 0.00012349858236080855,
+          "mean_nll": 0.6043050095181542,
+          "mean_ttft_ms": 48.726443,
+          "n_bricks": 12,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 138.759053,
+              "final_ans": "## Analysis\n\nIn BLIP, the \"middleware\" is the multimodal encoder (`BertModel` in `models/med.py`), which performs cross-attention between text tokens and image embeddings (`encoder_hidden_states`).\n\nTracing the module hierarchy:\n\n- **`BertLayer`** — the full transformer block: self-attention → (optional) cross-attention → feed-forward (`intermediate` + `output`). It only orchestrates the sub-layers.\n- **`BertAttention`** — a thin wrapper that instantiates `BertSelfAttention`(s) and `BertSelfOutput`, and decides whether to use twin/merged branches for cross-attention. It delegates the actual math.\n- **`BertSelfAttention`** — where the attention mechanism is actually computed:\n  ```python\n  mixed_query_layer = self.query(hidden_states)\n  key_layer = self.transpose_for_scores(self.k",
+              "gen_ms": 7778.181856,
+              "gen_tokens": 1079,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.00012349858236080855,
+              "nll": 0.6043050095181542,
+              "qid": "lbv2_05_66ed3e90",
+              "ttft_ms": 48.726443
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 65035
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 426361.9059587284,
+          "asm_ms": 153.294652,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 335543.43438261753,
+          "extract_bodies_ms": 8746.394204,
+          "extract_body_tps": 7439.751568736862,
+          "extract_prefix_ms": 32.692947,
+          "mean_kl": 0.0024084892402790417,
+          "mean_nll": 0.6518681685107431,
+          "mean_ttft_ms": 41.490861,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 153.294652,
+              "final_ans": "Based on the provided code, the middleware in BLIP is the Multimodal mixture of encoder-decoder (MED) model, which is built using BERT components. \n\nIf you want to change the **internal computation logic of the attention mechanism** (e.g., how the query, key, and value are multiplied, the scaling, or the softmax application), you should modify the `BertSelfAttention` class. This class contains the core logic for computing the attention scores and probabilities:\n\n```python\n        # Take the dot product between \"query\" and \"key\" to get the raw attention scores.\n        attention_scores = torch.matmul(query_layer, key_layer.transpose(-1, -2))\n        \n        ...\n        \n        attention_scores = attention_scores / math.sqrt(self.attention_head_size)\n        if attention_mask is not None:\n",
+              "gen_ms": 6481.294184,
+              "gen_tokens": 894,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0024084892402790417,
+              "nll": 0.6518681685107431,
+              "qid": "lbv2_05_66ed3e90",
+              "ttft_ms": 41.490861
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 65359
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 454583.31283005566,
+          "asm_ms": 143.777825,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 371880.5523694178,
+          "extract_bodies_ms": 8746.394204,
+          "extract_body_tps": 7439.751568736862,
+          "extract_prefix_ms": 32.692947,
+          "mean_kl": 0.0009532508353750692,
+          "mean_nll": 0.6705309805384285,
+          "mean_ttft_ms": 31.974845,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 143.777825,
+              "final_ans": "Based on the provided code, the middleware (M-Encoder in BLIP) uses the BERT architecture. If you want to change the internal computation logic of the attention mechanism within this middleware, you should modify the `BertSelfAttention` class. \n\nAs seen in the code, `BertSelfAttention` contains the core logic for computing the attention scores (e.g., `attention_scores = torch.matmul(query_layer, key_layer.transpose(-1, -2))`), applying positional embeddings, masking, and softmax to get the attention probabilities. Modifying this class will directly alter how the attention mechanism computes relationships between tokens and image features.\n\nFINAL_CHOICE: C",
+              "gen_ms": 4349.53034,
+              "gen_tokens": 594,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "C",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0009532508353750692,
+              "nll": 0.6705309805384285,
+              "qid": "lbv2_05_66ed3e90",
+              "ttft_ms": 31.974845
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 65359
+        }
+      },
+      "ast_tokens": 65071,
+      "b0_repomap_tokens": 288,
+      "file_tokens": 64747,
+      "n_ast_bricks": 40,
+      "n_file_bricks": 11,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_05_66ed3e90"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7396.994358565185,
+          "asm_ms": 9865.763912,
+          "closed_think": 1,
+          "cold_prefill_ms": 9865.763912,
+          "cold_prefill_tps": 7396.994358565185,
+          "correct": 1,
+          "e2e_eff_tps": 7354.818274797395,
+          "mean_kl": 0.0,
+          "mean_nll": 0.2088553520273326,
+          "mean_ttft_ms": 56.57506,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Looking at the code, the character-consistency mechanism is the **Consistent Self-Attention** module, implemented as the `SpatialAttnProcessor2_0` class. This is installed into the UNet via `set_attention_processor(pipe.unet, id_length, is_ipadapter=False)`, where the `id_bank` stores hidden states from the \"id\" prompts and re-injects them as `encoder_hidden_states` for subsequent prompts, linking images within a batch (options A, B, and C all accurately describe this).\n\nNow examining option D: it describes the **IP-Adapter** (`IPAttnProcessor` / `IPAttnProcessor2_0`) as the mechanism for adding image-prompt control. While the `IPAttnProcessor2_0` class is defined in `utils/gradio_utils.py` and referenced inside `set_attention_processor`, the `is_ipadapter` branch is **never actually taken",
+              "gen_ms": 6273.773537,
+              "gen_tokens": 846,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0,
+              "nll": 0.2088553520273326,
+              "qid": "lbv2_06_66fcf36f",
+              "ttft_ms": 56.57506
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 72977
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 501927.50354388246,
+          "asm_ms": 145.393507,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 371342.5428441477,
+          "extract_bodies_ms": 8831.054322,
+          "extract_body_tps": 8259.829159728273,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.012628288166117399,
+          "mean_nll": 0.5550772527780738,
+          "mean_ttft_ms": 51.128549,
+          "n_bricks": 19,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 145.393507,
+              "final_ans": "Based on the provided code, the correct answer is **D**.\n\nHere is the analysis of the code to support this:\n\nIf we look at the `set_attention_processor` function, it is designed with an `is_ipadapter` boolean flag to determine whether it should assign the default `AttnProcessor`, the `SpatialAttnProcessor2_0` (for consistent self-attention), or the `IPAttnProcessor2_0` (for the IP-Adapter). \n\nHowever, when we look at how this function is actually called within the image generation function `process_generation`, the `is_ipadapter` argument is explicitly hardcoded to `False` in both the `original` and `Photomaker` model branches:\n\n```python\n        if _model_type == \"original\":\n            pipe = StableDiffusionXLPipeline.from_pretrained(sd_model_path, torch_dtype=torch.float16, use_safetens",
+              "gen_ms": 10695.922179,
+              "gen_tokens": 1430,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.012628288166117399,
+              "nll": 0.5550772527780738,
+              "qid": "lbv2_06_66fcf36f",
+              "ttft_ms": 51.128549
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 72977
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 501579.03543829743,
+          "asm_ms": 145.494518,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 450738.439726678,
+          "extract_bodies_ms": 8932.678786,
+          "extract_body_tps": 8165.859508384207,
+          "extract_prefix_ms": 44.33714,
+          "mean_kl": 0.013571103694699176,
+          "mean_nll": 0.497773262118905,
+          "mean_ttft_ms": 16.41091,
+          "n_bricks": 19,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 145.494518,
+              "final_ans": "Based on the provided code, the architecture explicitly avoids using the IP-Adapter to maintain character consistency. \n\nIn the `process_generation` function, when setting up the attention processor for both the \"original\" and \"Photomaker\" models, the code calls `set_attention_processor(pipe.unet, id_length_, is_ipadapter=False)`. Because `is_ipadapter` is hardcoded to `False`, the `IPAttnProcessor2_0` (which would otherwise combine image features with language prompts via the IP-Adapter) is never instantiated or used in this pipeline. Instead, it relies entirely on the `SpatialAttnProcessor2_0` (which implements the Consistent Self-Attention mechanism described in the StoryDiffusion paper) to maintain consistency across the generated images.\n\nFINAL_CHOICE: D",
+              "gen_ms": 9957.264502,
+              "gen_tokens": 1337,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.013571103694699176,
+              "nll": 0.497773262118905,
+              "qid": "lbv2_06_66fcf36f",
+              "ttft_ms": 16.41091
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 72977
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 502130.43169156753,
+          "asm_ms": 146.440039,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 370818.34326370416,
+          "extract_bodies_ms": 9014.811702,
+          "extract_body_tps": 8091.46129850023,
+          "extract_prefix_ms": 83.637903,
+          "mean_kl": 0.018957948041569046,
+          "mean_nll": 0.43698422199675785,
+          "mean_ttft_ms": 51.856516,
+          "n_bricks": 19,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 146.440039,
+              "final_ans": "Based on the provided code and the repository's purpose, StoryDiffusion relies on **Consistent Self-Attention** (implemented via the `SpatialAttnProcessor2_0` class) to maintain character consistency across multiple generated images in a batch. \n\nWhile the code includes definitions for an IP-Adapter attention processor (`IPAttnProcessor` and `IPAttnProcessor2_0`), the pipeline explicitly disables it during the generation process by calling `set_attention_processor(pipe.unet, id_length_, is_ipadapter=False)`. Therefore, it does not use the IP-Adapter architecture to maintain character consistency in this workflow.\n\nFINAL_CHOICE: D",
+              "gen_ms": 7493.021583,
+              "gen_tokens": 990,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.018957948041569046,
+              "nll": 0.43698422199675785,
+              "qid": "lbv2_06_66fcf36f",
+              "ttft_ms": 51.856516
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 73532
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 465889.3261569701,
+          "asm_ms": 157.831476,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 277963.35465282877,
+          "extract_bodies_ms": 9014.811702,
+          "extract_body_tps": 8091.46129850023,
+          "extract_prefix_ms": 83.637903,
+          "mean_kl": 0.012702629068976692,
+          "mean_nll": 0.46566073942940145,
+          "mean_ttft_ms": 106.706992,
+          "n_bricks": 19,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 157.831476,
+              "final_ans": "Based on the provided code and description, the repository implements **StoryDiffusion**, which maintains character consistency across generated images using **Consistent Self-Attention**. This is implemented in the code via the `SpatialAttnProcessor2_0` class (Options A, B, and C all correctly describe this mechanism used for character consistency). \n\nHowever, it does **not** use the **IP-Adapter** (`IPAttnProcessor`) to maintain this consistency. While the code contains the boilerplate for `IPAttnProcessor2_0` and an `is_ipadapter` flag, the pipeline explicitly calls `set_attention_processor(pipe.unet, id_length_, is_ipadapter=False)`, meaning IP-Adapter is disabled and not the architecture used for the character consistency in this specific model. \n\nTherefore, Option D describes the arc",
+              "gen_ms": 11145.479369,
+              "gen_tokens": 1478,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.012702629068976692,
+              "nll": 0.46566073942940145,
+              "qid": "lbv2_06_66fcf36f",
+              "ttft_ms": 106.706992
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 73532
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 434428.68464924354,
+          "asm_ms": 169.827644,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 276062.94354850694,
+          "extract_bodies_ms": 9717.845646,
+          "extract_body_tps": 7531.401780406505,
+          "extract_prefix_ms": 72.617951,
+          "mean_kl": 0.030385448732126938,
+          "mean_nll": 0.47638222269183506,
+          "mean_ttft_ms": 97.423002,
+          "n_bricks": 42,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 169.827644,
+              "final_ans": "Based on the provided code, the repository (StoryDiffusion) primarily relies on **Consistent Self-Attention** (implemented via the `SpatialAttnProcessor2_0` class) to maintain character consistency across a batch of generated images. \n\nWhile the code does define an `IPAttnProcessor2_0` class for IP-Adapter (which uses image prompts), the `set_attention_processor` function is explicitly called with `is_ipadapter=False` everywhere in the generation process (e.g., `set_attention_processor(pipe.unet, id_length_, is_ipadapter=False)`). Therefore, the IP-Adapter architecture is defined but **not actually used** in the pipeline to maintain character consistency. \n\nOptions A, B, and C accurately describe the \"Consistent Self-Attention\" mechanism that the code actively uses, whereas Option D descri",
+              "gen_ms": 8579.411407,
+              "gen_tokens": 1141,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.030385448732126938,
+              "nll": 0.47638222269183506,
+              "qid": "lbv2_06_66fcf36f",
+              "ttft_ms": 97.423002
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 73778
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 463435.48485017044,
+          "asm_ms": 159.197995,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 350818.26536834525,
+          "extract_bodies_ms": 9717.845646,
+          "extract_body_tps": 7531.401780406505,
+          "extract_prefix_ms": 72.617951,
+          "mean_kl": 0.020556390704743247,
+          "mean_nll": 0.47948777201177345,
+          "mean_ttft_ms": 51.104624,
+          "n_bricks": 42,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 159.197995,
+              "final_ans": "Based on the provided code and the structural map, we can determine the architecture used for character consistency and identify which one is not used.\n\n1. **Options A, B, and C** describe **Consistent Self-Attention** (implemented in the code via `SpatialAttnProcessor2_0`). This is the core mechanism of StoryDiffusion. The code explicitly uses this processor for self-attention layers (`cross_attention_dim is None`) in the `up_blocks` to maintain consistency across the generated images by sharing and pairing attention features (as seen in `self.id_bank` and `cal_attn_mask_xl`).\n\n2. **Option D** describes the use of **IP-Adapter** (`IPAttnProcessor` / `IPAttnProcessor2_0`) to add visual prompts. While the class `IPAttnProcessor2_0` is defined in the script, if we look at how the pipeline is",
+              "gen_ms": 8589.661048,
+              "gen_tokens": 1142,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.020556390704743247,
+              "nll": 0.47948777201177345,
+              "qid": "lbv2_06_66fcf36f",
+              "ttft_ms": 51.104624
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 73778
+        }
+      },
+      "ast_tokens": 73189,
+      "b0_repomap_tokens": 589,
+      "file_tokens": 72943,
+      "n_ast_bricks": 41,
+      "n_file_bricks": 18,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_06_66fcf36f"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7405.9370084632155,
+          "asm_ms": 10814.026626,
+          "closed_think": 1,
+          "cold_prefill_ms": 10814.026626,
+          "cold_prefill_tps": 7405.9370084632155,
+          "correct": 1,
+          "e2e_eff_tps": 7382.257507121385,
+          "mean_kl": 0.0,
+          "mean_nll": 0.1302565594056485,
+          "mean_ttft_ms": 34.687324,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Based on the provided abstract and code, the correct answer is **B**. \n\nHere is the analysis:\n- **Option A** is incorrect because the code does not explicitly mention solving communication delays.\n- **Option B** is correct. The abstract states, *\"Past research on this has been task-specific, such as detection or segmentation. Yet this leads to different information sharing for different tasks... We propose the first task-agnostic collaborative perception paradigm...\"* This highlights that the repository solves the problem of task heterogeneity (i.e., the issue where different downstream tasks require entirely different collaboration/information-sharing strategies) by creating a single, unified, task-agnostic collaboration module.\n- **Option C** is incorrect as it does not describe the prim",
+              "gen_ms": 7844.52533,
+              "gen_tokens": 1027,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.0,
+              "nll": 0.1302565594056485,
+              "qid": "lbv2_07_66fa7c81",
+              "ttft_ms": 34.687324
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 80088
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 493437.207509162,
+          "asm_ms": 162.306366,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 404899.78897060617,
+          "extract_bodies_ms": 9963.978265,
+          "extract_body_tps": 8034.3410905663995,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.0011504479664369513,
+          "mean_nll": 0.315510020187122,
+          "mean_ttft_ms": 35.490724,
+          "n_bricks": 23,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 162.306366,
+              "final_ans": "Based on the provided code, the correct answer is **D**.\n\n**Reasoning:**\nThe code defines a class `STARVectorQuantizer` and a model `AmortizedFusionMMAEViT` that utilizes amortized masking techniques (`amortized_random_masking`, `amortized_complement_masking`). This aligns with the **STAR** (SpatioTemporal Amortized Reconstruction) architecture. The core contribution of this approach in collaborative perception is addressing the heavy communication burden between autonomous agents by using a spatiotemporal autoencoder to amortize communication costs via spatial sub-sampling and temporal mixing, rather than transmitting full raw data. \n\nFINAL_CHOICE: D",
+              "gen_ms": 11910.342507,
+              "gen_tokens": 1555,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0011504479664369513,
+              "nll": 0.315510020187122,
+              "qid": "lbv2_07_66fa7c81",
+              "ttft_ms": 35.490724
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 80088
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 514151.68025389255,
+          "asm_ms": 155.767263,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 442388.0390046521,
+          "extract_bodies_ms": 10009.988704,
+          "extract_body_tps": 7997.411622253915,
+          "extract_prefix_ms": 44.317522,
+          "mean_kl": 0.0027969860359444597,
+          "mean_nll": 0.31541947783374563,
+          "mean_ttft_ms": 25.268373,
+          "n_bricks": 23,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 155.767263,
+              "final_ans": "Based on the provided codebase, the algorithm implements a multi-agent collaborative perception system designed to handle communication constraints in autonomous driving scenarios (V2X). Specifically, the code features classes like `AmortizedFusionMMAEViT` and `STARVectorQuantizer`, which point to a **Spatiotemporal Autoencoder (STAR)** approach. \n\nThe architecture addresses the communication bottleneck in collaborative sensing by \"amortizing\" (reducing and distributing) the communication overhead over time. It does this by processing and encoding each timestamp individually (temporal subsampling/masking) and having the decoder fuse the multi-timestamp latent representations together (spatial mixing and unmasking via complementary or random masking strategies). This directly mitigates the ",
+              "gen_ms": 8102.938243,
+              "gen_tokens": 1055,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0027969860359444597,
+              "nll": 0.31541947783374563,
+              "qid": "lbv2_07_66fa7c81",
+              "ttft_ms": 25.268373
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 80088
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 514647.2150964761,
+          "asm_ms": 157.138711,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 418904.47831062507,
+          "extract_bodies_ms": 10130.599313,
+          "extract_body_tps": 7902.197839102314,
+          "extract_prefix_ms": 90.016685,
+          "mean_kl": 0.0010592266247745506,
+          "mean_nll": 0.15089310335295567,
+          "mean_ttft_ms": 35.914847,
+          "n_bricks": 23,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 157.138711,
+              "final_ans": "Based on the provided abstract and code, the code base introduces the **spatiotemporal autoencoder (STAR)** to address the high communication costs in collaborative perception. \n\nIn the abstract, the authors state: \n*\"Moreover, we propose a spatiotemporal autoencoder (STAR) that amortizes over time the communication cost by spatial sub-sampling and temporal mixing.\"* \n\nThis directly aligns with the mechanism described in option D, where the STAR architecture is proposed to amortize the communication cost over time (handling time-varying costs) through a combination of spatial and temporal techniques (subsampling and mixing). While the paper also touches on task-agnostic properties (solving task-specific limitations), Option D explicitly details the core architectural solution (STAR) implem",
+              "gen_ms": 30131.738558,
+              "gen_tokens": 3884,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0010592266247745506,
+              "nll": 0.15089310335295567,
+              "qid": "lbv2_07_66fa7c81",
+              "ttft_ms": 35.914847
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 80871
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 479215.8587188381,
+          "asm_ms": 168.756936,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 352783.32392952964,
+          "extract_bodies_ms": 10130.599313,
+          "extract_body_tps": 7902.197839102314,
+          "extract_prefix_ms": 90.016685,
+          "mean_kl": 0.0009961198775444381,
+          "mean_nll": 0.18181759817727006,
+          "mean_ttft_ms": 60.48009,
+          "n_bricks": 23,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 168.756936,
+              "final_ans": "Based on the provided abstract and code, the correct answer is **D**. \n\n**Reasoning:**\nIn the abstract, the authors explicitly state their primary contributions to solving challenges in collaborative perception. They mention: *\"Moreover, we propose a spatiotemporal autoencoder (STAR) that amortizes over time the communication cost by spatial sub-sampling and temporal mixing.\"* Option D accurately reflects this proposed solution (STAR) and its purpose (amortizing communication costs via spatial sub-sampling and temporal mixing) to address the limitations of past task-specific and communication-heavy collaborative perception models. \n\nFINAL_CHOICE: D",
+              "gen_ms": 13300.029881,
+              "gen_tokens": 1726,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0009961198775444381,
+              "nll": 0.18181759817727006,
+              "qid": "lbv2_07_66fa7c81",
+              "ttft_ms": 60.48009
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 80871
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 461459.7478733587,
+          "asm_ms": 175.770477,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 358978.9860647368,
+          "extract_bodies_ms": 10743.785393,
+          "extract_body_tps": 7473.529772133638,
+          "extract_prefix_ms": 83.06025,
+          "mean_kl": 0.02049188087524925,
+          "mean_nll": 0.1737776630528685,
+          "mean_ttft_ms": 50.178682,
+          "n_bricks": 45,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 175.770477,
+              "final_ans": "Based on the provided abstract and code, the code base introduces a spatiotemporal autoencoder (STAR) designed to address communication overhead in collaborative perception. Specifically, it \"amortizes over time the communication cost by spatial sub-sampling and temporal mixing,\" which directly aligns with option D.\n\nFINAL_CHOICE: D",
+              "gen_ms": 6774.281642,
+              "gen_tokens": 878,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.02049188087524925,
+              "nll": 0.1737776630528685,
+              "qid": "lbv2_07_66fa7c81",
+              "ttft_ms": 50.178682
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 81111
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 490051.4439525208,
+          "asm_ms": 165.515276,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 402590.7324885018,
+          "extract_bodies_ms": 10743.785393,
+          "extract_body_tps": 7473.529772133638,
+          "extract_prefix_ms": 83.06025,
+          "mean_kl": 0.6105531902892363,
+          "mean_nll": 0.1453206226265669,
+          "mean_ttft_ms": 35.95732,
+          "n_bricks": 45,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 165.515276,
+              "final_ans": "Based on the provided abstract and code, the paper addresses the issue that past research in collaborative perception has been **task-specific** (e.g., tailored separately for detection or segmentation), which leads to different information-sharing strategies for different tasks. To overcome this hindrance to large-scale deployment, the authors propose the first **task-agnostic** collaborative perception paradigm. This directly addresses the problem of **task heterogeneity** by learning a single, self-supervised collaboration module that can be used across various downstream tasks. \n\nWhile the code does propose a spatiotemporal autoencoder (STAR), Option D misstates the abstract's mechanism (which amortizes communication cost over time via *spatial* sub-sampling and *temporal* mixing, rath",
+              "gen_ms": 9716.251006,
+              "gen_tokens": 1262,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.6105531902892363,
+              "nll": 0.1453206226265669,
+              "qid": "lbv2_07_66fa7c81",
+              "ttft_ms": 35.95732
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 81111
+        }
+      },
+      "ast_tokens": 80294,
+      "b0_repomap_tokens": 817,
+      "file_tokens": 80054,
+      "n_ast_bricks": 44,
+      "n_file_bricks": 22,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_07_66fa7c81"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7427.4285099943,
+          "asm_ms": 11057.932081,
+          "closed_think": 1,
+          "cold_prefill_ms": 11057.932081,
+          "cold_prefill_tps": 7427.4285099943,
+          "correct": 1,
+          "e2e_eff_tps": 7402.7566008132335,
+          "mean_kl": 0.0,
+          "mean_nll": 0.2405297577158513,
+          "mean_ttft_ms": 36.853879,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Based on the provided code, the `v2xvit` (V2X-ViT) algorithm primarily addresses the realistic challenges of **time asynchrony** (communication delay) and **localization/posture errors** to achieve **spatial alignment** across different agents. \n\nHere is the evidence from the code:\n1. **Time Asynchrony**: The dataset explicitly calculates and incorporates `time_delay` for each Connected and Automated Vehicle (CAV). The model features a **Relative Temporal Encoding (`RTE`)** module to inject these time delays into the transformer's prior encoding, allowing the network to be aware of asynchronous data.\n2. **Posture Errors (Localization Error)**: In `basedataset.py`, the `add_loc_noise` function introduces Gaussian noise to the pose's translation (`xyz`) and rotation (`roll`, `yaw`, `pitch`).",
+              "gen_ms": 23144.580884,
+              "gen_tokens": 2985,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.0,
+              "nll": 0.2405297577158513,
+              "qid": "lbv2_08_66fa50ac",
+              "ttft_ms": 36.853879
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 82132
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 465402.3511896495,
+          "asm_ms": 176.475258,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 381721.69189750904,
+          "extract_bodies_ms": 10931.229377,
+          "extract_body_tps": 7510.408680357527,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.0009667118662895534,
+          "mean_nll": 0.2995420087302273,
+          "mean_ttft_ms": 38.686735,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 176.475258,
+              "final_ans": "Based on the provided code, the algorithm belongs to the **V2X-ViT** (V2X Cooperative Perception via Vision Transformers) framework. \n\nHere is the analysis of the code to determine its primary focus:\n1. **Time Asynchrony (时间异步)**: The code contains the `RelTemporalEncoding` (Relative Temporal Encoding) module and `RTE` class. This is specifically designed to handle the time delay (asynchronous data arrival) between different connected and automated vehicles (CAVs) by encoding the relative time delay (`dt`) into the feature representations.\n2. **Posture Errors / Spatial Misalignment (姿态误差/空间对齐)**: The dataset and model utilize a `spatial_correction_matrix` to project and align the perception features (like LiDAR points) from different agents into a common coordinate ",
+              "gen_ms": 19519.361573,
+              "gen_tokens": 2529,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.0009667118662895534,
+              "nll": 0.2995420087302273,
+              "qid": "lbv2_08_66fa50ac",
+              "ttft_ms": 38.686735
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 82132
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 559916.6590517673,
+          "asm_ms": 146.686116,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 442386.55946769693,
+          "extract_bodies_ms": 10976.449066,
+          "extract_body_tps": 7479.468041654921,
+          "extract_prefix_ms": 44.334557,
+          "mean_kl": 0.0009110119885976842,
+          "mean_nll": 0.340574406718727,
+          "mean_ttft_ms": 38.970519,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 146.686116,
+              "final_ans": "Based on the provided codebase, the algorithm is designed to handle real-world challenges in cooperative perception, specifically **time asynchrony** and **localization/posture errors**. \n\nHere is the evidence from the code:\n1. **Time Asynchrony**: The codebase explicitly manages asynchronous data arrival from different connected and automated vehicles (CAVs). In `basedataset.py`, variables like `async_flag`, `async_overhead`, and `time_delay_calculation` are used to account for transmission and processing delays. Additionally, in the model components (`v2xvit_basic.py`), there is a `RelTemporalEncoding` (RTE) module and an `STTF` (Spatial-Temporal Transformation Fusion) module to align features across different timestamps.\n2. **Posture Errors (Spatial Misalignment)**: To handle localizati",
+              "gen_ms": 9195.66713,
+              "gen_tokens": 1195,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.0009110119885976842,
+              "nll": 0.340574406718727,
+              "qid": "lbv2_08_66fa50ac",
+              "ttft_ms": 38.970519
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 82132
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 769279.2268808318,
+          "asm_ms": 106.897466,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 563472.2536988702,
+          "extract_bodies_ms": 11071.380368,
+          "extract_body_tps": 7415.335511124768,
+          "extract_prefix_ms": 37.381436,
+          "mean_kl": 0.0021234529678299478,
+          "mean_nll": 0.26547854570091717,
+          "mean_ttft_ms": 39.044059,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 106.897466,
+              "final_ans": "Based on the provided code, the algorithm models the realistic factors of **time asynchrony** (handled by `RTE` - Relative Temporal Encoding, which compensates for time delays `dt`) and **sensor heterogeneity** (handled by `HGTCavAttention` - Heterogeneous Graph Transformer, which accommodates different agent types such as V2V and V2I/infrastructure). Furthermore, it solves the problems of **time and spatial alignment** using `RTE` for temporal alignment and `STTF` (Spatial-Temporal Transformation Fusion) to correct spatial misalignments caused by the movement of the ego vehicle and delayed data from other agents. \n\nTherefore, the correct choice is **C**.\n\nFINAL_CHOICE: C",
+              "gen_ms": 16458.075252,
+              "gen_tokens": 2123,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "C"
+              },
+              "kl": 0.0021234529678299478,
+              "nll": 0.26547854570091717,
+              "qid": "lbv2_08_66fa50ac",
+              "ttft_ms": 39.044059
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 82234
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 685685.6479591792,
+          "asm_ms": 119.929592,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 475402.54875866394,
+          "extract_bodies_ms": 11071.380368,
+          "extract_body_tps": 7415.335511124768,
+          "extract_prefix_ms": 37.381436,
+          "mean_kl": 0.002577575742331961,
+          "mean_nll": 0.3169719767702826,
+          "mean_ttft_ms": 53.048025,
+          "n_bricks": 4,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 119.929592,
+              "final_ans": "Based on the provided code, the algorithm models and addresses the realistic factors of **time asynchrony** (time delays in communication) and **posture errors** (differences in spatial poses between agents at different timestamps). \n\nWe can see this implemented in the data processing and model alignment steps:\n1. **Time Asynchrony**: The dataset calculates the `time_delay` and handles delayed lidar data (`delay_cav_lidar_pose`) compared to the current ego timestamp (`cur_ego_lidar_pose`).\n2. **Posture Errors / Spatial Alignment**: The code computes the `spatial_correction_matrix` (e.g., `x1_to_x2(delay_ego_lidar_pose, cur_ego_lidar_pose)`) and `transformation_matrix`. The model then utilizes `warp_affine` and `get_roi_and_cav_mask` in `torch_transformation_utils.py` to apply spatial trans",
+              "gen_ms": 12587.842301,
+              "gen_tokens": 1621,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.002577575742331961,
+              "nll": 0.3169719767702826,
+              "qid": "lbv2_08_66fa50ac",
+              "ttft_ms": 53.048025
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 82234
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 452589.2912618349,
+          "asm_ms": 182.657879,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 367007.63125397364,
+          "extract_bodies_ms": 10779.607993,
+          "extract_body_tps": 7656.400868528319,
+          "extract_prefix_ms": 25.276615,
+          "mean_kl": 0.012102820396683622,
+          "mean_nll": 0.4051994220337691,
+          "mean_ttft_ms": 42.593568,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 182.657879,
+              "final_ans": "Based on the provided code, the algorithm models realistic factors in collaborative perception such as **time asynchrony** (handled via `time_delay_calculation`, `async_flag`, and `prior_encoding` for time delays) and **posture/localization errors** (handled via `loc_err_flag` and `add_loc_noise`, which explicitly inject noise into the `xyz` coordinates and `ryp` [roll, yaw, pitch] angles). These mechanisms are used to correct spatial misalignments caused by delayed data and imperfect localization/posture, effectively solving the problem of **spatial alignment** across different cooperative agents (CAVs). \n\nTherefore, it takes into account time asynchrony and posture errors to address spatial alignment.\n\nFINAL_CHOICE: B",
+              "gen_ms": 17288.360369,
+              "gen_tokens": 2227,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.012102820396683622,
+              "nll": 0.4051994220337691,
+              "qid": "lbv2_08_66fa50ac",
+              "ttft_ms": 42.593568
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 82669
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 484849.9564189864,
+          "asm_ms": 170.504295,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 394134.86284365173,
+          "extract_bodies_ms": 10779.607993,
+          "extract_body_tps": 7656.400868528319,
+          "extract_prefix_ms": 25.276615,
+          "mean_kl": 0.012687995594524706,
+          "mean_nll": 0.448632596073048,
+          "mean_ttft_ms": 39.243707,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 170.504295,
+              "final_ans": "Based on the provided code, the algorithm explicitly models and handles **time asynchrony** (referred to as `time_delay` and `async_flag` in the code) and **posture errors** (referred to as `loc_err_flag` and `add_loc_noise` for localization error). \n\nTo address these real-world challenges, the dataset classes (like `BaseDataset`, `VoxelPreprocessor`, and `PointPillarV2VNet`) project the LiDAR points and bounding boxes from the individual Connected and Automated Vehicles (CAVs) into the ego vehicle's coordinate system. This process (using `transformation_matrix`, `project_points_by_matrix_torch`, and `spatial_correction_matrix`) effectively solves the problem of **spatial alignment** across multiple agents experiencing delays and imperfect localization.\n\nTherefore, the code primarily addre",
+              "gen_ms": 7269.450947,
+              "gen_tokens": 945,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "B"
+              },
+              "kl": 0.012687995594524706,
+              "nll": 0.448632596073048,
+              "qid": "lbv2_08_66fa50ac",
+              "ttft_ms": 39.243707
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 82669
+        }
+      },
+      "ast_tokens": 82533,
+      "b0_repomap_tokens": 136,
+      "file_tokens": 82098,
+      "n_ast_bricks": 40,
+      "n_file_bricks": 3,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_08_66fa50ac"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7378.967452099938,
+          "asm_ms": 13554.470954,
+          "closed_think": 1,
+          "cold_prefill_ms": 13554.470954,
+          "cold_prefill_tps": 7378.967452099938,
+          "correct": 0,
+          "e2e_eff_tps": 7361.672045194,
+          "mean_kl": 0.0,
+          "mean_nll": 0.2285275185475946,
+          "mean_ttft_ms": 31.84468,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Looking at the AMReX codebase and documentation, I can identify the external solver support:\n\n**HYPRE support** — The code shows `AMReX_HYPRE` as a configuration option (`--enable-hypre` in `configure`), with `add_amrex_define(AMREX_USE_HYPRE ...)`, HYPRE-specific sources like `AMReX_HypreABecLap.cpp`, `AMReX_HypreSolver.H`, and `MLMG/AMReX_MLNodeLaplacian_hypre.cpp`. HYPRE provides BoomerAMG and SMG as solvers (used as bottom solvers for MLMG).\n\n**PETSc support** — The code shows `AMReX_PETSC` (`--enable-petsc`), `add_amrex_define(AMREX_USE_PETSC ...)`, and sources `AMReX_PETSc.cpp`/`AMReX_PETSc.H`. PETSc provides Krylov subspace solvers.\n\n**HPGMG support** — The GNUMake build documentation explicitly states: \"`packages/Make.xxx`: Here `xxx` is an optional external package such as H",
+              "gen_ms": 7688.054647,
+              "gen_tokens": 931,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0,
+              "nll": 0.2285275185475946,
+              "qid": "lbv2_09_66f39ac5",
+              "ttft_ms": 31.84468
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 100018
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 514767.55440969474,
+          "asm_ms": 194.297405,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 427308.79232464585,
+          "extract_bodies_ms": 13025.373358,
+          "extract_body_tps": 7676.094746151075,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.0037686337446272093,
+          "mean_nll": 0.5434182501412811,
+          "mean_ttft_ms": 39.767519,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 194.297405,
+              "final_ans": "Based on the provided CMake configuration and the capabilities of the AMReX software framework, the linear solvers supported include those from the HYPRE library (such as BoomerAMG and SMG), the PETSc library (such as Krylov subspace solvers), and the HPGMG library (which provides PFMG). \n\nTherefore, all the listed external solvers can be used in AMReX.\n\nFINAL_CHOICE: D",
+              "gen_ms": 11598.298239,
+              "gen_tokens": 1417,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0037686337446272093,
+              "nll": 0.5434182501412811,
+              "qid": "lbv2_09_66f39ac5",
+              "ttft_ms": 39.767519
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 100018
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 519270.4483311419,
+          "asm_ms": 192.61254,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 436217.3975655957,
+          "extract_bodies_ms": 12600.7966,
+          "extract_body_tps": 7934.736443567386,
+          "extract_prefix_ms": 44.508837,
+          "mean_kl": 0.004184227950642553,
+          "mean_nll": 0.6078475797112807,
+          "mean_ttft_ms": 36.672217,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 192.61254,
+              "final_ans": "Based on the architecture and documentation of the AMReX software framework, it provides interfaces to integrate with several external linear solvers to handle the bottom solvers or complete linear systems for its linear solvers (such as those used in AMR, EB, and particle applications). These include:\n\n* **HYPRE:** Used for solvers like BoomerAMG (an algebraic multigrid method) and SMG (semi-coarsening multigrid).\n* **PETSc:** Used to access a variety of Krylov subspace solvers and preconditioners.\n* **HPMG:** Used to leverage PFMG (Parallel Full Multigrid) for highly scalable geometric multigrid solves.\n\nAll of these can be enabled during the configuration process (as seen in the `configure` script arguments `--enable-hypre` and `--enable-petsc`).\n\nFINAL_CHOICE: D",
+              "gen_ms": 6573.579065,
+              "gen_tokens": 800,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.004184227950642553,
+              "nll": 0.6078475797112807,
+              "qid": "lbv2_09_66f39ac5",
+              "ttft_ms": 36.672217
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 100018
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 523395.998367306,
+          "asm_ms": 193.165405,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 438820.3726075513,
+          "extract_bodies_ms": 12775.43017,
+          "extract_body_tps": 7826.272671020361,
+          "extract_prefix_ms": 130.184121,
+          "mean_kl": 0.0037259313150621557,
+          "mean_nll": 0.5344198334287168,
+          "mean_ttft_ms": 37.22955,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 193.165405,
+              "final_ans": "Based on the provided documentation and configuration scripts for AMReX, the framework supports several external packages and libraries for solving linear systems. Specifically, the configuration options and external directories show support for:\n\n* **HYPRE** (`--enable-hypre`), which provides solvers like BoomerAMG and SMG.\n* **PETSc** (`--enable-petsc`), which provides Krylov subspace solvers.\n* **HPGMG** (mentioned in the documentation as an optional external package under `packages/Make.xxx`), which provides the PFMG geometric-multigrid solver.\n\nTherefore, all of the listed external solvers can be used within AMReX.\n\nFINAL_CHOICE: D",
+              "gen_ms": 6030.691232,
+              "gen_tokens": 725,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0037259313150621557,
+              "nll": 0.5344198334287168,
+              "qid": "lbv2_09_66f39ac5",
+              "ttft_ms": 37.22955
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 101102
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 479773.199987305,
+          "asm_ms": 210.728736,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 368459.8942764791,
+          "extract_bodies_ms": 12775.43017,
+          "extract_body_tps": 7826.272671020361,
+          "extract_prefix_ms": 130.184121,
+          "mean_kl": 0.0024594859312155764,
+          "mean_nll": 0.5717037662543444,
+          "mean_ttft_ms": 63.66205,
+          "n_bricks": 41,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 210.728736,
+              "final_ans": "Based on the provided code and documentation for AMReX, the software framework supports integration with several external packages and solvers. Specifically, the code and documentation mention:\n\n* **HYPRE**: The build scripts include checks for `AMReX_HYPRE` and `USE_HYPRE`, which provides solvers like BoomerAMG and SMG.\n* **PETSc**: The build scripts also check for `AMReX_PETSC` and `USE_PETSC`, allowing the use of PETSc's Krylov subspace solvers.\n* **HPGMG**: The documentation on the build system explicitly lists `HPGMG` as an optional external package (`packages/Make.xxx`), which provides the PFMG solver.\n\nTherefore, all of the listed external solvers can be used in conjunction with AMReX.\n\nFINAL_CHOICE: D",
+              "gen_ms": 6043.183612,
+              "gen_tokens": 732,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0024594859312155764,
+              "nll": 0.5717037662543444,
+              "qid": "lbv2_09_66f39ac5",
+              "ttft_ms": 63.66205
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 101102
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 467697.6710002255,
+          "asm_ms": 216.449656,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 375879.52013010404,
+          "extract_bodies_ms": 13221.0149,
+          "extract_body_tps": 7572.41412684589,
+          "extract_prefix_ms": 118.200931,
+          "mean_kl": 0.0026241912276876362,
+          "mean_nll": 0.4888073087376407,
+          "mean_ttft_ms": 52.873344,
+          "n_bricks": 53,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 216.449656,
+              "final_ans": "Based on the provided code and documentation, AMReX supports the integration of several external solvers:\n\n1. **HYPRE**: The code includes options to `--enable-hypre`, which allows Hypre (which contains solvers like BoomerAMG and SMG) to be used as a bottom solver for AMReX linear solvers.\n2. **PETSc**: The code includes options to `--enable-petsc`, enabling PETSc (which provides Krylov subspace solvers) as an option for the bottom solver of AMReX linear solvers. \n3. **HPGMG**: The documentation for the build system explicitly mentions that external packages such as `HPGMG` (which provides the PFMG geometric multigrid solver) can be optionally included and used during the build process via `packages/Make.xxx`.\n\nTherefore, all of the solvers listed in the options can be used within the AMRe",
+              "gen_ms": 7568.487957,
+              "gen_tokens": 920,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0026241912276876362,
+              "nll": 0.4888073087376407,
+              "qid": "lbv2_09_66f39ac5",
+              "ttft_ms": 52.873344
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 101233
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 506927.7259911649,
+          "asm_ms": 199.699079,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 427457.0456508104,
+          "extract_bodies_ms": 13221.0149,
+          "extract_body_tps": 7572.41412684589,
+          "extract_prefix_ms": 118.200931,
+          "mean_kl": 0.005046973145487867,
+          "mean_nll": 0.5150741369417374,
+          "mean_ttft_ms": 37.127056,
+          "n_bricks": 53,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 199.699079,
+              "final_ans": "Based on the provided documentation and the integration of external libraries into AMReX, the framework supports a variety of external solvers for linear and non-linear systems. Specifically:\n\n* **HYPRE** (Hierarchical PDE solvers library) provides solvers like BoomerAMG and SMG, which can be enabled (e.g., `--enable-hypre` in the configuration script).\n* **PETSc** (Portable, Extensible Toolkit for Scientific Computation) provides a suite of Krylov subspace solvers and preconditioners, which can also be enabled (e.g., `--enable-petsc`).\n* **HPGMG** (Harvard-Generic-Parallel-Multigrid) provides the PFMG geometric multigrid solver, which can be integrated as an optional external package (`packages/Make.xxx`).\n\nTherefore, all of the listed external solvers can be utilized within AMReX.\n\nFINAL",
+              "gen_ms": 5062.66952,
+              "gen_tokens": 609,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "B",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.005046973145487867,
+              "nll": 0.5150741369417374,
+              "qid": "lbv2_09_66f39ac5",
+              "ttft_ms": 37.127056
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 101233
+        }
+      },
+      "ast_tokens": 100115,
+      "b0_repomap_tokens": 1118,
+      "file_tokens": 99984,
+      "n_ast_bricks": 52,
+      "n_file_bricks": 40,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_09_66f39ac5"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7334.280485750498,
+          "asm_ms": 13883.570474,
+          "closed_think": 0,
+          "cold_prefill_ms": 13883.570474,
+          "cold_prefill_tps": 7334.280485750498,
+          "correct": 0,
+          "e2e_eff_tps": 7307.142497326199,
+          "mean_kl": 0.0,
+          "mean_nll": 0.2420612588840938,
+          "mean_ttft_ms": 51.562177,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "",
+              "gen_ms": 68157.431047,
+              "gen_tokens": 8192,
+              "grade": {
+                "closed_think": false,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": ""
+              },
+              "kl": 0.0,
+              "nll": 0.2420612588840938,
+              "qid": "lbv2_10_66f3cb88",
+              "ttft_ms": 51.562177
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 101826
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 511417.3576023519,
+          "asm_ms": 199.105483,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 401254.41557774734,
+          "extract_bodies_ms": 13200.000458,
+          "extract_body_tps": 7711.514883948953,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.0010246621371946118,
+          "mean_nll": 0.30146318914098075,
+          "mean_ttft_ms": 54.663687,
+          "n_bricks": 53,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 199.105483,
+              "final_ans": "An analysis of the code and the provided options reveals the following:\n\nIn `EXAMPLE/pddrive.c`, the backward error (`berr`) is only computed and printed if the `options.IterRefine` flag is set to a value other than `NO_REFINE` (e.g., `SLU_DOUBLE` or `SLU_SINGLE`). If `options.IterRefine` is set to `NO`, the block that calculates and prints the backward error is skipped entirely. \n\nTo output the backward error *without* actually performing the iterative refinement steps, you can still trigger the error computation block by setting `options.IterRefine = SLU_DOUBLE`. However, to prevent the solver from actually refining the solution, you can trick the refinement loop inside the `pdgsrfs` function (located in `SRC/double/pdgsrfs.c`). The refinement loop continues as long as the computed backw",
+              "gen_ms": 20547.175327,
+              "gen_tokens": 2453,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0010246621371946118,
+              "nll": 0.30146318914098075,
+              "qid": "lbv2_10_66f3cb88",
+              "ttft_ms": 54.663687
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 101826
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 514237.3721548124,
+          "asm_ms": 198.013613,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 408235.3284831056,
+          "extract_bodies_ms": 13340.399268,
+          "extract_body_tps": 7630.356330051636,
+          "extract_prefix_ms": 45.34157,
+          "mean_kl": 0.0007192688281956836,
+          "mean_nll": 0.28428428417594903,
+          "mean_ttft_ms": 51.416049,
+          "n_bricks": 53,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 198.013613,
+              "final_ans": "To achieve the goal of outputting the backward error without performing iterative refinement, we need to ensure that the backward error is computed and printed, but the actual refinement loop is bypassed. \n\nHere is the step-by-step analysis:\n1. **Understanding Iterative Refinement & Backward Error:** In SuperLU_DIST, the backward error (`berr`) is computed and iterative refinement is performed inside the `pdgsrfs` routine (which stands for parallel double-precision general sparse residual and forward/backward substitution). \n2. **Options Behavior:** If `options.IterRefine` is set to `NO` (as in Options A and B), the driver routine `pdgssvx` will not call `pdgsrfs` at all. Consequently, the backward error will never be computed, and printing it would just output uninitialized or garbage mem",
+              "gen_ms": 14463.755588,
+              "gen_tokens": 1730,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0007192688281956836,
+              "nll": 0.28428428417594903,
+              "qid": "lbv2_10_66f3cb88",
+              "ttft_ms": 51.416049
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 101826
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 516214.01351409726,
+          "asm_ms": 199.366924,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 409314.80154961505,
+          "extract_bodies_ms": 13465.866877,
+          "extract_body_tps": 7559.260828121136,
+          "extract_prefix_ms": 117.31578,
+          "mean_kl": 0.005297466931482226,
+          "mean_nll": 0.2666872697556563,
+          "mean_ttft_ms": 52.067912,
+          "n_bricks": 53,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 199.366924,
+              "final_ans": "To output the backward error of the solution without performing iterative refinement, we need to understand how SuperLU_DIST computes the backward error. \n\nIn SuperLU_DIST, the backward error (`berr`) and iterative refinement are both handled within the `pdgsrfs` (parallel dense general sparse refine solution) routine. If iterative refinement is completely disabled by setting `options.IterRefine = NO` (or `SLU_NOREFINE`), the driver routine `pdgssvx` will completely skip calling `pdgsrfs`. Consequently, the backward error will not be computed or printed.\n\nTo get the backward error but prevent the iterative refinement from actually executing, you can still enable the refinement option (`options.IterRefine = SLU_DOUBLE`) so that `pdgsrfs` is called. Inside `SRC/double/pdgsrfs.c`, the algorit",
+              "gen_ms": 19011.512138,
+              "gen_tokens": 2252,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.005297466931482226,
+              "nll": 0.2666872697556563,
+              "qid": "lbv2_10_66f3cb88",
+              "ttft_ms": 52.067912
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 102916
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 470349.88216070976,
+          "asm_ms": 218.807326,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 315487.31380252395,
+          "extract_bodies_ms": 13465.866877,
+          "extract_body_tps": 7559.260828121136,
+          "extract_prefix_ms": 117.31578,
+          "mean_kl": 0.0011296502354299837,
+          "mean_nll": 0.24822698637246443,
+          "mean_ttft_ms": 107.405474,
+          "n_bricks": 53,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 218.807326,
+              "final_ans": "Based on the provided documentation and the internal logic of SuperLU_DIST, here is the analysis:\n\nTo output the backward error (`berr`) of the solution, the routine `pdgsrfs()` (called within the expert driver `pdgssvx()`) must be executed because this is where the residual `r = b - A*x` and the componentwise backward error `berr` are computed. \n\nLooking at the iterative refinement algorithm in `pdgsrfs` (as outlined in Figure 4.2 of the documentation):\n```c\niterate:\n    r = b - A * x\n    ...\n    berr = max_i |r_i| / (|A|*|x|+|b|)_i\n    if ( berr > eps and berr <= 1/2 * lastberr ) then\n        x = x + dx\n        lastberr = berr\n        goto iterate\n    endif\n```\n\n- If you set `options.IterRefine = NO` (Options A and B), the `pdgsrfs()` function will not be called at all, meaning the backw",
+              "gen_ms": 17127.193836,
+              "gen_tokens": 2011,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0011296502354299837,
+              "nll": 0.24822698637246443,
+              "qid": "lbv2_10_66f3cb88",
+              "ttft_ms": 107.405474
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 102916
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 454224.7445607301,
+          "asm_ms": 226.874474,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 314163.5770348072,
+          "extract_bodies_ms": 13284.16825,
+          "extract_body_tps": 7672.892881343926,
+          "extract_prefix_ms": 117.308977,
+          "mean_kl": 0.0012576642315599079,
+          "mean_nll": 0.27638955094801726,
+          "mean_ttft_ms": 101.145728,
+          "n_bricks": 66,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 226.874474,
+              "final_ans": "Based on the provided documentation and the algorithm for iterative refinement in SuperLU_DIST, here is the analysis:\n\nThe expert driver `dgssvx()` (called in `pddrive.c`) computes the backward error (`berr`) and performs iterative refinement within the `pdgsrfs()` routine. The iterative refinement loop is governed by the condition `if ( berr > ε and berr ≤ 1/2 · lastberr )` (as shown in Figure 4.2). \n\nIf you want to compute the backward error but completely avoid the iterative refinement updates to the solution $X$:\n1. You must keep iterative refinement enabled in the options so that the `pdgsrfs()` routine is actually invoked to compute the residual and the backward error (`options.IterRefine = SLU_DOUBLE`). Setting it to `NO` (Options A and B) will bypass `pdgsrfs()` entirely, meani",
+              "gen_ms": 20013.116191,
+              "gen_tokens": 2370,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.0012576642315599079,
+              "nll": 0.27638955094801726,
+              "qid": "lbv2_10_66f3cb88",
+              "ttft_ms": 101.145728
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 103052
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 495376.86555042496,
+          "asm_ms": 208.027478,
+          "closed_think": 0,
+          "correct": 0,
+          "e2e_eff_tps": 396040.83223562076,
+          "extract_bodies_ms": 13284.16825,
+          "extract_body_tps": 7672.892881343926,
+          "extract_prefix_ms": 117.308977,
+          "mean_kl": 0.00031594775140618176,
+          "mean_nll": 0.28115640207550713,
+          "mean_ttft_ms": 52.178015,
+          "n_bricks": 66,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 208.027478,
+              "final_ans": "",
+              "gen_ms": 69896.800747,
+              "gen_tokens": 8192,
+              "grade": {
+                "closed_think": false,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": ""
+              },
+              "kl": 0.00031594775140618176,
+              "nll": 0.28115640207550713,
+              "qid": "lbv2_10_66f3cb88",
+              "ttft_ms": 52.178015
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 103052
+        }
+      },
+      "ast_tokens": 101928,
+      "b0_repomap_tokens": 1124,
+      "file_tokens": 101792,
+      "n_ast_bricks": 65,
+      "n_file_bricks": 52,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_10_66f3cb88"
+    },
+    {
+      "arms": {
+        "arm0_native_prefill": {
+          "asm_eff_tps": 7327.444542450479,
+          "asm_ms": 13573.490652,
+          "closed_think": 1,
+          "cold_prefill_ms": 13573.490652,
+          "cold_prefill_tps": 7327.444542450479,
+          "correct": 0,
+          "e2e_eff_tps": 7289.466852088313,
+          "mean_kl": 0.0,
+          "mean_nll": 0.27774756450932836,
+          "mean_ttft_ms": 70.717082,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "final_ans": "Based on the provided source code for the DynamiCrafter repository, none of the classes or methods mentioned in the options (such as `TemporalDenoiser`, `FrameAnchor`, `DynamicBlend`, `TemporalGuide`, `MotionRegulator`, `CrossFrameAttention`, `TemporalSync`, or `MotionEmbedder`) actually exist in the codebase. \n\nThe actual implementation of temporal consistency and motion dynamics in this repository is handled by:\n1. **`TemporalTransformer`** and **`TemporalConvBlock`** (in `lvdm/modules/attention.py` and `lvdm/modules/diffusionmodules/unet_model.py`), which apply temporal attention and 3D convolutions to maintain coherence across frames.\n2. **`frame_stride` / `fps` conditioning** (in `LatentVisualDiffusion` and `UNetModel`), which conditions the model on the frame rate to control the magn",
+              "gen_ms": 19392.636437,
+              "gen_tokens": 2343,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "A"
+              },
+              "kl": 0.0,
+              "nll": 0.27774756450932836,
+              "qid": "lbv2_11_66ec3644",
+              "ttft_ms": 70.717082
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 99459
+        },
+        "arm1_cold_file": {
+          "asm_eff_tps": 547349.5709101636,
+          "asm_ms": 181.7102,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 405222.2220918458,
+          "extract_bodies_ms": 12667.627786,
+          "extract_body_tps": 7848.746559311007,
+          "extract_prefix_ms": 0.0,
+          "mean_kl": 0.007967865592922693,
+          "mean_nll": 0.47727822004229115,
+          "mean_ttft_ms": 63.732904,
+          "n_bricks": 16,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 181.7102,
+              "final_ans": "Based on the provided source code, none of the classes mentioned in the options (such as `TemporalDenoiser`, `FrameAnchor`, `DynamicBlend`, `TemporalGuide`, `MotionRegulator`, `CrossFrameAttention`, `TemporalSync`, or `MotionEmbedder`) actually exist in the codebase. \n\nHowever, looking at the actual implementation of temporal coherence in the provided code, the architecture relies on:\n1. **`TemporalTransformer`**: Imported and used within the `UNetModel` (and `AttentionLayers`) to apply temporal attention across frames, allowing the model to maintain temporal consistency and smooth motion by attending to adjacent frames.\n2. **`TemporalConvBlock`**: A custom 3D convolution block used within `ResnetBlock` (when `use_temporal_conv=True`) that applies temporal and spatial convolutions (e.g., `",
+              "gen_ms": 20879.172662,
+              "gen_tokens": 2515,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.007967865592922693,
+              "nll": 0.47727822004229115,
+              "qid": "lbv2_11_66ec3644",
+              "ttft_ms": 63.732904
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 99459
+        },
+        "arm2_warm512_neutral": {
+          "asm_eff_tps": 549788.3611375497,
+          "asm_ms": 180.904157,
+          "closed_think": 1,
+          "correct": 1,
+          "e2e_eff_tps": 461644.43466953555,
+          "extract_bodies_ms": 12681.017925,
+          "extract_body_tps": 7840.4589117399255,
+          "extract_prefix_ms": 44.451991,
+          "mean_kl": 0.009104271097667899,
+          "mean_nll": 0.4793907693302318,
+          "mean_ttft_ms": 34.540875,
+          "n_bricks": 16,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 180.904157,
+              "final_ans": "Based on the provided code, none of the classes or methods mentioned in the options (`TemporalDenoiser`, `FrameAnchor`, `DynamicBlend`, `TemporalGuide`, `MotionRegulator`, `CrossFrameAttention`, `TemporalSync`, `MotionEmbedder`) actually exist in the codebase. The code implements standard diffusion-based video generation using classes like `LatentDiffusion`, `DDPM`, `TemporalTransformer`, and `UNetModel`, where temporal coherence is handled via the `TemporalTransformer` blocks and standard DDIM/DDPM sampling loops, rather than the fictional mechanisms described in the options. \n\nHowever, assuming this is a forced-choice question where one must be selected:\n\nFINAL_CHOICE: D",
+              "gen_ms": 13853.279309,
+              "gen_tokens": 1665,
+              "grade": {
+                "closed_think": true,
+                "correct": true,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "D"
+              },
+              "kl": 0.009104271097667899,
+              "nll": 0.4793907693302318,
+              "qid": "lbv2_11_66ec3644",
+              "ttft_ms": 34.540875
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 99459
+        },
+        "arm3_repomap_file": {
+          "asm_eff_tps": 552651.3405348916,
+          "asm_ms": 180.857247,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 408202.0218356288,
+          "extract_bodies_ms": 12819.192603,
+          "extract_body_tps": 7755.9486840639365,
+          "extract_prefix_ms": 77.088834,
+          "mean_kl": 0.009088787709816163,
+          "mean_nll": 0.4679106567134585,
+          "mean_ttft_ms": 63.999453,
+          "n_bricks": 16,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 180.857247,
+              "final_ans": "Based on the provided codebase for DynamiCrafter, the mechanisms described in the options are analogues to specific processing steps implemented in the training and inference scripts, even if the exact class names in the options are conceptual or derived from the paper's terminology. \n\nLet's break down how the code implements the concepts in **Option A**:\n1. **Dynamic Latent Space Denoising (TemporalDenoiser analogue):** The code includes a dynamic rescaling mechanism during the diffusion process (`use_dynamic_rescale`), where a `scale_arr` is used to gradually scale the latents over time. This is seen in `LatentDiffusion` and `DDIMSampler`, where `pred_x0 *= rescale` dynamically adjusts the noise/latent predictions to maintain temporal coherence.\n2. **Conditioning on a Reference Anchor Fr",
+              "gen_ms": 50386.135836,
+              "gen_tokens": 5996,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "A"
+              },
+              "kl": 0.009088787709816163,
+              "nll": 0.4679106567134585,
+              "qid": "lbv2_11_66ec3644",
+              "ttft_ms": 63.999453
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 99951
+        },
+        "arm4_repomap_file_binder": {
+          "asm_eff_tps": 501843.34328737215,
+          "asm_ms": 199.167731,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 311990.93916208524,
+          "extract_bodies_ms": 12819.192603,
+          "extract_body_tps": 7755.9486840639365,
+          "extract_prefix_ms": 77.088834,
+          "mean_kl": 0.009120506381953792,
+          "mean_nll": 0.4410517987664028,
+          "mean_ttft_ms": 121.197342,
+          "n_bricks": 16,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 199.167731,
+              "final_ans": "Based on the provided code, none of the classes or methods mentioned in the options (such as `TemporalDenoiser`, `FrameAnchor`, `DynamicBlend`, `TemporalGuide`, `MotionRegulator`, `CrossFrameAttention`, `TemporalSync`, or `MotionEmbedder`) actually exist in the repository. \n\nHowever, in the context of the DynamiCrafter codebase and its architectural design for video diffusion models, the temporal consistency and motion dynamics are primarily handled by the **`TemporalTransformer`** (imported from `lvdm.modules.attention` and used within `UNetModel` and `AttentionLayers`) and the **`TemporalConvBlock`** (defined in the `ResnetBlock` class). These components work together to maintain coherence across the temporal dimension of the video frames. \n\nGiven the multiple-choice options provided, if",
+              "gen_ms": 52140.100319,
+              "gen_tokens": 6273,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "A"
+              },
+              "kl": 0.009120506381953792,
+              "nll": 0.4410517987664028,
+              "qid": "lbv2_11_66ec3644",
+              "ttft_ms": 121.197342
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 99951
+        },
+        "arm5_repomap_ast_binder": {
+          "asm_eff_tps": 449393.1956561083,
+          "asm_ms": 223.427949,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 296494.1272550361,
+          "extract_bodies_ms": 12611.998479,
+          "extract_body_tps": 7919.522046114259,
+          "extract_prefix_ms": 67.129656,
+          "mean_kl": 0.008039344792113488,
+          "mean_nll": 0.4743693476146005,
+          "mean_ttft_ms": 115.219568,
+          "n_bricks": 56,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 223.427949,
+              "final_ans": "Based on the provided code for the DynamiCrafter repository, none of the classes or methods described in the options (such as `TemporalDenoiser`, `FrameAnchor`, `DynamicBlend`, `TemporalGuide`, `MotionRegulator`, `CrossFrameAttention`, `TemporalSync`, or `MotionEmbedder`) actually exist in the codebase. \n\nThe actual code implements temporal consistency and motion dynamics using classes like `TemporalConvBlock`, `SpatialTransformer`, `BasicTransformerBlock`, and `Image2Video` (which utilizes a `Pexels` dataset and `DDIMSampler` for sampling with frame strides and spatial transforms). \n\nHowever, since forced to choose from the provided options in a multiple-choice format where all options describe non-existent hallucinated classes for this specific code snippet, this appears to be a trick or",
+              "gen_ms": 16047.782395,
+              "gen_tokens": 1925,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "A"
+              },
+              "kl": 0.008039344792113488,
+              "nll": 0.4743693476146005,
+              "qid": "lbv2_11_66ec3644",
+              "ttft_ms": 115.219568
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 100407
+        },
+        "arm6_repomap_ast": {
+          "asm_eff_tps": 494253.2665143596,
+          "asm_ms": 203.148885,
+          "closed_think": 1,
+          "correct": 0,
+          "e2e_eff_tps": 375406.1703184447,
+          "extract_bodies_ms": 12611.998479,
+          "extract_body_tps": 7919.522046114259,
+          "extract_prefix_ms": 67.129656,
+          "mean_kl": 0.014921904251305339,
+          "mean_nll": 0.5407538885550853,
+          "mean_ttft_ms": 64.313421,
+          "n_bricks": 56,
+          "n_q": 1,
+          "path_exact": 0,
+          "questions": [
+            {
+              "asm_ms": 203.148885,
+              "final_ans": "Based on the provided code, the mechanisms that ensure temporal coherence and motion smoothness in DynamiCrafter involve **dynamic rescaling** (controlled by `use_dynamic_rescale` and `rescale_zero_terminal_snr`) and **anchor frame blending** (using `mask` and `x0` to condition the generation on the original input image). \n\nOption A accurately describes these core processes—referring to \"dynamic latent space denoising\" (which corresponds to the dynamic rescaling of latents across timesteps) and the \"FrameAnchor\" concept (which corresponds to blending the noised original latent `img_orig` with the new sampled latent `img` via the mask to maintain structural consistency and avoid sudden motion shifts).\n\nFINAL_CHOICE: A",
+              "gen_ms": 30664.711525,
+              "gen_tokens": 3689,
+              "grade": {
+                "closed_think": true,
+                "correct": false,
+                "gold": "D",
+                "kind": "mcq",
+                "pred": "A"
+              },
+              "kl": 0.014921904251305339,
+              "nll": 0.5407538885550853,
+              "qid": "lbv2_11_66ec3644",
+              "ttft_ms": 64.313421
+            }
+          ],
+          "strict_pass": 0,
+          "tokens": 100407
+        }
+      },
+      "ast_tokens": 99881,
+      "b0_repomap_tokens": 526,
+      "file_tokens": 99425,
+      "n_ast_bricks": 55,
+      "n_file_bricks": 15,
+      "suite": "longbench_v2_code",
+      "task_id": "lbv2_11_66ec3644"
+    }
+  ],
+  "temp": 0.6000000238418579,
+  "top_p": 0.949999988079071
+}
