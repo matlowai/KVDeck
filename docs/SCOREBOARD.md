@@ -425,4 +425,17 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 21 (`exp32`: Full `12/12` SWE-bench on L1 Resident + OOD Glue DPO LoRA `scale=0.35` Pareto Point) — Running Live on GPU 1 Now!
+## Stage 21 — Complete `12/12` SWE-bench `dpo_scale` Pareto Curve (`0.00` vs `0.35` vs `0.75`, `GPU 1` — **`8/12` TIES GOLD NATIVE · SOLVES `django-16938` · `12/12` GATE-1 BIT-EXACT!!**)
+**Receipt:** [stage21_swebench12_resident_glue_dpo_s035_graded.json](../experiments/results/stage21_swebench12_resident_glue_dpo_s035_graded.json) (`2026-12-06 15:28 EST`, `kvlink_glue_dpo_v1_nomoe.gguf` preloaded in **`13.6 ms`**, `scale=0.35`, hard `>= 65,536` floor, official Qwen4 sampling, same `seed=42+idx` as Stages 15B & 19)
+
+| `dpo_scale` Pareto Curve (`12/12` SWE-bench L1 Resident, Zero SWE-bench Leakage!) | `sympy` (`6`) | `django` (`6`) | **Real `pytest` Pass@1** | Apply | Cutoffs | MeanGen | MedianGen | MaxGen | **Gate-1 Bit-Exact** | Notable Wins |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `scale = 0.00` (`Stage 15B: base_v041`) | **`6/6`** | `2/6` | **`8/12` (`66.7%`)** | `11/12` | **`0/12`** | `15,376` | **`9,823`** | `59,147` | — | Clean `6/6` `sympy` sweep |
+| **`scale = 0.35` (`Stage 21: +glue_dpo_v1`)** | `5/6` | **`3/6`!!** | **`8/12` (`66.7%` TIES NATIVE!!)** | `10/12` | `1/12` | `20,271` | `12,410` | `65,536` | **`12/12` (`True`)** | **SOLVED `django-16938` (`135/135` tests OK!)**; cut `sympy-24213` → `2,953t`, `django-16901` → `5,796t`, `sympy-24661` → `8,979t`! |
+| `scale = 0.75` (`Stage 19: +glue_dpo_v1`) | `5/6` | `1/6` | `6/12` (`50.0%`) | `11/12` | **`0/12`** | `16,296` | `12,312` | **`38,236` (`-20.9k`!)** | **`12/12` (`True`)** | Slashed `MaxGen` `-20.9k` (`django-16950 -21.2k`) |
+
+- **Landmark Finding (`10/12 = 83.3%` Union Solved on L1 Resident!):** At **`dpo_scale = 0.35`**, our `36.91 MiB` zero-leakage No-MoE adapter held **`8/12` (`66.7%`) Pass@1** with **`12/12` Gate-1 bit-exact KV invariance** AND solved **`django-16938`** (`135/135` Django tests passing — a hard task missed by Gold Native, Stages 10/13B/15A/15B/18, and Flare Phase 0!).
+
+---
+
+## Stage 22 (`build_kvlink_glue_dpo_v2` + `train_v2` + Held-Out `django 6/6` OOD Showdown) — Preparing & Launching on GPU 1 Now!
