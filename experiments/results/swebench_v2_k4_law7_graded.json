@@ -1,0 +1,778 @@
+{
+  "summary": {
+    "arm0_native_prefill": {
+      "n": 12,
+      "passed": 9,
+      "applied": 12,
+      "closed": 12,
+      "cutoffs": 0,
+      "mean_gen": 16476.166666666668,
+      "max_gen": 43635,
+      "mean_tokens": 29553.416666666668,
+      "mean_nll": 0.2565602835788072,
+      "mean_kl": 0.0,
+      "asm_ms": 3780.1673903333335,
+      "ttft_ms": 58.17489666666666,
+      "asm_eff_tps": 7818.017991013001,
+      "e2e_eff_tps": 7699.526112290846
+    },
+    "arm4d_v2_k4_law7_decayS": {
+      "n": 12,
+      "passed": 9,
+      "applied": 12,
+      "closed": 12,
+      "cutoffs": 0,
+      "mean_gen": 15715.0,
+      "max_gen": 51791,
+      "mean_tokens": 30171.666666666668,
+      "mean_nll": 0.27791178336342787,
+      "mean_kl": 0.0791486201397501,
+      "asm_ms": 87.26373991666667,
+      "ttft_ms": 81.21732783333333,
+      "asm_eff_tps": 345752.61953566724,
+      "e2e_eff_tps": 179080.45734513496
+    },
+    "arm4r_v2_k4_law7": {
+      "n": 12,
+      "passed": 8,
+      "applied": 11,
+      "closed": 12,
+      "cutoffs": 0,
+      "mean_gen": 17967.916666666668,
+      "max_gen": 51791,
+      "mean_tokens": 30171.666666666668,
+      "mean_nll": 0.27758365746409214,
+      "mean_kl": 0.1129755194461548,
+      "asm_ms": 81.26349816666668,
+      "ttft_ms": 82.22174533333333,
+      "asm_eff_tps": 371281.9082041773,
+      "e2e_eff_tps": 184552.84416337346
+    },
+    "arm4rz_v2_k4_law7": {
+      "n": 12,
+      "passed": 7,
+      "applied": 12,
+      "closed": 12,
+      "cutoffs": 0,
+      "mean_gen": 15637.083333333334,
+      "max_gen": 51791,
+      "mean_tokens": 30171.666666666668,
+      "mean_nll": 0.28057956755149827,
+      "mean_kl": 0.05561883494299693,
+      "asm_ms": 75.77515316666666,
+      "ttft_ms": 98.56652158333333,
+      "asm_eff_tps": 398173.61504112574,
+      "e2e_eff_tps": 173060.5531347098
+    }
+  },
+  "details": [
+    {
+      "task_id": "sympy__sympy-24661",
+      "repo": "sympy/sympy",
+      "tokens": 32934,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10846,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.5157454406686437,
+          "kl": 0.0,
+          "asm_ms": 3890.931264,
+          "ttft_ms": 39.687195,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 28 deselected, 4 warnings in 0.10s\n\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 13321,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.5467029892293072,
+          "kl": 0.05532727653239783,
+          "asm_ms": 101.894233,
+          "ttft_ms": 26.998069,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 28 deselected, 4 warnings in 0.10s\n\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 14186,
+          "applied": false,
+          "apply_reason": "search_mismatch:sympy/parsing/sympy_parser.py",
+          "passed": false,
+          "nll": 0.5517453527767325,
+          "kl": 0.010725857420980154,
+          "asm_ms": 90.456657,
+          "ttft_ms": 39.416451,
+          "test_tail": ""
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 11394,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.6103633975972959,
+          "kl": 0.04400190651037131,
+          "asm_ms": 86.785876,
+          "ttft_ms": 60.387432,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 28 deselected, 4 warnings in 0.10s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24562",
+      "repo": "sympy/sympy",
+      "tokens": 37309,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10711,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.06058396898084343,
+          "kl": 0.0,
+          "asm_ms": 4806.069796,
+          "ttft_ms": 35.225884,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 108 deselected, 6 warnings in 0.16s\n\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 15912,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.07300809124339495,
+          "kl": 0.0025187599044106906,
+          "asm_ms": 44.396446,
+          "ttft_ms": 23.473347,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 108 deselected, 6 warnings in 0.16s\n\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 15912,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.07300809124339495,
+          "kl": 0.0025187599044106906,
+          "asm_ms": 44.876142,
+          "ttft_ms": 22.907282,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 108 deselected, 6 warnings in 0.16s\n\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 15912,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.07300809124339495,
+          "kl": 0.0025187599044106906,
+          "asm_ms": 45.35055,
+          "ttft_ms": 36.357664,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 108 deselected, 6 warnings in 0.16s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24539",
+      "repo": "sympy/sympy",
+      "tokens": 39516,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2047,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.12316308808618766,
+          "kl": 0.0,
+          "asm_ms": 5120.690081,
+          "ttft_ms": 51.081628,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 63 deselected, 4 warnings in 0.27s\n\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2446,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.12799156998631825,
+          "kl": 0.010373610263623672,
+          "asm_ms": 108.248606,
+          "ttft_ms": 87.431336,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 63 deselected, 4 warnings in 0.19s\n\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4050,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.12180476503977962,
+          "kl": 0.007460614448439984,
+          "asm_ms": 103.604166,
+          "ttft_ms": 91.628626,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 63 deselected, 4 warnings in 0.19s\n\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1942,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.12204410599968248,
+          "kl": 0.007694730435605664,
+          "asm_ms": 95.143774,
+          "ttft_ms": 93.633159,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 63 deselected, 4 warnings in 0.19s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24443",
+      "repo": "sympy/sympy",
+      "tokens": 30697,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 32281,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.15543409648155407,
+          "kl": 0.0,
+          "asm_ms": 3927.682034,
+          "ttft_ms": 45.648493,
+          "test_tail": "test summary info ============================\nFAILED sympy/combinatorics/tests/test_homomorphisms.py::test_homomorphism - V...\nFAILED sympy/combinatorics/tests/test_homomorphisms.py::test_isomorphisms - a...\n2 failed, 1 passed, 4 warnings in 0.45s\n\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 29083,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.18086906297462524,
+          "kl": 0.37616281392815903,
+          "asm_ms": 95.481244,
+          "ttft_ms": 89.952119,
+          "test_tail": "pmath/rational.py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n3 passed, 4 warnings in 0.54s\n\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 13430,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.1818757360528994,
+          "kl": 0.3333032158956896,
+          "asm_ms": 90.925052,
+          "ttft_ms": 88.927269,
+          "test_tail": "pmath/rational.py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n3 passed, 4 warnings in 0.54s\n\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 17595,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.1662746722200991,
+          "kl": 0.12634978239775563,
+          "asm_ms": 84.755841,
+          "ttft_ms": 96.260168,
+          "test_tail": "O *NOT* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/combinatorics/tests/test_homomorphisms.py::test_check_homomorphism\n1 failed, 2 passed, 4 warnings in 0.60s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24213",
+      "repo": "sympy/sympy",
+      "tokens": 39038,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 6004,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.109383501162586,
+          "kl": 0.0,
+          "asm_ms": 5045.518615,
+          "ttft_ms": 51.348614,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 33 deselected, 4 warnings in 0.45s\n\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 6605,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.1183242297703488,
+          "kl": 0.04139841642174014,
+          "asm_ms": 115.27049,
+          "ttft_ms": 87.726707,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 33 deselected, 4 warnings in 0.25s\n\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 12396,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.11562933076584077,
+          "kl": 0.027596147082465612,
+          "asm_ms": 106.733214,
+          "ttft_ms": 87.142124,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 33 deselected, 4 warnings in 0.26s\n\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10405,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.13502762050430495,
+          "kl": 0.03415731340320627,
+          "asm_ms": 100.155614,
+          "ttft_ms": 112.018234,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 33 deselected, 4 warnings in 0.27s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24066",
+      "repo": "sympy/sympy",
+      "tokens": 39048,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 15458,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.38132421105076025,
+          "kl": 0.0,
+          "asm_ms": 5088.359986,
+          "ttft_ms": 40.945241,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 32 deselected, 4 warnings in 0.40s\n\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23394,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.4200754123990955,
+          "kl": 0.04335183986742641,
+          "asm_ms": 116.900039,
+          "ttft_ms": 87.688466,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 32 deselected, 4 warnings in 0.26s\n\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 31045,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.4254896126942695,
+          "kl": 0.021797966970129066,
+          "asm_ms": 106.842062,
+          "ttft_ms": 86.726401,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 32 deselected, 4 warnings in 0.26s\n\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23596,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.4398306981251818,
+          "kl": 0.005103972257553335,
+          "asm_ms": 99.844639,
+          "ttft_ms": 98.133695,
+          "test_tail": "* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/physics/units/tests/test_quantities.py::test_issue_24062 - TypeE...\n1 failed, 32 deselected, 4 warnings in 0.34s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-17087",
+      "repo": "django/django",
+      "tokens": 28789,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2886,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.2864728382217349,
+          "kl": 0.0,
+          "asm_ms": 3675.053781,
+          "ttft_ms": 49.546452,
+          "test_tail": "/repos/django__django/django'\nFound 54 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................................\n----------------------------------------------------------------------\nRan 54 tests in 0.015s\n\nOK\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 6029,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.3128058629439837,
+          "kl": 0.007487164044438834,
+          "asm_ms": 97.649318,
+          "ttft_ms": 89.173254,
+          "test_tail": "/repos/django__django/django'\nFound 54 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................................\n----------------------------------------------------------------------\nRan 54 tests in 0.015s\n\nOK\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2310,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.31267415243950086,
+          "kl": 0.0012149958295147778,
+          "asm_ms": 90.783437,
+          "ttft_ms": 88.99674,
+          "test_tail": "/repos/django__django/django'\nFound 54 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................................\n----------------------------------------------------------------------\nRan 54 tests in 0.015s\n\nOK\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3280,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.2993399717647735,
+          "kl": 0.0021895192859088617,
+          "asm_ms": 82.329135,
+          "ttft_ms": 109.315816,
+          "test_tail": "/repos/django__django/django'\nFound 54 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................................\n----------------------------------------------------------------------\nRan 54 tests in 0.018s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-17084",
+      "repo": "django/django",
+      "tokens": 24694,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 38008,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.34761079654032434,
+          "kl": 0.0,
+          "asm_ms": 3092.325291,
+          "ttft_ms": 40.902867,
+          "test_tail": "          ^\n\n+ {'books_per_rating__max': 3}\n?                           ^\n\n\n----------------------------------------------------------------------\nRan 108 tests in 0.152s\n\nFAILED (failures=4, errors=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 51791,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.3687823325588688,
+          "kl": 0.364484905487689,
+          "asm_ms": 32.925845,
+          "ttft_ms": 24.048913,
+          "test_tail": "ecute(query, params)\ndjango.db.utils.OperationalError: misuse of window function AVG()\n\n----------------------------------------------------------------------\nRan 108 tests in 0.156s\n\nFAILED (errors=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 51791,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.3687823325588688,
+          "kl": 0.364484905487689,
+          "asm_ms": 32.603595,
+          "ttft_ms": 24.12054,
+          "test_tail": "ecute(query, params)\ndjango.db.utils.OperationalError: misuse of window function AVG()\n\n----------------------------------------------------------------------\nRan 108 tests in 0.155s\n\nFAILED (errors=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 51791,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.3687823325588688,
+          "kl": 0.364484905487689,
+          "asm_ms": 33.939751,
+          "ttft_ms": 41.034683,
+          "test_tail": "ecute(query, params)\ndjango.db.utils.OperationalError: misuse of window function AVG()\n\n----------------------------------------------------------------------\nRan 108 tests in 0.156s\n\nFAILED (errors=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-17029",
+      "repo": "django/django",
+      "tokens": 7662,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1005,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.053841786679797554,
+          "kl": 0.0,
+          "asm_ms": 898.586923,
+          "ttft_ms": 43.809184,
+          "test_tail": "code_bench/repos/django__django/django'\nFound 44 test(s).\nSystem check identified no issues (0 silenced).\n\n............................................\n----------------------------------------------------------------------\nRan 44 tests in 0.011s\n\nOK\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 647,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.060773630017409576,
+          "kl": 0.007097603451306762,
+          "asm_ms": 61.936126,
+          "ttft_ms": 64.445663,
+          "test_tail": "code_bench/repos/django__django/django'\nFound 44 test(s).\nSystem check identified no issues (0 silenced).\n\n............................................\n----------------------------------------------------------------------\nRan 44 tests in 0.013s\n\nOK\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 726,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.06260131145218868,
+          "kl": 0.009175238058255306,
+          "asm_ms": 54.716258,
+          "ttft_ms": 64.118745,
+          "test_tail": "code_bench/repos/django__django/django'\nFound 44 test(s).\nSystem check identified no issues (0 silenced).\n\n............................................\n----------------------------------------------------------------------\nRan 44 tests in 0.012s\n\nOK\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 627,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.06071046083373951,
+          "kl": 0.02002430060484333,
+          "asm_ms": 49.889331,
+          "ttft_ms": 82.6764,
+          "test_tail": "code_bench/repos/django__django/django'\nFound 44 test(s).\nSystem check identified no issues (0 silenced).\n\n............................................\n----------------------------------------------------------------------\nRan 44 tests in 0.017s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16950",
+      "repo": "django/django",
+      "tokens": 24685,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 43635,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.19078431143876862,
+          "kl": 0.0,
+          "asm_ms": 3092.756964,
+          "ttft_ms": 56.491198,
+          "test_tail": "data\n    self.assertIsNotNone(formset.instance.uuid)\nAssertionError: unexpectedly None\n\n----------------------------------------------------------------------\nRan 7 tests in 0.009s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 24153,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.1834044520296858,
+          "kl": 0.027186560757606924,
+          "asm_ms": 86.421139,
+          "ttft_ms": 87.534191,
+          "test_tail": "nt\"].initial)\nAssertionError: UUID('6f9dfd98-484f-40a9-bc6d-821fa0419503') is not None\n\n----------------------------------------------------------------------\nRan 7 tests in 0.009s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 33265,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.19104532844876634,
+          "kl": 0.5540663619012343,
+          "asm_ms": 81.750126,
+          "ttft_ms": 87.405308,
+          "test_tail": "nstance.uuid)\nAssertionError: UUID('1c2fa949-b46e-4769-8304-8f1bcc02d843') is not None\n\n----------------------------------------------------------------------\nRan 7 tests in 0.009s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 21951,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.19147205759616562,
+          "kl": 0.04619919123843848,
+          "asm_ms": 74.368017,
+          "ttft_ms": 104.525305,
+          "test_tail": "nt\"].initial)\nAssertionError: UUID('8c72c5f2-526e-49b6-9ad5-cdcc4b43634b') is not None\n\n----------------------------------------------------------------------\nRan 7 tests in 0.009s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16938",
+      "repo": "django/django",
+      "tokens": 23421,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 16366,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.6910278721077102,
+          "kl": 0.0,
+          "asm_ms": 3145.034208,
+          "ttft_ms": 183.730592,
+          "test_tail": "................................................sssssssssssssssssssssssss........s.......\n----------------------------------------------------------------------\nRan 135 tests in 0.238s\n\nOK (skipped=26)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5392,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.7416937256259352,
+          "kl": 0.0036740324667716793,
+          "asm_ms": 90.881278,
+          "ttft_ms": 217.96658,
+          "test_tail": ".\"article_id\" = 1 ORDER BY \"serializers_category\".\"name\" ASC'\n\n----------------------------------------------------------------------\nRan 135 tests in 0.215s\n\nFAILED (failures=2, errors=20, skipped=26)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 17515,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.735687101393646,
+          "kl": 0.006370067230979781,
+          "asm_ms": 83.298488,
+          "ttft_ms": 217.03543,
+          "test_tail": ".\"article_id\" = 1 ORDER BY \"serializers_category\".\"name\" ASC'\n\n----------------------------------------------------------------------\nRan 135 tests in 0.232s\n\nFAILED (failures=4, errors=11, skipped=26)\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 14309,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.7226887815741351,
+          "kl": 0.007115017881134421,
+          "asm_ms": 75.958731,
+          "ttft_ms": 240.852704,
+          "test_tail": "not be both deferred and traversed using select_related at the same time.\n\n----------------------------------------------------------------------\nRan 135 tests in 0.226s\n\nFAILED (errors=11, skipped=26)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16901",
+      "repo": "django/django",
+      "tokens": 26440,
+      "arms": {
+        "arm0_native_prefill": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 18467,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.1633514915267756,
+          "kl": 0.0,
+          "asm_ms": 3578.999741,
+          "ttft_ms": 59.681412,
+          "test_tail": ".\nSystem check identified no issues (0 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.012s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4d_v2_k4_law7_decayS": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 9807,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.20051004158216115,
+          "kl": 0.010720458551430388,
+          "asm_ms": 95.160115,
+          "ttft_ms": 88.169289,
+          "test_tail": ".\nSystem check identified no issues (0 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.012s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4r_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 18989,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.19066077470321763,
+          "kl": 0.01699210312406934,
+          "asm_ms": 88.572781,
+          "ttft_ms": 88.236028,
+          "test_tail": ".\nSystem check identified no issues (0 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.012s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "arm4rz_v2_k4_law7": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 14843,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.1774126206003375,
+          "kl": 0.007586619909046057,
+          "asm_ms": 80.780579,
+          "ttft_ms": 107.602999,
+          "test_tail": ".\nSystem check identified no issues (0 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.012s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    }
+  ]
+}
