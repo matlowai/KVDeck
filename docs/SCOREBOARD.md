@@ -398,4 +398,16 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 19 (`exp29`: Full `12/12` SWE-bench on L1 Resident v0.4.2 + Zero-Leakage OOD `kvlink_glue_dpo_v1_nomoe.gguf @ scale=0.75`) — Running Live on GPU 1 Now!
+## Stage 19 — Full `12/12` SWE-bench Verified on L1 Resident v0.4.2 + Zero-Leakage OOD `kvlink_glue_dpo_v1_nomoe.gguf @ scale=0.75` (`GPU 1` — **Honest Full-12 OOD Boundary & `v2` Data Recipe**)
+**Receipt:** [stage19_swebench12_resident_glue_dpo_s075_graded.json](../experiments/results/stage19_swebench12_resident_glue_dpo_s075_graded.json) (`2026-12-06 14:31 EST`, `kvlink_glue_dpo_v1_nomoe.gguf` preloaded in `56.5 ms`, `scale=0.75`, hard `>= 65,536` floor, official Qwen4 sampling, same `seed=42+idx` as Stage 15B)
+
+| Full `12/12` SWE-bench L1 Resident Comparison | Apply | **Real `pytest` Pass@1** | Cutoffs | MeanGen | MedianGen | **MaxGen** | Cold Open | Warm TTFT | **Gate-1 Bit-Exact** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Stage 15B: base_v041 (no adapter)` | `11/12` | **`8/12` (`66.7%`)** (`6/6` sympy, `2/6` django) | `0/12` | `15,376` | **`9,823`** | `59,147` | — | `160.8 ms` | — |
+| `Stage 19: +glue_dpo_v1_nomoe (41 QA pairs, s=0.75)` | `11/12` | `6/12` (`50.0%`) (`5/6` sympy, `1/6` django) | **`0/12`** | `16,295.8` | `12,312.0` | **`38,236` (`-20.9k`!)** | `4,817.8 ms` | `238.1 ms` | **`12/12` (`True`!)** |
+
+- **Honest Scientific Takeaway (Direct Signal for `v2` Adapter & Flare `WARMIND`):** Across all `12/12` SWE-bench bugs at `temp=1.0`, `v1` (trained strictly on **`41` short-horizon RepoQA+LongBench v2 pairs**, `mean_chosen=2,540`, ZERO SWE-bench pairs) achieved **`12/12` Gate-1 bit-exact base KV invariance**, **`0/12` cutoffs**, **`11/12` apply**, and slashed extreme runaway tails (**`MaxGen 59,147 → 38,236 [-20.9k]`**, `django-16950 -21.2k`, `django-16938 -6.9k`, `sympy-24661 -29.2%`), **BUT** dropped `8/12 → 6/12` on deep `10k–30k` debugging bugs (`sympy-24066`, `django-16901`) because a 41-pair short-QA DPO prior over-compresses deep multi-step debugging at `scale=0.75`. Clear **`v2` recipe:** scale to `150–300+` diverse multi-step debugging trajectories (or sweep lighter `scale=0.25–0.45` for deep coding while keeping `scale=0.75` for fast QA/search!).
+
+---
+
+## Stage 20 (`exp31`: Final Cell of 3×3 External arXiv Matrix — Full `12/12` LongBench v2 Code up to `116.6k` tok on Tier-2 Modular `.kvb` v0.4.2!) — Running Live on GPU 1 Now!
