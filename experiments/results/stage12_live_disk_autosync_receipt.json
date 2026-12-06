@@ -1,0 +1,147 @@
+{
+  "benchmark": "stage12_live_disk_autosync_http",
+  "timestamp": "2026-12-06T09:04:50-0500",
+  "hard_min_max_new": 65536,
+  "repo_tokens_initial": 23952,
+  "open_ms": 3873.6,
+  "pass": "1/3",
+  "stale_leaks": 0,
+  "cutoffs": 0,
+  "mean_gen": 708.7,
+  "max_gen": 1122,
+  "turns": [
+    {
+      "turn": 1,
+      "expected": "noop + ALPHA-V1-4091 + WATCH-ALPHA-101",
+      "ok": false,
+      "ans": "{\"billing_tag\": \"UNKNOWN\", \"max_retries\": 0, \"watcher_tag\": \"UNKNOWN\"}",
+      "telemetry": {
+        "backend": "kvlink-resident",
+        "repo_tokens": 23952,
+        "tail_tokens": 181,
+        "ttft_ms": 68.773424,
+        "gen_tokens": 1122,
+        "gen_ms": 8491.833769,
+        "gen_tps": 132.1269387179875,
+        "closed_think": true,
+        "cutoff": false,
+        "resident_hash": "0x9ee47be376d21e90",
+        "idx_hits": {
+          "T0:system": 21681,
+          "__repo_map__": 53676,
+          "client.py": 89757,
+          "config.py": 49528,
+          "ecs.py": 35574,
+          "legacy_canary.py": 66722,
+          "server.py": 292750,
+          "systems.py": 73063,
+          "watcher.py": 119947
+        },
+        "dir_sync": {
+          "ok": true,
+          "synced": true,
+          "has_changes": false,
+          "action": "noop",
+          "check_ms": 1.35,
+          "resident_hash": "0x9ee47be376d21e90"
+        }
+      }
+    },
+    {
+      "turn": 2,
+      "expected": "in_place_patch + BRAVO-V2-8842 + WATCH-BRAVO-202 (0 leak)",
+      "ok": false,
+      "stale_leak": false,
+      "ans": "```json\n{\"billing_tag\": \"\", \"max_retries\": 0, \"watcher_tag\": \"\"}\n```",
+      "telemetry": {
+        "backend": "kvlink-resident",
+        "repo_tokens": 23952,
+        "tail_tokens": 183,
+        "ttft_ms": 66.329454,
+        "gen_tokens": 683,
+        "gen_ms": 5178.448221,
+        "gen_tps": 131.89279314027925,
+        "closed_think": true,
+        "cutoff": false,
+        "resident_hash": "0x42e4a3e6c0a8af4b",
+        "idx_hits": {
+          "T0:system": 22461,
+          "__repo_map__": 54798,
+          "client.py": 89984,
+          "config.py": 48973,
+          "ecs.py": 35308,
+          "legacy_canary.py": 65923,
+          "server.py": 297853,
+          "systems.py": 74238,
+          "watcher.py": 121269
+        },
+        "dir_sync": {
+          "ok": true,
+          "synced": true,
+          "has_changes": true,
+          "action": "in_place_patch",
+          "created": [],
+          "modified": [
+            "billing_policy.py",
+            "watcher.py"
+          ],
+          "deleted": [],
+          "inline_zero_ms": [
+            "billing_policy.py"
+          ],
+          "auto_compacted": false,
+          "patch_ms": 497.259644,
+          "resident_hash": "0x42e4a3e6c0a8af4b"
+        }
+      }
+    },
+    {
+      "turn": 3,
+      "expected": "compacted_topology + OMEGA-NEW-5510 + HYPERION-774 + legacy gone",
+      "ok": true,
+      "stale_leak": false,
+      "ans": "```json\n{\"audit_sig\": \"OMEGA-NEW-5510\", \"codename\": \"HYPERION-774\", \"legacy_present\": \"NO\"}\n```",
+      "telemetry": {
+        "backend": "kvlink-resident",
+        "repo_tokens": 23336,
+        "tail_tokens": 234,
+        "ttft_ms": 77.242749,
+        "gen_tokens": 321,
+        "gen_ms": 2426.652056,
+        "gen_tps": 132.28101622822848,
+        "closed_think": true,
+        "cutoff": false,
+        "resident_hash": "0x995a091bc0f9cab9",
+        "idx_hits": {
+          "T0:system": 29132,
+          "__repo_map__": 76278,
+          "client.py": 105116,
+          "config.py": 60259,
+          "ecs.py": 64349,
+          "new_engine.py": 46136,
+          "server.py": 376328,
+          "systems.py": 92382,
+          "watcher.py": 156387
+        },
+        "dir_sync": {
+          "ok": true,
+          "synced": true,
+          "has_changes": true,
+          "action": "compacted_topology",
+          "created": [
+            "audit_hook.py",
+            "new_engine.py"
+          ],
+          "modified": [],
+          "deleted": [
+            "legacy_canary.py"
+          ],
+          "compaction_count": 1,
+          "patch_ms": 3251.014704,
+          "repo_tokens": 23336,
+          "resident_hash": "0x995a091bc0f9cab9"
+        }
+      }
+    }
+  ]
+}

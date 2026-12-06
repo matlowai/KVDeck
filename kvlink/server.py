@@ -40,7 +40,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kvlink import HARD_MIN_MAX_NEW, EngineConfig, KVLinkDaemonClient, KVLinkEngine, ResidentDirectorySync, TableKind
+from kvlink import HARD_MIN_MAX_NEW, EngineConfig, KVLinkDaemonClient, KVLinkEngine, ResidentDirectorySync, TableKind, build_rich_join_table
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an engineering assistant running on the KVLink Split-Plane Workspace Engine. "
@@ -92,12 +92,78 @@ class KVLinkServerState:
         self.resident_open_flag: bool = False
         self.resident_order: List[str] = []
         self.resident_files: Dict[str, str] = {}
+        self.resident_inline_order: List[str] = []
+        self.resident_inline_files: Dict[str, str] = {}
+        self.resident_min_slot_chars: int = 1024  # Engine Law #5 (~256 tokens): avoid newline-void micro-slots
         self.resident_system_text: str = DEFAULT_RESIDENT_SYSTEM
         self.resident_slack_tokens: int = 256
         self.resident_repo_tokens: int = 0
         self.resident_hash: str = ""
         self.resident_compactions: int = 0
         self.resident_dir_sync: Optional[ResidentDirectorySync] = None
+
+    def _all_resident_files(self) -> tuple[Dict[str, str], List[str]]:
+        combined = dict(self.resident_files)
+        combined.update(self.resident_inline_files)
+        order = list(self.resident_order) + [fid for fid in self.resident_inline_order if fid not in self.resident_files]
+        return combined, order
+
+    def render_resident_inline_tail(self) -> str:
+        parts: List[str] = []
+        if self.resident_inline_order:
+            parts.append("\n[LIVE SMALL FILES — CURRENT & AUTHORITATIVE]")
+            for fid in self.resident_inline_order:
+                txt = self.resident_inline_files.get(fid, "")
+                if txt:
+                    parts.append(txt)
+        if getattr(self.cfg, "use_rich_join_table", True):
+            all_map, all_order = self._all_resident_files()
+            if all_order:
+                parts.append(build_rich_join_table([(fid, all_map[fid]) for fid in all_order]))
+        return ("\n".join(parts) + "\n") if parts else ""
+
+    def open_resident(
+        self,
+        files: List[Dict[str, str]],
+        system_text: str = "",
+        slack_tokens: int = 256,
+        use_law5_inline_small: bool = False,
+    ) -> Dict[str, Any]:
+        sys_txt = system_text or DEFAULT_RESIDENT_SYSTEM
+        self.resident_system_text = sys_txt
+        self.resident_slack_tokens = int(slack_tokens)
+        self.resident_order = []
+        self.resident_files = {}
+        self.resident_inline_order = []
+        self.resident_inline_files = {}
+
+        for f in files:
+            fid = str(f["id"])
+            txt = str(f["text"])
+            if use_law5_inline_small and len(txt) < self.resident_min_slot_chars:
+                self.resident_inline_order.append(fid)
+                self.resident_inline_files[fid] = txt
+            else:
+                self.resident_order.append(fid)
+                self.resident_files[fid] = txt
+
+        # Ensure at least 1 resident slot exists even on tiny test repos
+        if not self.resident_order and self.resident_inline_order:
+            fid = self.resident_inline_order.pop(0)
+            self.resident_order.append(fid)
+            self.resident_files[fid] = self.resident_inline_files.pop(fid)
+
+        all_map, all_order = self._all_resident_files()
+        repo_map = _build_resident_repo_map(all_map, all_order)
+        slots = [{"id": "__repo_map__", "text": repo_map}] + [
+            {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
+        ]
+        res = self.client.resident_open(system_text=sys_txt, files=slots, slack_tokens=self.resident_slack_tokens)
+        self.resident_open_flag = True
+        self.resident_repo_tokens = int(res["repo_tokens"])
+        self.resident_hash = str(res["resident_hash"])
+        res["inline_small_files"] = list(self.resident_inline_order)
+        return res
 
     def open_resident_dir(
         self,
@@ -116,7 +182,12 @@ class KVLinkServerState:
         files = syncer.initial_scan()
         if not files:
             raise ValueError(f"no matching files found under {syncer.root_dir}")
-        res = self.open_resident(files=files, system_text=system_text, slack_tokens=slack_tokens)
+        res = self.open_resident(
+            files=files,
+            system_text=system_text,
+            slack_tokens=slack_tokens,
+            use_law5_inline_small=True,
+        )
         self.resident_dir_sync = syncer
         res["root_dir"] = str(syncer.root_dir)
         res["mounted_files"] = [f["id"] for f in files]
@@ -136,12 +207,23 @@ class KVLinkServerState:
                 "check_ms": round((time.monotonic() - t0) * 1000.0, 2),
                 "resident_hash": self.resident_hash,
             }
-        # Created or deleted files change the slot topology -> clean re-open compaction
-        if diff["created"] or diff["deleted"]:
+
+        # Fast-path: check if every created/deleted/modified file is strictly inline-small (< min_slot_chars)
+        slot_topology_changed = any(
+            len(f["text"]) >= self.resident_min_slot_chars for f in diff["created"]
+        ) or any(
+            fid in self.resident_files for fid in diff["deleted"]
+        ) or any(
+            (f["id"] in self.resident_inline_files and len(f["text"]) >= self.resident_min_slot_chars)
+            for f in diff["modified"]
+        )
+
+        if slot_topology_changed:
             res = self.open_resident(
                 files=diff["all_files"],
                 system_text=self.resident_system_text,
                 slack_tokens=self.resident_slack_tokens,
+                use_law5_inline_small=True,
             )
             self.resident_compactions += 1
             return {
@@ -157,36 +239,57 @@ class KVLinkServerState:
                 "repo_tokens": res["repo_tokens"],
                 "resident_hash": res["resident_hash"],
             }
-        # Modified existing files only -> fast L1 in-place checkpointed patch (with auto slot_overflow compaction)
-        pres = self.patch_resident(diff["modified"])
+
+        # Apply inline-small updates in 0 ms (Law #5)!
+        inline_touched: List[str] = []
+        slot_patches: List[Dict[str, str]] = []
+        for f in diff["created"]:
+            fid = f["id"]
+            self.resident_inline_order.append(fid)
+            self.resident_inline_files[fid] = f["text"]
+            inline_touched.append(fid)
+        for fid in diff["deleted"]:
+            if fid in self.resident_inline_files:
+                del self.resident_inline_files[fid]
+                self.resident_inline_order = [x for x in self.resident_inline_order if x != fid]
+                inline_touched.append(fid)
+        for f in diff["modified"]:
+            fid = f["id"]
+            if fid in self.resident_inline_files:
+                self.resident_inline_files[fid] = f["text"]
+                inline_touched.append(fid)
+            else:
+                slot_patches.append(f)
+
+        if slot_patches:
+            pres = self.patch_resident(slot_patches)
+            return {
+                "ok": True,
+                "synced": True,
+                "has_changes": True,
+                "action": "compacted_overflow" if pres.get("auto_compacted") else "in_place_patch",
+                "created": [f["id"] for f in diff["created"]],
+                "modified": [f["id"] for f in diff["modified"]],
+                "deleted": diff["deleted"],
+                "inline_zero_ms": inline_touched,
+                "auto_compacted": bool(pres.get("auto_compacted", False)),
+                "patch_ms": pres.get("patch_ms", 0.0),
+                "resident_hash": self.resident_hash,
+            }
+
+        # Inline-small only changes -> refresh Slot-0 __repo_map__ or zero-ms inline update!
         return {
             "ok": True,
             "synced": True,
             "has_changes": True,
-            "action": "compacted_overflow" if pres.get("auto_compacted") else "in_place_patch",
-            "created": [],
+            "action": "inline_tail_zero_ms",
+            "created": [f["id"] for f in diff["created"]],
             "modified": [f["id"] for f in diff["modified"]],
-            "deleted": [],
-            "auto_compacted": bool(pres.get("auto_compacted", False)),
-            "patch_ms": pres.get("patch_ms", 0.0),
+            "deleted": diff["deleted"],
+            "inline_zero_ms": inline_touched,
+            "patch_ms": round((time.monotonic() - t0) * 1000.0, 2),
             "resident_hash": self.resident_hash,
         }
-
-    def open_resident(self, files: List[Dict[str, str]], system_text: str = "", slack_tokens: int = 256) -> Dict[str, Any]:
-        sys_txt = system_text or DEFAULT_RESIDENT_SYSTEM
-        self.resident_system_text = sys_txt
-        self.resident_slack_tokens = int(slack_tokens)
-        self.resident_order = [str(f["id"]) for f in files]
-        self.resident_files = {str(f["id"]): str(f["text"]) for f in files}
-        repo_map = _build_resident_repo_map(self.resident_files, self.resident_order)
-        slots = [{"id": "__repo_map__", "text": repo_map}] + [
-            {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
-        ]
-        res = self.client.resident_open(system_text=sys_txt, files=slots, slack_tokens=self.resident_slack_tokens)
-        self.resident_open_flag = True
-        self.resident_repo_tokens = int(res["repo_tokens"])
-        self.resident_hash = str(res["resident_hash"])
-        return res
 
     def patch_resident(self, patches: List[Dict[str, str]]) -> Dict[str, Any]:
         if not self.resident_open_flag:
@@ -196,7 +299,8 @@ class KVLinkServerState:
             if fid not in self.resident_files:
                 raise KeyError(f"unknown resident file id: {fid}")
             self.resident_files[fid] = str(p["text"])
-        repo_map = _build_resident_repo_map(self.resident_files, self.resident_order)
+        all_map, all_order = self._all_resident_files()
+        repo_map = _build_resident_repo_map(all_map, all_order)
         full_patches = [{"id": "__repo_map__", "text": repo_map}] + [
             {"id": str(p["id"]), "text": str(p["text"])} for p in patches
         ]
@@ -380,7 +484,7 @@ def make_handler(state: KVLinkServerState):
                             else prompt
                         )
                         res = state.client.resident_step(
-                            binder_text=str(body.get("binder_text", "")),
+                            binder_text=state.render_resident_inline_tail() + str(body.get("binder_text", "")),
                             prompt_text=prompt_formatted,
                             lora_path=str(body.get("lora_path", "")),
                             lora_scale=float(body.get("lora_scale", 1.0)),
@@ -441,7 +545,7 @@ def make_handler(state: KVLinkServerState):
                                 dir_sync_info = state.sync_resident_dir()
                             tail_prompt = "\n".join(conv_parts) + "\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
                             res = state.client.resident_step(
-                                binder_text=RESIDENT_TAIL_ANCHOR,
+                                binder_text=state.render_resident_inline_tail() + RESIDENT_TAIL_ANCHOR,
                                 prompt_text=tail_prompt,
                                 lora_path=lora_path,
                                 max_new=max_tokens,
@@ -468,6 +572,7 @@ def make_handler(state: KVLinkServerState):
                                 "closed_think": res["closed_think"],
                                 "cutoff": res["cutoff"],
                                 "resident_hash": res["resident_hash"],
+                                "idx_hits": res.get("idx_hits"),
                                 "dir_sync": dir_sync_info,
                             }
                         else:

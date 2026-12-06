@@ -17,9 +17,12 @@ class EngineConfig:
 
     # Stage 1 flags (ECS & Relational Binding)
     use_back_binder: bool = True
+    use_rich_join_table: bool = True  # H2: AST-symbol + cross-file import Back Join-Table
     use_stale_flags: bool = True
     use_ledger_ruled_out: bool = True
     use_salsa_early_cutoff: bool = True
+    align_kpool4: bool = True         # H3: qwen4exp kpool=4 len%4==0 brick phase alignment
+    cohesive_pack_target_chars: int = 18000  # H6: ~4k-8k tok cohesive package bricks
 
     # Stage 2 flags (Daemon Speed & Persistence — wired next)
     use_seq_cp_pool: bool = False

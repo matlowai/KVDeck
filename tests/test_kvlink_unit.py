@@ -26,6 +26,8 @@ from kvlink import (
     TableKind,
     WorkspaceFileWatcher,
     WorldKernel,
+    build_rich_join_table,
+    pack_cohesive_files,
 )
 from kvlink.server import KVLinkServerState, make_handler
 
@@ -203,8 +205,10 @@ def test_server_law6_auto_compaction_and_64k_http_guard() -> None:
 def test_resident_directory_sync_and_http_endpoints() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="kvlink_unit_resdir_"))
     try:
-        (tmp / "alpha.py").write_text("ALPHA_VAL = 10\ndef run_alpha():\n    return ALPHA_VAL\n", encoding="utf-8")
-        (tmp / "beta.py").write_text("BETA_VAL = 20\n", encoding="utf-8")
+        big_pad = "\n".join(f"def pad_{i}(x): return x + {i}" for i in range(45)) + "\n"
+        (tmp / "alpha.py").write_text("ALPHA_VAL = 10\ndef run_alpha():\n    return ALPHA_VAL\n" + big_pad, encoding="utf-8")
+        (tmp / "beta.py").write_text("BETA_VAL = 20\n" + big_pad, encoding="utf-8")
+        (tmp / "tiny_cfg.py").write_text("TINY_FLAG = 'V1'\n", encoding="utf-8")
 
         fake = FakeDaemonClient()
         cfg = EngineConfig(name="unit_resdir", max_new=HARD_MIN_MAX_NEW)
@@ -227,7 +231,8 @@ def test_resident_directory_sync_and_http_endpoints() -> None:
 
             r_open = post("/kvlink/resident/open_dir", {"root_dir": str(tmp), "slack_tokens": 256})
             assert r_open["ok"] is True
-            assert sorted(r_open["result"]["mounted_files"]) == ["alpha.py", "beta.py"]
+            assert sorted(r_open["result"]["mounted_files"]) == ["alpha.py", "beta.py", "tiny_cfg.py"]
+            assert r_open["result"]["inline_small_files"] == ["tiny_cfg.py"]  # Unified Engine Law #5!
             assert len(fake.resident_opens) == 1
 
             # Clean tree -> fast noop (<1 ms, 0 daemon patches)
@@ -236,8 +241,15 @@ def test_resident_directory_sync_and_http_endpoints() -> None:
             assert r_noop["result"]["has_changes"] is False
             assert len(fake.resident_patches) == 0
 
-            # Edit alpha.py -> fast in-place L1 patch + Law #6 Slot-0 map refresh
-            (tmp / "alpha.py").write_text("ALPHA_VAL = 99\ndef run_alpha():\n    return ALPHA_VAL\n", encoding="utf-8")
+            # Edit tiny_cfg.py -> 0 ms inline tail update (0 GPU patches!)
+            (tmp / "tiny_cfg.py").write_text("TINY_FLAG = 'V2'\n", encoding="utf-8")
+            r_tiny = post("/kvlink/resident/sync_dir", {})
+            assert r_tiny["result"]["action"] == "inline_tail_zero_ms"
+            assert "V2" in state.render_resident_inline_tail()
+            assert len(fake.resident_patches) == 0
+
+            # Edit large alpha.py -> fast in-place L1 patch + Law #6 Slot-0 map refresh
+            (tmp / "alpha.py").write_text("ALPHA_VAL = 99\ndef run_alpha():\n    return ALPHA_VAL\n" + big_pad, encoding="utf-8")
             r_mod = post("/kvlink/resident/sync_dir", {})
             assert r_mod["result"]["action"] == "in_place_patch"
             assert r_mod["result"]["modified"] == ["alpha.py"]
@@ -245,15 +257,15 @@ def test_resident_directory_sync_and_http_endpoints() -> None:
             assert fake.resident_patches[0][0]["id"] == "__repo_map__"
             assert fake.resident_patches[0][1]["id"] == "alpha.py"
 
-            # Add gamma.py -> clean topology compaction
-            (tmp / "gamma.py").write_text("GAMMA_NEW = 777\n", encoding="utf-8")
+            # Add large gamma.py -> clean topology compaction
+            (tmp / "gamma.py").write_text("GAMMA_NEW = 777\n" + big_pad, encoding="utf-8")
             r_add = post("/kvlink/resident/sync_dir", {})
             assert r_add["result"]["action"] == "compacted_topology"
             assert r_add["result"]["created"] == ["gamma.py"]
             assert len(fake.resident_opens) == 2
             assert "GAMMA_NEW" in fake.resident_opens[1][0]["text"]
 
-            # Delete beta.py -> clean topology compaction
+            # Delete large beta.py -> clean topology compaction
             (tmp / "beta.py").unlink()
             r_del = post("/kvlink/resident/sync_dir", {})
             assert r_del["result"]["action"] == "compacted_topology"
@@ -267,6 +279,26 @@ def test_resident_directory_sync_and_http_endpoints() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_h2_rich_join_table_and_h6_cohesive_packer() -> None:
+    files = [
+        ("pkg/a.py", "import os\nfrom pkg.b import Worker\nMAX_LIMIT = 42\nclass Engine:\n    def run(self): pass\n    def stop(self): pass\ndef boot(): return Engine()\n"),
+        ("pkg/b.py", "class Worker:\n    def step(self): pass\n"),
+        ("other/c.py", "X = 1\n" * 6000),
+    ]
+    jt = build_rich_join_table(files)
+    assert "LIVE LINKAGE JOIN-TABLE" in jt
+    assert "class Engine[run,stop]" in jt
+    assert "def boot()" in jt
+    assert "MAX_LIMIT" in jt
+    assert "imports:" in jt
+
+    packed = pack_cohesive_files(files, target_chars=18000, max_chars=32000)
+    # pkg/a.py and pkg/b.py pack together into 1 cohesive package brick; other/c.py stays intact!
+    assert len(packed) == 2
+    assert sorted(packed[0]["members"]) == ["other/c.py"]
+    assert sorted(packed[1]["members"]) == ["pkg/a.py", "pkg/b.py"]
+
+
 def main() -> None:
     tests = [
         test_salsa_early_cutoff_and_stale_propagation,
@@ -275,6 +307,7 @@ def main() -> None:
         test_workspace_file_watcher,
         test_server_law6_auto_compaction_and_64k_http_guard,
         test_resident_directory_sync_and_http_endpoints,
+        test_h2_rich_join_table_and_h6_cohesive_packer,
     ]
     for fn in tests:
         fn()

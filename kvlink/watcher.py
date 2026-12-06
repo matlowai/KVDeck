@@ -158,7 +158,7 @@ class ResidentDirectorySync:
 
     @staticmethod
     def format_file(rel_path: str, raw: str) -> str:
-        return f"\n### FILE: {rel_path}\n{raw.rstrip()}\n"
+        return f"\n=== FILE: {rel_path} ===\n{raw.rstrip()}\n=== END FILE: {rel_path} ===\n"
 
     def _iter_files(self) -> Iterable[Path]:
         for dirpath, dirnames, filenames in os.walk(self.root_dir):

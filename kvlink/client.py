@@ -65,11 +65,11 @@ class KVLinkDaemonClient:
             raise RuntimeError(f"kvlink-daemon error for {payload.get('op')}: {resp}")
         return resp
 
-    def set_primer(self, text: str, keep_b0: bool = True) -> Dict[str, Any]:
-        return self.call({"op": "set_primer", "text": text, "keep_b0": keep_b0})
+    def set_primer(self, text: str, keep_b0: bool = True, align_kpool4: bool = True) -> Dict[str, Any]:
+        return self.call({"op": "set_primer", "text": text, "keep_b0": keep_b0, "align_kpool4": align_kpool4})
 
-    def compile_brick(self, brick_id: str, text: str) -> Dict[str, Any]:
-        return self.call({"op": "compile_brick", "id": brick_id, "text": text})
+    def compile_brick(self, brick_id: str, text: str, align_kpool4: bool = True) -> Dict[str, Any]:
+        return self.call({"op": "compile_brick", "id": brick_id, "text": text, "align_kpool4": align_kpool4})
 
     def free_brick(self, brick_id: str) -> Dict[str, Any]:
         return self.call({"op": "free_brick", "id": brick_id})

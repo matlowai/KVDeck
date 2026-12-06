@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from .client import HARD_MIN_MAX_NEW, KVLinkDaemonClient
 from .ecs import Entity, TableKind, WorldKernel, sha256_short
+from .join_table import extract_file_join_entry
 
 # Neutral warm-floor padding (~520 tokens) used ONLY when the T0 Entity Registry
 # is shorter than the 512-token warm-manifold entry threshold.
@@ -78,6 +79,7 @@ class BinderSystem:
         mounted_ids: List[str],
         use_stale_flags: bool = True,
         use_ledger_ruled_out: bool = True,
+        use_rich_join_table: bool = True,
     ) -> str:
         mounted_set = set(mounted_ids)
         lines = [
@@ -94,7 +96,11 @@ class BinderSystem:
                 stale_tag = f" [STALE_SINCE_REV_{ent.stale_since_rev}: {ent.stale_reason}]"
             else:
                 stale_tag = " [FRESH]"
-            lines.append(f"  * [{ent.table.value}] {ent.id} (rev={ent.rev}){stale_tag}")
+            if use_rich_join_table and ent.table in (TableKind.T2_LIVE_CODE, TableKind.T1_REFERENCE):
+                sig = extract_file_join_entry(ent.title or ent.id, ent.content)
+                lines.append(f"  * [{ent.table.value}] {ent.id} (rev={ent.rev}){stale_tag} :: {sig}")
+            else:
+                lines.append(f"  * [{ent.table.value}] {ent.id} (rev={ent.rev}){stale_tag}")
 
         relevant_edges = [
             e for e in world.edges

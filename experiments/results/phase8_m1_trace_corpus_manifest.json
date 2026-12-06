@@ -1,12 +1,13 @@
 {
   "purpose": "Phase 8 Stage M1 Read-Only <think> Trace & Loop-Attractor Contrast Corpus",
   "log_dir": "/mnt/weights/ai/kvlink/logs",
-  "total_log_files": 19,
-  "total_episodes": 115,
+  "total_log_files": 29,
+  "total_episodes": 309,
   "category_counts": {
-    "long_doubt_or_spin": 32,
-    "clean_concise": 80,
-    "healthy_self_check": 3
+    "long_doubt_or_spin": 70,
+    "clean_concise": 219,
+    "healthy_self_check": 6,
+    "loop_or_cutoff_attractor": 14
   },
   "contrast_pair_count": 3,
   "file_summaries": [
@@ -115,6 +116,22 @@
       "high_rep_loops": 0
     },
     {
+      "file": "stage10_swebench12_resident_traces.jsonl",
+      "episodes": 12,
+      "mean_gen": 16348.7,
+      "max_gen": 52822,
+      "cutoffs": 0,
+      "high_rep_loops": 2
+    },
+    {
+      "file": "stage11_lbv2_12q_traces.jsonl",
+      "episodes": 24,
+      "mean_gen": 4527.0,
+      "max_gen": 26161,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
       "file": "stage4b_R0_native_traces.jsonl",
       "episodes": 10,
       "mean_gen": 437.3,
@@ -156,14 +173,148 @@
     },
     {
       "file": "stage5c_15turn_http_marathon_traces.jsonl",
+      "episodes": 15,
+      "mean_gen": 346.3,
+      "max_gen": 1353,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage6_C0_native_124k_traces.jsonl",
+      "episodes": 6,
+      "mean_gen": 293.7,
+      "max_gen": 358,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage6_C1_modular_124k_traces.jsonl",
+      "episodes": 6,
+      "mean_gen": 2128.3,
+      "max_gen": 4070,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage6_C3_resident_124k_traces.jsonl",
+      "episodes": 6,
+      "mean_gen": 303.0,
+      "max_gen": 459,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage7a_10wave_compaction_traces.jsonl",
+      "episodes": 9,
+      "mean_gen": 348.6,
+      "max_gen": 914,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage8_loop_breaker_traces.jsonl",
+      "episodes": 36,
+      "mean_gen": 3952.1,
+      "max_gen": 65536,
+      "cutoffs": 11,
+      "high_rep_loops": 3
+    },
+    {
+      "file": "stage8b_online_loop_breaker_traces.jsonl",
       "episodes": 8,
-      "mean_gen": 316.6,
-      "max_gen": 1038,
+      "mean_gen": 249.1,
+      "max_gen": 765,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage9_E1_modular_syncfix_repoqa40q_traces.jsonl",
+      "episodes": 40,
+      "mean_gen": 3783.9,
+      "max_gen": 33996,
+      "cutoffs": 0,
+      "high_rep_loops": 0
+    },
+    {
+      "file": "stage9_E2_resident_repoqa40q_traces.jsonl",
+      "episodes": 40,
+      "mean_gen": 536.9,
+      "max_gen": 2329,
       "cutoffs": 0,
       "high_rep_loops": 0
     }
   ],
   "top_loop_or_spin_episodes": [
+    {
+      "file": "stage8_loop_breaker_traces.jsonl",
+      "line": 4,
+      "label": "stage8_loop_breaker_traces.jsonl:L4",
+      "passed": false,
+      "gen_tokens": 65536,
+      "closed_think": false,
+      "cutoff": true,
+      "rep_8gram_ratio": 0.9998,
+      "pivot_count": 0,
+      "category": "loop_or_cutoff_attractor",
+      "head_excerpt": "Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: ",
+      "tail_excerpt": "Wait, let me read the exact text carefully:  Wait, let me read the exact text carefully: Wait, let me read the exact text carefully:  Wait, let me read the exact text carefully: Wait, let me read the exact text carefully"
+    },
+    {
+      "file": "stage8_loop_breaker_traces.jsonl",
+      "line": 5,
+      "label": "stage8_loop_breaker_traces.jsonl:L5",
+      "passed": false,
+      "gen_tokens": 65536,
+      "closed_think": false,
+      "cutoff": true,
+      "rep_8gram_ratio": 0.9998,
+      "pivot_count": 0,
+      "category": "loop_or_cutoff_attractor",
+      "head_excerpt": "Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: ",
+      "tail_excerpt": ": Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully: Wait, let me read the exact text carefully"
+    },
+    {
+      "file": "stage8_loop_breaker_traces.jsonl",
+      "line": 8,
+      "label": "stage8_loop_breaker_traces.jsonl:L8",
+      "passed": true,
+      "gen_tokens": 651,
+      "closed_think": true,
+      "cutoff": false,
+      "rep_8gram_ratio": 0.8207,
+      "pivot_count": 0,
+      "category": "loop_or_cutoff_attractor",
+      "head_excerpt": "Wait, let me check again if `ROUTING_AXES` is defined or if I should output null. Wait, let me check again if `ROUTING_AXES` is defined or if I should output null. Wait, let me check again if `ROUTING_AXES` is defined or",
+      "tail_excerpt": "t, the prompt says \"Reply ONLY with JSON: {\"file\": \"<exact/path.py>\", \"second_axis\": \"<string>\"}\" So I will output exactly that. </think>{   \"file\": \"hq/run_shadow_arena.py\",   \"second_axis\": \"epistemic_route_to_human\" }"
+    },
+    {
+      "file": "stage10_swebench12_resident_traces.jsonl",
+      "line": 4,
+      "label": "stage10_swebench12_resident_traces.jsonl:L4",
+      "passed": false,
+      "gen_tokens": 34342,
+      "closed_think": true,
+      "cutoff": false,
+      "rep_8gram_ratio": 0.5106,
+      "pivot_count": 1,
+      "category": "loop_or_cutoff_attractor",
+      "head_excerpt": "We need to look at `_check_homomorphism` in `sympy/combinatorics/homomorphisms.py`, specifically around lines 336-337.  The issue states: \"When `r[i]` is an inverted generator, the `in gens` test fails. I think the whole",
+      "tail_excerpt": "  s = r[i]                 if s in images: =======             while i < len(r):                 power = r_arr[j][1]                 s = r[i] if power > 0 else r[i]**-1                 if s in images: >>>>>>> REPLACE ```"
+    },
+    {
+      "file": "stage10_swebench12_resident_traces.jsonl",
+      "line": 3,
+      "label": "stage10_swebench12_resident_traces.jsonl:L3",
+      "passed": false,
+      "gen_tokens": 1430,
+      "closed_think": true,
+      "cutoff": false,
+      "rep_8gram_ratio": 0.4604,
+      "pivot_count": 1,
+      "category": "loop_or_cutoff_attractor",
+      "head_excerpt": "The issue is in `PolyElement.as_expr()` in `sympy/polys/rings.py`. The method currently is:  ```python     def as_expr(self, *symbols):         if symbols and len(symbols) != self.ring.ngens:             raise ValueError",
+      "tail_excerpt": "elif len(symbols) != self.ring.ngens:             raise ValueError(\"not enough symbols, expected %s got %s\" % (self.ring.ngens, len(symbols)))          return expr_from_dict(self.as_expr_dict(), *symbols) >>>>>>> REPLACE"
+    },
     {
       "file": "A1_kvlink_ecs_full_traces.jsonl",
       "line": 2,
@@ -261,76 +412,6 @@
       "category": "long_doubt_or_spin",
       "head_excerpt": "The user wants me to fix the failing Phase A pytest tests in `kestrel_grid/`. Looking at `test:suite` rev=10: 1. `test_usable_capacity_r1` tests `compute_usable_capacity(total_gb)`. It asserts `compute_usable_capacity(20",
       "tail_excerpt": "MIN_NODES\\n\\n\\ndef weighted_vote_sum(votes: list[int]) -> int:\\n    return sum(votes)\"     }   ],   \"ledger_note\": \"Fixed R1 compute_usable_capacity scaling, R2 has_quorum inclusive threshold, R3 weighted_vote_sum\" } ```"
-    },
-    {
-      "file": "S1_turn_tape_traces.jsonl",
-      "line": 1,
-      "label": "phaseA_step1",
-      "passed": null,
-      "gen_tokens": 1732,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.3372,
-      "pivot_count": 0,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "We have failing tests in `tests/test_kestrel.py` for three requirements: - R1: `compute_usable_capacity(200)` should be `int(200 * (100 - SAFETY_MARGIN_PCT) // 100)`. The bug is in `kestrel_grid/scheduler.py`: `return to",
-      "tail_excerpt": "  return votes >= QUORUM_MIN_NODES\\n\\n\\ndef weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"}], \"ledger_note\": \"Fix R1 scaling, R2 inclusive quorum, and R3 unit weight in scheduler and quorum modules\"}"
-    },
-    {
-      "file": "A1_kvlink_ecs_full_traces.jsonl",
-      "line": 1,
-      "label": "phaseA_step1",
-      "passed": null,
-      "gen_tokens": 1409,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.334,
-      "pivot_count": 0,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "We need to fix the failing tests in `kestrel_grid`. From the tests: - `test_usable_capacity_r1` tests `compute_usable_capacity(total_gb)` - `test_quorum_r2` tests `has_quorum(votes)` - `test_weighted_vote_sum_r3` tests `",
-      "tail_excerpt": "n    return sum(v * 2 for v in votes)\",       \"new\": \"def has_quorum(votes: int) -> bool:\\n    return votes >= QUORUM_MIN_NODES\\n\\n\\ndef weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"     }   ] } ```"
-    },
-    {
-      "file": "A3_kvlink_skeptic_audit_traces.jsonl",
-      "line": 1,
-      "label": "phaseA_step1",
-      "passed": null,
-      "gen_tokens": 2338,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.3333,
-      "pivot_count": 0,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "The user wants me to fix the failing Phase A pytest tests in `kestrel_grid/` so all tests pass and match `docs/SPEC.md`. I will output ONLY the `edit_file` JSON object.  Looking at the tests: ```python def test_usable_ca",
-      "tail_excerpt": "ist[int]) -> int:\\n    # BUG (R3): mistakenly doubles every vote\\n    return sum(v * 2 for v in votes)\",         \"replace\": \"def weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"       }     ]   } ] ```"
-    },
-    {
-      "file": "A3_kvlink_skeptic_audit_traces.jsonl",
-      "line": 3,
-      "label": "phaseA_step3",
-      "passed": null,
-      "gen_tokens": 2638,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.3177,
-      "pivot_count": 1,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "The user wants me to fix the failing Phase A pytest tests in `kestrel_grid/` so all tests pass and match `docs/SPEC.md`. I must emit ONLY the `edit_file` JSON object.  Looking at the tests: ```python def test_usable_capa",
-      "tail_excerpt": "ist[int]) -> int:\\n    # BUG (R3): mistakenly doubles every vote\\n    return sum(v * 2 for v in votes)\",         \"replace\": \"def weighted_vote_sum(votes: List[int]) -> int:\\n    return sum(votes)\"       }     ]   } ] ```"
-    },
-    {
-      "file": "A2_kvlink_no_binder_traces.jsonl",
-      "line": 1,
-      "label": "phaseA_step1",
-      "passed": null,
-      "gen_tokens": 3480,
-      "closed_think": true,
-      "cutoff": false,
-      "rep_8gram_ratio": 0.2907,
-      "pivot_count": 1,
-      "category": "long_doubt_or_spin",
-      "head_excerpt": "We need to fix the failing tests in `kestrel_grid/scheduler.py` (and possibly `quorum.py` and `audit.py` but they are not given, wait, the prompt says \"fix the failing Phase A pytest tests in `kestrel_grid/` so all tests",
-      "tail_excerpt": "d of scaling by (100 - SAFETY_MARGIN_PCT) // 100\\n    return total_gb - SAFETY_MARGIN_PCT\",   \"new_str\": \"def compute_usable_capacity(total_gb: int) -> int:\\n    return int(total_gb * (100 - SAFETY_MARGIN_PCT) // 100)\" }"
     }
   ],
   "contrast_pairs": [

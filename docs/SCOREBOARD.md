@@ -247,4 +247,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 11 (External LongBench v2 Code `12/12` Up to `115k` Tokens: `L0_native_prefill` vs `L2_resident_patch_law6`) — Running Live on GPU 1 Now
+**Real `pytest` / `django runtests.py` Execution Grade (`stage10_swebench12_resident_pytest_graded.json`):**
+- **Applied cleanly to real git checkout:** **`11/12` (`91.7%`!)**
+- **Real `pytest` Pass@1:** **`7/12` (`58.3%`)** (matching Modular `arm4` `7/12` and 1 task behind Native `8/12`, with **`0/12` cutoffs** and **`285,306 tok/s` = `37.2×` Native**, BEFORE adding GPU 0's `H2` Rich AST+Import Back Join-Table Binder — now queued in Stage 13B!).
+
+---
+
+## Stage 11 — External LongBench v2 Code (`12/12` Up to `116.6k` Tokens, Apples-to-Apples Head-to-Head, `GPU 1` — **EXTERNAL CODEBENCH TRIFECTA COMPLETE!!**)
+**Receipt:** [stage11_lbv2_12q_showdown.json](../experiments/results/stage11_lbv2_12q_showdown.json) (`2026-12-06 08:32 EST`, exact external pack `longbench_v2_code_12q.json`, hard `>= 65,536` floor, `n_ctx = 229376`, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`)
+
+| Arm | Accuracy (`12Q`) | Easy (`5Q`) | **Hard (`7Q`)** | `64k` Cutoffs | **MeanGen** | **MaxGen** | **Mean TTFT ms** | **Avg `e2e` Equiv. tok/s** | **Total Wall s (incl. cold open!)** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`L0_native_prefill`** *(Normal KV baseline)* | `9/12` (`75.0%`) | `4/5` | `5/7` | `0/12` | `5,188.0` | `26,161` | `9,770.3` (`1.0×`) | `6,923.6` (`1.0×`) | `790.7 s` (`1.00×`) |
+| **`L2_resident_patch_law6`** *(**L1 Resident + Law #6!**)* | **`9/12` (`75.0%` TIE!)** | `3/5` | **`6/7` (`85.7%` BEATS NATIVE!!)** | **`0/12`** | **`3,866.1` (`1.34×` SHORTER!)** | **`13,541` (`1.93×` SHORTER!)** | **`119.5` (`81.8×`!!)** | **`647,671` (`93.5×`!!)** *(peaks `1.18M tok/s`!)* | **`654.1 s` (`1.21×` FASTER WALL EVEN COLD!!)** |
+
+---
+
+## Stage 13 (KVLink v0.4 — `H3` `kpool=4` Alignment + `H2` Rich AST+Import Back Join-Table + `H6` Cohesive Packing + `parse_special=false`) — Running Live on GPU 1 Now

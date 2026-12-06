@@ -65,9 +65,21 @@ def main() -> None:
         LOG_PATH.unlink()
 
     try:
-        # Build a realistic multi-file repository (~18k-22k tokens) on disk
-        for idx in range(5):
-            (tmp / f"service_{idx}.py").write_text(make_padding_module(f"service_{idx}", 45), encoding="utf-8")
+        # Copy real KVLink source files into a temporary live workspace (~22k-28k tokens)
+        # so we test realistic code distributions instead of repetitive synthetic loops!
+        real_sources = [
+            ROOT / "kvlink/ecs.py",
+            ROOT / "kvlink/systems.py",
+            ROOT / "kvlink/client.py",
+            ROOT / "kvlink/server.py",
+            ROOT / "kvlink/watcher.py",
+            ROOT / "kvlink/config.py",
+        ]
+        for src in real_sources:
+            txt = src.read_text(encoding="utf-8")
+            if src.name == "watcher.py":
+                txt += '\nWATCHER_LIVE_TAG = "WATCH-ALPHA-101"\n'
+            (tmp / src.name).write_text(txt, encoding="utf-8")
         (tmp / "billing_policy.py").write_text(
             '"""Live billing configuration."""\n'
             'BILLING_TAG = "ALPHA-V1-4091"\n'
@@ -78,7 +90,9 @@ def main() -> None:
         )
         (tmp / "legacy_canary.py").write_text(
             '"""Deprecated legacy module to be deleted."""\n'
-            'LEGACY_TOKEN = "OBSOLETE-9918"\n',
+            'LEGACY_TOKEN = "OBSOLETE-9918"\n'
+            + (ROOT / "kvlink/config.py").read_text(encoding="utf-8")
+            + (ROOT / "kvlink/ecs.py").read_text(encoding="utf-8")[:2000],
             encoding="utf-8",
         )
 
@@ -96,25 +110,29 @@ def main() -> None:
             r_open = http_json(f"{base}/kvlink/resident/open_dir", {"root_dir": str(tmp), "slack_tokens": 256})
             assert r_open["ok"] is True
 
-            # Turn 1: Clean tree -> noop check, reads ALPHA-V1-4091
+            # Turn 1: Clean tree -> noop check, reads BOTH large slot (watcher.py) & tiny Law #5 file (billing_policy.py)
             t1 = http_json(
                 f"{base}/v1/chat/completions",
                 {
                     "model": "kvlink-resident",
-                    "messages": [{"role": "user", "content": "What are BILLING_TAG and MAX_RETRIES in billing_policy.py? Reply concisely."}],
+                    "messages": [{"role": "user", "content": 'Read `BILLING_TAG` and `MAX_RETRIES` from `billing_policy.py`, and `WATCHER_LIVE_TAG` from `watcher.py`. Reply ONLY JSON: {"billing_tag": "...", "max_retries": <int>, "watcher_tag": "..."}'}],
                     "max_tokens": HARD_MIN_MAX_NEW,
                     "temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 0.0, "seed": 42,
                 },
             )
             ans1 = t1["choices"][0]["message"]["content"]
             tel1 = t1["kvlink_telemetry"]
-            ok1 = ("ALPHA-V1-4091" in ans1) and ("3" in ans1) and (tel1["dir_sync"]["action"] == "noop")
-            turns.append({"turn": 1, "expected": "noop + ALPHA-V1-4091", "ok": ok1, "ans": ans1, "telemetry": tel1})
+            ok1 = ("ALPHA-V1-4091" in ans1) and ("3" in ans1) and ("WATCH-ALPHA-101" in ans1) and (tel1["dir_sync"]["action"] == "noop")
+            turns.append({"turn": 1, "expected": "noop + ALPHA-V1-4091 + WATCH-ALPHA-101", "ok": ok1, "ans": ans1, "telemetry": tel1})
             with LOG_PATH.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"turn": 1, "response": t1}) + "\n")
-            print(f"  [T1] ok={ok1} sync={tel1['dir_sync']['action']} ttft={tel1['ttft_ms']:.1f}ms gen={tel1['gen_tokens']} cut={tel1['cutoff']}", flush=True)
+            print(f"  [T1] ok={ok1} sync={tel1['dir_sync']['action']} ttft={tel1['ttft_ms']:.1f}ms gen={tel1['gen_tokens']} ans={ans1[:90]!r}", flush=True)
 
-            # Edit billing_policy.py directly on disk (NO manual patch API call!)
+            # Edit BOTH large watcher.py (L1 in_place_patch!) AND tiny billing_policy.py (0 ms Law #5 inline tail!) directly on disk!
+            (tmp / "watcher.py").write_text(
+                (ROOT / "kvlink/watcher.py").read_text(encoding="utf-8") + '\nWATCHER_LIVE_TAG = "WATCH-BRAVO-202"\n',
+                encoding="utf-8",
+            )
             (tmp / "billing_policy.py").write_text(
                 '"""Live billing configuration."""\n'
                 'BILLING_TAG = "BRAVO-V2-8842"\n'
@@ -127,32 +145,36 @@ def main() -> None:
                 f"{base}/v1/chat/completions",
                 {
                     "model": "kvlink-resident",
-                    "messages": [{"role": "user", "content": "What are the CURRENT values of BILLING_TAG and MAX_RETRIES in billing_policy.py? Reply concisely."}],
+                    "messages": [{"role": "user", "content": 'Read the CURRENT `BILLING_TAG` and `MAX_RETRIES` from `billing_policy.py`, and `WATCHER_LIVE_TAG` from `watcher.py`. Reply ONLY JSON: {"billing_tag": "...", "max_retries": <int>, "watcher_tag": "..."}'}],
                     "max_tokens": HARD_MIN_MAX_NEW,
                     "temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 0.0, "seed": 43,
                 },
             )
             ans2 = t2["choices"][0]["message"]["content"]
             tel2 = t2["kvlink_telemetry"]
-            leak2 = "ALPHA-V1-4091" in ans2
-            ok2 = ("BRAVO-V2-8842" in ans2) and ("7" in ans2) and (not leak2) and (tel2["dir_sync"]["action"] == "in_place_patch")
-            turns.append({"turn": 2, "expected": "in_place_patch + BRAVO-V2-8842 (0 leak)", "ok": ok2, "stale_leak": leak2, "ans": ans2, "telemetry": tel2})
+            leak2 = ("ALPHA-V1-4091" in ans2) or ("WATCH-ALPHA-101" in ans2)
+            ok2 = ("BRAVO-V2-8842" in ans2) and ("7" in ans2) and ("WATCH-BRAVO-202" in ans2) and (not leak2) and (tel2["dir_sync"]["action"] == "in_place_patch")
+            turns.append({"turn": 2, "expected": "in_place_patch + BRAVO-V2-8842 + WATCH-BRAVO-202 (0 leak)", "ok": ok2, "stale_leak": leak2, "ans": ans2, "telemetry": tel2})
             with LOG_PATH.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"turn": 2, "response": t2}) + "\n")
-            print(f"  [T2] ok={ok2} sync={tel2['dir_sync']['action']} patch_ms={tel2['dir_sync']['patch_ms']:.1f}ms ttft={tel2['ttft_ms']:.1f}ms leak={leak2} gen={tel2['gen_tokens']}", flush=True)
+            print(f"  [T2] ok={ok2} sync={tel2['dir_sync']['action']} patch_ms={tel2['dir_sync']['patch_ms']:.1f}ms ttft={tel2['ttft_ms']:.1f}ms leak={leak2} ans={ans2[:90]!r}", flush=True)
 
-            # Create new module + delete legacy_canary.py directly on disk
+            # Create tiny audit_hook.py + large new_engine.py + delete large legacy_canary.py -> compacted_topology!
             (tmp / "legacy_canary.py").unlink()
             (tmp / "audit_hook.py").write_text(
                 '"""Newly created audit hook."""\n'
                 'AUDIT_SIGNATURE = "OMEGA-NEW-5510"\n',
                 encoding="utf-8",
             )
+            (tmp / "new_engine.py").write_text(
+                (ROOT / "kvlink/systems.py").read_text(encoding="utf-8")[:2500] + '\nENGINE_CODENAME = "HYPERION-774"\n',
+                encoding="utf-8",
+            )
             t3 = http_json(
                 f"{base}/v1/chat/completions",
                 {
                     "model": "kvlink-resident",
-                    "messages": [{"role": "user", "content": "1) What is AUDIT_SIGNATURE in audit_hook.py? 2) Does legacy_canary.py still exist in the repository? Reply concisely."}],
+                    "messages": [{"role": "user", "content": 'From the mounted repository files, read `AUDIT_SIGNATURE` in `audit_hook.py`, `ENGINE_CODENAME` in `new_engine.py`, and confirm whether `legacy_canary.py` is still present. Reply ONLY JSON: {"audit_sig": "...", "codename": "...", "legacy_present": "YES" or "NO"}'}],
                     "max_tokens": HARD_MIN_MAX_NEW,
                     "temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 0.0, "seed": 44,
                 },
@@ -160,11 +182,11 @@ def main() -> None:
             ans3 = t3["choices"][0]["message"]["content"]
             tel3 = t3["kvlink_telemetry"]
             leak3 = "OBSOLETE-9918" in ans3
-            ok3 = ("OMEGA-NEW-5510" in ans3) and (not leak3) and (tel3["dir_sync"]["action"] == "compacted_topology")
-            turns.append({"turn": 3, "expected": "compacted_topology + OMEGA-NEW-5510 + legacy gone", "ok": ok3, "stale_leak": leak3, "ans": ans3, "telemetry": tel3})
+            ok3 = ("OMEGA-NEW-5510" in ans3) and ("HYPERION-774" in ans3) and (not leak3) and (tel3["dir_sync"]["action"] == "compacted_topology")
+            turns.append({"turn": 3, "expected": "compacted_topology + OMEGA-NEW-5510 + HYPERION-774 + legacy gone", "ok": ok3, "stale_leak": leak3, "ans": ans3, "telemetry": tel3})
             with LOG_PATH.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"turn": 3, "response": t3}) + "\n")
-            print(f"  [T3] ok={ok3} sync={tel3['dir_sync']['action']} patch_ms={tel3['dir_sync']['patch_ms']:.1f}ms ttft={tel3['ttft_ms']:.1f}ms leak={leak3} gen={tel3['gen_tokens']}", flush=True)
+            print(f"  [T3] ok={ok3} sync={tel3['dir_sync']['action']} patch_ms={tel3['dir_sync']['patch_ms']:.1f}ms ttft={tel3['ttft_ms']:.1f}ms leak={leak3} ans={ans3[:90]!r}", flush=True)
 
             gens = [x["telemetry"]["gen_tokens"] for x in turns]
             receipt = {

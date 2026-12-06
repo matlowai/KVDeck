@@ -34,13 +34,18 @@ static std::string hex64(uint64_t v) {
     return oss.str();
 }
 
-static std::vector<llama_token> tokenize_text(const llama_vocab * vocab, const std::string & text, bool add_special) {
+static std::vector<llama_token> tokenize_text(
+    const llama_vocab * vocab,
+    const std::string & text,
+    bool add_special,
+    bool parse_special = true
+) {
     int32_t n_cap = (int32_t) text.size() + 64;
     std::vector<llama_token> toks(n_cap);
-    int32_t n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), toks.data(), n_cap, add_special, true);
+    int32_t n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), toks.data(), n_cap, add_special, parse_special);
     if (n < 0) {
         toks.resize(-n);
-        n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), toks.data(), -n, add_special, true);
+        n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), toks.data(), -n, add_special, parse_special);
     }
     toks.resize(std::max(0, n));
     return toks;
@@ -382,7 +387,12 @@ int main(int argc, char ** argv) {
         } else if (op == "set_primer") {
             const std::string text = req.value("text", "");
             const bool keep_b0 = req.value("keep_b0", true);
+            const bool align_kpool4 = req.value("align_kpool4", true);
             auto toks = tokenize_text(vocab, text, true);
+            // H3 (qwen4exp.cpp kpool=4): pad primer to len % 4 == 0 so every downstream brick is block-phase aligned!
+            if (align_kpool4) {
+                while (toks.size() % 4 != 0) toks.push_back(nl_tok);
+            }
             if ((int32_t) toks.size() < HARD_MIN_PRIMER) {
                 emit_json({{"ok", false}, {"error", "primer below 512-token warm floor"}, {"tokens", toks.size()}});
                 continue;
@@ -426,10 +436,15 @@ int main(int argc, char ** argv) {
             }
             const std::string id   = req.value("id", "");
             const std::string text = req.value("text", "");
-            auto toks = tokenize_text(vocab, text, false);
+            const bool align_kpool4 = req.value("align_kpool4", true);
+            auto toks = tokenize_text(vocab, text, false, false);
             if (id.empty() || toks.empty()) {
                 emit_json({{"ok", false}, {"error", "empty id or brick text"}});
                 continue;
+            }
+            // H3 (qwen4exp.cpp kpool=4): pad every .kvb brick to len % 4 == 0 to eliminate seam-straddling indexer keys!
+            if (align_kpool4) {
+                while (toks.size() % 4 != 0) toks.push_back(nl_tok);
             }
             if ((int32_t) (primer_len + toks.size() + 64) >= writer_n_ctx) {
                 emit_json({{"ok", false}, {"error", "brick exceeds writer_n_ctx"}, {"tokens", toks.size()}});
@@ -585,8 +600,9 @@ int main(int argc, char ** argv) {
                 continue;
             }
 
-            const std::string tail_text = binder_text + prompt_text;
-            auto tail_toks = tokenize_text(vocab, tail_text, false);
+            auto tail_toks = tokenize_text(vocab, binder_text, false, false);
+            auto prompt_toks_only = tokenize_text(vocab, prompt_text, false, true);
+            tail_toks.insert(tail_toks.end(), prompt_toks_only.begin(), prompt_toks_only.end());
             if ((int32_t) (cursor + tail_toks.size() + 1024) >= reader_n_ctx) {
                 emit_json({{"ok", false}, {"error", "linked context + tail exceeds reader_n_ctx"}, {"linked", cursor}, {"tail", tail_toks.size()}});
                 continue;
@@ -793,7 +809,7 @@ int main(int argc, char ** argv) {
                 if (fid.empty() || res_slot_by_id.count(fid)) {
                     failed = true; fail_msg = "empty or duplicate file id: " + fid; break;
                 }
-                auto ftoks = tokenize_text(vocab, ftext, false);
+                auto ftoks = tokenize_text(vocab, ftext, false, false);
                 const uint32_t code_len = (uint32_t) ftoks.size();
                 const uint32_t cap = (uint32_t) round_up_4(ftoks.size() + (size_t) slack_tokens);
                 if ((int32_t) (cursor + cap + 1024) >= reader_n_ctx) {
@@ -883,7 +899,7 @@ int main(int argc, char ** argv) {
                 }
                 ResidentSlot & sl = res_slots[it->second];
                 const uint32_t cap = sl.slot_end - sl.slot_start;
-                auto toks = tokenize_text(vocab, kv.second, false);
+                auto toks = tokenize_text(vocab, kv.second, false, false);
                 if (toks.size() > cap) {
                     failed = true;
                     fail_msg = "slot_overflow for " + kv.first + " (" + std::to_string(toks.size()) + " > " + std::to_string(cap) + ")";
@@ -956,8 +972,9 @@ int main(int argc, char ** argv) {
             const bool capture_raw        = req.value("capture_raw_output", true);
             const std::string lb_mode     = req.value("loop_breaker_mode", "off");
 
-            const std::string tail_text = binder_text + prompt_text;
-            auto tail_toks = tokenize_text(vocab, tail_text, false);
+            auto tail_toks = tokenize_text(vocab, binder_text, false, false);
+            auto prompt_toks_only = tokenize_text(vocab, prompt_text, false, true);
+            tail_toks.insert(tail_toks.end(), prompt_toks_only.begin(), prompt_toks_only.end());
             if ((int32_t) (res_repo_end + tail_toks.size() + 1024) >= reader_n_ctx) {
                 emit_json({{"ok", false}, {"error", "resident context + tail exceeds reader_n_ctx"}});
                 continue;
