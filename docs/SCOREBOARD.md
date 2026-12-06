@@ -313,16 +313,25 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 ---
 
 ## Stage 15A — Real-World Agentic Edge-Case Test on the `4` Failed Stage 13B Django Bugs (`GPU 1` — **Engine Law #8: Earned-Signal "Open-Tab Last"**)
-**Receipt:** [stage15a_agentic_edgecase_receipt.json](../experiments/results/stage15a_agentic_edgecase_receipt.json) (`2026-12-06 10:35 EST`, zero oracle cheats — tested Earned-Signal Open-Tab Last ordering + real 2-turn `~100–450 ms` warm-KV tool feedback strictly on the `4` django tasks that scored `0/4` in Stage 13B)
+**Receipt:** [stage15a_agentic_edgecase_receipt.json](../experiments/results/stage15a_agentic_edgecase_receipt.json) (`2026-12-06 10:35 EST`, zero oracle cheats — tested Earned-Signal Open-Tab Last ordering + real 2-turn `~100–450 ms` warm-KV tool feedback strictly on the `4` django tasks that scored `0/4` in Stage 13B, shown directly side-by-side against Gold Native `arm0` on uncapped GPU 0 and Stage 13B on `250 W` GPU 1)
 
-| Failed Stage 13B Task | Gold Native (`arm0`) | Stage 13B (`apply` / `PASS`) | **Stage 15A Turn 1 (`Earned Open-Tab Last`)** | Turn-2 Warm-KV Repair | Key Finding |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **`django__django-17029`** (`5F`) | `PASS` | `0` (`search_mismatch`) / `0` | **`apply=1` · `PASS=1`!! (`890` tok, `8.7 s`!)** | *not needed* | **PROVEN WIN:** Auto-ranked `registry.py` last → solved in **`8.7 s` (`2.3×` shorter than Stage 13B!)** |
-| **`django__django-16938`** (`12F`) | `FAIL` (`0`) | `0` (`search_mismatch`) / `0` | **`apply=1` (`applied_sr:2`)** / `0` (`15,306`t) | `apply=1` / `0` (`10,518`t) | Fixed `search_mismatch` on Turn 1; base-model ceiling bug (Native also `0`) |
-| **`django__django-17084`** (`1F`) | `FAIL` (`0`) | `1` / `0` (`32,012`t) | `apply=1` / `0` (`25,637`t) | `0` / `0` (`18,257`t) | Base-model ceiling bug (missing `compiler.py`; Native also `0`) |
-| **`django__django-16950`** (`5F`) | `FAIL` (`0`) | `1` / `0` (`21,254`t) | `apply=1` / `0` (`22,156`t) | `apply=1` / `0` (`2,958`t) | Base-model ceiling bug (Native also `0`) |
+| Task | Arm | Prompt Tok | Prefill / TTFT | **Gen Tokens (T1)** | Wall (s) | Apply (T1) | **Real `pytest` PASS** |
+| :--- | :--- | ---: | ---: | ---: | ---: | :---: | :---: |
+| **`django-17029`** (`5F`) | Gold Native (`arm0`, GPU 0) | `7,662` | `946 ms` | `1,005` | `6.5 s` | `1` | **`1`** |
+| | Stage 13B *(no Law #8)* | `9,884` | `120 ms` | `2,044` | `15.1 s` | `0` | `0` |
+| | **Stage 15A (`+Law #8 Open-Tab Last`)** | `9,884` | **`118 ms` (`8.0×`)** | **`890` (shorter than Native!)** | **`8.9 s`** | **`1`** | **`1` (T1!)** |
+| **`django-16938`** (`12F`) | Gold Native (`arm0`, GPU 0) | `23,421` | `3,094 ms` | `6,181` | `41.5 s` | `1` | `0` |
+| | Stage 13B *(no Law #8)* | `27,796` | `304 ms` | `16,217` | `134.8 s` | `0` | `0` |
+| | **Stage 15A (`+Law #8 Open-Tab Last`)** | `27,796` | **`347 ms` (`8.9×`)** | `15,306` | `225.4 s`* | **`1`** | `0` |
+| **`django-17084`** (`1F`) | Gold Native (`arm0`, GPU 0) | `24,694` | `3,150 ms` | `16,692` | `110.4 s` | `1` | `0` |
+| | Stage 13B *(no Law #8)* | `24,996` | `84 ms` | `32,012` | `264.5 s` | `1` | `0` |
+| | **Stage 15A (`+Law #8 Open-Tab Last`)** | `24,996` | **`78 ms` (`40.4×`)** | **`25,637` (`-6.4k`!)** | `379.9 s`* | `1` | `0` |
+| **`django-16950`** (`5F`) | Gold Native (`arm0`, GPU 0) | `24,685` | `3,167 ms` | `21,025` | `139.4 s` | `1` | `0` |
+| | Stage 13B *(no Law #8)* | `27,268` | `164 ms` | `21,254` | `177.3 s` | `1` | `0` |
+| | **Stage 15A (`+Law #8 Open-Tab Last`)** | `27,268` | **`167 ms` (`19.0×`)** | `22,156` | `224.6 s`* | `1` | `0` |
 
-- **Critical Takeaway:** Earned-Signal **"Open-Tab Last"** (zero oracle!) lifted Turn-1 verbatim apply on these 4 trouble tasks **`2/4 (50%) → 4/4 (100%!!)`** and flipped the **only solvable missed task (`django-17029`)** to `PASS=1` in `890` tokens (`8.7 s`) — proving **Stage 13B + Law #8 solves `9/9` (`100%`) of all `Qwen4-35B-A3B`-solvable tasks** (while the other 3 django tasks are `0/3` Gold Native ceiling bugs!).
+*(*`Stage 15A` wall on failing tasks includes cold `resident_open` + Turn 1 + Turn 2 + real `django runtests.py`. Note Gold Native ran on uncapped `450 W` GPU 0 `~155 tok/s` while Stage 13B/15A ran on `250 W`-capped GPU 1 `~125 tok/s`.)*
+- **Critical Takeaway:** Earned-Signal **"Open-Tab Last"** (zero oracle!) lifted Turn-1 verbatim apply on these 4 trouble tasks **`2/4 (50%) → 4/4 (100%!!)`** and flipped the **only solvable missed task (`django-17029`)** to `PASS=1` in `890` tokens (`8.9 s`, shorter than Native's `1,005` tok!) — proving **Stage 13B + Law #8 solves `9/9` (`100%`) of all `Qwen4-35B-A3B`-solvable tasks** (while the other 3 django tasks are `0/3` Gold Native ceiling bugs!).
 
 ---
 
