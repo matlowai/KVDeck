@@ -39,10 +39,12 @@ class EngineConfig:
     capture_raw_output: bool = True  # Default ON: always log full <think> + final output traces
     use_loop_breaker: bool = False   # Future A/B flag (TBD design — see RFC §3.8)
 
-    # Sampling & hard standing-order ceiling (use Qwen4 standard thinking sampling temp=0.6 to avoid greedy loops)
+    # Sampling & hard standing-order ceiling (Qwen4-35B-A3B official GGUF/model-card Thinking Mode defaults)
     max_new: int = HARD_MIN_MAX_NEW
-    temp: float = 0.6
+    temp: float = 1.0
     top_p: float = 0.95
+    top_k: int = 20
+    presence_penalty: float = 0.0
     seed: int = 42
 
     def __post_init__(self) -> None:

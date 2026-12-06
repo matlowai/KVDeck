@@ -206,8 +206,10 @@ class ThinkSystem:
         question: str,
         lora_path: str = "",
         max_new: int = HARD_MIN_MAX_NEW,
-        temp: float = 0.6,
+        temp: float = 1.0,
         top_p: float = 0.95,
+        top_k: int = 20,
+        presence_penalty: float = 0.0,
         seed: int = 42,
         capture_raw_output: bool = True,
     ) -> Dict[str, Any]:
@@ -225,6 +227,8 @@ class ThinkSystem:
             max_new=max_new,
             temp=temp,
             top_p=top_p,
+            top_k=top_k,
+            presence_penalty=presence_penalty,
             seed=seed,
             capture_raw_output=capture_raw_output,
         )
@@ -251,7 +255,10 @@ class KVLinkEngine:
         use_ledger_ruled_out: bool = True,
         lora_path: str = "",
         max_new: int = HARD_MIN_MAX_NEW,
-        temp: float = 0.6,
+        temp: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        presence_penalty: float = 0.0,
         seed: int = 42,
         capture_raw_output: bool = True,
     ) -> Dict[str, Any]:
@@ -278,6 +285,9 @@ class KVLinkEngine:
             lora_path=lora_path,
             max_new=max_new,
             temp=temp,
+            top_p=top_p,
+            top_k=top_k,
+            presence_penalty=presence_penalty,
             seed=seed,
             capture_raw_output=capture_raw_output,
         )

@@ -395,6 +395,9 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
                     lora_path=lora,
                     max_new=cfg.max_new,
                     temp=cfg.temp,
+                    top_p=cfg.top_p,
+                    top_k=cfg.top_k,
+                    presence_penalty=cfg.presence_penalty,
                     seed=cfg.seed,
                     capture_raw_output=cfg.capture_raw_output,
                 )
@@ -430,6 +433,9 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
                     lora_path="",
                     max_new=cfg.max_new,
                     temp=cfg.temp,
+                    top_p=cfg.top_p,
+                    top_k=cfg.top_k,
+                    presence_penalty=cfg.presence_penalty,
                     seed=cfg.seed,
                     capture_raw_output=cfg.capture_raw_output,
                 )
@@ -457,8 +463,13 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
 
         def execute_phase_loop(phase_name: str, instruction: str) -> bool:
             nonlocal invalid_edits, retry_loops, pytest_out
+            consec_cutoffs = 0
             for step_idx in range(1, max_phase_ticks + 1):
                 ans, meta = run_step(f"{phase_name}_step{step_idx}", instruction)
+                if meta.get("cutoff") or not meta.get("closed_think"):
+                    consec_cutoffs += 1
+                else:
+                    consec_cutoffs = 0
                 act = parse_json_obj(ans)
                 sig = json.dumps(act.get("edits", []), sort_keys=True)
                 if sig and sig in seen_edit_sigs:
@@ -519,6 +530,9 @@ def run_single_config(client: KVLinkDaemonClient, cfg: EngineConfig, max_phase_t
 
                 if passed:
                     return True
+                if consec_cutoffs >= 2:
+                    print(f"  [{cfg.name}] {phase_name}: bailing out after 2 consecutive 64k cutoffs (raw traces saved)", flush=True)
+                    return False
             return False
 
         # --- PHASE A ---

@@ -105,6 +105,7 @@ static std::string generate_toks(
         float temp,
         float top_p,
         int32_t top_k,
+        float presence_penalty,
         uint32_t seed,
         std::vector<llama_token> & out_toks,
         double & out_gen_ms) {
@@ -113,6 +114,9 @@ static std::string generate_toks(
 
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    if (presence_penalty > 0.0f) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 512, 1.0f, 0.0f, presence_penalty));
+    }
     if (temp <= 0.0f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
@@ -377,9 +381,10 @@ int main(int argc, char ** argv) {
             const std::string prompt_text = req.value("prompt_text", "");
             const std::string lora_path   = req.value("lora_path", "");
             const float lora_scale        = req.value("lora_scale", 1.0f);
-            const float temp              = req.value("temp", 0.6f);
+            const float temp              = req.value("temp", 1.0f);
             const float top_p             = req.value("top_p", 0.95f);
             const int32_t top_k           = req.value("top_k", 20);
+            const float presence_penalty  = req.value("presence_penalty", 0.0f);
             const uint32_t seed           = req.value("seed", 42u);
             const bool capture_raw        = req.value("capture_raw_output", true);
 
@@ -446,7 +451,7 @@ int main(int argc, char ** argv) {
             double gen_ms = 0.0;
             const std::string raw = generate_toks(
                 reader_ctx, vocab, (int32_t) (cursor + tail_toks.size()),
-                avail, temp, top_p, top_k, seed, gen_toks, gen_ms);
+                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms);
             bool closed_think = false;
             const std::string final_ans = extract_final_after_think(raw, closed_think);
 
@@ -489,9 +494,10 @@ int main(int argc, char ** argv) {
             const std::string full_text = req.value("full_text", "");
             const std::string lora_path = req.value("lora_path", "");
             const float lora_scale      = req.value("lora_scale", 1.0f);
-            const float temp            = req.value("temp", 0.6f);
+            const float temp            = req.value("temp", 1.0f);
             const float top_p           = req.value("top_p", 0.95f);
             const int32_t top_k         = req.value("top_k", 20);
+            const float presence_penalty = req.value("presence_penalty", 0.0f);
             const uint32_t seed         = req.value("seed", 42u);
             const bool capture_raw      = req.value("capture_raw_output", true);
 
@@ -516,7 +522,7 @@ int main(int argc, char ** argv) {
             double gen_ms = 0.0;
             const std::string raw = generate_toks(
                 reader_ctx, vocab, (int32_t) toks.size(),
-                avail, temp, top_p, top_k, seed, gen_toks, gen_ms);
+                avail, temp, top_p, top_k, presence_penalty, seed, gen_toks, gen_ms);
             bool closed_think = false;
             const std::string final_ans = extract_final_after_think(raw, closed_think);
             const uint64_t whash = (primer_len > 0) ? llama_kv_bricks_kv_span_hash(writer_ctx, 0, primer_len) : 0;
