@@ -87,7 +87,7 @@ def main() -> None:
             # Engine Law #8: Earned-Signal Open-Tab Last Ordering (ZERO oracle!)
             ordered, hot_tabs = rank_files_by_prompt_overlap(q["prompt"], parsed) if n_files >= 2 else (parsed, [])
 
-            # Engine Law #9 + Law #7: Round-Robin Balanced Tight Brick-0 on multi-file; skip on single-file!
+            # Engine Law #9 + Law #7: Round-Robin Balanced Tight Brick-0 on multi-file; zero-seam single brick on 1-file!
             if n_files >= 2:
                 b0_index = build_balanced_brick0(ordered, repo=task["repo"])
                 rich_binder = build_rich_join_table(ordered, header_label="LIVE LINKAGE JOIN-TABLE", min_files=2)
@@ -99,20 +99,19 @@ def main() -> None:
             else:
                 b0_index = ""
                 rich_binder = "\n--- END OF REPOSITORY CONTEXT ---\nProduce exact, minimal verbatim SEARCH/REPLACE blocks.\n"
-                primer_text = SYSTEM_BASE
-                include_b0 = False
+                primer_text = SYSTEM_BASE + "\n" + ordered[0][1] + "\n"
+                include_b0 = True
                 gdn_mode = "naive_last"
 
             # Cold DB Build (1x per repo state)
             t0 = time.monotonic()
             client.set_primer(primer_text, keep_b0=include_b0, align_kpool4=True)
             brick_ids: List[str] = []
-            for fi, (fp, br_txt) in enumerate(ordered):
-                bid = f"s18_{tid}_f{fi:02d}"
-                # Single-file Law #7: prepend SYSTEM_BASE directly into the sole brick so there is zero seam!
-                body = (SYSTEM_BASE + "\n" + br_txt + "\n") if n_files == 1 else ("\n" + br_txt + "\n")
-                client.compile_brick(bid, body, align_kpool4=True)
-                brick_ids.append(bid)
+            if n_files >= 2:
+                for fi, (fp, br_txt) in enumerate(ordered):
+                    bid = f"s18_{tid}_f{fi:02d}"
+                    client.compile_brick(bid, "\n" + br_txt + "\n", align_kpool4=True)
+                    brick_ids.append(bid)
             cold_build_ms = (time.monotonic() - t0) * 1000.0
 
             # Warm KVLink Compose + Generation (Turn 1)

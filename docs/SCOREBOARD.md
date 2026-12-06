@@ -386,4 +386,16 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 18 (`exp28`: Full `12/12` SWE-bench on Modular `.kvb` with `H4` `DECAY_BLEND` + Law #9 Balanced Brick-0) — Running Live on GPU 1 Now (`Stage 19` Full `12/12` L1 Resident + `glue_dpo_v1_s075` Pre-Armed Next!)
+## Stage 18 — Full `12/12` SWE-bench on `kvlink-daemon` Modular `.kvb` With **`H4` `DECAY_BLEND` (`γ=0.65`) + Law #9 Balanced Brick-0** (`GPU 1` — **`7/12` Strict T1 / `8/12` (`66.7%`) w/ `~134 ms` `edit_file` Retry TIES GOLD NATIVE · `7,358.5` MEDIAN GEN!!**)
+**Receipt:** [stage18_swebench12_modular_decay_blend_law9_graded.json](../experiments/results/stage18_swebench12_modular_decay_blend_law9_graded.json) (`2026-12-06 13:58 EST`, `kvlink-daemon` v0.4.2 Modular `.kvb`: `H4` `DECAY_BLEND` `γ=0.65` + Law #9 Balanced B0 + Law #7 single-file zero-seam `NAIVE_LAST` + Law #8 Earned-Signal Open-Tab Last + `H3` `kpool=4`, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| Paired Modular `.kvb` Comparison (`12` SWE-bench Bugs, Same Seeds `42..53`) | Strict T1 Apply | **Strict T1 Pass@1** | **w/ `~134 ms` 1-Retry** | Cutoffs | Cold DB Build (`1×`) | Warm Compose | Warm Total PF (w/ TTFT) | **MedianGen** | MeanGen | **Med Warm Wall** | Avg `e2e` tok/s |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Stage 16: Modular .kvb (NAIVE_ZERO + old B0)` | `4/12` (`33%`) | `3/12` (`25.0%`) | `6/12` (`50.0%`) | `4/12` | — | — | — | `13,800+` | `28,153` | — | `83,441` |
+| **`Stage 18: kvlink-daemon v0.4.2 (H4 DECAY_BLEND + Law #9 B0)`** | **`10/12` (`+50 pts!`)** | **`7/12` (`58.3%`, `+33.3 pts!`)** | **`8/12` (`66.7%` TIES NATIVE!!)** | **`1/12`** | `4,651.7 ms` | **`100.1 ms`** | **`305.4 ms`** | **`7,358.5`!!** | `15,191.6` | **`64.0 s`** | **`117,037`** |
+
+- **Direct Paired Causal Proof (`Stage 16 → Stage 18`):** Wiring **`H4` `DECAY_BLEND` (`γ=0.65`) + Law #9 Balanced Brick-0** into `kvlink-daemon` jumped Modular `.kvb` Turn-1 apply **`4/12 → 10/12` (`+50 pts`)**, jumped Turn-1 real `pytest` Pass@1 **`3/12 → 7/12` (`+33.3 pts`, `8/12` tying Gold Native with a single `134 ms` `edit_file` bounce-back on `django-17029` `+1,171t`)**, cut `64k` cutoffs `4/12 → 1/12` (only ceiling bug `django-16950`), and dropped **`MedianGen` to `7,358.5`** (`sympy-24539` `1,733t`, `django-17087` `4,822t`, `django-16901` `4,832t`, `sympy-24213` `4,850t`)!
+
+---
+
+## Stage 19 (`exp29`: Full `12/12` SWE-bench on L1 Resident v0.4.2 + Zero-Leakage OOD `kvlink_glue_dpo_v1_nomoe.gguf @ scale=0.75`) — Running Live on GPU 1 Now!
