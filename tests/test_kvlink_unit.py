@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Zero-GPU unit test suite for KVLink v0.3 (WorldKernel, Salsa Early Cutoff, Law #5/#6, Watcher, Server Auto-Compaction & 64k Guard)."""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from kvlink import (
+    HARD_MIN_MAX_NEW,
+    BinderSystem,
+    CompileSystem,
+    EngineConfig,
+    KVLinkDaemonClient,
+    PagerSystem,
+    TableKind,
+    WorkspaceFileWatcher,
+    WorldKernel,
+)
+from kvlink.server import KVLinkServerState, make_handler
+
+
+class FakeDaemonClient:
+    """Deterministic in-memory mock of KVLinkDaemonClient for fast zero-GPU CI tests."""
+
+    def __init__(self, fail_next_patch_overflow: bool = False) -> None:
+        self.ready_info = {"model": "mock-qwen4-35b"}
+        self.primer_calls = 0
+        self.compiled: Dict[str, str] = {}
+        self.freed: List[str] = []
+        self.resident_opens: List[List[Dict[str, str]]] = []
+        self.resident_patches: List[List[Dict[str, str]]] = []
+        self.fail_next_patch_overflow = fail_next_patch_overflow
+        self._hash = "0xdeadbeef00000001"
+
+    def writer_hash(self) -> str:
+        return self._hash
+
+    def set_primer(self, text: str, keep_b0: bool = True) -> Dict[str, Any]:
+        self.primer_calls += 1
+        return {"ok": True, "primer_ms": 1.0, "primer_tokens": 512, "writer_hash": self._hash}
+
+    def compile_brick(self, brick_id: str, text: str) -> Dict[str, Any]:
+        self.compiled[brick_id] = text
+        return {"ok": True, "tokens": max(1, len(text) // 4), "compile_ms": 2.0, "compile_tok_s": 5000.0, "writer_hash": self._hash}
+
+    def free_brick(self, brick_id: str) -> Dict[str, Any]:
+        self.freed.append(brick_id)
+        self.compiled.pop(brick_id, None)
+        return {"ok": True}
+
+    def resident_open(self, system_text: str, files: List[Dict[str, str]], slack_tokens: int = 256) -> Dict[str, Any]:
+        self.resident_opens.append(files)
+        toks = sum(max(4, len(f["text"]) // 4) + slack_tokens for f in files)
+        return {"ok": True, "repo_tokens": toks, "open_ms": 12.3, "resident_hash": "0xres0001"}
+
+    def resident_patch(self, patches: List[Dict[str, str]]) -> Dict[str, Any]:
+        if self.fail_next_patch_overflow:
+            self.fail_next_patch_overflow = False
+            raise RuntimeError("kvlink-daemon error for resident_patch: {'error': 'slot_overflow for foo.py', 'ok': False}")
+        self.resident_patches.append(patches)
+        return {"ok": True, "patch_ms": 3.4, "resident_hash": "0xres0002", "patches": patches}
+
+
+def test_salsa_early_cutoff_and_stale_propagation() -> None:
+    w = WorldKernel()
+    w.upsert("spec:v1", TableKind.T1_REFERENCE, "SPEC.md", "Rule 1: x = 10")
+    w.upsert("code:a.py", TableKind.T2_LIVE_CODE, "a.py", "def f(x: int) -> int:\n    return x + 1\n")
+    w.link("code:a.py", "must_match", "spec:v1")
+    w.schema_dirty = False
+
+    # Body-only edit in a.py must trigger Salsa early cutoff (schema_dirty stays False!)
+    _, inv = w.upsert("code:a.py", TableKind.T2_LIVE_CODE, "a.py", "def f(x: int) -> int:\n    return x + 2\n")
+    assert not inv and not w.schema_dirty and w.early_cutoffs == 1
+
+    # Signature edit in a.py MUST invalidate T0 schema!
+    _, inv2 = w.upsert("code:a.py", TableKind.T2_LIVE_CODE, "a.py", "def f(x: int, y: int) -> int:\n    return x + y\n")
+    assert inv2 and w.schema_dirty
+
+    # Mutating spec:v1 must flag dependent code:a.py as [STALE]!
+    w.upsert("spec:v1", TableKind.T1_REFERENCE, "SPEC.md", "Rule 1: x = 99")
+    assert w.entities["code:a.py"].stale_since_rev is not None
+
+    # Removing entity cleans folds & edges cleanly
+    w.set_fold("fold:main", "goal", ["spec:v1", "code:a.py"])
+    assert w.remove("code:a.py") is True
+    assert "code:a.py" not in w.entities
+    assert "code:a.py" not in w.folds["fold:main"].members
+    assert len(w.edges) == 0
+
+
+def test_engine_law5_min_brick_tokens_routing() -> None:
+    w = WorldKernel()
+    w.upsert("code:tiny.py", TableKind.T2_LIVE_CODE, "tiny.py", "X = 42\n")
+    big_code = "\n".join(f"def helper_{i}(x: int) -> int:\n    return x + {i}" for i in range(60))
+    w.upsert("code:big.py", TableKind.T2_LIVE_CODE, "big.py", big_code)
+
+    fake = FakeDaemonClient()
+    comp = CompileSystem()
+    stats = comp.sync(w, fake, BinderSystem(), "sys", use_nvme_kvb_cache=False, min_brick_tokens=256)
+    assert "code:tiny.py" in stats["inline_tail_entities"]
+    assert w.entities["code:tiny.py"].compiled_brick_id is None
+    assert w.entities["code:big.py"].compiled_brick_id is not None
+    assert len(stats["compiled_bricks"]) == 1 and stats["compiled_bricks"][0]["entity"] == "code:big.py"
+
+
+def test_token_budgeted_pager() -> None:
+    w = WorldKernel()
+    w.upsert("code:hot.py", TableKind.T2_LIVE_CODE, "hot.py", "x = 1\n" * 40, pinned=True)
+    w.entities["code:hot.py"].compiled_tokens = 200
+    for i in range(5):
+        eid = f"ref:cold_{i}.py"
+        w.upsert(eid, TableKind.T1_REFERENCE, f"cold_{i}.py", "y = 2\n" * 400, heat=0.1)
+        w.entities[eid].compiled_tokens = 2000
+        w.link("code:hot.py", "depends_on", eid)
+    w.set_fold("fold:active", "fix hot", ["code:hot.py"])
+
+    pager = PagerSystem()
+    mounted = pager.select(w, active_fold_id="fold:active", use_token_pager=True, token_budget=3000)
+    mounted_ids = [e.id for e in mounted]
+    assert "code:hot.py" in mounted_ids
+    assert len(mounted_ids) <= 3  # hot (200) + at most 1 cold (2000) fits under 3000t budget!
+
+
+def test_workspace_file_watcher() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="kvlink_unit_watch_"))
+    try:
+        (tmp / "mod.py").write_text("VAL = 1\n", encoding="utf-8")
+        w = WorldKernel()
+        watcher = WorkspaceFileWatcher(tmp, w)
+        ev1 = watcher.scan_once()
+        assert len(ev1) == 1 and ev1[0].kind == "created"
+        assert watcher.scan_once() == []  # unchanged -> 0 events
+        (tmp / "mod.py").write_text("VAL = 2\n", encoding="utf-8")
+        ev2 = watcher.scan_once()
+        assert len(ev2) == 1 and ev2[0].kind == "modified"
+        (tmp / "mod.py").unlink()
+        ev3 = watcher.scan_once()
+        assert len(ev3) == 1 and ev3[0].kind == "deleted" and "code:mod.py" not in w.entities
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_server_law6_auto_compaction_and_64k_http_guard() -> None:
+    fake = FakeDaemonClient(fail_next_patch_overflow=True)
+    cfg = EngineConfig(name="unit_srv", max_new=HARD_MIN_MAX_NEW)
+    state = KVLinkServerState(fake, cfg, "sys")
+
+    # Engine Law #6: open_resident automatically prepends patchable Slot-0 __repo_map__!
+    state.open_resident([{"id": "foo.py", "text": "FOO_CONST = 1\n"}])
+    assert fake.resident_opens[0][0]["id"] == "__repo_map__"
+    assert "FOO_CONST" in fake.resident_opens[0][0]["text"]
+
+    # Transparent auto-compaction on slot_overflow!
+    pres = state.patch_resident([{"id": "foo.py", "text": "FOO_CONST = 2\nNEW_SYM = 99\n"}])
+    assert pres["auto_compacted"] is True
+    assert state.resident_compactions == 1
+    assert len(fake.resident_opens) == 2
+    assert "NEW_SYM" in fake.resident_opens[1][0]["text"]
+
+    # Subsequent patch stays on fast in-place path!
+    pres2 = state.patch_resident([{"id": "foo.py", "text": "FOO_CONST = 3\nNEW_SYM = 100\n"}])
+    assert pres2["auto_compacted"] is False
+    assert fake.resident_patches[-1][0]["id"] == "__repo_map__"
+
+    # HTTP 400 enforcement of >= 65536 (64k) output ceiling on /v1/chat/completions & /kvlink/resident/step
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        for path, body in [
+            ("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8192}),
+            ("/kvlink/resident/step", {"prompt": "hi", "max_new": 16384}),
+            ("/kvlink/session/step", {"question": "hi", "max_new": 32768}),
+        ]:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=json.dumps(body).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                urllib.request.urlopen(req, timeout=5)
+                raise AssertionError(f"Expected HTTP 400 on {path}")
+            except urllib.error.HTTPError as e:
+                assert e.code == 400, f"Expected 400 on {path}, got {e.code}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def main() -> None:
+    tests = [
+        test_salsa_early_cutoff_and_stale_propagation,
+        test_engine_law5_min_brick_tokens_routing,
+        test_token_budgeted_pager,
+        test_workspace_file_watcher,
+        test_server_law6_auto_compaction_and_64k_http_guard,
+    ]
+    for fn in tests:
+        fn()
+        print(f"  [PASS] {fn.__name__}")
+    print(f"ALL {len(tests)}/{len(tests)} KVLINK UNIT TESTS PASSED!")
+
+
+if __name__ == "__main__":
+    main()
