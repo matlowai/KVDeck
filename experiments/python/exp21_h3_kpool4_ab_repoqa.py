@@ -111,7 +111,7 @@ def run_arm(
             seed=42 + qi,
             capture_raw_output=True,
         )
-        gr = grade_repoqa(res["final_ans"], q["answer"], q.get("path", ""))
+        gr = grade_repoqa(res["final_ans"], q["target_name"], q.get("target_path", ""))
         with LOG_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"arm": arm_name, "repo": tid, "qid": q["qid"], "grade": gr, "res": res}) + "\n")
         q_rows.append({

@@ -105,8 +105,15 @@ def build_rich_join_table(
     files: Sequence[Tuple[str, str]],
     header_label: str = "LIVE LINKAGE JOIN-TABLE",
     max_entries: int = 48,
+    min_files: int = 2,
 ) -> str:
-    """Build a compact ~300-600t Rich AST-Symbol + Cross-File Import Back Join-Table (H2)."""
+    """Build a compact ~300-600t Rich AST-Symbol + Cross-File Import Back Join-Table (H2).
+
+    Engine Law #7 (Single-File Guard): Returns empty string when len(files) < min_files
+    so single-file contexts are never polluted with redundant multi-file scaffolding.
+    """
+    if len(files) < min_files:
+        return ""
     lines = [
         "\n--- END OF REPOSITORY CONTEXT ---",
         f"### {header_label} ({len(files)} mounted files)",

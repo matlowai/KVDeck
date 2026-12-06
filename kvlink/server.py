@@ -154,10 +154,14 @@ class KVLinkServerState:
             self.resident_files[fid] = self.resident_inline_files.pop(fid)
 
         all_map, all_order = self._all_resident_files()
-        repo_map = _build_resident_repo_map(all_map, all_order)
-        slots = [{"id": "__repo_map__", "text": repo_map}] + [
-            {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
-        ]
+        # Engine Law #7 (Single-File Guard): skip redundant Slot-0 __repo_map__ when <= 1 file is mounted!
+        if len(all_order) >= 2:
+            repo_map = _build_resident_repo_map(all_map, all_order)
+            slots = [{"id": "__repo_map__", "text": repo_map}] + [
+                {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
+            ]
+        else:
+            slots = [{"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order]
         res = self.client.resident_open(system_text=sys_txt, files=slots, slack_tokens=self.resident_slack_tokens)
         self.resident_open_flag = True
         self.resident_repo_tokens = int(res["repo_tokens"])
@@ -300,10 +304,14 @@ class KVLinkServerState:
                 raise KeyError(f"unknown resident file id: {fid}")
             self.resident_files[fid] = str(p["text"])
         all_map, all_order = self._all_resident_files()
-        repo_map = _build_resident_repo_map(all_map, all_order)
-        full_patches = [{"id": "__repo_map__", "text": repo_map}] + [
-            {"id": str(p["id"]), "text": str(p["text"])} for p in patches
-        ]
+        if len(all_order) >= 2:
+            repo_map = _build_resident_repo_map(all_map, all_order)
+            full_patches = [{"id": "__repo_map__", "text": repo_map}] + [
+                {"id": str(p["id"]), "text": str(p["text"])} for p in patches
+            ]
+        else:
+            repo_map = ""
+            full_patches = [{"id": str(p["id"]), "text": str(p["text"])} for p in patches]
         try:
             res = self.client.resident_patch(full_patches)
             res["auto_compacted"] = False
@@ -313,7 +321,7 @@ class KVLinkServerState:
             if "slot_overflow" not in str(e):
                 raise
             # Automatic transparent L1 compaction: re-open all live files with fresh slack!
-            slots = [{"id": "__repo_map__", "text": repo_map}] + [
+            slots = ([{"id": "__repo_map__", "text": repo_map}] if repo_map else []) + [
                 {"id": fid, "text": self.resident_files[fid]} for fid in self.resident_order
             ]
             open_res = self.client.resident_open(

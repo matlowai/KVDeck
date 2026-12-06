@@ -45,14 +45,21 @@ def main() -> None:
     try:
         for idx, task in enumerate(tasks):
             tid = task["task_id"]
-            files = [{"id": "__repo_map__", "text": "\n" + task.get("skeleton_map", "") + "\n"}]
+            n_files = len(task["file_bricks"])
+            # Engine Law #7 (Single-File Guard): skip redundant Slot-0 skeleton & multi-file join table when n_files == 1!
+            files = []
+            if n_files >= 2 and task.get("skeleton_map"):
+                files.append({"id": "__repo_map__", "text": "\n" + task["skeleton_map"] + "\n"})
             for i, br in enumerate(task["file_bricks"]):
                 files.append({"id": f"f{i:03d}", "text": "\n" + br + "\n"})
 
             t0 = time.monotonic()
             ores = client.resident_open(system_text=SYSTEM_BASE, files=files, slack_tokens=256)
             q = task["questions"][0]
-            rich_binder = "\n" + task.get("rich_binder", task.get("binder", "")) + "\n"
+            if n_files >= 2:
+                rich_binder = "\n" + task.get("rich_binder", task.get("binder", "")) + "\n"
+            else:
+                rich_binder = "\n--- END OF REPOSITORY CONTEXT ---\nProduce exact, minimal verbatim SEARCH/REPLACE blocks.\n"
             res = client.resident_step(
                 binder_text=rich_binder,
                 prompt_text=fmt_turn(q["prompt"]),

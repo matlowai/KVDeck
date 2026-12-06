@@ -158,17 +158,24 @@ def test_server_law6_auto_compaction_and_64k_http_guard() -> None:
     cfg = EngineConfig(name="unit_srv", max_new=HARD_MIN_MAX_NEW)
     state = KVLinkServerState(fake, cfg, "sys")
 
-    # Engine Law #6: open_resident automatically prepends patchable Slot-0 __repo_map__!
-    state.open_resident([{"id": "foo.py", "text": "FOO_CONST = 1\n"}])
-    assert fake.resident_opens[0][0]["id"] == "__repo_map__"
-    assert "FOO_CONST" in fake.resident_opens[0][0]["text"]
+    # Engine Law #6: open_resident automatically prepends patchable Slot-0 __repo_map__ on multi-file repos
+    # Engine Law #7: single-file repos skip redundant Slot-0 __repo_map__!
+    state.open_resident([{"id": "solo.py", "text": "SOLO = 1\n"}])
+    assert fake.resident_opens[0][0]["id"] == "solo.py"
+
+    state.open_resident([
+        {"id": "foo.py", "text": "FOO_CONST = 1\n"},
+        {"id": "bar.py", "text": "BAR_CONST = 2\n"},
+    ])
+    assert fake.resident_opens[1][0]["id"] == "__repo_map__"
+    assert "FOO_CONST" in fake.resident_opens[1][0]["text"]
 
     # Transparent auto-compaction on slot_overflow!
     pres = state.patch_resident([{"id": "foo.py", "text": "FOO_CONST = 2\nNEW_SYM = 99\n"}])
     assert pres["auto_compacted"] is True
     assert state.resident_compactions == 1
-    assert len(fake.resident_opens) == 2
-    assert "NEW_SYM" in fake.resident_opens[1][0]["text"]
+    assert len(fake.resident_opens) == 3
+    assert "NEW_SYM" in fake.resident_opens[2][0]["text"]
 
     # Subsequent patch stays on fast in-place path!
     pres2 = state.patch_resident([{"id": "foo.py", "text": "FOO_CONST = 3\nNEW_SYM = 100\n"}])

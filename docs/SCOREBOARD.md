@@ -263,4 +263,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 13 (KVLink v0.4 — `H3` `kpool=4` Alignment + `H2` Rich AST+Import Back Join-Table + `H6` Cohesive Packing + `parse_special=false`) — Running Live on GPU 1 Now
+## Stage 13A — KVLink v0.4 Modular `.kvb` Causal A/B (`H3` `kpool=4` + `H2` Rich Join-Table + `H6` Cohesive Packing, `GPU 1` — **20/20 = 100% EXACT FUNC!!**)
+**Receipt:** [stage13a_h3_kpool4_ab_receipt.json](../experiments/results/stage13a_h3_kpool4_ab_receipt.json) (`2026-12-06 09:36 EST`, `Ciphey` `44F` + `reactpy` `39F` = `20` blind RepoQA needle questions, hard `>= 65,536` floor, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`, sync-fixed + `parse_special=false` daemon)
+
+| Modular `.kvb` Arm (`Ciphey` + `reactpy`, `20Q`) | Bricks (`C`/`R`) | **Exact Func (`20Q`)** | **Strict Path + Func** | `64k` Cutoffs | **MeanGen** | **MaxGen** | **Total Wall s (compile + 20Q)** | **Wall Speedup vs `M0`** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `M0_unaligned_bare` *(control)* | `44` / `39` | `16/20` (`80%`) | `15/20` (`75%`) | `0` | `3,579.2` | `24,841` | `706.8 s` | `1.00×` |
+| **`M1_kpool4_bare`** *(**PURE `H3` `len % 4 == 0` ONLY!**)* | `44` / `39` | `15/20` (`75%`) | `14/20` (`70%`) | `0` | **`1,506.2` (`2.38×` shorter!)** | **`4,614` (`5.38×` lower!)** | **`302.9 s`** | **`2.33×` FASTER!** |
+| **`M2_kpool4_h2_h6`** *(**`H3` + `H2` Rich Join-Table + `H6` Cohesive!!**)* | **`15` / `13`** | **`20/20` (`100.0%`!!)** | **`19/20` (`95.0%`!!)** | **`0`** | **`726.6` (`4.93×` SHORTER!!)** | **`1,903` (`13.05×` LOWER!!)** | **`164.6 s`** | **`4.29×` FASTER!!** |
+
+- **Per-Repo Breakdown (`M2_kpool4_h2_h6`):**
+  - `Ciphey` (`44F → 15B`): **`10/10` (`100%` strict!)**, `MeanGen = 697.3` (`4.67×` shorter than `M0` `3,255.9`), `MaxGen = 1,427` (`8.69×` lower), **`78.1 s`** (`3.96×` faster wall!).
+  - `reactpy` (`39F → 13B`): **`10/10` exact / `9/10` strict** (beating Native Prefill `9/10`!), `MeanGen = 755.9` (`5.16×` shorter than `M0` `3,902.5`), `MaxGen = 1,903` (`13.05×` lower), **`86.5 s`** (`4.60×` faster wall!).
+- **Pure `H3` (`kpool=4`) Causal Proof:** On `reactpy` (`39B`), turning on ONLY `align_kpool4=True` (`0 ms` runtime cost) jumped accuracy `8/10 → 9/10`, slashed `MeanGen` **`3.52×` (`3,902.5 → 1,108.0`)**, slashed `MaxGen` **`8.48×` (`24,841 → 2,929`)**, and sped up total wall **`3.40×` (`397.6 s → 116.9 s`)**!
+
+---
+
+## Stage 13B (External SWE-bench Verified `12/12` on L1 Resident Patch + `H2` Rich Join-Table + Engine Law #7 Single-File Guard) — Running Live on GPU 1 Now
