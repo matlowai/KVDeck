@@ -8,5 +8,5 @@
 ## Blackforge Hardware & Repo Rules
 1. **No heavy artifacts in git or `/mnt/work`:** Compiled `.kvb` bricks, GGUF weights, `llama.cpp` build trees, and large FP32 tensor dumps belong strictly under `/mnt/weights/ai/kv_bricks/` (or `/mnt/weights/ai/kvlink/`).
 2. **No `git worktree`** unless Dylan explicitly grants an exception.
-3. **Hardware discipline:** Wrap heavy GPU/CPU runs in `slot_broker.py wrap` (`MemoryMax`, `MemorySwapMax=0`, `OMP_NUM_THREADS=8`, `MemAvailable >= 14 GiB`, `CUDA_DEVICE_ORDER=PCI_BUS_ID`). Never starve `<think>` models with small `max_tokens` caps (`>= 32k` ceiling).
+3. **Hardware & `64k` Output Ceiling Discipline:** Wrap heavy GPU/CPU runs in `slot_broker.py wrap` (`MemoryMax`, `MemorySwapMax=0`, `OMP_NUM_THREADS=8`, `MemAvailable >= 14 GiB`, `CUDA_DEVICE_ORDER=PCI_BUS_ID`). **HARD STANDING ORDER:** Always set `--max-new` / `max_tokens` >= **`65536` (`64k`)** for thinking/reasoning models (never `4k`/`8k`/`16k`/`32k`), size `n_ctx >= max_prompt_tokens + 65536`, and always log `MeanGen`, `MaxGen`, and `Cutoffs` in every benchmark summary.
 4. **Verify before claiming:** Every architectural change must ship with JSON telemetry receipts and an Ugly-Twin / stale-canary / noise-floor check.

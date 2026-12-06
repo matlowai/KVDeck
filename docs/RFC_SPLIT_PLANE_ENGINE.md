@@ -40,7 +40,7 @@ With **KVLink Resident Patch** (`24/24` at `117k`, `0` stale leaks, `383 ms` mid
 │   • File views logged as 1-line mount receipts (mounted src/foo.py)     │      after major Segment 1 patches!
 ├─────────────────────────────────────────────────────────────────────────┤
 │ Segment 3: Active Turn Tail (Ephemeral Reasoning & Tool Call)           │  seq_cp isolated per query
-│   • Optional Path Binder + active prompt + <think> (max_new >= 32k)     │  ◄── hot-swappable query-side LoRAs
+│   • Optional Path Binder + active prompt + <think> (max_new >= 65536)   │  ◄── hot-swappable query-side LoRAs
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -102,7 +102,7 @@ Stage 4.5H caught a real `llama.cpp` adapter-clear leak (`KL = 0.00783` after `l
 
 | Phase | Milestone | Exit Gate |
 | :--- | :--- | :--- |
-| **Phase 4.6 (In Progress)** | Complete 12/12 LongBench v2 Code (`25k–99k`) + RepoQA (`40Q`) + SWE-bench Verified (`12` self-verified `sympy`/`django` repos) | Verify `arm4` / Resident Patch parity vs Native Prefill on real `FAIL_TO_PASS` unit tests; validate `>= 512t` Brick-0 warm floor & `max_new >= 16k–32k`. |
+| **Phase 4.6 (In Progress)** | Complete 12/12 LongBench v2 Code (`25k–99k`) + RepoQA (`40Q`) + SWE-bench Verified (`12` self-verified `sympy`/`django` repos) | Verify `arm4` / Resident Patch parity vs Native Prefill on real `FAIL_TO_PASS` unit tests; validate `>= 512t` Brick-0 warm floor & hard `max_new >= 65536` (`64k`) standing order. |
 | **Phase 5A** | Dual-context Gate 1 fix + `kvlink-server` HTTP daemon (`workspace/open`, `workspace/patch`, `session/step`) inside `backends/llama_cpp` | `KL = 0.000000` across LoRA query + base sync cycles; `inotify` live edit latency `< 500 ms` on `120k` repo. |
 | **Phase 5B** | Split-Plane Agent Harness Prototype (`Segment 0..3` + `mount`/`unmount` tools + automatic Segment 2 resync) | Multi-turn (`20+` turn) edit-and-test coding loop with `0` stale-file hallucinations and `< 6k` Segment 2 growth. |
 | **Phase 6** | Second architecture validation (**DeepSeek V4.1** MLA+DSA or second hybrid/sparse backend) | Confirm Warm-Canonical + Resident Patch laws generalize beyond `Qwen4-35B-A3B`. |

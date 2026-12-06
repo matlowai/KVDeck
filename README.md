@@ -45,6 +45,6 @@ All benchmarks below were measured on `blackforge` (`RTX PRO 6000 96 GiB` Blackw
 ## Forward Engine Trajectory (See [RFC_SPLIT_PLANE_ENGINE.md](docs/RFC_SPLIT_PLANE_ENGINE.md))
 
 1. **Finish CodeBench Acid Tests (In Progress):** Complete 12/12 LongBench v2 Code (`25k–99k`), RepoQA (`40Q`), and SWE-bench Verified (`12` self-verified `sympy`/`django` repos).
-2. **Enforce Empirical Brick-0 & Granularity Laws:** Keep **whole-file KVBricks** (AST powers Brick 0 structural maps & invalidation, not sub-file chopping), enforce a **`>= 512`-token warm floor** on Brick 0, and use `>= 16k–32k` `<think>` budgets.
+2. **Enforce Empirical Brick-0 & Granularity Laws:** Keep **whole-file KVBricks** (AST powers Brick 0 structural maps & invalidation, not sub-file chopping), enforce a **`>= 512`-token warm floor** on Brick 0, and enforce the hard **`>= 64k` (`65536`)** `<think>` output ceiling with `MeanGen` / `MaxGen` / `Cutoffs` tracking.
 3. **Close Gate 1 (`cleared_lora` dual-context isolation) & Build Stateful `kvlink-server`:** Move beyond stateless `messages[]` to a **Split-Plane Workspace Engine** (`workspace/open`, `workspace/patch`, `workspace/mount`, `session/step`) where edits mutate Segment 1 in-place (`~380 ms`), `read_file` mounts `.kvb` bricks instead of bloating chat, and tiny `2k–4k`-token Segment 2 conversation history resyncs causally in `~200 ms`.
 4. **Cross-Architecture Validation:** Port KVLink's backend adapter to **DeepSeek V4.1** (`MLA + DSA` sparse indexer, zero recurrent SSM state) and wire directly into **Orithra**.
