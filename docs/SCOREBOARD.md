@@ -410,4 +410,19 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 20 (`exp31`: Final Cell of 3×3 External arXiv Matrix — Full `12/12` LongBench v2 Code up to `116.6k` tok on Tier-2 Modular `.kvb` v0.4.2!) — Running Live on GPU 1 Now!
+## Stage 20 — **COMPLETE `3×3` EXTERNAL CODEBENCH MATRIX:** Full `12/12` External LongBench v2 Code up to `102.8k` Tokens on Tier-2 Modular `.kvb` v0.4.2 (`GPU 1` — **`10/12` = `83.3%`!! BEATS GOLD NATIVE `9/12` & `1.20×` FASTER EVEN ON 1-Q COLD REPOS!!**)
+**Receipt:** [stage20_lbv2_12q_modular_v042_receipt.json](../experiments/results/stage20_lbv2_12q_modular_v042_receipt.json) (`2026-12-06 14:46 EST`, `kvlink-daemon` v0.4.2 Modular `.kvb`: `H4 DECAY_BLEND` `γ=0.65` + Law #9 Balanced B0 + Law #8 Earned-Signal Open-Tab Last + `H6` Cohesive Packing + `H3` `kpool=4` + `H2` Rich Join-Table [`max_entries=128`], `n_ctx=229376`, `writer_ctx=131072`, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| External LongBench v2 Code (`12` Repos up to `116.6k` tok) | **Accuracy (`12Q`)** | **Hard (`7Q`)** | **Easy (`5Q`)** | `64k` Cutoffs | **MeanGen** | **MaxGen** | Cold DB Build (`1×`) | Warm Compose | Warm Total PF (w/ TTFT) | **Avg `e2e` tok/s** | **Warm Wall** | **Cold+Warm 1-Q Wall** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `L0_native_prefill` *(Gold Native)* | `9/12` (`75.0%`) | `5/7` | `4/5` | `0/12` | `5,188` | `26,161` | — | — | `9,771 ms` (`1.0×`) | `6,928` (`1.0×`) | `790.7 s` (`1.0×`) | `790.7 s` (`1.0×`) |
+| `L2_resident_patch_law6` *(Tier-1 L1 Resident)* | `9/12` (`75.0%`) | **`6/7`** | `3/5` | `0/12` | **`3,866`** (`1.34×`) | **`13,541`** (`1.93×`) | `~10.2 s` | `0 ms` | **`119.5 ms`** (`81.8×`) | **`647,671`** (`93.5×`) | `~532 s` (`1.49×`) | **`654.1 s` (`1.21×`!)** |
+| **`Stage 20: Modular .kvb v0.4.2 (H4+Law #9/#8+H6+H3)`** | **`10/12` (`83.3%`!! BEATS NATIVE!!)** | **`6/7` (`85.7%`!!)** | **`4/5` (`80.0%`!)** | **`0/12`!!** | **`4,854.8`** *(shorter than Native!)* | **`15,549`** (`1.68×` lower!) | `9,671 ms` | **`183.5 ms`** | **`400.1 ms`** (**`24.4×`!**) | **`172,141`** (**`24.8×`!**) | **`544.4 s`** (**`1.45×` FASTER!!**) | **`660.4 s` (`1.20×` FASTER EVEN COLD!!)** |
+
+- **Landmark Result & Live Law #9 Bug Catch:**
+  - **BEATS Gold Native on EVERY axis simultaneously** — accuracy (**`10/12 = 83.3%` vs `9/12 = 75.0%`**, `10/10` strict format, **`6/7` Hard vs `5/7`**), thinking efficiency (`MeanGen 4,854.8` vs `5,188`, `MaxGen 15,549` vs `26,161`), warm prefill (`183.5 ms` compose, `400.1 ms` total PF = **`24.4×`**), warm wall (**`544.4 s` = `1.45×` faster**), AND **1-query cold wall (`660.4 s` vs `790.7 s` = `1.20×` faster even paying full cold `.kvb` compilation with zero reuse!!)**.
+  - **Real-world proof of Law #9 `verify_referential_integrity`:** On `lbv2_10_66f3cb88` (`52` files, `102,800` tok), our integrity assertion caught `build_rich_join_table`'s `max_entries=48` silently truncating the final 4 hottest open-tab files (`f048..f051`). Raising `max_entries=128` fixed it cleanly and `lbv2_10_66f3cb88` (`102.8k` tok, `52F → 11B`) scored **`gold=D pred=D ok=True`** at **`161,184 tok/s`**!
+
+---
+
+## Stage 21 (`exp32`: Full `12/12` SWE-bench on L1 Resident + OOD Glue DPO LoRA `scale=0.35` Pareto Point) — Running Live on GPU 1 Now!

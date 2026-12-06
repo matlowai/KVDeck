@@ -77,16 +77,27 @@ def fmt_turn(prompt: str) -> str:
 
 
 def main() -> None:
+    resume = "--resume" in sys.argv
     tasks = json.loads(PACK_PATH.read_text(encoding="utf-8"))
-    if LOG_PATH.exists():
-        LOG_PATH.unlink()
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     rows: List[Dict[str, Any]] = []
+    done_ids = set()
+    if resume and OUT_JSON.exists():
+        prev = json.loads(OUT_JSON.read_text(encoding="utf-8"))
+        rows = list(prev.get("tasks", []))
+        done_ids = {r["task_id"] for r in rows}
+        print(f"Resuming Stage 20 with {len(rows)} completed tasks...", flush=True)
+    else:
+        if LOG_PATH.exists():
+            LOG_PATH.unlink()
+
     client = KVLinkDaemonClient(n_ctx=229376, writer_ctx=131072, n_batch=2048, gpu_id=1)
     try:
         for idx, task in enumerate(tasks):
             tid = task["task_id"]
+            if tid in done_ids:
+                continue
             diff = task.get("difficulty", "unknown")
             q = task["questions"][0]
             gold = q["answer"].strip().upper()
@@ -101,7 +112,9 @@ def main() -> None:
 
             # Engine Law #9: Round-Robin Balanced Tight Brick-0 + H2 Rich Join-Table + Referential Integrity
             b0_index = build_balanced_brick0(ordered, repo=tid)
-            rich_binder = build_rich_join_table(ordered, header_label="LIVE LINKAGE JOIN-TABLE", min_files=2)
+            rich_binder = build_rich_join_table(
+                ordered, header_label="LIVE LINKAGE JOIN-TABLE", max_entries=max(128, len(ordered)), min_files=2
+            )
             integrity = verify_referential_integrity(b0_index, rich_binder, ordered)
             assert integrity.ok, f"Law #9 integrity violation on {tid}: {integrity}"
 
