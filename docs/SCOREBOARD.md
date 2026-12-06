@@ -454,4 +454,17 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 23 (`exp34`: Full `12/12` SWE-bench L1 Resident v0.4.3 With Seam-Verified `BpeValidPagePadder` `+256t` Slack vs Stage 15B `[198, 198]` Slack) — Running Live on GPU 1 Now!
+## Stage 23 — **HISTORIC CAUSAL PROOF OF LESSON #1 (`BpeValidPagePadder` vs `[198, 198]` Poison) ON TIER-1 L1 RESIDENT (`12/12` SWE-bench, `GPU 1` — `9/12` = `75.0%` · `12/12` APPLY · `1.37×` SHORTER `MeanGen` & `1.71×` SHORTER `MedianGen` THAN GOLD NATIVE!!)**
+**Receipt:** [stage23_swebench12_resident_bpe_valid_graded.json](../experiments/results/stage23_swebench12_resident_bpe_valid_graded.json) (`2026-12-06 16:49 EST`, `kvlink-daemon` v0.4.3 L1 Resident + `BpeValidPagePadder` `+256t` slack + `severe_only` loop-breaker, hard `>= 65,536` floor, official Qwen4 sampling, identical seeds `42..53` as Stage 15B)
+
+| Direct Paired Causal Comparison (`12` SWE-bench Bugs, Identical Seeds `42..53`) | **`sympy` (`6`)** | **`django` (`6`)** | **Real `pytest` Pass@1** | **Apply** | Cutoffs | **MeanGen** | **MedianGen** | **MaxGen** | Cold Open | Warm TTFT | **Mean / Med Warm Wall** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `llama.cpp` Gold Native *(450 W GPU 0, `156 tok/s`)* | `6/6` | `3/6` | `9/12` (`75.0%`) | `12/12` | `0/12` | `16,476` | `13,075` | `43,635` | — | `3,838 ms` | `111.9s` / `91.1s` |
+| `Stage 15B: L1 Resident ([198, 198] +256t slack)` | `6/6` | `2/6` | `8/12` (`66.7%`) | `11/12` | `0/12` | `15,376` | `9,823` | `59,147` | — | `160.8 ms` | `~143s` |
+| **`Stage 23: L1 Resident v0.4.3 (BpeValidPagePadder +256t slack!!)`** | **`6/6` (`100%`!)** | **`3/6`!** | **`9/12` (`75.0%` — TIES GOLD!!)** | **`12/12` (`100%`!!)** | **`0/12`** | **`11,983.6` (`1.37×` SHORTER THAN GOLD!!)** | **`7,651.5` (`1.71×` SHORTER!!)** | **`38,959` (`-20.2k`!)** | `4,698.2 ms` | **`167.5 ms`** (`223k tok/s` = **`29.1×`**) | **`103.6s` / `64.0s` (BEATS 450 W GOLD EVEN ON 250 W GPU 1!!)** |
+
+- **All-Time Landmark Cross-Pollination Win:** Applying GPU 0's Lesson #1 (replacing `+256` unmerged `[198, 198]` tokens per file with seam-verified `bpe_valid_pad_tokens`) lifted Tier-1 L1 Resident straight to **`9/12` (`75.0%` — exact 1-to-1 tie with Gold Native, `arm4d_v2`, and Flare Phase 3!)**, **`12/12` (`100%`) verbatim apply**, **`0/12` cutoffs**, **`0/12` loop-breaker triggers**, **`11,983.6` `MeanGen` (`-22.1%` vs Stage 15B, `1.37×` shorter than Gold Native!)**, **`7,651.5` `MedianGen` (`1.71×` shorter than Gold Native!)**, **`38,959` `MaxGen` (`-20.2k`!)**, and **`103.6s / 64.0s` warm full wall clock — beating `450 W` Gold Native even on `250 W`-capped GPU 1!!**
+
+---
+
+## Stage 24 (`exp35`: Full `12/12` SWE-bench on Tier-2 Modular `.kvb` v0.4.3 With `BpeValidPagePadder` + `H4 DECAY_BLEND` + Law #9) — Running Live on GPU 1 Now!

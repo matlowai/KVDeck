@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+title: "KVLink: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs"
+message: "If you use KVLink, KVBricks (.kvb / KVB2-FP8), the 9 Engine Laws, or the BPE-valid page/slack padding finding in your research or inference engine, please cite this repository."
+type: software
+authors:
+  - alias: "matlowai"
+    given-names: "Dylan"
+repository-code: "https://github.com/matlowai/KVLink"
+url: "https://matlowai.github.io/KVLink/"
+license:
+  - Apache-2.0
+  - MIT
+version: "0.4.3"
+date-released: "2026-12-06"
+keywords:
+  - "KV cache"
+  - "LLM inference"
+  - "modular KV bricks"
+  - "Gated DeltaNet"
+  - "QSA sparse attention"
+  - "BPE-valid padding"
+  - "dynamic linking"
+  - "split-plane memory"
+  - "llama.cpp"
+  - "CUDA"
+abstract: >-
+  KVLink is a dynamic linker, Split-Plane Workspace Engine, and Relational Attention
+  Database runtime for LLM KV caches. By compiling files into warm-canonical Modular
+  KVBricks (.kvb / KVB2-FP8) or L1 Checkpointed Resident Slots, enforcing 9 empirical
+  engine laws plus seam-verified BPE-valid padding (eliminating unmerged [nl, nl]
+  out-of-distribution BPE shock), and appending a compact AST-symbol + cross-file
+  import Back Join-Table right before thinking begins, KVLink matches or beats native
+  contiguous prefill accuracy across RepoQA (40/40), LongBench v2 Code (10/12), and
+  SWE-bench Verified (9/12, 12/12 apply) at 22x-93.5x faster effective prefill and
+  down to 1.26 ms (24M-31M tok/s) GPU-to-GPU warm compose.
