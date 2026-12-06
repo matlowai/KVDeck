@@ -1,0 +1,95 @@
+{
+  "test1_exactness": {
+    "dims": "Qwen4 exact: H=32, D=128, 4 chunks = 608 tokens",
+    "fast_decay_heads": {
+      "affine_fp32_rel_err": 1.9e-07,
+      "affine_fp32_cos_sim": 0.99999994,
+      "affine_bf16_rel_err": 0.002225,
+      "affine_bf16_cos_sim": 0.999997,
+      "naive_add_rel_err": 1.6949,
+      "naive_add_cos_sim": 0.5094,
+      "last_chunk_only_rel_err": 0.004,
+      "last_chunk_only_cos_sim": 1.0
+    },
+    "long_memory_heads": {
+      "affine_fp32_rel_err": 8.3e-07,
+      "affine_fp32_cos_sim": 1.0,
+      "affine_bf16_rel_err": 0.003742,
+      "affine_bf16_cos_sim": 0.999993,
+      "naive_add_rel_err": 0.3803,
+      "naive_add_cos_sim": 0.9735,
+      "last_chunk_only_rel_err": 0.797,
+      "last_chunk_only_cos_sim": 0.604
+    }
+  },
+  "test2_multilayer_drift": {
+    "n_layers": 4,
+    "chunks": "4 x 128 tokens + 32-token downstream query",
+    "results": [
+      {
+        "method": "naive_add_state",
+        "per_layer_state_cos": [
+          0.5721,
+          0.56056,
+          0.55916,
+          0.55572
+        ],
+        "per_layer_state_rel_err": [
+          1.8018,
+          1.89166,
+          1.84143,
+          1.7984
+        ],
+        "downstream_query_cos": 0.99996,
+        "downstream_query_rel_err": 0.0093
+      },
+      {
+        "method": "affine_bricks_0pct_recompute",
+        "per_layer_state_cos": [
+          0.99989,
+          0.99991,
+          0.99995,
+          0.99996
+        ],
+        "per_layer_state_rel_err": [
+          0.01508,
+          0.01378,
+          0.01023,
+          0.00893
+        ],
+        "downstream_query_cos": 1.0,
+        "downstream_query_rel_err": 6e-05
+      },
+      {
+        "method": "l0_exact_conv_plus_deep_affine",
+        "per_layer_state_cos": [
+          1.0,
+          0.99991,
+          0.99995,
+          0.99996
+        ],
+        "per_layer_state_rel_err": [
+          0.0,
+          0.01378,
+          0.01023,
+          0.00893
+        ],
+        "downstream_query_cos": 1.0,
+        "downstream_query_rel_err": 5e-05
+      }
+    ]
+  },
+  "test3_qwen4_scale": {
+    "scenario": "Full Qwen4-35B-A3B (30 DeltaNet + 10 QSA layers), 10 files x 2000 tok = 20000 tok",
+    "deltanet_30layers_10files_compose_ms": 1.109,
+    "qsa_10layers_20k_partial_rope_shift_ms": 0.3,
+    "total_gpu_brick_compose_ms": 1.409,
+    "per_2k_file_brick_fp16_mib": 105.35,
+    "per_2k_file_brick_q8_mib": 52.68,
+    "breakdown_q8_mib": {
+      "deltanet_30L_constant_size": 30.7,
+      "qsa_10L_per_2k_tokens": 21.97
+    },
+    "note": "DeltaNet brick size is O(1) \u2014 identical whether the chunk is 2k tokens (1 file) or 32k tokens (entire repo subsystem)!"
+  }
+}

@@ -1,0 +1,60 @@
+--- /mnt/weights/ai/unsloth/llama.cpp/src/llama-kv-cells.h	2026-12-05 01:33:16.776754932 -0500
++++ /mnt/weights/ai/kv_bricks/llama_exp/src/llama-kv-cells.h	2026-12-05 10:58:40.482392525 -0500
+@@ -568,7 +568,7 @@
+     // pos[i] = pos[i] + d
+     // sets "has_shift" to true
+     // note: call only if the cell is not empty
+-    bool pos_add(uint32_t i, llama_pos d) {
++    bool pos_add(uint32_t i, llama_pos d, bool shift_ext = false) {
+         assert(i < pos.size());
+         assert(pos[i] != -1);
+ 
+@@ -576,12 +576,17 @@
+ 
+         pos[i]   += d;
+         shift[i] += d;
++        if (shift_ext) {
++            ext[i].x += d;
++            ext[i].y += d;
++        }
+ 
+         has_shift = true;
+ 
+         if (pos[i] < 0) {
+             seq[i].reset();
+             pos[i] = -1;
++            ext[i].reset();
+             shift[i] = 0;
+ 
+             used.erase(i);
+--- /mnt/weights/ai/unsloth/llama.cpp/src/llama-kv-cache.cpp	2026-12-05 01:33:16.776283579 -0500
++++ /mnt/weights/ai/kv_bricks/llama_exp/src/llama-kv-cache.cpp	2026-12-05 11:09:01.050149940 -0500
+@@ -617,7 +617,9 @@
+     }
+ 
+     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+-    GGML_ASSERT(hparams.n_pos_per_embd() == 1 && "seq_add() is only supported for n_pos_per_embd() == 1");
++    GGML_ASSERT((hparams.n_pos_per_embd() == 1 || hparams.n_pos_per_embd() == 4) && "seq_add() is only supported for n_pos_per_embd() == 1 or 4 (uniform text shift)");
++
++    const bool shift_ext = hparams.n_pos_per_embd() > 1;
+ 
+     auto & cells = v_cells[seq_to_stream[seq_id]];
+     auto & head  = v_heads[seq_to_stream[seq_id]];
+@@ -647,7 +649,7 @@
+         }
+ 
+         if (cells.seq_has(i, seq_id)) {
+-            if (cells.pos_add(i, shift)) {
++            if (cells.pos_add(i, shift, shift_ext)) {
+                 if (new_head == cells.size()) {
+                     new_head = i;
+                 }
+@@ -1246,7 +1248,7 @@
+     if (model.arch == LLM_ARCH_STEP35) {
+         return false;
+     }
+-    if (hparams.n_pos_per_embd() > 1) {
++    if (hparams.n_pos_per_embd() > 1 && model.arch != LLM_ARCH_QWEN4EXP) {
+         return false;
+     }
+     return true;

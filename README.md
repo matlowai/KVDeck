@@ -1,0 +1,48 @@
+# KVLink
+
+**KVLink** is a dynamic linker and resident memory runtime for LLM KV caches. Instead of re-prefilling static or slowly changing contexts from scratch, KVLink compiles documents into pre-warmed **KVBricks (`.kvb`)** and links or hot-patches them directly into an inference backend's GPU KV memory in milliseconds.
+
+- **KVLink** — the engine / linker (mounts, relocates, and in-place hot-patches KV memory across inference backends).
+- **KVBricks (`.kvb`)** — the compact, warm-canonical `Q8_0` KV object modules (`14.10 KB/tok` on `Qwen4-35B-A3B`) compiled once and linked on demand.
+- **Backends** — backend-agnostic architecture; `llama.cpp` ([backends/llama_cpp/](backends/llama_cpp/)) is the first reference backend.
+
+---
+
+## Two-Architecture Split (Proven on `Qwen4-35B-A3B`)
+
+All benchmarks below were measured on `blackforge` (`RTX PRO 6000 96 GiB` Blackwell `sm_120a`, `Qwen4-35B-A3B UD-Q6_K_XL`, `Q8_0` KV = `14.10 KB/tok`). Full mechanistic reports and JSON receipts live in [docs/reports/](docs/reports/) and [experiments/results/](experiments/results/).
+
+| Mode | Best Use Case | Verified Accuracy | True Gold NLL (↓) | Wall Time (sync/link + TTFT) | Equiv. Prefill (e2e) | Status |
+| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
+| **Native Prefill** *(baseline)* | Anything | `18.4k`: `4/6` (+2 greedy loops)<br>`34.9k`: `12/12` BP (`23/24` file) | `0.1416` (`18.4k`)<br>`0.0146` (`35k` BP) | `1.77–1.84 s` (`18.4k`)<br>`3.31 s` (`34.9k`)<br>`14.0–14.9 s` (`117k`) | `7.8k–10.5k tok/s` | Baseline |
+| **1. KVLink Resident Patch**<br>*(Checkpointed In-Place Resident Repo, `newline_pad_256`)* | Live active codebases & workspaces (frequent in-place file edits) | **HELIOS-9 (`18.4k`, 45% rewritten):** **`6/6` (100%)**, `0` leaks<br>**HQ×Orithra (`117k`, 15 files):** **`24/24` file · `24/24` val · `23/24` strict**, `0` leaks<br>**+ `36.9 MiB` query-side LoRA:** **`14/14` (100%)** | **`0.1672`** (`1.18×` native on HELIOS-9) | `117k` 1-file edit: `383 + 31 ms`<br>`117k` 2-file edit: `1,523 + 31 ms`<br>`117k` warm query: `0 + 31 ms` | **`283k tok/s`** (1-file edit)<br>**`75k tok/s`** (2-file edit)<br>**`3.83M tok/s`** (warm query) | **GO (base model)**<br>*(Gate 1 LoRA-clear context isolation open)* |
+| **2. KVLink Modular Link**<br>*(Warm-Canonical Independent KVBricks, `512–6.8k` Resident Primer)* | Dynamic mix-and-match RAG, pre-cached dossiers & arbitrary document sets | **HELIOS-9 (`18.4k`, 0 cross-chunk prefill):** **`6/6` (100%)**, `0` leaks<br>**HQ×Orithra (`34.9k`, 8 overlapping Python files, reverse-OOD sci-fi primer):** `512` tok primer = **`8/12` strict (`9/12` file)**; `6.8k` + Path Binder = **`16/24` file, `22/24` val (92%)** | **`0.2181`** (`18.4k` vs `0.3268` cold)<br>**`0.0575`** (`35k` BP vs `0.2831` cold — **`5×` drop**) | `18.4k`: `41.4 + 33.4 ms`<br>`34.9k`: `71.7 + 42.1 ms`<br>*(Brick build: `11,017 tok/s`, `0 ms` primer re-decode)* | **`246k tok/s`** (`18.4k`, `24×`)<br>**`307k–348k tok/s`** (`34.9k`, `29–33×`) | **Viable for distinct docs / RAG** *(overlapping-code filename binding `16/24` trails Resident `24/24`)* |
+| **Cold Independent KVBricks** *(primer = 0)* | *(retired)* | `18.4k`: `3/6` · `34.9k`: `2/12` BP | `0.3268` (`18.4k`)<br>`0.2831` (`35k`) | `37–71 ms` + TTFT | `250k–335k tok/s` | **NO-GO (retired)** |
+
+---
+
+## Core Discoveries
+
+1. **The L35–L39 QSA Cold-Start Cliff:** On hybrid attention/SSM models like `Qwen4-35B-A3B` (`30` Gated DeltaNet layers + `10` QSA/Lightning Indexer layers with `75%` NoPE keys), extracting independent KVBricks from `pos ≈ 0` / cold `S ≈ 0` permanently stamps the NoPE dimensions with a cold-start attention-sink transient. `L39` indexer keys collapse to `cos = 0.496` (`CKA = 0.281`), breaking Lightning Indexer routing (`2–3/12` vs Gold `9/12`).
+2. **Warm-Canonical KVBrick Extraction (`O(brick)`):** Keeping a single neutral `512–6.8k`-token resident primer parked once in VRAM (`~95 MiB`), decoding each brick after it, and slicing off the primer lifts `L39` `idx_raw` cosine by `+0.173` (`0.496 → 0.669`) with zero training, cuts reverse-OOD `35k` NLL `5×` (`0.2831 → 0.0575`), and reaches `6/6` (100%) on HELIOS-9 at `246k eff tok/s`.
+3. **Checkpointed In-Place Resident Patch (`117k+` Tokens):** For live repos where exact file attribution across heavily overlapping code is mandatory, keeping the workspace resident in VRAM with `62.9 MiB` boundary DeltaNet `S[k]` checkpoints and `+256`-token contiguous `\n` slack slots allows in-place file re-decoding without shifting downstream RoPE positions (`24/24` file/val at `117k`, `0` shrunk-tail canary leaks, zero KV invalidation when hot-swapping query-side LoRAs).
+
+---
+
+## Repository Layout
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — KVLink modes, `.kvb` KVBrick contract, and backend adapter interface.
+- [docs/reports/PHASE45_RESIDENT_REPO_REPORT.md](docs/reports/PHASE45_RESIDENT_REPO_REPORT.md) — Phase 4.5A–4.5H fresh-eyes audit, Mythos 5.2 production gates, and `117k` Checkpointed Resident Repo breakthrough.
+- [docs/reports/WARM_CANONICAL_PLATO_REPORT.md](docs/reports/WARM_CANONICAL_PLATO_REPORT.md) — HELIOS-9 4-chunk radical rewrite showdown, 10-layer OOD QSA geometry X-Ray, Plato's Key test, and Warm-Canonical KVBricks revival.
+- [backends/llama_cpp/](backends/llama_cpp/) — Reference `llama.cpp` backend patch, engine implementation, benchmark drivers, and Phase 3/4 legacy snapshots.
+- [experiments/python/](experiments/python/) — Phase 1–2 prototypes (Pre-RoPE, DeltaNet Monoid SegTree, Hot-Suffix), HELIOS-9 dossier generator, and Plato's Key OOD fitter.
+- [experiments/results/](experiments/results/) — Raw JSON telemetry and verification receipts across every campaign stage.
+
+---
+
+## Immediate Roadmap
+
+1. **Close Gate 1 (`cleared_lora` sync isolation):** Run Resident Patch sync on an isolated base-only context so query-side hot-swapped LoRAs achieve `KL = 0.000000` on sync.
+2. **CodeBench / SWE-bench Validation:** Measure KVLink Resident Patch and Warm-Canonical KVBricks on real multi-file coding benchmarks (in progress).
+3. **`primer = 512` + Path Binder Sweep:** Pair the shorter `512`-token warm primer (which beat `6.8k` on off-domain attribution without a binder) with a leak-free Path Binder on `code35k`.
+4. **HTTP Daemon Endpoints (`kvlink-llama`):** Expose `/kvlink/sync`, `/kvlink/query`, `/kvlink/brick/build`, and `/kvlink/brick/mount` cleanly inside `llama-server`.

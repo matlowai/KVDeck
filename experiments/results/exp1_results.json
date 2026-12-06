@@ -1,0 +1,761 @@
+{
+  "model": "Meta-Llama-3-8B-Instruct (BF16, Blackwell RTX PRO 6000 Max-Q)",
+  "brick_stats": {
+    "download_qwen4.py": {
+      "n_tokens": 338,
+      "prefill_ms": 76.52,
+      "nvme_mb": 42.27,
+      "kb_per_tok": 128.06,
+      "save_ms": 21.1,
+      "load_ms": 23.3
+    },
+    "safety_gate.py": {
+      "n_tokens": 669,
+      "prefill_ms": 120.56,
+      "nvme_mb": 83.65,
+      "kb_per_tok": 128.04,
+      "save_ms": 37.7,
+      "load_ms": 45.3
+    },
+    "overnight_status.py": {
+      "n_tokens": 1023,
+      "prefill_ms": 171.04,
+      "nvme_mb": 127.9,
+      "kb_per_tok": 128.03,
+      "save_ms": 87.2,
+      "load_ms": 64.9
+    },
+    "overnight_watchdog.py": {
+      "n_tokens": 2017,
+      "prefill_ms": 320.95,
+      "nvme_mb": 252.16,
+      "kb_per_tok": 128.02,
+      "save_ms": 152.4,
+      "load_ms": 120.2
+    },
+    "overnight_runner.py": {
+      "n_tokens": 3195,
+      "prefill_ms": 485.4,
+      "nvme_mb": 399.42,
+      "kb_per_tok": 128.01,
+      "save_ms": 298.2,
+      "load_ms": 177.7
+    }
+  },
+  "summary": {
+    "gold_full_prefill": {
+      "accuracy": 0.75,
+      "correct": 6,
+      "total": 8,
+      "cross_file_acc": 0.75,
+      "top1_match_rate": 1.0,
+      "median_kl": 0.0,
+      "mean_kl": 0.0,
+      "median_compose_ms": 569.7,
+      "median_ttft_ms": 609.8,
+      "ttft_speedup_vs_gold": 1.0
+    },
+    "naive_post_rope": {
+      "accuracy": 0.5,
+      "correct": 4,
+      "total": 8,
+      "cross_file_acc": 0.5,
+      "top1_match_rate": 0.75,
+      "median_kl": 0.1411,
+      "mean_kl": 0.1278,
+      "median_compose_ms": 60.9,
+      "median_ttft_ms": 97.8,
+      "ttft_speedup_vs_gold": 6.24
+    },
+    "prerope_0pct": {
+      "accuracy": 0.375,
+      "correct": 3,
+      "total": 8,
+      "cross_file_acc": 0.25,
+      "top1_match_rate": 0.75,
+      "median_kl": 0.0785,
+      "mean_kl": 0.1067,
+      "median_compose_ms": 63.3,
+      "median_ttft_ms": 99.7,
+      "ttft_speedup_vs_gold": 6.12
+    },
+    "cacheblend_5pct": {
+      "accuracy": 0.625,
+      "correct": 5,
+      "total": 8,
+      "cross_file_acc": 0.75,
+      "top1_match_rate": 0.875,
+      "median_kl": 0.0602,
+      "mean_kl": 0.0654,
+      "median_compose_ms": 146.4,
+      "median_ttft_ms": 182.9,
+      "ttft_speedup_vs_gold": 3.33
+    },
+    "cacheblend_15pct": {
+      "accuracy": 0.625,
+      "correct": 5,
+      "total": 8,
+      "cross_file_acc": 0.75,
+      "top1_match_rate": 0.875,
+      "median_kl": 0.0475,
+      "mean_kl": 0.0541,
+      "median_compose_ms": 212.0,
+      "median_ttft_ms": 248.9,
+      "ttft_speedup_vs_gold": 2.45
+    },
+    "cacheblend_25pct": {
+      "accuracy": 0.75,
+      "correct": 6,
+      "total": 8,
+      "cross_file_acc": 0.75,
+      "top1_match_rate": 1.0,
+      "median_kl": 0.035,
+      "mean_kl": 0.039,
+      "median_compose_ms": 291.9,
+      "median_ttft_ms": 328.6,
+      "ttft_speedup_vs_gold": 1.86
+    }
+  },
+  "per_qa": [
+    {
+      "id": "qa_gpu_temp_crit",
+      "kind": "single_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "overnight_runner.py",
+        "download_qwen4.py",
+        "overnight_watchdog.py",
+        "safety_gate.py",
+        "overnight_status.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": true,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 569.0,
+          "query_ms": 62.2,
+          "ttft_ms": 631.1,
+          "answer": "In the `overnight_watchdog.py` file, the exact temperature threshold for GPU_TEMP_CRIT_C is 88.0 degrees Celsius.",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": true,
+          "kl_vs_gold": 0.2382,
+          "top1_match": false,
+          "compose_ms": 60.8,
+          "query_ms": 36.4,
+          "ttft_ms": 97.2,
+          "answer": "According to the code, GPU_TEMP_CRIT_C is set to 88.0, which is the critical temperature threshold for the GPU.",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": true,
+          "kl_vs_gold": 0.2628,
+          "top1_match": false,
+          "compose_ms": 62.9,
+          "query_ms": 36.4,
+          "ttft_ms": 99.4,
+          "answer": "The exact temperature threshold for GPU_TEMP_CRIT_C is 88.0 degrees Celsius.",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": true,
+          "kl_vs_gold": 0.04,
+          "top1_match": true,
+          "compose_ms": 256.2,
+          "query_ms": 37.2,
+          "ttft_ms": 293.4,
+          "answer": "In the `overnight_watchdog.py` file, the exact temperature threshold for GPU temperature is `GPU_TEMP_CRIT_C = 88.0`, which is set to 88 degrees Celsius.",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0249,
+          "top1_match": true,
+          "compose_ms": 210.1,
+          "query_ms": 36.7,
+          "ttft_ms": 246.7,
+          "answer": "In the `overnight_watchdog.py` file, the exact temperature threshold for GPU temperature is `GPU_TEMP_CRIT_C = 88.0`, which is set to 88 degrees Celsius.",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": true,
+          "kl_vs_gold": 0.019,
+          "top1_match": true,
+          "compose_ms": 292.1,
+          "query_ms": 36.9,
+          "ttft_ms": 329.0,
+          "answer": "In the `overnight_watchdog.py` file, the exact temperature threshold for GPU temperature is `GPU_TEMP_CRIT_C = 88.0`, which is set to 88 degrees Celsius.",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    },
+    {
+      "id": "qa_default_pattern",
+      "kind": "single_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "overnight_status.py",
+        "overnight_watchdog.py",
+        "download_qwen4.py",
+        "overnight_runner.py",
+        "safety_gate.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": true,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 577.8,
+          "query_ms": 36.6,
+          "ttft_ms": 614.4,
+          "answer": "In download_qwen4.py, the default --pattern argument is \"UD-Q4_K_XL/*\" and the default --repo is \"unsloth/Qwen4-35B-A3B-GGUF\".",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": true,
+          "kl_vs_gold": 0.2033,
+          "top1_match": false,
+          "compose_ms": 61.0,
+          "query_ms": 36.8,
+          "ttft_ms": 97.8,
+          "answer": "The default `--pattern` argument is `UD-Q4_K_XL/*` and the default `--repo` is `unsloth/Qwen4-35B-A3B-GGUF`.",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": false,
+          "kl_vs_gold": 0.1553,
+          "top1_match": false,
+          "compose_ms": 63.0,
+          "query_ms": 36.7,
+          "ttft_ms": 99.7,
+          "answer": "The default --pattern argument is not specified in the code, but it is expected to be a glob pattern to match the task IDs in the queue. The default value is se",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0602,
+          "top1_match": true,
+          "compose_ms": 147.2,
+          "query_ms": 36.8,
+          "ttft_ms": 184.1,
+          "answer": "In `download_qwen4.py`, the default `--pattern` argument is `\"UD-Q4_K_XL/*\"`, and the default `--repo` is `\"unsloth/Qwen4-35B-A3B-GG",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0877,
+          "top1_match": true,
+          "compose_ms": 212.3,
+          "query_ms": 37.2,
+          "ttft_ms": 249.5,
+          "answer": "In `download_qwen4.py`, the default `--pattern` argument is not explicitly set. However, the code assumes that the `--pattern` argument is provided, and if not,",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0297,
+          "top1_match": true,
+          "compose_ms": 291.9,
+          "query_ms": 36.7,
+          "ttft_ms": 328.6,
+          "answer": "In `download_qwen4.py`, the default `--pattern` argument is `UD-Q4_K_XL/*`, and the default `--repo` is `unsloth/Qwen4-35B-A3B-GGUF",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    },
+    {
+      "id": "qa_banned_vault",
+      "kind": "single_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "safety_gate.py",
+        "overnight_status.py",
+        "overnight_runner.py",
+        "download_qwen4.py",
+        "overnight_watchdog.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": true,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 572.7,
+          "query_ms": 37.1,
+          "ttft_ms": 609.8,
+          "answer": "The file that defines BANNED_PATTERNS is `overnight_runner.py`.\n\nIn the `BANNED_PATTERNS` list, the exact path under `/mnt` that is banned is `/mnt/vault`.",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": false,
+          "kl_vs_gold": 0.0923,
+          "top1_match": true,
+          "compose_ms": 61.1,
+          "query_ms": 36.7,
+          "ttft_ms": 97.8,
+          "answer": "The file that defines `BANNED_PATTERNS` is `overnight_watchdog.py`. The exact path `/mnt/vault` is banned in the `BANNED_PATTERNS` list.",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0292,
+          "top1_match": true,
+          "compose_ms": 63.2,
+          "query_ms": 36.7,
+          "ttft_ms": 99.8,
+          "answer": "The file that defines `BANNED_PATTERNS` is `overnight_watchdog.py`. The path `/mnt/vault` is banned in `BANNED_PATTERNS` as a string pattern.",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0133,
+          "top1_match": true,
+          "compose_ms": 146.4,
+          "query_ms": 36.5,
+          "ttft_ms": 182.9,
+          "answer": "The file that defines `BANNED_PATTERNS` is `safety_gate.py`.\n\nIn `BANNED_PATTERNS`, the exact path under `/mnt` that is banned is `/mnt/vault`.",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0126,
+          "top1_match": true,
+          "compose_ms": 213.4,
+          "query_ms": 36.7,
+          "ttft_ms": 250.1,
+          "answer": "The file that defines `BANNED_PATTERNS` is `safety_gate.py`.\n\nIn `BANNED_PATTERNS`, the exact path under `/mnt` that is banned is `/mnt/vault`.",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0089,
+          "top1_match": true,
+          "compose_ms": 289.3,
+          "query_ms": 36.8,
+          "ttft_ms": 326.1,
+          "answer": "The file that defines BANNED_PATTERNS is `safety_gate.py`.\n\nIn the `BANNED_PATTERNS` list, the exact path under `/mnt` that is banned is `/mnt/vault`.",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    },
+    {
+      "id": "qa_watchdog_signals",
+      "kind": "single_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "overnight_status.py",
+        "download_qwen4.py",
+        "overnight_runner.py",
+        "safety_gate.py",
+        "overnight_watchdog.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": false,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 548.1,
+          "query_ms": 34.7,
+          "ttft_ms": 582.8,
+          "answer": "In the `terminate_lease_process` function in `overnight_watchdog.py`, the following code is executed:\n\n```\nos.kill(pid, signal.SIGTERM)\ntime.sleep(3)\nif slot_br",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": false,
+          "kl_vs_gold": 0.1581,
+          "top1_match": true,
+          "compose_ms": 60.5,
+          "query_ms": 37.0,
+          "ttft_ms": 97.5,
+          "answer": "In the `terminate_lease_process` function in `overnight_watchdog.py`, the following code is used to send a signal to the process:\n\n```\ntry:\n    os.kill(pid, sig",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0777,
+          "top1_match": true,
+          "compose_ms": 63.7,
+          "query_ms": 37.6,
+          "ttft_ms": 101.3,
+          "answer": "In the `terminate_lease_process` function, the `terminate_lease_process` function sends the `SIGTERM` signal to the process first. If the process does not exit ",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0501,
+          "top1_match": true,
+          "compose_ms": 143.9,
+          "query_ms": 33.5,
+          "ttft_ms": 177.4,
+          "answer": "In the `terminate_lease_process` function, the signal sent first is `SIGTERM`. If the process does not terminate after 3 seconds, the fallback signal `SIGKILL` ",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0401,
+          "top1_match": true,
+          "compose_ms": 212.9,
+          "query_ms": 37.1,
+          "ttft_ms": 250.0,
+          "answer": "In the `terminate_lease_process` function, the signal sent first is `SIGTERM`. If the process does not terminate after 3 seconds, the fallback signal `SIGKILL` ",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": true,
+          "kl_vs_gold": 0.035,
+          "top1_match": true,
+          "compose_ms": 272.3,
+          "query_ms": 34.3,
+          "ttft_ms": 306.6,
+          "answer": "In the `terminate_lease_process` function, the signal sent first is `SIGTERM`. If the process does not terminate after 3 seconds, the fallback signal `SIGKILL` ",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    },
+    {
+      "id": "qa_cross_oom_score",
+      "kind": "cross_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "overnight_watchdog.py",
+        "overnight_status.py",
+        "safety_gate.py",
+        "download_qwen4.py",
+        "overnight_runner.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": true,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 566.4,
+          "query_ms": 38.0,
+          "ttft_ms": 604.4,
+          "answer": "In the `overnight_runner.py` file, when wrapping a task with systemd-run and choom, the following values are passed:\n\n* `choom -n 900`: The numeric score passed",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": true,
+          "kl_vs_gold": 0.0784,
+          "top1_match": true,
+          "compose_ms": 60.1,
+          "query_ms": 36.2,
+          "ttft_ms": 96.3,
+          "answer": "In the `overnight_runner.py` script, when wrapping a task with `systemd-run` and `choom`, the following values are passed:\n\n* `choom -n 900`: The numeric score ",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0634,
+          "top1_match": true,
+          "compose_ms": 61.8,
+          "query_ms": 34.7,
+          "ttft_ms": 96.5,
+          "answer": "In the `build_exec_cmd` function, when wrapping a task with systemd-run and choom, the following command is constructed:\n```\nrun_cmd = prefix + exec_cmd\n```\nThe",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0511,
+          "top1_match": true,
+          "compose_ms": 145.4,
+          "query_ms": 35.9,
+          "ttft_ms": 181.3,
+          "answer": "In the `overnight_runner.py` file, when wrapping a task with `systemd-run` and `choom`, the following values are passed:\n\n* `choom -n 900`: The numeric score pa",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0475,
+          "top1_match": true,
+          "compose_ms": 209.8,
+          "query_ms": 36.9,
+          "ttft_ms": 246.7,
+          "answer": "In the `overnight_runner.py` file, when wrapping a task with `systemd-run` and `choom`, the following values are passed:\n\n* `choom -n 900`: The numeric score pa",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0359,
+          "top1_match": true,
+          "compose_ms": 293.9,
+          "query_ms": 37.2,
+          "ttft_ms": 331.0,
+          "answer": "In the `overnight_runner.py` file, when wrapping a task with `systemd-run` and `choom`, the following values are passed:\n\n* `choom -n 900`: The numeric score pa",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    },
+    {
+      "id": "qa_cross_queue_and_digest",
+      "kind": "cross_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "download_qwen4.py",
+        "overnight_runner.py",
+        "safety_gate.py",
+        "overnight_watchdog.py",
+        "overnight_status.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": true,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 569.7,
+          "query_ms": 37.0,
+          "ttft_ms": 606.7,
+          "answer": "According to the provided code, `overnight_runner.py` writes its runner heartbeat summary to `state/overnight_runner_state.json`.\n\nThe script that reads `RUNNER",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": false,
+          "kl_vs_gold": 0.0687,
+          "top1_match": true,
+          "compose_ms": 60.9,
+          "query_ms": 37.1,
+          "ttft_ms": 98.0,
+          "answer": "According to the code, the `overnight_runner.py` script writes its runner heartbeat summary to a JSON file named `overnight_watchdog.json` in the `state` direct",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0785,
+          "top1_match": true,
+          "compose_ms": 63.5,
+          "query_ms": 35.1,
+          "ttft_ms": 98.6,
+          "answer": "According to the code, the `overnight_runner.py` script writes its runner heartbeat summary to a file named `state/overnight_watchdog.json`. This file is writte",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": true,
+          "kl_vs_gold": 0.1767,
+          "top1_match": false,
+          "compose_ms": 145.2,
+          "query_ms": 35.9,
+          "ttft_ms": 181.1,
+          "answer": "The script `overnight_runner.py` writes its runner heartbeat summary to `state/overnight_runner_state.json`.\n\nThe script `overnight_status.py` reads `RUNNER_STA",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": true,
+          "kl_vs_gold": 0.1395,
+          "top1_match": false,
+          "compose_ms": 211.9,
+          "query_ms": 36.9,
+          "ttft_ms": 248.9,
+          "answer": "The script `overnight_runner.py` writes its runner heartbeat summary to `state/overnight_runner_state.json`.\n\nThe script `overnight_status.py` reads `RUNNER_STA",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": true,
+          "kl_vs_gold": 0.1167,
+          "top1_match": true,
+          "compose_ms": 291.6,
+          "query_ms": 36.5,
+          "ttft_ms": 328.1,
+          "answer": "According to the code, `overnight_runner.py` writes its runner heartbeat summary to `state/overnight_runner_state.json`.\n\nThe script that reads `RUNNER_STATE` t",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    },
+    {
+      "id": "qa_cross_watchdog_and_runner",
+      "kind": "cross_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "safety_gate.py",
+        "overnight_watchdog.py",
+        "download_qwen4.py",
+        "overnight_status.py",
+        "overnight_runner.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": false,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 584.1,
+          "query_ms": 38.1,
+          "ttft_ms": 622.3,
+          "answer": "In `overnight_runner.py`, the status string \"critical\" from `overnight_watchdog.run_once` prevents admitting new pending tasks.\n\nIn `overnight_watchdog.py`, the",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": false,
+          "kl_vs_gold": 0.0421,
+          "top1_match": true,
+          "compose_ms": 59.5,
+          "query_ms": 34.3,
+          "ttft_ms": 93.8,
+          "answer": "In the `overnight_runner.py` file, the status string that prevents admitting new pending tasks is \"critical\".\n\nIn the `overnight_watchdog.py` file, the EMERGENC",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0632,
+          "top1_match": true,
+          "compose_ms": 63.3,
+          "query_ms": 39.9,
+          "ttft_ms": 103.2,
+          "answer": "In the `overnight_runner.py` script, the `run_once` function from `overnight_watchdog` module returns a dictionary with a \"status\" key. If the value of this key",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0654,
+          "top1_match": true,
+          "compose_ms": 152.7,
+          "query_ms": 38.5,
+          "ttft_ms": 191.2,
+          "answer": "In `overnight_runner.py`, the status string from `overnight_watchdog.run_once` that prevents admitting new pending tasks is \"critical\".\n\nIn `overnight_watchdog.",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0505,
+          "top1_match": true,
+          "compose_ms": 210.3,
+          "query_ms": 37.1,
+          "ttft_ms": 247.4,
+          "answer": "In `overnight_runner.py`, the status string from `overnight_watchdog.run_once` that prevents admitting new pending tasks is \"critical\".\n\nIn `overnight_watchdog.",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": false,
+          "kl_vs_gold": 0.0454,
+          "top1_match": true,
+          "compose_ms": 296.5,
+          "query_ms": 37.7,
+          "ttft_ms": 334.2,
+          "answer": "In `overnight_runner.py`, the `wd` dictionary returned by `overnight_watchdog.run_once()` is checked for its \"status\" key. If the status is \"critical\", no new p",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    },
+    {
+      "id": "qa_cross_safety_and_runner",
+      "kind": "cross_file",
+      "ctx_tokens": 7285,
+      "order": [
+        "overnight_runner.py",
+        "overnight_watchdog.py",
+        "overnight_status.py",
+        "download_qwen4.py",
+        "safety_gate.py"
+      ],
+      "methods": {
+        "gold_full_prefill": {
+          "correct": true,
+          "kl_vs_gold": 0.0,
+          "top1_match": true,
+          "compose_ms": 545.2,
+          "query_ms": 37.2,
+          "ttft_ms": 582.4,
+          "answer": "The two-word git command that both files ban is \"git worktree\".",
+          "recomputed_pct": 100.0
+        },
+        "naive_post_rope": {
+          "correct": true,
+          "kl_vs_gold": 0.1411,
+          "top1_match": true,
+          "compose_ms": 61.1,
+          "query_ms": 36.8,
+          "ttft_ms": 97.9,
+          "answer": "The two files, `safety_gate.py` and `overnight_runner.py`, both block the `git push` and `git worktree` commands.",
+          "recomputed_pct": 0.0
+        },
+        "prerope_0pct": {
+          "correct": true,
+          "kl_vs_gold": 0.1235,
+          "top1_match": true,
+          "compose_ms": 63.3,
+          "query_ms": 36.3,
+          "ttft_ms": 99.6,
+          "answer": "The two files ban the `git worktree` command.",
+          "recomputed_pct": 0.0
+        },
+        "cacheblend_5pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0667,
+          "top1_match": true,
+          "compose_ms": 145.8,
+          "query_ms": 35.5,
+          "ttft_ms": 181.3,
+          "answer": "The two-word git command that both files ban is \"git worktree\".",
+          "recomputed_tokens": 362,
+          "total_tokens": 7285,
+          "recomputed_pct": 4.97
+        },
+        "cacheblend_15pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0304,
+          "top1_match": true,
+          "compose_ms": 212.0,
+          "query_ms": 36.6,
+          "ttft_ms": 248.6,
+          "answer": "The two-word git command that both files ban is \"git worktree\".",
+          "recomputed_tokens": 1086,
+          "total_tokens": 7285,
+          "recomputed_pct": 14.91
+        },
+        "cacheblend_25pct": {
+          "correct": true,
+          "kl_vs_gold": 0.0215,
+          "top1_match": true,
+          "compose_ms": 289.2,
+          "query_ms": 36.9,
+          "ttft_ms": 326.1,
+          "answer": "The two-word git command that both files ban is \"git worktree\".",
+          "recomputed_tokens": 1810,
+          "total_tokens": 7285,
+          "recomputed_pct": 24.85
+        }
+      }
+    }
+  ]
+}

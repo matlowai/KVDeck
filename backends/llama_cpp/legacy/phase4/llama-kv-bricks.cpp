@@ -1,0 +1,1018 @@
+#include "llama.h"
+#include "llama-context.h"
+#include "llama-kv-cache.h"
+#include "llama-memory-hybrid-idx.h"
+#include "llama-memory-recurrent.h"
+#include "llama-model.h"
+#include "llama-impl.h"
+
+#include "ggml-backend.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using steady_clock = std::chrono::steady_clock;
+
+static double ms_since(steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
+}
+
+static inline uint16_t f32_to_bf16(float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    // round to nearest even
+    uint32_t lsb = (u >> 16) & 1u;
+    u += 0x7FFFu + lsb;
+    return (uint16_t) (u >> 16);
+}
+
+static inline float bf16_to_f32(uint16_t h) {
+    uint32_t u = ((uint32_t) h) << 16;
+    float f = 0.0f;
+    std::memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+template <typename Fn>
+static void parallel_for(int64_t n, int n_threads, Fn && fn) {
+    if (n <= 0) {
+        return;
+    }
+    int nt = std::min<int>((int) n, std::max(1, n_threads));
+    if (nt <= 1) {
+        for (int64_t i = 0; i < n; ++i) {
+            fn(i);
+        }
+        return;
+    }
+    std::atomic<int64_t> next{0};
+    std::vector<std::thread> workers;
+    workers.reserve(nt);
+    for (int t = 0; t < nt; ++t) {
+        workers.emplace_back([&]() {
+            while (true) {
+                int64_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= n) {
+                    break;
+                }
+                fn(i);
+            }
+        });
+    }
+    for (auto & w : workers) {
+        w.join();
+    }
+}
+
+static int default_brick_threads() {
+    unsigned hc = std::thread::hardware_concurrency();
+    if (hc == 0) {
+        return 16;
+    }
+    return (int) std::min<unsigned>(hc, 32u);
+}
+
+} // namespace
+
+struct llama_kv_brick {
+    uint32_t n_tokens = 0;
+    std::vector<llama_token> tokens;
+
+    // QSA Attention KV cache per layer
+    std::vector<uint32_t> attn_layer_ids;
+    std::vector<int32_t>  attn_k_type;
+    std::vector<int32_t>  attn_v_type;
+    std::vector<uint64_t> attn_k_row_bytes;
+    std::vector<uint64_t> attn_v_row_bytes;
+    std::vector<std::vector<uint8_t>> attn_k;
+    std::vector<std::vector<uint8_t>> attn_v;
+
+    // QSA Indexer raw KV cache per layer
+    std::vector<uint32_t> idx_layer_ids;
+    std::vector<int32_t>  idx_k_type;
+    std::vector<uint64_t> idx_k_row_bytes;
+    std::vector<std::vector<uint8_t>> idx_k;
+
+    // Gated DeltaNet recurrent state (B_C) + exact affine transition operator (A_C) + conv tails
+    uint32_t s_dim = 0;   // 128
+    uint32_t h_v   = 0;   // 32
+    uint32_t h_k   = 0;   // 16
+    bool     has_affine_a = false;
+
+    std::vector<uint32_t> recr_layer_ids;
+    std::vector<std::vector<float>>   recr_b; // [H_v * S * S] (same layout as s_l: M[col][i] = S[i][col])
+    std::vector<std::vector<float>>   recr_a; // [H_v * S * S] row-major A[i][j] so S_out[i,col] = sum_j A[i,j]*S_in[j,col] + B[i,col]
+    std::vector<std::vector<uint8_t>> recr_r; // conv1d tail row per recurrent layer
+
+    // PLE conv tail (e.g. blk.1)
+    std::vector<uint32_t> ple_layer_ids;
+    std::vector<std::vector<uint8_t>> ple_p;
+};
+
+struct llama_kv_brick_recorder {
+    llama_kv_brick * brick = nullptr;
+    std::vector<int32_t> il_to_recr_idx;
+    uint32_t cursor = 0;
+    double   affine_a_ms = 0.0;
+    int      n_threads = 32;
+    bool     error = false;
+};
+
+static bool brick_eval_cb(ggml_tensor * t, bool ask, void * user_data) {
+    if (ask) {
+        return t->op == GGML_OP_GATED_DELTA_NET;
+    }
+
+    auto * rec = static_cast<llama_kv_brick_recorder *>(user_data);
+    if (!rec || !rec->brick || rec->error) {
+        return true;
+    }
+
+    const auto t0 = steady_clock::now();
+
+    const ggml_tensor * tk = t->src[1];
+    const ggml_tensor * tg = t->src[3];
+    const ggml_tensor * tb = t->src[4];
+    const ggml_tensor * ts = t->src[5];
+
+    if (!tk || !tg || !tb) {
+        rec->error = true;
+        return true;
+    }
+
+    int32_t recr_idx = -1;
+    if (ts && std::strncmp(ts->name, "state_predelta-", 15) == 0) {
+        int32_t il = std::atoi(ts->name + 15);
+        if (il >= 0 && (size_t) il < rec->il_to_recr_idx.size()) {
+            recr_idx = rec->il_to_recr_idx[il];
+        }
+    }
+    if (recr_idx < 0) {
+        recr_idx = (int32_t) (rec->cursor % rec->brick->recr_layer_ids.size());
+    }
+    rec->cursor++;
+
+    const int64_t S   = tk->ne[0];
+    const int64_t H_k = tk->ne[1];
+    const int64_t T   = tk->ne[2];
+    const int64_t H_v = tg->ne[1];
+
+    if (S != (int64_t) rec->brick->s_dim || H_k != (int64_t) rec->brick->h_k || H_v != (int64_t) rec->brick->h_v || tg->ne[0] != 1) {
+        LLAMA_LOG_ERROR("%s: unexpected GDN shapes S=%lld H_k=%lld H_v=%lld g0=%lld\n",
+                __func__, (long long) S, (long long) H_k, (long long) H_v, (long long) tg->ne[0]);
+        rec->error = true;
+        return true;
+    }
+
+    // Copy k, g, b from device to host
+    std::vector<uint8_t> k_buf(ggml_nbytes(tk));
+    std::vector<uint8_t> g_buf(ggml_nbytes(tg));
+    std::vector<uint8_t> b_buf(ggml_nbytes(tb));
+
+    ggml_backend_tensor_get(tk, k_buf.data(), 0, k_buf.size());
+    ggml_backend_tensor_get(tg, g_buf.data(), 0, g_buf.size());
+    ggml_backend_tensor_get(tb, b_buf.data(), 0, b_buf.size());
+
+    const size_t k_nb1 = tk->nb[1];
+    const size_t k_nb2 = tk->nb[2];
+    const size_t g_nb1 = tg->nb[1];
+    const size_t g_nb2 = tg->nb[2];
+    const size_t b_nb1 = tb->nb[1];
+    const size_t b_nb2 = tb->nb[2];
+
+    float * A_layer = rec->brick->recr_a[recr_idx].data();
+
+    parallel_for(H_v, rec->n_threads, [&](int64_t h) {
+        const int64_t kh = h % H_k; // exact match to gated_delta_net.cu: fastmodulo(h_idx, neqk1_magic)
+        float * A = A_layer + h * S * S;
+        std::vector<float> w(S, 0.0f);
+
+        for (int64_t ti = 0; ti < T; ++ti) {
+            const float * k_t = reinterpret_cast<const float *>(k_buf.data() + ti * k_nb2 + kh * k_nb1);
+            const float   g_raw = *reinterpret_cast<const float *>(g_buf.data() + ti * g_nb2 + h * g_nb1);
+            const float   beta  = *reinterpret_cast<const float *>(b_buf.data() + ti * b_nb2 + h * b_nb1);
+            const float   g_val = std::exp(g_raw);
+
+            // w[j] = sum_i k[i] * A[i, j]
+            std::fill(w.begin(), w.end(), 0.0f);
+            for (int64_t i = 0; i < S; ++i) {
+                const float ki = k_t[i];
+                const float * Ai = A + i * S;
+                for (int64_t j = 0; j < S; ++j) {
+                    w[j] += ki * Ai[j];
+                }
+            }
+
+            // A[i, j] = g_val * (A[i, j] - (beta * k[i]) * w[j])
+            for (int64_t i = 0; i < S; ++i) {
+                const float bk = beta * k_t[i];
+                float * Ai = A + i * S;
+                for (int64_t j = 0; j < S; ++j) {
+                    Ai[j] = g_val * (Ai[j] - bk * w[j]);
+                }
+            }
+        }
+    });
+
+    rec->affine_a_ms += ms_since(t0);
+    return true;
+}
+
+struct llama_kv_brick_ops {
+    static llama_memory_hybrid_idx * get_hybrid_idx(llama_context * ctx) {
+        return dynamic_cast<llama_memory_hybrid_idx *>(ctx->get_memory());
+    }
+
+    static llama_kv_brick * extract(
+            llama_context * ctx,
+            const llama_token * tokens,
+            int32_t n_tokens,
+            bool compute_affine_a,
+            llama_kv_brick_extract_stats * out_stats) {
+        if (!ctx || !tokens || n_tokens <= 0) {
+            return nullptr;
+        }
+        auto * mem = get_hybrid_idx(ctx);
+        if (!mem) {
+            LLAMA_LOG_ERROR("%s: context memory is not llama_memory_hybrid_idx\n", __func__);
+            return nullptr;
+        }
+
+        auto * mem_attn = mem->get_mem_attn();
+        auto * mem_idx  = mem->get_mem_idx();
+        auto * mem_recr = mem->get_mem_recr();
+
+        if (!mem_attn || !mem_recr) {
+            LLAMA_LOG_ERROR("%s: missing attn or recr cache\n", __func__);
+            return nullptr;
+        }
+
+        const auto & hparams = ctx->model.hparams;
+
+        auto * brick = new llama_kv_brick();
+        brick->n_tokens = (uint32_t) n_tokens;
+        brick->tokens.assign(tokens, tokens + n_tokens);
+        brick->s_dim = hparams.ssm_d_state;
+        brick->h_v   = hparams.ssm_dt_rank;
+        brick->h_k   = hparams.ssm_n_group;
+        brick->has_affine_a = compute_affine_a;
+
+        const uint32_t n_layer = hparams.n_layer();
+        llama_kv_brick_recorder rec;
+        rec.brick = brick;
+        rec.n_threads = default_brick_threads();
+        rec.il_to_recr_idx.assign(n_layer, -1);
+
+        for (uint32_t il = 0; il < n_layer; ++il) {
+            if (mem_recr->s_l[il] != nullptr) {
+                rec.il_to_recr_idx[il] = (int32_t) brick->recr_layer_ids.size();
+                brick->recr_layer_ids.push_back(il);
+            }
+            if (mem_recr->p_l[il] != nullptr) {
+                brick->ple_layer_ids.push_back(il);
+            }
+        }
+
+        const size_t n_recr = brick->recr_layer_ids.size();
+        const size_t mat_floats = (size_t) brick->h_v * brick->s_dim * brick->s_dim;
+        brick->recr_b.resize(n_recr);
+        brick->recr_r.resize(n_recr);
+        brick->ple_p.resize(brick->ple_layer_ids.size());
+
+        if (compute_affine_a) {
+            brick->recr_a.resize(n_recr);
+            for (size_t m = 0; m < n_recr; ++m) {
+                brick->recr_a[m].assign(mat_floats, 0.0f);
+                for (uint32_t h = 0; h < brick->h_v; ++h) {
+                    float * A = brick->recr_a[m].data() + (size_t) h * brick->s_dim * brick->s_dim;
+                    for (uint32_t i = 0; i < brick->s_dim; ++i) {
+                        A[i * brick->s_dim + i] = 1.0f;
+                    }
+                }
+            }
+        }
+
+        // Clear memory cleanly
+        mem->clear(true);
+
+        // Save and optionally install cb_eval
+        auto prev_cb      = ctx->cparams.cb_eval;
+        auto prev_cb_ud   = ctx->cparams.cb_eval_user_data;
+        if (compute_affine_a) {
+            ctx->cparams.cb_eval           = brick_eval_cb;
+            ctx->cparams.cb_eval_user_data = &rec;
+            ctx->gf_res_prev_active        = nullptr;
+            ggml_backend_sched_set_eval_callback(ctx->sched.get(), brick_eval_cb, &rec);
+        }
+
+        const auto t_dec0 = steady_clock::now();
+        const int32_t n_batch = (int32_t) ctx->n_batch();
+        llama_batch batch = llama_batch_init(n_batch, 0, 1);
+
+        int32_t pos = 0;
+        bool ok = true;
+        while (pos < n_tokens) {
+            const int32_t chunk = std::min(n_batch, n_tokens - pos);
+            batch.n_tokens = chunk;
+            for (int32_t i = 0; i < chunk; ++i) {
+                batch.token[i]     = tokens[pos + i];
+                batch.pos[i]       = pos + i;
+                batch.n_seq_id[i]  = 1;
+                batch.seq_id[i][0] = 0;
+                batch.logits[i]    = (pos + i == n_tokens - 1) ? 1 : 0;
+            }
+            if (ctx->decode(batch) != 0) {
+                LLAMA_LOG_ERROR("%s: llama_decode failed at pos %d\n", __func__, pos);
+                ok = false;
+                break;
+            }
+            pos += chunk;
+        }
+        llama_batch_free(batch);
+        const double total_decode_ms = ms_since(t_dec0);
+
+        // Restore cb_eval cleanly
+        if (compute_affine_a) {
+            ctx->cparams.cb_eval           = prev_cb;
+            ctx->cparams.cb_eval_user_data = prev_cb_ud;
+            ctx->gf_res_prev_active        = nullptr;
+            ggml_backend_sched_set_eval_callback(ctx->sched.get(), prev_cb, prev_cb_ud);
+        }
+
+        if (!ok || rec.error) {
+            delete brick;
+            return nullptr;
+        }
+
+        // Snapshot KV, Indexer KV, and Recurrent state
+        const auto t_snap0 = steady_clock::now();
+
+        uint64_t kv_bytes_total = 0;
+        uint64_t idx_bytes_total = 0;
+
+        // 1. Attention KV (stream 0, cells 0..n_tokens-1)
+        const auto & attn_cells = mem_attn->v_cells[0];
+        if (attn_cells.get_used() != (uint32_t) n_tokens) {
+            LLAMA_LOG_ERROR("%s: expected %d attn cells, got %u\n", __func__, n_tokens, attn_cells.get_used());
+            delete brick;
+            return nullptr;
+        }
+
+        const size_t n_attn = mem_attn->layers.size();
+        brick->attn_layer_ids.reserve(n_attn);
+        brick->attn_k_type.reserve(n_attn);
+        brick->attn_v_type.reserve(n_attn);
+        brick->attn_k_row_bytes.reserve(n_attn);
+        brick->attn_v_row_bytes.reserve(n_attn);
+        brick->attn_k.resize(n_attn);
+        brick->attn_v.resize(n_attn);
+
+        for (size_t m = 0; m < n_attn; ++m) {
+            const auto & layer = mem_attn->layers[m];
+            const uint32_t il = layer.il;
+            auto * k = layer.k_stream[0];
+            auto * v = layer.v_stream[0];
+
+            const uint64_t k_row = ggml_row_size(k->type, hparams.n_embd_k_gqa(il));
+            const uint64_t v_row = ggml_row_size(v->type, hparams.n_embd_v_gqa(il));
+
+            brick->attn_layer_ids.push_back(il);
+            brick->attn_k_type.push_back((int32_t) k->type);
+            brick->attn_v_type.push_back((int32_t) v->type);
+            brick->attn_k_row_bytes.push_back(k_row);
+            brick->attn_v_row_bytes.push_back(v_row);
+
+            brick->attn_k[m].resize((size_t) n_tokens * k_row);
+            ggml_backend_tensor_get(k, brick->attn_k[m].data(), 0, brick->attn_k[m].size());
+
+            brick->attn_v[m].resize((size_t) n_tokens * v_row);
+            if (!mem_attn->v_trans) {
+                ggml_backend_tensor_get(v, brick->attn_v[m].data(), 0, brick->attn_v[m].size());
+            } else {
+                const uint32_t kv_size = attn_cells.size();
+                const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
+                const size_t el_sz = ggml_type_size(v->type);
+                std::vector<uint8_t> tmp((size_t) n_tokens * el_sz);
+                for (uint32_t j = 0; j < n_embd_v_gqa; ++j) {
+                    ggml_backend_tensor_get(v, tmp.data(), (size_t) j * kv_size * el_sz, tmp.size());
+                    for (int32_t ti = 0; ti < n_tokens; ++ti) {
+                        std::memcpy(brick->attn_v[m].data() + (size_t) ti * v_row + (size_t) j * el_sz,
+                                    tmp.data() + (size_t) ti * el_sz, el_sz);
+                    }
+                }
+            }
+            kv_bytes_total += brick->attn_k[m].size() + brick->attn_v[m].size();
+        }
+
+        // 2. Indexer raw KV (stream 0, cells 0..n_tokens-1)
+        if (mem_idx) {
+            const size_t n_idx = mem_idx->layers.size();
+            brick->idx_layer_ids.reserve(n_idx);
+            brick->idx_k_type.reserve(n_idx);
+            brick->idx_k_row_bytes.reserve(n_idx);
+            brick->idx_k.resize(n_idx);
+
+            for (size_t m = 0; m < n_idx; ++m) {
+                const auto & layer = mem_idx->layers[m];
+                const uint32_t il = layer.il;
+                auto * k = layer.k_stream[0];
+                const uint64_t k_row = ggml_row_size(k->type, mem_idx->hparams.n_embd_k_gqa(il));
+
+                brick->idx_layer_ids.push_back(il);
+                brick->idx_k_type.push_back((int32_t) k->type);
+                brick->idx_k_row_bytes.push_back(k_row);
+
+                brick->idx_k[m].resize((size_t) n_tokens * k_row);
+                ggml_backend_tensor_get(k, brick->idx_k[m].data(), 0, brick->idx_k[m].size());
+                idx_bytes_total += brick->idx_k[m].size();
+            }
+        }
+
+        // 3. Recurrent DeltaNet state B_C + conv1d tails r_l + PLE tails p_l
+        int32_t tail_cell = mem_recr->cells[0].tail;
+        if (tail_cell < 0) {
+            tail_cell = 0;
+        }
+        uint64_t recr_b_bytes = 0;
+        uint64_t recr_a_bytes = 0;
+
+        for (size_t m = 0; m < n_recr; ++m) {
+            const uint32_t il = brick->recr_layer_ids[m];
+            ggml_tensor * s = mem_recr->s_l[il];
+            ggml_tensor * r = mem_recr->r_l[il];
+
+            const size_t s_row = ggml_row_size(s->type, hparams.n_embd_s());
+            GGML_ASSERT(s->type == GGML_TYPE_F32 && s_row == mat_floats * sizeof(float));
+            brick->recr_b[m].resize(mat_floats);
+            ggml_backend_tensor_get(s, brick->recr_b[m].data(), (size_t) tail_cell * s_row, s_row);
+            recr_b_bytes += s_row;
+
+            const size_t r_row = r->nb[1];
+            brick->recr_r[m].resize(r_row);
+            ggml_backend_tensor_get(r, brick->recr_r[m].data(), (size_t) tail_cell * r_row, r_row);
+
+            if (compute_affine_a) {
+                recr_a_bytes += brick->recr_a[m].size() * sizeof(float);
+            }
+        }
+
+        for (size_t m = 0; m < brick->ple_layer_ids.size(); ++m) {
+            const uint32_t il = brick->ple_layer_ids[m];
+            ggml_tensor * p = mem_recr->p_l[il];
+            const size_t p_row = p->nb[1];
+            brick->ple_p[m].resize(p_row);
+            ggml_backend_tensor_get(p, brick->ple_p[m].data(), (size_t) tail_cell * p_row, p_row);
+        }
+
+        const double snap_ms = ms_since(t_snap0);
+
+        if (out_stats) {
+            out_stats->decode_ms     = std::max(0.0, total_decode_ms - rec.affine_a_ms);
+            out_stats->affine_a_ms   = rec.affine_a_ms;
+            out_stats->snapshot_ms   = snap_ms;
+            out_stats->kv_bytes      = kv_bytes_total;
+            out_stats->idx_bytes     = idx_bytes_total;
+            out_stats->recr_b_bytes  = recr_b_bytes;
+            out_stats->recr_a_bytes  = recr_a_bytes;
+            out_stats->n_tokens      = (uint32_t) n_tokens;
+            out_stats->n_recr_layers = (uint32_t) n_recr;
+            out_stats->n_attn_layers = (uint32_t) n_attn;
+        }
+
+        return brick;
+    }
+
+    static bool compose(
+            llama_context * ctx,
+            const llama_kv_brick * const * bricks,
+            size_t n_bricks,
+            llama_kv_brick_compose_mode mode,
+            llama_kv_brick_compose_stats * out_stats) {
+        if (!ctx || !bricks || n_bricks == 0) {
+            return false;
+        }
+        auto * mem = get_hybrid_idx(ctx);
+        if (!mem) {
+            return false;
+        }
+        auto * mem_attn = mem->get_mem_attn();
+        auto * mem_idx  = mem->get_mem_idx();
+        auto * mem_recr = mem->get_mem_recr();
+
+        const auto t_all0 = steady_clock::now();
+
+        uint32_t total_tokens = 0;
+        for (size_t b = 0; b < n_bricks; ++b) {
+            if (!bricks[b] || bricks[b]->n_tokens == 0) {
+                return false;
+            }
+            total_tokens += bricks[b]->n_tokens;
+        }
+        if (total_tokens > mem_attn->get_size()) {
+            LLAMA_LOG_ERROR("%s: total_tokens %u exceeds KV cache size %u\n", __func__, total_tokens, mem_attn->get_size());
+            return false;
+        }
+
+        mem->clear(true);
+
+        const auto & hparams = ctx->model.hparams;
+        const bool shift_ext = hparams.n_pos_per_embd() > 1;
+        const bool apply_rope_shift = (mode != LLAMA_KV_BRICK_MODE_NO_ROPE_SHIFT);
+
+        // Phase 1: Upload QSA KV & Indexer KV + populate cell metadata
+        const auto t_kv0 = steady_clock::now();
+        auto & attn_cells = mem_attn->v_cells[0];
+        auto * idx_cells  = mem_idx ? &mem_idx->v_cells[0] : nullptr;
+
+        uint32_t offset = 0;
+        for (size_t b = 0; b < n_bricks; ++b) {
+            const auto * br = bricks[b];
+            const uint32_t L = br->n_tokens;
+
+            // Upload Attention K and V
+            for (size_t m = 0; m < br->attn_layer_ids.size(); ++m) {
+                const auto & layer = mem_attn->layers[m];
+                auto * k = layer.k_stream[0];
+                auto * v = layer.v_stream[0];
+                const uint64_t k_row = br->attn_k_row_bytes[m];
+                const uint64_t v_row = br->attn_v_row_bytes[m];
+
+                ggml_backend_tensor_set(k, br->attn_k[m].data(), (size_t) offset * k_row, br->attn_k[m].size());
+
+                if (!mem_attn->v_trans) {
+                    ggml_backend_tensor_set(v, br->attn_v[m].data(), (size_t) offset * v_row, br->attn_v[m].size());
+                } else {
+                    const uint32_t kv_size = attn_cells.size();
+                    const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(layer.il);
+                    const size_t el_sz = ggml_type_size(v->type);
+                    std::vector<uint8_t> tmp((size_t) L * el_sz);
+                    for (uint32_t j = 0; j < n_embd_v_gqa; ++j) {
+                        for (uint32_t ti = 0; ti < L; ++ti) {
+                            std::memcpy(tmp.data() + (size_t) ti * el_sz,
+                                        br->attn_v[m].data() + (size_t) ti * v_row + (size_t) j * el_sz, el_sz);
+                        }
+                        ggml_backend_tensor_set(v, tmp.data(), ((size_t) offset + (size_t) j * kv_size) * el_sz, tmp.size());
+                    }
+                }
+            }
+
+            // Upload Indexer raw K
+            if (mem_idx) {
+                for (size_t m = 0; m < br->idx_layer_ids.size(); ++m) {
+                    const auto & layer = mem_idx->layers[m];
+                    auto * k = layer.k_stream[0];
+                    const uint64_t k_row = br->idx_k_row_bytes[m];
+                    ggml_backend_tensor_set(k, br->idx_k[m].data(), (size_t) offset * k_row, br->idx_k[m].size());
+                }
+            }
+
+            // Populate cells
+            for (uint32_t i = 0; i < L; ++i) {
+                const uint32_t cell = offset + i;
+                const llama_pos global_pos = (llama_pos) (offset + i);
+                const llama_token tok = br->tokens[i];
+
+                if (apply_rope_shift && offset > 0) {
+                    llama_kv_cell_ext e{};
+                    e.x = (llama_pos) i;
+                    e.y = (llama_pos) i;
+                    e.tok = tok;
+                    attn_cells.pos_set(cell, (llama_pos) i);
+                    attn_cells.ext_set(cell, e);
+                    attn_cells.seq_add(cell, 0);
+                    attn_cells.pos_add(cell, (llama_pos) offset, shift_ext);
+                } else {
+                    llama_kv_cell_ext e{};
+                    e.x = global_pos;
+                    e.y = global_pos;
+                    e.tok = tok;
+                    attn_cells.pos_set(cell, global_pos);
+                    attn_cells.ext_set(cell, e);
+                    attn_cells.seq_add(cell, 0);
+                }
+
+                if (idx_cells) {
+                    llama_kv_cell_ext e{};
+                    e.x = global_pos;
+                    e.y = global_pos;
+                    e.tok = tok;
+                    idx_cells->pos_set(cell, global_pos);
+                    idx_cells->ext_set(cell, e);
+                    idx_cells->seq_add(cell, 0);
+                }
+            }
+
+            offset += L;
+        }
+
+        mem_attn->v_heads[0] = offset;
+        if (mem_idx) {
+            mem_idx->v_heads[0] = offset;
+            mem->mem_idx_stale_set(0, 0);
+        }
+        const double kv_upload_ms = ms_since(t_kv0);
+
+        // Phase 2: GPU IMRoPE Shift via llama_memory_update
+        const auto t_shift0 = steady_clock::now();
+        if (apply_rope_shift && attn_cells.get_has_shift()) {
+            ctx->memory_update(false);
+        }
+        const double rope_shift_ms = ms_since(t_shift0);
+
+        // Phase 3: Compose Gated DeltaNet Recurrent States
+        const auto t_dn0 = steady_clock::now();
+        const auto * b0 = bricks[0];
+        const auto * blast = bricks[n_bricks - 1];
+        const size_t n_recr = b0->recr_layer_ids.size();
+        const uint32_t S   = b0->s_dim;
+        const uint32_t H_v = b0->h_v;
+        const size_t mat_floats = (size_t) H_v * S * S;
+
+        std::vector<std::vector<float>> S_cur;
+        bool upload_s_from_scur  = false;
+        bool upload_s_from_blast = false;
+
+        if (mode == LLAMA_KV_BRICK_MODE_NAIVE_ZERO) {
+            // Fast path: mem->clear(true) already zeroed GPU mem_recr->s_l[il] via ggml_backend_buffer_clear!
+            // Zero CPU allocation and zero 62.9 MB PCIe upload needed.
+        } else if (mode == LLAMA_KV_BRICK_MODE_NAIVE_LAST) {
+            if (blast->recr_b.size() != n_recr) {
+                LLAMA_LOG_ERROR("%s: last brick missing recr_b for NAIVE_LAST mode\n", __func__);
+                return false;
+            }
+            upload_s_from_blast = true;
+        } else if (mode == LLAMA_KV_BRICK_MODE_NAIVE_ADD) {
+            S_cur.resize(n_recr);
+            upload_s_from_scur = true;
+            for (size_t m = 0; m < n_recr; ++m) {
+                S_cur[m].assign(mat_floats, 0.0f);
+                for (size_t b = 0; b < n_bricks; ++b) {
+                    const auto & B = bricks[b]->recr_b[m];
+                    for (size_t k = 0; k < mat_floats; ++k) {
+                        S_cur[m][k] += B[k];
+                    }
+                }
+            }
+        } else {
+            // AFFINE_EXACT or NO_ROPE_SHIFT: S = A_C @ S_prev + B_C
+            S_cur.resize(n_recr);
+            upload_s_from_scur = true;
+            for (size_t m = 0; m < n_recr; ++m) {
+                S_cur[m] = b0->recr_b[m];
+            }
+
+            if (n_bricks > 1) {
+                std::vector<std::vector<float>> S_next(n_recr);
+                for (size_t m = 0; m < n_recr; ++m) {
+                    S_next[m].resize(mat_floats);
+                }
+
+                const int nt = default_brick_threads();
+                const int64_t total_heads = (int64_t) n_recr * H_v;
+
+                for (size_t b = 1; b < n_bricks; ++b) {
+                    const auto * br = bricks[b];
+                    if (!br->has_affine_a) {
+                        LLAMA_LOG_ERROR("%s: brick %zu missing affine A_C matrix\n", __func__, b);
+                        return false;
+                    }
+                    parallel_for(total_heads, nt, [&](int64_t task) {
+                        const size_t   m = (size_t) (task / H_v);
+                        const uint32_t h = (uint32_t) (task % H_v);
+                        const size_t off_h = (size_t) h * S * S;
+
+                        const float * A   = br->recr_a[m].data() + off_h;
+                        const float * B   = br->recr_b[m].data() + off_h;
+                        const float * Sin = S_cur[m].data() + off_h;
+                        float * Sout      = S_next[m].data() + off_h;
+
+                        // Both A[i, :] and Sin[col, :] (= S[:, col]) are contiguous in j!
+                        for (uint32_t col = 0; col < S; ++col) {
+                            const float * s_col = Sin + (size_t) col * S;
+                            const float * b_col = B   + (size_t) col * S;
+                            float * o_col       = Sout + (size_t) col * S;
+                            for (uint32_t i = 0; i < S; ++i) {
+                                const float * a_row = A + (size_t) i * S;
+                                float acc = b_col[i];
+                                for (uint32_t j = 0; j < S; ++j) {
+                                    acc += a_row[j] * s_col[j];
+                                }
+                                o_col[i] = acc;
+                            }
+                        }
+                    });
+                    S_cur.swap(S_next);
+                }
+            }
+        }
+        const double deltanet_compose_ms = ms_since(t_dn0);
+
+        // Phase 4: Upload Recurrent S (when non-zero), last conv1d R, last PLE P + set recurrent cell 0
+        const auto t_rup0 = steady_clock::now();
+
+        for (size_t m = 0; m < n_recr; ++m) {
+            const uint32_t il = b0->recr_layer_ids[m];
+            ggml_tensor * s = mem_recr->s_l[il];
+            ggml_tensor * r = mem_recr->r_l[il];
+
+            if (upload_s_from_scur) {
+                ggml_backend_tensor_set(s, S_cur[m].data(), 0, S_cur[m].size() * sizeof(float));
+            } else if (upload_s_from_blast) {
+                ggml_backend_tensor_set(s, blast->recr_b[m].data(), 0, blast->recr_b[m].size() * sizeof(float));
+            }
+            ggml_backend_tensor_set(r, blast->recr_r[m].data(), 0, blast->recr_r[m].size());
+        }
+        for (size_t m = 0; m < blast->ple_layer_ids.size(); ++m) {
+            const uint32_t il = blast->ple_layer_ids[m];
+            ggml_tensor * p = mem_recr->p_l[il];
+            ggml_backend_tensor_set(p, blast->ple_p[m].data(), 0, blast->ple_p[m].size());
+        }
+
+        mem_recr->cells[0].pos    = (llama_pos) (total_tokens - 1);
+        mem_recr->cells[0].src    = 0;
+        mem_recr->cells[0].src0   = 0;
+        mem_recr->cells[0].tail   = 0;
+        mem_recr->cells[0].rs_max = 0;
+        mem_recr->cells[0].seq_id.clear();
+        mem_recr->cells[0].seq_id.insert(0);
+        mem_recr->used = 1;
+        mem_recr->head = 0;
+
+        const double recr_upload_ms = ms_since(t_rup0);
+        const double total_ms = ms_since(t_all0);
+
+        if (out_stats) {
+            out_stats->kv_upload_ms        = kv_upload_ms;
+            out_stats->rope_shift_ms       = rope_shift_ms;
+            out_stats->deltanet_compose_ms = deltanet_compose_ms;
+            out_stats->recr_upload_ms      = recr_upload_ms;
+            out_stats->total_ms            = total_ms;
+            out_stats->total_tokens        = total_tokens;
+        }
+
+        return true;
+    }
+
+    static bool get_recr_state(llama_context * ctx, int32_t recr_layer_idx, float * out_buf, size_t * out_floats) {
+        auto * mem = get_hybrid_idx(ctx);
+        if (!mem) {
+            return false;
+        }
+        auto * mem_recr = mem->get_mem_recr();
+        const auto & hparams = ctx->model.hparams;
+        int32_t seen = 0;
+        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+            if (mem_recr->s_l[il] != nullptr) {
+                if (seen == recr_layer_idx) {
+                    const size_t n_floats = (size_t) hparams.n_embd_s();
+                    if (out_floats) {
+                        *out_floats = n_floats;
+                    }
+                    if (out_buf) {
+                        int32_t tail = mem_recr->cells[0].tail;
+                        if (tail < 0) tail = 0;
+                        ggml_backend_tensor_get(mem_recr->s_l[il], out_buf, (size_t) tail * n_floats * sizeof(float), n_floats * sizeof(float));
+                    }
+                    return true;
+                }
+                seen++;
+            }
+        }
+        return false;
+    }
+};
+
+// Binary serialization helpers
+static constexpr uint32_t KV_BRICK_MAGIC   = 0x4B564231u; // "KVB1"
+static constexpr uint32_t KV_BRICK_VERSION = 1u;
+
+template <typename T>
+static void write_pod(std::ofstream & f, const T & v) {
+    f.write(reinterpret_cast<const char *>(&v), sizeof(T));
+}
+
+template <typename T>
+static bool read_pod(std::ifstream & f, T & v) {
+    return (bool) f.read(reinterpret_cast<char *>(&v), sizeof(T));
+}
+
+template <typename T>
+static void write_vec(std::ofstream & f, const std::vector<T> & v) {
+    uint64_t n = v.size();
+    write_pod(f, n);
+    if (n > 0) {
+        f.write(reinterpret_cast<const char *>(v.data()), n * sizeof(T));
+    }
+}
+
+template <typename T>
+static bool read_vec(std::ifstream & f, std::vector<T> & v) {
+    uint64_t n = 0;
+    if (!read_pod(f, n)) return false;
+    v.resize(n);
+    if (n > 0) {
+        return (bool) f.read(reinterpret_cast<char *>(v.data()), n * sizeof(T));
+    }
+    return true;
+}
+
+struct llama_kv_brick * llama_kv_brick_extract(
+        struct llama_context * ctx,
+        const llama_token    * tokens,
+        int32_t                n_tokens,
+        bool                   compute_affine_a,
+        struct llama_kv_brick_extract_stats * out_stats) {
+    return llama_kv_brick_ops::extract(ctx, tokens, n_tokens, compute_affine_a, out_stats);
+}
+
+void llama_kv_brick_free(struct llama_kv_brick * brick) {
+    delete brick;
+}
+
+uint32_t llama_kv_brick_n_tokens(const struct llama_kv_brick * brick) {
+    return brick ? brick->n_tokens : 0;
+}
+
+bool llama_kv_brick_save_compact(
+        const struct llama_kv_brick * brick,
+        const char                  * path,
+        bool                          include_recr_b,
+        bool                          bf16_affine_a,
+        uint64_t                    * out_bytes) {
+    if (!brick || !path) return false;
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+
+    const bool write_a = brick->has_affine_a && include_recr_b;
+    write_pod(f, KV_BRICK_MAGIC);
+    write_pod(f, KV_BRICK_VERSION);
+    write_pod(f, brick->n_tokens);
+    write_pod(f, brick->s_dim);
+    write_pod(f, brick->h_v);
+    write_pod(f, brick->h_k);
+    uint8_t flags = (write_a ? 1u : 0u) | (bf16_affine_a ? 2u : 0u) | (include_recr_b ? 0u : 4u);
+    write_pod(f, flags);
+
+    write_vec(f, brick->tokens);
+
+    write_vec(f, brick->attn_layer_ids);
+    write_vec(f, brick->attn_k_type);
+    write_vec(f, brick->attn_v_type);
+    write_vec(f, brick->attn_k_row_bytes);
+    write_vec(f, brick->attn_v_row_bytes);
+    for (const auto & v : brick->attn_k) write_vec(f, v);
+    for (const auto & v : brick->attn_v) write_vec(f, v);
+
+    write_vec(f, brick->idx_layer_ids);
+    write_vec(f, brick->idx_k_type);
+    write_vec(f, brick->idx_k_row_bytes);
+    for (const auto & v : brick->idx_k) write_vec(f, v);
+
+    write_vec(f, brick->recr_layer_ids);
+    if (include_recr_b) {
+        for (const auto & v : brick->recr_b) write_vec(f, v);
+    }
+    for (const auto & v : brick->recr_r) write_vec(f, v);
+
+    if (write_a) {
+        if (bf16_affine_a) {
+            std::vector<uint16_t> tmp;
+            for (const auto & v : brick->recr_a) {
+                tmp.resize(v.size());
+                for (size_t i = 0; i < v.size(); ++i) {
+                    tmp[i] = f32_to_bf16(v[i]);
+                }
+                write_vec(f, tmp);
+            }
+        } else {
+            for (const auto & v : brick->recr_a) write_vec(f, v);
+        }
+    }
+
+    write_vec(f, brick->ple_layer_ids);
+    for (const auto & v : brick->ple_p) write_vec(f, v);
+
+    f.flush();
+    if (!f) return false;
+    if (out_bytes) {
+        *out_bytes = (uint64_t) f.tellp();
+    }
+    return true;
+}
+
+bool llama_kv_brick_save(
+        const struct llama_kv_brick * brick,
+        const char                  * path,
+        bool                          bf16_affine_a,
+        uint64_t                    * out_bytes) {
+    return llama_kv_brick_save_compact(brick, path, true, bf16_affine_a, out_bytes);
+}
+
+struct llama_kv_brick * llama_kv_brick_load(
+        const char * path,
+        double     * out_load_ms) {
+    const auto t0 = steady_clock::now();
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return nullptr;
+
+    uint32_t magic = 0, ver = 0;
+    if (!read_pod(f, magic) || !read_pod(f, ver) || magic != KV_BRICK_MAGIC || ver != KV_BRICK_VERSION) {
+        return nullptr;
+    }
+
+    auto * brick = new llama_kv_brick();
+    uint8_t flags = 0;
+    bool ok = true;
+    ok = ok && read_pod(f, brick->n_tokens);
+    ok = ok && read_pod(f, brick->s_dim);
+    ok = ok && read_pod(f, brick->h_v);
+    ok = ok && read_pod(f, brick->h_k);
+    ok = ok && read_pod(f, flags);
+    brick->has_affine_a    = (flags & 1u) != 0;
+    const bool bf16_a      = (flags & 2u) != 0;
+    const bool skip_recr_b = (flags & 4u) != 0;
+
+    ok = ok && read_vec(f, brick->tokens);
+
+    ok = ok && read_vec(f, brick->attn_layer_ids);
+    ok = ok && read_vec(f, brick->attn_k_type);
+    ok = ok && read_vec(f, brick->attn_v_type);
+    ok = ok && read_vec(f, brick->attn_k_row_bytes);
+    ok = ok && read_vec(f, brick->attn_v_row_bytes);
+
+    brick->attn_k.resize(brick->attn_layer_ids.size());
+    brick->attn_v.resize(brick->attn_layer_ids.size());
+    for (auto & v : brick->attn_k) ok = ok && read_vec(f, v);
+    for (auto & v : brick->attn_v) ok = ok && read_vec(f, v);
+
+    ok = ok && read_vec(f, brick->idx_layer_ids);
+    ok = ok && read_vec(f, brick->idx_k_type);
+    ok = ok && read_vec(f, brick->idx_k_row_bytes);
+    brick->idx_k.resize(brick->idx_layer_ids.size());
+    for (auto & v : brick->idx_k) ok = ok && read_vec(f, v);
+
+    ok = ok && read_vec(f, brick->recr_layer_ids);
+    if (!skip_recr_b) {
+        brick->recr_b.resize(brick->recr_layer_ids.size());
+        for (auto & v : brick->recr_b) ok = ok && read_vec(f, v);
+    }
+    brick->recr_r.resize(brick->recr_layer_ids.size());
+    for (auto & v : brick->recr_r) ok = ok && read_vec(f, v);
+
+    if (brick->has_affine_a) {
+        brick->recr_a.resize(brick->recr_layer_ids.size());
+        if (bf16_a) {
+            std::vector<uint16_t> tmp;
+            for (auto & v : brick->recr_a) {
+                ok = ok && read_vec(f, tmp);
+                v.resize(tmp.size());
+                for (size_t i = 0; i < tmp.size(); ++i) {
+                    v[i] = bf16_to_f32(tmp[i]);
+                }
+            }
+        } else {
+            for (auto & v : brick->recr_a) ok = ok && read_vec(f, v);
+        }
+    }
+
+    ok = ok && read_vec(f, brick->ple_layer_ids);
+    brick->ple_p.resize(brick->ple_layer_ids.size());
+    for (auto & v : brick->ple_p) ok = ok && read_vec(f, v);
+
+    if (!ok) {
+        delete brick;
+        return nullptr;
+    }
+    if (out_load_ms) {
+        *out_load_ms = ms_since(t0);
+    }
+    return brick;
+}
+
+bool llama_kv_bricks_compose(
+        struct llama_context                * ctx,
+        const struct llama_kv_brick * const * bricks,
+        size_t                                n_bricks,
+        enum llama_kv_brick_compose_mode      mode,
+        struct llama_kv_brick_compose_stats * out_stats) {
+    return llama_kv_brick_ops::compose(ctx, bricks, n_bricks, mode, out_stats);
+}
+
+bool llama_kv_bricks_get_recr_state(
+        struct llama_context * ctx,
+        int32_t                recr_layer_idx,
+        float                * out_buf,
+        size_t               * out_floats) {
+    return llama_kv_brick_ops::get_recr_state(ctx, recr_layer_idx, out_buf, out_floats);
+}

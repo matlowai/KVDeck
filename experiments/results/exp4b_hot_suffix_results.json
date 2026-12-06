@@ -1,0 +1,109 @@
+{
+  "results": [
+    {
+      "edit_id": "edit_1_gpu_temp",
+      "file": "overnight_watchdog.py",
+      "hot_tokens": 2023,
+      "hot_suffix_clean0pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 51.4,
+        "hot_prefill_ms": 268.9,
+        "total_ttft_ms": 358.1,
+        "ans": "According to the code, `GPU_TEMP_CRIT_C` is set to `93.5` degrees Celsius."
+      },
+      "hot_suffix_clean15pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 257.5,
+        "hot_prefill_ms": 243.3,
+        "total_ttft_ms": 537.7,
+        "ans": "According to the code, GPU_TEMP_CRIT_C is set to 93.5 degrees Celsius."
+      }
+    },
+    {
+      "edit_id": "edit_2_ram_floor",
+      "file": "overnight_watchdog.py",
+      "hot_tokens": 2023,
+      "hot_suffix_clean0pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 49.4,
+        "hot_prefill_ms": 240.3,
+        "total_ttft_ms": 327.1,
+        "ans": "In the `overnight_watchdog.py` file, the value of `EMERGENCY_RAM_FLOOR_GB` is set to `19.5`."
+      },
+      "hot_suffix_clean15pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 155.9,
+        "hot_prefill_ms": 242.3,
+        "total_ttft_ms": 434.5,
+        "ans": "According to the code, EMERGENCY_RAM_FLOOR_GB is set to 19.5 GiB."
+      }
+    },
+    {
+      "edit_id": "edit_3_choom_score",
+      "file": "overnight_runner.py",
+      "hot_tokens": 3201,
+      "hot_suffix_clean0pct": {
+        "ok": false,
+        "stale_leak": true,
+        "compose_ms": 37.3,
+        "hot_prefill_ms": 378.6,
+        "total_ttft_ms": 452.6,
+        "ans": "In the `run_loop` function of `overnight_runner.py`, the `choom` command is wrapped with `systemd-ru"
+      },
+      "hot_suffix_clean15pct": {
+        "ok": false,
+        "stale_leak": true,
+        "compose_ms": 109.4,
+        "hot_prefill_ms": 372.1,
+        "total_ttft_ms": 517.3,
+        "ans": "In the `run_loop` function of `overnight_runner.py`, the `choom` command is used with the option `-n"
+      }
+    },
+    {
+      "edit_id": "edit_4_default_pattern",
+      "file": "download_qwen4.py",
+      "hot_tokens": 344,
+      "hot_suffix_clean0pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 61.6,
+        "hot_prefill_ms": 67.5,
+        "total_ttft_ms": 165.3,
+        "ans": "The default --pattern argument in download_qwen4.py is \"UD-Q6_K_XL/*\"."
+      },
+      "hot_suffix_clean15pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 213.7,
+        "hot_prefill_ms": 71.1,
+        "total_ttft_ms": 320.8,
+        "ans": "The default --pattern argument in download_qwen4.py is \"UD-Q6_K_XL/*\"."
+      }
+    },
+    {
+      "edit_id": "edit_5_tail_lines",
+      "file": "overnight_status.py",
+      "hot_tokens": 1029,
+      "hot_suffix_clean0pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 55.5,
+        "hot_prefill_ms": 121.4,
+        "total_ttft_ms": 210.4,
+        "ans": "The default value of the `n` parameter in `tail_file` is `25`."
+      },
+      "hot_suffix_clean15pct": {
+        "ok": true,
+        "stale_leak": false,
+        "compose_ms": 182.3,
+        "hot_prefill_ms": 141.1,
+        "total_ttft_ms": 360.4,
+        "ans": "The default value of parameter `n` in `tail_file` is 25."
+      }
+    }
+  ]
+}
