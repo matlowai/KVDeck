@@ -65,11 +65,11 @@ class KVLinkDaemonClient:
             raise RuntimeError(f"kvlink-daemon error for {payload.get('op')}: {resp}")
         return resp
 
-    def set_primer(self, text: str, keep_b0: bool = True, align_kpool4: bool = True) -> Dict[str, Any]:
-        return self.call({"op": "set_primer", "text": text, "keep_b0": keep_b0, "align_kpool4": align_kpool4})
+    def set_primer(self, text: str, keep_b0: bool = True, align_kpool4: bool = True, pad_mode: str = "bpe_valid") -> Dict[str, Any]:
+        return self.call({"op": "set_primer", "text": text, "keep_b0": keep_b0, "align_kpool4": align_kpool4, "pad_mode": pad_mode})
 
-    def compile_brick(self, brick_id: str, text: str, align_kpool4: bool = True) -> Dict[str, Any]:
-        return self.call({"op": "compile_brick", "id": brick_id, "text": text, "align_kpool4": align_kpool4})
+    def compile_brick(self, brick_id: str, text: str, align_kpool4: bool = True, pad_mode: str = "bpe_valid") -> Dict[str, Any]:
+        return self.call({"op": "compile_brick", "id": brick_id, "text": text, "align_kpool4": align_kpool4, "pad_mode": pad_mode})
 
     def free_brick(self, brick_id: str) -> Dict[str, Any]:
         return self.call({"op": "free_brick", "id": brick_id})
@@ -161,21 +161,25 @@ class KVLinkDaemonClient:
         system_text: str,
         files: List[Dict[str, str]],
         slack_tokens: int = 256,
+        pad_mode: str = "bpe_valid",
     ) -> Dict[str, Any]:
         return self.call({
             "op": "resident_open",
             "system_text": system_text,
             "files": files,
             "slack_tokens": slack_tokens,
+            "pad_mode": pad_mode,
         })
 
     def resident_patch(
         self,
         patches: List[Dict[str, str]],
+        pad_mode: str = "bpe_valid",
     ) -> Dict[str, Any]:
         return self.call({
             "op": "resident_patch",
             "patches": patches,
+            "pad_mode": pad_mode,
         })
 
     def resident_step(

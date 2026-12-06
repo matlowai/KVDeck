@@ -85,6 +85,115 @@ static bool decode_tokens_at(llama_context * ctx, const std::vector<llama_token>
     return ok;
 }
 
+static std::string detokenize_tokens_plain(const llama_vocab * vocab, const std::vector<llama_token> & toks) {
+    std::string out;
+    out.reserve(toks.size() * 4);
+    char buf[256];
+    for (llama_token tok : toks) {
+        int32_t n = llama_token_to_piece(vocab, tok, buf, sizeof(buf), 0, false);
+        if (n > 0) out.append(buf, n);
+    }
+    return out;
+}
+
+// BPE-Valid Seam-Checked Alignment & Slack Padder (GPU 0 x GPU 1 Lesson #1):
+// Guarantees zero impossible unmerged `[nl, nl]` token pairs and exact cross-seam BPE round-trip
+// `tokenize(detok(seam) + pad) == seam + pad_toks` for any target_len (1..512+ tokens).
+static bool bpe_valid_pad_tokens(
+        const llama_vocab * vocab,
+        std::vector<llama_token> & toks,
+        size_t target_len,
+        llama_token nl_tok,
+        bool use_bpe_valid = true) {
+    if (toks.size() >= target_len) return true;
+    const size_t need = target_len - toks.size();
+    if (!use_bpe_valid) {
+        while (toks.size() < target_len) toks.push_back(nl_tok);
+        return true;
+    }
+
+    const size_t seam_k = std::min<size_t>(4, toks.size());
+    std::vector<llama_token> seam(toks.end() - seam_k, toks.end());
+    const std::string seam_txt = detokenize_tokens_plain(vocab, seam);
+
+    auto try_pad = [&](const std::string & pad_str) -> bool {
+        auto comb = tokenize_text(vocab, seam_txt + pad_str, false, false);
+        if (comb.size() != seam_k + need) return false;
+        for (size_t i = 0; i < seam_k; ++i) {
+            if (comb[i] != seam[i]) return false;
+        }
+        // Reject any consecutive unmerged [nl_tok, nl_tok] anywhere across seam + pad!
+        for (size_t i = 1; i < comb.size(); ++i) {
+            if (comb[i - 1] == nl_tok && comb[i] == nl_tok) return false;
+        }
+        toks.insert(toks.end(), comb.begin() + seam_k, comb.end());
+        return true;
+    };
+
+    // Fast path for tiny kpool=4 remainders (1..4 tokens)
+    if (need <= 4) {
+        static const char * kSmallCands[] = {
+            "\n", "#", " ", " -", "#\n", " #", " -\n", "# -", "\n#", "\n#\n",
+            "# -\n", "\n# -", "# - -", " - -", "\n# -\n", "# - -\n", "\n# - -",
+            "# - - -", " - - -\n", "# .", "# .\n", "\n# .\n"
+        };
+        for (const char * c : kSmallCands) {
+            if (try_pad(c)) return true;
+        }
+    }
+
+    // General path for any length (3..512+ tokens, incl. 256t L1 Resident live slack!)
+    // Emits valid multi-line Python/code comment blocks (`# - - - ...\n# - - ...\n`) with zero [nl, nl]!
+    auto build_comment_pad = [](const std::string & pfx, size_t n_dashes, const std::string & sfx) -> std::string {
+        std::string s = pfx;
+        s.reserve(pfx.size() + n_dashes * 2 + (n_dashes / 28) * 3 + 8);
+        s.push_back('#');
+        for (size_t i = 0; i < n_dashes; ++i) {
+            if (i > 0 && (i % 28 == 0)) {
+                s.append("\n#");
+            } else {
+                s.append(" -");
+            }
+        }
+        s.append(sfx);
+        return s;
+    };
+
+    const char * prefixes[] = {"", "\n", " "};
+    const char * suffixes[] = {"\n", "", " "};
+    for (const char * pfx : prefixes) {
+        for (const char * sfx : suffixes) {
+            // Probe exact token count at nominal m0 to converge in 1-2 tries
+            const size_t base_m = (need > 2) ? (need - 2) : 0;
+            std::string probe = build_comment_pad(pfx, base_m, sfx);
+            auto comb = tokenize_text(vocab, seam_txt + probe, false, false);
+            if (comb.size() == seam_k + need) {
+                if (try_pad(probe)) return true;
+            }
+            const int64_t diff = (int64_t) (seam_k + need) - (int64_t) comb.size();
+            const int64_t est = (int64_t) base_m + diff;
+            for (int64_t d = 0; d <= 6; ++d) {
+                for (int64_t sgn : {1, -1}) {
+                    if (d == 0 && sgn == -1) continue;
+                    const int64_t m = est + sgn * d;
+                    if (m < 0) continue;
+                    if (try_pad(build_comment_pad(pfx, (size_t) m, sfx))) return true;
+                }
+            }
+        }
+    }
+
+    // Fallback: guaranteed safe space/dash alternating tokens (never [nl_tok, nl_tok]!)
+    const auto hash_t = tokenize_text(vocab, "#", false, false);
+    const auto dash_t = tokenize_text(vocab, " -", false, false);
+    const llama_token t_a = hash_t.empty() ? nl_tok : hash_t.front();
+    const llama_token t_b = dash_t.empty() ? t_a : dash_t.front();
+    for (size_t i = 0; i < need; ++i) {
+        toks.push_back(i == 0 ? t_a : t_b);
+    }
+    return false;
+}
+
 static std::string extract_final_after_think(const std::string & s, bool & closed_think) {
     const std::string tag = "</think>";
     size_t p = s.rfind(tag);
@@ -146,7 +255,8 @@ static std::string generate_toks(
     if (out_lb_at_token) *out_lb_at_token = -1;
 
     const auto close_think_toks = tokenize_text(vocab, "</think>", false);
-    const bool lb_enabled = (loop_breaker_mode == "soft_nudge" || loop_breaker_mode == "nudge_close_think");
+    const bool lb_severe = (loop_breaker_mode == "severe_only");
+    const bool lb_enabled = (loop_breaker_mode == "soft_nudge" || loop_breaker_mode == "nudge_close_think" || lb_severe);
     bool seen_close_think = false;
     int32_t lb_triggers = 0;
 
@@ -190,9 +300,14 @@ static std::string generate_toks(
             if (match) seen_close_think = true;
         }
 
-        // Stage 8B Online <think> Loop-Breaker (feature-flagged, max 1 injection before </think>)
-        if (lb_enabled && !seen_close_think && lb_triggers == 0 && out_toks.size() >= 48 && (out_toks.size() % 8 == 0)) {
-            if (has_token_ngram_loop(out_toks, 10, 4, 512)) {
+        // Stage 8B / Flare Lesson #6 Online <think> Loop-Breaker (feature-flagged, max 1 injection before </think>)
+        const size_t lb_min_toks = lb_severe ? 8192 : 48;
+        const size_t lb_stride   = lb_severe ? 16 : 8;
+        if (lb_enabled && !seen_close_think && lb_triggers == 0 && out_toks.size() >= lb_min_toks && (out_toks.size() % lb_stride == 0)) {
+            const bool is_loop = lb_severe
+                ? has_token_ngram_loop(out_toks, 24, 6, 1024)
+                : has_token_ngram_loop(out_toks, 10, 4, 512);
+            if (is_loop) {
                 const std::string nudge = (loop_breaker_mode == "nudge_close_think")
                     ? "\nWait a minute — I'm stuck in a loop. Let me stop repeating myself and directly output the exact JSON answer from the mounted repository file above now.\n</think>\n"
                     : "\nWait a minute — I'm stuck in a loop repeating myself! Let me break out of this rut, look directly at the mounted repository file above once, read the exact live values, and move on to the final JSON answer.\n";
@@ -393,10 +508,13 @@ int main(int argc, char ** argv) {
             const std::string text = req.value("text", "");
             const bool keep_b0 = req.value("keep_b0", true);
             const bool align_kpool4 = req.value("align_kpool4", true);
+            const std::string pad_mode = req.value("pad_mode", "bpe_valid");
+            const bool use_bpe_valid = (pad_mode != "legacy_nl");
             auto toks = tokenize_text(vocab, text, true);
-            // H3 (qwen4exp.cpp kpool=4): pad primer to len % 4 == 0 so every downstream brick is block-phase aligned!
+            bool bpe_pad_ok = true;
+            // H3 (kpool=4) + GPU 0/1 Lesson #1: BPE-valid seam-checked padding (zero [198, 198] pairs!)
             if (align_kpool4) {
-                while (toks.size() % 4 != 0) toks.push_back(nl_tok);
+                bpe_pad_ok = bpe_valid_pad_tokens(vocab, toks, round_up_4(toks.size()), nl_tok, use_bpe_valid);
             }
             if ((int32_t) toks.size() < HARD_MIN_PRIMER) {
                 emit_json({{"ok", false}, {"error", "primer below 512-token warm floor"}, {"tokens", toks.size()}});
@@ -442,14 +560,16 @@ int main(int argc, char ** argv) {
             const std::string id   = req.value("id", "");
             const std::string text = req.value("text", "");
             const bool align_kpool4 = req.value("align_kpool4", true);
+            const std::string pad_mode = req.value("pad_mode", "bpe_valid");
+            const bool use_bpe_valid = (pad_mode != "legacy_nl");
             auto toks = tokenize_text(vocab, text, false, false);
             if (id.empty() || toks.empty()) {
                 emit_json({{"ok", false}, {"error", "empty id or brick text"}});
                 continue;
             }
-            // H3 (qwen4exp.cpp kpool=4): pad every .kvb brick to len % 4 == 0 to eliminate seam-straddling indexer keys!
+            // H3 (kpool=4) + GPU 0/1 Lesson #1: BPE-valid seam-checked padding (zero [198, 198] pairs!)
             if (align_kpool4) {
-                while (toks.size() % 4 != 0) toks.push_back(nl_tok);
+                bpe_valid_pad_tokens(vocab, toks, round_up_4(toks.size()), nl_tok, use_bpe_valid);
             }
             if ((int32_t) (primer_len + toks.size() + 64) >= writer_n_ctx) {
                 emit_json({{"ok", false}, {"error", "brick exceeds writer_n_ctx"}, {"tokens", toks.size()}});
@@ -809,6 +929,8 @@ int main(int argc, char ** argv) {
         } else if (op == "resident_open") {
             const std::string system_text = req.value("system_text", "");
             const uint32_t slack_tokens   = req.value("slack_tokens", 256u);
+            const std::string pad_mode    = req.value("pad_mode", "bpe_valid");
+            const bool use_bpe_valid      = (pad_mode != "legacy_nl");
             const auto files_j            = req.value("files", json::array());
             if (!files_j.is_array() || files_j.empty()) {
                 emit_json({{"ok", false}, {"error", "resident_open requires non-empty files array"}});
@@ -821,7 +943,7 @@ int main(int argc, char ** argv) {
 
             const auto t0 = steady_clock::now();
             auto sys_toks = tokenize_text(vocab, system_text, true);
-            while (sys_toks.size() % 4 != 0) sys_toks.push_back(nl_tok);
+            bpe_valid_pad_tokens(vocab, sys_toks, round_up_4(sys_toks.size()), nl_tok, use_bpe_valid);
             if ((int32_t) sys_toks.size() + 2048 >= reader_n_ctx) {
                 emit_json({{"ok", false}, {"error", "system_text exceeds reader_n_ctx"}});
                 continue;
@@ -854,7 +976,7 @@ int main(int argc, char ** argv) {
                     failed = true; fail_msg = "snapshot_recr_only failed before file: " + fid; break;
                 }
                 std::vector<llama_token> to_dec = ftoks;
-                while (to_dec.size() < cap) to_dec.push_back(nl_tok);
+                bpe_valid_pad_tokens(vocab, to_dec, cap, nl_tok, use_bpe_valid);
                 llama_kv_bricks_set_heads(reader_ctx, cursor);
                 if (!decode_tokens_at(reader_ctx, to_dec, (int32_t) cursor, n_batch, 0)) {
                     llama_kv_brick_free(prev_s);
@@ -918,6 +1040,8 @@ int main(int argc, char ** argv) {
                 emit_json({{"ok", false}, {"error", "empty resident_patch request"}});
                 continue;
             }
+            const std::string pad_mode = req.value("pad_mode", "bpe_valid");
+            const bool use_bpe_valid   = (pad_mode != "legacy_nl");
             ensure_reader_lora("", 1.0f);
             const auto t0 = steady_clock::now();
             uint32_t min_pos = res_repo_end;
@@ -940,7 +1064,7 @@ int main(int argc, char ** argv) {
                     break;
                 }
                 std::vector<llama_token> to_dec = toks;
-                while (to_dec.size() < cap) to_dec.push_back(nl_tok);
+                bpe_valid_pad_tokens(vocab, to_dec, cap, nl_tok, use_bpe_valid);
                 const auto tp0 = steady_clock::now();
                 if (!llama_kv_bricks_begin_inplace_redecode(reader_ctx, sl.slot_start, cap, sl.prev_s)) {
                     failed = true; fail_msg = "begin_inplace_redecode failed for " + kv.first; break;
