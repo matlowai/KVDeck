@@ -294,4 +294,18 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 14 (Complete `40/40Q` External RepoQA Across All 4 Repos up to `110k+` on KVLink v0.4 Modular `.kvb` `H3+H2+H6`) — Running Live on GPU 1 Now
+## Stage 14 — Complete `40/40Q` External GitHub RepoQA Across All `4` Repos up to `111.1k` Tokens on KVLink v0.4 Modular `.kvb` (`GPU 1` — **40/40 = 100.0% EXACT FUNC!! BEATS GOLD NATIVE ON ACCURACY, CUTOFFS, THINKING LENGTH & SPEED!!**)
+**Receipt:** [stage14_repoqa40_modular_v04_receipt.json](../experiments/results/stage14_repoqa40_modular_v04_receipt.json) (`2026-12-06 10:14 EST`, KVLink v0.4 Modular `.kvb`: `llama_synchronize` + `parse_special=false` + `H3` `kpool=4` + `H2` Rich AST+Import Join-Table + `H6` Cohesive `4k–8k` Packing, hard `>= 65,536` floor, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`)
+
+| Arm (`40` Blind RepoQA Qs, `44k → 111.1k` tok) | **Exact Func (`40Q`)** | **Strict Path + Func** | `64k` Cutoffs | **MeanGen** | **MaxGen** | **Avg `e2e` Equiv. tok/s** | Speedup vs Native |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `arm0_native_prefill` *(Gold Normal KV ref)* | `39/40` (`97.5%`) | `39/40` (`97.5%`) | `1/40` | `2,312` | `65,536` | `7,497` | `1.0×` |
+| `arm4_repomap_file_binder` *(pre-v0.4 `.kvb`)* | `39/40` (`97.5%`) | `32/40` (`80.0%`) | `0/40` | `4,503` | `32,641` | `262,641` | `35.0×` |
+| `Stage 9: L1 Resident + Law #6` *(Tier 1)* | `39/40` (`97.5%`) | `39/40` (`97.5%`) | `0/40` | **`536.9`** | **`2,329`** | **`476,281`** | **`65.4×`** |
+| **`Stage 14: KVLink v0.4 Modular .kvb (H3+H2+H6)`** *(Tier 2)* | **`40/40` (`100.0%`!! BEATS NATIVE!!)** | **`39/40` (`97.5%` TIES NATIVE!!)** | **`0/40`!!** | **`1,027.1` (`2.25×` SHORTER THAN NATIVE!!)** | **`6,538` (`10.0×` LOWER!!)** | **`167,799`** *(peaks `244k` on `black`!)* | **`22.4×`!!** |
+
+- **Per-Repo Breakdown (`473.7 s` total for all 4 compiles + all 40 Qs!):**
+  - `marshmallow-code/marshmallow` (`11F→7B`, `44.1k`t): **`10/10` (`100%` strict)** · `MeanGen = 801.7` · `MaxGen = 1,480` · `217,807 tok/s` · `80.2 s`
+  - `Ciphey/Ciphey` (`44F→15B`, `50.4k`t): **`10/10` (`100%` strict)** · `MeanGen = 697.3` · `MaxGen = 1,427` · `100,449 tok/s` · `74.4 s`
+  - `reactive-python/reactpy` (`39F→13B`, `55.8k`t): **`10/10` exact / `9/10` strict** *(beats Native `9/10`!)* · `MeanGen = 755.9` · `MaxGen = 1,903` · `108,926 tok/s` · `80.9 s`
+  - `psf/black` (`24F→14B`, **`111.1k`t**): **`10/10` (`100%` strict!)** · `MeanGen = 1,853.4` · `MaxGen = 6,538` · **`244,013 tok/s` (`32.5×`)** · `238.2 s`
