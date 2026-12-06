@@ -26,9 +26,14 @@ from kvlink import (
     TableKind,
     WorkspaceFileWatcher,
     WorldKernel,
+    build_balanced_brick0,
     build_rich_join_table,
+    CuratorCandidate,
+    HeuristicCuratorPolicy,
+    extract_local_mismatch_window,
     pack_cohesive_files,
     rank_files_by_prompt_overlap,
+    verify_referential_integrity,
 )
 from kvlink.server import KVLinkServerState, make_handler
 
@@ -315,6 +320,53 @@ def test_h2_rich_join_table_and_h6_cohesive_packer() -> None:
     assert "apps/registry.py" in hot
 
 
+def test_law9_balanced_brick0_integrity_and_curator_policy() -> None:
+    files = [
+        ("pkg/alpha.py", "class AlphaEngine:\n    def start(self): return 1\n    def stop(self): return 0\n" + "\n".join(f"def a_{i}(x): return x + {i}" for i in range(40))),
+        ("pkg/beta.py", "class BetaWorker:\n    def run(self): return 2\n" + "\n".join(f"def b_{i}(x): return x * {i}" for i in range(40))),
+        ("pkg/gamma.py", "def gamma_entry(val):\n    return val + 99\n" + "\n".join(f"def g_{i}(x): return x - {i}" for i in range(40))),
+    ]
+    # Law #7 single-file guard: build_balanced_brick0 returns "" on <=1 file
+    assert build_balanced_brick0([files[0]], repo="demo") == ""
+
+    # Law #9 round-robin balanced Brick-0 + Law #1 (>= 512t in-domain) + zero phantoms
+    b0 = build_balanced_brick0(files, repo="demo")
+    binder = build_rich_join_table(files, stale_flags={"pkg/beta.py": "edited"}, ruled_out=["bad_path_A"])
+    assert "[STALE: edited]" in binder
+    assert "[RULED_OUT_DEAD_ENDS]" in binder
+    report = verify_referential_integrity(b0, binder, files)
+    assert report.ok, f"Expected clean integrity report, got {report}"
+
+    # Verify phantom file detection catches dropped/hallucinated file headers
+    bad_report = verify_referential_integrity(b0 + "\n## pkg/ghost.py\n  class Ghost\n", binder, files)
+    assert not bad_report.ok and "pkg/ghost.py" in bad_report.phantom_files
+
+    # Verify HeuristicCuratorPolicy matches Cross-Backend Contract §2.1
+    curator = HeuristicCuratorPolicy()
+    cands = [CuratorCandidate(file_id=fid, content=src) for fid, src in files] + [
+        CuratorCandidate(file_id="pkg/tiny.py", content="FLAG = 1\n")
+    ]
+    dec = curator.rank_and_select(
+        prompt="Fix gamma_entry in pkg/gamma.py",
+        candidates=cands,
+        token_budget=16000,
+        open_tabs=["pkg/gamma.py"],
+    )
+    assert dec.mounted_files[-1][0] == "pkg/gamma.py"
+    assert [fid for fid, _ in dec.inline_tail_files] == ["pkg/tiny.py"]
+    assert curator.should_fetch_or_evict({"dflash2_survival": 0.2, "qsa_jaccard_churn": 0.8}, ["pkg/gamma.py"])["action"] == "dead_branch_rewind"
+
+    # Verify extract_local_mismatch_window IDE bounce-back helper
+    tmp = Path(tempfile.mkdtemp(prefix="kvlink_unit_mismatch_"))
+    try:
+        (tmp / "mod.py").write_text("def compute(x):\n    y = x + 1\n    return y * 2\n", encoding="utf-8")
+        bad_sr = "mod.py\n<<<<<<< SEARCH\ndef compute(x):\n    y = x + 999\n=======\ndef compute(x):\n    y = x + 2\n>>>>>>> REPLACE"
+        win = extract_local_mismatch_window(tmp, bad_sr, context_lines=2)
+        assert "EXACT CURRENT LINES IN `mod.py`" in win and "y = x + 1" in win
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
     tests = [
         test_salsa_early_cutoff_and_stale_propagation,
@@ -324,6 +376,7 @@ def main() -> None:
         test_server_law6_auto_compaction_and_64k_http_guard,
         test_resident_directory_sync_and_http_endpoints,
         test_h2_rich_join_table_and_h6_cohesive_packer,
+        test_law9_balanced_brick0_integrity_and_curator_policy,
     ]
     for fn in tests:
         fn()
