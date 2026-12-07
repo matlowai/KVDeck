@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KVLink: Dynamic Linking &amp; Split-Plane KV Memory for Hybrid Linear-Sparse LLMs</title>
-  <meta name="description" content="Research report on KVLink: editable virtual-memory KV paging, L1 resident slots, BPE-valid modular KVBricks (.kvb / KVB2-FP8), Spatial Lens mid-bus surgery, and KVLink Studio matching or beating contiguous prefill at 0.3–1.26 ms GPU compose." />
+  <title>KVLink: Turning LLM Context from a Cassette Tape into Virtual Memory</title>
+  <meta name="description" content="KVLink turns LLM KV caches from an append-only tape into OS-style virtual memory: addressable, editable, shareable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), delete with 0 ghosts, and share across conversations and subagents." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
@@ -833,8 +833,228 @@
       font-weight: 600;
     }
 
-    @media (max-width: 1040px) {
-      .nav-links { gap: 13px; font-size: 13px; }
+    /* Overview / Plain-English Landing Components */
+    .metric-pill {
+      display: inline-block;
+      margin-top: 6px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11.2px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent-deep);
+    }
+    .metric-pill.pine {
+      background: var(--moss-soft);
+      border-color: var(--moss-border);
+      color: var(--moss-deep);
+    }
+    .metric-pill.teal {
+      background: var(--teal-soft);
+      border-color: var(--teal-border);
+      color: var(--teal);
+    }
+    .compile-link-table {
+      margin: 22px 0 8px;
+    }
+    .proof-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 24px;
+      align-items: center;
+    }
+    .proof-steps {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .proof-step {
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 13px 16px;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    .proof-step > strong:first-child {
+      display: block;
+      margin-bottom: 4px;
+      font-size: 14.2px;
+    }
+    .proof-verdict {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 11.6px;
+    }
+    .verdict-chip {
+      padding: 5px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--moss-border);
+      background: var(--moss-soft);
+      color: var(--moss-deep);
+      font-weight: 600;
+    }
+    .verdict-chip.evicted {
+      border-color: var(--danger-border);
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+    .stack-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin: 24px 0;
+    }
+    .stack-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      border-radius: 10px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-soft);
+    }
+    .stack-card.layer-2 { border-top-color: var(--teal); }
+    .stack-card.layer-3 { border-top-color: var(--moss); }
+    .stack-kicker {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .stack-card h3 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+    }
+    .stack-card p {
+      margin: 0;
+      font-size: 13.8px;
+      line-height: 1.56;
+      color: var(--ink-muted);
+    }
+    .syscall-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin: 18px 0 6px;
+    }
+    .syscall-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 13px 14px;
+    }
+    .syscall-fn {
+      font-family: var(--mono);
+      font-size: 12.2px;
+      font-weight: 600;
+      color: var(--accent-deep);
+      margin-bottom: 5px;
+      word-break: break-word;
+    }
+    .syscall-card p {
+      margin: 0;
+      font-size: 12.8px;
+      line-height: 1.48;
+      color: var(--ink-muted);
+    }
+    .status-split {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      margin: 22px 0 0;
+    }
+    .status-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-soft);
+    }
+    .status-box.shipped { border-left: 3.5px solid var(--moss); }
+    .status-box.next { border-left: 3.5px solid var(--teal); }
+    .status-box ul {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      font-size: 13.8px;
+      line-height: 1.58;
+      color: var(--ink-body);
+    }
+    .status-box li { margin-bottom: 6px; }
+    .catch-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      margin: 24px 0 12px;
+    }
+    .catch-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--danger);
+      border-radius: 0 10px 10px 0;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-soft);
+    }
+    .catch-card h3 {
+      margin: 0 0 6px;
+      font-size: 15px;
+    }
+    .catch-card p {
+      margin: 0;
+      font-size: 13.9px;
+      line-height: 1.58;
+      color: var(--ink-body);
+    }
+    .part-divider {
+      margin: 72px 0 0;
+      padding: 28px 0 10px;
+      border-top: 2px solid var(--rule-strong);
+    }
+    .part-divider-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px 24px;
+    }
+    .part-badge {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent-deep);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .part-title {
+      font-family: var(--serif);
+      font-size: clamp(1.35rem, 2.2vw, 1.75rem);
+      color: var(--ink);
+      font-weight: 500;
+      margin: 10px 0 6px;
+    }
+    .part-sub {
+      font-size: 14.5px;
+      color: var(--ink-muted);
+      margin: 0;
+    }
+
+    @media (max-width: 1140px) {
+      .nav-links { gap: 12px; font-size: 12.8px; }
+      .syscall-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
 
     @media (max-width: 960px) {
@@ -842,12 +1062,19 @@
       .charts-two-col { grid-template-columns: 1fr; }
       .tier-grid { grid-template-columns: 1fr; }
       .roadmap-grid { grid-template-columns: 1fr; }
+      .proof-grid { grid-template-columns: 1fr; }
+      .stack-strip { grid-template-columns: 1fr; }
+      .syscall-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .status-split { grid-template-columns: 1fr; }
+      .catch-grid { grid-template-columns: 1fr; }
       .law-row { grid-template-columns: 1fr; gap: 4px; }
       .nav-links { display: none; }
     }
 
     @media (max-width: 600px) {
       .metrics-band { grid-template-columns: 1fr; }
+      .syscall-grid { grid-template-columns: 1fr; }
+      .proof-verdict { grid-template-columns: 1fr; }
       .prose, .wide, .topbar-inner { padding-left: 16px; padding-right: 16px; }
       .fig-body { padding: 18px 16px; }
       .fig-header, figcaption, .tab-bar { padding-left: 16px; padding-right: 16px; }
@@ -865,13 +1092,14 @@
       </a>
       <div class="topbar-right">
         <div class="nav-links">
-          <a href="#architecture">Architecture</a>
+          <a href="#overview">Overview</a>
+          <a href="#live-proof">Live Proof</a>
+          <a href="#shared-memory">Multi-Agent</a>
+          <a href="#whats-the-catch">Catch</a>
+          <a href="#architecture">Report</a>
           <a href="#benchmarks">Benchmarks</a>
-          <a href="#spatial-lens">Spatial Lens</a>
-          <a href="#bpe-padding">BPE Padding</a>
-          <a href="#micro-detector">Loop Sensor</a>
           <a href="#laws">Nine Laws</a>
-          <a href="#roadmap">Studio &amp; Roadmap</a>
+          <a href="#roadmap">Studio</a>
           <a href="#citation">Cite</a>
         </div>
         <div class="topbar-actions">
@@ -887,59 +1115,541 @@
 
   <header class="hero">
     <div class="prose">
-      <div class="eyebrow">Research Report &middot; Systems &amp; Virtual-Memory Inference &middot; December 2026</div>
-      <h1>KVLink: Dynamic Linking &amp; Split-Plane KV Memory for Hybrid Linear-Sparse LLMs</h1>
+      <div class="eyebrow">Open-Source Virtual Memory for LLMs &middot; v0.4.3 &middot; Apache-2.0 / MIT</div>
+      <h1>Stop Treating LLM Context Like a Cassette Tape.</h1>
       <p class="abstract">
-        Modern coding and writing agents treat GPU KV memory as an append-only transcript, forcing full context
-        re-prefill whenever a file changes and trapping off-topic tangents in attention until lossy compaction blurs the
-        session. I present <strong>KVLink</strong>, a virtual-memory KV runtime and modular brick
-        (<code>.kvb</code> / <code>KVB2-FP8</code>) linker that matches or exceeds contiguous prefill accuracy across
-        RepoQA, LongBench v2 Code, and real-execution SWE-bench Verified, supports sub-millisecond mid-bus replacement
-        and eviction on Blackwell SM120, and powers an extensible workspace platform (<strong>KVLink Studio</strong>).
+        Today&rsquo;s LLMs store working memory (the KV cache) as an append-only tape: edit one file near the start
+        and the GPU recomputes everything after it; go down a wrong tangent and you&rsquo;re trapped between attention
+        rot and lossy compaction. <strong>KVLink</strong> turns that tape into <strong>OS-style virtual memory</strong>
+        &mdash; addressable, editable, shareable blocks (<code>.kvb</code> / <code>KVB2-FP8</code>) that humans and
+        agents can patch in place, delete with zero ghosts, and reuse across multiple conversations and subagents at
+        VRAM speed.
       </p>
       <div class="meta-strip">
         <span><strong>Author:</strong> Dylan Matlow</span>
         <span><strong>Release:</strong> v0.4.3</span>
-        <span><strong>Backends:</strong> <code>llama.cpp</code> (C++) &amp; Flare/Helios (Rust / SM120 CUDA)</span>
+        <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (included) &amp; Flare/Helios (Rust / SM120 CUDA)</span>
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
       </div>
       <div class="hero-actions">
-        <a class="primary-link" href="https://github.com/matlowai/KVLink">View Repository on GitHub &rarr;</a>
-        <a href="#spatial-lens">Live GPU KV Surgery Showcase &rarr;</a>
-        <a href="#benchmarks">Interactive Benchmarks (94 Tasks) &rarr;</a>
-        <a href="#micro-detector">5.25 KiB Loop Sensor &rarr;</a>
-        <a href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md">KVLink Studio RFC &rarr;</a>
-        <a href="#citation">Quickstart &amp; BibTeX &rarr;</a>
+        <a class="primary-link" href="#live-proof">See the 30-Second Live Proof &rarr;</a>
+        <a href="#shared-memory">Shared Subagent Memory &rarr;</a>
+        <a href="https://github.com/matlowai/KVLink">View Repository on GitHub &rarr;</a>
+        <a href="#whats-the-catch">What&rsquo;s the Catch? &rarr;</a>
+        <a href="#architecture">Full Technical Report &amp; 94-Task Benchmarks &darr;</a>
       </div>
     </div>
 
     <div class="wide">
-      <div class="metrics-band" role="region" aria-label="Headline experimental results">
+      <div class="metrics-band" role="region" aria-label="Headline capabilities and results">
         <div class="metric-cell">
-          <div class="metric-label">Warm GPU Compose</div>
-          <div class="metric-value accent">0.33–1.22 ms</div>
-          <div class="metric-sub">0.30–0.43 ms mid-bus swap, 0.40–1.22 ms 30k-repo link (<strong>40.16M tok/s peak</strong>), <strong>0.33 ms</strong> CoW patch on SM120.</div>
+          <div class="metric-label">Compile Once &middot; Link at VRAM Speed</div>
+          <div class="metric-value accent">0.4–1.2 ms</div>
+          <span class="metric-pill">24M–40M tok/s link rate</span>
+          <div class="metric-sub"><strong>VRAM RoPE relinking &mdash; not transformer re-prefill.</strong> Mounts a 30k repo faster than one 120 Hz frame on SM120 (<strong>0.33 ms</strong> CoW edit), or <strong>100–168 ms</strong> (<code>170k–476k tok/s</code>) on open <code>llama.cpp</code> vs. <code>3,838 ms</code> full prefill.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">SWE-bench (94 Disjoint Tasks)</div>
-          <div class="metric-value pine">9/12 &middot; 100%</div>
-          <div class="metric-sub">Ties Gold (75%), 24/24 apply, 0/24 cutoffs at 18.5 s/task (<code>C=4</code>); 70.4% Pass@4 on 54 disjoint + 28 unseen OOD.</div>
+          <div class="metric-label">Clean Edits &middot; Zero Compaction</div>
+          <div class="metric-value pine">0 Ghosts</div>
+          <span class="metric-pill pine">0.43 ms mid-bus swap</span>
+          <div class="metric-sub">Surgically evict a dead-end tangent from the middle of GPU memory or park it verbatim in Host RAM (<code>0</code> active tokens) instead of blurring your session with lossy <code>/compact</code>.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">5.25 KiB Loop Sensor</div>
-          <div class="metric-value accent">0 False Alarms</div>
-          <div class="metric-sub">1,345-param MLP (4.15 &micro;s/tok): 145/145 passing traces spared (0% false positives), +3.5% Pass@1 &amp; 0/28 cutoffs on unseen OOD.</div>
+          <div class="metric-label">Shared Multi-Agent Blocks</div>
+          <div class="metric-value">1&times; Compile</div>
+          <span class="metric-pill teal">&lt; 5 ms parallel fan-out</span>
+          <div class="metric-sub">Distinct conversations, branches, and subagents reference the <strong>same physical VRAM blocks</strong> in <em>different orders or subsets</em> &mdash; where linear prefix caching drops to 0% hit rate.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">LongBench &middot; RepoQA &middot; BPE Fix</div>
-          <div class="metric-value">10/12 &middot; 40/40</div>
-          <div class="metric-sub">Beats Gold on LongBench v2 (83.3%), 40/40 RepoQA, and 47&times; KL drop via <code>BpeValidPagePadder</code>.</div>
+          <div class="metric-label">Empirical Parity (Not Lossy)</div>
+          <div class="metric-value pine">Ties / Beats</div>
+          <span class="metric-pill pine">94 disjoint SWE-bench tasks</span>
+          <div class="metric-sub"><strong>9/12</strong> SWE-bench (ties Gold, <code>1.71&times;</code> shorter median <code>&lt;think&gt;</code>), <strong>40/40</strong> RepoQA, <strong>10/12</strong> LongBench v2 (<code>83.3%</code> vs. <code>75%</code>), hard <code>64k</code> output floor.</div>
         </div>
       </div>
     </div>
   </header>
 
   <main>
+    <!-- Section 00: Plain-English Overview & Mental Model -->
+    <section id="overview">
+      <div class="prose">
+        <span class="section-num">Overview &middot; The 60-Second Mental Model</span>
+        <h2>From Cassette Tape to an Operating System for Agentic Memory</h2>
+        <p>
+          Every time an LLM reads 40,000 tokens of code, it does heavy transformer math to build an internal working
+          memory called the <strong>KV cache</strong>. Today, inference engines treat that cache like a
+          <strong>1980s cassette tape</strong>: you can only append to the end. Edit line 10 of a file near the start
+          and every token recorded after it is invalidated. Go down a debugging rabbit hole and you can&rsquo;t cleanly
+          cut it out &mdash; either the junk sits in attention causing rot, or you ask the model to summarize the whole
+          tape onto a fuzzier, lossy tape (<code>/compact</code>).
+        </p>
+        <p>
+          <strong>KVLink turns that cassette tape into RAM + OS page tables.</strong> Just as a compiler compiles
+          source files into object files (<code>.o</code>) once and a linker maps them into memory in milliseconds,
+          KVLink compiles each file or conversation episode once into an addressable <strong>KVBrick</strong>
+          (<code>.kvb</code> / <code>KVB2-FP8</code>). Your active context becomes a lightweight list of block pointers
+          relinked at VRAM bandwidth rather than re-computed through 40 transformer layers.
+        </p>
+      </div>
+
+      <div class="wide">
+        <figure class="pub-fig">
+          <div class="fig-header">
+            <span class="fig-title">Overview A. Cassette Tape (Append-Only KV) vs. OS Virtual Memory (KVLink)</span>
+            <span class="fig-subtitle">Edit one block in place &middot; Evict tangents cleanly &middot; Zero re-reading unchanged files</span>
+          </div>
+          <div class="fig-body">
+            <div class="svg-scroll">
+              <svg class="arch-svg" viewBox="0 0 1000 322" role="img" aria-label="Plain-English comparison of append-only cassette tape KV cache versus KVLink addressable virtual memory blocks">
+                <defs>
+                  <marker id="ov-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--ink-muted)" />
+                  </marker>
+                  <marker id="ov-arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--accent)" />
+                  </marker>
+                  <marker id="ov-arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--teal)" />
+                  </marker>
+                </defs>
+
+                <!-- Row A: Tape -->
+                <text x="16" y="24" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--ink-muted)" font-weight="600">TODAY: APPEND-ONLY CASSETTE TAPE (EDIT EARLY FILE = INVALIDATE EVERYTHING AFTER IT)</text>
+
+                <rect x="16" y="40" width="96" height="54" rx="6" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="64" y="71" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="var(--ink)">System</text>
+
+                <rect x="120" y="40" width="122" height="54" rx="6" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="181" y="63" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="var(--ink)">File A</text>
+                <text x="181" y="81" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" fill="var(--moss)">reusable</text>
+
+                <rect x="250" y="40" width="150" height="54" rx="6" fill="var(--danger-soft)" stroke="var(--danger)" stroke-dasharray="4 3" />
+                <text x="325" y="63" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="var(--danger)">File B (edited)</text>
+                <text x="325" y="81" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" fill="var(--danger)">cache miss</text>
+
+                <rect x="408" y="40" width="282" height="54" rx="6" fill="var(--danger-soft)" stroke="var(--danger)" stroke-dasharray="4 3" />
+                <text x="549" y="63" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="var(--danger)">Files C&hellip;Z (all invalidated)</text>
+                <text x="549" y="81" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" fill="var(--danger)">re-prefill 30k–128k tok (~3.8 s)</text>
+
+                <rect x="698" y="40" width="164" height="54" rx="6" fill="var(--danger-soft)" stroke="var(--danger)" />
+                <text x="780" y="63" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--danger)">Dead Tangent</text>
+                <text x="780" y="81" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--danger)">stuck in attention</text>
+
+                <rect x="870" y="40" width="114" height="54" rx="6" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="927" y="71" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="var(--ink)">Query</text>
+
+                <!-- Divider -->
+                <line x1="16" y1="122" x2="984" y2="122" stroke="var(--border)" />
+
+                <!-- Row B: Virtual Memory -->
+                <text x="16" y="148" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--accent)" font-weight="600">KVLINK: ADDRESSABLE VIRTUAL MEMORY (PATCH ONE BLOCK IN PLACE &middot; EVICT TANGENTS CLEANLY)</text>
+
+                <rect x="16" y="166" width="108" height="58" rx="7" fill="var(--surface-subtle)" stroke="var(--ink-muted)" />
+                <text x="70" y="191" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="var(--ink)">T0 Anchor</text>
+                <text x="70" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--ink-muted)">pos = 0</text>
+                <line x1="124" y1="195" x2="138" y2="195" stroke="var(--ink-muted)" stroke-width="1.5" marker-end="url(#ov-arrow)" />
+
+                <rect x="140" y="166" width="116" height="58" rx="7" fill="var(--surface)" stroke="var(--moss)" stroke-width="1.3" />
+                <text x="198" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Ptr: File A</text>
+                <text x="198" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">untouched</text>
+                <line x1="256" y1="195" x2="270" y2="195" stroke="var(--ink-muted)" stroke-width="1.5" marker-end="url(#ov-arrow)" />
+
+                <rect x="272" y="166" width="156" height="58" rx="7" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.6" />
+                <text x="350" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--accent-deep)">Ptr: File B v2</text>
+                <text x="350" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--accent-deep)">0.33 ms CoW patch</text>
+                <line x1="428" y1="195" x2="442" y2="195" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ov-arrow-accent)" />
+
+                <rect x="444" y="166" width="156" height="58" rx="7" fill="var(--surface)" stroke="var(--moss)" stroke-width="1.3" />
+                <text x="522" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Ptr: Files C&hellip;Z</text>
+                <text x="522" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--moss)">RoPE shift (0 re-read)</text>
+                <line x1="600" y1="195" x2="614" y2="195" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ov-arrow-accent)" />
+
+                <rect x="616" y="166" width="164" height="58" rx="7" fill="var(--moss-soft)" stroke="var(--moss)" stroke-width="1.3" />
+                <text x="698" y="191" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="var(--moss-deep)">AST Join-Table</text>
+                <text x="698" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss-deep)">symbol map (~400t)</text>
+                <line x1="780" y1="195" x2="794" y2="195" stroke="var(--ink-muted)" stroke-width="1.5" marker-end="url(#ov-arrow)" />
+
+                <rect x="796" y="166" width="188" height="58" rx="7" fill="var(--surface)" stroke="var(--ink-muted)" stroke-width="1.3" />
+                <text x="890" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Query + &lt;think&gt;</text>
+                <text x="890" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--ink-muted)">clean active attention</text>
+
+                <!-- Evicted Tangent -> Vault -->
+                <line x1="522" y1="226" x2="522" y2="253" stroke="var(--teal)" stroke-width="1.4" stroke-dasharray="4 3" marker-start="url(#ov-arrow-teal)" marker-end="url(#ov-arrow-teal)" />
+                <text x="534" y="244" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--teal)" font-weight="600">evict / verbatim recall</text>
+
+                <rect x="240" y="256" width="520" height="52" rx="8" fill="var(--teal-soft)" stroke="var(--teal)" stroke-dasharray="5 3" />
+                <text x="500" y="278" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--teal)">Archived Vault (Host DDR5 RAM) &middot; Evicted Dead Tangent</text>
+                <text x="500" y="297" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" fill="var(--ink-muted)">0 active GPU tokens &middot; restore verbatim anytime &mdash; zero lossy /compact</text>
+              </svg>
+            </div>
+
+            <div class="table-scroll compile-link-table">
+              <table class="booktabs" aria-label="Compile once vs link at VRAM speed comparison">
+                <thead>
+                  <tr>
+                    <th>Stage</th>
+                    <th>What Physically Happens</th>
+                    <th class="num">Open <code>llama.cpp</code> Daemon</th>
+                    <th class="num">Flare / Helios (SM120 GPU)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>1. Cold Compile</strong> (once per file)</td>
+                    <td>Full transformer prefill across all 40 layers (compute-bound)</td>
+                    <td class="num mono-num" style="white-space: nowrap;">~3,838 ms &middot; <code>~7.8k tok/s</code></td>
+                    <td class="num mono-num" style="white-space: nowrap;">~952–1,090 ms &middot; <code>~28k–31k tok/s</code></td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td><strong>2. Warm Link / Mount</strong> (edits, swaps, branches, subagents)</td>
+                    <td><strong>VRAM RoPE relocation + state blend</strong> (memory-bandwidth-bound, <em>not</em> re-prefill)</td>
+                    <td class="num mono-num val-good" style="white-space: nowrap;">100–168 ms &middot; <code>170k–476k tok/s</code></td>
+                    <td class="num mono-num val-accent" style="white-space: nowrap;">0.40–1.22 ms &middot; <code>24M–40M tok/s</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <figcaption>
+            <strong>Why the name KVLink:</strong> Just as a C/Rust compiler compiles source into <code>.o</code> objects
+            once and a linker links them in milliseconds, KVLink pays transformer prefill once per file and then
+            relocates/links compiled KV blocks at memory-bus speed. That is why the effective mount rate reaches
+            <code>24M–40M tok/s</code> without claiming 40M tok/s of transformer compute.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Live 30-Second Proof -->
+    <section id="live-proof">
+      <div class="prose">
+        <span class="section-num">Overview &middot; 30-Second Live Hardware Proof</span>
+        <h2>Watch Mid-Memory Surgery Live (Zero Ghosts, Zero Summary)</h2>
+        <p>
+          Before looking at a single benchmark table, here is the simplest concrete proof of editable GPU memory running
+          live on <code>WARMIND-Qwen4-35B-A3B</code>:
+        </p>
+      </div>
+
+      <div class="wide">
+        <figure class="pub-fig">
+          <div class="fig-header">
+            <span class="fig-title">Live Proof: Excise &ldquo;Squirrels&rdquo; from the Middle &amp; Splice &ldquo;Rabbits&rdquo; In-Place (0.43 ms)</span>
+            <span class="fig-subtitle">Real Blackwell GPU 0 &middot; 64-tok FP8 KV Pages &middot; Spatial Lens</span>
+          </div>
+          <div class="fig-body">
+            <div class="proof-grid">
+              <div class="shot-frame" style="margin-bottom: 0;">
+                <img src="assets/spatial_lens_midbus_swap.png" alt="Live Spatial Lens mid-bus swap showing Mice intact, Squirrels evicted with zero ghosts, Rabbits spliced in Slot 5, and Raccoons intact" />
+              </div>
+              <div>
+                <ol class="proof-steps">
+                  <li class="proof-step">
+                    <strong>1. Load three conversation blocks sequentially</strong>
+                    GPU KV memory holds <code>Mice</code> &rarr; <code>Squirrels</code> &rarr; <code>Raccoons</code> as distinct addressed blocks of 64-token FP8 pages.
+                  </li>
+                  <li class="proof-step">
+                    <strong>2. Delete the middle block &amp; splice a replacement</strong>
+                    <code>POST /v1/kv/evict("squirrels")</code> drops all 9 Squirrel pages and splices <code>Rabbits</code> into Slot 5 in <strong>0.43 ms</strong>, shifting <code>Raccoons</code> via GPU RoPE &mdash; without re-prefilling Mice or Raccoons.
+                  </li>
+                  <li class="proof-step">
+                    <strong>3. Ask the live model about all four animals</strong>
+                    Zero re-reading, zero summarization, zero leftover Squirrels stuck in attention:
+                    <div class="proof-verdict">
+                      <span class="verdict-chip">&#10003; Mice: Intact</span>
+                      <span class="verdict-chip evicted">&#10007; Squirrels: 0 Ghosts</span>
+                      <span class="verdict-chip">&#10003; Rabbits: Spliced</span>
+                      <span class="verdict-chip">&#10003; Raccoons: Intact</span>
+                    </div>
+                  </li>
+                </ol>
+                <div class="shot-kpis" style="margin-top: 14px;">
+                  <span class="shot-kpi pine">GPU Mount: 0.43 ms</span>
+                  <span class="shot-kpi">TTFT: 38.4 ms</span>
+                  <span class="shot-kpi amber"><a href="#spatial-lens" style="color: inherit; text-decoration: none;">See all 4 Spatial Lens views &darr;</a></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Shared Block Addresses Across Conversations & Subagents -->
+    <section id="shared-memory">
+      <div class="prose">
+        <span class="section-num">Overview &middot; The Multi-Agent &amp; Agentic Memory Unlock</span>
+        <h2>One Physical Block Pool. Many Conversations &amp; Subagents.</h2>
+        <p>
+          Speed isn&rsquo;t even the biggest unlock &mdash; <strong>addressable, shared memory is</strong>. Think of how
+          Linux processes share read-only <code>mmap</code>&rsquo;d pages (<code>.so</code> shared libraries) in physical
+          RAM while every process sees its own virtual address space.
+        </p>
+        <p>
+          Standard prefix caching only shares memory if two agents read the exact same files in the
+          <em>exact same order from token 0</em>. The second Subagent 1 wants <code>[auth.py, test_auth.py]</code> and
+          Subagent 2 wants <code>[router.py, auth.py]</code>, prefix cache hit rate collapses to <strong>0%</strong>.
+          Because KVLink blocks live at distinct physical addresses and relocate via RoPE in under a millisecond,
+          <strong>multiple conversations, branches, and subagents can compose different subsets and different orderings
+          out of the exact same physical blocks in VRAM</strong> &mdash; with zero duplicate prefill.
+        </p>
+      </div>
+
+      <div class="wide">
+        <figure class="pub-fig">
+          <div class="fig-header">
+            <span class="fig-title">Overview B. Shared Physical KV Block Addresses Referenced Across Distinct Conversations &amp; Subagents</span>
+            <span class="fig-subtitle">Order-independent sharing &middot; Copy-on-Write branching &middot; &lt; 5 ms parallel fan-out</span>
+          </div>
+          <div class="fig-body">
+            <div class="svg-scroll">
+              <svg class="arch-svg" viewBox="0 0 1000 404" role="img" aria-label="Diagram showing a shared physical KV block pool in VRAM referenced by four distinct conversations and subagents in different orders">
+                <!-- Physical Pool Container -->
+                <rect x="16" y="14" width="968" height="118" rx="10" fill="var(--teal-soft)" stroke="var(--teal)" stroke-width="1.3" />
+                <text x="32" y="36" font-family="JetBrains Mono, monospace" font-size="11.2" font-weight="600" fill="var(--teal)">SHARED PHYSICAL KV BLOCK POOL &mdash; COMPILED ONCE IN VRAM / HOST RAM (DISTINCT BLOCK ADDRESSES)</text>
+
+                <!-- 6 Physical Blocks (w=144, gap=14) -->
+                <rect x="32" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--ink-muted)" />
+                <text x="104" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x01</text>
+                <text x="104" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">Repo Anchor</text>
+                <text x="104" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">&ge; 512t primer</text>
+
+                <rect x="190" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--teal)" />
+                <text x="262" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x02</text>
+                <text x="262" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">auth.py</text>
+                <text x="262" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">shared &times;3 agents</text>
+
+                <rect x="348" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--teal)" />
+                <text x="420" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x03</text>
+                <text x="420" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">db.py</text>
+                <text x="420" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">shared &times;2 agents</text>
+
+                <rect x="506" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--teal)" />
+                <text x="578" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x04</text>
+                <text x="578" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">router.py</text>
+                <text x="578" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">compiled once</text>
+
+                <rect x="664" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--teal)" />
+                <text x="736" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x05</text>
+                <text x="736" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">test_auth.py</text>
+                <text x="736" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">compiled once</text>
+
+                <rect x="822" y="50" width="144" height="66" rx="7" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5" />
+                <text x="894" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--accent-deep)">0x06</text>
+                <text x="894" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--accent-deep)">auth.py v2</text>
+                <text x="894" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--accent-deep)">CoW branch block</text>
+
+                <!-- Routing Pill -->
+                <line x1="250" y1="132" x2="250" y2="148" stroke="var(--teal)" stroke-width="1.3" stroke-dasharray="3 3" />
+                <line x1="500" y1="132" x2="500" y2="148" stroke="var(--teal)" stroke-width="1.3" stroke-dasharray="3 3" />
+                <line x1="750" y1="132" x2="750" y2="148" stroke="var(--teal)" stroke-width="1.3" stroke-dasharray="3 3" />
+
+                <rect x="28" y="148" width="944" height="30" rx="15" fill="var(--surface)" stroke="var(--accent-border)" stroke-width="1.3" />
+                <text x="500" y="167" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.6" font-weight="600" fill="var(--accent-deep)">Relocatable block pointers &mdash; different orders &amp; subsets share the SAME physical pages (0% prefix-cache hit &rarr; 100% block reuse)</text>
+
+                <line x1="253" y1="178" x2="253" y2="201" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#ov-arrow-accent)" />
+                <line x1="747" y1="178" x2="747" y2="201" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#ov-arrow-accent)" />
+
+                <!-- Card 1: Conversation A (x=16, y=204, w=474, h=86) -->
+                <rect x="16" y="204" width="474" height="86" rx="9" fill="var(--surface)" stroke="var(--border-strong)" />
+                <text x="30" y="226" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Conversation A &middot; Main Debugging Thread</text>
+                <text x="476" y="226" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">page table</text>
+                <rect x="30" y="240" width="56" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="58" y="261" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink)">0x01</text>
+                <rect x="96" y="240" width="98" height="34" rx="5" fill="var(--teal-soft)" stroke="var(--teal-border)" />
+                <text x="145" y="261" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--teal)">0x03 db</text>
+                <rect x="204" y="240" width="138" height="34" rx="5" fill="var(--moss-soft)" stroke="var(--moss-border)" />
+                <text x="273" y="261" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--moss-deep)">0x02 auth (hot)</text>
+                <rect x="352" y="240" width="124" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="414" y="261" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.4" fill="var(--ink-body)">+ User Thread</text>
+
+                <!-- Card 2: Subagent 1 (x=510, y=204, w=474, h=86) -->
+                <rect x="510" y="204" width="474" height="86" rx="9" fill="var(--surface)" stroke="var(--border-strong)" />
+                <text x="524" y="226" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Subagent 1 &middot; Pytest &amp; Fix Verifier</text>
+                <text x="970" y="226" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">0 dup prefill</text>
+                <rect x="524" y="240" width="56" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="552" y="261" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink)">0x01</text>
+                <rect x="590" y="240" width="98" height="34" rx="5" fill="var(--teal-soft)" stroke="var(--teal-border)" />
+                <text x="639" y="261" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--teal)">0x02 auth</text>
+                <rect x="698" y="240" width="138" height="34" rx="5" fill="var(--moss-soft)" stroke="var(--moss-border)" />
+                <text x="767" y="261" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--moss-deep)">0x05 test (hot)</text>
+                <rect x="846" y="240" width="124" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="908" y="261" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.4" fill="var(--ink-body)">+ Pytest Log</text>
+
+                <!-- Card 3: Subagent 2 (x=16, y=304, w=474, h=86) -->
+                <rect x="16" y="304" width="474" height="86" rx="9" fill="var(--surface)" stroke="var(--border-strong)" />
+                <text x="30" y="326" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Subagent 2 &middot; Security &amp; Route Auditor</text>
+                <text x="476" y="326" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">reordered</text>
+                <rect x="30" y="340" width="56" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="58" y="361" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink)">0x01</text>
+                <rect x="96" y="340" width="98" height="34" rx="5" fill="var(--teal-soft)" stroke="var(--teal-border)" />
+                <text x="145" y="361" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--teal)">0x04 router</text>
+                <rect x="204" y="340" width="138" height="34" rx="5" fill="var(--moss-soft)" stroke="var(--moss-border)" />
+                <text x="273" y="361" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--moss-deep)">0x02 auth (hot)</text>
+                <rect x="352" y="340" width="124" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="414" y="361" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.4" fill="var(--ink-body)">+ Audit Rubric</text>
+
+                <!-- Card 4: Branch B CoW Fork (x=510, y=304, w=474, h=86) -->
+                <rect x="510" y="304" width="474" height="86" rx="9" fill="var(--surface)" stroke="var(--accent-border)" stroke-width="1.3" />
+                <text x="524" y="326" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Branch B &middot; Speculative Refactor Fork</text>
+                <text x="970" y="326" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--accent-deep)">CoW fork</text>
+                <rect x="524" y="340" width="56" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="552" y="361" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink)">0x01</text>
+                <rect x="590" y="340" width="98" height="34" rx="5" fill="var(--teal-soft)" stroke="var(--teal-border)" />
+                <text x="639" y="361" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--teal)">0x03 db</text>
+                <rect x="698" y="340" width="138" height="34" rx="5" fill="var(--accent-soft)" stroke="var(--accent)" />
+                <text x="767" y="361" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--accent-deep)">0x06 auth v2</text>
+                <rect x="846" y="340" width="124" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
+                <text x="908" y="361" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.4" fill="var(--ink-body)">+ Diff Eval</text>
+              </svg>
+            </div>
+          </div>
+          <figcaption>
+            <strong>Programmable AI memory, not just cheaper tokens:</strong> Because <code>0x02 (auth.py)</code> and
+            <code>0x03 (db.py)</code> are distinct physical blocks, four independent conversations/subagents assemble
+            tailored working sets &mdash; and even mount their hottest file last (Law #8) &mdash; without duplicating
+            prefill compute or VRAM.
+          </figcaption>
+        </figure>
+
+        <!-- 3-Layer Stack + Agentic Syscalls -->
+        <div class="prose" style="padding: 8px 0 4px;">
+          <h3>Separating Memory Mechanics, Architecture, and Agentic Policy</h3>
+          <p>
+            Today, everyone building agent memory has to hack context policies on top of an append-only tape (string-stuffed
+            RAG + lossy summarization). Replacing the bottom layer unlocks clean <strong>memory syscalls</strong> that both
+            humans and agents can invoke behind a kernel Reference Monitor:
+          </p>
+        </div>
+
+        <div class="stack-strip">
+          <div class="stack-card">
+            <div class="stack-kicker">Layer 1 &middot; Memory Mechanics</div>
+            <h3>KVLink Runtime</h3>
+            <p>How precomputed context is compiled, relocated, patched in place, evicted, and shared across views without breaking reasoning (<code>llama.cpp</code> &amp; Flare/Helios).</p>
+          </div>
+          <div class="stack-card layer-2">
+            <div class="stack-kicker">Layer 2 &middot; Memory Architecture</div>
+            <h3>KVLink Studio Workspace OS</h3>
+            <p>How blocks are organized into Knowledge Graphs, named Context Lenses (<code>T0–T4</code>), VRAM&harr;RAM tiering, and deny-wins security guardrails.</p>
+          </div>
+          <div class="stack-card layer-3">
+            <div class="stack-kicker">Layer 3 &middot; Memory Policy</div>
+            <h3>Agentic Tools &amp; Sensors</h3>
+            <p>What an agent mounts, forgets, queries, or shares &mdash; powered by typed kernel tools (<code>catalog.query</code>, <code>kv.apply_ids</code>) and the <code>5.25 KiB</code> over-thinking sensor.</p>
+          </div>
+        </div>
+
+        <div class="syscall-grid" aria-label="Agentic Memory OS Syscalls">
+          <div class="syscall-card">
+            <div class="syscall-fn">mount(block_id)</div>
+            <p>Link any precompiled file or episode block onto the active GPU bus in milliseconds.</p>
+          </div>
+          <div class="syscall-card">
+            <div class="syscall-fn">evict(block_id)</div>
+            <p>Excise a tangent or stale file cleanly from the middle of GPU memory (<code>0</code> ghosts).</p>
+          </div>
+          <div class="syscall-card">
+            <div class="syscall-fn">patch(file_id)</div>
+            <p>Rewrite only the edited file on <code>Ctrl+S</code> without touching unchanged repo blocks.</p>
+          </div>
+          <div class="syscall-card">
+            <div class="syscall-fn">fork(lens)</div>
+            <p>Fan out parallel views or branches over shared physical blocks in <code>&lt; 5 ms</code>.</p>
+          </div>
+          <div class="syscall-card">
+            <div class="syscall-fn">offload(id, "ram")</div>
+            <p>Park inactive context verbatim in Host DDR5 (<code>0</code> active tokens) and recall cleanly later.</p>
+          </div>
+        </div>
+
+        <div class="status-split">
+          <div class="status-box shipped">
+            <div class="tier-tag pine" style="margin-bottom: 4px;">Working &amp; Verified Today (v0.4.3)</div>
+            <ul>
+              <li>Addressable <code>.kvb</code> / <code>KVB2-FP8</code> compile, RoPE relocation, in-place patch, and <code>0</code>-ghost mid-bus eviction across <code>llama.cpp</code> &amp; Flare/Helios.</li>
+              <li>Multi-branch forks (<code>0</code> shared re-prefills) &amp; parallel Split-Swarm fan-out (<code>C=4</code> views over shared repo bricks in <code>&lt; 5 ms</code>).</li>
+              <li><strong>KVLink Studio</strong> workspace OS with <code>T0–T4</code> roles, VRAM&harr;RAM DMA offload, KQL catalog, live watcher, and deny-wins Reference Monitor.</li>
+            </ul>
+          </div>
+          <div class="status-box next">
+            <div class="tier-tag slate" style="margin-bottom: 4px;">Building Next (Open Roadmap)</div>
+            <ul>
+              <li><strong>Cross-agent <code>KVDelivery</code> IPC:</strong> Subagent A hands verified finding/file block handles directly into Coordinator B&rsquo;s VRAM instead of passing lossy prose summaries.</li>
+              <li><strong>Mid-<code>&lt;think&gt;</code> self-editing:</strong> Inline <code>&lt;kv_fetch&gt;</code> mounts and dead-branch rewind without ending a generation turn.</li>
+              <li><strong>More models &amp; engines:</strong> Non-Qwen validation (DeepSeek MLA+DSA, Llama, Gemma) and <code>vLLM</code> / <code>SGLang</code> / <code>MLX</code> adapters.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Honest Caveats Up Front -->
+    <section id="whats-the-catch">
+      <div class="prose">
+        <span class="section-num">Overview &middot; Honest Scope &amp; Trade-Offs</span>
+        <h2>What&rsquo;s the Catch?</h2>
+        <p>
+          Independent KV linking sounds too good to be real until you know where the rough edges are. Here are the four
+          real constraints up front &mdash; everything below in the technical report documents both the wins and the
+          failure autopsies:
+        </p>
+      </div>
+
+      <div class="wide">
+        <div class="catch-grid">
+          <div class="catch-card">
+            <h3>1. Not mathematically bit-identical to full causal prefill</h3>
+            <p>
+              Separately compiled blocks cannot attend to each other during prefill, and naive KV stitching fails badly
+              (especially on recurrent layers). KVLink earns empirical task parity through <strong>9 hard-won laws</strong>
+              &mdash; including a warm <code>&ge;512t</code> primer, cohesive file packing, an AST/import join-table right
+              before <code>&lt;think&gt;</code>, and fixing an unmerged <code>[198, 198]</code> BPE newline-padding shock.
+            </p>
+          </div>
+          <div class="catch-card">
+            <h3>2. Link speed (&lt; 1 ms) &ne; total task speedup</h3>
+            <p>
+              On a single cold reasoning query, <code>&lt;think&gt;</code> generation still dominates wall clock.
+              End-to-end wall speedups show up on multi-turn edit loops (<code>2.65&times;</code> faster total wall on a
+              <code>124k</code> monorepo), parallel swarms, and because clean memory cuts thinking bloat
+              (<code>1.71&times;</code> shorter median <code>&lt;think&gt;</code> on SWE-bench).
+            </p>
+          </div>
+          <div class="catch-card">
+            <h3>3. First-time compile still pays ~1&times; normal prefill</h3>
+            <p>
+              Indexing a file for the very first time still runs full transformer prefill (<code>~1.1 s</code> on Flare,
+              <code>~3.8 s</code> on <code>llama.cpp</code> for 30k tokens). Every single edit, eviction, branch switch,
+              and subagent share after that runs on the warm link path.
+            </p>
+          </div>
+          <div class="catch-card">
+            <h3>4. Validated on one model family so far (help break it!)</h3>
+            <p>
+              All headline benchmarks run on <code>Qwen4-35B-A3B</code> across two independent engines (C++
+              <code>llama.cpp</code> + Rust SM120 Flare/Helios) and have not yet been independently reproduced by third
+              parties. Pure-attention models (Llama/Gemma) and DeepSeek MLA+DSA (zero recurrent state) are open in
+              <a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="wide">
+        <div class="part-divider" id="report">
+          <div class="part-divider-inner">
+            <div>
+              <span class="part-badge">Part II &middot; Full Technical Report &amp; Receipts</span>
+              <div class="part-title">Deep Architecture, Controlled Benchmarks &amp; Empirical Engine Laws</div>
+              <p class="part-sub">Everything below gives the exact systems mechanics, raw-trace methodology, ablations, and reproducible receipts.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Section 1: Architecture -->
     <section id="architecture">
       <div class="prose">
@@ -1963,6 +2673,14 @@
           <code>max_prob_err = 2.09e-7</code>), requires 12 consecutive sustained hits (<code>p &ge; 0.90</code> for 1,536
           tokens) before firing once, and OR-composes with a hardened <code>24&times;6</code> verbatim safety net.
         </p>
+        <div class="editorial-callout amber">
+          <strong>Early Experimental Research Prototype (WIP):</strong> While the feature design is tokenizer- and
+          model-agnostic, the shipped <code>v1</code> weights are still early-stage and fitted solely on
+          <code>Qwen4-35B-A3B</code> Python SWE-bench traces (<code>N = 196</code>; 1-seed 28-task OOD check). I am
+          actively testing <strong>per-language <code>5.25 KiB</code> heads</strong> (<code>Python</code>,
+          <code>JS/TS</code>, <code>Rust</code>), larger multi-seed unseen benchmarks (Harbor FeatureBench &amp;
+          Terminal-Bench), and cross-model recalibration to see how much further generalization holds.
+        </div>
       </div>
 
       <div class="wide">
@@ -2152,23 +2870,21 @@
           community track (<a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>).
         </p>
         <p>
-          <strong>Long-Tail Doubt Spirals &amp; Query-Side Calibration.</strong> Base weights with
+          <strong>Long-Tail Doubt Spirals &amp; Query-Side Calibration (Early Experimental WIP).</strong> Base weights with
           <code>BpeValidPagePadder</code> already tie Contiguous Gold on 10 of 12 SWE-bench tasks; remaining variance
-          stems from 2–3 long-horizon (50k–65k token) doubt spirals. Because Gate-1 dual-context isolation guarantees
-          <code>KL = 0.000000</code> against base KV, a compact <code>36.91 MiB</code> No-MoE query-side adapter can be
-          attached or scaled without invalidating cached bricks. On 100%-held-out <code>django</code> SWE-bench bugs
-          (zero <code>django</code> training pairs), a pure-KL grounded zero-splice <code>v3</code> DPO adapter
-          (<code>sft_weight = 0.0</code>, <code>scale = 0.35</code>) doubled pass rate over base weights
-          (<strong>2/6 &rarr; 4/6</strong>, 6/6 verbatim apply, 18/18 Gate-1 bit-exact, &minus;9.2% mean thinking length)
-          while beating Gold Native's 3/6 on <code>django</code>; across the full 12-bug SWE-bench suite it matched
-          Gold Native at <strong>9/12</strong> on <em>both</em> Tier-1 L1 Resident (12/12 Gate-1 bit-exact, 0 cutoffs,
-          10/12 Pass@2, all-time lowest <strong><code>MaxGen = 30,810</code></strong>, &minus;29.4% vs. Gold Native's
-          43,635) and Tier-2 Modular <code>.kvb</code> (<strong>9/12</strong> strict Turn-1, 12/12 apply, 0/12 cutoffs,
-          <code>MeanGen</code> &minus;31.8% to 15,573 at 99.2 ms compose). Extending training to 75 strictly
-          eval-disjoint multi-repo pairs (<code>v4</code> DPO, 0/12 <code>eval12</code> and 0/28 <code>ood28</code>
-          overlap) achieved <strong>9/12</strong> (100% unseen OOD), <strong>0/12</strong> cutoffs, 12/12 Gate-1
-          bit-exact, and an all-time lowest <strong><code>MeanGen = 11,408</code></strong> (<strong><code>7,966</code></strong>
-          tokens mean on solved bugs; <a href="https://github.com/matlowai/KVLink/issues/8">Issue #8</a>).
+          stems from 2–3 long-horizon (50k–65k token) doubt spirals. Because Gate-1 dual-context isolation compiles base
+          KV bricks strictly with unmodified base weights (verifying cache-reuse plumbing invariance
+          <code>KL = 0.000000</code> by construction, separate from behavioral quality), a compact
+          <code>36.91 MiB</code> No-MoE query-side DPO adapter can be attached or scaled without invalidating cached
+          bricks. On 12-task SWE-bench Verified (<code>temp = 1.0</code>, single seed), pure-KL grounded zero-splice
+          <code>v3</code> (51 pairs) and strictly eval-disjoint <code>v4</code> (75 pairs, 0/12 <code>eval12</code> and
+          0/28 <code>ood28</code> overlap) matched Gold Native at <strong>9/12</strong> with <strong>0/12</strong>
+          cutoffs while cutting mean thinking length ~30% (<code>v4</code> <strong><code>MeanGen = 11,408</code></strong>,
+          solved-task mean <strong><code>7,966</code></strong> tokens vs. Gold's <code>16,476</code>; exploratory 6-task
+          held-out <code>django</code> slice moved 2/6 &rarr; 4/6). Because <code>n = 6</code>–<code>12</code> at
+          <code>temp = 1.0</code> is too small to establish accuracy gains or rule out modest drops, treat these adapters
+          as early experimental prototypes — locked-scale 28-task multi-seed OOD validation with confidence intervals is
+          actively underway (<a href="https://github.com/matlowai/KVLink/issues/8">Issue #8</a>).
         </p>
       </div>
 
@@ -2318,7 +3034,7 @@
               pluggable <code>DomainIndexer</code> for code ASTs and Markdown prose, live 3-tier memory &amp;
               performance telemetry, and a deny-wins Reference Monitor guardrail layer) from hot-swappable
               <strong>UI Skins</strong> (<code>code_ide</code> with live preview, 4 built-in light/dark color themes,
-              <code>scrivener</code> binder/corkboard, or agent-built skins via <code>studio/SKIN_CONTRACT.md</code>)
+              <code>chronicler</code> binder/corkboard, or agent-built skins via <code>studio/SKIN_CONTRACT.md</code>)
               and host-governed <strong>WebMCP Reactive UI Piloting</strong>.
             </p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md">Read KVLink Studio RFC v0.3 &rarr;</a>
