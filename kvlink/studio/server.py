@@ -1,0 +1,603 @@
+#!/usr/bin/env python3
+"""KVLink Studio HTTP + SSE Server (`python3 -m kvlink.studio.server`).
+
+Hardened Localhost Security Boundary:
+  - Validates `Host` header against localhost / 127.0.0.1 / [::1] on EVERY request
+    (GET, POST, PUT, SSE) to defeat DNS rebinding.
+  - Rejects `Origin: null` and any non-localhost `Origin` on mutating requests.
+  - Requires `Content-Type: application/json` on JSON POST/PUT endpoints (blocks form-POST CSRF).
+  - Requires per-boot `X-Studio-Human-Token` injected ONLY into host `index.html`.
+  - Enforces strict Content-Security-Policy on Studio shell and sandboxed iframe skins.
+  - Eliminates existence oracle on untrusted/agent file reads (uniform 404 for missing & denied).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import queue
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Optional
+
+from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
+from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.studio.kernel import RevisionConflictError, StudioKernel
+
+SHELL_CSP = (
+    "default-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "img-src 'self' data: blob:; "
+    "frame-src 'self' blob:;"
+)
+
+IFRAME_SKIN_CSP = "sandbox allow-scripts; default-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data: blob:;"
+
+
+class StudioHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address: tuple[str, int], kernel: StudioKernel) -> None:
+        self.kernel = kernel
+        super().__init__(server_address, StudioRequestHandler)
+
+
+class StudioRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: StudioHTTPServer  # type: ignore[assignment]
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        print(f"[kvlink-studio] {self.address_string()} {fmt % args}", flush=True)
+
+    @property
+    def kernel(self) -> StudioKernel:
+        return self.server.kernel
+
+    def send_json(self, code: int, obj: Any) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if code >= 400:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+
+    def _require_valid_host(self) -> bool:
+        expected_port = self.server.server_address[1]
+        ok, reason = self.kernel.guardrails.verify_host_header(dict(self.headers.items()), expected_port=expected_port)
+        if not ok:
+            self.send_json(403, {"error": reason, "code": "INVALID_HOST_HEADER"})
+            return False
+        return True
+
+    def _require_human_json_request(self) -> bool:
+        if not self._require_valid_host():
+            return False
+        ok, reason = self.kernel.guardrails.verify_human_request(
+            dict(self.headers.items()),
+            require_json_content_type=True,
+        )
+        if not ok:
+            code = 415 if "Content-Type" in reason else 403
+            self.send_json(code, {"error": reason, "code": "HUMAN_AUTH_OR_CSRF_FAILED"})
+            return False
+        return True
+
+    def _send_sse(self, event_name: str, data: dict[str, Any]) -> None:
+        msg = f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
+        self.wfile.write(msg)
+        self.wfile.flush()
+
+    # ------------------------------------------------------------------
+    # GET Routes (Host-validated on EVERY request)
+    # ------------------------------------------------------------------
+
+    def do_GET(self) -> None:
+        if not self._require_valid_host():
+            return
+
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/api/studio/state":
+            self.send_json(200, self.kernel.get_state())
+            return
+
+        if path == "/api/studio/events":
+            self._handle_sse_events()
+            return
+
+        if path == "/api/studio/files":
+            prefix = (qs.get("prefix") or [""])[0]
+            actor = (qs.get("actor") or ["human"])[0]
+            self.send_json(200, {
+                "root": str(self.kernel.workspace_root),
+                "files": self.kernel.list_files(prefix=prefix, actor=actor),
+            })
+            return
+
+        if path == "/api/studio/file":
+            rel = (qs.get("path") or [""])[0]
+            actor = (qs.get("actor") or ["human"])[0]
+            try:
+                self.send_json(200, self.kernel.read_file(rel, actor=actor))
+            except FileNotFoundError:
+                # Uniform 404 for both missing AND denied agent reads (zero existence oracle)
+                self.send_json(404, {"error": "File not found"})
+            except AccessDeniedByGuardrail as e:
+                if actor == "agent":
+                    self.send_json(404, {"error": "File not found"})
+                else:
+                    self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
+            return
+
+        if path == "/api/studio/lenses":
+            self.send_json(200, {
+                "active_lens_id": self.kernel.active_lens_id,
+                "lenses": self.kernel.graph.list_lenses(),
+            })
+            return
+
+        if path == "/api/studio/graph":
+            self.send_json(200, self.kernel.graph.snapshot())
+            return
+
+        if path == "/api/studio/guardrails":
+            self.send_json(200, {
+                "summary": self.kernel.guardrails.get_summary(),
+                "policy": self.kernel.guardrails.get_policy(),
+                "recent_audit": self.kernel.guardrails.recent_audit(limit=50),
+            })
+            return
+
+        if path == "/api/studio/kv/vram_map":
+            self.send_json(200, self.kernel.adapter.vram_map())
+            return
+
+        if path == "/api/studio/skins":
+            self.send_json(200, {"active": self.kernel.active_skin_id, "skins": self.kernel.discover_skins()})
+            return
+
+        self._serve_static(path)
+
+    def _handle_sse_events(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        q = self.kernel.subscribe_events()
+        try:
+            self._send_sse("connected", {"skinId": self.kernel.active_skin_id, "activeLensId": self.kernel.active_lens_id})
+            while True:
+                try:
+                    ev_name, payload = q.get(timeout=15.0)
+                    self._send_sse(ev_name, payload)
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.kernel.unsubscribe_events(q)
+
+    def _serve_static(self, path: str) -> None:
+        # External workspace skins served strictly under sandboxed CSP (never receive human token!)
+        if path.startswith("/ext_skins/"):
+            ext_root = (self.kernel.workspace_root / ".kvstudio" / "skins").resolve()
+            rel_ext = path[len("/ext_skins/") :].lstrip("/")
+            target = (ext_root / rel_ext).resolve()
+            if not target.is_relative_to(ext_root) or not target.exists() or not target.is_file():
+                self.send_error(404)
+                return
+            data = target.read_bytes()
+            ctype = self._guess_mime(target)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        ui_dir = self.kernel.studio_ui_dir.resolve()
+        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        target = (ui_dir / rel).resolve()
+        if not target.is_relative_to(ui_dir):
+            self.send_error(403)
+            return
+        if not target.exists() or not target.is_file():
+            self.send_error(404)
+            return
+
+        is_iframe_entry = rel.startswith("skins/") and target.suffix == ".html"
+        if rel == "index.html":
+            html = target.read_text(encoding="utf-8")
+            token_script = f'<script>window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};</script>'
+            if "<!--__STUDIO_TOKEN__-->" in html:
+                html = html.replace("<!--__STUDIO_TOKEN__-->", token_script, 1)
+            else:
+                html = html.replace("</head>", f"  {token_script}\n</head>", 1)
+            data = html.encode("utf-8")
+            ctype = "text/html; charset=utf-8"
+        else:
+            data = target.read_bytes()
+            ctype = self._guess_mime(target)
+
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if rel == "index.html":
+            self.send_header("Content-Security-Policy", SHELL_CSP)
+        elif is_iframe_entry:
+            self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
+        self.end_headers()
+        self.wfile.write(data)
+
+    @staticmethod
+    def _guess_mime(target: Path) -> str:
+        if target.suffix in (".js", ".mjs"):
+            return "application/javascript; charset=utf-8"
+        if target.suffix == ".css":
+            return "text/css; charset=utf-8"
+        if target.suffix == ".html":
+            return "text/html; charset=utf-8"
+        if target.suffix == ".json":
+            return "application/json; charset=utf-8"
+        if target.suffix == ".ts":
+            return "text/plain; charset=utf-8"
+        ctype, _ = mimetypes.guess_type(str(target))
+        return ctype or "application/octet-stream"
+
+    # ------------------------------------------------------------------
+    # PUT Routes
+    # ------------------------------------------------------------------
+
+    def do_PUT(self) -> None:
+        if not self._require_human_json_request():
+            return
+
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        try:
+            body = self.read_json_body()
+        except Exception as e:
+            self.send_json(400, {"error": f"Invalid JSON: {e}"})
+            return
+
+        if path == "/api/studio/file":
+            rel = str(body.get("path") or "")
+            content = str(body.get("content") or "")
+            auto_hot = bool(body.get("auto_mount_hot", True))
+            exp_rev = body.get("expected_revision")
+            try:
+                res = self.kernel.write_file(
+                    rel,
+                    content,
+                    actor="human",
+                    auto_mount_hot=auto_hot,
+                    expected_revision=int(exp_rev) if exp_rev is not None else None,
+                )
+                self.send_json(200, res)
+            except RevisionConflictError as e:
+                self.send_json(409, {"error": str(e), "expected": e.expected, "actual": e.actual, "code": "REVISION_CONFLICT"})
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/studio/guardrails":
+            policy = body.get("policy") if isinstance(body.get("policy"), dict) else body
+            try:
+                updated = self.kernel.guardrails.update_policy(policy, headers=dict(self.headers.items()), actor="human")
+                self.kernel.emit("state_sync", {"reason": "guardrails_updated"})
+                self.send_json(200, {"ok": True, "policy": updated, "summary": self.kernel.guardrails.get_summary()})
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
+            return
+
+        self.send_json(404, {"error": f"Unknown PUT endpoint: {path}"})
+
+    # ------------------------------------------------------------------
+    # POST Routes
+    # ------------------------------------------------------------------
+
+    def do_POST(self) -> None:
+        if not self._require_human_json_request():
+            return
+
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        try:
+            body = self.read_json_body()
+        except Exception as e:
+            self.send_json(400, {"error": f"Invalid JSON: {e}"})
+            return
+
+        if path == "/api/studio/lenses":
+            action = str(body.get("action") or "save")
+            try:
+                if action == "activate":
+                    res = self.kernel.activate_lens(str(body.get("lens_id") or body.get("id") or ""), actor="human")
+                    self.send_json(200, res)
+                else:
+                    saved = self.kernel.graph.save_lens(body.get("lens") or body)
+                    self.kernel.emit("state_sync", {"reason": "lens_saved", "lens_id": saved["id"]})
+                    self.send_json(200, {"ok": True, "lens": saved})
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"error": str(e)})
+            except KeyError as e:
+                self.send_json(404, {"error": str(e)})
+            except Exception as e:
+                self.send_json(400, {"error": str(e)})
+            return
+
+        if path == "/api/studio/graph":
+            action = str(body.get("action") or "upsert_entity")
+            try:
+                if action == "upsert_entity":
+                    ent = self.kernel.graph.upsert_entity(body.get("entity") or body)
+                    self.kernel.emit("state_sync", {"reason": "graph_entity", "entity_id": ent["id"]})
+                    self.send_json(200, {"ok": True, "entity": ent})
+                elif action == "add_edge":
+                    edge = self.kernel.graph.add_edge(
+                        str(body["from"]),
+                        str(body["to"]),
+                        str(body.get("rel") or "links"),
+                        order=body.get("order"),
+                    )
+                    self.kernel.emit("state_sync", {"reason": "graph_edge"})
+                    self.send_json(200, {"ok": True, "edge": edge})
+                elif action == "remove_edge":
+                    n = self.kernel.graph.remove_edge(str(body["from"]), str(body["to"]), body.get("rel"))
+                    self.send_json(200, {"ok": True, "removed": n})
+                else:
+                    self.send_json(400, {"error": f"Unknown graph action: {action}"})
+            except Exception as e:
+                self.send_json(400, {"error": str(e)})
+            return
+
+        if path == "/api/studio/kv/sync":
+            try:
+                res = self.kernel.sync_kv(override_bricks=body.get("active_bricks"))
+                self.send_json(200, res)
+            except Exception as e:
+                self.send_json(503, {"error": str(e)})
+            return
+
+        if path == "/api/studio/kv/mount":
+            try:
+                if body.get("path"):
+                    res = self.kernel.mount_file(
+                        str(body["path"]),
+                        tier=str(body.get("tier") or "T1"),
+                        actor="human",
+                        insert_index=body.get("insert_index"),
+                    )
+                else:
+                    res = self.kernel.mount_entity(
+                        str(body.get("entity_id") or body.get("brick_id") or ""),
+                        tier=body.get("tier"),
+                        actor="human",
+                    )
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"error": str(e)})
+            except (FileNotFoundError, KeyError) as e:
+                self.send_json(404, {"error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/studio/kv/evict":
+            try:
+                res = self.kernel.evict_brick(str(body.get("brick_id") or ""), actor="human")
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/studio/kv/excise":
+            try:
+                exp_rev = body.get("expected_revision")
+                res = self.kernel.excise_brick_range(
+                    str(body.get("brick_id") or ""),
+                    int(body.get("start_char", 0)),
+                    int(body.get("end_char", 0)),
+                    actor="human",
+                    expected_revision=int(exp_rev) if exp_rev is not None else None,
+                )
+                self.send_json(200, res)
+            except RevisionConflictError as e:
+                self.send_json(409, {"error": str(e), "expected": e.expected, "actual": e.actual, "code": "REVISION_CONFLICT"})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/studio/kv/pin":
+            res = self.kernel.pin_brick(str(body.get("brick_id") or ""), pinned=bool(body.get("pinned", True)))
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/webmcp/tools":
+            skin_id = str(body.get("skin_id") or self.kernel.active_skin_id)
+            tools = list(body.get("tools") or [])
+            self.send_json(200, self.kernel.register_webmcp_tools(skin_id, tools))
+            return
+
+        if path == "/api/studio/webmcp/result":
+            res = self.kernel.submit_webmcp_result(
+                call_id=str(body.get("call_id") or ""),
+                result=body.get("result"),
+                ok=bool(body.get("ok", True)),
+                error=body.get("error"),
+            )
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/approval":
+            try:
+                res = self.kernel.resolve_approval(
+                    approval_id=str(body.get("approval_id") or ""),
+                    approved=bool(body.get("approved", False)),
+                    headers=dict(self.headers.items()),
+                    call_id=body.get("call_id"),
+                    args_sha256=body.get("args_sha256"),
+                )
+                self.send_json(200 if res.get("ok") else 400, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"error": str(e)})
+            return
+
+        if path == "/api/studio/undo":
+            res = self.kernel.undo_event(event_id=body.get("event_id"))
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/skin":
+            skin_id = str(body.get("skin_id") or "code_ide")
+            self.kernel.active_skin_id = skin_id
+            self.kernel.emit("state_sync", {"reason": "skin_switch", "skinId": skin_id})
+            self.send_json(200, {"ok": True, "skinId": skin_id})
+            return
+
+        if path == "/api/studio/threads/fork":
+            try:
+                child = self.kernel.fork_thread(body.get("thread_id"), title=body.get("title"))
+                self.send_json(200, {"ok": True, "thread": child})
+            except KeyError as e:
+                self.send_json(404, {"error": str(e)})
+            return
+
+        if path == "/api/studio/threads/select":
+            tid = str(body.get("thread_id") or "")
+            if tid in self.kernel.threads:
+                self.kernel.active_thread_id = tid
+                self.kernel.emit("state_sync", {"reason": "thread_select", "thread_id": tid})
+                self.send_json(200, {"ok": True, "activeThreadId": tid})
+            else:
+                self.send_json(404, {"error": f"Unknown thread: {tid}"})
+            return
+
+        if path == "/api/studio/threads/page_out":
+            res = self.kernel.page_out_turn(
+                thread_id=str(body.get("thread_id") or self.kernel.active_thread_id),
+                turn_id=str(body.get("turn_id") or ""),
+                save_episode=bool(body.get("save_episode", False)),
+            )
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/chat":
+            self._handle_streaming_chat(body)
+            return
+
+        self.send_json(404, {"error": f"Unknown POST endpoint: {path}"})
+
+    def _handle_streaming_chat(self, body: dict[str, Any]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            for ev_name, payload in self.kernel.stream_chat(
+                message=str(body.get("message") or ""),
+                thread_id=body.get("thread_id"),
+                enable_tools=bool(body.get("enable_tools", True)),
+                max_tokens=int(body.get("max_tokens") or 65536),
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            self._send_sse("error", {"error": str(e)})
+            self._send_sse("done", {"ok": False})
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8770,
+    workspace: str | Path = ".",
+    backend: str = "http://127.0.0.1:8010",
+    adapter_type: str = "helios",
+    weights_dir: Optional[str | Path] = None,
+    studio_ui_dir: Optional[str | Path] = None,
+    audit_path: Optional[str | Path] = None,
+    floor_path: Optional[str | Path] = None,
+) -> StudioHTTPServer:
+    from kvlink.studio.guardrails import GuardrailsEngine
+
+    if adapter_type == "openai":
+        adapter = OpenAIFallbackAdapter(base_url=backend)
+    else:
+        adapter = HeliosAdapter(base_url=backend, weights_dir=weights_dir)
+    guardrails = GuardrailsEngine(workspace, floor_path=floor_path, audit_path=audit_path)
+    kernel = StudioKernel(
+        workspace_root=workspace,
+        adapter=adapter,
+        guardrails=guardrails,
+        studio_ui_dir=studio_ui_dir,
+    )
+    return StudioHTTPServer((host, port), kernel)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="KVLink Studio — Virtual-Memory AI Workspace Platform")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--workspace", default=str(Path(__file__).resolve().parents[2]))
+    ap.add_argument("--backend", default="http://127.0.0.1:8010")
+    ap.add_argument("--adapter", choices=["helios", "openai"], default="helios")
+    ap.add_argument("--weights-dir", default=None)
+    args = ap.parse_args()
+
+    srv = create_server(
+        host=args.host,
+        port=args.port,
+        workspace=args.workspace,
+        backend=args.backend,
+        adapter_type=args.adapter,
+        weights_dir=args.weights_dir,
+    )
+    h = srv.kernel.adapter.health()
+    print(
+        f"KVLink Studio running at http://{args.host}:{args.port}/ "
+        f"(workspace={srv.kernel.workspace_root}, adapter={args.adapter}, "
+        f"backend={args.backend}, live={h.get('live')}, model={h.get('model_id')})",
+        flush=True,
+    )
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

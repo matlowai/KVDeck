@@ -1,0 +1,23 @@
+.tpl-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 14px;
+}
+
+.tpl-panel {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+.tpl-panel.active { display: flex; }
+
+.tpl-pre {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow: auto;
+}

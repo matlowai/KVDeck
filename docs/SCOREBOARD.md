@@ -498,4 +498,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 26 (`exp37_swebench12_resident_v043_dpo_v3_s035.py`: Full `12/12` SWE-bench Verified on L1 Resident v0.4.3 + `v3 @ s=0.35`, Identical Seeds `42..53`) — Running Live on GPU 1 Now!
+## Stage 26 — **Full `12/12` SWE-bench Verified on L1 Resident v0.4.3 (`BpeValidPagePadder`) + `kvlink_glue_dpo_v3_nomoe.gguf @ scale=0.35` (`GPU 1` — `9/12` = `75.0%` EXACT GOLD TIE · `6/6` `sympy` · `3/6` 100%-OOD `django` SOLVING `16938` 2-FOR-2 · ALL-TIME LOWEST `MaxGen = 30,810` · `12/12` GATE-1 BIT-EXACT!!)**
+**Receipt:** [stage26_swebench12_resident_v043_dpo_v3_s035_graded.json](../experiments/results/stage26_swebench12_resident_v043_dpo_v3_s035_graded.json) (`2026-12-06 21:24 EST`, L1 Resident v0.4.3 `BpeValidPagePadder` + `severe_only` + `kvlink_glue_dpo_v3_nomoe.gguf @ scale=0.35` preloaded in `61.3 ms`, identical seeds `42..53` to Stage 23, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| Paired `12/12` SWE-bench Verified (`9/12`-Passing Arms) | **`sympy`** | **`django`** | **Pass@1** | **Apply** | Cut | **Gate-1** | **MeanGen** | **MaxGen** | Warm TTFT |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `llama.cpp` Gold Native *(450 W GPU 0)* | `6/6` | `3/6` | `9/12` (`75%`) | `12/12` | `0/12` | — | `16,476` | `43,635` | `3,838 ms` |
+| `Stage 23: L1 Resident v0.4.3 (base, s=0.00)` | `6/6` | `3/6` | `9/12` (`75%`) | `12/12` | `0/12` | — | **`11,984`** | `38,959` | **`167.5 ms`** |
+| **`Stage 26: L1 Resident v0.4.3 + DPO v3 (s=0.35)`** | **`6/6`** | **`3/6` (100% OOD, solves `16938`!)** | **`9/12` (`75%` · `9/11` applied = `81.8%`!)** | `11/12` | **`0/12`** | **`12/12` (`KL=0.0`)** | **`12,576` (`1.31×`↓ vs Gold)** | **`30,810` (ALL-TIME LOWEST!! `-29.4%` vs Gold, `-20.9%` vs base!)** | `233.5 ms` (`170k t/s`) |
+
+- **Key Takeaways:**
+  - **All-Time Lowest `MaxGen` (`30,810`) across every `9/12`-passing SWE-bench run ever** (`-29.4%` vs Gold Native `43,635`, `-40.5%` vs Modular `arm4d_v2` `51,791`, `-20.9%` vs Stage 23 `base_v043` `38,959`, `-53.0%` vs Flare Phase 3 `65,536`!), with **`0/12` cutoffs** and **`12/12` Gate-1 bit-exact base KV**!
+  - **2-for-2 solves on `django-16938`** (`14,052t` in Stage 25B + **`10,306t`** here — the exact hard bug both Gold Native and Flare Phase 3 missed!), plus `django-17087` in **`6,294t`**, `sympy-24539` in **`2,684t`**, and `sympy-24213` in **`3,491t`**.
+  - **Combined 2-Seed `BpeValidPagePadder` L1 Resident Pass@2 (Stage 23 `base` + Stage 26 `v3 @ s=0.35`):** **`10/12` (`83.3%` — `6/6` `sympy` + `4/6` `django`)!!**
+
+---
+
+## Stage 27 (`exp38_swebench12_modular_v043_dpo_v3_s035.py`: Full `12/12` SWE-bench Verified on Tier-2 Modular `.kvb` v0.4.3 + `v3 @ scale=0.35`, Identical Seeds `42..53`) — Running Live on GPU 1 Now!
