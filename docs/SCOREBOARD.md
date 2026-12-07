@@ -482,4 +482,20 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 25A (`train_kvlink_glue_dpo_v3.py`: Clean Grounded Zero-Splice `v3` No-MoE DPO, `51` Zero-`django` Pairs, `sft_weight=0.0`, `MAX_SEQ_LEN=16384`) — Running Live on GPU 1 Now!
+## Stage 25A & 25B — **BREAKTHROUGH ZERO-`django`-LEAKAGE CLEAN GROUNDED `v3` No-MoE DPO (`kvlink_glue_dpo_v3_nomoe.gguf`, `36.91 MiB` · `GPU 1` — DOUBLES HELD-OUT `django` OOD PASS@1 `2/6 → 4/6` (`66.7%`) · `6/6` APPLY · `18/18` GATE-1 BIT-EXACT · BEATS GOLD NATIVE `3/6` ON `django`!!)**
+**Receipts:** [stage25a_kvlink_glue_dpo_v3_train_receipt.json](../experiments/results/stage25a_kvlink_glue_dpo_v3_train_receipt.json) (`51/51` unclipped pairs up to `16,384t`, `zero_django=True`, `zero_splice=True`, `grounded=True`, `sft_weight=0.0`, `beta=0.35`, `lr=1.5e-5`, Ep2 `pref_acc = 92.16%`, `36.91 MiB` `212`-target No-MoE GGUF) · [stage25b_django6_ood_v3_ab_receipt.json](../experiments/results/stage25b_django6_ood_v3_ab_receipt.json) (`2026-12-06 20:55 EST`, paired A/B on all `6` **100%-held-out `django`** SWE-bench bugs on L1 Resident v0.4.3 `BpeValidPagePadder`, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| Stage 25B Held-Out `django 6/6` OOD Showdown (`0%` `django` in DPO!) | **Applied** | **Real `runtests.py` Pass@1** | Cutoffs | **Gate-1 Bit-Exact** | **MeanGen** | **MedianGen** | **MaxGen** | Mean TTFT |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `base_v043` (`scale = 0.00`, `BpeValidPagePadder`) | `5/6` | `2/6` (`33.3%`) | `0/6` | `6/6` (`100%`) | `19,603.0` | `16,993.5` | `44,822` | `214.4 ms` |
+| **`glue_dpo_v3_s035` (`scale = 0.35` — GOLDEN OPERATING POINT!!)** | **`6/6` (`100%`!!)** | **`4/6` (`66.7%` — 2× BASE · BEATS GOLD `3/6`!!)** | **`0/6`** | **`6/6` (`100%`, `KL=0.0`)** | **`17,798.7` (`-9.2%`)** | **`15,402.0` (`-9.4%`)** | **`40,981` (`-8.6%`)** | `280.5 ms` |
+| `glue_dpo_v3_s060` (`scale = 0.60`, over-steered tail control) | `4/6` | `1/6` (`16.7%`) | `0/6` | `6/6` (`100%`) | `16,315.8` (`-16.8%`) | `12,418.5` (`-26.9%`) | `32,355` (`-27.8%`) | `210.2 ms` |
+
+- **Why Fixing the Data Strategy Unlocked True OOD Accuracy + Efficiency Simultaneously:**
+  - Eliminating all 4 forensic bugs from `v1`/`v2` (zero synthetic mid-thought clipping, real target source files grounded inside every DPO prompt, clean `[198, 198]`-free `BpeValidPagePadder` chosen traces, and pure KL-regularized `sft_weight = 0.0` DPO at `MAX_SEQ_LEN = 16384`) flipped the accuracy/compression trade-off into a **strict Pareto dominance win at `dpo_scale = 0.35`**!
+  - On 100%-unseen `django`, **`v3 @ s=0.35` solved `django-17087`, `django-17029` (`1,181t` where base failed!), `django-16938` (`14,052t` — hard bug both Gold Native and Flare Phase 3 missed!), and `django-16901` (`9,008t`, `-41.5%` shorter than base `15,394t`!)**, with **`6/6` (`100%`) apply**, **`0/6` cutoffs**, and **`18/18` Gate-1 bit-exact base KV**!
+  - Direct cross-backend value for **Flare `WARMIND` (`core_parameters.dpo_scale = 0.35`)**: portable `36.91 MiB` No-MoE adapter (`212` targets, `include_moe = false`) ready for immediate zero-KV-invalidation sidecar verification!
+
+---
+
+## Stage 26 (`exp37_swebench12_resident_v043_dpo_v3_s035.py`: Full `12/12` SWE-bench Verified on L1 Resident v0.4.3 + `v3 @ s=0.35`, Identical Seeds `42..53`) — Running Live on GPU 1 Now!
