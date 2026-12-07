@@ -366,6 +366,7 @@ export async function mount(sdk, container, ctx) {
                 <option value="full_plus_trim">Full + Trim (Phase A Winner)</option>
                 <option value="order_permutations">4-Way Reorder</option>
                 <option value="dpo_ab">DPO Scale A/B</option>
+                <option value="editorial_critique">Editorial Critique (Story Time × POV × Blind Reader)</option>
               </select>
             </label>
             <button id="swarm-btn-refresh" class="btn btn-xs" title="Recompute multi-view KV lanes from mounted bricks">↻ Refresh Plan</button>
@@ -1273,6 +1274,18 @@ export async function mount(sdk, container, ctx) {
             ? `<span class="badge badge-emerald" title="Instant non-compacting KV trim">-${Number(lane.token_savings_pct || 0).toFixed(1)}% trimmed (${lane.trimmed_count})</span>`
             : "";
         const dpoBadge = `<span class="badge" title="Gate-1 bit-exact DPO scale">DPO ${Number(lane.dpo_scale ?? 0.35).toFixed(2)}</span>`;
+        const storyTimeBadge =
+          lane.sort_mode === "story_time"
+            ? `<span class="badge badge-T1" title="Chronological story_time ordering">🕒 story_time</span>`
+            : "";
+        const povBadge = lane.pov_filter
+          ? `<span class="badge badge-T0" title="Filtered to single POV subset">👤 POV: ${escHtml(lane.pov_filter)}</span>`
+          : "";
+        const blindBadge =
+          lane.view_horizon_rank !== null && lane.view_horizon_rank !== undefined
+            ? `<span class="badge badge-danger" title="Fail-closed CallerView knowledge horizon${lane.strip_summaries ? " · synopses stripped" : ""}">🛡️ Blind ≤ Rank ${escHtml(lane.view_horizon_rank)}${lane.strip_summaries ? " · No Synopses" : ""}</span>`
+            : "";
+        const editorialBadges = `${storyTimeBadge}${povBadge}${blindBadge}`;
 
         if (!isResultMode) {
           return `
@@ -1280,6 +1293,7 @@ export async function mount(sdk, container, ctx) {
               <div class="swarm-card-hdr">
                 <div class="swarm-card-title">${escHtml(lane.label)}</div>
                 <div class="swarm-card-badges">
+                  ${editorialBadges}
                   ${trimmedBadge}
                   ${dpoBadge}
                   <span class="badge badge-T1">~${Number(lane.est_compose_ms ?? 0).toFixed(2)}ms</span>
@@ -1308,6 +1322,7 @@ export async function mount(sdk, container, ctx) {
                 ${isPromoted ? "★ " : ""}${escHtml(lane.label)}
               </div>
               <div class="swarm-card-badges">
+                ${editorialBadges}
                 ${trimmedBadge}
                 ${dpoBadge}
                 ${lane.cutoff ? `<span class="badge badge-danger">cutoff</span>` : ""}
@@ -1324,6 +1339,16 @@ export async function mount(sdk, container, ctx) {
             ${thinkHtml}
             ${bodyHtml}
             <div class="swarm-card-footer">
+              ${
+                lane.ok && lane.assistant
+                  ? `<button
+                      class="btn btn-xs"
+                      type="button"
+                      data-swarm-comment="${escHtml(lane.id)}"
+                      title="Save this lane's critique into sidecar margin comments without altering prose"
+                    >💬 Save as Margin Comment</button>`
+                  : ""
+              }
               <button
                 class="btn btn-xs btn-emerald"
                 type="button"
@@ -1368,11 +1393,68 @@ export async function mount(sdk, container, ctx) {
       }
     };
 
+    const handleSaveMarginComment = async (laneId, btnEl) => {
+      const lane = (swarmRun?.lanes || []).find((l) => l.id === laneId);
+      if (!lane || !lane.assistant) return;
+      const curState = sdk.getState();
+      const activeBricks = curState?.activeBricks || [];
+      const hotBrick = activeBricks.find((b) => b.tier === "T2" && b.file);
+      const laneBrickIds = new Set(Array.isArray(lane.brick_ids) ? lane.brick_ids : []);
+      const laneBrick = [...activeBricks].reverse().find((b) => laneBrickIds.has(b.id) && b.file);
+      const fallbackBrick = activeBricks.find((b) => b.tier !== "T0" && b.file);
+      const targetPath = currentFile?.path || hotBrick?.file || laneBrick?.file || fallbackBrick?.file || "";
+      if (!targetPath) {
+        swarmError = "Open or mount a workspace file before saving a swarm critique as a margin comment.";
+        renderSwarmPanel(curState);
+        return;
+      }
+      let category = "continuity";
+      if (lane.id === "pov_voice_coach" || lane.pov_filter) {
+        category = "voice";
+      } else if (
+        lane.id === "blind_first_reader" ||
+        (lane.view_horizon_rank !== null && lane.view_horizon_rank !== undefined)
+      ) {
+        category = "spoiler";
+      } else if (lane.id === "continuity_story_time" || lane.sort_mode === "story_time") {
+        category = "continuity";
+      }
+      try {
+        if (btnEl) {
+          btnEl.disabled = true;
+          btnEl.textContent = "Saving…";
+        }
+        await sdk.comments.add({
+          path: targetPath,
+          text: String(lane.assistant || "").trim().slice(0, 4000),
+          category,
+          author: lane.label || lane.id,
+        });
+        if (btnEl) {
+          btnEl.textContent = "✓ Saved to Margin";
+          btnEl.classList.add("btn-emerald");
+        }
+        sdk.ui.emitLocal("toast", {
+          message: `Saved '${lane.label || lane.id}' critique as '${category}' margin comment on ${targetPath}`,
+        });
+      } catch (err) {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = "💬 Save as Margin Comment";
+        }
+        swarmError = `Save margin comment failed: ${err.message}`;
+        renderSwarmPanel(sdk.getState());
+      }
+    };
+
     grid.querySelectorAll("[data-swarm-promote]").forEach((btn) => {
       btn.addEventListener("click", () => handlePromote(btn.dataset.swarmPromote, false));
     });
     grid.querySelectorAll("[data-swarm-fork]").forEach((btn) => {
       btn.addEventListener("click", () => handlePromote(btn.dataset.swarmFork, true));
+    });
+    grid.querySelectorAll("[data-swarm-comment]").forEach((btn) => {
+      btn.addEventListener("click", () => handleSaveMarginComment(btn.dataset.swarmComment, btn));
     });
   }
 

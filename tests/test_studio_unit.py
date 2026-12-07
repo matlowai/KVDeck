@@ -1693,11 +1693,15 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
         val_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(val_mod)
 
+        for skin_name in ("chronicler", "code_ide", "graph_explorer", "_template"):
+            s_dir = REPO_ROOT / "studio" / "skins" / skin_name
+            ok, errs, warns = val_mod.validate_skin_dir(s_dir)
+            self.assertTrue(ok, f"validate_skin failed on {skin_name}: {errs}")
+            self.assertEqual(errs, [], f"errors on {skin_name}: {errs}")
+            if skin_name == "chronicler":
+                self.assertEqual(warns, [])
+
         scriv_dir = REPO_ROOT / "studio" / "skins" / "chronicler"
-        ok, errs, warns = val_mod.validate_skin_dir(scriv_dir)
-        self.assertTrue(ok, f"validate_skin failed: {errs}")
-        self.assertEqual(errs, [])
-        self.assertEqual(warns, [])
 
         # Built-in discovery registers chronicler as trusted module skin with webmcp_namespace == "book"
         skins = self.srv.kernel.discover_skins()
@@ -1710,11 +1714,26 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
         self.assertEqual(scriv["webmcp_namespace"], "book")
         self.assertEqual(scriv["recommended_lens"], "book_manuscript")
         tab_ids = [t["id"] for t in scriv["slots"]["workbench_tabs"]]
-        self.assertEqual(tab_ids, ["binder", "corkboard", "typeset", "lore"])
+        self.assertEqual(tab_ids, ["binder", "corkboard", "outliner", "lore"])
 
         # Strict 4-theme parity: zero hardcoded hex/rgb/hsl colors in chronicler/styles.css
         css_text = (scriv_dir / "styles.css").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(", css_text))
+
+        # Verify Wave 2 3-Projection UI + Editorial Swarm wiring contracts
+        scriv_js = (scriv_dir / "skin.js").read_text(encoding="utf-8")
+        self.assertIn("book.add_margin_comment", scriv_js)
+        self.assertIn("sdk.files.commit", scriv_js)
+        self.assertIn("sdk.comments.add", scriv_js)
+        self.assertIn("sdk.chat.createThread", scriv_js)
+        self.assertIn("pov-mount-thread", scriv_js)
+        self.assertIn("story_time", scriv_js)
+        self.assertNotIn("mdFiles.slice(0, 50)", scriv_js)
+
+        ide_js = (REPO_ROOT / "studio" / "skins" / "code_ide" / "skin.js").read_text(encoding="utf-8")
+        self.assertIn('value="editorial_critique"', ide_js)
+        self.assertIn("data-swarm-comment", ide_js)
+        self.assertIn("sdk.comments.add", ide_js)
 
         # Optional book_manuscript lens helper works without disturbing code_default
         self.assertIn("code_default", self.srv.kernel.graph.lenses)
@@ -1733,6 +1752,7 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
                 {"name": "book.highlight_passage", "description": "Highlight passage"},
                 {"name": "book.toggle_corkboard", "description": "Switch view"},
                 {"name": "book.reorder_scenes", "description": "Reorder scenes"},
+                {"name": "book.add_margin_comment", "description": "Attach sidecar margin comment"},
                 {"name": "ui.open_file", "description": "Illegal cross-namespace ui tool"},
                 {"name": "kv.highlight_pages", "description": "Illegal reserved kv tool"},
                 {"name": "kv.apply_ids", "description": "Illegal reserved kernel kv tool"},
@@ -1747,10 +1767,12 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
             "book.highlight_passage",
             "book.toggle_corkboard",
             "book.reorder_scenes",
+            "book.add_margin_comment",
         })
         self.assertEqual(reg_map["book.open_scene"], "auto")
         self.assertEqual(reg_map["book.highlight_passage"], "auto")
         self.assertEqual(reg_map["book.toggle_corkboard"], "auto")
+        self.assertEqual(reg_map["book.add_margin_comment"], "auto")
         self.assertEqual(reg_map["book.reorder_scenes"], "confirm")
 
         self.assertIn("ui.open_file", blk_names)
@@ -1820,6 +1842,27 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
         self.assertEqual(good["status"], "approved")
         replay = kernel.resolve_approval(apr_id, True, valid_hdrs, call_id=call_id, args_sha256=sha)
         self.assertFalse(replay["ok"])
+
+        # 3. `book.add_margin_comment` persists a sidecar comment without touching prose
+        orig_ch01 = (self.root / "chapters" / "ch01.md").read_text(encoding="utf-8")
+        res_cmt = kernel.dispatch_tool_call(
+            "book.add_margin_comment",
+            {
+                "path": "chapters/ch01.md",
+                "text": "Check lantern timeline against dry-dock flashback.",
+                "start_line": 11,
+                "end_line": 12,
+                "category": "continuity",
+                "author": "Continuity Auditor",
+            },
+            actor="agent",
+        )
+        self.assertTrue(res_cmt["ok"])
+        self.assertEqual(res_cmt["tier"], "auto")
+        self.assertEqual(res_cmt["result"]["category"], "continuity")
+        self.assertEqual((self.root / "chapters" / "ch01.md").read_text(encoding="utf-8"), orig_ch01)
+        listed = kernel.list_comments("chapters/ch01.md", actor="human")
+        self.assertTrue(any(c["text"] == "Check lantern timeline against dry-dock flashback." for c in listed))
 
     def test_graph_reorder_http_endpoint_auth_persistence_and_undo(self) -> None:
         """POST /api/studio/graph/reorder rejects unauthenticated/forged calls (403), persists contains(order), and supports undo."""

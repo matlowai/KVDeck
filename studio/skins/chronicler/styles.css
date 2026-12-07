@@ -1,5 +1,5 @@
 /* KVLink Studio Built-in Skin: Chronicler Manuscript (`chronicler`)
- * Strict Theme Parity: 100% Studio CSS variables — zero hardcoded hex/rgba colors.
+ * Strict Theme Parity: 100% Studio CSS variables — zero hardcoded color literals.
  * Crisp across sage-light, evergreen-dark, midnight, and manila.
  */
 
@@ -7,8 +7,11 @@
   --scriv-serif: "Charter", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
   display: flex;
   flex-direction: column;
+  width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
 }
@@ -16,7 +19,10 @@
 .scriv-panel {
   display: none;
   flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   flex-direction: column;
 }
 .scriv-panel.active {
@@ -41,6 +47,49 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.scriv-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.scriv-seg-group {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.scriv-seg-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.scriv-seg-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.scriv-seg-btn.active {
+  background: var(--btn-accent-bg);
+  border-color: var(--btn-accent-border);
+  color: var(--btn-accent-ink);
 }
 
 .scriv-doc-title {
@@ -80,6 +129,13 @@
   color: var(--btn-accent-ink);
 }
 
+.scriv-pill-time {
+  border-color: var(--t1);
+  background: var(--bg-elev);
+  color: var(--t1);
+  font-family: var(--font-mono);
+}
+
 .scriv-pill-draft {
   border-color: var(--warn);
   background: var(--bg-panel);
@@ -105,6 +161,58 @@
   font-weight: 600;
 }
 
+.scriv-pill-warn {
+  border-color: var(--warn);
+  background: var(--bg-elev);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.scriv-pill-horizon {
+  border-color: var(--t0);
+  background: var(--bg-elev);
+  color: var(--t0);
+  font-weight: 600;
+}
+
+.scriv-pill-notes {
+  border-color: var(--btn-accent-border);
+  background: var(--accent-soft);
+  color: var(--btn-accent-ink);
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.scriv-presence-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.scriv-presence-dot.empty {
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.scriv-dirty-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
 .scriv-tier-badge {
   display: inline-flex;
   align-items: center;
@@ -123,22 +231,25 @@
 .scriv-tier-badge.T3 { border-color: var(--t3); color: var(--t3); }
 .scriv-tier-badge.T4 { border-color: var(--t4); color: var(--t4); }
 
-/* Tab 1: Manuscript Split Workspace */
+/* Tab 1: Prose Split Workspace */
 .scriv-manuscript-grid {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: 224px 1fr;
+  grid-template-columns: 196px minmax(0, 1fr);
   overflow: hidden;
 }
 
 .scriv-manuscript-grid.binder-collapsed {
-  grid-template-columns: 0px 1fr;
+  grid-template-columns: 0px minmax(0, 1fr);
 }
 
 .scriv-binder-rail {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   background: var(--bg-panel);
   border-right: 1px solid var(--border);
@@ -178,12 +289,18 @@
 
 .scriv-binder-list {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.scriv-binder-list > div {
+  min-width: 0;
+  width: 100%;
 }
 
 .scriv-binder-group-hdr {
@@ -202,6 +319,9 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid transparent;
@@ -209,6 +329,7 @@
   color: var(--text);
   cursor: pointer;
   text-align: left;
+  overflow: hidden;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
@@ -226,9 +347,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  width: 100%;
+  min-width: 0;
 }
 
 .scriv-binder-item-title {
+  flex: 1;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--text);
@@ -250,8 +375,10 @@
 .scriv-editor-col {
   display: flex;
   flex-direction: column;
+  width: 100%;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
   background: var(--editor-bg);
 }
 
@@ -301,7 +428,150 @@
   line-height: 1.68;
 }
 
-/* Frontmatter + Linked Lore Context Strip */
+/* Scrivenings Multi-Scene Scroll Stage */
+.scriv-scrivenings-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--editor-bg);
+}
+
+.scriv-scrivenings-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+}
+
+.scriv-scene-crop-divider {
+  width: 100%;
+  max-width: 780px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 8px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.scriv-scene-crop-divider:first-child {
+  margin-top: 2px;
+}
+.scriv-scene-crop-line {
+  flex: 1;
+  height: 0;
+  border-top: 1px dashed var(--border-strong);
+}
+.scriv-scene-crop-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.scriv-scriv-card {
+  width: 100%;
+  max-width: 780px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.scriv-scriv-card.dirty {
+  border-color: var(--warn);
+}
+.scriv-scriv-card.conflict {
+  border-color: var(--warn);
+  box-shadow: var(--shadow-elev);
+}
+
+.scriv-scriv-card-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.scriv-scriv-card-title {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scriv-scriv-conflict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--bg-panel);
+  border-bottom: 2px solid var(--warn);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+
+.scriv-scriv-textarea {
+  width: 100%;
+  min-height: 190px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--scriv-serif);
+  font-size: 15px;
+  line-height: 1.72;
+  padding: 14px 18px;
+}
+.scriv-scriv-textarea.font-sans {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+/* Inline Typeset Preview Stage inside Prose Tab */
+.scriv-typeset-stage {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.scriv-typeset-frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  background: var(--editor-bg);
+}
+
+/* Inspector Strip (Frontmatter | Margin Comments) */
 .scriv-inspector-strip {
   border-top: 1px solid var(--border);
   background: var(--bg-panel);
@@ -309,12 +579,12 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  max-height: 230px;
+  max-height: 265px;
   overflow-y: auto;
 }
 
 .scriv-inspector-strip.collapsed {
-  max-height: 34px;
+  max-height: 36px;
   overflow: hidden;
 }
 
@@ -326,11 +596,41 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.scriv-insp-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.scriv-insp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.scriv-insp-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.scriv-insp-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--btn-accent-border);
+  color: var(--btn-accent-ink);
 }
 
 .scriv-fm-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 6px;
 }
 
@@ -374,6 +674,69 @@
   gap: 5px;
   padding-top: 4px;
   border-top: 1px solid var(--border);
+}
+
+/* Margin Comments Panel */
+.scriv-comments-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scriv-comment-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scriv-comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scriv-comment-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scriv-comment-card.cat-continuity { border-left-color: var(--t1); }
+.scriv-comment-card.cat-voice { border-left-color: var(--t0); }
+.scriv-comment-card.cat-pacing { border-left-color: var(--warn); }
+.scriv-comment-card.cat-spoiler { border-left-color: var(--danger); }
+.scriv-comment-card.cat-author { border-left-color: var(--accent); }
+.scriv-comment-card.resolved {
+  opacity: 0.6;
+}
+
+.scriv-comment-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scriv-comment-quote {
+  font-family: var(--scriv-serif);
+  font-style: italic;
+  font-size: 11px;
+  color: var(--text-muted);
+  border-left: 2px solid var(--border-strong);
+  padding-left: 6px;
+}
+
+.scriv-comment-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
 }
 
 /* Status Bar */
@@ -446,7 +809,7 @@
   gap: 6px;
 }
 
-/* Tab 2: Corkboard */
+/* Tab 2: Cards (Linear Grid & POV Swimlanes) */
 .scriv-scroll-pane {
   flex: 1;
   min-height: 0;
@@ -460,11 +823,64 @@
 
 .scriv-corkboard-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
   gap: 12px;
 }
 
+.scriv-swimlanes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.scriv-pov-rail {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.scriv-pov-rail.pov-rail-0 { border-left-color: var(--accent); }
+.scriv-pov-rail.pov-rail-1 { border-left-color: var(--t0); }
+.scriv-pov-rail.pov-rail-2 { border-left-color: var(--t1); }
+.scriv-pov-rail.pov-rail-3 { border-left-color: var(--t2); }
+.scriv-pov-rail.pov-rail-4 { border-left-color: var(--t3); }
+.scriv-pov-rail.pov-rail-unassigned { border-left-color: var(--border-strong); }
+
+.scriv-pov-rail-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scriv-pov-rail-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.scriv-pov-rail-track {
+  display: flex;
+  flex-direction: row;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.scriv-pov-rail-track .scriv-index-card {
+  flex: 0 0 250px;
+}
+
 .scriv-index-card {
+  position: relative;
+  overflow: hidden;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-top: 3px solid var(--accent);
@@ -475,6 +891,10 @@
   gap: 8px;
   cursor: grab;
   transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.scriv-index-card.no-drag {
+  cursor: default;
 }
 
 .scriv-index-card:hover {
@@ -498,11 +918,31 @@
 .scriv-index-card.tier-T4 { border-top-color: var(--t4); }
 .scriv-index-card.spoiler-card { border-top-color: var(--danger); }
 
+.scriv-card-watermark {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  opacity: 0.11;
+  pointer-events: none;
+  user-select: none;
+  transform: rotate(-8deg);
+}
+.scriv-card-watermark.wm-draft { color: var(--warn); }
+.scriv-card-watermark.wm-revised { color: var(--t1); }
+.scriv-card-watermark.wm-final { color: var(--t2); }
+
 .scriv-card-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
+  position: relative;
 }
 
 .scriv-card-order {
@@ -530,6 +970,7 @@
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
+  position: relative;
 }
 
 .scriv-card-synopsis {
@@ -542,6 +983,7 @@
   padding: 7px 8px;
   min-height: 54px;
   overflow: hidden;
+  position: relative;
 }
 
 .scriv-card-meta-row {
@@ -580,15 +1022,94 @@
   gap: 4px;
 }
 
-/* Tab 3: Typeset Preview */
-.scriv-typeset-frame {
-  flex: 1;
-  width: 100%;
-  border: none;
-  background: var(--editor-bg);
+/* Tab 3: Outliner Table */
+.scriv-outliner-wrap {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
 }
 
-/* Tab 4: Lore & Spoiler Shield */
+.scriv-outliner-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.scriv-outliner-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.scriv-outliner-table th.sortable {
+  cursor: pointer;
+}
+.scriv-outliner-table th.sortable:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.scriv-outliner-table th.active-sort {
+  color: var(--accent);
+}
+
+.scriv-outliner-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  color: var(--text);
+}
+
+.scriv-outliner-row:hover td {
+  background: var(--bg-hover);
+}
+
+.scriv-outliner-group-row td {
+  background: var(--bg-panel);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.scriv-outliner-title-cell {
+  max-width: 340px;
+}
+
+.scriv-outliner-title {
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scriv-outliner-syn {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 330px;
+  margin-top: 2px;
+}
+
+.scriv-num-cell {
+  font-family: var(--font-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Tab 4: Lore & Spoiler Shield + Human Knowledge Horizon */
 .scriv-shield-card {
   background: var(--bg-elev);
   border: 1px solid var(--btn-danger-border);
@@ -615,6 +1136,37 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.scriv-horizon-bar {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--t0);
+  border-radius: 6px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scriv-horizon-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scriv-horizon-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scriv-horizon-num {
+  width: 96px;
+  font-family: var(--font-mono);
 }
 
 .scriv-shield-lists {
