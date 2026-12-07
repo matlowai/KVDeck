@@ -239,7 +239,7 @@ def main() -> None:
 
     OUT_GGUF.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [sys.executable, str(EXPORTER), "--adapter", str(OUT_ADAPTER_DIR), "--out", str(OUT_GGUF)],
+        [sys.executable, str(EXPORTER), "--adapter", str(OUT_ADAPTER_DIR), "--out", str(OUT_GGUF), "--no-moe"],
         check=True,
     )
     gguf_mib = round(OUT_GGUF.stat().st_size / (1024 * 1024), 2)

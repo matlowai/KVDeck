@@ -1,0 +1,39 @@
+{
+  "benchmark": "stage28a_kvlink_glue_dpo_v4_train",
+  "timestamp": "2026-12-06T22:51:53-0500",
+  "base_model": "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-FP8",
+  "dataset": "/mnt/weights/ai/kvlink/datasets/kvlink_glue_dpo_v4_strict_ood.jsonl",
+  "zero_eval12_leakage": true,
+  "zero_ood28_leakage": true,
+  "zero_synthetic_splicing": true,
+  "grounded_source_in_prompt": true,
+  "max_seq_len": 16384,
+  "n_pairs": 75,
+  "skipped_pairs": 0,
+  "r": 8,
+  "lora_alpha": 16,
+  "beta": 0.35,
+  "sft_weight": 0.0,
+  "lr": 1.5e-05,
+  "epochs": 2,
+  "train_time_s": 1101.4,
+  "total_wall_s": 1428.6,
+  "vram_peak_gib": 79.55,
+  "epoch_logs": [
+    {
+      "epoch": 1,
+      "mean_dpo_loss": 0.6925,
+      "pref_acc": 0.64
+    },
+    {
+      "epoch": 2,
+      "mean_dpo_loss": 0.6886,
+      "pref_acc": 0.9067
+    }
+  ],
+  "out_adapter_dir": "/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v4_peft",
+  "out_gguf": "/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v4_nomoe.gguf",
+  "include_moe": false,
+  "n_targets": 212,
+  "gguf_size_mib": 36.91
+}
