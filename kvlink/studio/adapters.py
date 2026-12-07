@@ -57,6 +57,10 @@ DPO_SCALE_MIN: float = 0.0
 DPO_SCALE_MAX: float = 0.60
 DEFAULT_DPO_SCALE: float = 0.35
 
+# Valid 5.25 KiB per-language over-thinking detector profiles (hot-swapped in <50 µs)
+VALID_LOOP_DETECTOR_PROFILES: tuple[str, ...] = ("auto", "python", "js-ts", "rust")
+DEFAULT_LOOP_DETECTOR_PROFILE: str = "auto"
+
 DEFAULT_WEIGHTS_DIR = Path(
     os.environ.get("KVLINK_WEIGHTS_DIR")
     or "/mnt/weights/ai/flare/models/WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202/weights"
@@ -77,6 +81,16 @@ def validate_dpo_scale(scale: float) -> float:
     if not math.isfinite(val) or val < DPO_SCALE_MIN or val > DPO_SCALE_MAX:
         raise ValueError(f"dpo_scale must be between {DPO_SCALE_MIN:.2f} and {DPO_SCALE_MAX:.2f} (got {scale!r})")
     return round(val, 4)
+
+
+def validate_loop_detector_profile(profile: str) -> str:
+    """Validate 5.25 KiB per-language over-thinking detector profile (`auto|python|js-ts|rust`)."""
+    val = str(profile or "").strip().lower()
+    if val not in VALID_LOOP_DETECTOR_PROFILES:
+        raise ValueError(
+            f"loop_detector_profile must be one of {list(VALID_LOOP_DETECTOR_PROFILES)} (got {profile!r})"
+        )
+    return val
 
 
 def sha12(text: str) -> str:
@@ -645,6 +659,8 @@ class HeliosAdapter:
         self._dpo_scale_mode: str = "baked_core"
         self._dpo_scale_note: str = "baked core · v4 pending"
         self._core_parameters_meta: Optional[dict[str, Any]] = None
+        # 5.25 KiB per-language over-thinking detector profile (active resolved profile sent in chat metadata)
+        self.loop_detector_profile: str = "python"
 
     def _parsed_port(self) -> int:
         try:
@@ -652,6 +668,14 @@ class HeliosAdapter:
             return int(p) if p else 8010
         except Exception:
             return 8010
+
+    def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
+        """Set active 5.25 KiB per-language over-thinking detector profile (<50 µs hot-swap)."""
+        val = validate_loop_detector_profile(profile)
+        eff = "python" if val == "auto" else val
+        with self._cache_lock:
+            self.loop_detector_profile = eff
+        return {"loop_detector_profile": self.loop_detector_profile}
 
     def set_dpo_scale(self, scale: float) -> dict[str, Any]:
         """Update target `dpo_scale` (`0.00–0.60`). Zero KV brick invalidation."""
@@ -1264,14 +1288,20 @@ class HeliosAdapter:
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
+        loop_detector_profile: Optional[str] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         eff_dpo = validate_dpo_scale(dpo_scale) if dpo_scale is not None else self.dpo_scale
+        raw_profile = loop_detector_profile if loop_detector_profile is not None else self.loop_detector_profile
+        eff_profile = validate_loop_detector_profile(raw_profile)
+        if eff_profile == "auto":
+            eff_profile = "python"
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": messages,
             "loop_breaker_mode": "off",
             "include_loop_telemetry": True,
+            "loop_detector_profile": eff_profile,
             "monitor_entropy": True,
             "logprobs": True,
             "top_logprobs": 20,
@@ -1296,6 +1326,7 @@ class HeliosAdapter:
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
+        loop_detector_profile: Optional[str] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -1304,6 +1335,7 @@ class HeliosAdapter:
             tail_only=tail_only,
             max_tokens=max_tokens,
             dpo_scale=dpo_scale,
+            loop_detector_profile=loop_detector_profile,
         )
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
@@ -1414,10 +1446,16 @@ class OpenAIFallbackAdapter:
         self.default_model = default_model
         self.brick_ns = brick_ns
         self.dpo_scale = validate_dpo_scale(dpo_scale)
+        self.loop_detector_profile: str = "python"
         self._lock = threading.Lock()
         self._bricks: dict[str, dict[str, Any]] = {}
         self._checkpoints: dict[str, list[str]] = {}
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
+
+    def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
+        val = validate_loop_detector_profile(profile)
+        self.loop_detector_profile = "python" if val == "auto" else val
+        return {"loop_detector_profile": self.loop_detector_profile}
 
     def set_dpo_scale(self, scale: float) -> dict[str, Any]:
         self.dpo_scale = validate_dpo_scale(scale)
@@ -1650,6 +1688,7 @@ class OpenAIFallbackAdapter:
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
+        loop_detector_profile: Optional[str] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         assembled_msgs = list(messages)
@@ -1690,6 +1729,7 @@ class OpenAIFallbackAdapter:
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
+        loop_detector_profile: Optional[str] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -1698,6 +1738,7 @@ class OpenAIFallbackAdapter:
             tail_only=tail_only,
             max_tokens=max_tokens,
             dpo_scale=dpo_scale,
+            loop_detector_profile=loop_detector_profile,
         )
         headers = {"Content-Type": "application/json"}
         if self.api_key:

@@ -214,6 +214,17 @@
             <div class="composer-actions">
               <span id="entropy-pill" class="muted-label"></span>
               <span id="loop-pill" class="pill pill-muted hidden" title="5.25 KiB Over-Thinking Sensor (kvlink_loop)">p_loop 0.00</span>
+              <select
+                id="loop-profile-select"
+                class="select-compact loop-profile-select"
+                aria-label="5.25 KiB Per-Language Loop Detector Profile"
+                title="5.25 KiB Per-Language Loop Detector Profile — hot-swapped in <50 µs"
+              >
+                <option value="auto">auto</option>
+                <option value="python">py</option>
+                <option value="js-ts">js/ts</option>
+                <option value="rust">rust</option>
+              </select>
               <button id="btn-send-chat" class="btn btn-accent">Send ↵</button>
             </div>
           </div>

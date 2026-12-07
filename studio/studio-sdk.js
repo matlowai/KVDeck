@@ -309,10 +309,43 @@ export function createStudioSDK() {
     },
 
     runtime: {
-      updateParams: ({ dpo_scale }) =>
-        apiFetch("/api/studio/runtime_params", {
+      updateParams: (params = {}) => {
+        const body = {};
+        if (params.dpo_scale !== undefined) body.dpo_scale = params.dpo_scale;
+        if (params.loop_detector_profile !== undefined) {
+          body.loop_detector_profile = params.loop_detector_profile;
+        }
+        return apiFetch("/api/studio/runtime_params", {
           method: "PUT",
-          body: { dpo_scale },
+          body,
+        });
+      },
+    },
+
+    swarm: {
+      plan: ({ preset = "full_plus_trim", customLanes = null } = {}) =>
+        apiFetch("/api/studio/swarm/plan", {
+          method: "POST",
+          body: { preset, custom_lanes: customLanes },
+        }),
+      fanout: ({ prompt, lanes, maxTokens = 65536, preset = "custom" }) =>
+        apiFetch("/api/studio/swarm/fanout", {
+          method: "POST",
+          body: {
+            prompt,
+            lanes,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+            preset,
+          },
+        }),
+      promote: ({ runId, laneId, forkThread = false }) =>
+        apiFetch("/api/studio/swarm/promote", {
+          method: "POST",
+          body: {
+            run_id: runId,
+            lane_id: laneId,
+            fork_thread: Boolean(forkThread),
+          },
         }),
     },
 

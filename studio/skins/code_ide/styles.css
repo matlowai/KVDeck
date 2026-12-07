@@ -439,3 +439,215 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
+
+/* Split Swarm Multi-View Compare Tab (100% Theme CSS Variables) */
+.swarm-control-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.swarm-control-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swarm-prompt-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.swarm-prompt-input {
+  flex: 1;
+  min-height: 44px;
+  max-height: 120px;
+  resize: vertical;
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.swarm-prompt-input:focus {
+  border-color: var(--accent);
+}
+
+.swarm-run-btn {
+  white-space: nowrap;
+  align-self: stretch;
+  padding: 0 12px;
+  font-weight: 600;
+}
+
+.swarm-body {
+  background: var(--bg);
+}
+
+.swarm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.swarm-grid-single {
+  grid-template-columns: 1fr;
+}
+
+.swarm-empty-card {
+  background: var(--bg-elev);
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.swarm-empty-card h4 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+}
+.swarm-empty-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.swarm-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swarm-error-banner {
+  grid-column: 1 / -1;
+  background: var(--btn-danger-bg);
+  border: 1px solid var(--btn-danger-border);
+  color: var(--btn-danger-ink);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.swarm-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.swarm-card-promoted {
+  border-color: var(--t2);
+  box-shadow: var(--shadow-elev);
+}
+
+.swarm-card-hdr {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 7px;
+}
+
+.swarm-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.swarm-chips-label {
+  font-size: 10.5px;
+}
+
+.swarm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.swarm-chip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-chip-hot {
+  background: var(--btn-emerald-bg);
+  border-color: var(--btn-emerald-border);
+  color: var(--btn-emerald-ink);
+  font-weight: 600;
+}
+
+.swarm-metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.swarm-metric-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.swarm-response-body {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text);
+  max-height: 280px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+.swarm-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}

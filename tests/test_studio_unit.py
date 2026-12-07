@@ -63,7 +63,7 @@ from kvlink.studio.guardrails import (
 )
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
 from kvlink.studio.perf import PerfMonitor
-from kvlink.studio.server import create_server
+from kvlink.studio.server import StudioHTTPServer, create_server
 
 
 class TestGuardrailsReferenceMonitor(unittest.TestCase):
@@ -2290,6 +2290,484 @@ class TestSandboxedIframeHostAndGraphSkin(unittest.TestCase):
             err_body = json.loads(raw_403)
             self.assertFalse(err_body["ok"])
             self.assertEqual(err_body["code"], "WEBMCP_NAMESPACE_DENIED")
+
+
+class TestSplitSwarmAndDetectorProfiles(unittest.TestCase):
+    """UX-3 Zero-GPU tests for Split Swarm, 5.25 KiB Per-Language Loop Detector Profiles, and Phase A / Harbor KQL Catalog."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kvlink_ux3_test_")
+        self.base = Path(self._tmp.name)
+        self.ws = self.base / "ws"
+        self.ws.mkdir()
+        (self.ws / "src").mkdir()
+        (self.ws / "experiments" / "results").mkdir(parents=True)
+        for i in range(6):
+            (self.ws / "src" / f"mod_{i}.py").write_text(
+                f"def func_{i}(x):\n    return x + {i}\n" * (30 + i * 5),
+                encoding="utf-8",
+            )
+        (self.ws / "src" / "secret_keys.py").write_text("API_KEY = 'TOP_SECRET'\n" * 20, encoding="utf-8")
+        (self.ws / "src" / "engine.rs").write_text("pub fn compute(v: u64) -> u64 { v * 2 }\n" * 40, encoding="utf-8")
+        (self.ws / "src" / "app.ts").write_text("export const run = (n: number): number => n + 1;\n" * 40, encoding="utf-8")
+        self.state_dir = self.base / "state"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _start_studio_with_fake_adapter(self):
+        captured_calls: list[dict] = []
+        active_concurrency = {"cur": 0, "peak": 0}
+        conc_lock = threading.Lock()
+
+        class _FastSwarmAdapter(OpenAIFallbackAdapter):
+            def health(self) -> dict:
+                return {
+                    "live": True,
+                    "adapter": "fast_fake_helios",
+                    "model_id": "qwen4-35b-a3b-test",
+                    "endpoint": "mock://zero-gpu",
+                    "capabilities": {**self.capabilities(), "native_kv_bricks": True, "supports_live_dpo_scale": True},
+                    "gpu_metrics": {},
+                }
+
+            def stream_completion(
+                self,
+                model_id,
+                messages,
+                checkpoint_id=None,
+                tail_only=False,
+                max_tokens=65536,
+                dpo_scale=None,
+                loop_detector_profile=None,
+            ):
+                eff_max = enforce_thinking_max_tokens(max_tokens)
+                with conc_lock:
+                    active_concurrency["cur"] += 1
+                    active_concurrency["peak"] = max(active_concurrency["peak"], active_concurrency["cur"])
+                try:
+                    time.sleep(0.05)
+                    captured_calls.append({
+                        "model_id": model_id,
+                        "checkpoint_id": checkpoint_id,
+                        "tail_only": tail_only,
+                        "max_tokens": eff_max,
+                        "dpo_scale": dpo_scale,
+                        "loop_detector_profile": loop_detector_profile,
+                    })
+                    yield {"type": "ttft", "ttft_ms": 11.5}
+                    yield {"type": "think", "delta": "Checking mounted files…", "tokens": 4}
+                    yield {"type": "entropy", "h20": 0.42}
+                    yield {
+                        "type": "loop_telemetry",
+                        "p_loop": 0.14,
+                        "peak_p_loop": 0.19,
+                        "consec_hits": 0,
+                        "triggered": False,
+                        "nudge_close_think": False,
+                        "mode": "monitor",
+                    }
+                    yield {"type": "content", "delta": f"Winner answer (ckpt={checkpoint_id}, dpo={dpo_scale})"}
+                    yield {
+                        "type": "done",
+                        "ttft_ms": 11.5,
+                        "wall_s": 0.06,
+                        "prompt_tokens": 512,
+                        "completion_tokens": 42,
+                        "think_tokens": 4,
+                        "decode_tps": 310.5,
+                        "finish_reason": "stop",
+                        "cutoff": False,
+                        "max_tokens": eff_max,
+                        "p_loop": 0.14,
+                        "nudge_close_think": False,
+                    }
+                finally:
+                    with conc_lock:
+                        active_concurrency["cur"] -= 1
+
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        pol = guard.get_policy()
+        pol["rules"].append({"pattern": "src/secret_keys.py", "mode": "deny", "reason": "Secret denied in test"})
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        adapter = _FastSwarmAdapter()
+        kernel = StudioKernel(
+            workspace_root=self.ws,
+            adapter=adapter,
+            guardrails=guard,
+            studio_ui_dir=REPO_ROOT / "studio",
+            state_dir=self.state_dir,
+        )
+        srv = StudioHTTPServer(("127.0.0.1", 0), kernel)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        return srv, port, guard.human_token, captured_calls, active_concurrency
+
+    @staticmethod
+    def _http(port: int, method: str, path: str, body: dict | None = None, headers: dict | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        raw_body = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=raw_body, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, json.loads(raw.decode("utf-8")) if raw else {}
+
+    def test_swarm_plan_presets_guardrails_trim_math_and_custom_cap(self) -> None:
+        """POST /api/studio/swarm/plan supports all 4 presets, enforces guardrails, computes exact trim stats, & caps custom lanes at 4."""
+        srv, port, token, _, _ = self._start_studio_with_fake_adapter()
+        try:
+            k = srv.kernel
+            for i in range(6):
+                k.mount_file(f"src/mod_{i}.py", tier="T2" if i == 0 else "T1")
+
+            # Inject a denied brick directly into active_bricks to verify defense-in-depth guardrail filtering!
+            k.active_bricks.append({
+                "id": "file_src_secret_keys_py",
+                "title": "secret_keys.py",
+                "file": "src/secret_keys.py",
+                "tier": "T1",
+                "tokens": 400,
+                "content": "API_KEY = 'TOP_SECRET'\n",
+            })
+
+            hdrs = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # 1. Default `full_plus_trim` (Phase A Winner)
+            st, res = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "full_plus_trim"}, hdrs)
+            self.assertEqual(st, 200)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["preset"], "full_plus_trim")
+            self.assertEqual([ln["id"] for ln in res["lanes"]], ["v0_rank1_last", "v1_rank2_last", "v3_trim_top4"])
+
+            # Guardrail check: denied brick MUST NEVER appear in any lane!
+            for ln in res["lanes"]:
+                self.assertNotIn("file_src_secret_keys_py", ln["brick_ids"])
+                self.assertNotIn("secret_keys.py", ln["titles"])
+
+            v0, v1, v3 = res["lanes"]
+            self.assertEqual(len(v0["brick_ids"]), 6)
+            self.assertEqual(v0["trimmed_count"], 0)
+            self.assertEqual(v0["token_savings_pct"], 0.0)
+            self.assertEqual(v0["titles"][-1], "mod_0.py")  # Hot T2 is rank-1 -> last slot!
+            self.assertNotEqual(v1["brick_ids"][-1], v0["brick_ids"][-1])  # rank-2 rotated last
+
+            # Exact trim count & token_savings_pct on v3_trim_top4
+            self.assertEqual(len(v3["brick_ids"]), 4)
+            self.assertEqual(v3["trimmed_count"], 2)
+            expected_savings = round(((res["total_mounted_tokens"] - v3["total_tokens"]) / float(res["total_mounted_tokens"])) * 100.0, 1)
+            self.assertAlmostEqual(v3["token_savings_pct"], expected_savings, places=1)
+            self.assertGreater(v3["token_savings_pct"], 0.0)
+
+            # 2. `order_permutations` (4-way cyclic rotations, 4 distinct tail bricks)
+            st_p, res_p = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "order_permutations"}, hdrs)
+            self.assertEqual(st_p, 200)
+            self.assertEqual(len(res_p["lanes"]), 4)
+            tail_ids = [ln["brick_ids"][-1] for ln in res_p["lanes"]]
+            self.assertEqual(len(set(tail_ids)), 4)
+
+            # 3. `dpo_ab` (2 lanes: 0.00 vs 0.35 sharing identical brick prefix)
+            st_d, res_d = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "dpo_ab"}, hdrs)
+            self.assertEqual(st_d, 200)
+            self.assertEqual(len(res_d["lanes"]), 2)
+            self.assertEqual(res_d["lanes"][0]["dpo_scale"], 0.0)
+            self.assertEqual(res_d["lanes"][1]["dpo_scale"], 0.35)
+            self.assertEqual(res_d["lanes"][0]["brick_ids"], res_d["lanes"][1]["brick_ids"])
+
+            # 4. `custom`: 6 requested lanes capped at 4, denied brick stripped!
+            allowed_ids = v0["brick_ids"]
+            custom_req = [
+                {"id": f"c_{i}", "label": f"Custom {i}", "brick_ids": [allowed_ids[i % len(allowed_ids)], "file_src_secret_keys_py"]}
+                for i in range(6)
+            ]
+            st_c, res_c = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "custom", "custom_lanes": custom_req}, hdrs)
+            self.assertEqual(st_c, 200)
+            self.assertTrue(res_c["capped"])
+            self.assertEqual(len(res_c["lanes"]), 4)
+            for ln in res_c["lanes"]:
+                self.assertNotIn("file_src_secret_keys_py", ln["brick_ids"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_swarm_fanout_concurrency_64k_floor_auth_promote_and_undo(self) -> None:
+        """POST /api/studio/swarm/fanout runs 3 lanes concurrently, enforces 64k floor & auth, records perf, & promotes + undoes cleanly."""
+        srv, port, token, captured_calls, concurrency = self._start_studio_with_fake_adapter()
+        try:
+            k = srv.kernel
+            for i in range(5):
+                k.mount_file(f"src/mod_{i}.py", tier="T2" if i == 0 else "T1")
+
+            hdrs = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+            hdrs_no_tok = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}
+
+            # Unauthenticated call MUST be rejected with 403!
+            st_403, _ = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/fanout",
+                {"prompt": "hi", "lanes": [{"id": "l1", "brick_ids": []}]},
+                hdrs_no_tok,
+            )
+            self.assertEqual(st_403, 403)
+
+            # Plan 3 lanes (full_plus_trim)
+            st_p, plan = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "full_plus_trim"}, hdrs)
+            self.assertEqual(st_p, 200)
+            self.assertEqual(len(plan["lanes"]), 3)
+
+            # Fanout with deliberately tiny max_tokens=2048 -> MUST clamp to >= 65536!
+            k.clear_perf()
+            st_f, fan = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/fanout",
+                {"prompt": "Which module handles arithmetic?", "lanes": plan["lanes"], "max_tokens": 2048, "preset": "full_plus_trim"},
+                hdrs,
+            )
+            self.assertEqual(st_f, 200)
+            self.assertTrue(fan["ok"])
+            self.assertEqual(len(fan["lanes"]), 3)
+            self.assertGreaterEqual(fan["max_tokens"], 65536)
+            self.assertGreaterEqual(concurrency["peak"], 2, "Expected concurrent execution across swarm lanes")
+            for c in captured_calls:
+                self.assertGreaterEqual(c["max_tokens"], 65536)
+            for ln in fan["lanes"]:
+                self.assertTrue(ln["ok"])
+                self.assertGreaterEqual(ln["max_tokens"], 65536)
+                self.assertIn("Winner answer", ln["assistant"])
+                self.assertAlmostEqual(ln["p_loop"], 0.14, places=2)
+
+            # PerfMonitor recorded KVLink & Decode samples for all 3 lanes!
+            snap = k.get_perf_snapshot()
+            self.assertGreaterEqual(len(snap["series"]["decode"]), 3)
+            self.assertGreaterEqual(len(snap["series"]["kvlink"]), 3)
+
+            # Promote trimmed lane (`v3_trim_top4`) into active thread -> updates active lens (trims 5 -> 4 non-T0) & appends turn!
+            non_t0_before = [b["id"] for b in k.active_bricks if b.get("tier") != "T0"]
+            self.assertEqual(len(non_t0_before), 5)
+            turns_before = len(k.threads[k.active_thread_id]["turns"])
+
+            st_pr, prom = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/promote",
+                {"run_id": fan["run_id"], "lane_id": "v3_trim_top4", "fork_thread": False},
+                hdrs,
+            )
+            self.assertEqual(st_pr, 200)
+            self.assertTrue(prom["ok"])
+            self.assertFalse(prom["forked"])
+            non_t0_after = [b["id"] for b in k.active_bricks if b.get("tier") != "T0"]
+            self.assertEqual(len(non_t0_after), 4)
+            self.assertEqual(len(k.threads[k.active_thread_id]["turns"]), turns_before + 1)
+
+            # Undo MUST revert both the trimmed lens AND the appended turn!
+            st_u, ures = self._http(port, "POST", "/api/studio/undo", {"event_id": prom["undo_event_id"]}, hdrs)
+            self.assertEqual(st_u, 200)
+            self.assertTrue(ures["ok"])
+            self.assertEqual(len([b["id"] for b in k.active_bricks if b.get("tier") != "T0"]), 5)
+            self.assertEqual(len(k.threads[k.active_thread_id]["turns"]), turns_before)
+
+            # Promote with fork_thread=True -> creates a new forked thread!
+            main_tid = k.active_thread_id
+            st_fk, fk = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/promote",
+                {"run_id": fan["run_id"], "lane_id": "v1_rank2_last", "fork_thread": True},
+                hdrs,
+            )
+            self.assertEqual(st_fk, 200)
+            self.assertTrue(fk["forked"])
+            self.assertNotEqual(fk["thread_id"], main_tid)
+            self.assertEqual(k.active_thread_id, fk["thread_id"])
+            self.assertEqual(len(k.threads[fk["thread_id"]]["turns"]), turns_before + 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_loop_detector_profile_auto_detection_http_validation_and_helios_payload(self) -> None:
+        """loop_detector_profile auto-detects .py/.rs/.ts, PUT rejects invalid profile with 400, & Helios payload carries it."""
+        srv, port, token, _, _ = self._start_studio_with_fake_adapter()
+        try:
+            k = srv.kernel
+            hdrs = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # Default empty bus -> configured="auto", active="python"
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "python"})
+
+            # Mount .rs -> auto resolves to "rust"
+            k.mount_file("src/engine.rs", tier="T2")
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "rust"})
+            self.assertEqual(k.get_state()["runtimeParams"]["loop_detector_profile"], {"configured": "auto", "active": "rust"})
+
+            # Evict .rs, mount .ts -> auto resolves to "js-ts"
+            k.evict_brick("src/engine.rs", exact_only=True)
+            k.mount_file("src/app.ts", tier="T2")
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "js-ts"})
+
+            # Evict .ts, mount .py -> auto resolves to "python"
+            k.evict_brick("src/app.ts", exact_only=True)
+            k.mount_file("src/mod_0.py", tier="T2")
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "python"})
+
+            # Explicit override via PUT /api/studio/runtime_params (zero bus_revision bump!)
+            rev_before = k.bus_revision
+            st_ok, res_ok = self._http(
+                port,
+                "PUT",
+                "/api/studio/runtime_params",
+                {"loop_detector_profile": "rust"},
+                hdrs,
+            )
+            self.assertEqual(st_ok, 200)
+            self.assertEqual(res_ok["runtime_params"]["loop_detector_profile"], {"configured": "rust", "active": "rust"})
+            self.assertEqual(k.bus_revision, rev_before)
+
+            # Invalid profile MUST return 400!
+            st_bad, res_bad = self._http(
+                port,
+                "PUT",
+                "/api/studio/runtime_params",
+                {"loop_detector_profile": "cobol"},
+                hdrs,
+            )
+            self.assertEqual(st_bad, 400)
+            self.assertEqual(res_bad["code"], "INVALID_RUNTIME_PARAM")
+
+            # HeliosAdapter.build_completion_payload includes loop_detector_profile when include_loop_telemetry=True
+            h_adapter = HeliosAdapter("http://127.0.0.1:1", weights_dir=self.base / "no_w", nvme_root=self.base)
+            h_adapter.set_loop_detector_profile("js-ts")
+            payload = h_adapter.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}])
+            self.assertTrue(payload["include_loop_telemetry"])
+            self.assertEqual(payload["loop_detector_profile"], "js-ts")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_catalog_phaseA_factorial_harbor_and_ood28_schemas(self) -> None:
+        """catalog.py flattens & queries synthetic + real Phase A factorial, Harbor FeatureBench/TB2.1, and OOD28 JSON schemas."""
+        res_dir = self.ws / "experiments" / "results"
+
+        # 1. Synthetic Phase A `by_view` + `view_union` receipt
+        (res_dir / "phaseA_synth_factorial.json").write_text(
+            json.dumps({
+                "suite": "phaseA_factorial",
+                "seed": 1001,
+                "n": 8,
+                "view_union": "6/8 (75.0%)",
+                "cutoffs": 0,
+                "by_view": {
+                    "v0_rank1_last": {"n_tasks": 8, "oracle_at_4": 4, "compose_ms": 0.72, "mean_gen": 20100, "max_gen": 58000, "cutoffs": 0},
+                    "v3_trim_top4": {"n_tasks": 8, "oracle_at_4": 5, "compose_ms": 0.48, "mean_gen": 21900, "max_gen": 56200, "cutoffs": 0},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # 2. Synthetic Harbor FeatureBench-Lite (stock vs kvlink)
+        (res_dir / "harbor_featurebench_lite.json").write_text(
+            json.dumps({
+                "benchmark": "featurebench-lite",
+                "seed": 42,
+                "summary": {
+                    "stock": {"passed": 3, "tried": 9, "mean_reward": 0.3333, "cutoffs": 0, "mean_gen_tokens": 11200, "mean_compose_ms": 0.0},
+                    "kvlink": {"passed": 6, "tried": 9, "mean_reward": 0.6667, "cutoffs": 0, "mean_gen_tokens": 14800, "mean_compose_ms": 18.4},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # 3. Synthetic Harbor Terminal-Bench 2.1 (tasks-only mode without summary)
+        (res_dir / "harbor_terminal_bench_21.json").write_text(
+            json.dumps({
+                "suite": "terminal_bench",
+                "seed": 7,
+                "tasks": [
+                    {"task": "tb_01", "stock": {"mode": "stock", "passed": False, "reward": 0.0, "total_gen_tokens": 6000, "compose_ms": 0.0, "cutoffs": 0},
+                     "kvlink": {"mode": "kvlink", "passed": True, "reward": 1.0, "total_gen_tokens": 8200, "compose_ms": 12.5, "cutoffs": 0}},
+                    {"task": "tb_02", "stock": {"mode": "stock", "passed": True, "reward": 1.0, "total_gen_tokens": 5500, "compose_ms": 0.0, "cutoffs": 0},
+                     "kvlink": {"mode": "kvlink", "passed": True, "reward": 1.0, "total_gen_tokens": 7100, "compose_ms": 10.1, "cutoffs": 0}},
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        # 4. Synthetic OOD28 Two-Layer receipt (`tasks[*].arms`)
+        (res_dir / "codebench_swebench_ood28_nct.json").write_text(
+            json.dumps({
+                "model": "WARMIND-Qwen4-35B-A3B-DUO",
+                "tasks": [
+                    {"task_id": "django__1", "arms": {"ood28_nct": {"n_q": 1, "correct": 1, "cutoffs": 0, "mean_gen_tokens": 18000, "max_gen_tokens": 18000, "asm_ms": 0.9, "mean_ttft_ms": 140.0}}},
+                    {"task_id": "django__2", "arms": {"ood28_nct": {"n_q": 1, "correct": 0, "cutoffs": 0, "mean_gen_tokens": 22000, "max_gen_tokens": 22000, "asm_ms": 1.1, "mean_ttft_ms": 160.0}}},
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        # 5. If real Phase A factorial receipt exists on disk, copy a read-only test copy into ws to verify real schema too!
+        real_phase_a = Path("/mnt/work/AI/hq/labs/kv_bricks/swebench_phaseA_factorial8_graded.json")
+        has_real_phase_a = real_phase_a.exists()
+        if has_real_phase_a:
+            (res_dir / real_phase_a.name).write_text(real_phase_a.read_text(encoding="utf-8"), encoding="utf-8")
+
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        # Query synthetic + real Phase A factorial rows
+        q_pa = k.query_catalog(kql="from:benchmarks | where suite == phaseA_factorial | sort -pass_rate | top 30")
+        self.assertTrue(q_pa["ok"])
+        pa_arms = {r["arm"]: r for r in q_pa["rows"]}
+        self.assertIn("v3_trim_top4", pa_arms)
+        self.assertIn("view_union", pa_arms)
+        self.assertAlmostEqual(pa_arms["v3_trim_top4"]["pass_rate"], 5 / 8, places=3)
+        self.assertAlmostEqual(pa_arms["v3_trim_top4"]["compose_ms"], 0.48, places=2)
+        self.assertAlmostEqual(pa_arms["view_union"]["pass_rate"], 0.75, places=3)
+
+        if has_real_phase_a:
+            self.assertIn("single_v3_trim_top4", pa_arms)
+            self.assertNotIn("_meta", pa_arms)
+            self.assertAlmostEqual(pa_arms["single_v3_trim_top4"]["pass_rate"], 5 / 8, places=3)
+            self.assertIsNotNone(pa_arms["single_v3_trim_top4"]["compose_ms"])
+            self.assertEqual(pa_arms["single_v3_trim_top4"]["cutoffs"], 0)
+
+        # Query Harbor FeatureBench-Lite
+        q_fb = k.query_catalog(kql="from:benchmarks | where suite == featurebench | sort -pass_rate")
+        fb_arms = {r["arm"]: r for r in q_fb["rows"]}
+        self.assertEqual(set(fb_arms.keys()), {"stock", "kvlink"})
+        self.assertAlmostEqual(fb_arms["kvlink"]["pass_rate"], 0.6667, places=3)
+        self.assertEqual(fb_arms["kvlink"]["beats_gold"], 1)
+
+        # Query Harbor Terminal-Bench 2.1
+        q_tb = k.query_catalog(kql="from:benchmarks | where suite == terminal_bench | sort -pass_rate")
+        tb_arms = {r["arm"]: r for r in q_tb["rows"]}
+        self.assertEqual(set(tb_arms.keys()), {"stock", "kvlink"})
+        self.assertAlmostEqual(tb_arms["kvlink"]["pass_rate"], 1.0, places=3)
+        self.assertAlmostEqual(tb_arms["stock"]["pass_rate"], 0.5, places=3)
+
+        # Query OOD28 Two-Layer receipt
+        q_ood = k.query_catalog(kql="from:benchmarks | where suite == swebench_ood28")
+        self.assertEqual(len(q_ood["rows"]), 1)
+        self.assertEqual(q_ood["rows"][0]["arm"], "ood28_nct")
+        self.assertAlmostEqual(q_ood["rows"][0]["pass_rate"], 0.5, places=3)
+        self.assertAlmostEqual(q_ood["rows"][0]["compose_ms"], 1.0, places=2)
+        self.assertAlmostEqual(q_ood["rows"][0]["ttft_ms"], 150.0, places=1)
+        self.assertEqual(q_ood["rows"][0]["cutoffs"], 0)
 
 
 if __name__ == "__main__":

@@ -1377,6 +1377,22 @@ function renderShell(st) {
     }
   }
 
+  const loopProfSelect = $("#loop-profile-select");
+  if (loopProfSelect) {
+    const lpObj = rp.loop_detector_profile || { configured: "auto", active: "python" };
+    const configured = String(lpObj.configured || "auto");
+    const active = String(lpObj.active || "python");
+    const shortMap = { python: "py", "js-ts": "js/ts", rust: "rust" };
+    const autoOpt = loopProfSelect.querySelector('option[value="auto"]');
+    if (autoOpt) {
+      autoOpt.textContent = `auto (${shortMap[active] || active})`;
+    }
+    if (loopProfSelect.value !== configured) {
+      loopProfSelect.value = configured;
+    }
+    loopProfSelect.title = `5.25 KiB Per-Language Loop Detector Profile — hot-swapped in <50 µs (configured: ${configured}, active: ${active})`;
+  }
+
   const skins = st.skins || [];
   const skinSelect = $("#skin-select");
   skinSelect.innerHTML = skins
@@ -1506,6 +1522,18 @@ function wireEvents() {
       showBreadcrumb(`DPO scale → ${val.toFixed(2)} (${note} · 0 brick invalidation)`);
     } catch (err) {
       showBreadcrumb(`DPO scale error: ${err.message}`);
+    }
+  });
+
+  $("#loop-profile-select")?.addEventListener("change", async (ev) => {
+    const prof = ev.target.value;
+    try {
+      const res = await sdk.runtime.updateParams({ loop_detector_profile: prof });
+      const lp = res.runtime_params?.loop_detector_profile || { configured: prof, active: prof };
+      showBreadcrumb(`5.25 KiB Loop Detector Profile → ${lp.configured} (active: ${lp.active} · <50 µs hot-swap)`);
+      await sdk.refreshState();
+    } catch (err) {
+      showBreadcrumb(`Loop detector profile error: ${err.message}`);
     }
   });
 

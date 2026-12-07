@@ -77,6 +77,12 @@ CANONICAL_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
         "strict_pass_rate",
         "score",
         "resolved_rate",
+        "mean_reward",
+        "reward",
+        "view_union",
+        "oracle_at_4",
+        "oracle_at_4_rate",
+        "oracle_pass_rate",
     ),
     "passed": (
         "passed",
@@ -87,14 +93,20 @@ CANONICAL_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
         "resolved",
         "pass_count",
         "hits",
+        "oracle_pass_at_4",
+        "oracle_at_4",
+        "view_union_pass",
+        "non_oracle_pass",
     ),
-    "total": ("total", "n", "tasks_completed", "n_q", "total_q", "num_tasks", "count"),
-    "n": ("n", "tasks_completed", "n_q", "total_q", "total", "num_tasks", "count"),
+    "total": ("total", "n", "n_tasks", "tried", "tasks_completed", "n_q", "total_q", "num_tasks", "total_tasks", "count"),
+    "n": ("n", "n_tasks", "tried", "tasks_completed", "n_q", "total_q", "total", "num_tasks", "total_tasks", "count"),
     "seed": ("seed", "random_seed", "eval_seed"),
     "mean_gen": (
         "mean_gen",
         "mean_gen_t1",
         "mean_gen_tokens",
+        "mean_total_gen_tokens",
+        "total_gen_tokens",
         "avg_gen",
         "avg_gen_tokens",
         "mean_completion_tokens",
@@ -132,6 +144,7 @@ CANONICAL_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
         "compose_ms",
         "mean_warm_compose_ms",
         "mean_compose_ms",
+        "median_compose_ms",
         "asm_ms",
         "mean_asm_ms",
         "mean_warm_total_pf_ms",
@@ -156,6 +169,7 @@ GOLD_ARM_HINTS: tuple[str, ...] = (
     "gold",
     "oracle",
     "base_native",
+    "stock",
 )
 
 TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -315,10 +329,19 @@ def _infer_suite(name_hint: str, obj: Mapping[str, Any]) -> str:
             obj.get("benchmark"),
             obj.get("experiment"),
             obj.get("pack"),
+            obj.get("design"),
             name_hint,
         )
         if x
     ).lower()
+    if "featurebench" in raw or "feature_bench" in raw or "feature-bench" in raw:
+        return "featurebench"
+    if "terminal_bench" in raw or "terminal-bench" in raw or "terminalbench" in raw or "tb2" in raw:
+        return "terminal_bench"
+    if "phasea" in raw or "phase_a" in raw or "factorial" in raw or str(obj.get("design") or "").lower() == "full_4x4_factorial":
+        return "phaseA_factorial"
+    if "ood28" in raw:
+        return "swebench_ood28"
     if "swebench" in raw or "swe_bench" in raw or "swe-bench" in raw:
         return "swebench"
     if "django" in raw and "ood" in raw:
@@ -380,12 +403,28 @@ def _extract_benchmark_rows_from_doc(
         total: Optional[int] = None
         pass_rate: Optional[float] = None
 
+        raw_n = _first_present(rec, CANONICAL_METRIC_ALIASES["n"])
+        if raw_n is None:
+            raw_n = _first_present(parent, CANONICAL_METRIC_ALIASES["n"])
+        n_val = _coerce_int(raw_n)
+
         raw_pr = _first_present(rec, CANONICAL_METRIC_ALIASES["pass_rate"])
         if raw_pr is not None:
-            p, t, r = coerce_fraction_metric(raw_pr)
-            passed = p if p is not None else passed
-            total = t if t is not None else total
-            pass_rate = r if r is not None else pass_rate
+            if (
+                isinstance(raw_pr, int)
+                and not isinstance(raw_pr, bool)
+                and raw_pr > 1
+                and n_val
+                and raw_pr <= n_val
+            ):
+                passed = raw_pr
+                total = n_val
+                pass_rate = round(raw_pr / n_val, 6)
+            else:
+                p, t, r = coerce_fraction_metric(raw_pr)
+                passed = p if p is not None else passed
+                total = t if t is not None else total
+                pass_rate = r if r is not None else pass_rate
 
         raw_passed = _first_present(rec, CANONICAL_METRIC_ALIASES["passed"])
         if raw_passed is not None:
@@ -402,10 +441,6 @@ def _extract_benchmark_rows_from_doc(
                 if passed is None and pi is not None:
                     passed = pi
 
-        raw_n = _first_present(rec, CANONICAL_METRIC_ALIASES["n"])
-        if raw_n is None:
-            raw_n = _first_present(parent, CANONICAL_METRIC_ALIASES["n"])
-        n_val = _coerce_int(raw_n)
         if total is None:
             total = n_val
         if n_val is None:
@@ -487,14 +522,84 @@ def _extract_benchmark_rows_from_doc(
     rows: list[dict[str, Any]] = []
     variant = "unmapped"
 
-    # Shape 1: `summary` dict keyed by arm names (e.g. swebench_12task_official46b_graded, stage11, stage22b, stage25b)
+    # Pre-extract per-view / per-mode timing enrichment from `tasks` (Phase A grid/views & Harbor stock/kvlink)
+    view_compose_ms: dict[str, list[float]] = {}
+    view_ttft_ms: dict[str, list[float]] = {}
+    mode_ttft_ms: dict[str, list[float]] = {}
+    mode_max_gen: dict[str, list[int]] = {}
+    if isinstance(doc.get("tasks"), list):
+        for t in doc["tasks"]:
+            if not isinstance(t, dict):
+                continue
+            grid = t.get("grid")
+            if isinstance(grid, dict):
+                for vname, runs in grid.items():
+                    if not isinstance(runs, list):
+                        continue
+                    for rn in runs:
+                        if not isinstance(rn, dict):
+                            continue
+                        cm = _coerce_float(rn.get("compose_ms"))
+                        if cm is not None:
+                            view_compose_ms.setdefault(str(vname), []).append(cm)
+                        tm = _coerce_float(rn.get("ttft_ms"))
+                        if tm is not None:
+                            view_ttft_ms.setdefault(str(vname), []).append(tm)
+            tviews = t.get("views")
+            if isinstance(tviews, dict):
+                for vname, vobj in tviews.items():
+                    if not isinstance(vobj, dict):
+                        continue
+                    cm = _coerce_float(vobj.get("compose_ms"))
+                    if cm is not None:
+                        view_compose_ms.setdefault(str(vname), []).append(cm)
+                    for rn in (vobj.get("runs") or []):
+                        if isinstance(rn, dict):
+                            tm = _coerce_float(rn.get("ttft_ms"))
+                            if tm is not None:
+                                view_ttft_ms.setdefault(str(vname), []).append(tm)
+            for mk in ("stock", "kvlink"):
+                mobj = t.get(mk)
+                if isinstance(mobj, dict):
+                    tm = _coerce_float(mobj.get("mean_ttft_ms") or mobj.get("ttft_ms"))
+                    if tm is not None:
+                        mode_ttft_ms.setdefault(mk, []).append(tm)
+                    mg = _coerce_int(mobj.get("total_gen_tokens") or mobj.get("max_gen_tokens") or mobj.get("gen_tokens"))
+                    if mg is not None:
+                        mode_max_gen.setdefault(mk, []).append(mg)
+
+    all_view_compose = [x for vals in view_compose_ms.values() for x in vals]
+
+    def _enrich_arm_rec(arm_k: str, arm_v: Mapping[str, Any]) -> dict[str, Any]:
+        rec = dict(arm_v)
+        if _first_present(rec, CANONICAL_METRIC_ALIASES["compose_ms"]) is None:
+            vkey = arm_k[len("single_") :] if arm_k.startswith("single_") else arm_k
+            cvals = view_compose_ms.get(vkey) or (all_view_compose if arm_k.startswith("mix_") else None)
+            if cvals:
+                rec["compose_ms"] = sum(cvals) / len(cvals)
+        if _first_present(rec, CANONICAL_METRIC_ALIASES["ttft_ms"]) is None:
+            vkey = arm_k[len("single_") :] if arm_k.startswith("single_") else arm_k
+            tvals = view_ttft_ms.get(vkey) or mode_ttft_ms.get(arm_k)
+            if tvals:
+                rec["ttft_ms"] = sum(tvals) / len(tvals)
+        if _first_present(rec, CANONICAL_METRIC_ALIASES["max_gen"]) is None and mode_max_gen.get(arm_k):
+            rec["max_gen"] = max(mode_max_gen[arm_k])
+        return rec
+
+    # Shape 1: `summary` dict keyed by arm names (e.g. swebench_12task, phaseA_factorial, featurebench_ab9, stage11/22b/25b)
     if isinstance(doc.get("summary"), dict):
         summ = doc["summary"]
-        dict_vals = [(k, v) for k, v in summ.items() if isinstance(v, dict)]
+        dict_vals = [(k, v) for k, v in summ.items() if isinstance(v, dict) and not str(k).startswith("_")]
         if dict_vals:
-            variant = "summary_by_arm"
+            is_phase_a = top_suite == "phaseA_factorial" or any(
+                "oracle_pass_at_4" in v or "oracle_at_4" in v for _, v in dict_vals
+            )
+            is_harbor = top_suite in ("featurebench", "terminal_bench") or (
+                "stock" in summ and "kvlink" in summ
+            )
+            variant = "phaseA_factorial_summary" if is_phase_a else ("harbor_summary" if is_harbor else "summary_by_arm")
             for arm_k, arm_v in dict_vals:
-                r = _build_row(str(arm_k), arm_v, variant)
+                r = _build_row(str(arm_k), _enrich_arm_rec(str(arm_k), arm_v), variant)
                 if r:
                     rows.append(r)
         else:
@@ -502,6 +607,32 @@ def _extract_benchmark_rows_from_doc(
             if r:
                 variant = "summary_single"
                 rows.append(r)
+
+    # Shape 1b: Phase A `by_view` or top-level `views` dict (+ optional top-level `view_union` / `oracle_at_4` row)
+    if not rows:
+        views_dict = doc.get("by_view") if isinstance(doc.get("by_view"), dict) else (
+            doc.get("views") if isinstance(doc.get("views"), dict) else None
+        )
+        if views_dict:
+            dict_vals = [(k, v) for k, v in views_dict.items() if isinstance(v, dict) and not str(k).startswith("_")]
+            if dict_vals:
+                variant = "phaseA_by_view"
+                for vk, vv in dict_vals:
+                    r = _build_row(str(vk), _enrich_arm_rec(str(vk), vv), variant)
+                    if r:
+                        rows.append(r)
+                if doc.get("view_union") is not None or doc.get("oracle_at_4") is not None:
+                    union_rec = {
+                        "n": _first_present(doc, CANONICAL_METRIC_ALIASES["n"]),
+                        "pass_rate": doc.get("view_union") if doc.get("view_union") is not None else doc.get("oracle_at_4"),
+                        "cutoffs": _first_present(doc, CANONICAL_METRIC_ALIASES["cutoffs"]),
+                        "compose_ms": _first_present(doc, CANONICAL_METRIC_ALIASES["compose_ms"]),
+                        "mean_gen": _first_present(doc, CANONICAL_METRIC_ALIASES["mean_gen"]),
+                        "max_gen": _first_present(doc, CANONICAL_METRIC_ALIASES["max_gen"]),
+                    }
+                    ru = _build_row("view_union", union_rec, variant)
+                    if ru:
+                        rows.append(ru)
 
     # Shape 2: `arms` list of dicts (e.g. stage9, stage6, stage0, stage1, stage2)
     if not rows and isinstance(doc.get("arms"), list) and doc["arms"] and isinstance(doc["arms"][0], dict):
@@ -514,10 +645,10 @@ def _extract_benchmark_rows_from_doc(
             if r:
                 rows.append(r)
 
-    # Shape 3: Top-level single-arm receipt (e.g. stage26, stage27, stage10, stage14, stage16, stage20)
+    # Shape 3: Top-level single-arm receipt (e.g. stage26, stage27, Harbor single-mode featurebench/tb2.1)
     if not rows:
         top_arm = str(
-            _first_present(doc, ("arm", "arm_name", "benchmark", "stage", "experiment"))
+            _first_present(doc, ("arm", "arm_name", "mode", "benchmark", "stage", "experiment"))
             or Path(source_path).stem
         )
         r = _build_row(top_arm, doc, "top_level_single")
@@ -525,47 +656,172 @@ def _extract_benchmark_rows_from_doc(
             variant = "top_level_single"
             rows.append(r)
 
-    # Shape 4: `tasks` list with nested `arms` dict (e.g. codebench_swebench_official_46b.json)
+    # Shape 4: `tasks` list with nested `arms` dict (e.g. codebench_swebench_official_46b, ood28),
+    #          OR Harbor `stock`/`kvlink` mode dicts, OR Phase A `views`/`grid` per task!
     if not rows and isinstance(doc.get("tasks"), list) and doc["tasks"]:
         arm_buckets: dict[str, list[dict[str, Any]]] = {}
+        harbor_buckets: dict[str, list[dict[str, Any]]] = {}
+        phase_a_buckets: dict[str, list[dict[str, Any]]] = {}
         for t in doc["tasks"]:
-            if isinstance(t, dict) and isinstance(t.get("arms"), dict):
+            if not isinstance(t, dict):
+                continue
+            if isinstance(t.get("arms"), dict):
                 for ak, av in t["arms"].items():
                     if isinstance(av, dict):
                         arm_buckets.setdefault(str(ak), []).append(av)
+            for mk in ("stock", "kvlink"):
+                if isinstance(t.get(mk), dict):
+                    harbor_buckets.setdefault(mk, []).append(t[mk])
+            if isinstance(t.get("mode"), str) and (t.get("reward") is not None or t.get("passed") is not None):
+                harbor_buckets.setdefault(str(t["mode"]), []).append(t)
+            if isinstance(t.get("views"), dict):
+                for vk, vv in t["views"].items():
+                    if isinstance(vv, dict):
+                        phase_a_buckets.setdefault(str(vk), []).append(vv)
+            elif isinstance(t.get("grid"), dict):
+                for vk, runs in t["grid"].items():
+                    if isinstance(runs, list):
+                        for rn in runs:
+                            if isinstance(rn, dict):
+                                phase_a_buckets.setdefault(str(vk), []).append(rn)
+
         if arm_buckets:
             variant = "tasks_nested_arms"
             for ak, items in arm_buckets.items():
                 n_items = len(items)
+                gens_mean = [
+                    _coerce_float(
+                        it.get("mean_gen_tokens")
+                        or it.get("gen_tokens")
+                        or it.get("completion_tokens")
+                        or it.get("n_gen")
+                    )
+                    for it in items
+                ]
+                gens_clean = [g for g in gens_mean if g is not None]
+                max_gens = [
+                    _coerce_int(
+                        it.get("max_gen_tokens")
+                        or it.get("gen_tokens")
+                        or it.get("completion_tokens")
+                        or it.get("n_gen")
+                    )
+                    for it in items
+                ]
+                max_gens_clean = [g for g in max_gens if g is not None]
+
+                cutoffs_sum = 0
+                has_cutoff_field = False
+                for it in items:
+                    if it.get("cutoffs") is not None:
+                        has_cutoff_field = True
+                        cutoffs_sum += int(_coerce_int(it.get("cutoffs")) or 0)
+                    elif (
+                        it.get("cutoff") is True
+                        or it.get("closed_think") is False
+                        or it.get("finish_reason") == "length"
+                    ):
+                        has_cutoff_field = True
+                        cutoffs_sum += 1
+                    elif "cutoff" in it or "closed_think" in it:
+                        has_cutoff_field = True
+
+                passed_sum = 0
+                total_sum = 0
+                has_passed_field = False
+                for it in items:
+                    raw_p = it.get("passed") if it.get("passed") is not None else it.get("correct")
+                    if raw_p is not None:
+                        has_passed_field = True
+                        if isinstance(raw_p, bool):
+                            passed_sum += 1 if raw_p else 0
+                            total_sum += 1
+                        else:
+                            passed_sum += int(_coerce_int(raw_p) or 0)
+                            total_sum += int(_coerce_int(it.get("n_q")) or 1)
+
+                ttfts = [
+                    _coerce_float(it.get("mean_ttft_ms") or it.get("ttft_ms") or it.get("warm_ttft_ms"))
+                    for it in items
+                ]
+                ttfts_clean = [x for x in ttfts if x is not None]
+                composes = [
+                    _coerce_float(it.get("compose_ms") or it.get("asm_ms") or it.get("mean_compose_ms"))
+                    for it in items
+                ]
+                composes_clean = [x for x in composes if x is not None]
+
+                agg_rec: dict[str, Any] = {
+                    "n": total_sum if has_passed_field else n_items,
+                    "passed": passed_sum if has_passed_field else None,
+                    "total": total_sum if has_passed_field else n_items,
+                    "mean_gen": (sum(gens_clean) / len(gens_clean)) if gens_clean else None,
+                    "max_gen": max(max_gens_clean) if max_gens_clean else (int(max(gens_clean)) if gens_clean else None),
+                    "cutoffs": cutoffs_sum if (has_cutoff_field or gens_clean) else None,
+                    "ttft_ms": (sum(ttfts_clean) / len(ttfts_clean)) if ttfts_clean else None,
+                    "compose_ms": (sum(composes_clean) / len(composes_clean)) if composes_clean else None,
+                }
+                r = _build_row(ak, agg_rec, variant)
+                if r:
+                    rows.append(r)
+
+        elif harbor_buckets:
+            variant = "harbor_tasks"
+            for mk, items in harbor_buckets.items():
+                n_items = len(items)
+                rewards = [_coerce_float(it.get("reward")) for it in items]
+                rewards_clean = [x for x in rewards if x is not None]
+                passed_vals = [bool(it["passed"]) for it in items if it.get("passed") is not None]
                 gens = [
-                    _coerce_float(it.get("gen_tokens") or it.get("completion_tokens") or it.get("n_gen"))
+                    _coerce_float(it.get("total_gen_tokens") or it.get("gen_tokens") or it.get("mean_gen_tokens"))
                     for it in items
                 ]
                 gens_clean = [g for g in gens if g is not None]
-                cutoffs_sum = sum(
-                    1
-                    for it in items
-                    if it.get("cutoff") is True
-                    or it.get("closed_think") is False
-                    or it.get("finish_reason") == "length"
-                )
-                passed_vals = [
-                    it.get("passed") if it.get("passed") is not None else it.get("correct")
-                    for it in items
-                ]
-                passed_clean = [bool(x) for x in passed_vals if x is not None]
-                ttfts = [_coerce_float(it.get("ttft_ms") or it.get("warm_ttft_ms")) for it in items]
+                ttfts = [_coerce_float(it.get("mean_ttft_ms") or it.get("ttft_ms")) for it in items]
                 ttfts_clean = [x for x in ttfts if x is not None]
-                agg_rec: dict[str, Any] = {
+                composes = [_coerce_float(it.get("compose_ms") or it.get("mean_compose_ms")) for it in items]
+                composes_clean = [x for x in composes if x is not None]
+                cutoffs_sum = sum(int(_coerce_int(it.get("cutoffs")) or 0) for it in items)
+                agg_rec = {
                     "n": n_items,
-                    "passed": sum(1 for x in passed_clean if x) if passed_clean else None,
-                    "total": len(passed_clean) if passed_clean else n_items,
+                    "passed": sum(1 for x in passed_vals if x) if passed_vals else None,
+                    "total": n_items,
+                    "pass_rate": (sum(rewards_clean) / len(rewards_clean)) if rewards_clean else None,
                     "mean_gen": (sum(gens_clean) / len(gens_clean)) if gens_clean else None,
                     "max_gen": int(max(gens_clean)) if gens_clean else None,
-                    "cutoffs": cutoffs_sum if gens_clean else None,
+                    "cutoffs": cutoffs_sum,
                     "ttft_ms": (sum(ttfts_clean) / len(ttfts_clean)) if ttfts_clean else None,
+                    "compose_ms": (sum(composes_clean) / len(composes_clean)) if composes_clean else None,
                 }
-                r = _build_row(ak, agg_rec, variant)
+                r = _build_row(mk, agg_rec, variant)
+                if r:
+                    rows.append(r)
+
+        elif phase_a_buckets:
+            variant = "phaseA_tasks_views"
+            for vk, items in phase_a_buckets.items():
+                n_items = len(items)
+                gens = [_coerce_float(it.get("mean_gen") or it.get("gen_tokens")) for it in items]
+                gens_clean = [g for g in gens if g is not None]
+                max_gens = [_coerce_int(it.get("max_gen") or it.get("gen_tokens")) for it in items]
+                max_gens_clean = [g for g in max_gens if g is not None]
+                composes = [_coerce_float(it.get("compose_ms")) for it in items]
+                composes_clean = [x for x in composes if x is not None]
+                cutoffs_sum = sum(
+                    int(_coerce_int(it.get("cutoffs")) or (1 if it.get("cutoff") is True else 0))
+                    for it in items
+                )
+                oracle_vals = [bool(it["oracle_pass"]) for it in items if it.get("oracle_pass") is not None]
+                agg_rec = {
+                    "n": n_items,
+                    "passed": sum(1 for x in oracle_vals if x) if oracle_vals else None,
+                    "total": len(oracle_vals) if oracle_vals else n_items,
+                    "mean_gen": (sum(gens_clean) / len(gens_clean)) if gens_clean else None,
+                    "max_gen": max(max_gens_clean) if max_gens_clean else None,
+                    "cutoffs": cutoffs_sum,
+                    "compose_ms": (sum(composes_clean) / len(composes_clean)) if composes_clean else None,
+                }
+                r = _build_row(vk, agg_rec, variant)
                 if r:
                     rows.append(r)
 

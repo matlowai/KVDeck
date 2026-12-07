@@ -357,9 +357,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/runtime_params":
             try:
                 raw_dpo = body.get("dpo_scale")
-                res = self.kernel.set_runtime_params(dpo_scale=float(raw_dpo) if raw_dpo is not None else None)
+                raw_prof = body.get("loop_detector_profile")
+                res = self.kernel.set_runtime_params(
+                    dpo_scale=float(raw_dpo) if raw_dpo is not None else None,
+                    loop_detector_profile=str(raw_prof) if raw_prof is not None else None,
+                )
                 self.send_json(200, res)
-            except ValueError as e:
+            except (ValueError, TypeError) as e:
                 self.send_json(400, {"error": str(e), "code": "INVALID_RUNTIME_PARAM"})
             return
 
@@ -657,6 +661,52 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 save_episode=bool(body.get("save_episode", False)),
             )
             self.send_json(200, res)
+            return
+
+        if path == "/api/studio/swarm/plan":
+            try:
+                res = self.kernel.plan_swarm_views(
+                    preset=str(body.get("preset") or "full_plus_trim"),
+                    custom_lanes=body.get("custom_lanes"),
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SWARM_PLAN"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/swarm/fanout":
+            try:
+                res = self.kernel.run_swarm_fanout(
+                    prompt=str(body.get("prompt") or ""),
+                    lanes=list(body.get("lanes") or []),
+                    max_tokens=int(body.get("max_tokens") or 65536),
+                    preset=str(body.get("preset") or "custom"),
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SWARM_FANOUT"})
+            except RuntimeError as e:
+                self.send_json(503, {"ok": False, "error": str(e), "code": "BACKEND_OFFLINE"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/swarm/promote":
+            try:
+                res = self.kernel.promote_swarm_lane(
+                    run_id=str(body.get("run_id") or ""),
+                    lane_id=str(body.get("lane_id") or ""),
+                    fork_thread=bool(body.get("fork_thread", False)),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "SWARM_NOT_FOUND"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SWARM_PROMOTE"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/chat":

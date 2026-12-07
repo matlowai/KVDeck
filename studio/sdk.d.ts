@@ -102,11 +102,87 @@ export interface BrickPageInfo {
   page_spans: PageSpan[];
 }
 
+export type LoopDetectorProfileName = "auto" | "python" | "js-ts" | "rust";
+
+export interface RuntimeParamsState {
+  dpo_scale: number;
+  supports_live_dpo_scale: boolean;
+  dpo_scale_mode: string;
+  dpo_scale_note: string;
+  loop_detector_profile: {
+    configured: LoopDetectorProfileName;
+    active: "python" | "js-ts" | "rust";
+  };
+  valid_loop_detector_profiles: LoopDetectorProfileName[];
+}
+
+export type SwarmPreset = "full_plus_trim" | "order_permutations" | "dpo_ab" | "custom";
+
+export interface SwarmLanePlan {
+  id: string;
+  label: string;
+  brick_ids: string[];
+  titles: string[];
+  total_tokens: number;
+  trimmed_count: number;
+  token_savings_pct: number;
+  dpo_scale: number;
+  est_compose_ms: number;
+}
+
+export interface SwarmPlanResponse {
+  ok: boolean;
+  preset: SwarmPreset;
+  mounted_count: number;
+  total_mounted_tokens: number;
+  capped: boolean;
+  lanes: SwarmLanePlan[];
+}
+
+export interface SwarmLaneResult {
+  id: string;
+  label: string;
+  ok: boolean;
+  assistant: string;
+  thinking: string;
+  compose_ms: number;
+  ttft_ms: number;
+  decode_tps: number;
+  completion_tokens: number;
+  prompt_tokens: number;
+  max_tokens: number;
+  cutoff: boolean;
+  h20: number | null;
+  p_loop: number | null;
+  nudge_close_think: boolean;
+  dpo_scale: number;
+  loop_detector_profile?: string;
+  brick_ids: string[];
+  titles: string[];
+  trimmed_count: number;
+  token_savings_pct: number;
+  wall_ms: number;
+  error?: string;
+}
+
+export interface SwarmRunResult {
+  ok: boolean;
+  run_id: string;
+  preset: string;
+  prompt: string;
+  max_tokens: number;
+  wall_ms: number;
+  created_at: number;
+  promoted_lane_id: string | null;
+  lanes: SwarmLaneResult[];
+}
+
 export interface StudioState {
   workspace: string;
   workspace_name: string;
   busRevision: number;
   adapter: { live: boolean; adapter: string; model_id: string | null; endpoint: string };
+  runtimeParams?: RuntimeParamsState;
   skinId: string;
   skins: Array<SkinManifest & { base_url: string; source: string; trust_mode: "module" | "iframe" }>;
   activeLens: Record<string, unknown> | null;
@@ -136,6 +212,7 @@ export interface StudioState {
     arguments: Record<string, unknown>;
   }>;
   undoStack: Array<{ id: string; kind: string; label: string; reverted: boolean }>;
+  lastSwarmRun?: SwarmRunResult | null;
 }
 
 export interface WebMCPToolRegistration {
@@ -185,6 +262,29 @@ export interface KVStudioSDK {
   guardrails: {
     get(): Promise<Record<string, unknown>>;
     update(policy: Record<string, unknown>): Promise<Record<string, unknown>>;
+  };
+  runtime: {
+    updateParams(params: {
+      dpo_scale?: number;
+      loop_detector_profile?: LoopDetectorProfileName;
+    }): Promise<{ ok: boolean; runtime_params: RuntimeParamsState; bus_revision: number }>;
+  };
+  swarm: {
+    plan(opts?: {
+      preset?: SwarmPreset;
+      customLanes?: Array<{ id?: string; label?: string; brick_ids: string[]; dpo_scale?: number }> | null;
+    }): Promise<SwarmPlanResponse>;
+    fanout(opts: {
+      prompt: string;
+      lanes: Array<Partial<SwarmLanePlan> & { id: string; brick_ids: string[] }>;
+      maxTokens?: number;
+      preset?: string;
+    }): Promise<SwarmRunResult>;
+    promote(opts: {
+      runId: string;
+      laneId: string;
+      forkThread?: boolean;
+    }): Promise<Record<string, unknown>>;
   };
   webmcp: {
     registerTool(spec: WebMCPToolRegistration, skinId?: string | null): void;

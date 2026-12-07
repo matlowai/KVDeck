@@ -10,8 +10,10 @@ Includes Mythos 5.2 production hardening:
 """
 from __future__ import annotations
 
+import concurrent.futures
 import copy
 import hashlib
+import inspect
 import json
 import os
 import queue
@@ -31,12 +33,15 @@ from kvlink.join_table import (
 )
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
+    DEFAULT_LOOP_DETECTOR_PROFILE,
     KV_BYTES_PER_PAGE,
     MIN_THINKING_MAX_TOKENS,
+    VALID_LOOP_DETECTOR_PROFILES,
     HeliosAdapter,
     KVBackendAdapter,
     enforce_thinking_max_tokens,
     validate_dpo_scale,
+    validate_loop_detector_profile,
 )
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
@@ -192,7 +197,11 @@ class StudioKernel:
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
         self._pinned_generations: dict[str, dict[str, Any]] = {}
-        self.runtime_params: dict[str, Any] = {"dpo_scale": DEFAULT_DPO_SCALE}
+        self.runtime_params: dict[str, Any] = {
+            "dpo_scale": DEFAULT_DPO_SCALE,
+            "loop_detector_profile": DEFAULT_LOOP_DETECTOR_PROFILE,
+        }
+        self.last_swarm_run: Optional[dict[str, Any]] = None
 
         # Live SSE event subscribers (initialized before PerfMonitor so callbacks can emit)
         self._sse_lock = threading.Lock()
@@ -311,11 +320,15 @@ class StudioKernel:
             return
         try:
             raw = json.loads(self.runtime_params_path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and raw.get("dpo_scale") is not None:
-                val = validate_dpo_scale(float(raw["dpo_scale"]))
-                self.runtime_params["dpo_scale"] = val
-                if hasattr(self.adapter, "set_dpo_scale"):
-                    self.adapter.set_dpo_scale(val)
+            if isinstance(raw, dict):
+                if raw.get("dpo_scale") is not None:
+                    val = validate_dpo_scale(float(raw["dpo_scale"]))
+                    self.runtime_params["dpo_scale"] = val
+                    if hasattr(self.adapter, "set_dpo_scale"):
+                        self.adapter.set_dpo_scale(val)
+                if raw.get("loop_detector_profile") is not None:
+                    prof = validate_loop_detector_profile(str(raw["loop_detector_profile"]))
+                    self.runtime_params["loop_detector_profile"] = prof
         except Exception:
             pass
 
@@ -330,25 +343,98 @@ class StudioKernel:
         except OSError:
             pass
 
+    @staticmethod
+    def _ext_to_loop_profile(path_or_name: str) -> Optional[str]:
+        ext = Path(str(path_or_name or "")).suffix.lower()
+        if ext == ".py":
+            return "python"
+        if ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
+            return "js-ts"
+        if ext == ".rs":
+            return "rust"
+        return None
+
+    def resolve_loop_detector_profile(
+        self,
+        bricks: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> dict[str, str]:
+        """Resolve 5.25 KiB per-language over-thinking detector profile (`auto` inspects mounted brick extensions)."""
+        with self._lock:
+            configured = str(self.runtime_params.get("loop_detector_profile", DEFAULT_LOOP_DETECTOR_PROFILE))
+            source_bricks = list(bricks) if bricks is not None else list(self.active_bricks)
+        if configured != "auto":
+            return {"configured": configured, "active": configured}
+
+        counts: dict[str, int] = {"python": 0, "js-ts": 0, "rust": 0}
+        hot_prof: Optional[str] = None
+        last_prof: Optional[str] = None
+        for b in source_bricks:
+            if b.get("tier") == "T0" and b.get("auto_generated"):
+                continue
+            cand = str(b.get("file") or b.get("source_file") or b.get("title") or "")
+            p = self._ext_to_loop_profile(cand)
+            if p is None:
+                continue
+            counts[p] = counts.get(p, 0) + 1
+            last_prof = p
+            if b.get("tier") == "T2":
+                hot_prof = p
+
+        best_count = max(counts.values())
+        if best_count <= 0:
+            active = "python"
+        else:
+            leaders = [k for k, v in counts.items() if v == best_count]
+            if len(leaders) == 1:
+                active = leaders[0]
+            elif hot_prof in leaders:
+                active = hot_prof
+            elif last_prof in leaders:
+                active = last_prof
+            else:
+                active = leaders[0]
+        return {"configured": "auto", "active": active}
+
     def get_runtime_params(self) -> dict[str, Any]:
         caps = self.adapter.capabilities()
+        loop_prof = self.resolve_loop_detector_profile()
         return {
             "dpo_scale": self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE),
             "supports_live_dpo_scale": bool(caps.get("supports_live_dpo_scale", False)),
             "dpo_scale_mode": caps.get("dpo_scale_mode", "baked_core"),
             "dpo_scale_note": caps.get("dpo_scale_note", "baked core · v4 pending"),
+            "loop_detector_profile": loop_prof,
+            "valid_loop_detector_profiles": list(VALID_LOOP_DETECTOR_PROFILES),
         }
 
-    def set_runtime_params(self, dpo_scale: Optional[float] = None) -> dict[str, Any]:
-        """Update live runtime parameters (e.g. `dpo_scale` in `[0.00, 0.60]`). Zero KV brick invalidation."""
+    def set_runtime_params(
+        self,
+        dpo_scale: Optional[float] = None,
+        loop_detector_profile: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Update live runtime parameters (`dpo_scale` in `[0.00, 0.60]`, `loop_detector_profile`). Zero KV brick invalidation."""
+        changed = False
+        ev_meta: dict[str, Any] = {"reason": "runtime_params_updated"}
         if dpo_scale is not None:
             val = validate_dpo_scale(float(dpo_scale))
             with self._lock:
                 self.runtime_params["dpo_scale"] = val
             if hasattr(self.adapter, "set_dpo_scale"):
                 self.adapter.set_dpo_scale(val)
+            ev_meta["dpo_scale"] = val
+            changed = True
+        if loop_detector_profile is not None:
+            prof = validate_loop_detector_profile(str(loop_detector_profile))
+            with self._lock:
+                self.runtime_params["loop_detector_profile"] = prof
+            resolved = self.resolve_loop_detector_profile()
+            if hasattr(self.adapter, "set_loop_detector_profile"):
+                self.adapter.set_loop_detector_profile(resolved["active"])
+            ev_meta["loop_detector_profile"] = resolved
+            changed = True
+        if changed:
             self._save_runtime_params()
-            self.emit("state_sync", {"reason": "runtime_params_updated", "dpo_scale": val})
+            self.emit("state_sync", ev_meta)
         return {"ok": True, "runtime_params": self.get_runtime_params(), "bus_revision": self.bus_revision}
 
     def update_guardrails_policy(
@@ -547,6 +633,26 @@ class StudioKernel:
                 rev.get("previous_edges") or [],
                 rel=str(rev.get("rel") or "contains"),
             )
+        elif kind == "swarm_promote":
+            with self._lock:
+                self.active_bricks = copy.deepcopy(rev["active_bricks"])
+                self.vault_bricks = copy.deepcopy(rev["vault_bricks"])
+                if "active_lens_id" in rev:
+                    self.active_lens_id = rev["active_lens_id"]
+                if rev.get("forked_thread_id"):
+                    self.threads.pop(rev["forked_thread_id"], None)
+                elif rev.get("thread_id") and rev.get("turn_id"):
+                    thr = self.threads.get(rev["thread_id"])
+                    if thr is not None:
+                        thr["turns"] = [t for t in thr["turns"] if t.get("id") != rev["turn_id"]]
+                if "previous_thread_id" in rev and rev["previous_thread_id"] in self.threads:
+                    self.active_thread_id = rev["previous_thread_id"]
+                if self.last_swarm_run and self.last_swarm_run.get("run_id") == rev.get("run_id"):
+                    self.last_swarm_run["promoted_lane_id"] = rev.get("previous_promoted_lane_id")
+                self._update_active_lens_membership()
+                self.bus_revision += 1
+            self._save_persisted_vault()
+            self._try_sync_kv_nonfatal()
         else:
             return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
 
@@ -2738,14 +2844,29 @@ class StudioKernel:
                 stream_tok_chunks = 0
                 stream_finished = False
                 self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
+                active_loop_prof = self.resolve_loop_detector_profile(cur_bricks)["active"]
+                if hasattr(self.adapter, "set_loop_detector_profile"):
+                    try:
+                        self.adapter.set_loop_detector_profile(active_loop_prof)
+                    except Exception:
+                        pass
+                stream_kwargs: dict[str, Any] = {
+                    "model_id": model_id,
+                    "messages": messages,
+                    "checkpoint_id": pinned_ckpt,
+                    "tail_only": bool(pinned_ckpt),
+                    "max_tokens": eff_max_tokens,
+                }
                 try:
-                    for ev in self.adapter.stream_completion(
-                        model_id=model_id,
-                        messages=messages,
-                        checkpoint_id=pinned_ckpt,
-                        tail_only=bool(pinned_ckpt),
-                        max_tokens=eff_max_tokens,
+                    sig_params = inspect.signature(self.adapter.stream_completion).parameters
+                    if "loop_detector_profile" in sig_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
                     ):
+                        stream_kwargs["loop_detector_profile"] = active_loop_prof
+                except Exception:
+                    pass
+                try:
+                    for ev in self.adapter.stream_completion(**stream_kwargs):
                         etype = ev.get("type")
                         if etype == "ttft":
                             yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
@@ -2926,6 +3047,680 @@ class StudioKernel:
         })
 
     # ------------------------------------------------------------------
+    # Multi-View Split Swarm Planner, Concurrent Fan-Out & Promotion
+    # ------------------------------------------------------------------
+
+    def _allowed_non_t0_active_bricks(self, actor: str = "agent") -> list[dict[str, Any]]:
+        """Return currently mounted non-T0 bricks strictly filtered by Layer 1 Guardrails."""
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        with self._lock:
+            candidates = [
+                copy.deepcopy(b)
+                for b in self.active_bricks
+                if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"
+            ]
+        allowed: list[dict[str, Any]] = []
+        for b in candidates:
+            rel_file = b.get("file") or b.get("source_file")
+            if rel_file:
+                if not self.guardrails.is_path_visible_to_agent(str(rel_file)):
+                    continue
+                tag_denied, _ = self._is_file_tag_denied_for_agent(str(rel_file), content=b.get("content"))
+                if tag_denied:
+                    continue
+            ent = self.graph.get_entity(str(b["id"])) or {
+                "id": str(b["id"]),
+                "uri": f"file://{rel_file}" if rel_file else "",
+                "tags": list(b.get("tags") or []),
+            }
+            if not self.guardrails.is_entity_visible(ent, actor=actor, extra_deny_tags=extra_deny):
+                continue
+            allowed.append(b)
+        return allowed
+
+    def _is_brick_allowed_for_swarm(self, b: Mapping[str, Any], extra_deny: Sequence[str]) -> bool:
+        if b.get("tier") == "T0" and b.get("auto_generated"):
+            return True
+        rel_file = b.get("file") or b.get("source_file")
+        if rel_file:
+            if not self.guardrails.is_path_visible_to_agent(str(rel_file)):
+                return False
+            tag_denied, _ = self._is_file_tag_denied_for_agent(str(rel_file), content=b.get("content"))
+            if tag_denied:
+                return False
+        ent = self.graph.get_entity(str(b["id"])) or {
+            "id": str(b["id"]),
+            "uri": f"file://{rel_file}" if rel_file else "",
+            "tags": list(b.get("tags") or []),
+        }
+        return self.guardrails.is_entity_visible(ent, actor="agent", extra_deny_tags=extra_deny)
+
+    @staticmethod
+    def _rank_bricks_by_signal(bricks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Rank mounted bricks by signal strength: Hot T2 first, then pinned, then largest/most recent."""
+        indexed = list(enumerate(bricks))
+        indexed.sort(
+            key=lambda pair: (
+                0 if pair[1].get("tier") == "T2" else (1 if pair[1].get("pinned") else 2),
+                -int(pair[1].get("tokens") or 0),
+                -pair[0],
+            )
+        )
+        return [b for _, b in indexed]
+
+    def _make_swarm_lane_spec(
+        self,
+        lane_id: str,
+        label: str,
+        ordered_bricks: Sequence[dict[str, Any]],
+        full_count: int,
+        full_tokens: int,
+        dpo_scale: float,
+    ) -> dict[str, Any]:
+        lane_tokens = sum(int(b.get("tokens") or 0) for b in ordered_bricks)
+        trimmed_count = max(0, full_count - len(ordered_bricks))
+        if full_tokens > 0 and lane_tokens < full_tokens:
+            savings_pct = round(((full_tokens - lane_tokens) / float(full_tokens)) * 100.0, 1)
+        else:
+            savings_pct = 0.0
+        est_compose_ms = round(0.25 + 0.08 * len(ordered_bricks), 2) if ordered_bricks else 0.0
+        return {
+            "id": str(lane_id),
+            "label": str(label),
+            "brick_ids": [str(b["id"]) for b in ordered_bricks],
+            "titles": [str(b.get("title") or b.get("file") or b["id"]) for b in ordered_bricks],
+            "total_tokens": int(lane_tokens),
+            "trimmed_count": int(trimmed_count),
+            "token_savings_pct": float(savings_pct),
+            "dpo_scale": validate_dpo_scale(dpo_scale),
+            "est_compose_ms": est_compose_ms,
+        }
+
+    def plan_swarm_views(
+        self,
+        preset: str = "full_plus_trim",
+        custom_lanes: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        """Build 2–4 clean parallel KV View lanes from currently mounted guardrail-allowed bricks."""
+        preset_clean = str(preset or "full_plus_trim").strip().lower()
+        valid_presets = ("full_plus_trim", "order_permutations", "dpo_ab", "custom")
+        if preset_clean not in valid_presets:
+            raise ValueError(f"Unsupported swarm preset: {preset!r} (expected one of {list(valid_presets)})")
+
+        allowed = self._allowed_non_t0_active_bricks(actor="agent")
+        full_count = len(allowed)
+        full_tokens = sum(int(b.get("tokens") or 0) for b in allowed)
+        ranked = self._rank_bricks_by_signal(allowed)
+        default_dpo = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
+
+        def _put_last(pool: Sequence[dict[str, Any]], target_id: str) -> list[dict[str, Any]]:
+            others = [b for b in pool if b["id"] != target_id]
+            target = next((b for b in pool if b["id"] == target_id), None)
+            return others + ([target] if target is not None else [])
+
+        lanes: list[dict[str, Any]] = []
+        was_capped = False
+
+        if preset_clean == "custom":
+            raw_lanes = list(custom_lanes or [])
+            if len(raw_lanes) > 4:
+                raw_lanes = raw_lanes[:4]
+                was_capped = True
+            lens = self.graph.get_lens(self.active_lens_id)
+            extra_deny = lens.extra_deny_tags if lens else []
+            with self._lock:
+                pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
+                for vid, vb in self.vault_bricks.items():
+                    pool_by_id.setdefault(vid, copy.deepcopy(vb))
+            for idx, spec in enumerate(raw_lanes):
+                if not isinstance(spec, Mapping):
+                    continue
+                lid = str(spec.get("id") or f"custom_{idx}")
+                lbl = str(spec.get("label") or f"Custom View {idx + 1}")
+                dpo = validate_dpo_scale(float(spec["dpo_scale"])) if spec.get("dpo_scale") is not None else default_dpo
+                seen_ids: set[str] = set()
+                lane_bricks: list[dict[str, Any]] = []
+                for bid in (spec.get("brick_ids") or []):
+                    sbid = str(bid).strip()
+                    if not sbid or sbid in seen_ids:
+                        continue
+                    b = pool_by_id.get(sbid)
+                    if b is None or b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
+                        continue
+                    if not self._is_brick_allowed_for_swarm(b, extra_deny):
+                        continue
+                    seen_ids.add(sbid)
+                    lane_bricks.append(b)
+                lanes.append(self._make_swarm_lane_spec(lid, lbl, lane_bricks, full_count, full_tokens, dpo))
+
+        elif full_count == 0:
+            lanes = []
+
+        elif preset_clean == "full_plus_trim":
+            # Phase A 4x4 Factorial Winner: v0_rank1_last, v1_rank2_last, v3_trim_top4
+            v0 = _put_last(allowed, ranked[0]["id"])
+            lanes.append(
+                self._make_swarm_lane_spec(
+                    "v0_rank1_last",
+                    f"Full · Rank-1 Last ({ranked[0].get('title', ranked[0]['id'])})",
+                    v0,
+                    full_count,
+                    full_tokens,
+                    default_dpo,
+                )
+            )
+            if full_count >= 2:
+                v1 = _put_last(allowed, ranked[1]["id"])
+                lanes.append(
+                    self._make_swarm_lane_spec(
+                        "v1_rank2_last",
+                        f"Full · Rank-2 Last ({ranked[1].get('title', ranked[1]['id'])})",
+                        v1,
+                        full_count,
+                        full_tokens,
+                        default_dpo,
+                    )
+                )
+            top4_pool = ranked[: min(4, full_count)]
+            v3 = _put_last(top4_pool, top4_pool[0]["id"])
+            lanes.append(
+                self._make_swarm_lane_spec(
+                    "v3_trim_top4",
+                    "Trim · Top-4 Signal",
+                    v3,
+                    full_count,
+                    full_tokens,
+                    default_dpo,
+                )
+            )
+
+        elif preset_clean == "order_permutations":
+            # Up to 4 distinct cyclic rotations so each candidate file gets the hot tail slot
+            n_lanes = min(4, full_count)
+            base_order = _put_last(allowed, ranked[0]["id"])
+            n = len(base_order)
+            for k in range(n_lanes):
+                # Rotate left by k so different elements land at index -1
+                if k == 0:
+                    perm = list(base_order)
+                else:
+                    rot = k % n
+                    perm = base_order[rot:] + base_order[:rot]
+                tail_title = perm[-1].get("title") or perm[-1]["id"]
+                lanes.append(
+                    self._make_swarm_lane_spec(
+                        f"perm_{k}_tail",
+                        f"Perm {k + 1} · {tail_title} Last",
+                        perm,
+                        full_count,
+                        full_tokens,
+                        default_dpo,
+                    )
+                )
+
+        elif preset_clean == "dpo_ab":
+            # Gate-1 bit-exact DPO scale A/B sharing identical base KV prefix
+            v0 = _put_last(allowed, ranked[0]["id"])
+            lanes.append(
+                self._make_swarm_lane_spec(
+                    "dpo_base_000",
+                    "DPO 0.00 (Base)",
+                    v0,
+                    full_count,
+                    full_tokens,
+                    0.0,
+                )
+            )
+            lanes.append(
+                self._make_swarm_lane_spec(
+                    "dpo_cal_035",
+                    "DPO 0.35 (Calibrated)",
+                    v0,
+                    full_count,
+                    full_tokens,
+                    0.35,
+                )
+            )
+
+        return {
+            "ok": True,
+            "preset": preset_clean,
+            "mounted_count": full_count,
+            "total_mounted_tokens": full_tokens,
+            "capped": was_capped,
+            "lanes": lanes,
+        }
+
+    def run_swarm_fanout(
+        self,
+        prompt: str,
+        lanes: Sequence[Mapping[str, Any]],
+        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        preset: str = "custom",
+    ) -> dict[str, Any]:
+        """Run up to 4 KV View lanes concurrently with hard 64k max_tokens floor and PerfMonitor telemetry."""
+        clean_prompt = str(prompt or "").strip()
+        if not clean_prompt:
+            raise ValueError("Swarm prompt must be non-empty")
+        lane_list = list(lanes or [])
+        if not lane_list:
+            raise ValueError("Swarm fanout requires at least 1 lane")
+        if len(lane_list) > 4:
+            raise ValueError(f"Swarm fanout supports at most 4 parallel lanes (got {len(lane_list)})")
+
+        eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
+        health = self.adapter.health()
+        if not health.get("live"):
+            raise RuntimeError(f"Backend ({self.adapter.name}) offline: {health.get('error', 'unreachable')}")
+        model_id = str(health.get("model_id") or "qwen4")
+
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        with self._lock:
+            pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
+            for vid, vb in self.vault_bricks.items():
+                pool_by_id.setdefault(vid, copy.deepcopy(vb))
+            default_dpo = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
+            snap_rev = self.bus_revision
+
+        caps = self.adapter.capabilities()
+        supports_kv_extract = bool(
+            caps.get("native_kv_bricks", False)
+            or (hasattr(self.adapter, "extract_brick") and hasattr(self.adapter, "mount_bus"))
+        )
+        stable_primer = self._stable_calibration_primer()
+        run_id = f"swarm_{uuid.uuid4().hex[:10]}"
+
+        # Inspect optional kwargs supported by adapter.stream_completion
+        accepts_dpo = False
+        accepts_profile = False
+        try:
+            sig_params = inspect.signature(self.adapter.stream_completion).parameters
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+            accepts_dpo = has_varkw or ("dpo_scale" in sig_params)
+            accepts_profile = has_varkw or ("loop_detector_profile" in sig_params)
+        except Exception:
+            pass
+
+        def _execute_lane(idx: int, spec: Mapping[str, Any]) -> dict[str, Any]:
+            t_lane0 = time.perf_counter()
+            lid = str(spec.get("id") or f"lane_{idx}")
+            lbl = str(spec.get("label") or lid)
+            lane_dpo = (
+                validate_dpo_scale(float(spec["dpo_scale"]))
+                if spec.get("dpo_scale") is not None
+                else default_dpo
+            )
+            raw_bids = [str(x).strip() for x in (spec.get("brick_ids") or []) if str(x).strip()]
+            lane_bricks: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for bid in raw_bids:
+                if bid in seen_ids:
+                    continue
+                b = pool_by_id.get(bid)
+                if b is None or b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
+                    continue
+                if not self._is_brick_allowed_for_swarm(b, extra_deny):
+                    continue
+                seen_ids.add(bid)
+                lane_bricks.append(copy.deepcopy(b))
+
+            active_loop_prof = self.resolve_loop_detector_profile(lane_bricks)["active"]
+            ckpt_id: Optional[str] = None
+            compose_ms = 0.0
+            mount_tokens = 0
+            mount_pages = 0
+
+            try:
+                if supports_kv_extract and lane_bricks:
+                    mount_list: list[dict[str, Any]] = []
+                    if len(lane_bricks) >= 2:
+                        pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
+                        anchor_txt = self._build_domain_aware_brick0(pairs)
+                        if anchor_txt:
+                            mount_list.append({
+                                "id": f"t0_swarm_{lid}",
+                                "title": f"Swarm Anchor ({lid})",
+                                "tier": "T0",
+                                "content": anchor_txt,
+                            })
+                    mount_list.extend(lane_bricks)
+                    helios_ids: list[str] = []
+                    for mb in mount_list:
+                        body = _format_brick_body(mb)
+                        t_ex = time.perf_counter()
+                        info = self.adapter.extract_brick(
+                            brick_id=mb["id"],
+                            body_text=body,
+                            system_prompt=STUDIO_SYS_PROMPT,
+                            primer_text=None if mb.get("tier") == "T0" else stable_primer,
+                            model_id=model_id,
+                        )
+                        ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
+                        self.perf.record_indexing(
+                            kind="extract",
+                            brick_id=mb["id"],
+                            label=str(mb.get("title") or mb.get("file") or mb["id"]),
+                            n_tokens=int(info["tokens"]),
+                            n_pages=int(info["pages"]),
+                            elapsed_ms=ex_wall_ms,
+                            cached=bool(info.get("cached", False)),
+                            provenance=str(info.get("tokens_provenance") or "measured"),
+                        )
+                        helios_ids.append(info["helios_brick_id"])
+                    t_mb = time.perf_counter()
+                    mres = self.adapter.mount_bus(helios_ids, compose_mode="naive_last", gamma=0.65)
+                    mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
+                    raw_compose = float(mres.get("compose_ms") or 0.0)
+                    compose_ms = raw_compose if raw_compose > 0.0 else mb_wall_ms
+                    ckpt_id = mres.get("checkpoint_id")
+                    mount_tokens = int(mres.get("total_tokens") or 0)
+                    mount_pages = int(mres.get("total_pages") or 0)
+                    self.perf.record_kvlink(
+                        rev=snap_rev,
+                        n_bricks=len(helios_ids),
+                        total_tokens=mount_tokens,
+                        total_pages=mount_pages,
+                        compose_ms=compose_ms,
+                        provenance="measured" if raw_compose > 0.0 else "derived",
+                    )
+
+                file_pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
+                binder = build_rich_join_table(file_pairs, min_files=2) if len(file_pairs) >= 2 else ""
+                user_msg = f"\n{binder}\n### USER REQUEST\n{clean_prompt}"
+                messages = [{"role": "user", "content": user_msg}]
+
+                stream_req_id = f"{run_id}_{lid}"
+                stream_label = f"swarm:{lbl[:36]}"
+                t_st = time.perf_counter()
+                self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
+                think_parts: list[str] = []
+                content_parts: list[str] = []
+                last_h20: Optional[float] = None
+                last_p_loop: Optional[float] = None
+                last_nudge: bool = False
+                done_ev: dict[str, Any] = {}
+                tok_chunks = 0
+                finished = False
+
+                call_kwargs: dict[str, Any] = {
+                    "model_id": model_id,
+                    "messages": messages,
+                    "checkpoint_id": ckpt_id,
+                    "tail_only": bool(ckpt_id),
+                    "max_tokens": eff_max_tokens,
+                }
+                if accepts_dpo:
+                    call_kwargs["dpo_scale"] = lane_dpo
+                if accepts_profile:
+                    call_kwargs["loop_detector_profile"] = active_loop_prof
+
+                try:
+                    for ev in self.adapter.stream_completion(**call_kwargs):
+                        et = ev.get("type")
+                        if et == "think":
+                            tok_chunks += 1
+                            think_parts.append(str(ev.get("delta") or ""))
+                            self.perf.update_stream(stream_req_id, tokens=tok_chunks)
+                        elif et == "content":
+                            tok_chunks += 1
+                            content_parts.append(str(ev.get("delta") or ""))
+                            self.perf.update_stream(stream_req_id, tokens=tok_chunks)
+                        elif et == "entropy":
+                            last_h20 = float(ev["h20"]) if ev.get("h20") is not None else last_h20
+                        elif et == "loop_telemetry":
+                            if ev.get("p_loop") is not None:
+                                last_p_loop = float(ev["p_loop"])
+                            if ev.get("nudge_close_think") or ev.get("triggered"):
+                                last_nudge = True
+                        elif et == "done":
+                            done_ev = ev
+                            if ev.get("p_loop") is not None:
+                                last_p_loop = float(ev["p_loop"])
+                            if ev.get("nudge_close_think"):
+                                last_nudge = True
+                            finished = True
+                            self.perf.finish_stream(
+                                stream_req_id,
+                                turn_id=f"{run_id}_{lid}",
+                                prompt_tokens=int(ev.get("prompt_tokens") or mount_tokens),
+                                completion_tokens=int(ev.get("completion_tokens") or tok_chunks),
+                                ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                elapsed_ms=(time.perf_counter() - t_st) * 1000.0,
+                                decode_tps=float(ev.get("decode_tps") or 0.0),
+                                max_tokens=eff_max_tokens,
+                                label=stream_label,
+                            )
+                finally:
+                    if not finished:
+                        self.perf.abort_stream(stream_req_id)
+
+                return {
+                    "id": lid,
+                    "label": lbl,
+                    "ok": True,
+                    "assistant": "".join(content_parts),
+                    "thinking": "".join(think_parts),
+                    "compose_ms": round(compose_ms, 2),
+                    "ttft_ms": round(float(done_ev.get("ttft_ms") or 0.0), 2),
+                    "decode_tps": round(float(done_ev.get("decode_tps") or 0.0), 1),
+                    "completion_tokens": int(done_ev.get("completion_tokens") or tok_chunks),
+                    "prompt_tokens": int(done_ev.get("prompt_tokens") or mount_tokens),
+                    "max_tokens": int(done_ev.get("max_tokens") or eff_max_tokens),
+                    "cutoff": bool(done_ev.get("cutoff", False)),
+                    "h20": last_h20,
+                    "p_loop": last_p_loop,
+                    "nudge_close_think": last_nudge,
+                    "dpo_scale": lane_dpo,
+                    "loop_detector_profile": active_loop_prof,
+                    "brick_ids": [b["id"] for b in lane_bricks],
+                    "titles": [str(b.get("title") or b.get("file") or b["id"]) for b in lane_bricks],
+                    "trimmed_count": int(spec.get("trimmed_count") or 0),
+                    "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
+                    "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
+                }
+            except Exception as e:
+                return {
+                    "id": lid,
+                    "label": lbl,
+                    "ok": False,
+                    "assistant": "",
+                    "thinking": "",
+                    "compose_ms": round(compose_ms, 2),
+                    "ttft_ms": 0.0,
+                    "decode_tps": 0.0,
+                    "completion_tokens": 0,
+                    "prompt_tokens": mount_tokens,
+                    "max_tokens": eff_max_tokens,
+                    "cutoff": False,
+                    "h20": None,
+                    "p_loop": None,
+                    "nudge_close_think": False,
+                    "dpo_scale": lane_dpo,
+                    "loop_detector_profile": active_loop_prof,
+                    "brick_ids": [b["id"] for b in lane_bricks],
+                    "titles": [str(b.get("title") or b.get("file") or b["id"]) for b in lane_bricks],
+                    "trimmed_count": int(spec.get("trimmed_count") or 0),
+                    "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
+                    "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
+                    "error": str(e),
+                }
+
+        t_all0 = time.perf_counter()
+        results_by_idx: dict[int, dict[str, Any]] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(lane_list))) as ex:
+            futs = {ex.submit(_execute_lane, i, sp): i for i, sp in enumerate(lane_list)}
+            for fut in concurrent.futures.as_completed(futs):
+                idx = futs[fut]
+                results_by_idx[idx] = fut.result()
+
+        ordered_results = [results_by_idx[i] for i in range(len(lane_list))]
+        run_record: dict[str, Any] = {
+            "ok": any(r.get("ok") for r in ordered_results),
+            "run_id": run_id,
+            "preset": str(preset or "custom"),
+            "prompt": clean_prompt,
+            "max_tokens": eff_max_tokens,
+            "wall_ms": round((time.perf_counter() - t_all0) * 1000.0, 2),
+            "created_at": round(time.time(), 3),
+            "promoted_lane_id": None,
+            "lanes": ordered_results,
+        }
+        with self._lock:
+            self.last_swarm_run = run_record
+        self.emit("state_sync", {"reason": "swarm_fanout", "run_id": run_id, "lane_count": len(ordered_results)})
+        return copy.deepcopy(run_record)
+
+    def promote_swarm_lane(
+        self,
+        run_id: str,
+        lane_id: str,
+        fork_thread: bool = False,
+    ) -> dict[str, Any]:
+        """Promote a winning Split Swarm lane into the active (or forked) thread, reorder/trim active lens & push Undo."""
+        with self._lock:
+            run = self.last_swarm_run
+            if not run or run.get("run_id") != run_id:
+                raise KeyError(f"Unknown swarm run_id: {run_id}")
+            lane = next((ln for ln in (run.get("lanes") or []) if ln.get("id") == lane_id), None)
+            if not lane:
+                raise KeyError(f"Unknown lane_id '{lane_id}' in swarm run '{run_id}'")
+            if not lane.get("ok"):
+                raise ValueError(f"Cannot promote failed lane '{lane_id}': {lane.get('error', 'unknown error')}")
+
+            prev_active = copy.deepcopy(self.active_bricks)
+            prev_vault = copy.deepcopy(self.vault_bricks)
+            prev_lens_id = self.active_lens_id
+            prev_thread_id = self.active_thread_id
+            prev_promoted = run.get("promoted_lane_id")
+
+            # Build brick lookup from active + vault
+            pool: dict[str, dict[str, Any]] = {}
+            for b in self.active_bricks:
+                if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor":
+                    pool[b["id"]] = copy.deepcopy(b)
+            for vid, vb in self.vault_bricks.items():
+                pool.setdefault(vid, copy.deepcopy(vb))
+
+            manual_t0 = [b for b in self.active_bricks if b.get("tier") == "T0" and not b.get("auto_generated")]
+            win_ids = [str(bid) for bid in (lane.get("brick_ids") or []) if str(bid) in pool]
+
+            new_non_t0: list[dict[str, Any]] = []
+            for idx, bid in enumerate(win_ids):
+                bcopy = copy.deepcopy(pool[bid])
+                bcopy["tier"] = "T2" if idx == len(win_ids) - 1 else "T1"
+                bcopy.setdefault("residency", "TEXT_ONLY")
+                new_non_t0.append(bcopy)
+                self.vault_bricks.pop(bid, None)
+
+            win_id_set = set(win_ids)
+            evicted_ids: list[str] = []
+            for old_b in self.active_bricks:
+                if old_b.get("tier") == "T0" or old_b.get("id") == "t0_repo_anchor":
+                    continue
+                if old_b["id"] not in win_id_set:
+                    vcopy = copy.deepcopy(old_b)
+                    vcopy["tier"] = "T4"
+                    vcopy["residency"] = "TEXT_ONLY"
+                    self.vault_bricks[old_b["id"]] = vcopy
+                    self._active_helios_ids.pop(old_b["id"], None)
+                    self.brick_page_map.pop(old_b["id"], None)
+                    evicted_ids.append(old_b["id"])
+
+            self.active_bricks = manual_t0 + new_non_t0
+            self._ensure_t0_anchor_if_needed()
+            self._update_active_lens_membership()
+            self.bus_revision += 1
+
+        forked_tid: Optional[str] = None
+        if fork_thread:
+            child = self.fork_thread(title=f"Swarm · {lane['label']}")
+            target_tid = child["id"]
+            forked_tid = target_tid
+        else:
+            target_tid = self.active_thread_id
+
+        turn_id = f"turn_{uuid.uuid4().hex[:8]}"
+        receipt = {
+            "turn_id": turn_id,
+            "bus_revision": self.bus_revision,
+            "swarm_run_id": run_id,
+            "swarm_lane_id": lane_id,
+            "swarm_lane_label": lane["label"],
+            "ttft_ms": lane.get("ttft_ms", 0.0),
+            "compose_ms": lane.get("compose_ms", 0.0),
+            "prompt_tokens": lane.get("prompt_tokens", 0),
+            "completion_tokens": lane.get("completion_tokens", 0),
+            "decode_tps": lane.get("decode_tps", 0.0),
+            "wall_s": round(float(lane.get("wall_ms") or 0.0) / 1000.0, 2),
+            "cutoff": bool(lane.get("cutoff", False)),
+            "max_tokens": int(lane.get("max_tokens") or MIN_THINKING_MAX_TOKENS),
+            "dpo_scale": lane.get("dpo_scale", self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE)),
+            "p_loop": lane.get("p_loop"),
+            "nudge_close_think": lane.get("nudge_close_think"),
+            "mounted_bricks": [b["id"] for b in self.active_bricks],
+            "trimmed_count": lane.get("trimmed_count", 0),
+            "token_savings_pct": lane.get("token_savings_pct", 0.0),
+        }
+        turn_record = {
+            "id": turn_id,
+            "user": run["prompt"],
+            "assistant": lane.get("assistant", ""),
+            "paged_out": False,
+            "receipt": receipt,
+            "ts": round(time.time(), 3),
+        }
+
+        with self._lock:
+            self.threads[target_tid]["turns"].append(turn_record)
+            if self.last_swarm_run and self.last_swarm_run.get("run_id") == run_id:
+                self.last_swarm_run["promoted_lane_id"] = lane_id
+            ev = self._push_undo(
+                "swarm_promote",
+                f"Promoted Swarm lane {lane['label']}" + (" (forked thread)" if fork_thread else ""),
+                {
+                    "run_id": run_id,
+                    "lane_id": lane_id,
+                    "thread_id": target_tid,
+                    "turn_id": turn_id,
+                    "forked_thread_id": forked_tid,
+                    "previous_thread_id": prev_thread_id,
+                    "previous_promoted_lane_id": prev_promoted,
+                    "active_bricks": prev_active,
+                    "vault_bricks": prev_vault,
+                    "active_lens_id": prev_lens_id,
+                },
+            )
+
+        self._save_persisted_vault()
+        for eid in evicted_ids:
+            try:
+                self.adapter.evict_brick(eid)
+            except Exception:
+                pass
+        sync_res = self._try_sync_kv_nonfatal()
+        self.emit("state_sync", {
+            "reason": "swarm_promote",
+            "run_id": run_id,
+            "lane_id": lane_id,
+            "thread_id": target_tid,
+            "forked": bool(fork_thread),
+        })
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "lane_id": lane_id,
+            "thread_id": target_tid,
+            "forked": bool(fork_thread),
+            "turn": turn_record,
+            "undo_event_id": ev["id"],
+            "active_brick_ids": [b["id"] for b in self.active_bricks],
+            "evicted_ids": evicted_ids,
+            "sync": sync_res,
+        }
+
+    # ------------------------------------------------------------------
     # Hydrated State Snapshot
     # ------------------------------------------------------------------
 
@@ -2998,6 +3793,7 @@ class StudioKernel:
             "pendingApprovals": approvals_pub,
             "undoStack": undo_pub,
             "t3Tombstones": list(self.t3_tombstones[-10:]),
+            "lastSwarmRun": copy.deepcopy(self.last_swarm_run) if self.last_swarm_run else None,
         }
         if actor != "agent":
             state["guardrailsSummary"] = self.guardrails.get_summary()
