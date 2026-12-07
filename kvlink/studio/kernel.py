@@ -45,6 +45,7 @@ from kvlink.studio.guardrails import (
     GuardrailsEngine,
     canonical_args_sha256,
 )
+from kvlink.studio.perf import PerfMonitor
 
 MAX_APPLY_IDS: int = 12
 MAX_SUBDOC_READ_BYTES: int = 8_000_000
@@ -186,11 +187,27 @@ class StudioKernel:
         self.vault_bricks: dict[str, dict[str, Any]] = {}
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
+        self._pending_patch_ids: set[str] = set()
         self.t3_tombstones: list[str] = []
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
         self._pinned_generations: dict[str, dict[str, Any]] = {}
         self.runtime_params: dict[str, Any] = {"dpo_scale": DEFAULT_DPO_SCALE}
+
+        # Live SSE event subscribers (initialized before PerfMonitor so callbacks can emit)
+        self._sse_lock = threading.Lock()
+        self._sse_subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+
+        # Short-TTL cache for engine /metrics polling inside PerfMonitor
+        self._metrics_cache_lock = threading.Lock()
+        self._metrics_cache_ts: float = 0.0
+        self._metrics_cache: dict[str, Any] = {}
+
+        # Bounded thread-safe performance telemetry recorder
+        self.perf = PerfMonitor(
+            on_sample=self._on_perf_sample,
+            metrics_getter=self._get_engine_metrics,
+        )
 
         self.last_mount_info: dict[str, Any] = {
             "bus_revision": self.bus_revision,
@@ -224,10 +241,6 @@ class StudioKernel:
 
         # Undoable StudioEvent log
         self.undo_stack: list[dict[str, Any]] = []
-
-        # Live SSE event subscribers
-        self._sse_lock = threading.Lock()
-        self._sse_subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
 
         # External derived SQLite catalog
         self.catalog = StudioCatalog(
@@ -416,6 +429,62 @@ class StudioKernel:
             for q in dead:
                 if q in self._sse_subscribers:
                     self._sse_subscribers.remove(q)
+
+    # ------------------------------------------------------------------
+    # Performance Telemetry Helpers
+    # ------------------------------------------------------------------
+
+    def _get_engine_metrics(self) -> dict[str, Any]:
+        if not hasattr(self.adapter, "metrics"):
+            return {}
+        now = time.monotonic()
+        with self._metrics_cache_lock:
+            if (now - self._metrics_cache_ts) < 1.5 and self._metrics_cache:
+                return dict(self._metrics_cache)
+        try:
+            gm = self.adapter.metrics()  # type: ignore[attr-defined]
+            if not isinstance(gm, dict):
+                gm = {}
+        except Exception:
+            gm = {}
+        with self._metrics_cache_lock:
+            self._metrics_cache = gm
+            self._metrics_cache_ts = now
+        return dict(gm)
+
+    def _on_perf_sample(
+        self,
+        category: str,
+        sample: Optional[dict[str, Any]],
+        summary: dict[str, Any],
+    ) -> None:
+        self.emit(
+            "perf_sample",
+            {
+                "category": category,
+                "sample": sample,
+                "summary": summary,
+                "cleared": category == "cleared",
+            },
+        )
+
+    def get_perf_snapshot(self) -> dict[str, Any]:
+        # Force a fresh engine metrics read on explicit GET /api/studio/perf
+        gm: dict[str, Any] = {}
+        if hasattr(self.adapter, "metrics"):
+            try:
+                raw = self.adapter.metrics()  # type: ignore[attr-defined]
+                if isinstance(raw, dict):
+                    gm = raw
+                    with self._metrics_cache_lock:
+                        self._metrics_cache = dict(gm)
+                        self._metrics_cache_ts = time.monotonic()
+            except Exception:
+                gm = {}
+        return self.perf.snapshot(engine_metrics=gm)
+
+    def clear_perf(self) -> dict[str, Any]:
+        return self.perf.clear()
 
     # ------------------------------------------------------------------
     # Undo Log (`StudioEvent`)
@@ -610,6 +679,8 @@ class StudioKernel:
         brick = self._refresh_mounted_file_brick(rel_posix, content, promote_hot=auto_mount_hot, entity_id=ent["id"])
         # Evict old brick revision from GPU if currently active (safe even if an in-flight decode holds a pinned checkpoint!)
         if brick:
+            with self._lock:
+                self._pending_patch_ids.add(brick["id"])
             try:
                 self.adapter.evict_brick(brick["id"])
             except Exception:
@@ -722,11 +793,31 @@ class StudioKernel:
 
     def _ensure_t0_anchor_if_needed(self) -> None:
         with self._lock:
-            file_bricks = [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("content")]
-            existing_t0 = next((b for b in self.active_bricks if b.get("tier") == "T0"), None)
+            non_anchor_bricks = [
+                b for b in self.active_bricks
+                if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"
+            ]
+            file_bricks = [b for b in non_anchor_bricks if b.get("content")]
+            existing_t0 = next((b for b in self.active_bricks if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"), None)
+
+            # When 0 non-anchor user bricks remain on the active bus, unmount t0_repo_anchor
+            # (mark as VRAM_WARM, never VRAM_ACTIVE) so Active & Warm KV matches 0 active bus bricks honestly.
+            if len(non_anchor_bricks) == 0:
+                if existing_t0:
+                    if existing_t0.get("id") == "t0_repo_anchor" or existing_t0.get("auto_generated"):
+                        existing_t0["residency"] = "VRAM_WARM" if existing_t0.get("helios_brick_id") else "TEXT_ONLY"
+                        self.active_bricks = [b for b in self.active_bricks if b["id"] != existing_t0["id"]]
+                        self.brick_page_map.pop(existing_t0["id"], None)
+                    else:
+                        existing_t0["residency"] = "VRAM_WARM"
+                        self.brick_page_map.pop(existing_t0["id"], None)
+                return
+
             if len(file_bricks) < 2:
-                if existing_t0 and existing_t0.get("auto_generated"):
+                if existing_t0 and (existing_t0.get("auto_generated") or existing_t0.get("id") == "t0_repo_anchor"):
+                    existing_t0["residency"] = "VRAM_WARM" if existing_t0.get("helios_brick_id") else "TEXT_ONLY"
                     self.active_bricks = [b for b in self.active_bricks if b["id"] != existing_t0["id"]]
+                    self.brick_page_map.pop(existing_t0["id"], None)
                 return
             if existing_t0 and not existing_t0.get("auto_generated"):
                 return
@@ -747,7 +838,7 @@ class StudioKernel:
                 "tokens": estimate_tokens(anchor_text),
                 "content": anchor_text,
             }
-            rest = [b for b in self.active_bricks if b.get("tier") != "T0"]
+            rest = [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"]
             self.active_bricks = [t0_brick] + rest
 
     def _stable_calibration_primer(self) -> str:
@@ -1125,12 +1216,14 @@ class StudioKernel:
             )
             self.active_bricks = [b for b in self.active_bricks if b["id"] != target["id"]]
             self._active_helios_ids.pop(target["id"], None)
+            self.brick_page_map.pop(target["id"], None)
             if to_vault:
                 vcopy = copy.deepcopy(target)
                 vcopy["tier"] = "T4"
                 vcopy["residency"] = "TEXT_ONLY"
                 vcopy["recall_mode"] = "re_prefill"
                 self.vault_bricks[target["id"]] = vcopy
+            self._ensure_t0_anchor_if_needed()
             self.bus_revision += 1
             self._update_active_lens_membership()
 
@@ -1173,6 +1266,7 @@ class StudioKernel:
             target["rev"] = cur_rev + 1
             target["tokens"] = max(64, estimate_tokens(target["content"]))
             target.setdefault("excised_ranges", []).append({"start": s, "end": e, "chars": len(removed)})
+            self._pending_patch_ids.add(brick_id)
             self.bus_revision += 1
 
         gpu_evict = self.adapter.evict_brick(brick_id)
@@ -1249,7 +1343,14 @@ class StudioKernel:
 
         if not gpu_bricks:
             with self._lock:
+                orphan_ids = list(self._active_helios_ids.keys())
+                self._active_helios_ids.clear()
                 self.brick_page_map = {}
+                for b in self.active_bricks:
+                    if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
+                        b["residency"] = "VRAM_WARM"
+                    else:
+                        b["residency"] = "TEXT_ONLY"
                 self.last_mount_info = {
                     "bus_revision": snap_rev,
                     "checkpoint_id": None,
@@ -1261,6 +1362,23 @@ class StudioKernel:
                     "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "synced_at": round(time.time(), 3),
                 }
+            if hasattr(self.adapter, "reset_last_alloc"):
+                try:
+                    self.adapter.reset_last_alloc()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+            for oid in orphan_ids:
+                if oid == "t0_repo_anchor":
+                    # Leave warm anchor in Helios as VRAM_WARM or evict cleanly; never keep it VRAM_ACTIVE
+                    continue
+                try:
+                    self.adapter.evict_brick(oid)
+                except Exception:
+                    pass
+            try:
+                self.refresh_catalog(include_engine_bricks=False)
+            except Exception:
+                pass
             return {**self.last_mount_info, "brick_meta": [], "vram_map": self.adapter.vram_map()}
 
         # Stable calibration primer (decoupled from dynamic Slot-0 t0_repo_anchor!)
@@ -1273,6 +1391,11 @@ class StudioKernel:
             page_cursor = 0
             for b in gpu_bricks:
                 body = _format_brick_body(b)
+                with self._lock:
+                    is_patch_pending = b["id"] in self._pending_patch_ids
+                    if is_patch_pending:
+                        self._pending_patch_ids.discard(b["id"])
+                t_ex = time.perf_counter()
                 info = self.adapter.extract_brick(
                     brick_id=b["id"],
                     body_text=body,
@@ -1280,11 +1403,14 @@ class StudioKernel:
                     primer_text=None if b.get("tier") == "T0" else stable_primer,
                     model_id=model_id,
                 )
+                ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
                 new_hid = info["helios_brick_id"]
                 prev_hid = self._active_helios_ids.get(b["id"])
+                ex_kind = "patch" if (is_patch_pending or (prev_hid and prev_hid != new_hid)) else "extract"
                 if prev_hid and prev_hid != new_hid:
                     # Evict stale orphan revision for this brick before re-extracting or right after swap
                     try:
+                        t_reex = time.perf_counter()
                         self.adapter.evict_brick(b["id"])
                         # Re-extract fresh revision cleanly if evicting prefix cleared it
                         info = self.adapter.extract_brick(
@@ -1294,9 +1420,21 @@ class StudioKernel:
                             primer_text=None if b.get("tier") == "T0" else stable_primer,
                             model_id=model_id,
                         )
+                        ex_wall_ms = (time.perf_counter() - t_reex) * 1000.0
                         new_hid = info["helios_brick_id"]
                     except Exception:
                         pass
+
+                self.perf.record_indexing(
+                    kind=ex_kind,
+                    brick_id=b["id"],
+                    label=str(b.get("title") or b.get("file") or b["id"]),
+                    n_tokens=int(info["tokens"]),
+                    n_pages=int(info["pages"]),
+                    elapsed_ms=ex_wall_ms,
+                    cached=bool(info.get("cached", False)),
+                    provenance=str(info.get("tokens_provenance") or "measured"),
+                )
                 helios_ids.append(new_hid)
                 if not info.get("cached"):
                     extract_total_ms += float(info.get("extract_ms", 0.0))
@@ -1321,7 +1459,19 @@ class StudioKernel:
                     "page_spans": _compute_line_page_spans(str(b.get("content") or ""), p_start, int(info["pages"])),
                 })
             try:
+                t_mb = time.perf_counter()
                 mount_res = self.adapter.mount_bus(helios_ids, compose_mode="naive_last", gamma=0.65)
+                mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
+                raw_compose_ms = float(mount_res.get("compose_ms") or 0.0)
+                eff_compose_ms = raw_compose_ms if raw_compose_ms > 0.0 else mb_wall_ms
+                self.perf.record_kvlink(
+                    rev=snap_rev,
+                    n_bricks=len(helios_ids),
+                    total_tokens=int(mount_res["total_tokens"]),
+                    total_pages=int(mount_res["total_pages"]),
+                    compose_ms=eff_compose_ms,
+                    provenance="measured" if raw_compose_ms > 0.0 else "derived",
+                )
             except RuntimeError as e:
                 if "unknown brick_id" in str(e).lower() and hasattr(self.adapter, "invalidate_cache_ids"):
                     self.adapter.invalidate_cache_ids(helios_ids)  # type: ignore[attr-defined]
@@ -1621,18 +1771,61 @@ class StudioKernel:
 
         results: list[dict[str, Any]] = []
 
+        def _estimate_bricks_bytes(ids_list: Sequence[str]) -> int:
+            total_b = 0
+            with self._lock:
+                by_id = {b["id"]: b for b in self.active_bricks}
+                by_id.update(self.vault_bricks)
+            for bid in ids_list:
+                b = by_id.get(bid)
+                if not b:
+                    continue
+                if int(b.get("vram_bytes") or 0) > 0:
+                    total_b += int(b["vram_bytes"])
+                elif int(b.get("ram_bytes") or 0) > 0:
+                    total_b += int(b["ram_bytes"])
+                elif int(b.get("disk_bytes") or 0) > 0:
+                    total_b += int(b["disk_bytes"])
+                else:
+                    pages = int(b.get("pages") or max(1, (int(b.get("tokens") or 64) + 63) // 64))
+                    total_b += pages * KV_BYTES_PER_PAGE
+            return total_b
+
         if act == "offload":
             tgt = str(target or "ram").strip().lower()
             if tgt not in ("ram", "nvme"):
                 raise ValueError(f"offload target must be 'ram' or 'nvme' (got {target!r})")
             if tgt == "nvme" and not immutable:
                 raise ValueError("NVMe offload strictly enforces immutable=True (TBW guardrail)")
+            est_bytes = _estimate_bricks_bytes(clean_ids)
             h_ids = self._resolve_helios_ids_for_studio_ids(clean_ids)
+            t_dma = time.perf_counter()
             res = self.adapter.offload_bricks(h_ids, target=tgt, immutable=(True if tgt == "nvme" else bool(immutable)))
+            dma_ms = (time.perf_counter() - t_dma) * 1000.0
             if res.get("ok"):
+                raw_res = res.get("result") if isinstance(res.get("result"), dict) else {}
+                raw_bytes = int(
+                    raw_res.get("bytes_written")
+                    or raw_res.get("bytes_transferred")
+                    or raw_res.get("ram_bytes")
+                    or raw_res.get("disk_bytes")
+                    or 0
+                )
+                n_bytes = raw_bytes if raw_bytes > 0 else est_bytes
+                dma_label = ", ".join(clean_ids[:2]) + (f" +{len(clean_ids) - 2}" if len(clean_ids) > 2 else "")
+                self.perf.record_dma(
+                    action="offload_nvme" if tgt == "nvme" else "offload_ram",
+                    n_bricks=len(clean_ids),
+                    n_bytes=n_bytes,
+                    elapsed_ms=dma_ms,
+                    label=dma_label,
+                    provenance="measured" if raw_bytes > 0 else "derived",
+                )
                 new_res = "RAM_WARM" if tgt == "ram" else "NVME_COLD"
                 with self._lock:
                     for bid in clean_ids:
+                        self._active_helios_ids.pop(bid, None)
+                        self.brick_page_map.pop(bid, None)
                         if bid in self.vault_bricks:
                             self.vault_bricks[bid]["residency"] = new_res
                         else:
@@ -1643,20 +1836,64 @@ class StudioKernel:
                                 vcopy["tier"] = "T4"
                                 vcopy["residency"] = new_res
                                 self.vault_bricks[bid] = vcopy
+                    self._ensure_t0_anchor_if_needed()
+                    if not [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"]:
+                        self._active_helios_ids.clear()
+                        self.brick_page_map.clear()
+                        self.last_mount_info = {
+                            **self.last_mount_info,
+                            "bus_revision": self.bus_revision + 1,
+                            "checkpoint_id": None,
+                            "total_tokens": 0,
+                            "total_pages": 0,
+                        }
+                        if hasattr(self.adapter, "reset_last_alloc"):
+                            try:
+                                self.adapter.reset_last_alloc()  # type: ignore[attr-defined]
+                            except Exception:
+                                pass
                     self.bus_revision += 1
                 self._save_persisted_vault()
+                try:
+                    self.refresh_catalog(include_engine_bricks=False)
+                except Exception:
+                    pass
                 self.emit("state_sync", {"reason": f"kv_offload_{tgt}", "ids": clean_ids})
             return {"ok": bool(res.get("ok")), "action": act, "target": tgt, "ids": clean_ids, "offload": res}
 
         if act == "reload":
+            est_bytes = _estimate_bricks_bytes(clean_ids)
             h_ids = self._resolve_helios_ids_for_studio_ids(clean_ids)
+            t_dma = time.perf_counter()
             res = self.adapter.reload_bricks(h_ids)
+            dma_ms = (time.perf_counter() - t_dma) * 1000.0
             if res.get("ok"):
+                raw_res = res.get("result") if isinstance(res.get("result"), dict) else {}
+                raw_bytes = int(
+                    raw_res.get("bytes_read")
+                    or raw_res.get("bytes_transferred")
+                    or raw_res.get("vram_bytes")
+                    or 0
+                )
+                n_bytes = raw_bytes if raw_bytes > 0 else est_bytes
+                dma_label = ", ".join(clean_ids[:2]) + (f" +{len(clean_ids) - 2}" if len(clean_ids) > 2 else "")
+                self.perf.record_dma(
+                    action="reload",
+                    n_bricks=len(clean_ids),
+                    n_bytes=n_bytes,
+                    elapsed_ms=dma_ms,
+                    label=dma_label,
+                    provenance="measured" if raw_bytes > 0 else "derived",
+                )
                 with self._lock:
                     for bid in clean_ids:
                         if bid in self.vault_bricks:
                             self.vault_bricks[bid]["residency"] = "VRAM_WARM"
                 self._save_persisted_vault()
+                try:
+                    self.refresh_catalog(include_engine_bricks=False)
+                except Exception:
+                    pass
                 self.emit("state_sync", {"reason": "kv_reload", "ids": clean_ids})
             return {"ok": bool(res.get("ok")), "action": act, "ids": clean_ids, "reload": res}
 
@@ -2357,27 +2594,53 @@ class StudioKernel:
                 messages = [{"role": "user", "content": user_tail}]
 
                 content_acc: list[str] = []
-                for ev in self.adapter.stream_completion(
-                    model_id=model_id,
-                    messages=messages,
-                    checkpoint_id=pinned_ckpt,
-                    tail_only=bool(pinned_ckpt),
-                    max_tokens=eff_max_tokens,
-                ):
-                    etype = ev.get("type")
-                    if etype == "ttft":
-                        yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
-                    elif etype == "entropy":
-                        yield ("entropy", {"h20": ev["h20"]})
-                    elif etype == "loop_telemetry":
-                        yield ("loop_telemetry", {k: v for k, v in ev.items() if k != "type"})
-                    elif etype == "think":
-                        yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
-                    elif etype == "content":
-                        content_acc.append(ev["delta"])
-                        yield ("content", {"delta": ev["delta"]})
-                    elif etype == "done":
-                        last_stats = ev
+                stream_req_id = f"{turn_id}_r{round_idx}"
+                stream_label = cleaned_msg[:48] or turn_id
+                t_stream_start = time.perf_counter()
+                stream_tok_chunks = 0
+                stream_finished = False
+                self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
+                try:
+                    for ev in self.adapter.stream_completion(
+                        model_id=model_id,
+                        messages=messages,
+                        checkpoint_id=pinned_ckpt,
+                        tail_only=bool(pinned_ckpt),
+                        max_tokens=eff_max_tokens,
+                    ):
+                        etype = ev.get("type")
+                        if etype == "ttft":
+                            yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
+                        elif etype == "entropy":
+                            yield ("entropy", {"h20": ev["h20"]})
+                        elif etype == "loop_telemetry":
+                            yield ("loop_telemetry", {k: v for k, v in ev.items() if k != "type"})
+                        elif etype == "think":
+                            stream_tok_chunks += 1
+                            self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
+                            yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
+                        elif etype == "content":
+                            stream_tok_chunks += 1
+                            self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
+                            content_acc.append(ev["delta"])
+                            yield ("content", {"delta": ev["delta"]})
+                        elif etype == "done":
+                            last_stats = ev
+                            stream_finished = True
+                            self.perf.finish_stream(
+                                stream_req_id,
+                                turn_id=turn_id,
+                                prompt_tokens=int(ev.get("prompt_tokens") or mount_info.get("total_tokens") or 0),
+                                completion_tokens=int(ev.get("completion_tokens") or stream_tok_chunks),
+                                ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                elapsed_ms=(time.perf_counter() - t_stream_start) * 1000.0,
+                                decode_tps=float(ev.get("decode_tps") or 0.0),
+                                max_tokens=eff_max_tokens,
+                                label=stream_label,
+                            )
+                finally:
+                    if not stream_finished:
+                        self.perf.abort_stream(stream_req_id)
 
                 full_content = "".join(content_acc)
                 final_answer = full_content
@@ -2571,11 +2834,13 @@ class StudioKernel:
             threads_pub = list(self.threads.values())
             bus_rev = self.bus_revision
 
+        adapter_health = self.adapter.health()
+        gm = adapter_health.get("gpu_metrics") if isinstance(adapter_health.get("gpu_metrics"), dict) else None
         state: dict[str, Any] = {
             "workspace": str(self.workspace_root),
             "workspace_name": self.workspace_root.name,
             "busRevision": bus_rev,
-            "adapter": self.adapter.health(),
+            "adapter": adapter_health,
             "runtimeParams": self.get_runtime_params(),
             "skinId": self.active_skin_id,
             "skins": self.discover_skins(),
@@ -2588,6 +2853,7 @@ class StudioKernel:
             "brickPageMap": {k: v for k, v in self.brick_page_map.items() if any(b["id"] == k for b in bricks_pub)},
             "lastMount": self.last_mount_info,
             "vramMap": self.adapter.vram_map(),
+            "perfSummary": self.perf.summary(engine_metrics=gm),
             "threads": threads_pub,
             "activeThreadId": self.active_thread_id,
             "webmcpTools": webmcp_pub,

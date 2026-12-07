@@ -19,6 +19,13 @@ let loadedSkinId = null;
 let activeTabId = null;
 let activeSkinStyleEl = null;
 
+// Live Performance Telemetry State
+let perfSummary = null;
+let perfSnapshot = null;
+let perfPopoverOpen = false;
+let perfActiveTab = "kvlink"; // "kvlink" | "indexing" | "decode" | "dma"
+let perfLoading = false;
+
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
@@ -33,6 +40,539 @@ function esc(str) {
 function fmtTokens(n) {
   if (!n) return "0";
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`;
+}
+
+function fmtTokRate(tps, { withUnit = true } = {}) {
+  if (tps === null || tps === undefined || Number.isNaN(Number(tps)) || Number(tps) <= 0) {
+    return "—";
+  }
+  const v = Number(tps);
+  const unit = withUnit ? " t/s" : "";
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M${unit}`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k${unit}`;
+  return `${Math.round(v)}${unit}`;
+}
+
+function fmtMs(ms) {
+  if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return "—";
+  const v = Number(ms);
+  if (v < 10) return `${v.toFixed(2)}ms`;
+  if (v < 1000) return `${v.toFixed(1)}ms`;
+  return `${(v / 1000).toFixed(2)}s`;
+}
+
+function fmtMbRate(mbs) {
+  if (mbs === null || mbs === undefined || Number.isNaN(Number(mbs)) || Number(mbs) <= 0) return "—";
+  const v = Number(mbs);
+  return v >= 1000 ? `${(v / 1000).toFixed(2)} GB/s` : `${Math.round(v).toLocaleString()} MB/s`;
+}
+
+// ---------------------------------------------------------------------------
+// Topbar Live Performance Monitor Pill + Clickable Telemetry History Popover
+// ---------------------------------------------------------------------------
+
+function renderPerfSparkline(spark) {
+  const host = $("#perf-pill-spark");
+  if (!host) return;
+  const vals = Array.isArray(spark?.values) ? spark.values.slice(-12) : [];
+  const mode = spark?.mode || "kvlink";
+  const color = mode === "decode" ? "var(--chart-dec)" : "var(--chart-kv)";
+  const w = 36;
+  const h = 14;
+  if (!vals.length) {
+    // Subtle flat idle baseline ticks
+    const idleBars = Array.from({ length: 8 }, (_, i) => {
+      const x = 1 + i * 4.4;
+      return `<rect x="${x.toFixed(1)}" y="11" width="2.6" height="2" rx="0.8" fill="var(--tier-idle)" />`;
+    }).join("");
+    host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true">${idleBars}</svg>`;
+    return;
+  }
+  const maxVal = Math.max(...vals, 1e-6);
+  const count = vals.length;
+  const slotW = w / Math.max(count, 1);
+  const barW = Math.max(1.8, Math.min(3.0, slotW - 1.0));
+  const bars = vals
+    .map((v, i) => {
+      const bh = Math.max(2, Math.round((Math.max(0, Number(v) || 0) / maxVal) * (h - 2)));
+      const x = w - (count - i) * slotW + (slotW - barW) / 2;
+      const y = h - bh;
+      const opacity = i === count - 1 ? "1" : (0.45 + 0.45 * ((i + 1) / count)).toFixed(2);
+      return `<rect x="${x.toFixed(1)}" y="${y}" width="${barW.toFixed(1)}" height="${bh}" rx="0.8" fill="${color}" fill-opacity="${opacity}" />`;
+    })
+    .join("");
+  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true">${bars}</svg>`;
+}
+
+function renderPerfPill(summary) {
+  const s = summary || perfSummary;
+  const btn = $("#perf-meter-btn");
+  if (!btn) return;
+  btn.classList.toggle("open", perfPopoverOpen);
+  btn.setAttribute("aria-expanded", perfPopoverOpen ? "true" : "false");
+
+  renderPerfSparkline(s?.sparkline);
+
+  const kvEl = $("#perf-pill-kv");
+  const decEl = $("#perf-pill-dec");
+  const infWrap = $("#perf-pill-inflight");
+  const infNum = $("#perf-pill-inf-num");
+
+  const kvTps = s?.last_kvlink?.link_tok_per_sec ?? null;
+  if (kvEl) {
+    kvEl.textContent = `⚡ ${fmtTokRate(kvTps, { withUnit: false })}`;
+  }
+
+  const isLive = Boolean(s?.aggregate_live);
+  const decVal = isLive
+    ? s?.decode_aggregate_tps
+    : (s?.decode_avg_individual_tps ?? s?.decode_last_tps ?? null);
+  if (decEl) {
+    decEl.textContent = `💬 ${fmtTokRate(decVal, { withUnit: true })}`;
+    decEl.classList.toggle("live", isLive);
+  }
+
+  const infStudio = Number(s?.inflight_studio || 0);
+  const infEngine = s?.inflight_engine !== null && s?.inflight_engine !== undefined ? Number(s.inflight_engine) : 0;
+  const activeCount = Math.max(infStudio, infEngine);
+  if (infNum) infNum.textContent = String(activeCount);
+  if (infWrap) infWrap.classList.toggle("active", activeCount >= 1);
+
+  const kvTip = s?.last_kvlink
+    ? `KVLink ${fmtTokRate(s.last_kvlink.link_tok_per_sec)} (${fmtMs(s.last_kvlink.compose_ms)})`
+    : "KVLink idle";
+  const decTip = decVal ? `Decode ${fmtTokRate(decVal)}${isLive ? " LIVE" : " avg"}` : "Decode idle";
+  btn.title = `${kvTip} · ${decTip} · ${activeCount} in-flight — click for telemetry history & charts`;
+}
+
+function formatPerfHoverHtml(tab, item) {
+  if (!item) {
+    if (tab === "kvlink") return `<span class="muted-label">Hover any bar for exact bus rev, tokens, compose ms &amp; M tok/s.</span>`;
+    if (tab === "indexing") return `<span class="muted-label">Hover any bar for exact brick file, tokens, prefill ms &amp; tok/s (cache hits excluded).</span>`;
+    if (tab === "decode") return `<span class="muted-label">Hover any bar for exact turn decode tok/s, TTFT ms, tokens &amp; max_tokens ceiling.</span>`;
+    return `<span class="muted-label">Hover any bar for exact DMA direction, MB, elapsed ms &amp; MB/s.</span>`;
+  }
+  const prov = `<span class="badge">[${esc(item.provenance || "measured")}]</span>`;
+  if (tab === "kvlink") {
+    return `
+      <span><strong>Bus rev ${esc(item.rev)}</strong> · ${esc(item.n_bricks)} brick(s) · ${esc(Number(item.total_tokens || 0).toLocaleString())} tok</span>
+      <span><strong>${esc(fmtTokRate(item.link_tok_per_sec))}</strong> · ${esc(fmtMs(item.compose_ms))} ${prov}</span>
+    `;
+  }
+  if (tab === "indexing") {
+    const kBadge = item.kind === "patch" ? `<span class="badge badge-cat-patch">PATCH</span>` : `<span class="badge badge-cat-indexing">EXTRACT</span>`;
+    return `
+      <span>${kBadge} <strong>${esc(item.label)}</strong> · ${esc(Number(item.n_tokens || 0).toLocaleString())} tok (${esc(item.n_pages)}p)</span>
+      <span><strong>${esc(fmtTokRate(item.tok_per_sec))}</strong> · ${esc(fmtMs(item.elapsed_ms))} ${prov}</span>
+    `;
+  }
+  if (tab === "decode") {
+    return `
+      <span><strong>${esc(item.turn_id)}</strong> · ${esc(Number(item.completion_tokens || 0).toLocaleString())} / ${esc(fmtTokens(item.max_tokens || 65536))} max</span>
+      <span><strong>${esc(fmtTokRate(item.decode_tps))}</strong> · TTFT ${esc(fmtMs(item.ttft_ms))} · peak ${esc(item.inflight_peak || 1)} req</span>
+    `;
+  }
+  return `
+    <span><strong>${esc(item.action)}</strong> · ${esc(item.label)} (${esc(item.n_bricks)}b)</span>
+    <span><strong>${esc(fmtMbRate(item.mb_per_sec))}</strong> · ${esc(Number(item.mb || 0).toFixed(2))} MB in ${esc(fmtMs(item.elapsed_ms))} ${prov}</span>
+  `;
+}
+
+function buildPerfChartSvg(tab, items, summary) {
+  if (!items.length) {
+    const emptyMsgs = {
+      kvlink: "No KVLink bus mounts recorded yet. Mount a file or click ⚡ Sync KV.",
+      indexing: "No cold extractions or Hot T2 patches yet (cache hits are excluded).",
+      decode: "No completed chat turns yet. Send a prompt to measure Decode & TTFT.",
+      dma: "No VRAM↔RAM or VRAM↔NVMe DMA transfers recorded yet.",
+    };
+    return `<div class="perf-chart-empty">${esc(emptyMsgs[tab] || "No telemetry samples yet.")}</div>`;
+  }
+
+  const recent = items.slice(-24);
+  const W = 620;
+  const H = 156;
+  const padL = 56;
+  const padR = tab === "kvlink" ? 44 : 14;
+  const padT = 14;
+  const padB = 22;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const getVal = (it) => {
+    if (tab === "kvlink") return Number(it.link_tok_per_sec || 0);
+    if (tab === "indexing") return Number(it.tok_per_sec || 0);
+    if (tab === "decode") return Number(it.decode_tps || 0);
+    return Number(it.mb_per_sec || 0);
+  };
+
+  const fmtAxis = (v) => {
+    if (tab === "dma") return v >= 1000 ? `${(v / 1000).toFixed(1)}G` : `${Math.round(v)}M`;
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+    if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+    return `${Math.round(v)}`;
+  };
+
+  const vals = recent.map(getVal);
+  const avgLineVal = tab === "decode" ? Number(summary?.decode_avg_individual_tps || 0) : 0;
+  const rawMax = Math.max(...vals, avgLineVal, 1);
+  const yMax = rawMax * 1.15;
+
+  // Horizontal gridlines + Y ticks
+  const gridLines = [0, 0.5, 1.0].map((frac) => {
+    const y = padT + plotH * (1 - frac);
+    const lbl = fmtAxis(yMax * frac);
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="${frac === 0 ? "" : "2 3"}" />
+      <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--chart-label)" font-size="10" font-family="var(--font-mono)">${esc(lbl)}</text>
+    `;
+  }).join("");
+
+  const n = recent.length;
+  const slotW = plotW / Math.max(n, 1);
+  const barW = Math.max(6, Math.min(26, slotW * 0.68));
+
+  const barColor = (it) => {
+    if (tab === "kvlink") return "var(--chart-kv)";
+    if (tab === "indexing") return it.kind === "patch" ? "var(--chart-patch)" : "var(--chart-idx)";
+    if (tab === "decode") return "var(--chart-dec)";
+    if (it.action === "reload") return "var(--chart-dec)";
+    if (it.action === "offload_nvme") return "var(--chart-patch)";
+    return "var(--chart-dma)";
+  };
+
+  const bars = recent
+    .map((it, idx) => {
+      const v = getVal(it);
+      const bh = Math.max(2, (v / yMax) * plotH);
+      const x = padL + idx * slotW + (slotW - barW) / 2;
+      const y = padT + plotH - bh;
+      const cx = padL + idx * slotW + slotW / 2;
+      const fill = barColor(it);
+      const showLabel = n <= 12 || idx === 0 || idx === n - 1 || idx % Math.ceil(n / 6) === 0;
+      const xLbl = tab === "kvlink" ? `r${it.rev}` : `#${idx + 1}`;
+      return `
+        <g class="perf-bar-hit" data-perf-idx="${idx}">
+          <rect x="${(padL + idx * slotW).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" />
+          <rect class="perf-bar-rect" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="0.86" />
+          ${showLabel ? `<text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--chart-label)" font-size="9.5" font-family="var(--font-mono)">${esc(xLbl)}</text>` : ""}
+        </g>
+      `;
+    })
+    .join("");
+
+  // Optional KVLink compose_ms line overlay on right axis
+  let overlaySvg = "";
+  if (tab === "kvlink" && recent.length >= 1) {
+    const msVals = recent.map((it) => Number(it.compose_ms || 0));
+    const msMax = Math.max(...msVals, 0.5) * 1.2;
+    const pts = recent.map((it, idx) => {
+      const cx = padL + idx * slotW + slotW / 2;
+      const py = padT + plotH - (Number(it.compose_ms || 0) / msMax) * plotH;
+      return `${cx.toFixed(1)},${py.toFixed(1)}`;
+    });
+    const dots = recent
+      .map((it, idx) => {
+        const cx = padL + idx * slotW + slotW / 2;
+        const py = padT + plotH - (Number(it.compose_ms || 0) / msMax) * plotH;
+        return `<circle cx="${cx.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" fill="var(--chart-patch)" stroke="var(--bg)" stroke-width="1" pointer-events="none" />`;
+      })
+      .join("");
+    overlaySvg = `
+      ${recent.length >= 2 ? `<polyline fill="none" stroke="var(--chart-patch)" stroke-width="1.5" stroke-dasharray="3 2" points="${pts.join(" ")}" pointer-events="none" />` : ""}
+      ${dots}
+      <text x="${W - 4}" y="${padT + 4}" text-anchor="end" fill="var(--chart-patch)" font-size="9.5" font-family="var(--font-mono)">${esc(fmtMs(msMax))}</text>
+      <text x="${W - 4}" y="${padT + plotH + 3}" text-anchor="end" fill="var(--chart-patch)" font-size="9.5" font-family="var(--font-mono)">0ms</text>
+    `;
+  }
+
+  // Horizontal dashed Individual Avg reference line on Decode tab
+  if (tab === "decode" && avgLineVal > 0) {
+    const ay = padT + plotH - (avgLineVal / yMax) * plotH;
+    overlaySvg = `
+      <line x1="${padL}" y1="${ay.toFixed(1)}" x2="${W - padR}" y2="${ay.toFixed(1)}" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="5 3" pointer-events="none" />
+      <rect x="${W - padR - 92}" y="${Math.max(padT, ay - 14).toFixed(1)}" width="90" height="14" rx="3" fill="var(--chart-badge-bg)" fill-opacity="0.92" stroke="var(--accent)" stroke-opacity="0.55" pointer-events="none" />
+      <text x="${W - padR - 47}" y="${(Math.max(padT, ay - 14) + 10).toFixed(1)}" text-anchor="middle" fill="var(--accent)" font-size="9.5" font-family="var(--font-mono)" pointer-events="none">avg ${esc(Math.round(avgLineVal))} t/s</text>
+    `;
+  }
+
+  return `<svg class="perf-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Performance chart">${gridLines}${bars}${overlaySvg}</svg>`;
+}
+
+function renderPerfRecentRows(recent) {
+  const rows = (recent || []).slice(-15).reverse();
+  if (!rows.length) {
+    return `<div class="muted-label" style="padding:12px;text-align:center;">No tasks recorded yet. Mount bricks, save with Ctrl+S, offload/reload, or send a chat turn.</div>`;
+  }
+  const body = rows
+    .map((r) => {
+      let badgeCls = "badge-cat-kvlink";
+      let badgeTxt = "KVLINK";
+      let sizeTxt = "—";
+      let durTxt = "—";
+      let rateTxt = "—";
+      let lbl = r.label || r.brick_id || r.turn_id || "—";
+
+      if (r.category === "kvlink") {
+        badgeCls = "badge-cat-kvlink";
+        badgeTxt = "KVLINK";
+        sizeTxt = `${fmtTokens(r.total_tokens)} tok`;
+        durTxt = fmtMs(r.compose_ms);
+        rateTxt = fmtTokRate(r.link_tok_per_sec);
+      } else if (r.category === "indexing") {
+        if (r.cached) {
+          badgeCls = "badge-cat-cache";
+          badgeTxt = "CACHE";
+          rateTxt = "cache hit";
+        } else if (r.kind === "patch") {
+          badgeCls = "badge-cat-patch";
+          badgeTxt = "PATCH";
+          rateTxt = fmtTokRate(r.tok_per_sec);
+        } else {
+          badgeCls = "badge-cat-indexing";
+          badgeTxt = "INDEX";
+          rateTxt = fmtTokRate(r.tok_per_sec);
+        }
+        sizeTxt = `${fmtTokens(r.n_tokens)} tok`;
+        durTxt = fmtMs(r.elapsed_ms);
+      } else if (r.category === "decode") {
+        badgeCls = "badge-cat-decode";
+        badgeTxt = "DECODE";
+        sizeTxt = `${fmtTokens(r.completion_tokens)} tok`;
+        durTxt = fmtMs(r.elapsed_ms);
+        rateTxt = fmtTokRate(r.decode_tps);
+      } else if (r.category === "dma") {
+        badgeCls = "badge-cat-dma";
+        badgeTxt = r.action === "reload" ? "RELOAD" : (r.action === "offload_nvme" ? "NVME" : "RAM");
+        sizeTxt = `${Number(r.mb || 0).toFixed(1)} MB`;
+        durTxt = fmtMs(r.elapsed_ms);
+        rateTxt = fmtMbRate(r.mb_per_sec);
+      }
+
+      return `
+        <tr>
+          <td><span class="badge ${badgeCls}">${esc(badgeTxt)}</span></td>
+          <td class="perf-td-label" title="${esc(lbl)}">${esc(lbl)}</td>
+          <td class="perf-td-right">${esc(sizeTxt)}</td>
+          <td class="perf-td-right">${esc(durTxt)}</td>
+          <td class="perf-td-rate">${esc(rateTxt)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <table class="perf-history-table">
+      <thead>
+        <tr>
+          <th>Kind</th>
+          <th>Task / Target</th>
+          <th class="perf-th-right">Size</th>
+          <th class="perf-th-right">Duration</th>
+          <th class="perf-th-right">Throughput</th>
+        </tr>
+      </thead>
+      <tbody>${body}</tbody>
+    </table>
+  `;
+}
+
+function renderPerfPopover() {
+  const pop = $("#perf-popover");
+  if (!pop) return;
+  if (!perfPopoverOpen) {
+    pop.classList.add("hidden");
+    return;
+  }
+  pop.classList.remove("hidden");
+
+  const snap = perfSnapshot || { summary: perfSummary || {}, series: { kvlink: [], indexing: [], decode: [], dma: [] }, recent: [] };
+  const s = snap.summary || perfSummary || {};
+  const series = snap.series || { kvlink: [], indexing: [], decode: [], dma: [] };
+
+  // Filter out cache hits from Indexing chart series
+  const kvItems = series.kvlink || [];
+  const idxItems = (series.indexing || []).filter((it) => !it.cached && it.tok_per_sec !== null && it.tok_per_sec !== undefined);
+  const decItems = series.decode || [];
+  const dmaItems = series.dma || [];
+
+  const activeItems =
+    perfActiveTab === "kvlink"
+      ? kvItems
+      : perfActiveTab === "indexing"
+        ? idxItems
+        : perfActiveTab === "decode"
+          ? decItems
+          : dmaItems;
+
+  const recentSlice = activeItems.slice(-24);
+  const defaultHover = recentSlice.length ? recentSlice[recentSlice.length - 1] : null;
+
+  // 4 KPI Card values
+  const lk = s.last_kvlink;
+  const li = s.last_indexing;
+  const isLive = Boolean(s.aggregate_live);
+  const decAvg = s.decode_avg_individual_tps;
+  const decAgg = s.decode_aggregate_tps;
+  const infStudio = Number(s.inflight_studio || 0);
+  const infEngine = s.inflight_engine;
+  const freeSlots = s.free_request_slots;
+  const totalActive = Math.max(infStudio, Number(infEngine || 0));
+
+  pop.innerHTML = `
+    <div class="perf-pop-hdr">
+      <div class="perf-pop-title">
+        <span>⚡ Live Performance Telemetry</span>
+        ${perfLoading ? `<span class="badge">syncing…</span>` : `<span class="badge">[measured]</span>`}
+      </div>
+      <div class="perf-pop-actions">
+        <button id="perf-btn-refresh" class="btn btn-xs" title="Refresh telemetry &amp; Helios /metrics">↻ Refresh</button>
+        <button id="perf-btn-clear" class="btn btn-xs btn-danger" title="Clear recorded history">Clear</button>
+        <button id="perf-btn-close" class="btn btn-xs" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div class="perf-kpi-grid">
+      <div class="perf-kpi-card">
+        <div class="perf-kpi-label"><span>KVLink Speed</span><span>⚡</span></div>
+        <div class="perf-kpi-val kv">${esc(fmtTokRate(lk?.link_tok_per_sec))}</div>
+        <div class="perf-kpi-sub" title="${lk ? `${fmtMs(lk.compose_ms)} · ${lk.total_tokens} tok · ${lk.n_bricks} bricks` : "No mount yet"}">
+          ${lk ? `${esc(fmtMs(lk.compose_ms))} · ${esc(fmtTokens(lk.total_tokens))} tok` : "No bus mount yet"}
+        </div>
+      </div>
+
+      <div class="perf-kpi-card">
+        <div class="perf-kpi-label"><span>Indexing (Prefill)</span><span>🧱</span></div>
+        <div class="perf-kpi-val idx">${esc(fmtTokRate(li?.tok_per_sec))}</div>
+        <div class="perf-kpi-sub" title="${li ? `${li.label} · ${fmtMs(li.elapsed_ms)}` : "No cold extract yet"}">
+          ${li ? `${esc(li.label)} · ${esc(fmtMs(li.elapsed_ms))}` : "No prefill yet"}
+        </div>
+      </div>
+
+      <div class="perf-kpi-card">
+        <div class="perf-kpi-label">
+          <span>Decode (Avg / Agg)</span>
+          ${isLive ? `<span class="perf-live-badge">LIVE</span>` : `<span>💬</span>`}
+        </div>
+        <div class="perf-kpi-val dec">${esc(decAvg ? `${fmtTokRate(decAvg)} avg` : fmtTokRate(decAgg))}</div>
+        <div class="perf-kpi-sub" title="${s.decode_peak_aggregate_tps ? `Peak agg: ${fmtTokRate(s.decode_peak_aggregate_tps)}` : ""}">
+          ${decAgg ? `agg ${esc(fmtTokRate(decAgg))}${s.decode_peak_aggregate_tps ? ` · pk ${esc(Math.round(s.decode_peak_aggregate_tps))}` : ""}` : "No turns yet"}
+        </div>
+      </div>
+
+      <div class="perf-kpi-card">
+        <div class="perf-kpi-label"><span>In-Flight</span><span>●</span></div>
+        <div class="perf-kpi-val inf ${totalActive >= 1 ? "active" : ""}">${esc(totalActive)} active</div>
+        <div class="perf-kpi-sub">
+          studio ${esc(infStudio)} · eng ${infEngine !== null && infEngine !== undefined ? esc(infEngine) : "—"} · ${freeSlots !== null && freeSlots !== undefined ? `${esc(freeSlots)} free` : "slots —"}
+        </div>
+      </div>
+    </div>
+
+    <div class="perf-tabs" role="tablist">
+      <button class="perf-tab ${perfActiveTab === "kvlink" ? "active" : ""}" data-perf-tab="kvlink">⚡ KVLink (M t/s) <span class="perf-tab-count">${kvItems.length}</span></button>
+      <button class="perf-tab ${perfActiveTab === "indexing" ? "active" : ""}" data-perf-tab="indexing">🧱 Indexing / Prefill (t/s) <span class="perf-tab-count">${idxItems.length}</span></button>
+      <button class="perf-tab ${perfActiveTab === "decode" ? "active" : ""}" data-perf-tab="decode">💬 Decode &amp; TTFT (t/s) <span class="perf-tab-count">${decItems.length}</span></button>
+      <button class="perf-tab ${perfActiveTab === "dma" ? "active" : ""}" data-perf-tab="dma">⇄ DMA Offload (MB/s) <span class="perf-tab-count">${dmaItems.length}</span></button>
+    </div>
+
+    <div class="perf-chart-card">
+      <div id="perf-hover-readout" class="perf-hover-card">${formatPerfHoverHtml(perfActiveTab, defaultHover)}</div>
+      ${buildPerfChartSvg(perfActiveTab, activeItems, s)}
+    </div>
+
+    <div class="perf-history-wrap">
+      <div class="section-hdr" style="margin-bottom:0;">
+        <span>Recent Task History (Last 15)</span>
+        <span class="muted-label">${(snap.recent || []).length} recorded</span>
+      </div>
+      <div class="perf-history-scroll">
+        ${renderPerfRecentRows(snap.recent)}
+      </div>
+    </div>
+  `;
+
+  pop.querySelector("#perf-btn-close")?.addEventListener("click", () => {
+    perfPopoverOpen = false;
+    renderPerfPill();
+    renderPerfPopover();
+  });
+
+  pop.querySelector("#perf-btn-refresh")?.addEventListener("click", () => {
+    loadPerfSnapshot();
+  });
+
+  pop.querySelector("#perf-btn-clear")?.addEventListener("click", async () => {
+    try {
+      await sdk.perf.clear();
+      await loadPerfSnapshot();
+    } catch (err) {
+      showBreadcrumb(`Clear telemetry failed: ${err.message}`);
+    }
+  });
+
+  pop.querySelectorAll("[data-perf-tab]").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      perfActiveTab = tabBtn.dataset.perfTab;
+      renderPerfPopover();
+    });
+  });
+
+  const readoutEl = pop.querySelector("#perf-hover-readout");
+  pop.querySelectorAll("[data-perf-idx]").forEach((gEl) => {
+    const idx = Number(gEl.dataset.perfIdx);
+    const item = recentSlice[idx];
+    gEl.addEventListener("mouseenter", () => {
+      pop.querySelectorAll(".perf-bar-hit.hovered").forEach((h) => h.classList.remove("hovered"));
+      gEl.classList.add("hovered");
+      if (readoutEl) readoutEl.innerHTML = formatPerfHoverHtml(perfActiveTab, item);
+    });
+  });
+}
+
+async function loadPerfSnapshot() {
+  perfLoading = true;
+  if (perfPopoverOpen) renderPerfPopover();
+  try {
+    perfSnapshot = await sdk.perf.get();
+    if (perfSnapshot?.summary) {
+      perfSummary = perfSnapshot.summary;
+    }
+  } catch (err) {
+    console.error("[KVLink Studio] perf fetch error:", err);
+  } finally {
+    perfLoading = false;
+    renderPerfPill();
+    if (perfPopoverOpen) renderPerfPopover();
+  }
+}
+
+function handlePerfSampleEvent(d) {
+  if (!d) return;
+  if (d.summary) {
+    perfSummary = d.summary;
+    renderPerfPill(perfSummary);
+  }
+  if (d.cleared) {
+    perfSnapshot = {
+      summary: d.summary || perfSummary || {},
+      series: { kvlink: [], indexing: [], decode: [], dma: [] },
+      recent: [],
+    };
+    if (perfPopoverOpen) renderPerfPopover();
+    return;
+  }
+  if (perfSnapshot) {
+    if (d.summary) perfSnapshot.summary = d.summary;
+    if (d.sample && d.category && perfSnapshot.series?.[d.category]) {
+      const arr = perfSnapshot.series[d.category];
+      arr.push(d.sample);
+      if (arr.length > 120) arr.splice(0, arr.length - 120);
+      perfSnapshot.recent = [...(perfSnapshot.recent || []), d.sample].slice(-30);
+    }
+    if (perfPopoverOpen) renderPerfPopover();
+  }
 }
 
 function updateLoopPill(loop) {
@@ -854,6 +1394,14 @@ function renderShell(st) {
   renderContextRibbon(st);
   renderApprovalsChrome(st);
   renderChatHistory(st);
+  if (st.perfSummary) {
+    perfSummary = st.perfSummary;
+    renderPerfPill(perfSummary);
+    if (perfPopoverOpen && perfSnapshot) {
+      perfSnapshot.summary = st.perfSummary;
+      renderPerfPopover();
+    }
+  }
 }
 
 function wireEvents() {
@@ -893,6 +1441,33 @@ function wireEvents() {
   $("#skin-select")?.addEventListener("change", async (ev) => {
     await sdk.skins.switchTo(ev.target.value);
     await sdk.refreshState();
+  });
+
+  // 4-Theme Color Selector (persisted in localStorage, default "sage-light")
+  const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "manila"]);
+  const themeSelect = $("#theme-select");
+  const applyStudioTheme = (rawTheme, { persist = true, broadcast = true } = {}) => {
+    const theme = VALID_THEMES.has(rawTheme) ? rawTheme : "sage-light";
+    document.documentElement.dataset.theme = theme;
+    if (themeSelect && themeSelect.value !== theme) {
+      themeSelect.value = theme;
+    }
+    if (persist) {
+      try {
+        localStorage.setItem("kvlink-studio-theme", theme);
+      } catch {
+        // Ignore storage errors in private/restricted contexts
+      }
+    }
+    renderPerfPill();
+    if (perfPopoverOpen) renderPerfPopover();
+    if (broadcast) {
+      sdk.ui.emitLocal("theme_changed", { theme });
+    }
+  };
+  applyStudioTheme(document.documentElement.dataset.theme || "sage-light", { persist: false, broadcast: false });
+  themeSelect?.addEventListener("change", (ev) => {
+    applyStudioTheme(ev.target.value, { persist: true, broadcast: true });
   });
 
   const dpoSlider = $("#dpo-scale-slider");
@@ -1009,6 +1584,37 @@ function wireEvents() {
   sdk.onEvent("ttl_evicted", (d) => {
     showBreadcrumb(`TTL auto-paged ${(d.evicted_ids || []).length} ephemeral T3 brick(s) to Vault`);
   });
+
+  // Topbar Performance Monitor Pill + Popover toggle & outside/Escape close
+  $("#perf-meter-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    perfPopoverOpen = !perfPopoverOpen;
+    renderPerfPill();
+    if (perfPopoverOpen) {
+      renderPerfPopover();
+      loadPerfSnapshot();
+    } else {
+      renderPerfPopover();
+    }
+  });
+
+  document.addEventListener("click", (ev) => {
+    if (!perfPopoverOpen) return;
+    if (ev.target.closest(".perf-anchor")) return;
+    perfPopoverOpen = false;
+    renderPerfPill();
+    renderPerfPopover();
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && perfPopoverOpen) {
+      perfPopoverOpen = false;
+      renderPerfPill();
+      renderPerfPopover();
+    }
+  });
+
+  sdk.onEvent("perf_sample", handlePerfSampleEvent);
 }
 
 async function boot() {

@@ -2,7 +2,7 @@
 
 **Virtual-memory KV-cache linking, in-place patching, and modular context composition for long-context LLMs.**
 
-[Technical Report](https://matlowai.github.io/KVLink/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Cross-Backend Contract](docs/CROSS_BACKEND_CONTRACT.md) · [Scoreboard](docs/SCOREBOARD.md) · [Spatial Lens UI](tools/spatial_lens/)
+[Technical Report](https://matlowai.github.io/KVLink/) · [KVLink Studio](studio/) · [Studio RFC v0.3](docs/KVLINK_STUDIO_RFC.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Cross-Backend Contract](docs/CROSS_BACKEND_CONTRACT.md) · [Scoreboard](docs/SCOREBOARD.md) · [Spatial Lens UI](tools/spatial_lens/)
 
 ---
 
@@ -28,33 +28,43 @@ Standard LLM serving engines treat the KV cache as an immutable, append-only tap
 
 ---
 
-## Interactive Live Demo: KVLink Spatial Lens
+## Interactive Live Workspace: KVLink Studio
 
-[`tools/spatial_lens/`](tools/spatial_lens/) is an interactive browser workspace connected directly to a live Blackwell GPU 0 backend (`WARMIND-Qwen4-35B-A3B` on Helios `:8010`). Every screenshot below was captured against real GPU memory and live inference (`max_tokens = 65,536`, official Qwen4 Thinking sampling).
+[`kvlink/studio/`](kvlink/studio/) + [`studio/`](studio/) is a pluggable virtual-memory AI workspace (4 built-in themes defaulting to **Sage Light**, plus **Evergreen Dark**, **Midnight**, and **Manila Paper**) connected directly to a live Blackwell GPU 0 backend (`WARMIND-Qwen4-35B-A3B` on Helios `:8010`, `max_tokens = 65,536`, official Qwen4 Thinking sampling).
 
-### 1. Spatial Workspace: Active GPU Bus vs. Archived Vault
+### 1. 3-Pane Sage Light Workspace: VS Code File Tree, Live GPU Chat & Code Editor
 
-Only bricks snapped onto the foreground rail are active in GPU attention; unmounted files and archived episodes sit in the Vault at zero active token cost until mounted.
+Mount or evict any file straight from the collapsible folder tree (`+` / `T1` badge), inspect live thinking/loop telemetry (`H20` + `5.25 KiB` `p_loop`), and edit files with instant `Ctrl+S` Hot `T2` GPU patching.
 
-![KVLink Spatial Lens 3D Silicon Bench Workspace](docs/assets/spatial_lens_workspace.png)
+![KVLink Studio Sage Light 3-Pane Workspace with VS Code folder tree, live 563.6 tok/s GPU chat, and ecs.py editor](docs/assets/studio_sage_workspace.png)
 
-### 2. Text-to-KV-Block Selection (Real `64`-Token FP8 Pages)
+### 2. 3-Tier Memory Telemetry, KQL Context Query Engine & `64`-Token GPU Page Explorer
 
-Opening **Block Explorer** beside the live chat pane maps every mounted brick to its exact `64`-token GPU KV pages (`P0..P44`, `0.664 MiB/page`). Highlighting text inside a middle brick (`squirrels_tangent.kvb`, Slots 4–6: `Mice → Squirrels → Raccoons`) lights up its exact GPU pages (`P27..P29`) for surgical text excision or full brick eviction.
+Inspect live `[measured]` **GPU 0 VRAM**, **Host DDR5 + Helios Cgroup (`14 GiB` safety floor)**, and **`/mnt/weights` NVMe + 24h TBW** bars with hover tooltips, query all indexed benchmark receipts & cached bricks via sub-millisecond **KQL** (`Mount` / `Slice` sub-docs / `→RAM` DMA offload), and click any `64`-token GPU page (`P15`) to inspect exact lines or surgically excise it.
 
-![Text-to-KV-Block Selection lighting up GPU pages P27..P29](docs/assets/spatial_lens_block_highlight.png)
+![KVLink Studio 3-Tier Memory Telemetry, KQL Context Query Engine, and 64-Token GPU Page Explorer](docs/assets/studio_sage_kv_inspector.png)
 
-### 3. Mid-Bus Replacement & Live Grounded Verification
+### 3. Live Topbar Performance Telemetry (`KVLink M tok/s` · `Indexing` · `Decode` · `DMA`)
 
-Excising `squirrels_tangent.kvb` (`POST /v1/kv/evict`) and splicing `rabbits_garden_chat.kvb` directly into Slot 5 (`P27..P30`, `0.43 ms` mount) shifts downstream `raccoons_compost_chat.kvb` (`P31..P34`) and `query.py` (`P35..P39`) via RoPE. Querying `WARMIND` immediately in the left pane (`394.8 tok/s`, `TTFT 38.4 ms`) verifies: **Mice (before)** intact, **Squirrels (excised)** `NOT IN CONTEXT` (`0` ghosts), **Rabbits (spliced middle)** accurate, and **Raccoons (after RoPE shift)** intact.
+Click the topbar sparkline pill anytime to inspect separate-scale task history graphs for **KVLink linking (`M t/s`)**, **cold brick indexing (`k t/s`)**, **per-turn & aggregate decode (`t/s`)**, **in-flight requests**, and **PCIe DMA offload throughput (`MB/s`)**.
 
-![Mid-bus replacement of Squirrels with Rabbits verified live in adjacent chat](docs/assets/spatial_lens_midbus_swap.png)
+![KVLink Studio Topbar Live Performance Telemetry popover showing KVLink, Indexing, Decode, and DMA history](docs/assets/studio_sage_perf_meter.png)
 
-### 4. Physical `96 GiB` Blackwell GPU VRAM Block Map
+---
 
-Live telemetry combining `nvidia-smi`, on-disk safetensors weight sizes (`20.05 GiB` resident in VRAM, `19.07 GiB` Engram PLE in host RAM), and Prometheus KV page gauges (`109,888 × 64`-token pages = `71.26 GiB`), comparing **KVLink Modular blocks** (`40` pages) against **Classic Append-Only blocks** (`49` pages, `9` stuck squirrel pages that classic chat leaks even after being told to forget them).
+## Interactive 3D Lab: KVLink Spatial Lens
 
-![Physical 96 GiB Blackwell GPU VRAM Block Graph comparing New-Way KVLink vs Old-Way Append-Only](docs/assets/spatial_lens_vram_map.png)
+[`tools/spatial_lens/`](tools/spatial_lens/) provides a focused 3D/2D silicon bench demo for guided mid-bus surgery (`Mice → Squirrels → Raccoons` → live swap to `Rabbits` in `0.43 ms` with `0` ghosts) and side-by-side Append-Only vs. KVLink VRAM comparison.
+
+<details>
+<summary>View Spatial Lens 3D Bench &amp; Mid-Bus Swap Screenshots (4 captures)</summary>
+
+1. **Spatial Workspace:** ![KVLink Spatial Lens 3D Silicon Bench Workspace](docs/assets/spatial_lens_workspace.png)
+2. **Text-to-KV-Block Highlight (`P27..P29`):** ![Text-to-KV-Block Selection lighting up GPU pages P27..P29](docs/assets/spatial_lens_block_highlight.png)
+3. **Mid-Bus Swap (`Squirrels → Rabbits`, `0.43 ms`, `0` ghosts):** ![Mid-bus replacement of Squirrels with Rabbits verified live in adjacent chat](docs/assets/spatial_lens_midbus_swap.png)
+4. **Physical `96 GiB` VRAM Comparison (KVLink vs. Append-Only):** ![Physical 96 GiB Blackwell GPU VRAM Block Graph comparing New-Way KVLink vs Old-Way Append-Only](docs/assets/spatial_lens_vram_map.png)
+
+</details>
 
 ---
 

@@ -177,6 +177,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.adapter.vram_map())
             return
 
+        if path == "/api/studio/perf":
+            self.send_json(200, self.kernel.get_perf_snapshot())
+            return
+
         if path == "/api/studio/skins":
             self.send_json(200, {"active": self.kernel.active_skin_id, "skins": self.kernel.discover_skins()})
             return
@@ -548,6 +552,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/undo":
             res = self.kernel.undo_event(event_id=body.get("event_id"))
             self.send_json(200, res)
+            return
+
+        if path == "/api/studio/perf/clear":
+            self.send_json(200, self.kernel.clear_perf())
             return
 
         if path == "/api/studio/skin":

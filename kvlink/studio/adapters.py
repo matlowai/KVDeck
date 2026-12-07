@@ -746,31 +746,43 @@ class HeliosAdapter:
         if tgt == "nvme" and not immutable:
             raise ValueError("NVMe offload strictly requires immutable=True (TBW guardrail policy)")
         eff_immutable = True if tgt == "nvme" else bool(immutable)
+        t0 = time.perf_counter()
         st, res = self._post(
             "/v1/kv/offload",
             {"brick_ids": list(brick_ids), "target": tgt, "immutable": eff_immutable},
             timeout=60,
         )
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if st == 404:
             with self._cache_lock:
                 self._supports_kv_offload = False
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
-            return {"ok": False, "status": 404, "supported": False, "error": self._offload_status_reason}
+            return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
         if st == 200 and tgt == "nvme":
             written = int(res.get("bytes_written") or res.get("disk_bytes") or 0)
             if written > 0:
                 self._tbw_tracker.record_write(written)
-        return {"ok": st == 200, "status": st, "supported": True, "target": tgt, "immutable": eff_immutable, "result": res}
+        return {
+            "ok": st == 200,
+            "status": st,
+            "supported": True,
+            "target": tgt,
+            "immutable": eff_immutable,
+            "elapsed_ms": wall_ms,
+            "result": res,
+        }
 
     def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]:
         """Call Helios M2 `POST /v1/kv/reload` to pull offloaded bricks back into GPU VRAM."""
+        t0 = time.perf_counter()
         st, res = self._post("/v1/kv/reload", {"brick_ids": list(brick_ids)}, timeout=60)
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if st == 404:
             with self._cache_lock:
                 self._supports_kv_offload = False
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
-            return {"ok": False, "status": 404, "supported": False, "error": self._offload_status_reason}
-        return {"ok": st == 200, "status": st, "supported": True, "result": res}
+            return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
+        return {"ok": st == 200, "status": st, "supported": True, "elapsed_ms": wall_ms, "result": res}
 
     def metrics(self) -> dict[str, Any]:
         wanted = {
@@ -994,11 +1006,17 @@ class HeliosAdapter:
         host_ram["helios_host_cache_mib"] = host_cache_mib
         host_ram["segments"] = host_ram_segments
 
-        # Bar 3: /mnt/weights NVMe & Rolling 24h TBW Guardrail
+        # Bar 3: /mnt/weights NVMe & Rolling 24h TBW Guardrail (Hard SSD=OFF Optane-Ready support)
         nvme = _read_nvme_disk_usage(self.nvme_root, fallback_root=Path.cwd())
+        nvme_enabled = False
+        if isinstance(bricks_data, dict):
+            nvme_enabled = bool(bricks_data.get("nvme_enabled", True))
+            if bricks_data.get("tbw_24h_cap_bytes") == 0:
+                nvme_enabled = False
         if isinstance(bricks_data, dict) and bricks_data.get("tbw_24h_bytes") is not None:
             tbw_bytes = int(bricks_data["tbw_24h_bytes"])
-            tbw_cap = int(bricks_data.get("tbw_24h_cap_bytes") or DEFAULT_TBW_24H_CAP_BYTES)
+            raw_cap = bricks_data.get("tbw_24h_cap_bytes")
+            tbw_cap = int(raw_cap) if raw_cap is not None else DEFAULT_TBW_24H_CAP_BYTES
             tbw_prov = "measured"
         else:
             tbw_bytes = self._tbw_tracker.total_24h_bytes()
@@ -1010,13 +1028,19 @@ class HeliosAdapter:
         nvme["tbw_24h_cap_gb"] = round(tbw_cap / (1024.0 ** 3), 1)
         nvme["tbw_provenance"] = tbw_prov
         nvme["immutable_only_policy"] = True
+        nvme["nvme_enabled"] = bool(self._supports_kv_offload and nvme_enabled)
 
         offload_caps = {
             "ram_warm_supported": self._supports_kv_offload,
-            "nvme_cold_supported": self._supports_kv_offload,
+            "nvme_cold_supported": bool(self._supports_kv_offload and nvme_enabled),
+            "nvme_optane_ready": bool(self._supports_kv_offload and not nvme_enabled),
             "supports_kv_bricks_list": self._supports_kv_bricks_list,
             "supports_kv_offload": self._supports_kv_offload,
-            "reason": self._offload_status_reason,
+            "reason": (
+                "VRAM <-> Host RAM live · NVMe Offload Disabled (Optane-Ready)"
+                if (self._supports_kv_offload and not nvme_enabled)
+                else self._offload_status_reason
+            ),
         }
 
         return {
@@ -1078,6 +1102,7 @@ class HeliosAdapter:
         primer_text: Optional[str] = None,
         model_id: str = "",
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
         eff_model = model_id or self._last_model_id or "default"
         m_hash = sha12(eff_model)[:6]
         p_hash = "root" if not primer_text else sha12(primer_text)
@@ -1089,7 +1114,7 @@ class HeliosAdapter:
         with self._cache_lock:
             cached = self._extracted_cache.get(cache_key)
             if cached:
-                return {**cached, "cached": True}
+                return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
 
         payload: dict[str, Any] = {
             "brick_id": helios_bid,
@@ -1101,6 +1126,7 @@ class HeliosAdapter:
             payload["primer_text"] = primer_text
 
         st, res = self._post("/v1/kv/extract", payload, timeout=180)
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if st != 200:
             raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
 
@@ -1134,6 +1160,7 @@ class HeliosAdapter:
             "tokens_provenance": tokens_prov,
             "pages_provenance": pages_prov,
             "extract_ms": float(res.get("extract_ms", 0.0)),
+            "wall_ms": wall_ms,
             "body_sha": b_hash,
             "primer_sha": p_hash,
             "model_id": eff_model,
@@ -1153,8 +1180,10 @@ class HeliosAdapter:
         model_id: str = "",
     ) -> dict[str, Any]:
         """CoW replace: evict stale revisions for `brick_id` cleanly, then extract fresh revision."""
+        t0 = time.perf_counter()
         self.evict_brick(brick_id)
-        return self.extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+        out = self.extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+        return {**out, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3), "kind": "patch"}
 
     def mount_bus(
         self,
@@ -1162,6 +1191,7 @@ class HeliosAdapter:
         compose_mode: str = "naive_last",
         gamma: float = 0.65,
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
         st, rm = self._post(
             "/v1/kv/mount",
             {
@@ -1172,6 +1202,7 @@ class HeliosAdapter:
             },
             timeout=60,
         )
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if st != 200:
             raise RuntimeError(f"Helios /v1/kv/mount failed ({st}): {rm}")
         total_tokens = int(rm.get("total_tokens", 0))
@@ -1187,9 +1218,14 @@ class HeliosAdapter:
         return {
             "checkpoint_id": rm["checkpoint_id"],
             "compose_ms": float(rm.get("compose_ms", 0.0)),
+            "wall_ms": wall_ms,
             "total_tokens": total_tokens,
             "total_pages": total_pages,
         }
+
+    def reset_last_alloc(self) -> None:
+        with self._cache_lock:
+            self._last_alloc = {"tokens": 0, "pages": 0, "brick_ids": []}
 
     def invalidate_cache_ids(self, helios_ids: list[str]) -> None:
         with self._cache_lock:
@@ -1535,6 +1571,7 @@ class OpenAIFallbackAdapter:
         primer_text: Optional[str] = None,
         model_id: str = "",
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
         eff_model = model_id or self.default_model
         b_hash = sha12(body_text)
         m_hash = sha12(eff_model)[:6]
@@ -1552,6 +1589,7 @@ class OpenAIFallbackAdapter:
                 "tokens_provenance": "fallback",
                 "pages_provenance": "derived",
                 "extract_ms": 0.1,
+                "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                 "body_sha": b_hash,
                 "primer_sha": p_hash,
                 "model_id": eff_model,
@@ -1570,8 +1608,10 @@ class OpenAIFallbackAdapter:
         primer_text: Optional[str] = None,
         model_id: str = "",
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
         self.evict_brick(brick_id)
-        return self.extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+        out = self.extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+        return {**out, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3), "kind": "patch"}
 
     def mount_bus(
         self,
@@ -1579,6 +1619,7 @@ class OpenAIFallbackAdapter:
         compose_mode: str = "naive_last",
         gamma: float = 0.65,
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
         ckpt = f"oai_ckpt_{sha12('|'.join(brick_ids))}"
         with self._lock:
             self._checkpoints[ckpt] = list(brick_ids)
@@ -1587,6 +1628,7 @@ class OpenAIFallbackAdapter:
         return {
             "checkpoint_id": ckpt,
             "compose_ms": 0.05,
+            "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
             "total_tokens": total_tokens_val(total_toks),
             "total_pages": total_pages,
         }

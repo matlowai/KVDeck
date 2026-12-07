@@ -22,7 +22,72 @@ function escHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-function renderMarkdownToHtml(md) {
+const PREVIEW_THEME_PALETTES = {
+  "sage-light": {
+    bg: "#eef5f0",
+    surface: "#ffffff",
+    codeBg: "#e4efe8",
+    inlineCodeBg: "rgba(15, 35, 28, 0.08)",
+    border: "#cfe0d6",
+    text: "#0f231c",
+    heading: "#0f231c",
+    dim: "#264037",
+    muted: "#4b685e",
+    accent: "#1d7a5c",
+    quoteBg: "rgba(29, 122, 92, 0.09)",
+    rowStripe: "rgba(15, 35, 28, 0.03)",
+  },
+  manila: {
+    bg: "#f5efe4",
+    surface: "#fffdf7",
+    codeBg: "#ede4d3",
+    inlineCodeBg: "rgba(28, 23, 18, 0.08)",
+    border: "#dfd2bc",
+    text: "#1c1712",
+    heading: "#1c1712",
+    dim: "#3d3328",
+    muted: "#6e6153",
+    accent: "#b45309",
+    quoteBg: "rgba(180, 83, 9, 0.09)",
+    rowStripe: "rgba(28, 23, 18, 0.03)",
+  },
+  "evergreen-dark": {
+    bg: "#0b1411",
+    surface: "#111e19",
+    codeBg: "#172822",
+    inlineCodeBg: "rgba(110, 224, 180, 0.14)",
+    border: "#233a32",
+    text: "#ebf5f0",
+    heading: "#ebf5f0",
+    dim: "#c5dad1",
+    muted: "#8aa89c",
+    accent: "#6ee0b4",
+    quoteBg: "rgba(110, 224, 180, 0.1)",
+    rowStripe: "rgba(255, 255, 255, 0.025)",
+  },
+  midnight: {
+    bg: "#0d1117",
+    surface: "#161b22",
+    codeBg: "#161b22",
+    inlineCodeBg: "rgba(110, 118, 129, 0.28)",
+    border: "#30363d",
+    text: "#e6edf3",
+    heading: "#f0f6fc",
+    dim: "#c9d1d9",
+    muted: "#8b949e",
+    accent: "#58a6ff",
+    quoteBg: "rgba(56, 189, 248, 0.08)",
+    rowStripe: "rgba(255, 255, 255, 0.02)",
+  },
+};
+
+function getCurrentStudioTheme() {
+  if (typeof document === "undefined") return "sage-light";
+  return document.documentElement?.dataset?.theme || "sage-light";
+}
+
+function renderMarkdownToHtml(md, theme = getCurrentStudioTheme()) {
+  const pal = PREVIEW_THEME_PALETTES[theme] || PREVIEW_THEME_PALETTES["sage-light"];
   const lines = String(md || "").split("\n");
   const out = [];
   let inCode = false;
@@ -133,19 +198,19 @@ function renderMarkdownToHtml(md) {
   if (inCode) out.push("</code></pre>");
 
   return `<!DOCTYPE html><html><head><meta charset="utf-8">${PREVIEW_CSP_META}<style>
-    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:18px 24px;background:#0d1117;color:#e6edf3;line-height:1.62;max-width:900px;margin:0 auto;}
-    a{color:#58a6ff;text-decoration:none;} a:hover{text-decoration:underline;}
-    pre{background:#161b22;color:#e6edf3;padding:12px 14px;border-radius:8px;border:1px solid #30363d;overflow:auto;}
-    code{font-family:ui-monospace,Menlo,monospace;background:rgba(110,118,129,0.28);color:#f0f6fc;padding:1px 5px;border-radius:4px;font-size:0.88em;}
-    pre code{background:transparent;padding:0;}
-    h1,h2,h3{border-bottom:1px solid #21262d;padding-bottom:6px;color:#f0f6fc;}
-    hr{border:none;border-top:1px solid #30363d;margin:18px 0;}
-    blockquote{margin:10px 0;padding:6px 14px;border-left:3px solid #38bdf8;background:rgba(56,189,248,0.08);color:#c9d1d9;border-radius:0 6px 6px 0;}
-    table{width:100%;border-collapse:collapse;margin:14px 0;font-size:0.9em;}
-    th,td{border:1px solid #30363d;padding:6px 10px;text-align:left;}
-    th{background:#161b22;color:#f0f6fc;font-weight:600;}
-    tr:nth-child(even) td{background:rgba(255,255,255,0.02);}
-    .md-img-pill{display:inline-block;padding:2px 8px;border-radius:999px;background:#161b22;border:1px solid #30363d;color:#8b949e;font-size:0.84em;}
+    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:18px 24px;background:${pal.bg};color:${pal.text};line-height:1.62;max-width:900px;margin:0 auto;}
+    a{color:${pal.accent};text-decoration:none;} a:hover{text-decoration:underline;}
+    pre{background:${pal.codeBg};color:${pal.text};padding:12px 14px;border-radius:8px;border:1px solid ${pal.border};overflow:auto;}
+    code{font-family:ui-monospace,Menlo,monospace;background:${pal.inlineCodeBg};color:${pal.heading};padding:1px 5px;border-radius:4px;font-size:0.88em;}
+    pre code{background:transparent;padding:0;color:${pal.text};}
+    h1,h2,h3{border-bottom:1px solid ${pal.border};padding-bottom:6px;color:${pal.heading};}
+    hr{border:none;border-top:1px solid ${pal.border};margin:18px 0;}
+    blockquote{margin:10px 0;padding:6px 14px;border-left:3px solid ${pal.accent};background:${pal.quoteBg};color:${pal.dim};border-radius:0 6px 6px 0;}
+    table{width:100%;border-collapse:collapse;margin:14px 0;font-size:0.9em;background:${pal.surface};}
+    th,td{border:1px solid ${pal.border};padding:6px 10px;text-align:left;color:${pal.text};}
+    th{background:${pal.codeBg};color:${pal.heading};font-weight:600;}
+    tr:nth-child(even) td{background:${pal.rowStripe};}
+    .md-img-pill{display:inline-block;padding:2px 8px;border-radius:999px;background:${pal.surface};border:1px solid ${pal.border};color:${pal.muted};font-size:0.84em;}
   </style></head><body>${out.join("\n")}</body></html>`;
 }
 
@@ -418,6 +483,7 @@ export async function mount(sdk, container, ctx) {
 
   function refreshPreview() {
     const titleEl = container.querySelector("#preview-title");
+    const theme = getCurrentStudioTheme();
     if (customPreviewHtml !== null) {
       titleEl.textContent = "Custom HTML Preview (WebMCP / Live)";
       previewFrame.srcdoc = wrapHtmlPreview(customPreviewHtml);
@@ -425,7 +491,7 @@ export async function mount(sdk, container, ctx) {
     }
     if (!currentFile) {
       titleEl.textContent = "Live Preview — open an .html or .md file";
-      previewFrame.srcdoc = renderMarkdownToHtml("# KVLink Studio Live Preview\nOpen any `.html` or `.md` file in the editor, or click **HTML Demo** to render live interactive UI right beside the chat.");
+      previewFrame.srcdoc = renderMarkdownToHtml("# KVLink Studio Live Preview\nOpen any `.html` or `.md` file in the editor, or click **HTML Demo** to render live interactive UI right beside the chat.", theme);
       return;
     }
     const ext = (currentFile.path.split(".").pop() || "").toLowerCase();
@@ -433,7 +499,7 @@ export async function mount(sdk, container, ctx) {
     if (ext === "html" || ext === "htm" || ext === "svg") {
       previewFrame.srcdoc = wrapHtmlPreview(textarea.value);
     } else {
-      previewFrame.srcdoc = renderMarkdownToHtml(textarea.value);
+      previewFrame.srcdoc = renderMarkdownToHtml(textarea.value, theme);
     }
   }
 
@@ -640,16 +706,23 @@ export async function mount(sdk, container, ctx) {
       </table>
     `;
 
+    const refreshKqlAfterAction = async () => {
+      await sdk.refreshState();
+      if (kqlMode === "query" && lastKqlQuery) {
+        await runKqlQuery(lastKqlQuery);
+      }
+    };
+
     host.querySelectorAll("[data-kql-mount-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await sdk.kv.applyIds({ action: "mount", ids: [btn.dataset.kqlMountId], tier: "T1" });
-        await sdk.refreshState();
+        await refreshKqlAfterAction();
       });
     });
     host.querySelectorAll("[data-kql-evict]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await sdk.kv.applyIds({ action: "evict", ids: [btn.dataset.kqlEvict] });
-        await sdk.refreshState();
+        await refreshKqlAfterAction();
       });
     });
     host.querySelectorAll("[data-kql-subdoc]").forEach((btn) => {
@@ -657,25 +730,25 @@ export async function mount(sdk, container, ctx) {
         const sliceKey = window.prompt(`Slice/task key inside ${btn.dataset.kqlSubdoc} (e.g. django-17087 or summary):`);
         if (!sliceKey) return;
         await sdk.kv.mountSubdoc({ path: btn.dataset.kqlSubdoc, sliceKey, tier: "T1" });
-        await sdk.refreshState();
+        await refreshKqlAfterAction();
       });
     });
     host.querySelectorAll("[data-kql-offload-ram]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await sdk.kv.applyIds({ action: "offload", ids: [btn.dataset.kqlOffloadRam], target: "ram", immutable: true });
-        await sdk.refreshState();
+        await refreshKqlAfterAction();
       });
     });
     host.querySelectorAll("[data-kql-offload-nvme]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await sdk.kv.applyIds({ action: "offload", ids: [btn.dataset.kqlOffloadNvme], target: "nvme", immutable: true });
-        await sdk.refreshState();
+        await refreshKqlAfterAction();
       });
     });
     host.querySelectorAll("[data-kql-reload]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await sdk.kv.applyIds({ action: "reload", ids: [btn.dataset.kqlReload] });
-        await sdk.refreshState();
+        await refreshKqlAfterAction();
       });
     });
   }
@@ -866,7 +939,11 @@ export async function mount(sdk, container, ctx) {
         <div class="offload-status-row">
           <span class="muted-label">24h TBW: <strong>${nvme.tbw_24h_gb ?? 0} / ${nvme.tbw_24h_cap_gb ?? 20} GB</strong> ${provBadge(nvme.tbw_provenance)} · immutable-only spill</span>
           <span class="badge ${offloadCaps.supports_kv_offload ? "badge-emerald" : "badge-warn"}" title="${escHtml(offloadCaps.reason || "")}">
-            ${offloadCaps.supports_kv_offload ? "✓ RAM_WARM / NVME_COLD Ready" : "⏳ RAM_WARM / NVME_COLD awaits Helios brick export API"}
+            ${
+              offloadCaps.supports_kv_offload
+                ? (offloadCaps.nvme_cold_supported ? "✓ RAM_WARM / NVME_COLD Ready" : "✓ VRAM↔RAM Ready · NVMe Offload Disabled (Optane-Ready)")
+                : "⏳ RAM_WARM / NVME_COLD awaits Helios brick export API"
+            }
           </span>
         </div>
       </div>
@@ -1046,10 +1123,12 @@ export async function mount(sdk, container, ctx) {
     refreshPreview();
   });
   container.querySelector("#preview-btn-demo").addEventListener("click", () => {
-    customPreviewHtml = `<div style="font-family:sans-serif;padding:24px;background:#0f172a;color:#e2e8f0;min-height:100vh;">
-      <h2 style="color:#34d399;margin-top:0;">KVLink Studio Live Sandboxed Preview</h2>
-      <p>HTML, CSS, and interactive JS run inside a CSP-sandboxed iframe with zero access to <code>X-Studio-Human-Token</code> or remote beacons.</p>
-      <button id="demo-btn" style="padding:8px 14px;border-radius:6px;border:none;background:#38bdf8;color:#0b0e14;font-weight:600;cursor:pointer;">Test Interactive Counter: 0</button>
+    const pal = PREVIEW_THEME_PALETTES[getCurrentStudioTheme()] || PREVIEW_THEME_PALETTES["sage-light"];
+    const btnInk = getCurrentStudioTheme() === "sage-light" || getCurrentStudioTheme() === "manila" ? "#ffffff" : "#061826";
+    customPreviewHtml = `<div style="font-family:sans-serif;padding:24px;background:${pal.bg};color:${pal.text};min-height:100vh;">
+      <h2 style="color:${pal.accent};margin-top:0;">KVLink Studio Live Sandboxed Preview</h2>
+      <p>HTML, CSS, and interactive JS run inside a CSP-sandboxed iframe with zero access to <code style="background:${pal.inlineCodeBg};padding:2px 5px;border-radius:4px;">X-Studio-Human-Token</code> or remote beacons.</p>
+      <button id="demo-btn" style="padding:8px 14px;border-radius:6px;border:none;background:${pal.accent};color:${btnInk};font-weight:600;cursor:pointer;">Test Interactive Counter: 0</button>
       <script>let c=0;document.getElementById('demo-btn').onclick=function(){this.textContent='Test Interactive Counter: '+(++c);};<\/script>
     </div>`;
     refreshPreview();
@@ -1183,6 +1262,9 @@ export async function mount(sdk, container, ctx) {
   );
 
   const unsubTab = sdk.ui.onLocal("tab_changed", ({ tabId }) => switchPanel(tabId));
+  const unsubTheme = sdk.ui.onLocal("theme_changed", () => {
+    if (activeTab === "preview") refreshPreview();
+  });
   const unsubOpen = sdk.ui.onLocal("open_file", ({ path }) => {
     sdk.ui.openTab("editor");
     openFile(path);
@@ -1201,6 +1283,7 @@ export async function mount(sdk, container, ctx) {
       closeCtxMenu();
       document.removeEventListener("click", onDocClick);
       unsubTab();
+      unsubTheme();
       unsubOpen();
       unsubState();
     },
