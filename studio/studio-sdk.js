@@ -300,6 +300,11 @@ export function createStudioSDK() {
         apiFetch("/api/studio/graph", { method: "POST", body: { action: "upsert_entity", entity } }),
       addEdge: (from, to, rel, order = null) =>
         apiFetch("/api/studio/graph", { method: "POST", body: { action: "add_edge", from, to, rel, order } }),
+      reorder: (parentId, orderedChildIds, rel = "contains") =>
+        apiFetch("/api/studio/graph/reorder", {
+          method: "POST",
+          body: { parent_id: parentId, ordered_child_ids: orderedChildIds, rel },
+        }),
     },
 
     guardrails: {

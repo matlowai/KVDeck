@@ -13,8 +13,11 @@ export interface SkinManifest {
   version: string;
   isolation: "module" | "iframe";
   description: string;
+  entry?: string;
+  styles?: string;
   webmcp_namespace?: string;
   webmcp_namespaces?: string[];
+  recommended_lens?: string;
   iframe_entry?: string;
   entity_kinds?: string[];
   slots: {
@@ -145,6 +148,11 @@ export interface KVStudioSDK {
     get(): Promise<Record<string, unknown>>;
     upsertEntity(entity: Record<string, unknown>): Promise<Record<string, unknown>>;
     addEdge(from: string, to: string, rel: string, order?: number | null): Promise<Record<string, unknown>>;
+    reorder(parentId: string, orderedChildIds: string[], rel?: string): Promise<Record<string, unknown>>;
+  };
+  guardrails: {
+    get(): Promise<Record<string, unknown>>;
+    update(policy: Record<string, unknown>): Promise<Record<string, unknown>>;
   };
   webmcp: {
     registerTool(spec: WebMCPToolRegistration, skinId?: string | null): void;

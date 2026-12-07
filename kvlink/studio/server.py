@@ -394,10 +394,34 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 elif action == "remove_edge":
                     n = self.kernel.graph.remove_edge(str(body["from"]), str(body["to"]), body.get("rel"))
                     self.send_json(200, {"ok": True, "removed": n})
+                elif action == "reorder_contains":
+                    pid = str(body.get("parent_id") or "")
+                    cids = body.get("ordered_child_ids")
+                    if not pid or not isinstance(cids, list):
+                        self.send_json(400, {"error": "parent_id and ordered_child_ids list are required"})
+                        return
+                    res = self.kernel.reorder_graph_contains(pid, cids, rel=str(body.get("rel") or "contains"))
+                    self.send_json(200, res)
                 else:
                     self.send_json(400, {"error": f"Unknown graph action: {action}"})
             except Exception as e:
                 self.send_json(400, {"error": str(e)})
+            return
+
+        if path == "/api/studio/graph/reorder":
+            try:
+                parent_id = str(body.get("parent_id") or "")
+                ordered_child_ids = body.get("ordered_child_ids")
+                rel = str(body.get("rel") or "contains")
+                if not parent_id or not isinstance(ordered_child_ids, list):
+                    self.send_json(400, {"error": "parent_id (str) and ordered_child_ids (list) are required"})
+                    return
+                res = self.kernel.reorder_graph_contains(parent_id, ordered_child_ids, rel=rel)
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
             return
 
         if path == "/api/studio/kv/sync":

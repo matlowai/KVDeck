@@ -18,6 +18,7 @@ let mountedSkin = null;
 let loadedSkinId = null;
 let activeTabId = null;
 let activeSkinStyleEl = null;
+let unsubSkinOpenTab = null;
 
 // Live Performance Telemetry State
 let perfSummary = null;
@@ -1286,6 +1287,10 @@ async function mountSkin(skinManifest) {
     activeSkinStyleEl.remove();
     activeSkinStyleEl = null;
   }
+  if (unsubSkinOpenTab) {
+    unsubSkinOpenTab();
+    unsubSkinOpenTab = null;
+  }
   sdk.webmcp.clearSkinTools(loadedSkinId);
   loadedSkinId = skinManifest.id;
 
@@ -1310,7 +1315,7 @@ async function mountSkin(skinManifest) {
     el.addEventListener("click", () => selectTab(el.dataset.wbTab));
   });
 
-  sdk.ui.onLocal("open_tab", ({ tabId }) => {
+  unsubSkinOpenTab = sdk.ui.onLocal("open_tab", ({ tabId }) => {
     if (tabs.some((t) => t.id === tabId)) selectTab(tabId);
   });
 

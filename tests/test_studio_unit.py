@@ -1595,5 +1595,378 @@ class TestMilestone2AcceptanceGatesAndCQL(unittest.TestCase):
             srv_h.server_close()
 
 
+class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
+    """Zero-GPU tests for the built-in `scrivener` Book/Novel/Worldbuilding skin."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "book_ws"
+        self.root.mkdir()
+        (self.root / "chapters").mkdir()
+        (self.root / "lore").mkdir()
+        (self.root / "notes" / "ending_spoilers").mkdir(parents=True)
+
+        (self.root / "chapters" / "ch01.md").write_text(
+            "---\n"
+            "chapter: 1\n"
+            "pov: Elena\n"
+            "status: draft\n"
+            "location: Old Harbor\n"
+            "characters: [Elena, Marcus]\n"
+            "synopsis: Elena discovers the harbor ledger.\n"
+            "---\n\n"
+            "# Chapter 1: Harbor Mist\n\n"
+            "Fog curled around the iron pilings as Elena checked the lantern.\n",
+            encoding="utf-8",
+        )
+        (self.root / "lore" / "elena.md").write_text(
+            "---\n"
+            "status: final\n"
+            "---\n\n"
+            "# Elena Vance\n\n"
+            "Archivist of the Old Harbor lighthouse.\n",
+            encoding="utf-8",
+        )
+        (self.root / "notes" / "ending_spoilers" / "twist.md").write_text(
+            "# Ending Twist\n\n"
+            "Marcus forged the compass key ten years ago.\n",
+            encoding="utf-8",
+        )
+        (self.root / "chapters" / "epilogue_secret.md").write_text(
+            "---\n"
+            "chapter: 20\n"
+            "pov: Marcus\n"
+            "spoiler_locked: true\n"
+            "synopsis: Secret reveal in the final chapter.\n"
+            "---\n\n"
+            "# Epilogue: The Betrayal\n\n"
+            "Only Marcus knew what lay beneath the breakwater.\n",
+            encoding="utf-8",
+        )
+
+        self.audit_file = Path(self._tmp.name) / "audit.jsonl"
+        self.state_dir = Path(self._tmp.name) / "studio_state"
+        self.srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=self.root,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=self.audit_file,
+            state_dir=self.state_dir,
+        )
+        self.port = self.srv.server_address[1]
+        self.token = self.srv.kernel.guardrails.human_token
+        self._thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+        self._tmp.cleanup()
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(method, path, body=body, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        conn.close()
+        return resp.status, resp_hdrs, raw
+
+    def test_scrivener_skin_validator_discovery_and_theme_parity(self) -> None:
+        """validate_skin.py passes on scrivener, discovery marks it builtin module (book ns), and CSS has zero hardcoded colors."""
+        import importlib.util
+        import re
+
+        val_path = REPO_ROOT / "studio" / "validate_skin.py"
+        spec = importlib.util.spec_from_file_location("validate_skin_mod", val_path)
+        assert spec and spec.loader
+        val_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(val_mod)
+
+        scriv_dir = REPO_ROOT / "studio" / "skins" / "scrivener"
+        ok, errs, warns = val_mod.validate_skin_dir(scriv_dir)
+        self.assertTrue(ok, f"validate_skin failed: {errs}")
+        self.assertEqual(errs, [])
+        self.assertEqual(warns, [])
+
+        # Built-in discovery registers scrivener as trusted module skin with webmcp_namespace == "book"
+        skins = self.srv.kernel.discover_skins()
+        scriv = next((s for s in skins if s["id"] == "scrivener"), None)
+        self.assertIsNotNone(scriv)
+        self.assertEqual(scriv["name"], "Scrivener Manuscript")
+        self.assertEqual(scriv["version"], "0.2.0")
+        self.assertEqual(scriv["source"], "builtin")
+        self.assertEqual(scriv["trust_mode"], "module")
+        self.assertEqual(scriv["webmcp_namespace"], "book")
+        self.assertEqual(scriv["recommended_lens"], "book_manuscript")
+        tab_ids = [t["id"] for t in scriv["slots"]["workbench_tabs"]]
+        self.assertEqual(tab_ids, ["binder", "corkboard", "typeset", "lore"])
+
+        # Strict 4-theme parity: zero hardcoded hex/rgb/hsl colors in scrivener/styles.css
+        css_text = (scriv_dir / "styles.css").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(", css_text))
+
+        # Optional book_manuscript lens helper works without disturbing code_default
+        self.assertIn("code_default", self.srv.kernel.graph.lenses)
+        book_lens = self.srv.kernel.graph.ensure_book_manuscript_lens()
+        self.assertEqual(book_lens["id"], "book_manuscript")
+        self.assertIn("spoiler_locked", book_lens["extra_deny_tags"])
+
+    def test_scrivener_book_webmcp_routing_and_namespace_isolation(self) -> None:
+        """book.* tools route with auto/confirm tiers; scrivener trying ui.* or kv.* is strictly rejected."""
+        kernel = self.srv.kernel
+
+        reg = kernel.register_webmcp_tools(
+            "scrivener",
+            [
+                {"name": "book.open_scene", "description": "Open scene"},
+                {"name": "book.highlight_passage", "description": "Highlight passage"},
+                {"name": "book.toggle_corkboard", "description": "Switch view"},
+                {"name": "book.reorder_scenes", "description": "Reorder scenes"},
+                {"name": "ui.open_file", "description": "Illegal cross-namespace ui tool"},
+                {"name": "kv.highlight_pages", "description": "Illegal reserved kv tool"},
+                {"name": "kv.apply_ids", "description": "Illegal reserved kernel kv tool"},
+                {"name": "studio.edit_guardrails", "description": "Illegal reserved studio tool"},
+            ],
+        )
+        reg_map = {t["name"]: t["policy_tier"] for t in reg["registered"]}
+        blk_names = {b["name"] for b in reg["blocked"]}
+
+        self.assertEqual(set(reg_map.keys()), {
+            "book.open_scene",
+            "book.highlight_passage",
+            "book.toggle_corkboard",
+            "book.reorder_scenes",
+        })
+        self.assertEqual(reg_map["book.open_scene"], "auto")
+        self.assertEqual(reg_map["book.highlight_passage"], "auto")
+        self.assertEqual(reg_map["book.toggle_corkboard"], "auto")
+        self.assertEqual(reg_map["book.reorder_scenes"], "confirm")
+
+        self.assertIn("ui.open_file", blk_names)
+        self.assertIn("kv.highlight_pages", blk_names)
+        self.assertIn("kv.apply_ids", blk_names)
+        self.assertIn("studio.edit_guardrails", blk_names)
+
+        # 1. `book.open_scene` on visible scene dispatches automatically (auto tier)
+        ev_q = kernel.subscribe_events()
+
+        def _ack_open_scene() -> None:
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                try:
+                    ev_name, payload = ev_q.get(timeout=0.1)
+                except Exception:
+                    continue
+                if ev_name == "webmcp_dispatch" and payload.get("name") == "book.open_scene":
+                    kernel.submit_webmcp_result(payload["call_id"], {"ok": True, "path": payload["arguments"]["path"]}, ok=True)
+                    return
+
+        ack_t = threading.Thread(target=_ack_open_scene, daemon=True)
+        ack_t.start()
+        try:
+            res_open = kernel.dispatch_tool_call(
+                "book.open_scene",
+                {"path": "chapters/ch01.md", "mount_hot": False},
+                actor="agent",
+                webmcp_timeout_s=3.0,
+            )
+            ack_t.join(timeout=2.0)
+        finally:
+            kernel.unsubscribe_events(ev_q)
+        self.assertTrue(res_open["ok"])
+        self.assertEqual(res_open["tier"], "auto")
+        self.assertEqual(res_open["result"]["path"], "chapters/ch01.md")
+
+        # 2. `book.reorder_scenes` is confirm-gated with `(call_id, args_sha256)` binding
+        reorder_args = {"parent_id": "folder:chapters", "ordered_child_ids": ["s2", "s1"]}
+        res_conf = kernel.dispatch_tool_call(
+            "book.reorder_scenes",
+            reorder_args,
+            actor="agent",
+            wait_for_approval=False,
+        )
+        self.assertFalse(res_conf["ok"])
+        self.assertEqual(res_conf["status"], "pending_approval")
+        self.assertEqual(res_conf["tier"], "confirm")
+        apr_id = res_conf["approval_id"]
+        call_id = res_conf["call_id"]
+        sha = res_conf["args_sha256"]
+        self.assertEqual(sha, canonical_args_sha256(reorder_args))
+
+        valid_hdrs = {
+            "Host": f"127.0.0.1:{self.port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": self.token,
+        }
+        # Tampered args_sha256 rejected
+        bad = kernel.resolve_approval(
+            apr_id, True, valid_hdrs, call_id=call_id, args_sha256=canonical_args_sha256({"parent_id": "x", "ordered_child_ids": []})
+        )
+        self.assertFalse(bad["ok"])
+        # Exact (call_id, args_sha256) approved once, replay rejected
+        good = kernel.resolve_approval(apr_id, True, valid_hdrs, call_id=call_id, args_sha256=sha)
+        self.assertTrue(good["ok"])
+        self.assertEqual(good["status"], "approved")
+        replay = kernel.resolve_approval(apr_id, True, valid_hdrs, call_id=call_id, args_sha256=sha)
+        self.assertFalse(replay["ok"])
+
+    def test_graph_reorder_http_endpoint_auth_persistence_and_undo(self) -> None:
+        """POST /api/studio/graph/reorder rejects unauthenticated/forged calls (403), persists contains(order), and supports undo."""
+        graph = self.srv.kernel.graph
+        graph.upsert_entity({"id": "act1", "kind": "chapter", "title": "Act I"})
+        graph.upsert_entity({"id": "sc1", "kind": "scene", "title": "Scene 1"})
+        graph.upsert_entity({"id": "sc2", "kind": "scene", "title": "Scene 2"})
+        graph.upsert_entity({"id": "sc3", "kind": "scene", "title": "Scene 3"})
+        graph.add_edge("act1", "sc1", "contains", order=1)
+        graph.add_edge("act1", "sc2", "contains", order=2)
+        graph.add_edge("act1", "sc3", "contains", order=3)
+
+        payload = json.dumps({"parent_id": "act1", "ordered_child_ids": ["sc3", "sc1", "sc2"]}).encode("utf-8")
+
+        # 1. Missing token -> 403
+        st_noauth, _, _ = self._req(
+            "POST",
+            "/api/studio/graph/reorder",
+            body=payload,
+            headers={"Host": f"127.0.0.1:{self.port}", "Content-Type": "application/json"},
+        )
+        self.assertEqual(st_noauth, 403)
+
+        # 2. Forged token -> 403
+        st_forged, _, _ = self._req(
+            "POST",
+            "/api/studio/graph/reorder",
+            body=payload,
+            headers={
+                "Host": f"127.0.0.1:{self.port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": "forged-token",
+            },
+        )
+        self.assertEqual(st_forged, 403)
+
+        # 3. Valid human token updates contains(order) edges & persists to .kvstudio/graph.json
+        valid_hdrs = {
+            "Host": f"127.0.0.1:{self.port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": self.token,
+        }
+        st_ok, _, raw_ok = self._req("POST", "/api/studio/graph/reorder", body=payload, headers=valid_hdrs)
+        self.assertEqual(st_ok, 200)
+        res = json.loads(raw_ok)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["ordered_child_ids"], ["sc3", "sc1", "sc2"])
+        self.assertEqual(graph.get_ordered_children("act1"), ["sc3", "sc1", "sc2"])
+
+        # Persisted on disk
+        reloaded = StudioGraph(self.root)
+        self.assertEqual(reloaded.get_ordered_children("act1"), ["sc3", "sc1", "sc2"])
+
+        # 4. Undo restores exact original order [sc1, sc2, sc3]
+        st_undo, _, raw_undo = self._req("POST", "/api/studio/undo", body=b"{}", headers=valid_hdrs)
+        self.assertEqual(st_undo, 200)
+        self.assertTrue(json.loads(raw_undo)["ok"])
+        self.assertEqual(graph.get_ordered_children("act1"), ["sc1", "sc2", "sc3"])
+        reloaded2 = StudioGraph(self.root)
+        self.assertEqual(reloaded2.get_ordered_children("act1"), ["sc1", "sc2", "sc3"])
+
+    def test_spoiler_shield_noninterference_across_listing_catalog_graph_and_open_scene(self) -> None:
+        """Spoiler paths and spoiler_locked scenes remain 100% invisible to actor='agent' while valid prose indexes cleanly."""
+        kernel = self.srv.kernel
+        ch1_text = (self.root / "chapters" / "ch01.md").read_text(encoding="utf-8")
+        elena_text = (self.root / "lore" / "elena.md").read_text(encoding="utf-8")
+        epi_text = (self.root / "chapters" / "epilogue_secret.md").read_text(encoding="utf-8")
+
+        ent_ch1 = kernel.graph.ensure_file_entity("chapters/ch01.md", content=ch1_text)
+        ent_elena = kernel.graph.ensure_file_entity("lore/elena.md", content=elena_text)
+        ent_epi = kernel.graph.ensure_file_entity("chapters/epilogue_secret.md", content=epi_text)
+        ent_twist = kernel.graph.upsert_entity({
+            "id": "ent_twist_spoiler",
+            "kind": "file",
+            "title": "twist.md",
+            "uri": "file://notes/ending_spoilers/twist.md",
+            "tags": ["spoiler_locked"],
+        })
+        kernel.graph.add_edge(ent_ch1["id"], ent_elena["id"], "appears_in")
+        kernel.graph.add_edge(ent_ch1["id"], ent_twist["id"], "mentions")
+        kernel.graph.add_edge(ent_ch1["id"], ent_epi["id"], "contains", order=2)
+
+        # Verify `# Chapter 1` heading and `pov: Elena` indexed cleanly!
+        self.assertEqual(ent_ch1["meta"]["pov"], "Elena")
+        self.assertIn("# Chapter 1: Harbor Mist", ent_ch1["meta"]["headings"])
+        self.assertIn("pov:elena", ent_ch1["tags"])
+        anchor_lines = kernel.graph.indexers.build_anchor_lines("chapters/ch01.md", ch1_text)
+        self.assertIn("# Chapter 1: Harbor Mist", "\n".join(anchor_lines))
+        self.assertIn("POV: Elena", "\n".join(anchor_lines))
+
+        hdrs_get = {"Host": f"127.0.0.1:{self.port}"}
+
+        # 1. File listing hides BOTH notes/ending_spoilers/twist.md AND spoiler_locked epilogue_secret.md from agent
+        st_ls, _, raw_ls = self._req("GET", "/api/studio/files?actor=agent", headers=hdrs_get)
+        self.assertEqual(st_ls, 200)
+        listed_paths = {f["path"] for f in json.loads(raw_ls)["files"]}
+        self.assertIn("chapters/ch01.md", listed_paths)
+        self.assertIn("lore/elena.md", listed_paths)
+        self.assertNotIn("notes/ending_spoilers/twist.md", listed_paths)
+        self.assertNotIn("chapters/epilogue_secret.md", listed_paths)
+
+        # 2. HTTP /api/studio/file returns byte-identical 404 for denied path, spoiler_locked scene, and missing file
+        st_tw, _, body_tw = self._req("GET", "/api/studio/file?path=notes/ending_spoilers/twist.md&actor=agent", headers=hdrs_get)
+        st_ep, _, body_ep = self._req("GET", "/api/studio/file?path=chapters/epilogue_secret.md&actor=agent", headers=hdrs_get)
+        st_ms, _, body_ms = self._req("GET", "/api/studio/file?path=chapters/does_not_exist.md&actor=agent", headers=hdrs_get)
+        self.assertEqual(st_tw, 404)
+        self.assertEqual(st_ep, 404)
+        self.assertEqual(st_ms, 404)
+        self.assertEqual(json.loads(body_tw), json.loads(body_ms))
+        self.assertEqual(json.loads(body_ep), json.loads(body_ms))
+
+        # 3. /api/studio/graph?actor=agent hides both spoiler entities AND all edges pointing to them
+        st_gr, _, raw_gr = self._req("GET", "/api/studio/graph?actor=agent", headers=hdrs_get)
+        self.assertEqual(st_gr, 200)
+        gr = json.loads(raw_gr)
+        self.assertIn(ent_ch1["id"], gr["entities"])
+        self.assertIn(ent_elena["id"], gr["entities"])
+        self.assertNotIn(ent_twist["id"], gr["entities"])
+        self.assertNotIn(ent_epi["id"], gr["entities"])
+        gr_dump = json.dumps(gr)
+        self.assertNotIn("ending_spoilers", gr_dump)
+        self.assertNotIn("epilogue_secret", gr_dump)
+        self.assertEqual(len(gr["edges"]), 1)
+        self.assertEqual(gr["edges"][0]["rel"], "appears_in")
+
+        # 4. catalog.query hides all spoiler bricks & edges
+        q_bricks = kernel.query_catalog(kql="from:bricks")
+        q_edges = kernel.query_catalog(kql="from:edges")
+        cat_dump = json.dumps({"bricks": q_bricks, "edges": q_edges})
+        self.assertNotIn("ending_spoilers", cat_dump)
+        self.assertNotIn("epilogue_secret", cat_dump)
+        self.assertNotIn("ent_twist_spoiler", cat_dump)
+
+        # 5. book.open_scene returns identical 404 for spoiler path, spoiler_locked scene, and missing file
+        kernel.register_webmcp_tools("scrivener", [{"name": "book.open_scene", "description": "Open scene"}])
+        r_tw = kernel.dispatch_tool_call("book.open_scene", {"path": "notes/ending_spoilers/twist.md"}, actor="agent")
+        r_ep = kernel.dispatch_tool_call("book.open_scene", {"path": "chapters/epilogue_secret.md"}, actor="agent")
+        r_ms = kernel.dispatch_tool_call("book.open_scene", {"path": "chapters/does_not_exist.md"}, actor="agent")
+        for r in (r_tw, r_ep, r_ms):
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["status"], "not_found")
+            self.assertEqual(r["status_code"], 404)
+            self.assertEqual(r["error"], "File not found")
+        # Normalize out per-call UUID and verify byte-identical oracle surface
+        norm = lambda d: {k: v for k, v in d.items() if k != "call_id"}
+        self.assertEqual(norm(r_tw), norm(r_ms))
+        self.assertEqual(norm(r_ep), norm(r_ms))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

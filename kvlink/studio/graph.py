@@ -349,6 +349,29 @@ def slugify_id(prefix: str, text: str) -> str:
     return f"{prefix}_{clean or 'item'}"
 
 
+def make_book_manuscript_lens(
+    anchor_ids: Optional[Sequence[str]] = None,
+    mounted_ids: Optional[Sequence[str]] = None,
+    hot_id: Optional[str] = None,
+) -> ContextLens:
+    """Create the recommended `book_manuscript` ContextLens for Scrivener workflows."""
+    return ContextLens(
+        id="book_manuscript",
+        name="Book Manuscript (Spoiler-Safe)",
+        recommended_skin="scrivener",
+        anchor_ids=list(anchor_ids or []),
+        mounted_ids=list(mounted_ids or []),
+        hot_id=hot_id,
+        auto_mount_neighbors={
+            "enabled": True,
+            "rels": ["appears_in", "located_in", "set_in", "contains"],
+            "max_hops": 1,
+            "token_budget": 24576,
+        },
+        extra_deny_tags=["spoiler_locked"],
+    )
+
+
 class StudioGraph:
     """Persistent Layer 2 Entity/Edge graph, Context Lenses, and Ephemeral T3 manager."""
 
@@ -455,6 +478,14 @@ class StudioGraph:
         with self._lock:
             return [l.to_dict() for l in self.lenses.values()]
 
+    def ensure_book_manuscript_lens(self) -> dict[str, Any]:
+        """Create and persist the optional `book_manuscript` lens if absent, returning its dict."""
+        with self._lock:
+            existing = self.lenses.get("book_manuscript")
+            if existing:
+                return existing.to_dict()
+        return self.save_lens(make_book_manuscript_lens())
+
     # ------------------------------------------------------------------
     # Entity & Edge CRUD (including ordered `contains` edges)
     # ------------------------------------------------------------------
@@ -552,6 +583,72 @@ class StudioGraph:
         matching.sort(key=lambda e: (e.order is None, e.order if e.order is not None else 0, e.to_id))
         return [e.to_id for e in matching]
 
+    def reorder_contains(
+        self,
+        parent_id: str,
+        ordered_child_ids: Sequence[str],
+        rel: str = "contains",
+    ) -> dict[str, Any]:
+        """Atomically reorder `contains(order)` edges under `parent_id` and persist to `.kvstudio/graph.json`."""
+        pid = str(parent_id or "").strip()
+        if not pid:
+            raise ValueError("parent_id is required")
+        cleaned_order: list[str] = []
+        seen: set[str] = set()
+        for raw_cid in ordered_child_ids:
+            cid = str(raw_cid or "").strip()
+            if cid and cid not in seen:
+                cleaned_order.append(cid)
+                seen.add(cid)
+
+        with self._lock:
+            previous_edges = [e.to_dict() for e in self.edges if e.from_id == pid and e.rel == rel]
+            previous_order = self.get_ordered_children(pid, rel=rel)
+            # Keep any existing children not explicitly listed appended in their prior relative order
+            for old_cid in previous_order:
+                if old_cid not in seen:
+                    cleaned_order.append(old_cid)
+                    seen.add(old_cid)
+
+            other_edges = [e for e in self.edges if not (e.from_id == pid and e.rel == rel)]
+            new_edges = [
+                Edge(from_id=pid, to_id=cid, rel=rel, order=idx)
+                for idx, cid in enumerate(cleaned_order, start=1)
+            ]
+            self.edges = other_edges + new_edges
+            if self.auto_persist:
+                self.save_graph()
+            return {
+                "ok": True,
+                "parent_id": pid,
+                "rel": rel,
+                "previous_order": previous_order,
+                "previous_edges": previous_edges,
+                "ordered_child_ids": cleaned_order,
+                "edges": [e.to_dict() for e in new_edges],
+            }
+
+    def restore_contains_edges(
+        self,
+        parent_id: str,
+        edges_data: Sequence[dict[str, Any]],
+        rel: str = "contains",
+    ) -> dict[str, Any]:
+        """Restore exact prior `(parent_id, rel)` edges for undo."""
+        pid = str(parent_id or "").strip()
+        with self._lock:
+            other_edges = [e for e in self.edges if not (e.from_id == pid and e.rel == rel)]
+            restored = [Edge.from_dict(d) for d in edges_data if d.get("from") or d.get("from_id")]
+            self.edges = other_edges + restored
+            if self.auto_persist:
+                self.save_graph()
+            return {
+                "ok": True,
+                "parent_id": pid,
+                "rel": rel,
+                "ordered_child_ids": self.get_ordered_children(pid, rel=rel),
+            }
+
     def remove_edge(self, from_id: str, to_id: str, rel: Optional[str] = None) -> int:
         with self._lock:
             before = len(self.edges)
@@ -591,7 +688,7 @@ class StudioGraph:
                     nxt = None
                     if e.from_id == src:
                         nxt = e.to_id
-                    elif e.to_id == src and e.rel in ("appears_in", "set_in", "mentions"):
+                    elif e.to_id == src and e.rel in ("appears_in", "located_in", "set_in", "mentions"):
                         nxt = e.from_id
                     if nxt and nxt not in visited and nxt in entities_keys:
                         visited.add(nxt)

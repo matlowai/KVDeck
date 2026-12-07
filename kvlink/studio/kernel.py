@@ -39,7 +39,7 @@ from kvlink.studio.adapters import (
     validate_dpo_scale,
 )
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio.graph import ContextLens, StudioGraph, slugify_id
+from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
     GuardrailsEngine,
@@ -541,6 +541,12 @@ class StudioKernel:
                 self.bus_revision += 1
             self._save_persisted_vault()
             self._try_sync_kv_nonfatal()
+        elif kind == "graph_reorder":
+            self.graph.restore_contains_edges(
+                rev["parent_id"],
+                rev.get("previous_edges") or [],
+                rel=str(rev.get("rel") or "contains"),
+            )
         else:
             return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
 
@@ -552,6 +558,50 @@ class StudioKernel:
     # ------------------------------------------------------------------
     # Guardrail-Filtered Filesystem Operations (Zero Existence Oracle)
     # ------------------------------------------------------------------
+
+    def _is_file_tag_denied_for_agent(self, rel_posix: str, content: Optional[str] = None) -> tuple[bool, str]:
+        """Check whether a file carries denied tags (e.g. `spoiler_locked`) in graph entities or YAML frontmatter."""
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = set(lens.extra_deny_tags) if lens else set()
+        denied_tags = (
+            set(self.guardrails._floor.get("deny_tags") or [])
+            | set(self.guardrails.get_policy().get("deny_tags") or [])
+            | extra_deny
+        )
+        if not denied_tags:
+            return False, ""
+        uri = f"file://{rel_posix}"
+        with self.graph._lock:
+            for ent in self.graph.entities.values():
+                if ent.uri == uri:
+                    hit = sorted(set(str(t) for t in (ent.tags or [])) & denied_tags)
+                    if hit:
+                        return True, f"Entity carries denied tag(s): {', '.join(hit)}"
+        ext = Path(rel_posix).suffix.lower()
+        if ext in MarkdownProseIndexer.MD_EXTS:
+            raw_head = content
+            if raw_head is None:
+                try:
+                    resolved = (self.workspace_root / rel_posix).resolve(strict=False)
+                    if resolved.is_relative_to(self.workspace_root) and resolved.is_file():
+                        with resolved.open("rb") as fh:
+                            raw_head = fh.read(4096).decode("utf-8", errors="replace")
+                except OSError:
+                    raw_head = ""
+            if raw_head and raw_head.startswith("---"):
+                fm, _ = MarkdownProseIndexer.parse_frontmatter(raw_head)
+                fm_tags: set[str] = set()
+                raw_tags = fm.get("tags")
+                if isinstance(raw_tags, list):
+                    fm_tags.update(str(t) for t in raw_tags)
+                elif isinstance(raw_tags, str) and raw_tags.strip():
+                    fm_tags.add(raw_tags.strip())
+                if fm.get("spoiler_locked") is True:
+                    fm_tags.add("spoiler_locked")
+                hit = sorted(fm_tags & denied_tags)
+                if hit:
+                    return True, f"Frontmatter carries denied tag(s): {', '.join(hit)}"
+        return False, ""
 
     def list_files(self, prefix: str = "", actor: str = "agent", limit: int = 300) -> list[dict[str, Any]]:
         pref = prefix.strip().lstrip("/").lower()
@@ -582,6 +632,9 @@ class StudioKernel:
                     continue
                 if actor == "agent":
                     if not self.guardrails.is_path_visible_to_agent(rel):
+                        continue
+                    tag_denied, _ = self._is_file_tag_denied_for_agent(rel)
+                    if tag_denied:
                         continue
                     mode, _, _, _ = self.guardrails.evaluate_path_mode(rel)
                 else:
@@ -620,6 +673,11 @@ class StudioKernel:
                 # Zero existence oracle: uniform NotFound for denied and missing files
                 raise FileNotFoundError("File not found")
             raise
+        if actor == "agent":
+            tag_denied, tag_reason = self._is_file_tag_denied_for_agent(rel_posix, content=text)
+            if tag_denied:
+                self.guardrails.record_audit("file_read", actor, rel_posix, "deny", tag_reason)
+                raise FileNotFoundError("File not found")
         if truncated:
             text = text + "\n# ... [truncated at 120,000 bytes]\n"
         brick = self._find_brick_by_path(rel_posix)
@@ -875,6 +933,11 @@ class StudioKernel:
         if not resolved.exists() or not resolved.is_file():
             raise FileNotFoundError(f"File not found: {rel_posix}")
         text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_posix, actor=actor, max_bytes=80_000)
+        if actor == "agent":
+            tag_denied, tag_reason = self._is_file_tag_denied_for_agent(rel_posix, content=text)
+            if tag_denied:
+                self.guardrails.record_audit("file_mount", actor, rel_posix, "deny", tag_reason)
+                raise AccessDeniedByGuardrail(rel_posix, tag_reason, actor=actor, mode="deny")
         ent = self.graph.ensure_file_entity(rel_posix, content=text)
         lens = self.graph.get_lens(self.active_lens_id)
         extra_deny = lens.extra_deny_tags if lens else []
@@ -1692,6 +1755,38 @@ class StudioKernel:
             "lenses": g_snap["lenses"],
         }
 
+    def reorder_graph_contains(
+        self,
+        parent_id: str,
+        ordered_child_ids: Sequence[str],
+        rel: str = "contains",
+    ) -> dict[str, Any]:
+        """Reorder `contains(order)` edges under `parent_id`, persist to `.kvstudio/graph.json`, and record undo."""
+        res = self.graph.reorder_contains(parent_id, ordered_child_ids, rel=rel)
+        ev = self._push_undo(
+            "graph_reorder",
+            f"Reordered {rel} under {parent_id}",
+            {
+                "parent_id": res["parent_id"],
+                "rel": res["rel"],
+                "previous_edges": res["previous_edges"],
+            },
+        )
+        self.emit("state_sync", {
+            "reason": "graph_reorder",
+            "parent_id": res["parent_id"],
+            "ordered_child_ids": res["ordered_child_ids"],
+        })
+        return {
+            "ok": True,
+            "parent_id": res["parent_id"],
+            "rel": res["rel"],
+            "previous_order": res["previous_order"],
+            "ordered_child_ids": res["ordered_child_ids"],
+            "edges": res["edges"],
+            "undo_event_id": ev["id"],
+        }
+
     def refresh_catalog(self, include_engine_bricks: bool = True) -> dict[str, Any]:
         """Refresh derived SQLite catalog (receipts + bricks + engine residency + guardrail-filtered edges)."""
         lens = self.graph.get_lens(self.active_lens_id)
@@ -2212,6 +2307,22 @@ class StudioKernel:
             return self._execute_core_tool(tool_name, arguments, actor=actor)
 
         if tool_name in self.webmcp_tools:
+            # Enforce Layer 1 path & spoiler-tag noninterference BEFORE dispatching file-opening UI tools to browser
+            if actor == "agent" and tool_name in ("book.open_scene", "book.highlight_passage", "ui.open_file", "ui.highlight_lines"):
+                target_path = arguments.get("path")
+                if target_path is not None and str(target_path).strip():
+                    try:
+                        self.read_file(str(target_path), actor="agent")
+                    except (FileNotFoundError, AccessDeniedByGuardrail):
+                        return {
+                            "ok": False,
+                            "status": "not_found",
+                            "status_code": 404,
+                            "tier": tier,
+                            "call_id": call_id,
+                            "tool_name": tool_name,
+                            "error": "File not found",
+                        }
             ev = threading.Event()
             with self._lock:
                 self._pending_webmcp[call_id] = {

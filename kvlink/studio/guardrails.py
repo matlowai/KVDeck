@@ -102,6 +102,7 @@ DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
         "confirm": [
             "term.run_command",
             "ui.apply_edit",
+            "book.reorder_scenes",
             "kv.evict_pinned",
             "kv.switch_lens",
             "kv_switch_lens",
@@ -150,6 +151,9 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "ui.scroll_to_entity",
             "kv.highlight_pages",
             "catalog.query",
+            "book.open_scene",
+            "book.highlight_passage",
+            "book.toggle_corkboard",
             "book.focus_scene",
             "book.open_character_card",
             "list_workspace_files",
@@ -159,6 +163,7 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
         ],
         "confirm": [
             "ui.apply_edit",
+            "book.reorder_scenes",
             "kv.evict_pinned",
             "kv.switch_lens",
             "kv_switch_lens",
