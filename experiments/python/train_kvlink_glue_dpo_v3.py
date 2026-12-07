@@ -7,7 +7,7 @@ Strictly fixes ALL 4 forensic bugs caught in v1/v2:
   3. Clean `[198, 198]`-free `BpeValidPagePadder` `chosen` traces prioritized!
   4. Pure KL-regularized DPO (`sft_weight = 0.0`, `beta = 0.35`, `lr = 1.5e-5`, `MAX_SEQ_LEN = 16384`)
      so Qwen4's native coding fluency is preserved while circular doubt-spirals are suppressed!
-  5. Strict EPYC CPU thread cap (`OMP_NUM_THREADS=8`, `torch.set_num_threads(8)`) + No-MoE (`212` targets)
+  5. Strict EPYC CPU thread cap (`OMP_NUM_THREADS=8`, `torch.set_num_threads(8)`, `interop=2`) + chunked cross-entropy + No-MoE (`212` targets)
      for direct Flare `WARMIND` `core_parameters.dpo_scale` sidecar portability!
 """
 from __future__ import annotations
@@ -38,6 +38,7 @@ import torch  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
 torch.set_num_threads(8)
+torch.set_num_interop_threads(2)
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_DIR = "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-FP8"
@@ -80,11 +81,16 @@ def encode_pair(tok, row: dict, max_len: int) -> dict | None:
 def seq_response_logprob(model, ids: list[int], prompt_len: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     inp = torch.tensor([ids], dtype=torch.long, device=device)
     out = model(input_ids=inp, use_cache=False)
-    logits = out.logits[0, prompt_len - 1 : -1, :].float()
+    resp_logits = out.logits[0, prompt_len - 1 : -1, :]
     targets = inp[0, prompt_len:]
-    log_probs = F.log_softmax(logits, dim=-1)
-    tok_lp = log_probs.gather(-1, targets.unsqueeze(-1)).squeeze(-1)
-    return tok_lp.sum(), tok_lp.mean()
+    n_tok = targets.shape[0]
+    chunk = 512
+    total_lp = torch.zeros((), dtype=torch.float32, device=device)
+    for start in range(0, n_tok, chunk):
+        end = min(start + chunk, n_tok)
+        nll = F.cross_entropy(resp_logits[start:end].float(), targets[start:end], reduction="sum")
+        total_lp = total_lp - nll
+    return total_lp, total_lp / max(1, n_tok)
 
 
 def main() -> None:
@@ -138,11 +144,13 @@ def main() -> None:
     model.eval()
     with torch.inference_mode():
         with model.disable_adapter():
-            for p in pairs:
+            for idx_p, p in enumerate(pairs, 1):
                 _, c_mean = seq_response_logprob(model, p["chosen_ids"], p["prompt_len"], device)
                 _, r_mean = seq_response_logprob(model, p["rejected_ids"], p["prompt_len"], device)
                 p["ref_c_mean"] = float(c_mean.item())
                 p["ref_r_mean"] = float(r_mean.item())
+                if idx_p % 10 == 0 or idx_p == len(pairs):
+                    print(f"  [ref {idx_p}/{len(pairs)}] elapsed={time.perf_counter() - t_ref:.1f}s (c={len(p['chosen_ids'])}t r={len(p['rejected_ids'])}t)", flush=True)
     print(f"Cached {len(pairs)} exact base-model ref pairs in {time.perf_counter() - t_ref:.1f}s", flush=True)
 
     # Pure KL-regularized length-normalized DPO (ZERO SFT weight -> preserves native coding fluency!)
