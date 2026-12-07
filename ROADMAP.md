@@ -2,7 +2,7 @@
 
 > **Mission:** Turn LLM KV caches from disposable append-only turn tapes into a **dynamic, composable, split-plane memory system** — linkable in milliseconds, patchable in place, portable across inference engines, and mathematically grounded in empirical laws.
 
-This roadmap organizes everything we have **shipped**, what is **actively running**, **contributor-ready engineering tracks** (mirrored in [GitHub Issues](https://github.com/matlowai/KVLink/issues)), and our **open research / moonshot directions** (for [GitHub Discussions](https://github.com/matlowai/KVLink/discussions) and academic collaboration). Nothing from our RFCs or lab notes is hidden — every wild idea links directly to its full technical writeup.
+This roadmap organizes everything that has **shipped**, what is **actively running**, **contributor-ready engineering tracks** (mirrored in [GitHub Issues](https://github.com/matlowai/KVLink/issues)), and **open research / moonshot directions** (for [GitHub Discussions](https://github.com/matlowai/KVLink/discussions) and academic collaboration). Nothing from the RFCs or lab notes is hidden — every wild idea links directly to its full technical writeup.
 
 ---
 
@@ -49,7 +49,7 @@ These are concrete, self-contained engineering & research deliverables ready for
 
 ## 4. Open Research & Moonshots (Spitballing & Long-Term Vision)
 
-Wild ideas we have already sketched in our RFCs and want to explore with the community in **GitHub Discussions**:
+Wild ideas already sketched in the RFCs that I want to explore with the community in **GitHub Discussions**:
 
 1. **Precompiled `.kvb` Package Registries ("`PyPI` / `npm` for KV Caches"):**
    - Publish immutable, content-addressed, commit-pinned `.kvb` / `KVB2-FP8` bundles for popular libraries (`pytorch`, `django`, `sympy`, `react`, `linux` headers) keyed by `(model_sha, tokenizer_sha, commit_sha)` — mount an entire framework's source + API docs into GPU VRAM in `< 5 ms` with zero prefill.
