@@ -27,6 +27,12 @@
         </label>
       </div>
       <div class="topbar-right">
+        <label class="selector-group dpo-control" id="dpo-control-wrap" title="Gate-1 bit-exact query adapter · 0 brick invalidation">
+          <span class="selector-label">DPO</span>
+          <input id="dpo-scale-slider" type="range" min="0" max="0.60" step="0.05" value="0.35" class="dpo-slider" />
+          <span id="dpo-scale-val" class="dpo-val">0.35</span>
+          <span id="dpo-mode-badge" class="badge" title="Backend DPO capability">baked core</span>
+        </label>
         <span id="backend-pill" class="pill pill-status">Connecting…</span>
         <button id="btn-sync-kv" class="btn btn-sm btn-accent" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
         <button id="btn-undo" class="btn btn-sm" title="Undo last Studio event">↶ Undo</button>
@@ -145,7 +151,8 @@
             <p>Decoupled conversation threads, editable GPU KV bricks (<code>T0–T4</code>), kernel-enforced guardrails, and reactive WebMCP skins.</p>
             <div class="hint-chips">
               <span class="chip"><code>@path/to/file.py</code> mount brick</span>
-              <span class="chip"><code>-brick_name</code> evict to Vault</span>
+              <span class="chip"><code>/kql from:benchmarks | top 10</code> query catalog</span>
+              <span class="chip"><code>/unmount &lt;id&gt;</code> evict to Vault</span>
               <span class="chip"><code>/lens name</code> switch lens</span>
               <span class="chip"><code>Ctrl+S</code> live Hot T2 GPU patch</span>
             </div>
@@ -159,15 +166,16 @@
             id="chat-input"
             class="composer-input"
             rows="2"
-            placeholder="Ask about mounted bricks, or type @file.py / -brick / /lens…"
+            placeholder="Ask about mounted bricks, or type @file.py · /kql … · /unmount <id> · /lens…"
           ></textarea>
           <div class="composer-bar">
             <label class="toggle-inline">
               <input type="checkbox" id="chk-enable-tools" checked />
-              <span>KV + WebMCP Tools</span>
+              <span>KV + Catalog + WebMCP Tools</span>
             </label>
             <div class="composer-actions">
               <span id="entropy-pill" class="muted-label"></span>
+              <span id="loop-pill" class="pill pill-muted hidden" title="5.25 KiB Over-Thinking Sensor (kvlink_loop)">p_loop 0.00</span>
               <button id="btn-send-chat" class="btn btn-accent">Send ↵</button>
             </div>
           </div>

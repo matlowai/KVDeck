@@ -141,6 +141,44 @@ html, body {
   color: var(--danger);
 }
 
+.pill-loop-ok {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.1);
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+}
+
+.pill-loop-alert {
+  border-color: rgba(245, 158, 11, 0.6);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  font-family: var(--font-mono);
+}
+
+.dpo-control {
+  gap: 6px;
+  padding: 2px 8px;
+}
+
+.dpo-slider {
+  width: 68px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.dpo-val {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+  min-width: 28px;
+  text-align: right;
+}
+
+.badge-res {
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+
 /* Buttons */
 .btn {
   background: var(--bg-panel);

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
+from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
 
@@ -115,7 +116,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/studio/state":
-            self.send_json(200, self.kernel.get_state())
+            actor = (qs.get("actor") or ["human"])[0]
+            self.send_json(200, self.kernel.get_state(actor=actor))
             return
 
         if path == "/api/studio/events":
@@ -154,7 +156,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/graph":
-            self.send_json(200, self.kernel.graph.snapshot())
+            actor = (qs.get("actor") or ["agent"])[0]
+            self.send_json(200, self.kernel.get_visible_graph(actor=actor))
+            return
+
+        if path == "/api/studio/catalog/coverage":
+            self.kernel.refresh_catalog(include_engine_bricks=False)
+            self.send_json(200, self.kernel.catalog.coverage_report())
             return
 
         if path == "/api/studio/guardrails":
@@ -311,11 +319,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/guardrails":
             policy = body.get("policy") if isinstance(body.get("policy"), dict) else body
             try:
-                updated = self.kernel.guardrails.update_policy(policy, headers=dict(self.headers.items()), actor="human")
-                self.kernel.emit("state_sync", {"reason": "guardrails_updated"})
-                self.send_json(200, {"ok": True, "policy": updated, "summary": self.kernel.guardrails.get_summary()})
+                res = self.kernel.update_guardrails_policy(policy, headers=dict(self.headers.items()), actor="human")
+                self.send_json(200, res)
             except AccessDeniedByGuardrail as e:
                 self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
+            return
+
+        if path == "/api/studio/runtime_params":
+            try:
+                raw_dpo = body.get("dpo_scale")
+                res = self.kernel.set_runtime_params(dpo_scale=float(raw_dpo) if raw_dpo is not None else None)
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"error": str(e), "code": "INVALID_RUNTIME_PARAM"})
             return
 
         self.send_json(404, {"error": f"Unknown PUT endpoint: {path}"})
@@ -444,6 +460,61 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, res)
             return
 
+        if path == "/api/studio/catalog/query":
+            try:
+                res = self.kernel.query_catalog(
+                    plan=body.get("plan"),
+                    kql=body.get("kql"),
+                    refresh=bool(body.get("refresh", True)),
+                )
+                self.send_json(200, res)
+            except QueryPlanError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_QUERY_PLAN"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/kv/apply_ids":
+            try:
+                res = self.kernel.apply_ids(
+                    action=str(body.get("action") or ""),
+                    ids=list(body.get("ids") or []),
+                    tier=str(body.get("tier") or "T1"),
+                    slice_key=body.get("slice_key"),
+                    target=body.get("target"),
+                    immutable=bool(body.get("immutable", True)),
+                    actor="human",
+                )
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/kv/mount_subdoc":
+            try:
+                res = self.kernel.mount_subdoc(
+                    rel_path=str(body.get("path") or ""),
+                    slice_key=body.get("slice_key"),
+                    start_char=body.get("start_char"),
+                    end_char=body.get("end_char"),
+                    tier=str(body.get("tier") or "T1"),
+                    actor="human",
+                )
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except (FileNotFoundError, KeyError) as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/webmcp/tools":
             skin_id = str(body.get("skin_id") or self.kernel.active_skin_id)
             tools = list(body.get("tools") or [])
@@ -549,6 +620,10 @@ def create_server(
     studio_ui_dir: Optional[str | Path] = None,
     audit_path: Optional[str | Path] = None,
     floor_path: Optional[str | Path] = None,
+    state_dir: Optional[str | Path] = None,
+    catalog_path: Optional[str | Path] = None,
+    vault_path: Optional[str | Path] = None,
+    extra_receipts_dirs: Optional[list[str | Path]] = None,
 ) -> StudioHTTPServer:
     from kvlink.studio.guardrails import GuardrailsEngine
 
@@ -562,6 +637,10 @@ def create_server(
         adapter=adapter,
         guardrails=guardrails,
         studio_ui_dir=studio_ui_dir,
+        state_dir=state_dir,
+        catalog_path=catalog_path,
+        vault_path=vault_path,
+        extra_receipts_dirs=extra_receipts_dirs,
     )
     return StudioHTTPServer((host, port), kernel)
 
@@ -574,6 +653,7 @@ def main() -> None:
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
     ap.add_argument("--adapter", choices=["helios", "openai"], default="helios")
     ap.add_argument("--weights-dir", default=None)
+    ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
     args = ap.parse_args()
 
     srv = create_server(
@@ -583,6 +663,7 @@ def main() -> None:
         backend=args.backend,
         adapter_type=args.adapter,
         weights_dir=args.weights_dir,
+        extra_receipts_dirs=args.extra_receipts_dir,
     )
     h = srv.kernel.adapter.health()
     print(

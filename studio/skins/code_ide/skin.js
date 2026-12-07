@@ -178,6 +178,10 @@ export async function mount(sdk, container, ctx) {
   let highlightedPages = new Set();
   let selectedPageDetail = null;
   let ctxMenuEl = null;
+  let lastKqlQuery = "from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 15";
+  let lastKqlResult = null;
+  let lastCoverageReport = null;
+  let kqlMode = "query"; // "query" | "coverage"
 
   container.innerHTML = `
     <div class="ide-root">
@@ -239,15 +243,36 @@ export async function mount(sdk, container, ctx) {
         </div>
       </div>
 
-      <!-- Tab 4: Docked KV Inspector (64-tok Page Explorer + 96 GiB VRAM Block Graph) -->
+      <!-- Tab 4: Docked KV Inspector (3-Bar Memory Hierarchy + Interactive KQL + 64-tok Page Explorer) -->
       <div class="ide-panel ${activeTab === "kv_inspector" ? "active" : ""}" data-ide-panel="kv_inspector">
         <div class="ide-scroll-pane">
           <div class="vram-card">
             <div class="section-hdr">
-              <span>Physical GPU VRAM Block Graph</span>
+              <span>Memory Hierarchy Telemetry (3-Tier)</span>
               <button id="kv-btn-refresh-vram" class="btn btn-xs">↻ Refresh</button>
             </div>
+            <div id="vram-hover-readout" class="hover-readout muted-label">Hover any memory bar segment for exact GiB, %, pages, tokens &amp; provenance.</div>
             <div id="vram-graph-body"></div>
+          </div>
+
+          <div class="vram-card">
+            <div class="section-hdr">
+              <span>Context Query Engine (KQL · Read-Only Catalog)</span>
+              <span id="kql-status-badge" class="badge">SQLite Derived</span>
+            </div>
+            <div class="kql-presets">
+              <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 15">Benchmarks (0 Cutoffs)</button>
+              <button class="btn btn-xs kql-preset-btn" data-kql="residency:vram_active,vram_warm,ram_warm,nvme_cold | sort -tokens">Active &amp; Warm KV</button>
+              <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | stats avg(mean_gen), max(max_gen), count() by arm">Stats by Arm</button>
+              <button class="btn btn-xs kql-preset-btn" data-kql="__coverage__">Unmapped Receipts</button>
+            </div>
+            <div class="kql-input-row">
+              <input id="kql-input" class="input-compact kql-input" value="from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 15" placeholder="from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 10" />
+              <button id="kql-run-btn" class="btn btn-xs btn-accent">▶ Run KQL</button>
+            </div>
+            <div id="kql-results-host" class="kql-results-host">
+              <div class="muted-label">Click a preset chip or Run KQL to query benchmark receipts, bricks, residency &amp; graph hops.</div>
+            </div>
           </div>
 
           <div>
@@ -469,39 +494,394 @@ export async function mount(sdk, container, ctx) {
       : `<div class="muted-label">No superseded tombstones yet.</div>`;
   }
 
+  function provBadge(prov) {
+    const p = String(prov || "unavailable").toLowerCase();
+    return `<span class="prov-tag prov-${escHtml(p)}">[${escHtml(p)}]</span>`;
+  }
+
+  function fmtGiB(mib) {
+    if (mib === null || mib === undefined || Number.isNaN(Number(mib))) return "Unavailable";
+    return `${(Number(mib) / 1024).toFixed(2)} GiB`;
+  }
+
+  function renderHoverReadout(seg) {
+    const el = container.querySelector("#vram-hover-readout");
+    if (!el) return;
+    if (!seg) {
+      el.innerHTML = `<span class="muted-label">Hover any memory bar segment for exact GiB, %, pages, tokens &amp; provenance.</span>`;
+      return;
+    }
+    const gibStr = seg.gib !== null && seg.gib !== undefined ? `${Number(seg.gib).toFixed(2)} GiB` : "Unavailable";
+    const pctStr = seg.pct !== null && seg.pct !== undefined ? `${Number(seg.pct).toFixed(1)}%` : "—";
+    const pageStr = seg.pages !== null && seg.pages !== undefined ? ` · ${seg.pages}p` : "";
+    const tokStr = seg.tokens !== null && seg.tokens !== undefined ? ` / ${seg.tokens.toLocaleString()}t` : "";
+    el.innerHTML = `
+      <span><strong>${escHtml(seg.label)}</strong> · ${escHtml(gibStr)} (${escHtml(pctStr)})${escHtml(pageStr)}${escHtml(tokStr)} ${provBadge(seg.provenance)}</span>
+      <span class="muted-label">${escHtml(seg.note || "")}</span>
+    `;
+  }
+
+  function renderKqlResults(st) {
+    const host = container.querySelector("#kql-results-host");
+    const badge = container.querySelector("#kql-status-badge");
+    if (!host) return;
+    const offloadSupported = Boolean(st?.vramMap?.offload_capabilities?.supports_kv_offload);
+    const offloadReason = st?.vramMap?.offload_capabilities?.reason || "Awaiting Helios M2 offload API";
+
+    if (kqlMode === "coverage") {
+      if (!lastCoverageReport) {
+        host.innerHTML = `<div class="muted-label">Loading receipt coverage…</div>`;
+        return;
+      }
+      const cov = lastCoverageReport;
+      if (badge) badge.textContent = `${cov.mapped_count}/${cov.total_receipts} mapped`;
+      const unmapped = cov.unmapped_files || [];
+      const variants = Object.entries(cov.schema_variants || {})
+        .map(([k, v]) => `<span class="badge">${escHtml(k)}: ${v}</span>`)
+        .join(" ");
+      host.innerHTML = `
+        <div style="margin-bottom:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="badge badge-emerald">Mapped: ${cov.mapped_count}</span>
+          <span class="badge ${cov.unmapped_count ? "badge-warn" : ""}">Unmapped: ${cov.unmapped_count}</span>
+          ${variants}
+        </div>
+        ${
+          unmapped.length
+            ? `<table class="kql-table"><thead><tr><th>Unmapped Receipt</th><th>Variant</th><th>Reason</th></tr></thead><tbody>${unmapped
+                .map(
+                  (u) =>
+                    `<tr><td>${escHtml(u.source_path)}</td><td>${escHtml(u.schema_variant)}</td><td>${escHtml(u.reason || "")}</td></tr>`
+                )
+                .join("")}</tbody></table>`
+            : `<div class="muted-label">All ${cov.total_receipts} visible receipts mapped cleanly!</div>`
+        }
+      `;
+      return;
+    }
+
+    if (!lastKqlResult) {
+      return;
+    }
+    if (!lastKqlResult.ok) {
+      if (badge) badge.textContent = "Error";
+      host.innerHTML = `<div class="badge badge-danger">${escHtml(lastKqlResult.error || "Query failed")}</div>`;
+      return;
+    }
+    const rows = lastKqlResult.rows || [];
+    const fromTbl = lastKqlResult.plan?.from || "bricks";
+    if (badge) {
+      badge.textContent = `${rows.length} rows · ${lastKqlResult.elapsed_ms ?? 0}ms`;
+    }
+    if (!rows.length) {
+      host.innerHTML = `<div class="muted-label">0 rows matched <code>${escHtml(lastKqlQuery)}</code>.</div>`;
+      return;
+    }
+
+    const isAgg = Boolean((lastKqlResult.plan?.agg || []).length || (lastKqlResult.plan?.group_by || []).length);
+    let cols;
+    if (isAgg) {
+      cols = Object.keys(rows[0]);
+    } else if (fromTbl === "benchmarks") {
+      cols = ["suite", "arm", "n", "seed", "pass_rate", "mean_gen", "max_gen", "cutoffs", "ttft_ms", "source_path"];
+    } else if (fromTbl === "bricks" || fromTbl === "residency") {
+      cols = ["id", "title", "tier", "residency", "tokens", "pages", "path"];
+    } else {
+      cols = Object.keys(rows[0]).slice(0, 8);
+    }
+
+    const fmtCell = (c, v) => {
+      if (v === null || v === undefined) return "—";
+      if (c === "pass_rate" && typeof v === "number") return `${(v * 100).toFixed(1)}%`;
+      if (c === "mean_gen" && typeof v === "number") return Math.round(v).toLocaleString();
+      if (c === "residency") return `<span class="badge badge-res">${escHtml(v)}</span>`;
+      if (c === "cutoffs" && Number(v) > 0) return `<span class="badge badge-danger">${escHtml(v)}</span>`;
+      return escHtml(v);
+    };
+
+    const actionHeader = !isAgg && (fromTbl === "benchmarks" || fromTbl === "bricks" || fromTbl === "residency") ? "<th>Actions</th>" : "";
+    const bodyHtml = rows
+      .map((r) => {
+        const tds = cols.map((c) => `<td>${fmtCell(c, r[c])}</td>`).join("");
+        let actTd = "";
+        if (!isAgg && fromTbl === "benchmarks") {
+          const sp = r.source_path || "";
+          actTd = `<td><div class="kql-actions">
+            <button class="btn btn-xs btn-accent" data-kql-mount-id="${escHtml(r.id)}" title="Mount receipt file via kv.apply_ids">Mount</button>
+            ${sp ? `<button class="btn btn-xs" data-kql-subdoc="${escHtml(sp)}" title="Mount a specific task/slice without truncation">Slice</button>` : ""}
+          </div></td>`;
+        } else if (!isAgg && (fromTbl === "bricks" || fromTbl === "residency")) {
+          const bid = r.id || "";
+          const resState = String(r.residency || "TEXT_ONLY");
+          const isActive = resState === "VRAM_ACTIVE";
+          const canReload = resState === "RAM_WARM" || resState === "NVME_COLD";
+          actTd = `<td><div class="kql-actions">
+            ${
+              isActive
+                ? `<button class="btn btn-xs" data-kql-evict="${escHtml(bid)}" title="Evict to Vault">Evict</button>`
+                : `<button class="btn btn-xs btn-accent" data-kql-mount-id="${escHtml(bid)}" title="Mount brick">Mount</button>`
+            }
+            <button class="btn btn-xs" data-kql-offload-ram="${escHtml(bid)}" ${offloadSupported ? "" : "disabled"} title="${escHtml(offloadSupported ? "Offload brick to Host RAM (RAM_WARM)" : offloadReason)}">→RAM</button>
+            <button class="btn btn-xs" data-kql-offload-nvme="${escHtml(bid)}" ${offloadSupported ? "" : "disabled"} title="${escHtml(offloadSupported ? "Offload immutable brick to NVMe (NVME_COLD)" : offloadReason)}">→NVMe</button>
+            ${
+              canReload
+                ? `<button class="btn btn-xs btn-emerald" data-kql-reload="${escHtml(bid)}" ${offloadSupported ? "" : "disabled"} title="${escHtml(offloadSupported ? "Reload brick back into VRAM" : offloadReason)}">Reload</button>`
+                : ""
+            }
+          </div></td>`;
+        }
+        return `<tr>${actTd}${tds}</tr>`;
+      })
+      .join("");
+
+    host.innerHTML = `
+      <table class="kql-table">
+        <thead><tr>${actionHeader}${cols.map((c) => `<th>${escHtml(c)}</th>`).join("")}</tr></thead>
+        <tbody>${bodyHtml}</tbody>
+      </table>
+    `;
+
+    host.querySelectorAll("[data-kql-mount-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await sdk.kv.applyIds({ action: "mount", ids: [btn.dataset.kqlMountId], tier: "T1" });
+        await sdk.refreshState();
+      });
+    });
+    host.querySelectorAll("[data-kql-evict]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await sdk.kv.applyIds({ action: "evict", ids: [btn.dataset.kqlEvict] });
+        await sdk.refreshState();
+      });
+    });
+    host.querySelectorAll("[data-kql-subdoc]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sliceKey = window.prompt(`Slice/task key inside ${btn.dataset.kqlSubdoc} (e.g. django-17087 or summary):`);
+        if (!sliceKey) return;
+        await sdk.kv.mountSubdoc({ path: btn.dataset.kqlSubdoc, sliceKey, tier: "T1" });
+        await sdk.refreshState();
+      });
+    });
+    host.querySelectorAll("[data-kql-offload-ram]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await sdk.kv.applyIds({ action: "offload", ids: [btn.dataset.kqlOffloadRam], target: "ram", immutable: true });
+        await sdk.refreshState();
+      });
+    });
+    host.querySelectorAll("[data-kql-offload-nvme]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await sdk.kv.applyIds({ action: "offload", ids: [btn.dataset.kqlOffloadNvme], target: "nvme", immutable: true });
+        await sdk.refreshState();
+      });
+    });
+    host.querySelectorAll("[data-kql-reload]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await sdk.kv.applyIds({ action: "reload", ids: [btn.dataset.kqlReload] });
+        await sdk.refreshState();
+      });
+    });
+  }
+
+  async function runKqlQuery(kqlStr) {
+    if (kqlStr === "__coverage__") {
+      kqlMode = "coverage";
+      try {
+        lastCoverageReport = await sdk.catalog.coverage();
+      } catch (err) {
+        lastCoverageReport = null;
+        const host = container.querySelector("#kql-results-host");
+        if (host) host.innerHTML = `<div class="badge badge-danger">${escHtml(err.message)}</div>`;
+        return;
+      }
+      renderKqlResults(sdk.getState());
+      return;
+    }
+    kqlMode = "query";
+    lastKqlQuery = String(kqlStr || "").trim();
+    const inp = container.querySelector("#kql-input");
+    if (inp) inp.value = lastKqlQuery;
+    try {
+      lastKqlResult = await sdk.catalog.query({ kql: lastKqlQuery });
+    } catch (err) {
+      lastKqlResult = { ok: false, error: err.message };
+    }
+    renderKqlResults(sdk.getState());
+  }
+
   function renderKVInspector(st) {
     const vramEl = container.querySelector("#vram-graph-body");
     const vm = st?.vramMap || {};
     const gpu = vm.gpu || {};
-    const totalMib = Math.max(1, gpu.total_mib || 97887);
-    const wPct = Math.min(100, ((vm.weights_resident_mib || 0) / totalMib) * 100);
-    const kvTotalMib = vm.kv_arena_mib || 0;
-    const totalPages = Math.max(1, vm.total_kv_pages || 1);
-    const usedPages = Math.max(0, totalPages - (vm.free_kv_pages || 0));
-    const kvUsedMib = kvTotalMib * (usedPages / totalPages);
-    const kvFreeMib = Math.max(0, kvTotalMib - kvUsedMib);
-    const kvUsedPct = Math.min(100 - wPct, (kvUsedMib / totalMib) * 100);
-    const kvFreePct = Math.min(100 - wPct - kvUsedPct, (kvFreeMib / totalMib) * 100);
-    const rtPct = Math.min(100 - wPct - kvUsedPct - kvFreePct, ((vm.runtime_graphs_mib || 0) / totalMib) * 100);
+    const prov = vm.provenance || {};
+    const gpuSegs = vm.segments?.gpu_bar || [];
+    const hostRam = vm.host_ram || {};
+    const ramSegs = hostRam.segments || vm.segments?.host_ram_bar || [];
+    const cg = vm.helios_cgroup || {};
+    const nvme = vm.nvme || {};
+    const offloadCaps = vm.offload_capabilities || {};
+    const snapSlots = vm.snapshot_slots || {};
+
+    const segClassMap = {
+      weights: "vram-weights",
+      snapshot_backing: "vram-snapshot",
+      cached_kv: "vram-cached",
+      active_inflight: "vram-inflight",
+      free_kv: "vram-kv-free",
+      runtime_unaccounted: "vram-runtime",
+      engram_ple: "ram-engram",
+      helios_host_cache: "ram-host-cache",
+      os_other: "ram-os",
+      available_offload: "ram-offload",
+      safety_floor: "ram-floor",
+    };
+
+    const allHoverSegs = [];
+    const registerSeg = (seg) => {
+      const idx = allHoverSegs.length;
+      allHoverSegs.push(seg);
+      return idx;
+    };
+
+    // Bar 1: GPU 0 VRAM & Arena
+    const gpuAvailable = gpu.total_mib !== null && gpu.total_mib !== undefined;
+    const gpuHdrRight = gpuAvailable
+      ? `${fmtGiB(gpu.used_mib)} / ${fmtGiB(gpu.total_mib)} (${gpu.util_pct ?? 0}% util) ${provBadge(gpu.provenance)}`
+      : `Unavailable ${provBadge("unavailable")}`;
+    const snapText =
+      snapSlots.capacity !== null && snapSlots.capacity !== undefined
+        ? `${snapSlots.free} / ${snapSlots.capacity} free`
+        : "Unavailable";
+
+    const gpuBarHtml = gpuSegs.length
+      ? gpuSegs
+          .map((s) => {
+            const idx = registerSeg(s);
+            const w = s.pct !== null && s.pct !== undefined ? s.pct : 0;
+            const tip = `${s.label}: ${s.gib !== null && s.gib !== undefined ? `${s.gib} GiB` : "Unavailable"} (${s.pct ?? "—"}%) [${s.provenance}]${s.pages !== null && s.pages !== undefined ? ` · ${s.pages}p` : ""}`;
+            return `<div class="vram-seg ${segClassMap[s.id] || "vram-kv-free"}" data-seg-idx="${idx}" style="width:${w.toFixed(2)}%" title="${escHtml(tip)}"></div>`;
+          })
+          .join("")
+      : `<div class="muted-label" style="padding:2px 6px;font-size:10.5px;">GPU VRAM telemetry unavailable</div>`;
+
+    const gpuLegendHtml = gpuSegs
+      .map(
+        (s) =>
+          `<span class="legend-item"><span class="legend-swatch ${segClassMap[s.id] || "vram-kv-free"}"></span>${escHtml(s.label)}: ${s.gib !== null && s.gib !== undefined ? `${s.gib} GiB` : "N/A"} ${provBadge(s.provenance)}</span>`
+      )
+      .join("");
+
+    // Bar 2: Helios Cgroup mini-bar + Host DDR5 RAM with 14 GiB red dashed floor
+    const cgAvail = cg.used_mib !== null && cg.used_mib !== undefined;
+    const cgPct = cgAvail && cg.cap_mib ? Math.min(100, (cg.used_mib / cg.cap_mib) * 100) : 0;
+    const cgSwapStr = cg.swap_cap_bytes === 0 ? "swap=0" : cg.swap_cap_bytes !== null && cg.swap_cap_bytes !== undefined ? `swap=${cg.swap_cap_bytes}` : "swap=?";
+    const cgSegIdx = registerSeg({
+      label: "Helios Linux Cgroup",
+      gib: cgAvail ? Number((cg.used_mib / 1024).toFixed(2)) : null,
+      pct: cgAvail && cg.cap_mib ? Number(cgPct.toFixed(1)) : null,
+      provenance: cg.provenance || "unavailable",
+      note: cgAvail ? `pid=${cg.pid} · cap=${cg.cap_mib ? fmtGiB(cg.cap_mib) : "unlimited"} · ${cgSwapStr}` : "Helios process cgroup not detected in /proc",
+    });
+
+    const ramTotalMib = hostRam.total_mib || null;
+    const floorLeftPct = ramTotalMib ? Math.max(0, Math.min(100, ((ramTotalMib - (hostRam.safety_floor_mib || 14336)) / ramTotalMib) * 100)) : 85;
+    const ramBarHtml = ramSegs.length
+      ? ramSegs
+          .map((s) => {
+            const idx = registerSeg(s);
+            const w = s.pct !== null && s.pct !== undefined ? s.pct : 0;
+            const tip = `${s.label}: ${s.gib ?? "N/A"} GiB (${s.pct ?? "—"}%) [${s.provenance}]`;
+            return `<div class="vram-seg ${segClassMap[s.id] || "ram-os"}" data-seg-idx="${idx}" style="width:${w.toFixed(2)}%" title="${escHtml(tip)}"></div>`;
+          })
+          .join("") + `<div class="ram-floor-marker" style="left:${floorLeftPct.toFixed(2)}%" title="14 GiB Host RAM Safety Floor"></div>`
+      : `<div class="muted-label" style="padding:2px 6px;font-size:10.5px;">Host RAM telemetry unavailable</div>`;
+
+    const ramLegendHtml = ramSegs
+      .map(
+        (s) =>
+          `<span class="legend-item"><span class="legend-swatch ${segClassMap[s.id] || "ram-os"}"></span>${escHtml(s.label)}: ${s.gib ?? "N/A"} GiB ${provBadge(s.provenance)}</span>`
+      )
+      .join("");
+
+    // Bar 3: /mnt/weights NVMe & Rolling 24h TBW Guardrail
+    const nvmeAvail = nvme.total_gib !== null && nvme.total_gib !== undefined;
+    const nvmeUsedPct = nvmeAvail ? Math.min(100, Math.max(0, nvme.used_pct || 0)) : 0;
+    const nvmeFreePct = nvmeAvail ? Math.max(0, 100 - nvmeUsedPct) : 0;
+    const nvmeUsedIdx = registerSeg({
+      label: `NVMe Used (${nvme.path || "/mnt/weights"})`,
+      gib: nvme.used_gib,
+      pct: nvmeUsedPct,
+      provenance: nvme.provenance || "unavailable",
+      note: "Existing weights, datasets & builds on array",
+    });
+    const nvmeFreeIdx = registerSeg({
+      label: `NVMe Free (${nvme.path || "/mnt/weights"})`,
+      gib: nvme.free_gib,
+      pct: nvmeFreePct,
+      provenance: nvme.provenance || "unavailable",
+      note: `24h TBW budget: ${nvme.tbw_24h_gb ?? 0} / ${nvme.tbw_24h_cap_gb ?? 20} GB · immutable-only spill`,
+    });
 
     vramEl.innerHTML = `
-      <div style="display:flex;justify-content:space-between;font-size:11.5px;">
-        <strong>${escHtml(gpu.name || "GPU 0")}</strong>
-        <span class="muted-label">${((gpu.used_mib || 0) / 1024).toFixed(1)} / ${(totalMib / 1024).toFixed(1)} GiB (${gpu.util_pct || 0}% util)</span>
+      <!-- Bar 1: GPU 0 VRAM & Arena -->
+      <div class="tier-bar-block">
+        <div class="tier-bar-hdr">
+          <span><strong>Bar 1 · ${escHtml(gpu.name || "GPU 0 VRAM & KV Arena")}</strong></span>
+          <span class="muted-label">${gpuHdrRight}</span>
+        </div>
+        <div class="vram-bar">${gpuBarHtml}</div>
+        <div class="bar-legend">${gpuLegendHtml}</div>
+        <div class="vram-stats-grid">
+          <div class="vram-stat"><div class="vram-stat-label">Active Bus Subset</div><div class="vram-stat-val">${fmtGiB(vm.active_mounted_bus_mib)}</div></div>
+          <div class="vram-stat"><div class="vram-stat-label">KV Arena</div><div class="vram-stat-val">${fmtGiB(vm.kv_arena_mib)} ${provBadge(prov.arena)}</div></div>
+          <div class="vram-stat"><div class="vram-stat-label">Snapshot Slots</div><div class="vram-stat-val">${escHtml(snapText)} ${provBadge(snapSlots.provenance)}</div></div>
+          <div class="vram-stat"><div class="vram-stat-label">Active Requests</div><div class="vram-stat-val">${vm.active_requests ?? "N/A"}</div></div>
+        </div>
       </div>
-      <div class="vram-bar" title="Resident Weights | Active/Cached KV | Free KV Arena | CUDA Runtime">
-        <div class="vram-seg vram-weights" style="width:${wPct.toFixed(2)}%"></div>
-        <div class="vram-seg vram-kv-used" style="width:${kvUsedPct.toFixed(2)}%"></div>
-        <div class="vram-seg vram-kv-free" style="width:${kvFreePct.toFixed(2)}%"></div>
-        <div class="vram-seg vram-runtime" style="width:${rtPct.toFixed(2)}%"></div>
+
+      <!-- Bar 2: Host DDR5 RAM & Helios Cgroup -->
+      <div class="tier-bar-block">
+        <div class="tier-bar-hdr">
+          <span><strong>Bar 2 · Host DDR5 RAM &amp; Helios Cgroup</strong></span>
+          <span class="muted-label">${ramTotalMib ? `Avail ${fmtGiB(hostRam.available_mib)} / ${fmtGiB(ramTotalMib)} · Offload Headroom ${fmtGiB(hostRam.available_for_offload_mib)}` : "Unavailable"} ${provBadge(hostRam.provenance)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:10.5px;margin-top:4px;color:var(--text-dim);">
+          <span>Helios Cgroup (${escHtml(cgSwapStr)}) ${provBadge(cg.provenance)}</span>
+          <span>${cgAvail ? `${fmtGiB(cg.used_mib)} / ${cg.cap_mib ? fmtGiB(cg.cap_mib) : "unlimited"}` : "Unavailable"}</span>
+        </div>
+        <div class="vram-bar vram-bar-mini">
+          <div class="vram-seg cgroup-used" data-seg-idx="${cgSegIdx}" style="width:${cgPct.toFixed(2)}%" title="Helios Cgroup memory.current / memory.max"></div>
+        </div>
+        <div class="vram-bar">${ramBarHtml}</div>
+        <div class="bar-legend">${ramLegendHtml} <span class="legend-item" style="color:var(--danger);">┆ 14 GiB Safety Floor</span></div>
       </div>
-      <div class="vram-stats-grid">
-        <div class="vram-stat"><div class="vram-stat-label">Weights</div><div class="vram-stat-val">${((vm.weights_resident_mib || 0) / 1024).toFixed(1)} GiB</div></div>
-        <div class="vram-stat"><div class="vram-stat-label">KV Arena</div><div class="vram-stat-val">${(kvTotalMib / 1024).toFixed(1)} GiB</div></div>
-        <div class="vram-stat"><div class="vram-stat-label">Cached Pages</div><div class="vram-stat-val">${vm.cached_kv_pages || 0} / ${vm.total_kv_pages || 0}</div></div>
-        <div class="vram-stat"><div class="vram-stat-label">Snapshots</div><div class="vram-stat-val">${vm.free_snapshots || 0} / ${vm.snapshot_capacity || 0}</div></div>
+
+      <!-- Bar 3: /mnt/weights NVMe & TBW Guardrail -->
+      <div class="tier-bar-block">
+        <div class="tier-bar-hdr">
+          <span><strong>Bar 3 · ${escHtml(nvme.path || "/mnt/weights")} NVMe &amp; TBW Guardrail</strong></span>
+          <span class="muted-label">${nvmeAvail ? `${nvme.free_gib} GiB free / ${nvme.total_gib} GiB (${nvme.used_pct}% used)` : "Unavailable"} ${provBadge(nvme.provenance)}</span>
+        </div>
+        <div class="vram-bar vram-bar-mini">
+          <div class="vram-seg nvme-used" data-seg-idx="${nvmeUsedIdx}" style="width:${nvmeUsedPct.toFixed(2)}%" title="NVMe Used"></div>
+          <div class="vram-seg nvme-free" data-seg-idx="${nvmeFreeIdx}" style="width:${nvmeFreePct.toFixed(2)}%" title="NVMe Free"></div>
+        </div>
+        <div class="offload-status-row">
+          <span class="muted-label">24h TBW: <strong>${nvme.tbw_24h_gb ?? 0} / ${nvme.tbw_24h_cap_gb ?? 20} GB</strong> ${provBadge(nvme.tbw_provenance)} · immutable-only spill</span>
+          <span class="badge ${offloadCaps.supports_kv_offload ? "badge-emerald" : "badge-warn"}" title="${escHtml(offloadCaps.reason || "")}">
+            ${offloadCaps.supports_kv_offload ? "✓ RAM_WARM / NVME_COLD Ready" : "⏳ RAM_WARM / NVME_COLD awaits Helios brick export API"}
+          </span>
+        </div>
       </div>
     `;
+
+    vramEl.querySelectorAll("[data-seg-idx]").forEach((segEl) => {
+      segEl.addEventListener("mouseenter", () => {
+        const seg = allHoverSegs[Number(segEl.dataset.segIdx)];
+        renderHoverReadout(seg);
+      });
+    });
+
+    if (lastKqlResult || kqlMode === "coverage") {
+      renderKqlResults(st);
+    }
 
     const expEl = container.querySelector("#kv-page-explorer");
     const pageMap = st?.brickPageMap || {};
@@ -543,7 +923,10 @@ export async function mount(sdk, container, ctx) {
           <div class="page-brick-block">
             <div class="brick-card-top">
               <strong>${escHtml(b.title)}</strong>
-              <span class="badge badge-${escHtml(b.tier)}">${escHtml(b.tier)} · ${info ? `${info.pages}p / ${info.tokens}t` : `${b.tokens}t`}</span>
+              <span style="display:flex;gap:4px;align-items:center;">
+                <span class="badge badge-res">${escHtml(b.residency || "VRAM_ACTIVE")}</span>
+                <span class="badge badge-${escHtml(b.tier)}">${escHtml(b.tier)} · ${info ? `${info.pages}p / ${info.tokens}t` : `${b.tokens}t`}</span>
+              </span>
             </div>
             <div class="page-grid">${cells}</div>
             ${detailHtml}
@@ -674,6 +1057,20 @@ export async function mount(sdk, container, ctx) {
 
   container.querySelector("#kv-btn-refresh-vram").addEventListener("click", async () => {
     await sdk.refreshState();
+  });
+
+  container.querySelectorAll(".kql-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => runKqlQuery(btn.dataset.kql));
+  });
+  container.querySelector("#kql-run-btn")?.addEventListener("click", () => {
+    const q = container.querySelector("#kql-input")?.value || "";
+    runKqlQuery(q);
+  });
+  container.querySelector("#kql-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      runKqlQuery(ev.target.value);
+    }
   });
 
   // Register real WebMCP UI-piloting tools (within declared ["ui", "kv"] namespaces)

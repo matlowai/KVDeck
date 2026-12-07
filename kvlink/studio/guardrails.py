@@ -47,10 +47,27 @@ WEBMCP_TIER_RANK: dict[str, int] = {
 }
 
 MANDATORY_IMMUTABLE_PATHS: tuple[str, ...] = (
+    ".kvstudio",
+    ".kvstudio/**",
     ".kvstudio/guardrails.json",
     ".kvstudio/audit.jsonl",
     ".git",
     ".git/**",
+)
+
+RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
+    "studio",
+    "fs",
+    "kernel",
+    "guardrails",
+    "kv",
+    "catalog",
+)
+
+# Only trusted built-in module skins (`trust_mode == "module"` & `source == "builtin"`)
+# may register UI-scoped KV visual tools; kernel core tools own `catalog.query` & `kv.apply_ids`.
+TRUSTED_BUILTIN_KV_UI_TOOLS: tuple[str, ...] = (
+    "kv.highlight_pages",
 )
 
 MANDATORY_DENY_WEBMCP: tuple[str, ...] = (
@@ -74,6 +91,8 @@ DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
         {"pattern": "**/.npmrc", "mode": "deny", "reason": "Floor: package registry credentials"},
         {"pattern": ".git", "mode": "deny", "reason": "Floor: git internal metadata"},
         {"pattern": ".git/**", "mode": "deny", "reason": "Floor: git internal metadata"},
+        {"pattern": ".kvstudio", "mode": "deny", "reason": "Floor: Studio kernel metadata hidden from agents"},
+        {"pattern": ".kvstudio/**", "mode": "deny", "reason": "Floor: Studio kernel metadata hidden from agents"},
         {"pattern": ".kvstudio/guardrails.json", "mode": "deny", "reason": "Floor: immutable policy file"},
     ],
     "deny_tags": ["secret", "private"],
@@ -87,6 +106,9 @@ DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
             "kv.switch_lens",
             "kv_switch_lens",
             "kv_excise_range",
+            "kv.apply_ids",
+            "kv.offload_nvme",
+            "kv.mount_subdoc",
         ],
         "deny": list(MANDATORY_DENY_WEBMCP),
     },
@@ -103,6 +125,8 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
         {"pattern": "**/*.pem", "mode": "deny", "reason": "Private key material"},
         {"pattern": "**/*.key", "mode": "deny", "reason": "Private key material"},
         {"pattern": ".npmrc", "mode": "deny", "reason": "Registry credentials"},
+        {"pattern": ".kvstudio", "mode": "deny", "reason": "Studio kernel metadata hidden from agents"},
+        {"pattern": ".kvstudio/**", "mode": "deny", "reason": "Studio kernel metadata hidden from agents"},
         {"pattern": "notes/ending_spoilers/**", "mode": "deny", "reason": "Spoiler shield"},
         {"pattern": "src/**", "mode": "rw"},
         {"pattern": "kvlink/**", "mode": "rw"},
@@ -125,6 +149,7 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "ui.set_preview",
             "ui.scroll_to_entity",
             "kv.highlight_pages",
+            "catalog.query",
             "book.focus_scene",
             "book.open_character_card",
             "list_workspace_files",
@@ -138,6 +163,9 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "kv.switch_lens",
             "kv_switch_lens",
             "kv_excise_range",
+            "kv.apply_ids",
+            "kv.offload_nvme",
+            "kv.mount_subdoc",
             "term.run_command",
         ],
         "deny": list(MANDATORY_DENY_WEBMCP),
@@ -832,15 +860,37 @@ class GuardrailsEngine:
         repo_tier = _eval_webmcp_policy(name, repo_wpol)
         return _more_restrictive_webmcp_tier(floor_tier, repo_tier)
 
-    def check_webmcp_namespace(self, tool_name: str, allowed_namespaces: Sequence[str]) -> tuple[bool, str]:
-        """Ensure a skin can ONLY register tools inside its declared `webmcp_namespace`."""
+    def check_webmcp_namespace(
+        self,
+        tool_name: str,
+        allowed_namespaces: Sequence[str],
+        trust_mode: str = "iframe",
+        source: str = "external",
+    ) -> tuple[bool, str]:
+        """Ensure a skin can ONLY register tools inside its declared `webmcp_namespace`.
+
+        Mythos 5.2 hardening:
+          - `RESERVED_WEBMCP_NAMESPACES` (`studio`, `fs`, `kernel`, `guardrails`, `kv`, `catalog`)
+            cannot be claimed by external/workspace skins.
+          - Only trusted built-in module skins (`trust_mode == "module"` and `source == "builtin"`)
+            may register the narrow UI-scoped `kv.highlight_pages` visual tool.
+          - Kernel core tools exclusively own `catalog.query`, `kv.apply_ids`, and KV mutations.
+        """
         name = (tool_name or "").strip()
         if "." not in name:
             return False, f"WebMCP tool '{name}' must be namespaced (e.g. '<ns>.<action>')"
         ns = name.split(".", 1)[0]
-        if ns in ("studio", "fs", "kernel", "guardrails"):
-            return False, f"Reserved kernel namespace '{ns}.*' cannot be registered by skins"
         allowed = {str(n).strip() for n in allowed_namespaces if str(n).strip()}
+        if ns in RESERVED_WEBMCP_NAMESPACES:
+            if (
+                ns == "kv"
+                and trust_mode == "module"
+                and source == "builtin"
+                and name in TRUSTED_BUILTIN_KV_UI_TOOLS
+                and "kv" in allowed
+            ):
+                return True, "ok"
+            return False, f"Reserved kernel namespace '{ns}.*' cannot be registered by skins"
         if ns not in allowed:
             return False, f"Tool '{name}' outside skin's declared webmcp_namespace ({sorted(allowed)})"
         return True, "ok"

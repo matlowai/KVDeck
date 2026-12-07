@@ -11,15 +11,17 @@ Includes Mythos 5.2 production hardening:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import queue
 import re
+import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Iterator, Optional, Sequence
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import (
     build_balanced_brick0,
@@ -28,17 +30,25 @@ from kvlink.join_table import (
     estimate_tokens,
 )
 from kvlink.studio.adapters import (
+    DEFAULT_DPO_SCALE,
+    KV_BYTES_PER_PAGE,
     MIN_THINKING_MAX_TOKENS,
     HeliosAdapter,
     KVBackendAdapter,
     enforce_thinking_max_tokens,
+    validate_dpo_scale,
 )
-from kvlink.studio.graph import ContextLens, StudioGraph
+from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
+from kvlink.studio.graph import ContextLens, StudioGraph, slugify_id
 from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
     GuardrailsEngine,
     canonical_args_sha256,
 )
+
+MAX_APPLY_IDS: int = 12
+MAX_SUBDOC_READ_BYTES: int = 8_000_000
+MAX_SUBDOC_OUTPUT_CHARS: int = 100_000
 
 ALLOWED_TEXT_EXTS: set[str] = {
     ".py", ".md", ".markdown", ".txt", ".json", ".toml", ".yaml", ".yml",
@@ -126,12 +136,48 @@ class StudioKernel:
         graph: Optional[StudioGraph] = None,
         studio_ui_dir: Optional[Path | str] = None,
         auto_persist: bool = True,
+        state_dir: Optional[Path | str] = None,
+        catalog_path: Optional[Path | str] = None,
+        vault_path: Optional[Path | str] = None,
+        extra_receipts_dirs: Optional[Sequence[Path | str]] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve(strict=False)
         self.guardrails = guardrails or GuardrailsEngine(self.workspace_root)
         self.graph = graph or StudioGraph(self.workspace_root, auto_persist=auto_persist)
         self.adapter: KVBackendAdapter = adapter or HeliosAdapter()
         self.studio_ui_dir = Path(studio_ui_dir) if studio_ui_dir else (Path(__file__).resolve().parents[2] / "studio")
+        self.auto_persist = auto_persist
+
+        ws_sha = hashlib.sha256(str(self.workspace_root).encode("utf-8")).hexdigest()[:12]
+        default_home_state = Path.home() / ".local" / "state" / "kvlink"
+        if state_dir is not None:
+            resolved_state_dir = Path(state_dir).resolve(strict=False)
+        elif os.environ.get("KVLINK_STATE_DIR"):
+            resolved_state_dir = Path(os.environ["KVLINK_STATE_DIR"]).resolve(strict=False)
+        elif self.guardrails.audit_path.parent != default_home_state:
+            # Co-locate external state alongside caller's external audit_path (ideal for isolated tests)
+            resolved_state_dir = self.guardrails.audit_path.parent.resolve(strict=False)
+        else:
+            resolved_state_dir = default_home_state
+        try:
+            resolved_state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            # Fallback outside workspace (e.g. read-only $HOME inside a container/sandbox)
+            resolved_state_dir = Path(tempfile.gettempdir()) / "kvlink_studio_state"
+            resolved_state_dir.mkdir(parents=True, exist_ok=True)
+
+        self.state_dir = resolved_state_dir
+        self.vault_path = (
+            Path(vault_path)
+            if vault_path is not None
+            else (self.state_dir / f"vault_{ws_sha}.json")
+        )
+        self.runtime_params_path = self.state_dir / f"runtime_{ws_sha}.json"
+        eff_catalog_path = (
+            Path(catalog_path)
+            if catalog_path is not None
+            else (self.state_dir / f"catalog_{ws_sha}.db")
+        )
 
         self._lock = threading.RLock()
         self.active_lens_id: str = "code_default"
@@ -139,10 +185,12 @@ class StudioKernel:
         self.active_bricks: list[dict[str, Any]] = []
         self.vault_bricks: dict[str, dict[str, Any]] = {}
         self.brick_page_map: dict[str, dict[str, Any]] = {}
+        self._active_helios_ids: dict[str, str] = {}
         self.t3_tombstones: list[str] = []
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
         self._pinned_generations: dict[str, dict[str, Any]] = {}
+        self.runtime_params: dict[str, Any] = {"dpo_scale": DEFAULT_DPO_SCALE}
 
         self.last_mount_info: dict[str, Any] = {
             "bus_revision": self.bus_revision,
@@ -180,6 +228,166 @@ class StudioKernel:
         # Live SSE event subscribers
         self._sse_lock = threading.Lock()
         self._sse_subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+
+        # External derived SQLite catalog
+        self.catalog = StudioCatalog(
+            workspace_root=self.workspace_root,
+            guardrails=self.guardrails,
+            catalog_path=eff_catalog_path,
+            extra_receipts_dirs=extra_receipts_dirs,
+        )
+
+        # Load persisted external Vault & runtime params (outside workspace!)
+        self._load_persisted_vault()
+        self._load_runtime_params()
+
+    # ------------------------------------------------------------------
+    # External Persisted Vault & Runtime Params (Outside Workspace)
+    # ------------------------------------------------------------------
+
+    def _load_persisted_vault(self) -> None:
+        if not self.vault_path.exists():
+            return
+        try:
+            raw = json.loads(self.vault_path.read_text(encoding="utf-8"))
+            items = raw.get("bricks") if isinstance(raw, dict) else {}
+            if not isinstance(items, dict):
+                return
+            loaded: dict[str, dict[str, Any]] = {}
+            for vid, vb in items.items():
+                if not isinstance(vb, dict):
+                    continue
+                rel_file = vb.get("file") or vb.get("source_file")
+                if rel_file and not self.guardrails.is_path_visible_to_agent(str(rel_file)):
+                    continue
+                ent_check = {
+                    "id": str(vb.get("id") or vid),
+                    "uri": f"file://{rel_file}" if rel_file else "",
+                    "tags": list(vb.get("tags") or []),
+                }
+                if not self.guardrails.is_entity_visible(ent_check, actor="agent"):
+                    continue
+                vb.setdefault("residency", "TEXT_ONLY")
+                vb.setdefault("tier", "T4")
+                loaded[str(vid)] = vb
+            with self._lock:
+                self.vault_bricks = loaded
+        except Exception:
+            pass
+
+    def _save_persisted_vault(self) -> None:
+        if not self.auto_persist:
+            return
+        with self._lock:
+            payload = {
+                "version": 2,
+                "workspace": str(self.workspace_root),
+                "updated_at": round(time.time(), 3),
+                "bricks": copy.deepcopy(self.vault_bricks),
+            }
+        try:
+            self.vault_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.vault_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, self.vault_path)
+        except OSError:
+            pass
+
+    def _load_runtime_params(self) -> None:
+        if not self.runtime_params_path.exists():
+            return
+        try:
+            raw = json.loads(self.runtime_params_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("dpo_scale") is not None:
+                val = validate_dpo_scale(float(raw["dpo_scale"]))
+                self.runtime_params["dpo_scale"] = val
+                if hasattr(self.adapter, "set_dpo_scale"):
+                    self.adapter.set_dpo_scale(val)
+        except Exception:
+            pass
+
+    def _save_runtime_params(self) -> None:
+        if not self.auto_persist:
+            return
+        try:
+            self.runtime_params_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.runtime_params_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.runtime_params, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, self.runtime_params_path)
+        except OSError:
+            pass
+
+    def get_runtime_params(self) -> dict[str, Any]:
+        caps = self.adapter.capabilities()
+        return {
+            "dpo_scale": self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE),
+            "supports_live_dpo_scale": bool(caps.get("supports_live_dpo_scale", False)),
+            "dpo_scale_mode": caps.get("dpo_scale_mode", "baked_core"),
+            "dpo_scale_note": caps.get("dpo_scale_note", "baked core · v4 pending"),
+        }
+
+    def set_runtime_params(self, dpo_scale: Optional[float] = None) -> dict[str, Any]:
+        """Update live runtime parameters (e.g. `dpo_scale` in `[0.00, 0.60]`). Zero KV brick invalidation."""
+        if dpo_scale is not None:
+            val = validate_dpo_scale(float(dpo_scale))
+            with self._lock:
+                self.runtime_params["dpo_scale"] = val
+            if hasattr(self.adapter, "set_dpo_scale"):
+                self.adapter.set_dpo_scale(val)
+            self._save_runtime_params()
+            self.emit("state_sync", {"reason": "runtime_params_updated", "dpo_scale": val})
+        return {"ok": True, "runtime_params": self.get_runtime_params(), "bus_revision": self.bus_revision}
+
+    def update_guardrails_policy(
+        self,
+        new_policy: dict[str, Any],
+        headers: Mapping[str, str],
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Update Layer 1 Guardrails and immediately purge newly denied rows from SQLite catalog & Vault."""
+        updated = self.guardrails.update_policy(new_policy, headers=headers, actor=actor)
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        evicted_ids: list[str] = []
+        with self._lock:
+            kept_active: list[dict[str, Any]] = []
+            for b in self.active_bricks:
+                if b.get("tier") == "T0" and b.get("auto_generated"):
+                    kept_active.append(b)
+                    continue
+                rel_file = b.get("file") or b.get("source_file")
+                ent = self.graph.get_entity(b["id"]) or {
+                    "id": b["id"],
+                    "uri": f"file://{rel_file}" if rel_file else "",
+                    "tags": list(b.get("tags") or []),
+                }
+                if self.guardrails.is_entity_visible(ent, actor="agent", extra_deny_tags=extra_deny):
+                    kept_active.append(b)
+                else:
+                    evicted_ids.append(b["id"])
+            if evicted_ids:
+                self.active_bricks = kept_active
+                self.bus_revision += 1
+
+            for vid in list(self.vault_bricks.keys()):
+                vb = self.vault_bricks[vid]
+                rel_file = vb.get("file") or vb.get("source_file")
+                ent = {
+                    "id": vid,
+                    "uri": f"file://{rel_file}" if rel_file else "",
+                    "tags": list(vb.get("tags") or []),
+                }
+                if not self.guardrails.is_entity_visible(ent, actor="agent", extra_deny_tags=extra_deny):
+                    self.vault_bricks.pop(vid, None)
+        for eid in evicted_ids:
+            try:
+                self.adapter.evict_brick(eid)
+            except Exception:
+                pass
+        self._save_persisted_vault()
+        purged = self.catalog.purge_denied(extra_deny_tags=extra_deny)
+        self.emit("state_sync", {"reason": "guardrails_updated", "purged": purged})
+        return {"ok": True, "policy": updated, "summary": self.guardrails.get_summary(), "purged": purged}
 
     # ------------------------------------------------------------------
     # SSE Event Bus
@@ -262,6 +470,7 @@ class StudioKernel:
                 if "active_lens_id" in rev:
                     self.active_lens_id = rev["active_lens_id"]
                 self.bus_revision += 1
+            self._save_persisted_vault()
             self._try_sync_kv_nonfatal()
         else:
             return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
@@ -541,6 +750,20 @@ class StudioKernel:
             rest = [b for b in self.active_bricks if b.get("tier") != "T0"]
             self.active_bricks = [t0_brick] + rest
 
+    def _stable_calibration_primer(self) -> str:
+        """Stable workspace calibration primer decoupled from the dynamic Slot-0 repo map.
+
+        Mythos 5.2 fix: because this primer does NOT mutate when individual files are mounted
+        or evicted, every existing brick preserves its `(brick_id, content_sha, model_id, primer_sha)`
+        cache key with zero cascading re-extraction. The dynamic Slot-0 `t0_repo_anchor` (Law #6)
+        is still mounted in Slot 0 as its own patchable brick.
+        """
+        return (
+            f"### KVLINK CALIBRATION PRIMER ({self.workspace_root.name})\n"
+            "Modular KVB2-FP8 workspace context bricks follow in virtual-memory tier order "
+            "(T0 Anchor, T1 Reference, T3 Ephemeral, T2 Hot Dock).\n"
+        )
+
     def _order_bricks_by_laws(self, bricks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Enforce T0 first, T1 & T3 middle, T2 Hot Dock LAST (Engine Law #8)."""
         t0 = [b for b in bricks if b.get("tier") == "T0"]
@@ -581,6 +804,7 @@ class StudioKernel:
                 existing["tier"] = tier
                 existing["content"] = text
                 existing["tokens"] = max(64, estimate_tokens(text))
+                existing["residency"] = "TEXT_ONLY"
                 brick = existing
             else:
                 brick = {
@@ -590,10 +814,12 @@ class StudioKernel:
                     "file": rel_posix,
                     "tier": tier,
                     "kind": "file",
+                    "residency": "TEXT_ONLY",
                     "rev": 1,
                     "pinned": False,
                     "tokens": max(64, estimate_tokens(text)),
                     "content": text,
+                    "tags": list(ent.get("tags") or []),
                     "excised_ranges": [],
                 }
                 if insert_index is not None and tier == "T1":
@@ -606,9 +832,179 @@ class StudioKernel:
             self.bus_revision += 1
             self._update_active_lens_membership()
 
+        self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
         self.emit("state_sync", {"reason": "kv_mount", "brick_id": brick["id"], "bus_revision": self.bus_revision})
         return {"ok": True, "brick": brick, "sync": sync_res}
+
+    @staticmethod
+    def _extract_json_slice(doc: Any, slice_key: str) -> tuple[Any, str]:
+        """Locate a specific task/arm/key inside a large JSON benchmark receipt without truncating the file."""
+        key = str(slice_key or "").strip()
+        if not key:
+            raise ValueError("slice_key is required for JSON sub-document extraction")
+        if isinstance(doc, dict):
+            # 1. Direct top-level key
+            if key in doc:
+                return doc[key], key
+            # 2. Nested list of tasks/details/records/per_qa/repos/arms matching task_id/id/repo/arm/name
+            for list_key in ("tasks", "details", "records", "per_qa", "qa_results", "repos", "arms", "results"):
+                arr = doc.get(list_key)
+                if isinstance(arr, list):
+                    # Exact match first
+                    for item in arr:
+                        if isinstance(item, dict):
+                            for id_field in ("task_id", "id", "arm", "repo", "name", "instance_id"):
+                                val = item.get(id_field)
+                                if val is not None and str(val) == key:
+                                    return item, f"{list_key}[{id_field}={val}]"
+                    # Substring match second (e.g. "django-17087" matching "django__django-17087")
+                    low_k = key.lower()
+                    for item in arr:
+                        if isinstance(item, dict):
+                            for id_field in ("task_id", "id", "arm", "repo", "name", "instance_id"):
+                                val = item.get(id_field)
+                                if val is not None and low_k in str(val).lower():
+                                    return item, f"{list_key}[{id_field}={val}]"
+            # 3. Nested dict (`summary`, `arms`)
+            for dict_key in ("summary", "arms"):
+                sub = doc.get(dict_key)
+                if isinstance(sub, dict):
+                    if key in sub:
+                        return sub[key], f"{dict_key}.{key}"
+                    low_k = key.lower()
+                    for sk, sv in sub.items():
+                        if low_k in str(sk).lower():
+                            return sv, f"{dict_key}.{sk}"
+        elif isinstance(doc, list):
+            if key.isdigit() and 0 <= int(key) < len(doc):
+                return doc[int(key)], f"[{key}]"
+            low_k = key.lower()
+            for idx, item in enumerate(doc):
+                if isinstance(item, dict):
+                    for id_field in ("task_id", "id", "arm", "repo", "name", "instance_id"):
+                        val = item.get(id_field)
+                        if val is not None and (str(val) == key or low_k in str(val).lower()):
+                            return item, f"[{idx}:{val}]"
+        raise KeyError(f"Slice '{key}' not found in JSON document")
+
+    def mount_subdoc(
+        self,
+        rel_path: str,
+        slice_key: Optional[str] = None,
+        start_char: Optional[int] = None,
+        end_char: Optional[int] = None,
+        tier: str = "T1",
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Mount a targeted slice (`slice_key` in JSON or char range) from a large file (>80 KB) as `kind='subdoc'`."""
+        resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=actor)
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"File not found: {rel_posix}")
+        raw_text, rel_posix, _, _ = self.guardrails.safe_read_text(
+            rel_posix, actor=actor, max_bytes=MAX_SUBDOC_READ_BYTES
+        )
+        source_size = len(raw_text)
+
+        slice_label = ""
+        if slice_key is not None and str(slice_key).strip():
+            skey = str(slice_key).strip()
+            if resolved.suffix.lower() == ".json":
+                doc = json.loads(raw_text)
+                extracted, resolved_label = self._extract_json_slice(doc, skey)
+                slice_body = json.dumps(extracted, indent=2, ensure_ascii=False)
+                slice_label = resolved_label
+            else:
+                # Line/section match for non-JSON files
+                idx = raw_text.lower().find(skey.lower())
+                if idx < 0:
+                    raise KeyError(f"Slice '{skey}' not found in {rel_posix}")
+                c0 = max(0, idx - 400)
+                c1 = min(len(raw_text), idx + 16_000)
+                slice_body = raw_text[c0:c1]
+                slice_label = f"{skey}@{c0}..{c1}"
+        elif start_char is not None or end_char is not None:
+            c0 = max(0, int(start_char or 0))
+            c1 = min(len(raw_text), int(end_char) if end_char is not None else min(len(raw_text), c0 + 32_000))
+            if c1 <= c0:
+                raise ValueError(f"Invalid subdoc char range: {c0}..{c1}")
+            slice_body = raw_text[c0:c1]
+            slice_label = f"chars:{c0}..{c1}"
+        else:
+            raise ValueError("mount_subdoc requires either slice_key or start_char/end_char")
+
+        clipped = False
+        if len(slice_body) > MAX_SUBDOC_OUTPUT_CHARS:
+            slice_body = slice_body[:MAX_SUBDOC_OUTPUT_CHARS] + "\n... [subdoc slice clipped at 100,000 chars]\n"
+            clipped = True
+
+        sub_id = slugify_id("subdoc", f"{rel_posix}_{slice_label}")
+        content = f"### BRICK: {rel_posix} [{slice_label}]\n{slice_body}\n"
+
+        # Check entity-level guardrails inheriting source file's URI & tags
+        parent_ent = self.graph.ensure_file_entity(rel_posix)
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        sub_ent_payload = {
+            "id": sub_id,
+            "kind": "subdoc",
+            "title": f"{resolved.name} [{slice_label}]",
+            "uri": f"file://{rel_posix}",
+            "tags": list(dict.fromkeys(["subdoc", *(parent_ent.get("tags") or [])])),
+            "pinned": False,
+            "meta": {
+                "path": rel_posix,
+                "source_file": rel_posix,
+                "slice_key": slice_key or slice_label,
+                "slice_label": slice_label,
+                "source_chars": source_size,
+                "clipped": clipped,
+            },
+            "content": content,
+        }
+        self.guardrails.check_entity_access(sub_ent_payload, op="mount", actor=actor, extra_deny_tags=extra_deny)
+        ent = self.graph.upsert_entity(sub_ent_payload)
+        self.graph.add_edge(parent_ent["id"], sub_id, "contains")
+
+        with self._lock:
+            self._push_undo(
+                "kv_mount",
+                f"Mounted subdoc {rel_posix} [{slice_label}] ({tier})",
+                {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
+            )
+            if tier == "T2":
+                for b in self.active_bricks:
+                    if b.get("tier") == "T2":
+                        b["tier"] = "T1"
+            brick = {
+                "id": sub_id,
+                "entity_id": ent["id"],
+                "title": f"{resolved.name} [{slice_label}]",
+                "file": rel_posix,
+                "source_file": rel_posix,
+                "slice_key": slice_key or slice_label,
+                "slice_label": slice_label,
+                "source_chars": source_size,
+                "tier": tier,
+                "kind": "subdoc",
+                "residency": "TEXT_ONLY",
+                "rev": 1,
+                "pinned": False,
+                "tokens": max(64, estimate_tokens(content)),
+                "content": content,
+                "tags": list(ent.get("tags") or []),
+                "excised_ranges": [],
+            }
+            self.active_bricks = [b for b in self.active_bricks if b["id"] != sub_id] + [brick]
+            self.vault_bricks.pop(sub_id, None)
+            self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
+            self.bus_revision += 1
+            self._update_active_lens_membership()
+
+        self._save_persisted_vault()
+        sync_res = self._try_sync_kv_nonfatal()
+        self.emit("state_sync", {"reason": "kv_mount_subdoc", "brick_id": sub_id, "bus_revision": self.bus_revision})
+        return {"ok": True, "brick": brick, "slice_label": slice_label, "source_chars": source_size, "sync": sync_res}
 
     def mount_entity(self, entity_id: str, tier: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
         with self._lock:
@@ -633,6 +1029,7 @@ class StudioKernel:
                 self.active_bricks.append(recalled)
                 self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
                 self.bus_revision += 1
+                self._save_persisted_vault()
                 sync_res = self._try_sync_kv_nonfatal()
                 self.emit("state_sync", {"reason": "vault_recall", "brick_id": entity_id})
                 return {"ok": True, "brick": recalled, "sync": sync_res}
@@ -647,7 +1044,7 @@ class StudioKernel:
         lens_tier = lens.tier_for(entity_id) if lens else "T1"
         eff_tier = tier or (lens_tier if lens_tier != "T4" else "T1")
         uri = str(ent.get("uri") or "")
-        if uri.startswith("file://"):
+        if uri.startswith("file://") and ent.get("kind") != "subdoc":
             return self.mount_file(uri[len("file://") :], tier=eff_tier, actor=actor)
         content = str(ent.get("content") or "")
         with self._lock:
@@ -660,13 +1057,15 @@ class StudioKernel:
                 "id": ent["id"],
                 "entity_id": ent["id"],
                 "title": ent["title"],
-                "file": None,
+                "file": (ent.get("meta") or {}).get("source_file"),
                 "tier": eff_tier,
                 "kind": ent.get("kind", "note"),
+                "residency": "TEXT_ONLY",
                 "rev": 1,
                 "pinned": bool(ent.get("pinned", False)),
                 "tokens": max(64, estimate_tokens(content)),
                 "content": content,
+                "tags": list(ent.get("tags") or []),
                 "ttl_turns": ent.get("ttl_turns"),
                 "age_turns": ent.get("age_turns", 0),
                 "tool_name": ent.get("tool_name"),
@@ -674,27 +1073,45 @@ class StudioKernel:
             self.active_bricks = [b for b in self.active_bricks if b["id"] != brick["id"]] + [brick]
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
             self.bus_revision += 1
+        self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
         self.emit("state_sync", {"reason": "kv_mount", "brick_id": brick["id"]})
         return {"ok": True, "brick": brick, "sync": sync_res}
 
-    def evict_brick(self, brick_id_or_name: str, actor: str = "human", to_vault: bool = True) -> dict[str, Any]:
+    def evict_brick(
+        self,
+        brick_id_or_name: str,
+        actor: str = "human",
+        to_vault: bool = True,
+        exact_only: bool = False,
+    ) -> dict[str, Any]:
         needle = brick_id_or_name.strip().lower()
         with self._lock:
+            # Prefer exact match on id, file, or title first
             target = next(
                 (
                     b for b in self.active_bricks
                     if b.get("tier") != "T0"
                     and (
                         b["id"].lower() == needle
-                        or str(b.get("title") or "").lower() == needle
                         or str(b.get("file") or "").lower() == needle
-                        or (needle and needle in b["id"].lower())
-                        or (needle and needle in str(b.get("title") or "").lower())
+                        or str(b.get("title") or "").lower() == needle
                     )
                 ),
                 None,
             )
+            if target is None and not exact_only:
+                target = next(
+                    (
+                        b for b in self.active_bricks
+                        if b.get("tier") != "T0"
+                        and (
+                            (needle and needle in b["id"].lower())
+                            or (needle and needle in str(b.get("title") or "").lower())
+                        )
+                    ),
+                    None,
+                )
             if not target:
                 return {"ok": False, "error": f"Evictable brick not found: {brick_id_or_name}"}
             if target.get("pinned") and actor == "agent":
@@ -707,13 +1124,17 @@ class StudioKernel:
                 {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
             )
             self.active_bricks = [b for b in self.active_bricks if b["id"] != target["id"]]
+            self._active_helios_ids.pop(target["id"], None)
             if to_vault:
                 vcopy = copy.deepcopy(target)
                 vcopy["tier"] = "T4"
+                vcopy["residency"] = "TEXT_ONLY"
+                vcopy["recall_mode"] = "re_prefill"
                 self.vault_bricks[target["id"]] = vcopy
             self.bus_revision += 1
             self._update_active_lens_membership()
 
+        self._save_persisted_vault()
         gpu_evict = self.adapter.evict_brick(target["id"])
         sync_res = self._try_sync_kv_nonfatal()
         self.emit("kv_evict", {"brick_id": target["id"], "gpu_evict": gpu_evict, "bus_revision": self.bus_revision})
@@ -842,8 +1263,8 @@ class StudioKernel:
                 }
             return {**self.last_mount_info, "brick_meta": [], "vram_map": self.adapter.vram_map()}
 
-        t0_brick = next((b for b in gpu_bricks if b.get("tier") == "T0"), None)
-        primer_text = _format_brick_body(t0_brick) if t0_brick else None
+        # Stable calibration primer (decoupled from dynamic Slot-0 t0_repo_anchor!)
+        stable_primer = self._stable_calibration_primer()
 
         def _do_extract_and_mount() -> tuple[dict[str, Any], list[dict[str, Any]], float]:
             helios_ids: list[str] = []
@@ -856,10 +1277,27 @@ class StudioKernel:
                     brick_id=b["id"],
                     body_text=body,
                     system_prompt=STUDIO_SYS_PROMPT,
-                    primer_text=None if b.get("tier") == "T0" else primer_text,
+                    primer_text=None if b.get("tier") == "T0" else stable_primer,
                     model_id=model_id,
                 )
-                helios_ids.append(info["helios_brick_id"])
+                new_hid = info["helios_brick_id"]
+                prev_hid = self._active_helios_ids.get(b["id"])
+                if prev_hid and prev_hid != new_hid:
+                    # Evict stale orphan revision for this brick before re-extracting or right after swap
+                    try:
+                        self.adapter.evict_brick(b["id"])
+                        # Re-extract fresh revision cleanly if evicting prefix cleared it
+                        info = self.adapter.extract_brick(
+                            brick_id=b["id"],
+                            body_text=body,
+                            system_prompt=STUDIO_SYS_PROMPT,
+                            primer_text=None if b.get("tier") == "T0" else stable_primer,
+                            model_id=model_id,
+                        )
+                        new_hid = info["helios_brick_id"]
+                    except Exception:
+                        pass
+                helios_ids.append(new_hid)
                 if not info.get("cached"):
                     extract_total_ms += float(info.get("extract_ms", 0.0))
                 p_start = page_cursor
@@ -870,9 +1308,12 @@ class StudioKernel:
                     "title": b.get("title", b["id"]),
                     "file": b.get("file"),
                     "tier": b.get("tier", "T1"),
-                    "helios_brick_id": info["helios_brick_id"],
+                    "residency": "VRAM_ACTIVE",
+                    "helios_brick_id": new_hid,
                     "tokens": int(info["tokens"]),
                     "pages": int(info["pages"]),
+                    "tokens_provenance": info.get("tokens_provenance", "derived"),
+                    "pages_provenance": info.get("pages_provenance", "derived"),
                     "page_start": p_start,
                     "page_end": p_end,
                     "cached": bool(info.get("cached", False)),
@@ -891,14 +1332,29 @@ class StudioKernel:
         mount_res, brick_meta, extract_total_ms = _do_extract_and_mount()
         page_map = {m["id"]: m for m in brick_meta}
 
+        # Evict any orphan bricks that were previously tracked on the GPU bus but are no longer active
+        new_active_ids = {m["id"] for m in brick_meta}
         with self._lock:
+            orphan_ids = [bid for bid in self._active_helios_ids if bid not in new_active_ids]
+            for oid in orphan_ids:
+                self._active_helios_ids.pop(oid, None)
+            for m in brick_meta:
+                self._active_helios_ids[m["id"]] = m["helios_brick_id"]
+
             self.active_bricks = safe_bricks
             for b in self.active_bricks:
                 if b["id"] in page_map:
-                    b["tokens"] = page_map[b["id"]]["tokens"]
-                    b["pages"] = page_map[b["id"]]["pages"]
-                    b["page_start"] = page_map[b["id"]]["page_start"]
-                    b["page_end"] = page_map[b["id"]]["page_end"]
+                    pm = page_map[b["id"]]
+                    b["tokens"] = pm["tokens"]
+                    b["pages"] = pm["pages"]
+                    b["tokens_provenance"] = pm["tokens_provenance"]
+                    b["pages_provenance"] = pm["pages_provenance"]
+                    b["page_start"] = pm["page_start"]
+                    b["page_end"] = pm["page_end"]
+                    b["helios_brick_id"] = pm["helios_brick_id"]
+                    b["residency"] = "VRAM_ACTIVE"
+                else:
+                    b["residency"] = "TEXT_ONLY"
             self.brick_page_map = page_map
             self.last_mount_info = {
                 "bus_revision": snap_rev,
@@ -911,6 +1367,17 @@ class StudioKernel:
                 "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "synced_at": round(time.time(), 3),
             }
+
+        for oid in orphan_ids:
+            try:
+                self.adapter.evict_brick(oid)
+            except Exception:
+                pass
+
+        try:
+            self.refresh_catalog(include_engine_bricks=False)
+        except Exception:
+            pass
 
         vmap = self.adapter.vram_map()
         res = {
@@ -1023,16 +1490,218 @@ class StudioKernel:
             _load_brick(lens.hot_id, "T2")
 
         with self._lock:
+            prev_ids = {b["id"] for b in self.active_bricks}
+            new_ids = {b["id"] for b in new_bricks}
+            orphan_ids = sorted(prev_ids - new_ids)
+            for b in new_bricks:
+                b.setdefault("residency", "TEXT_ONLY")
             self.active_bricks = self._order_bricks_by_laws(new_bricks)
+            for oid in orphan_ids:
+                self._active_helios_ids.pop(oid, None)
+
+        # Cleanly evict orphan bricks left behind from previous lens!
+        for oid in orphan_ids:
+            try:
+                self.adapter.evict_brick(oid)
+            except Exception:
+                pass
 
         sync_res = self._try_sync_kv_nonfatal()
-        self.emit("state_sync", {"reason": "lens_switch", "lens_id": lens.id, "auto_neighbors": neighbor_ids})
+        self.emit("state_sync", {"reason": "lens_switch", "lens_id": lens.id, "auto_neighbors": neighbor_ids, "evicted_orphans": orphan_ids})
         return {
             "ok": True,
             "lens": lens.to_dict(),
             "auto_mounted_neighbors": neighbor_ids,
+            "evicted_orphans": orphan_ids,
             "sync": sync_res,
         }
+
+    # ------------------------------------------------------------------
+    # Guardrail-Filtered Graph, Derived SQLite Catalog & Bulk Actions
+    # ------------------------------------------------------------------
+
+    def get_visible_graph(self, actor: str = "agent") -> dict[str, Any]:
+        """Return graph snapshot with BOTH entities AND edges strictly filtered by Layer 1 Guardrails."""
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        g_snap = self.graph.snapshot()
+        visible_entities = {
+            eid: ent
+            for eid, ent in g_snap["entities"].items()
+            if self.guardrails.is_entity_visible(ent, actor=actor, extra_deny_tags=extra_deny)
+        }
+        visible_edges = [
+            e
+            for e in g_snap["edges"]
+            if e.get("from") in visible_entities and e.get("to") in visible_entities
+        ]
+        return {
+            "version": g_snap.get("version", 1),
+            "entities": visible_entities,
+            "edges": visible_edges,
+            "lenses": g_snap["lenses"],
+        }
+
+    def refresh_catalog(self, include_engine_bricks: bool = True) -> dict[str, Any]:
+        """Refresh derived SQLite catalog (receipts + bricks + engine residency + guardrail-filtered edges)."""
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        rcpt_stats = self.catalog.refresh_receipts()
+
+        engine_bricks: list[dict[str, Any]] = []
+        if include_engine_bricks and hasattr(self.adapter, "list_engine_bricks"):
+            try:
+                probe = self.adapter.list_engine_bricks()
+                if probe.get("supported") and isinstance(probe.get("data"), dict):
+                    engine_bricks = list(probe["data"].get("bricks") or [])
+            except Exception:
+                engine_bricks = []
+
+        vis_graph = self.get_visible_graph(actor="agent")
+        with self._lock:
+            active_copy = copy.deepcopy(self.active_bricks)
+            vault_copy = copy.deepcopy(self.vault_bricks)
+
+        sync_stats = self.catalog.sync_bricks_and_graph(
+            active_bricks=active_copy,
+            vault_bricks=vault_copy,
+            entities=vis_graph["entities"],
+            edges=vis_graph["edges"],
+            engine_bricks=engine_bricks,
+            extra_deny_tags=extra_deny,
+        )
+        purged = self.catalog.purge_denied(extra_deny_tags=extra_deny)
+        return {"receipts": rcpt_stats, "sync": sync_stats, "purged": purged}
+
+    def query_catalog(
+        self,
+        plan: Optional[Mapping[str, Any]] = None,
+        kql: Optional[str] = None,
+        refresh: bool = True,
+    ) -> dict[str, Any]:
+        """Execute a read-only typed JSON query plan or KQL pipe string against the derived catalog."""
+        if refresh:
+            self.refresh_catalog(include_engine_bricks=True)
+        return self.catalog.query(plan=plan, kql=kql)
+
+    def _resolve_helios_ids_for_studio_ids(self, ids: Sequence[str]) -> list[str]:
+        out: list[str] = []
+        with self._lock:
+            active_by_id = {b["id"]: b for b in self.active_bricks}
+            vault_by_id = dict(self.vault_bricks)
+        for bid in ids:
+            b = active_by_id.get(bid) or vault_by_id.get(bid)
+            if b and b.get("helios_brick_id"):
+                out.append(str(b["helios_brick_id"]))
+            elif bid in self._active_helios_ids:
+                out.append(self._active_helios_ids[bid])
+            else:
+                out.append(str(bid))
+        return out
+
+    def apply_ids(
+        self,
+        action: str,
+        ids: Sequence[str],
+        tier: str = "T1",
+        slice_key: Optional[str] = None,
+        target: Optional[str] = None,
+        immutable: bool = True,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Separate mutating bulk action tool operating ONLY on an explicit resolved ID list (capped at MAX_APPLY_IDS)."""
+        act = str(action or "").strip().lower()
+        clean_ids = [str(x).strip() for x in (ids or []) if str(x).strip()]
+        if not clean_ids:
+            raise ValueError("apply_ids requires a non-empty list of resolved IDs")
+        if len(clean_ids) > MAX_APPLY_IDS:
+            raise ValueError(f"apply_ids exceeds hard cap of {MAX_APPLY_IDS} IDs per call (got {len(clean_ids)})")
+        if act not in ("mount", "evict", "pin", "unpin", "offload", "reload", "mount_subdoc"):
+            raise ValueError(f"Unsupported kv.apply_ids action: {action!r}")
+
+        results: list[dict[str, Any]] = []
+
+        if act == "offload":
+            tgt = str(target or "ram").strip().lower()
+            if tgt not in ("ram", "nvme"):
+                raise ValueError(f"offload target must be 'ram' or 'nvme' (got {target!r})")
+            if tgt == "nvme" and not immutable:
+                raise ValueError("NVMe offload strictly enforces immutable=True (TBW guardrail)")
+            h_ids = self._resolve_helios_ids_for_studio_ids(clean_ids)
+            res = self.adapter.offload_bricks(h_ids, target=tgt, immutable=(True if tgt == "nvme" else bool(immutable)))
+            if res.get("ok"):
+                new_res = "RAM_WARM" if tgt == "ram" else "NVME_COLD"
+                with self._lock:
+                    for bid in clean_ids:
+                        if bid in self.vault_bricks:
+                            self.vault_bricks[bid]["residency"] = new_res
+                        else:
+                            ab = next((b for b in self.active_bricks if b["id"] == bid), None)
+                            if ab and ab.get("tier") != "T0":
+                                self.active_bricks = [b for b in self.active_bricks if b["id"] != bid]
+                                vcopy = copy.deepcopy(ab)
+                                vcopy["tier"] = "T4"
+                                vcopy["residency"] = new_res
+                                self.vault_bricks[bid] = vcopy
+                    self.bus_revision += 1
+                self._save_persisted_vault()
+                self.emit("state_sync", {"reason": f"kv_offload_{tgt}", "ids": clean_ids})
+            return {"ok": bool(res.get("ok")), "action": act, "target": tgt, "ids": clean_ids, "offload": res}
+
+        if act == "reload":
+            h_ids = self._resolve_helios_ids_for_studio_ids(clean_ids)
+            res = self.adapter.reload_bricks(h_ids)
+            if res.get("ok"):
+                with self._lock:
+                    for bid in clean_ids:
+                        if bid in self.vault_bricks:
+                            self.vault_bricks[bid]["residency"] = "VRAM_WARM"
+                self._save_persisted_vault()
+                self.emit("state_sync", {"reason": "kv_reload", "ids": clean_ids})
+            return {"ok": bool(res.get("ok")), "action": act, "ids": clean_ids, "reload": res}
+
+        for item_id in clean_ids:
+            try:
+                if act == "mount":
+                    # Support entity/vault ID, benchmark row ID (resolve source_path), or workspace relative path
+                    if item_id in self.vault_bricks or self.graph.get_entity(item_id):
+                        r = self.mount_entity(item_id, tier=tier, actor=actor)
+                        results.append({"id": item_id, "ok": True, "brick_id": r["brick"]["id"], "tier": r["brick"]["tier"]})
+                    else:
+                        # Check if item_id is a benchmark row id -> resolve source_path
+                        resolved_path = item_id
+                        if item_id.startswith("bench_"):
+                            q = self.catalog.execute_plan(
+                                {"from": "benchmarks", "where": [{"field": "id", "op": "==", "value": item_id}], "limit": 1}
+                            )
+                            if q["rows"] and q["rows"][0].get("source_path"):
+                                resolved_path = str(q["rows"][0]["source_path"])
+                        if slice_key:
+                            r = self.mount_subdoc(resolved_path, slice_key=slice_key, tier=tier, actor=actor)
+                        else:
+                            r = self.mount_file(resolved_path, tier=tier, actor=actor)
+                        results.append({"id": item_id, "ok": True, "brick_id": r["brick"]["id"], "tier": r["brick"]["tier"]})
+                elif act == "mount_subdoc":
+                    resolved_path = item_id
+                    if item_id.startswith("bench_"):
+                        q = self.catalog.execute_plan(
+                            {"from": "benchmarks", "where": [{"field": "id", "op": "==", "value": item_id}], "limit": 1}
+                        )
+                        if q["rows"] and q["rows"][0].get("source_path"):
+                            resolved_path = str(q["rows"][0]["source_path"])
+                    r = self.mount_subdoc(resolved_path, slice_key=slice_key, tier=tier, actor=actor)
+                    results.append({"id": item_id, "ok": True, "brick_id": r["brick"]["id"], "slice_label": r["slice_label"]})
+                elif act == "evict":
+                    r = self.evict_brick(item_id, actor=actor, exact_only=True)
+                    results.append({"id": item_id, "ok": bool(r.get("ok")), "error": r.get("error")})
+                elif act in ("pin", "unpin"):
+                    r = self.pin_brick(item_id, pinned=(act == "pin"))
+                    results.append({"id": item_id, "ok": bool(r.get("ok")), "error": r.get("error")})
+            except Exception as e:
+                results.append({"id": item_id, "ok": False, "error": str(e)})
+
+        all_ok = all(r.get("ok") for r in results)
+        return {"ok": all_ok, "action": act, "count": len(results), "results": results}
 
     # ------------------------------------------------------------------
     # Skin Discovery (Host-Decided Trust) & WebMCP Namespace Enforcement
@@ -1090,16 +1759,20 @@ class StudioKernel:
                     pass
         return out
 
-    def _allowed_namespaces_for_skin(self, skin_id: str) -> list[str]:
+    def _skin_meta(self, skin_id: str) -> tuple[list[str], str, str]:
         for sk in self.discover_skins():
             if sk.get("id") == skin_id:
                 ns = sk.get("webmcp_namespaces") or sk.get("webmcp_namespace")
+                ns_list: list[str] = []
                 if isinstance(ns, list):
-                    return [str(x) for x in ns if str(x).strip()]
-                if isinstance(ns, str) and ns.strip():
-                    return [ns.strip()]
-                return []
-        return []
+                    ns_list = [str(x) for x in ns if str(x).strip()]
+                elif isinstance(ns, str) and ns.strip():
+                    ns_list = [ns.strip()]
+                return ns_list, str(sk.get("trust_mode") or "iframe"), str(sk.get("source") or "external")
+        return [], "iframe", "external"
+
+    def _allowed_namespaces_for_skin(self, skin_id: str) -> list[str]:
+        return self._skin_meta(skin_id)[0]
 
     def register_webmcp_tools(
         self,
@@ -1107,12 +1780,9 @@ class StudioKernel:
         tools: list[dict[str, Any]],
         declared_namespaces: Optional[Sequence[str]] = None,
     ) -> dict[str, Any]:
-        """Register WebMCP tools strictly within the skin's declared `webmcp_namespace`."""
-        allowed_ns = (
-            list(declared_namespaces)
-            if declared_namespaces is not None
-            else self._allowed_namespaces_for_skin(skin_id)
-        )
+        """Register WebMCP tools strictly within the skin's declared `webmcp_namespace` and trust mode."""
+        skin_ns, trust_mode, source = self._skin_meta(skin_id)
+        allowed_ns = list(declared_namespaces) if declared_namespaces is not None else skin_ns
         accepted: list[dict[str, Any]] = []
         blocked: list[dict[str, str]] = []
 
@@ -1122,7 +1792,9 @@ class StudioKernel:
                 name = str(t.get("name") or "").strip()
                 if not name:
                     continue
-                ns_ok, ns_reason = self.guardrails.check_webmcp_namespace(name, allowed_ns)
+                ns_ok, ns_reason = self.guardrails.check_webmcp_namespace(
+                    name, allowed_ns, trust_mode=trust_mode, source=source
+                )
                 if not ns_ok:
                     blocked.append({"name": name, "reason": ns_reason})
                     self.guardrails.record_audit("webmcp_register", skin_id, name, "deny", ns_reason)
@@ -1217,8 +1889,15 @@ class StudioKernel:
         approval_timeout_s: float = 120.0,
         webmcp_timeout_s: float = 12.0,
     ) -> dict[str, Any]:
-        """Route a Core KV or WebMCP tool call through Layer 1 Guardrails (`auto` / `confirm` / `deny`)."""
+        """Route a Core KV/Catalog or WebMCP tool call through Layer 1 Guardrails (`auto` / `confirm` / `deny`)."""
         tier = self.guardrails.get_webmcp_tier(tool_name)
+        # NVMe offload ALWAYS enforces the stricter `kv.offload_nvme` floor (confirm/deny)
+        if tool_name == "kv.apply_ids" and str(arguments.get("action") or "").lower() == "offload" and str(arguments.get("target") or "").lower() == "nvme":
+            nvme_tier = self.guardrails.get_webmcp_tier("kv.offload_nvme")
+            if nvme_tier == "deny":
+                tier = "deny"
+            elif nvme_tier == "confirm" and tier == "auto":
+                tier = "confirm"
         call_id = f"call_{uuid.uuid4().hex[:10]}"
         args_hash = canonical_args_sha256(arguments)
 
@@ -1281,7 +1960,11 @@ class StudioKernel:
                     "error": f"Tool '{tool_name}' was not approved (status={final_status})",
                 }
 
+        # Kernel core tools execute directly in Python (NEVER round-trip through WebMCP skin JS!)
         if tool_name in (
+            "catalog.query",
+            "kv.apply_ids",
+            "kv.mount_subdoc",
             "list_workspace_files",
             "read_workspace_file",
             "kv_mount_file",
@@ -1334,6 +2017,53 @@ class StudioKernel:
 
     def _execute_core_tool(self, tool_name: str, args: dict[str, Any], actor: str = "agent") -> dict[str, Any]:
         try:
+            if tool_name == "catalog.query":
+                plan = args.get("plan")
+                kql = args.get("kql")
+                if plan is None and kql is None and "from" in args:
+                    plan = args
+                res = self.query_catalog(plan=plan, kql=kql, refresh=True)
+                return {
+                    "ok": True,
+                    "status": "completed",
+                    "tool_name": tool_name,
+                    "result": res,
+                }
+            if tool_name == "kv.apply_ids":
+                res = self.apply_ids(
+                    action=str(args.get("action") or ""),
+                    ids=list(args.get("ids") or []),
+                    tier=str(args.get("tier") or "T1"),
+                    slice_key=args.get("slice_key"),
+                    target=args.get("target"),
+                    immutable=bool(args.get("immutable", True)),
+                    actor=actor,
+                )
+                return {
+                    "ok": bool(res.get("ok")),
+                    "status": "completed",
+                    "tool_name": tool_name,
+                    "result": res,
+                }
+            if tool_name == "kv.mount_subdoc":
+                res = self.mount_subdoc(
+                    rel_path=str(args.get("path") or ""),
+                    slice_key=args.get("slice_key"),
+                    start_char=args.get("start_char"),
+                    end_char=args.get("end_char"),
+                    tier=str(args.get("tier") or "T1"),
+                    actor=actor,
+                )
+                return {
+                    "ok": True,
+                    "status": "completed",
+                    "tool_name": tool_name,
+                    "result": {
+                        "brick_id": res["brick"]["id"],
+                        "slice_label": res["slice_label"],
+                        "tokens": res["brick"]["tokens"],
+                    },
+                }
             if tool_name == "list_workspace_files":
                 files = self.list_files(prefix=str(args.get("prefix") or ""), actor=actor, limit=60)
                 return {
@@ -1364,7 +2094,7 @@ class StudioKernel:
                     "result": {"mounted": res["brick"]["file"], "tier": res["brick"]["tier"], "tokens": res["brick"]["tokens"]},
                 }
             if tool_name == "kv_evict_brick":
-                res = self.evict_brick(str(args.get("brick_id") or ""), actor=actor)
+                res = self.evict_brick(str(args.get("brick_id") or ""), actor=actor, exact_only=True)
                 return {"ok": res.get("ok", False), "status": "completed", "tool_name": tool_name, "result": res}
             if tool_name == "kv_switch_lens":
                 res = self.activate_lens(str(args.get("lens_id") or ""), actor=actor)
@@ -1379,6 +2109,8 @@ class StudioKernel:
                 return {"ok": res.get("ok", False), "status": "completed", "tool_name": tool_name, "result": res}
         except (AccessDeniedByGuardrail, FileNotFoundError) as e:
             return {"ok": False, "status": "not_found" if isinstance(e, FileNotFoundError) else "denied", "tool_name": tool_name, "error": str(e)}
+        except (QueryPlanError, ValueError, KeyError) as e:
+            return {"ok": False, "status": "invalid_request", "tool_name": tool_name, "error": str(e)}
         except Exception as e:
             return {"ok": False, "status": "error", "tool_name": tool_name, "error": str(e)}
         return {"ok": False, "status": "error", "tool_name": tool_name, "error": "Unhandled core tool"}
@@ -1425,12 +2157,14 @@ class StudioKernel:
                 "file": None,
                 "tier": "T4",
                 "kind": "episode",
+                "residency": "TEXT_ONLY",
                 "rev": 1,
                 "pinned": bool(save_episode),
                 "tokens": max(64, estimate_tokens(ep_text)),
                 "content": ep_text,
             }
             self.vault_bricks[ep_id] = vault_entry
+        self._save_persisted_vault()
         if save_episode:
             self.graph.upsert_entity({
                 "id": ep_id,
@@ -1447,11 +2181,14 @@ class StudioKernel:
     def _build_tools_prompt_block(self) -> str:
         lines = [
             "\n### AVAILABLE STUDIO TOOLS (Emit `<tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>` when useful)",
-            "Core KV & Workspace tools:",
+            "Core KV, Catalog & Workspace tools:",
+            "- `catalog.query(plan)` — read-only typed JSON query over `bricks`, `benchmarks`, `residency`, `edges`, `facts`",
+            "- `kv.apply_ids(action, ids, tier, slice_key, target)` — explicit ID-list mutation (`mount`, `evict`, `pin`, `offload`, `reload`, max 12 IDs, confirm-gated)",
+            "- `kv.mount_subdoc(path, slice_key, tier)` — mount a specific task/slice from a large JSON/text file without truncation",
             "- `list_workspace_files(prefix)` — list allowed workspace files",
             "- `read_workspace_file(path)` — read an allowed workspace file",
             "- `kv_mount_file(path, tier)` — mount a workspace file onto GPU KV bus (`T1` or `T2`)",
-            "- `kv_evict_brick(brick_id)` — evict a brick from active GPU VRAM to T4 Vault",
+            "- `kv_evict_brick(brick_id)` — evict an exact brick ID from active GPU VRAM to T4 Vault",
         ]
         with self._lock:
             wmcp = list(self.webmcp_tools.values())
@@ -1464,28 +2201,47 @@ class StudioKernel:
         return "\n".join(lines)
 
     def _apply_inline_composer_commands(self, user_msg: str) -> tuple[str, list[dict[str, Any]]]:
-        actions: list[dict[str, Any]] = []
-        cleaned_lines: list[str] = []
-        for token in user_msg.split():
-            if token.startswith("@") and len(token) > 1 and ("/" in token or "." in token):
-                rel = token[1:].rstrip(",;:")
-                try:
-                    self.mount_file(rel, tier="T1", actor="human")
-                    actions.append({"cmd": "mount", "target": rel, "ok": True})
-                except Exception as e:
-                    actions.append({"cmd": "mount", "target": rel, "ok": False, "error": str(e)})
-            elif token.startswith("-") and len(token) > 2 and not token.startswith("--") and re.match(r"^-[a-zA-Z0-9_./-]+$", token):
-                bid = token[1:]
-                res = self.evict_brick(bid, actor="human")
-                if res.get("ok"):
-                    actions.append({"cmd": "evict", "target": bid, "ok": True})
-                    continue
-                cleaned_lines.append(token)
-            else:
-                cleaned_lines.append(token)
+        """Parse safe explicit composer commands: `@path/to/file`, `/lens <id>`, `/unmount <exact_id_or_path>`, `/kql <query>`.
 
-        cleaned = " ".join(cleaned_lines).strip()
-        m_lens = re.match(r"^/lens\s+([a-zA-Z0-9_.-]+)(?:\s+(.*))?$", cleaned)
+        Mythos 5.2 fix: hazardous `-brick` substring sniffing (where `-py` evicted the first brick
+        containing `py`) is completely removed.
+        """
+        actions: list[dict[str, Any]] = []
+        raw = user_msg.strip()
+
+        # Check leading slash commands first so pipe queries containing `@` or flags are untouched
+        m_kql = re.match(r"^/kql\s+(.+)$", raw, re.S)
+        if m_kql:
+            kql_str = m_kql.group(1).strip()
+            try:
+                qres = self.query_catalog(kql=kql_str, refresh=True)
+                actions.append({
+                    "cmd": "kql",
+                    "target": kql_str,
+                    "ok": True,
+                    "total": qres["total"],
+                    "rows": qres["rows"][:25],
+                    "plan": qres["plan"],
+                })
+            except Exception as e:
+                actions.append({"cmd": "kql", "target": kql_str, "ok": False, "error": str(e)})
+            return "", actions
+
+        m_unmount = re.match(r"^/unmount\s+(\S+)(?:\s+(.*))?$", raw, re.S)
+        if m_unmount:
+            target_id = m_unmount.group(1).strip()
+            rest = (m_unmount.group(2) or "").strip()
+            res = self.evict_brick(target_id, actor="human", exact_only=True)
+            actions.append({
+                "cmd": "unmount",
+                "target": target_id,
+                "ok": bool(res.get("ok")),
+                "evicted_id": res.get("evicted_id"),
+                "error": res.get("error"),
+            })
+            raw = rest
+
+        m_lens = re.match(r"^/lens\s+([a-zA-Z0-9_.-]+)(?:\s+(.*))?$", raw, re.S)
         if m_lens:
             lid = m_lens.group(1)
             rest = (m_lens.group(2) or "").strip()
@@ -1494,7 +2250,21 @@ class StudioKernel:
                 actions.append({"cmd": "lens", "target": lid, "ok": True})
             except Exception as e:
                 actions.append({"cmd": "lens", "target": lid, "ok": False, "error": str(e)})
-            cleaned = rest
+            raw = rest
+
+        cleaned_tokens: list[str] = []
+        for token in raw.split():
+            if token.startswith("@") and len(token) > 1 and ("/" in token or "." in token):
+                rel = token[1:].rstrip(",;:")
+                try:
+                    self.mount_file(rel, tier="T1", actor="human")
+                    actions.append({"cmd": "mount", "target": rel, "ok": True})
+                except Exception as e:
+                    actions.append({"cmd": "mount", "target": rel, "ok": False, "error": str(e)})
+            else:
+                cleaned_tokens.append(token)
+
+        cleaned = " ".join(cleaned_tokens).strip()
         return cleaned, actions
 
     def stream_chat(
@@ -1599,6 +2369,8 @@ class StudioKernel:
                         yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
                     elif etype == "entropy":
                         yield ("entropy", {"h20": ev["h20"]})
+                    elif etype == "loop_telemetry":
+                        yield ("loop_telemetry", {k: v for k, v in ev.items() if k != "type"})
                     elif etype == "think":
                         yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
                     elif etype == "content":
@@ -1626,7 +2398,21 @@ class StudioKernel:
                         yield ("tool_result", tres)
 
                         ttl = self.guardrails.get_default_tool_ttl()
-                        t_summary = json.dumps(tres.get("result") if tres.get("ok") else {"error": tres.get("error")}, ensure_ascii=False)
+                        raw_payload = tres.get("result") if tres.get("ok") else {"error": tres.get("error")}
+                        # Keep T3 brick concise for catalog.query (avoid dumping huge coverage objects)
+                        if tname == "catalog.query" and isinstance(raw_payload, dict) and "rows" in raw_payload:
+                            concise = {
+                                "plan": raw_payload.get("plan"),
+                                "total": raw_payload.get("total"),
+                                "rows": (raw_payload.get("rows") or [])[:40],
+                                "mapped_receipts": (raw_payload.get("coverage") or {}).get("mapped_count"),
+                            }
+                            t_summary = json.dumps(concise, ensure_ascii=False)
+                        else:
+                            t_summary = json.dumps(raw_payload, ensure_ascii=False)
+                        if len(t_summary) > 24000:
+                            t_summary = t_summary[:24000] + "... [clipped]"
+
                         t3_ent, superseded = self.graph.register_tool_brick(
                             tool_name=tname,
                             title=f"{tname} output",
@@ -1642,6 +2428,7 @@ class StudioKernel:
                                 if old_b:
                                     self.active_bricks = [b for b in self.active_bricks if b["id"] != sid]
                                     old_b["tier"] = "T4"
+                                    old_b["residency"] = "TEXT_ONLY"
                                     self.vault_bricks[sid] = old_b
                             self.active_bricks.append({
                                 "id": t3_ent["id"],
@@ -1650,6 +2437,7 @@ class StudioKernel:
                                 "file": None,
                                 "tier": "T3",
                                 "kind": "tool_output",
+                                "residency": "TEXT_ONLY",
                                 "rev": 1,
                                 "pinned": False,
                                 "tokens": max(64, estimate_tokens(t3_ent["content"] or "")),
@@ -1660,9 +2448,16 @@ class StudioKernel:
                             })
                             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
                             self.bus_revision += 1
+                        if superseded:
+                            self._save_persisted_vault()
                         for sup in superseded:
                             self.adapter.evict_brick(sup["id"])
-                        tool_transcript += f"\n\n[Tool Call: {tname}({json.dumps(targs)})]\n[Tool Result: {t_summary}]\nContinue answering the user request cleanly.\n"
+                        # Mythos 5.2 deduplication fix: tool result lives ONCE in the mounted T3 brick;
+                        # only append a compact pointer in `tool_transcript` (zero duplicate payload!).
+                        tool_transcript += (
+                            f"\n\n[Tool Executed: {tname} -> mounted as T3 brick `{t3_ent['id']}` (ttl={ttl}). "
+                            "Use the mounted T3 brick content above to continue answering the user request cleanly.]\n"
+                        )
                         continue
                 break
         finally:
@@ -1678,6 +2473,7 @@ class StudioKernel:
                     if old_b:
                         self.active_bricks = [b for b in self.active_bricks if b["id"] != eid]
                         old_b["tier"] = "T4"
+                        old_b["residency"] = "TEXT_ONLY"
                         self.vault_bricks[eid] = old_b
                 for b in self.active_bricks:
                     if b.get("tier") == "T3":
@@ -1685,6 +2481,7 @@ class StudioKernel:
                         if ent:
                             b["age_turns"] = ent.get("age_turns", b.get("age_turns", 0))
                 self.bus_revision += 1
+            self._save_persisted_vault()
             for eid in expired_t3:
                 self.adapter.evict_brick(eid)
             self.emit("ttl_evicted", {"evicted_ids": expired_t3})
@@ -1701,6 +2498,11 @@ class StudioKernel:
             "wall_s": last_stats.get("wall_s", 0.0),
             "cutoff": bool(last_stats.get("cutoff", False)),
             "max_tokens": eff_max_tokens,
+            "dpo_scale": last_stats.get("dpo_scale", self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE)),
+            "dpo_scale_mode": last_stats.get("dpo_scale_mode", self.get_runtime_params().get("dpo_scale_mode")),
+            "kvlink_loop": last_stats.get("kvlink_loop"),
+            "p_loop": last_stats.get("p_loop"),
+            "nudge_close_think": last_stats.get("nudge_close_think"),
             "mounted_bricks": [b["id"] for b in self.active_bricks],
             "tool_calls": tool_calls_log,
             "ttl_evicted": expired_t3,
@@ -1726,15 +2528,38 @@ class StudioKernel:
     # Hydrated State Snapshot
     # ------------------------------------------------------------------
 
-    def get_state(self) -> dict[str, Any]:
+    def get_state(self, actor: str = "human") -> dict[str, Any]:
+        vis_graph = self.get_visible_graph(actor=actor)
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+
+        def _pub_brick(b: Mapping[str, Any], default_residency: str) -> dict[str, Any]:
+            d = {k: v for k, v in b.items() if k != "content"}
+            d["chars"] = len(str(b.get("content") or ""))
+            d.setdefault("residency", default_residency)
+            return d
+
+        def _brick_allowed(b: Mapping[str, Any]) -> bool:
+            if b.get("tier") == "T0" and b.get("auto_generated"):
+                return True
+            rel_file = b.get("file") or b.get("source_file")
+            ent = self.graph.get_entity(str(b["id"])) or {
+                "id": str(b["id"]),
+                "uri": f"file://{rel_file}" if rel_file else "",
+                "tags": list(b.get("tags") or []),
+            }
+            return self.guardrails.is_entity_visible(ent, actor=actor, extra_deny_tags=extra_deny)
+
         with self._lock:
             bricks_pub = [
-                {k: v for k, v in b.items() if k != "content"} | {"chars": len(str(b.get("content") or ""))}
+                _pub_brick(b, "VRAM_ACTIVE" if b["id"] in self.brick_page_map else "TEXT_ONLY")
                 for b in self.active_bricks
+                if _brick_allowed(b)
             ]
             vault_pub = [
-                {k: v for k, v in b.items() if k != "content"} | {"chars": len(str(b.get("content") or ""))}
+                _pub_brick(b, "TEXT_ONLY")
                 for b in self.vault_bricks.values()
+                if _brick_allowed(b)
             ]
             approvals_pub = [
                 {k: v for k, v in a.items() if k != "_event"}
@@ -1746,36 +2571,31 @@ class StudioKernel:
             threads_pub = list(self.threads.values())
             bus_rev = self.bus_revision
 
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
-        g_snap = self.graph.snapshot()
-        visible_entities = {
-            eid: ent
-            for eid, ent in g_snap["entities"].items()
-            if self.guardrails.is_entity_visible(ent, actor="human", extra_deny_tags=extra_deny)
-        }
-        return {
+        state: dict[str, Any] = {
             "workspace": str(self.workspace_root),
             "workspace_name": self.workspace_root.name,
             "busRevision": bus_rev,
             "adapter": self.adapter.health(),
+            "runtimeParams": self.get_runtime_params(),
             "skinId": self.active_skin_id,
             "skins": self.discover_skins(),
             "activeLens": lens.to_dict() if lens else None,
-            "lenses": g_snap["lenses"],
-            "entities": visible_entities,
-            "edges": g_snap["edges"],
+            "lenses": vis_graph["lenses"],
+            "entities": vis_graph["entities"],
+            "edges": vis_graph["edges"],
             "activeBricks": bricks_pub,
             "vaultBricks": vault_pub,
-            "brickPageMap": self.brick_page_map,
+            "brickPageMap": {k: v for k, v in self.brick_page_map.items() if any(b["id"] == k for b in bricks_pub)},
             "lastMount": self.last_mount_info,
             "vramMap": self.adapter.vram_map(),
             "threads": threads_pub,
             "activeThreadId": self.active_thread_id,
-            "guardrailsSummary": self.guardrails.get_summary(),
-            "recentAudit": self.guardrails.recent_audit(limit=25),
             "webmcpTools": webmcp_pub,
             "pendingApprovals": approvals_pub,
             "undoStack": undo_pub,
             "t3Tombstones": list(self.t3_tombstones[-10:]),
         }
+        if actor != "agent":
+            state["guardrailsSummary"] = self.guardrails.get_summary()
+            state["recentAudit"] = self.guardrails.recent_audit(limit=25)
+        return state

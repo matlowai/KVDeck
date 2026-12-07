@@ -178,7 +178,7 @@
 .diff-add { color: var(--t2); }
 .diff-del { color: var(--danger); }
 
-/* KV Inspector Pane */
+/* KV Inspector Pane — 3-Bar Memory Hierarchy & KQL Query Engine */
 .vram-card {
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -186,24 +186,191 @@
   padding: 12px;
 }
 
+.hover-readout {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-bottom: 8px;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tier-bar-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.tier-bar-block:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.tier-bar-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  flex-wrap: wrap;
+}
+
 .vram-bar {
-  height: 22px;
+  position: relative;
+  height: 20px;
   border-radius: 6px;
   overflow: hidden;
   display: flex;
   background: #0a0d13;
   border: 1px solid var(--border);
-  margin: 8px 0;
+  margin: 6px 0;
+}
+
+.vram-bar-mini {
+  height: 12px;
+  margin: 4px 0;
 }
 
 .vram-seg {
   height: 100%;
-  transition: width 0.25s ease;
+  transition: width 0.25s ease, filter 0.12s ease;
+  cursor: crosshair;
+  min-width: 0;
+}
+.vram-seg:hover {
+  filter: brightness(1.22);
 }
 .vram-weights { background: #6366f1; }
+.vram-snapshot { background: #10b981; }
+.vram-cached { background: #38bdf8; }
+.vram-inflight { background: #f59e0b; }
 .vram-kv-used { background: #34d399; }
 .vram-kv-free { background: #1e293b; }
-.vram-runtime { background: #f59e0b; }
+.vram-runtime { background: #a855f7; }
+
+.ram-engram { background: #818cf8; }
+.ram-host-cache { background: #38bdf8; }
+.ram-os { background: #475569; }
+.ram-offload { background: #22c55e; }
+.ram-floor { background: rgba(248, 113, 113, 0.25); }
+.cgroup-used { background: #f59e0b; }
+.nvme-used { background: #64748b; }
+.nvme-free { background: #0f766e; }
+
+.ram-floor-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 2px dashed #f87171;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.bar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  margin-top: 4px;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+}
+
+.legend-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.prov-tag {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.prov-measured { color: var(--t2); border-color: rgba(52, 211, 153, 0.4); }
+.prov-derived { color: var(--accent); border-color: rgba(56, 189, 248, 0.4); }
+.prov-fallback { color: var(--warn); border-color: rgba(245, 158, 11, 0.45); }
+.prov-unavailable { color: var(--danger); border-color: rgba(248, 113, 113, 0.45); }
+
+.offload-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+
+.kql-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.kql-input-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.kql-input {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.kql-results-host {
+  overflow-x: auto;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.kql-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.kql-table th, .kql-table td {
+  border: 1px solid var(--border);
+  padding: 4px 6px;
+  text-align: left;
+  white-space: nowrap;
+}
+.kql-table th {
+  background: var(--bg);
+  color: var(--text-dim);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.kql-table tr:hover td {
+  background: var(--bg-hover);
+}
+.kql-actions {
+  display: flex;
+  gap: 3px;
+}
 
 .vram-stats-grid {
   display: grid;

@@ -237,7 +237,47 @@ export function createStudioSDK() {
         }),
       pin: (brickId, pinned = true) =>
         apiFetch("/api/studio/kv/pin", { method: "POST", body: { brick_id: brickId, pinned } }),
+      applyIds: ({ action, ids, tier = "T1", sliceKey = null, target = null, immutable = true }) =>
+        apiFetch("/api/studio/kv/apply_ids", {
+          method: "POST",
+          body: {
+            action,
+            ids,
+            tier,
+            slice_key: sliceKey,
+            target,
+            immutable,
+          },
+        }),
+      mountSubdoc: ({ path, sliceKey = null, startChar = null, endChar = null, tier = "T1" }) =>
+        apiFetch("/api/studio/kv/mount_subdoc", {
+          method: "POST",
+          body: {
+            path,
+            slice_key: sliceKey,
+            start_char: startChar,
+            end_char: endChar,
+            tier,
+          },
+        }),
       vramMap: () => apiFetch("/api/studio/kv/vram_map"),
+    },
+
+    catalog: {
+      query: ({ plan = null, kql = null, refresh = true } = {}) =>
+        apiFetch("/api/studio/catalog/query", {
+          method: "POST",
+          body: { plan, kql, refresh },
+        }),
+      coverage: () => apiFetch("/api/studio/catalog/coverage"),
+    },
+
+    runtime: {
+      updateParams: ({ dpo_scale }) =>
+        apiFetch("/api/studio/runtime_params", {
+          method: "PUT",
+          body: { dpo_scale },
+        }),
     },
 
     lenses: {
