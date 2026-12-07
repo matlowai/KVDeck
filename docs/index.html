@@ -1963,6 +1963,14 @@
           <code>max_prob_err = 2.09e-7</code>), requires 12 consecutive sustained hits (<code>p &ge; 0.90</code> for 1,536
           tokens) before firing once, and OR-composes with a hardened <code>24&times;6</code> verbatim safety net.
         </p>
+        <div class="editorial-callout amber">
+          <strong>Early Experimental Research Prototype (WIP):</strong> While the feature design is tokenizer- and
+          model-agnostic, the shipped <code>v1</code> weights are still early-stage and fitted solely on
+          <code>Qwen4-35B-A3B</code> Python SWE-bench traces (<code>N = 196</code>; 1-seed 28-task OOD check). I am
+          actively testing <strong>per-language <code>5.25 KiB</code> heads</strong> (<code>Python</code>,
+          <code>JS/TS</code>, <code>Rust</code>), larger multi-seed unseen benchmarks (Harbor FeatureBench &amp;
+          Terminal-Bench), and cross-model recalibration to see how much further generalization holds.
+        </div>
       </div>
 
       <div class="wide">
@@ -2152,23 +2160,21 @@
           community track (<a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>).
         </p>
         <p>
-          <strong>Long-Tail Doubt Spirals &amp; Query-Side Calibration.</strong> Base weights with
+          <strong>Long-Tail Doubt Spirals &amp; Query-Side Calibration (Early Experimental WIP).</strong> Base weights with
           <code>BpeValidPagePadder</code> already tie Contiguous Gold on 10 of 12 SWE-bench tasks; remaining variance
-          stems from 2–3 long-horizon (50k–65k token) doubt spirals. Because Gate-1 dual-context isolation guarantees
-          <code>KL = 0.000000</code> against base KV, a compact <code>36.91 MiB</code> No-MoE query-side adapter can be
-          attached or scaled without invalidating cached bricks. On 100%-held-out <code>django</code> SWE-bench bugs
-          (zero <code>django</code> training pairs), a pure-KL grounded zero-splice <code>v3</code> DPO adapter
-          (<code>sft_weight = 0.0</code>, <code>scale = 0.35</code>) doubled pass rate over base weights
-          (<strong>2/6 &rarr; 4/6</strong>, 6/6 verbatim apply, 18/18 Gate-1 bit-exact, &minus;9.2% mean thinking length)
-          while beating Gold Native's 3/6 on <code>django</code>; across the full 12-bug SWE-bench suite it matched
-          Gold Native at <strong>9/12</strong> on <em>both</em> Tier-1 L1 Resident (12/12 Gate-1 bit-exact, 0 cutoffs,
-          10/12 Pass@2, all-time lowest <strong><code>MaxGen = 30,810</code></strong>, &minus;29.4% vs. Gold Native's
-          43,635) and Tier-2 Modular <code>.kvb</code> (<strong>9/12</strong> strict Turn-1, 12/12 apply, 0/12 cutoffs,
-          <code>MeanGen</code> &minus;31.8% to 15,573 at 99.2 ms compose). Extending training to 75 strictly
-          eval-disjoint multi-repo pairs (<code>v4</code> DPO, 0/12 <code>eval12</code> and 0/28 <code>ood28</code>
-          overlap) achieved <strong>9/12</strong> (100% unseen OOD), <strong>0/12</strong> cutoffs, 12/12 Gate-1
-          bit-exact, and an all-time lowest <strong><code>MeanGen = 11,408</code></strong> (<strong><code>7,966</code></strong>
-          tokens mean on solved bugs; <a href="https://github.com/matlowai/KVLink/issues/8">Issue #8</a>).
+          stems from 2–3 long-horizon (50k–65k token) doubt spirals. Because Gate-1 dual-context isolation compiles base
+          KV bricks strictly with unmodified base weights (verifying cache-reuse plumbing invariance
+          <code>KL = 0.000000</code> by construction, separate from behavioral quality), a compact
+          <code>36.91 MiB</code> No-MoE query-side DPO adapter can be attached or scaled without invalidating cached
+          bricks. On 12-task SWE-bench Verified (<code>temp = 1.0</code>, single seed), pure-KL grounded zero-splice
+          <code>v3</code> (51 pairs) and strictly eval-disjoint <code>v4</code> (75 pairs, 0/12 <code>eval12</code> and
+          0/28 <code>ood28</code> overlap) matched Gold Native at <strong>9/12</strong> with <strong>0/12</strong>
+          cutoffs while cutting mean thinking length ~30% (<code>v4</code> <strong><code>MeanGen = 11,408</code></strong>,
+          solved-task mean <strong><code>7,966</code></strong> tokens vs. Gold's <code>16,476</code>; exploratory 6-task
+          held-out <code>django</code> slice moved 2/6 &rarr; 4/6). Because <code>n = 6</code>–<code>12</code> at
+          <code>temp = 1.0</code> is too small to establish accuracy gains or rule out modest drops, treat these adapters
+          as early experimental prototypes — locked-scale 28-task multi-seed OOD validation with confidence intervals is
+          actively underway (<a href="https://github.com/matlowai/KVLink/issues/8">Issue #8</a>).
         </p>
       </div>
 
