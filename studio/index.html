@@ -50,9 +50,11 @@
           <section class="rail-panel active" data-rail-panel="files">
             <div class="rail-toolbar">
               <input id="file-filter" type="search" class="input-compact" placeholder="Filter workspace files…" />
+              <button id="btn-expand-all" class="btn btn-xs" title="Expand all folders">⊞</button>
+              <button id="btn-collapse-all" class="btn btn-xs" title="Collapse all folders">⊟</button>
               <button id="btn-refresh-files" class="btn btn-xs" title="Refresh files">↻</button>
             </div>
-            <div id="file-tree" class="list-scroll"></div>
+            <div id="file-tree" class="list-scroll file-tree-root" role="tree" aria-label="Workspace files"></div>
           </section>
 
           <!-- Lenses + Active Bricks + T4 Vault Panel -->

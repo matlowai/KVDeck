@@ -28,13 +28,32 @@ function renderMarkdownToHtml(md) {
   let inCode = false;
   let inList = false;
 
+  const safeHref = (url) => {
+    const u = String(url || "").trim();
+    if (/^(https?:\/\/|#|\/|\.)/i.test(u)) return escHtml(u);
+    return "#";
+  };
+
   const inlineFmt = (txt) =>
     escHtml(txt)
+      .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => `<span class="md-img-pill" title="${escHtml(src)}">🖼 ${alt || src}</span>`)
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => `<a href="${safeHref(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`)
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
       .replace(/\*([^*]+)\*/g, "<em>$1</em>");
 
-  for (const raw of lines) {
+  const splitRow = (line) =>
+    line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((c) => c.trim());
+
+  const isTableSep = (line) => /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
     if (raw.trim().startsWith("```")) {
       if (inList) {
         out.push("</ul>");
@@ -48,6 +67,32 @@ function renderMarkdownToHtml(md) {
       out.push(escHtml(raw) + "\n");
       continue;
     }
+    // Pipe tables
+    if (raw.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      const headers = splitRow(raw);
+      out.push("<table><thead><tr>" + headers.map((h) => `<th>${inlineFmt(h)}</th>`).join("") + "</tr></thead><tbody>");
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        const cols = splitRow(lines[i]);
+        out.push("<tr>" + cols.map((c) => `<td>${inlineFmt(c)}</td>`).join("") + "</tr>");
+        i += 1;
+      }
+      i -= 1;
+      out.push("</tbody></table>");
+      continue;
+    }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(raw)) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push("<hr />");
+      continue;
+    }
     const h = raw.match(/^(#{1,6})\s+(.*)$/);
     if (h) {
       if (inList) {
@@ -56,6 +101,15 @@ function renderMarkdownToHtml(md) {
       }
       const lvl = h[1].length;
       out.push(`<h${lvl}>${inlineFmt(h[2])}</h${lvl}>`);
+      continue;
+    }
+    const bq = raw.match(/^\s*>\s?(.*)$/);
+    if (bq) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push(`<blockquote>${inlineFmt(bq[1])}</blockquote>`);
       continue;
     }
     const li = raw.match(/^\s*[-*]\s+(.*)$/);
@@ -79,11 +133,19 @@ function renderMarkdownToHtml(md) {
   if (inCode) out.push("</code></pre>");
 
   return `<!DOCTYPE html><html><head><meta charset="utf-8">${PREVIEW_CSP_META}<style>
-    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:18px 22px;color:#111827;line-height:1.6;max-width:860px;margin:0 auto;}
-    pre{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;overflow:auto;}
-    code{font-family:ui-monospace,Menlo,monospace;background:#f1f5f9;padding:1px 4px;border-radius:4px;font-size:0.9em;}
+    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:18px 24px;background:#0d1117;color:#e6edf3;line-height:1.62;max-width:900px;margin:0 auto;}
+    a{color:#58a6ff;text-decoration:none;} a:hover{text-decoration:underline;}
+    pre{background:#161b22;color:#e6edf3;padding:12px 14px;border-radius:8px;border:1px solid #30363d;overflow:auto;}
+    code{font-family:ui-monospace,Menlo,monospace;background:rgba(110,118,129,0.28);color:#f0f6fc;padding:1px 5px;border-radius:4px;font-size:0.88em;}
     pre code{background:transparent;padding:0;}
-    h1,h2,h3{border-bottom:1px solid #e5e7eb;padding-bottom:4px;}
+    h1,h2,h3{border-bottom:1px solid #21262d;padding-bottom:6px;color:#f0f6fc;}
+    hr{border:none;border-top:1px solid #30363d;margin:18px 0;}
+    blockquote{margin:10px 0;padding:6px 14px;border-left:3px solid #38bdf8;background:rgba(56,189,248,0.08);color:#c9d1d9;border-radius:0 6px 6px 0;}
+    table{width:100%;border-collapse:collapse;margin:14px 0;font-size:0.9em;}
+    th,td{border:1px solid #30363d;padding:6px 10px;text-align:left;}
+    th{background:#161b22;color:#f0f6fc;font-weight:600;}
+    tr:nth-child(even) td{background:rgba(255,255,255,0.02);}
+    .md-img-pill{display:inline-block;padding:2px 8px;border-radius:999px;background:#161b22;border:1px solid #30363d;color:#8b949e;font-size:0.84em;}
   </style></head><body>${out.join("\n")}</body></html>`;
 }
 

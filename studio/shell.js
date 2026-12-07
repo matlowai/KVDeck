@@ -12,6 +12,8 @@ import { createStudioSDK } from "/studio-sdk.js";
 const sdk = createStudioSDK();
 
 let cachedFiles = [];
+let expandedDirs = new Set();
+let activeFilePath = null;
 let mountedSkin = null;
 let loadedSkinId = null;
 let activeTabId = null;
@@ -65,28 +67,150 @@ async function loadFilesList() {
   }
 }
 
+function expandAncestors(filePath) {
+  if (!filePath || !filePath.includes("/")) return;
+  const parts = filePath.split("/");
+  let acc = "";
+  for (let i = 0; i < parts.length - 1; i++) {
+    acc = acc ? `${acc}/${parts[i]}` : parts[i];
+    expandedDirs.add(acc);
+  }
+}
+
+function buildFileTree(files, mountedByPath) {
+  const root = {
+    name: "",
+    path: "",
+    kind: "dir",
+    dirs: new Map(),
+    files: [],
+    totalFiles: 0,
+    mountedCount: 0,
+    hasHot: false,
+  };
+
+  for (const f of files) {
+    const parts = String(f.path || "").split("/").filter(Boolean);
+    if (!parts.length) continue;
+    const brick = mountedByPath.get(f.path);
+    const isMounted = Boolean(brick);
+    const isHot = brick?.tier === "T2";
+
+    let cur = root;
+    cur.totalFiles += 1;
+    if (isMounted) cur.mountedCount += 1;
+    if (isHot) cur.hasHot = true;
+
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      const dirPath = cur.path ? `${cur.path}/${seg}` : seg;
+      let child = cur.dirs.get(seg);
+      if (!child) {
+        child = {
+          name: seg,
+          path: dirPath,
+          kind: "dir",
+          dirs: new Map(),
+          files: [],
+          totalFiles: 0,
+          mountedCount: 0,
+          hasHot: false,
+        };
+        cur.dirs.set(seg, child);
+      }
+      child.totalFiles += 1;
+      if (isMounted) child.mountedCount += 1;
+      if (isHot) child.hasHot = true;
+      cur = child;
+    }
+
+    cur.files.push({
+      name: parts[parts.length - 1],
+      path: f.path,
+      kind: "file",
+      file: f,
+      brick,
+    });
+  }
+  return root;
+}
+
+function collectAllDirPaths(node, out = []) {
+  for (const dir of node.dirs.values()) {
+    out.push(dir.path);
+    collectAllDirPaths(dir, out);
+  }
+  return out;
+}
+
+function renderIndentGuides(depth) {
+  if (depth <= 0) return "";
+  let html = `<span class="tree-guides">`;
+  for (let d = 0; d < depth; d++) {
+    html += `<span class="tree-guide" style="left:${13 + d * 14}px;"></span>`;
+  }
+  html += `</span>`;
+  return html;
+}
+
 function renderFilesList() {
   const host = $("#file-tree");
   const st = sdk.getState();
   const mountedByPath = new Map((st?.activeBricks || []).filter((b) => b.file).map((b) => [b.file, b]));
+  const filterQuery = ($("#file-filter")?.value || "").trim();
 
   if (!cachedFiles.length) {
     host.innerHTML = `<div class="muted-label" style="padding:8px;">No matching files</div>`;
     return;
   }
 
-  host.innerHTML = cachedFiles
-    .map((f) => {
-      const b = mountedByPath.get(f.path);
+  const tree = buildFileTree(cachedFiles, mountedByPath);
+  const rows = [];
+
+  const renderNode = (dirNode, depth) => {
+    const sortedDirs = Array.from(dirNode.dirs.values()).sort((a, b) => a.name.localeCompare(b.name));
+    const sortedFiles = [...dirNode.files].sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const d of sortedDirs) {
+      const isOpen = Boolean(filterQuery) || expandedDirs.has(d.path);
+      const padLeft = 6 + depth * 14;
+      const mountedBadge = d.mountedCount
+        ? `<span class="badge ${d.hasHot ? "badge-T2" : "badge-T1"}" title="${d.mountedCount} mounted KV brick(s)">${d.mountedCount} KV</span>`
+        : "";
+      rows.push(`
+        <div class="tree-folder-row" role="treeitem" aria-expanded="${isOpen ? "true" : "false"}" data-dir="${esc(d.path)}" style="padding-left:${padLeft}px;">
+          ${renderIndentGuides(depth)}
+          <div class="file-row-main">
+            <span class="tree-chevron">${isOpen ? "▾" : "▸"}</span>
+            <span class="tree-folder-icon">${isOpen ? "📂" : "📁"}</span>
+            <span class="tree-folder-name" title="${esc(d.path)}">${esc(d.name)}</span>
+          </div>
+          <span class="tree-folder-meta">
+            ${mountedBadge}
+            <span class="tree-count">${d.totalFiles}</span>
+          </span>
+        </div>
+      `);
+      if (isOpen) {
+        renderNode(d, depth + 1);
+      }
+    }
+
+    for (const entry of sortedFiles) {
+      const f = entry.file;
+      const b = entry.brick;
       const tier = b ? b.tier : "";
       const modeIcon = f.mode === "ro" ? "🔒" : f.mode === "confirm_write" ? "🛡️" : "";
-      return `
-        <div class="file-row" data-path="${esc(f.path)}">
+      const padLeft = 18 + depth * 14;
+      const isActive = activeFilePath === f.path;
+      rows.push(`
+        <div class="file-row ${isActive ? "active" : ""}" role="treeitem" data-path="${esc(f.path)}" style="padding-left:${padLeft}px;">
+          ${renderIndentGuides(depth)}
           <div class="file-row-main">
             <span class="tier-dot ${esc(tier)}" title="${tier ? `Mounted ${tier}` : "Not mounted"}"></span>
-            <span class="file-path" title="${esc(f.path)}">${esc(f.path)}</span>
+            <span class="file-path" title="${esc(f.path)}">${esc(entry.name)}</span>
           </div>
-          <span style="display:flex;align-items:center;gap:4px;">
+          <span style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
             ${modeIcon ? `<span title="Guardrail mode: ${esc(f.mode)}">${modeIcon}</span>` : ""}
             ${
               b
@@ -95,14 +219,32 @@ function renderFilesList() {
             }
           </span>
         </div>
-      `;
-    })
-    .join("");
+      `);
+    }
+  };
+
+  renderNode(tree, 0);
+  host.innerHTML = rows.join("");
+
+  host.querySelectorAll(".tree-folder-row").forEach((row) => {
+    row.addEventListener("click", () => {
+      const dir = row.dataset.dir;
+      if (expandedDirs.has(dir)) {
+        expandedDirs.delete(dir);
+      } else {
+        expandedDirs.add(dir);
+      }
+      renderFilesList();
+    });
+  });
 
   host.querySelectorAll(".file-row").forEach((row) => {
     row.addEventListener("click", (ev) => {
       if (ev.target.closest(".file-mount-btn")) return;
       const p = row.dataset.path;
+      activeFilePath = p;
+      expandAncestors(p);
+      renderFilesList();
       sdk.ui.emitLocal("open_file", { path: p });
     });
   });
@@ -262,7 +404,7 @@ function renderGuardrails(st) {
   const gs = st.guardrailsSummary || {};
   $("#guardrails-summary").innerHTML = `
     <div><strong>Default mode:</strong> <span class="badge">${esc(gs.default_file_mode || "ro")}</span></div>
-    <div><strong>Deny patterns:</strong> <code>${esc((gs.deny_patterns || []).slice(0, 6).join(", "))}</code></div>
+    <div><strong>Deny patterns:</strong> <code>${esc((gs.deny_patterns || []).join(", "))}</code></div>
     <div><strong>Deny tags:</strong> <code>${esc((gs.deny_tags || []).join(", "))}</code></div>
     <div><strong>WebMCP auto:</strong> ${(gs.webmcp_policy?.auto || []).length} · <strong>confirm:</strong> ${(gs.webmcp_policy?.confirm || []).length} · <strong>deny:</strong> ${(gs.webmcp_policy?.deny || []).length}</div>
   `;
@@ -363,6 +505,63 @@ function renderApprovalsChrome(st) {
   });
 }
 
+function renderChatMarkdown(text) {
+  const lines = String(text || "").trim().split("\n");
+  const out = [];
+  let inCode = false;
+  let inList = false;
+
+  const fmtInline = (s) =>
+    esc(s)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+
+  for (const raw of lines) {
+    if (raw.trim().startsWith("```")) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push(inCode ? "</code></pre>" : "<pre><code>");
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      out.push(esc(raw) + "\n");
+      continue;
+    }
+    const h = raw.match(/^(#{1,4})\s+(.*)$/);
+    if (h) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push(`<h4>${fmtInline(h[2])}</h4>`);
+      continue;
+    }
+    const li = raw.match(/^\s*[-*]\s+(.*)$/);
+    if (li) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${fmtInline(li[1])}</li>`);
+      continue;
+    }
+    if (inList && !raw.trim()) {
+      out.push("</ul>");
+      inList = false;
+    }
+    if (raw.trim()) {
+      out.push(`<p>${fmtInline(raw)}</p>`);
+    }
+  }
+  if (inList) out.push("</ul>");
+  if (inCode) out.push("</code></pre>");
+  return out.join("");
+}
+
 function renderChatHistory(st) {
   const thr = (st.threads || []).find((t) => t.id === st.activeThreadId);
   const turns = thr?.turns || [];
@@ -376,7 +575,7 @@ function renderChatHistory(st) {
         <div class="msg-turn ${t.paged_out ? "paged-out" : ""}">
           <div class="msg-bubble msg-user">${esc(t.user)}</div>
           <div class="msg-bubble msg-assistant">
-            <div>${esc(t.assistant)}</div>
+            <div class="assistant-md">${renderChatMarkdown(t.assistant)}</div>
             <div class="turn-footer">
               <span>${r.ttft_ms ? `TTFT ${r.ttft_ms}ms · ` : ""}${r.decode_tps ? `${r.decode_tps} tok/s · ` : ""}${r.completion_tokens || 0}t · max ${r.max_tokens || 65536}${r.cutoff ? " · ⚠ CUTOFF" : ""}</span>
               <div class="turn-actions">
@@ -475,6 +674,9 @@ async function sendChatMessage() {
         done(d) {
           if (d.inline_only) {
             contentEl.textContent = "Applied inline KV commands.";
+          } else if (contentAcc.trim()) {
+            contentEl.classList.add("assistant-md");
+            contentEl.innerHTML = renderChatMarkdown(contentAcc);
           }
           const r = d.turn?.receipt;
           if (r) {
@@ -610,6 +812,22 @@ function wireEvents() {
 
   $("#file-filter")?.addEventListener("input", () => loadFilesList());
   $("#btn-refresh-files")?.addEventListener("click", () => loadFilesList());
+  $("#btn-expand-all")?.addEventListener("click", () => {
+    const tree = buildFileTree(cachedFiles, new Map());
+    for (const d of collectAllDirPaths(tree)) expandedDirs.add(d);
+    renderFilesList();
+  });
+  $("#btn-collapse-all")?.addEventListener("click", () => {
+    expandedDirs.clear();
+    renderFilesList();
+  });
+  sdk.ui.onLocal("open_file", ({ path }) => {
+    if (path && path !== activeFilePath) {
+      activeFilePath = path;
+      expandAncestors(path);
+      renderFilesList();
+    }
+  });
 
   $("#lens-select")?.addEventListener("change", async (ev) => {
     await sdk.lenses.activate(ev.target.value);
