@@ -927,8 +927,8 @@
         </div>
         <div class="metric-cell">
           <div class="metric-label">5.25 KiB Loop Sensor</div>
-          <div class="metric-value accent">0 / 145 FP</div>
-          <div class="metric-sub">1,345-param tokenizer-agnostic MLP (4.15 &micro;s/tok): 0.00% Pass FP, +3.5% Pass@1 &amp; 0/28 cutoffs on unseen OOD.</div>
+          <div class="metric-value accent">0 False Alarms</div>
+          <div class="metric-sub">1,345-param MLP (4.15 &micro;s/tok): 145/145 passing traces spared (0% false positives), +3.5% Pass@1 &amp; 0/28 cutoffs on unseen OOD.</div>
         </div>
         <div class="metric-cell">
           <div class="metric-label">LongBench &middot; RepoQA &middot; BPE Fix</div>
@@ -1969,7 +1969,7 @@
         <figure class="pub-fig">
           <div class="fig-header">
             <span class="fig-title">Figure 5. Zero-Leakage Validation, Live Spiral Rescues &amp; 28-Task 100% Unseen OOD Paired A/B</span>
-            <span class="fig-subtitle">Cumulative 0 / 145 (0.00%) Passing-Run False Positives</span>
+            <span class="fig-subtitle">0 False Alarms Across 145 Passing Traces (100% Spared)</span>
           </div>
           <div class="fig-body">
             <div class="table-scroll">
@@ -1977,7 +1977,7 @@
                 <thead>
                   <tr>
                     <th>Validation Split / Live Experiment</th>
-                    <th class="num">Pass FP (&darr;)</th>
+                    <th class="num">False Alarms (&darr;)</th>
                     <th class="num">Cutoffs Caught / Rate</th>
                     <th class="num">Pass@1 / Apply</th>
                     <th class="num">Tokens / Wall Impact</th>
@@ -1987,7 +1987,7 @@
                 <tbody>
                   <tr>
                     <td><strong>54-Fold Strict LOTO</strong> (196 disjoint runs, <code>FULL_24</code>)</td>
-                    <td class="num mono-num val-good">0 / 109 (0.00%)</td>
+                    <td class="num mono-num val-good">0 of 109 passes</td>
                     <td class="num mono-num val-accent">13 / 16 (81.3%)</td>
                     <td class="num mono-num">19 / 42 spirals</td>
                     <td class="num mono-num">&minus;207,816 tok saved</td>
@@ -1995,7 +1995,7 @@
                   </tr>
                   <tr>
                     <td><strong>Zero-Time Ablation</strong> (22 features, no <code>log2_t</code>/<code>frac_64k</code>)</td>
-                    <td class="num mono-num">1 / 109 (0.92%)</td>
+                    <td class="num mono-num">1 of 109 passes (0.9%)</td>
                     <td class="num mono-num">5 / 16 (31.3%)</td>
                     <td class="num mono-num">19 / 42 spirals</td>
                     <td class="num mono-num">&minus;414,872 tok saved</td>
@@ -2003,7 +2003,7 @@
                   </tr>
                   <tr>
                     <td><strong>Pure Zero-Shot Held-Out <code>eval12</code></strong> (32 untouched runs)</td>
-                    <td class="num mono-num val-good">0 / 20 (0.00%)</td>
+                    <td class="num mono-num val-good">0 of 20 passes</td>
                     <td class="num mono-num val-accent">2 / 2 (100.0%)</td>
                     <td class="num mono-num">3 / 4 spirals</td>
                     <td class="num mono-num">&minus;35,020 tok saved</td>
@@ -2011,7 +2011,7 @@
                   </tr>
                   <tr>
                     <td><strong>Live Helios <code>fb22eb8</code> Spiral Rescues</strong> (<code>nudge_close_think</code>)</td>
-                    <td class="num mono-num val-good">0 FP</td>
+                    <td class="num mono-num val-good">0 false alarms</td>
                     <td class="num mono-num val-accent">2 / 2 rescued</td>
                     <td class="num mono-num val-good">Clean patches</td>
                     <td class="num mono-num val-accent">2.50&times;–2.57&times; faster</td>
@@ -2019,11 +2019,11 @@
                   </tr>
                   <tr class="row-highlight">
                     <td><strong>Live 28-Task 100% Unseen OOD Paired A/B</strong> (<code>seed=42</code>, <code>C=4</code>)</td>
-                    <td class="num mono-num val-good">0 / 16 (0.00%)</td>
+                    <td class="num mono-num val-good">0 of 16 passes</td>
                     <td class="num mono-num val-good">4/28 &rarr; 0/28</td>
                     <td class="num mono-num val-accent">16/28 (+3.5%) &middot; 28/28 apply</td>
                     <td class="num mono-num val-good">&minus;4.6% tok &middot; &minus;3.6% wall</td>
-                    <td>Strictly dominates Control on all 6 metrics; <strong>0/145</strong> cumulative Pass FP</td>
+                    <td>Strictly dominates Control on all 6 metrics; <strong>0 false alarms across 145 passing traces</strong></td>
                   </tr>
                 </tbody>
               </table>
@@ -2344,7 +2344,7 @@
           <div class="road-card">
             <div class="road-kicker">Learned Policies &amp; Ecosystem &middot; Loop Sensor v1 Shipped</div>
             <h3>Curator Micro-Models, <code>.kvb</code> Registries &amp; Subagent IPC</h3>
-            <p><code>ReasoningLoopPolicy</code> v1 is now shipped (5.25 KiB micro-MLP, 0/145 Pass FP — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
+            <p><code>ReasoningLoopPolicy</code> v1 is now shipped (5.25 KiB micro-MLP, 0 false alarms across 145 passing traces — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/7">Issues #7, #8 &amp; Roadmap &rarr;</a>
           </div>
         </div>
