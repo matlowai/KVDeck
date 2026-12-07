@@ -1,0 +1,851 @@
+"""Layer 1: Kernel-Enforced Guardrails Reference Monitor & Capability Policy Engine.
+
+Security invariants enforced deterministically in Python before any listing,
+reading, writing, KV extraction, or WebMCP dispatch:
+  1. Deny-Wins Precedence: any matching `deny` rule overrides `rw`/`ro`/`confirm_write`,
+     regardless of rule order.
+  2. Tighten-Only Repo Policy: user-level security floor (`~/.config/kvlink/studio_floor.json`
+     or built-in floor) sets minimum restrictions; workspace `.kvstudio/guardrails.json`
+     may ONLY tighten rules (`rw -> confirm_write -> ro -> deny`, `auto -> confirm -> deny`),
+     never loosen a floor `deny` or promote a restricted tool into `auto`.
+  3. Audit Log Outside Workspace: append-only JSONL written to
+     `~/.local/state/kvlink/studio_audit.jsonl` (configurable for tests) so workspace `ro`
+     access can never leak denied paths.
+  4. Canonical Path Resolution + Symlink / `O_NOFOLLOW` Safety: resolves via
+     `Path.resolve(strict=False)` + containment check + `os.O_NOFOLLOW` on file open.
+  5. Zero Existence Oracle: agent/untrusted reads return uniform NotFound for both
+     missing and `deny`-blocked paths; listings silently strip denied paths.
+  6. Human-Only Policy Mutation + Host/Origin/Content-Type CSRF Verification.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import stat
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional, Sequence
+
+FILE_MODE_RANK: dict[str, int] = {
+    "rw": 0,
+    "confirm_write": 1,
+    "ro": 2,
+    "deny": 3,
+}
+
+WEBMCP_TIER_RANK: dict[str, int] = {
+    "auto": 0,
+    "confirm": 1,
+    "deny": 2,
+}
+
+MANDATORY_IMMUTABLE_PATHS: tuple[str, ...] = (
+    ".kvstudio/guardrails.json",
+    ".kvstudio/audit.jsonl",
+    ".git",
+    ".git/**",
+)
+
+MANDATORY_DENY_WEBMCP: tuple[str, ...] = (
+    "studio.edit_guardrails",
+    "studio.reveal_denied",
+    "fs.delete_outside_workspace",
+)
+
+# User-level built-in security floor (workspace policy may ONLY tighten beyond this)
+DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
+    "version": 1,
+    "default_file_mode": "rw",
+    "immutable_paths": list(MANDATORY_IMMUTABLE_PATHS),
+    "rules": [
+        {"pattern": ".env*", "mode": "deny", "reason": "Floor: secrets never enter agent view or GPU VRAM"},
+        {"pattern": "**/.env*", "mode": "deny", "reason": "Floor: nested secrets never enter agent view or GPU VRAM"},
+        {"pattern": "**/secrets/**", "mode": "deny", "reason": "Floor: private credentials"},
+        {"pattern": "**/*.pem", "mode": "deny", "reason": "Floor: private key material"},
+        {"pattern": "**/*.key", "mode": "deny", "reason": "Floor: private key material"},
+        {"pattern": ".npmrc", "mode": "deny", "reason": "Floor: package registry credentials"},
+        {"pattern": "**/.npmrc", "mode": "deny", "reason": "Floor: package registry credentials"},
+        {"pattern": ".git", "mode": "deny", "reason": "Floor: git internal metadata"},
+        {"pattern": ".git/**", "mode": "deny", "reason": "Floor: git internal metadata"},
+        {"pattern": ".kvstudio/guardrails.json", "mode": "deny", "reason": "Floor: immutable policy file"},
+    ],
+    "deny_tags": ["secret", "private"],
+    "webmcp_policy": {
+        "default": "auto",
+        "auto": [],
+        "confirm": [
+            "term.run_command",
+            "ui.apply_edit",
+            "kv.evict_pinned",
+            "kv.switch_lens",
+            "kv_switch_lens",
+            "kv_excise_range",
+        ],
+        "deny": list(MANDATORY_DENY_WEBMCP),
+    },
+}
+
+DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
+    "version": 1,
+    "default_file_mode": "ro",
+    "immutable_paths": list(MANDATORY_IMMUTABLE_PATHS),
+    "rules": [
+        {"pattern": ".env*", "mode": "deny", "reason": "Secrets never enter agent view or GPU VRAM"},
+        {"pattern": "**/.env*", "mode": "deny", "reason": "Nested secrets never enter agent view or GPU VRAM"},
+        {"pattern": "**/secrets/**", "mode": "deny", "reason": "Private credentials"},
+        {"pattern": "**/*.pem", "mode": "deny", "reason": "Private key material"},
+        {"pattern": "**/*.key", "mode": "deny", "reason": "Private key material"},
+        {"pattern": ".npmrc", "mode": "deny", "reason": "Registry credentials"},
+        {"pattern": "notes/ending_spoilers/**", "mode": "deny", "reason": "Spoiler shield"},
+        {"pattern": "src/**", "mode": "rw"},
+        {"pattern": "kvlink/**", "mode": "rw"},
+        {"pattern": "studio/**", "mode": "rw"},
+        {"pattern": "tests/**", "mode": "rw"},
+        {"pattern": "chapters/**", "mode": "rw"},
+        {"pattern": "docs/**", "mode": "ro"},
+        {"pattern": "migrations/**", "mode": "confirm_write", "reason": "Schema changes require approval"},
+    ],
+    "deny_tags": ["secret", "private", "spoiler_locked"],
+    "lens_policy": {
+        "agent_can_switch_lens": True,
+        "locked_lenses": ["spoiler_free_beta"],
+    },
+    "webmcp_policy": {
+        "default": "confirm",
+        "auto": [
+            "ui.open_file",
+            "ui.highlight_lines",
+            "ui.set_preview",
+            "ui.scroll_to_entity",
+            "kv.highlight_pages",
+            "book.focus_scene",
+            "book.open_character_card",
+            "list_workspace_files",
+            "read_workspace_file",
+            "kv_mount_file",
+            "kv_evict_brick",
+        ],
+        "confirm": [
+            "ui.apply_edit",
+            "kv.evict_pinned",
+            "kv.switch_lens",
+            "kv_switch_lens",
+            "kv_excise_range",
+            "term.run_command",
+        ],
+        "deny": list(MANDATORY_DENY_WEBMCP),
+    },
+    "mcp_policy": {
+        "default_tool_mode": "confirm",
+        "allowed_auto_tools": ["list_tables", "describe_schema", "get_issue"],
+        "default_tool_ttl_turns": 2,
+    },
+}
+
+
+class AccessDeniedByGuardrail(PermissionError):
+    """Raised when Layer 1 Guardrails block a filesystem, entity, or tool operation."""
+
+    def __init__(self, target: str, reason: str, actor: str = "agent", mode: str = "deny") -> None:
+        self.target = target
+        self.reason = reason
+        self.actor = actor
+        self.mode = mode
+        super().__init__(f"AccessDeniedByGuardrail({mode}): {target} — {reason}")
+
+
+def canonical_args_sha256(arguments: Any) -> str:
+    """Deterministic SHA-256 over canonical JSON tool arguments for approval binding."""
+    encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _compile_glob(pattern: str) -> re.Pattern[str]:
+    """Compile a POSIX glob pattern supporting `**`, `*`, `?` to a regex."""
+    pat = pattern.strip().replace("\\", "/")
+    if pat.startswith("./"):
+        pat = pat[2:]
+    pat = pat.lstrip("/")
+
+    out: list[str] = ["^"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                if i + 2 < n and pat[i + 2] == "/":
+                    out.append("(?:.+/)?")
+                    i += 3
+                elif i > 0 and pat[i - 1] == "/":
+                    out.append(".*")
+                    i += 2
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and pat[j] in ("!", "^"):
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                stuff = pat[i + 1 : j].replace("\\", "\\\\")
+                if stuff.startswith("!"):
+                    stuff = "^" + stuff[1:]
+                out.append(f"[{stuff}]")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def glob_match(rel_posix: str, pattern: str) -> bool:
+    """Match a normalized workspace-relative POSIX path against a glob pattern."""
+    norm = rel_posix.replace("\\", "/").strip("/")
+    pat = pattern.strip().replace("\\", "/").strip("/")
+    if not pat:
+        return False
+    if _compile_glob(pat).match(norm):
+        return True
+    if pat.endswith("/**") and norm == pat[:-3]:
+        return True
+    return False
+
+
+def _more_restrictive_file_mode(a: str, b: str) -> str:
+    ra = FILE_MODE_RANK.get(a, 3)
+    rb = FILE_MODE_RANK.get(b, 3)
+    return a if ra >= rb else b
+
+
+def _more_restrictive_webmcp_tier(a: str, b: str) -> str:
+    ra = WEBMCP_TIER_RANK.get(a, 2)
+    rb = WEBMCP_TIER_RANK.get(b, 2)
+    return a if ra >= rb else b
+
+
+def _eval_rule_set_mode(candidates: Sequence[str], rules: Sequence[dict[str, Any]], default_mode: str) -> tuple[str, str]:
+    """Evaluate a single policy's rules with strict deny-wins precedence."""
+    # Pass 1: Deny ALWAYS wins regardless of rule order
+    for r in rules:
+        if r.get("mode") == "deny":
+            pat = str(r.get("pattern") or "")
+            for rel in candidates:
+                if glob_match(rel, pat):
+                    return "deny", str(r.get("reason") or f"Matched deny rule '{pat}'")
+
+    # Pass 2: Non-deny rules (most restrictive match if multiple, or last specific rule)
+    matched_mode: Optional[str] = None
+    matched_reason = ""
+    for r in rules:
+        mode = str(r.get("mode") or "")
+        if mode not in FILE_MODE_RANK or mode == "deny":
+            continue
+        pat = str(r.get("pattern") or "")
+        for rel in candidates:
+            if glob_match(rel, pat):
+                matched_mode = mode
+                matched_reason = str(r.get("reason") or f"Matched rule '{pat}' ({mode})")
+
+    eff = matched_mode or (default_mode if default_mode in FILE_MODE_RANK else "ro")
+    return eff, matched_reason or f"Default mode ({eff})"
+
+
+def _eval_webmcp_policy(tool_name: str, wpol: Mapping[str, Any]) -> str:
+    deny_set = set(wpol.get("deny") or [])
+    confirm_set = set(wpol.get("confirm") or [])
+    auto_set = set(wpol.get("auto") or [])
+    default_tier = str(wpol.get("default") or "confirm")
+
+    if tool_name in deny_set:
+        return "deny"
+    # Namespace wildcard support like `studio.*`
+    for dpat in deny_set:
+        if dpat.endswith(".*") and tool_name.startswith(dpat[:-1]):
+            return "deny"
+    if tool_name in confirm_set:
+        return "confirm"
+    if tool_name in auto_set:
+        return "auto"
+    return default_tier if default_tier in WEBMCP_TIER_RANK else "confirm"
+
+
+def evaluate_structured_curator_rule(rule: Mapping[str, Any], entity: Mapping[str, Any]) -> Optional[str]:
+    """Safely evaluate structured JSON curator predicates (NEVER uses `eval()`)."""
+    if not isinstance(rule, Mapping):
+        return None
+    action = str(rule.get("action") or "").strip()
+    if not action:
+        return None
+    if "kind" in rule and str(entity.get("kind") or "") != str(rule["kind"]):
+        return None
+    if "tier" in rule and str(entity.get("tier") or entity.get("tier_hint") or "") != str(rule["tier"]):
+        return None
+    if "pinned" in rule and bool(entity.get("pinned", False)) != bool(rule["pinned"]):
+        return None
+    if "min_age_turns" in rule:
+        if int(entity.get("age_turns", 0)) < int(rule["min_age_turns"]):
+            return None
+    if "has_tag" in rule:
+        tags = set(str(t) for t in (entity.get("tags") or []))
+        if str(rule["has_tag"]) not in tags:
+            return None
+    return action
+
+
+class GuardrailsEngine:
+    """Kernel-enforced reference monitor with tighten-only floor and external audit log."""
+
+    def __init__(
+        self,
+        workspace_root: Path | str,
+        human_token: Optional[str] = None,
+        policy: Optional[dict[str, Any]] = None,
+        floor_path: Optional[Path | str] = None,
+        audit_path: Optional[Path | str] = None,
+    ) -> None:
+        self.workspace_root = Path(workspace_root).resolve(strict=False)
+        self.kvstudio_dir = self.workspace_root / ".kvstudio"
+        self.policy_path = self.kvstudio_dir / "guardrails.json"
+        self.floor_path = (
+            Path(floor_path)
+            if floor_path is not None
+            else (Path.home() / ".config" / "kvlink" / "studio_floor.json")
+        )
+        # Audit log stored OUTSIDE workspace so workspace `ro` can never expose denied paths
+        self.audit_path = (
+            Path(audit_path)
+            if audit_path is not None
+            else (Path.home() / ".local" / "state" / "kvlink" / "studio_audit.jsonl")
+        )
+        self.human_token = human_token or secrets.token_urlsafe(32)
+        self._lock = threading.RLock()
+        self._floor: dict[str, Any] = self._load_floor()
+        self._policy: dict[str, Any] = self._normalize_workspace_policy(
+            policy if policy is not None else self._load_workspace_policy_from_disk()
+        )
+
+    def _load_floor(self) -> dict[str, Any]:
+        floor = copy.deepcopy(DEFAULT_USER_SECURITY_FLOOR)
+        if self.floor_path.exists():
+            try:
+                user_floor = json.loads(self.floor_path.read_text(encoding="utf-8"))
+                if isinstance(user_floor, dict):
+                    if user_floor.get("default_file_mode") in FILE_MODE_RANK:
+                        floor["default_file_mode"] = _more_restrictive_file_mode(
+                            floor["default_file_mode"], user_floor["default_file_mode"]
+                        )
+                    if isinstance(user_floor.get("rules"), list):
+                        floor["rules"].extend(user_floor["rules"])
+                    if isinstance(user_floor.get("deny_tags"), list):
+                        for t in user_floor["deny_tags"]:
+                            if t not in floor["deny_tags"]:
+                                floor["deny_tags"].append(str(t))
+                    if isinstance(user_floor.get("immutable_paths"), list):
+                        for ip in user_floor["immutable_paths"]:
+                            if ip not in floor["immutable_paths"]:
+                                floor["immutable_paths"].append(str(ip))
+                    if isinstance(user_floor.get("webmcp_policy"), dict):
+                        uw = user_floor["webmcp_policy"]
+                        for b in ("confirm", "deny"):
+                            for tn in uw.get(b) or []:
+                                if tn not in floor["webmcp_policy"][b]:
+                                    floor["webmcp_policy"][b].append(str(tn))
+            except Exception:
+                pass
+        for req in MANDATORY_IMMUTABLE_PATHS:
+            if req not in floor["immutable_paths"]:
+                floor["immutable_paths"].append(req)
+        for tn in MANDATORY_DENY_WEBMCP:
+            if tn not in floor["webmcp_policy"]["deny"]:
+                floor["webmcp_policy"]["deny"].append(tn)
+        return floor
+
+    def _load_workspace_policy_from_disk(self) -> dict[str, Any]:
+        if self.policy_path.exists():
+            try:
+                raw = json.loads(self.policy_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return raw
+            except Exception:
+                pass
+        return copy.deepcopy(DEFAULT_WORKSPACE_POLICY)
+
+    def _normalize_workspace_policy(self, raw: dict[str, Any]) -> dict[str, Any]:
+        merged = copy.deepcopy(DEFAULT_WORKSPACE_POLICY)
+        for key in (
+            "version",
+            "default_file_mode",
+            "rules",
+            "deny_tags",
+            "lens_policy",
+            "webmcp_policy",
+            "mcp_policy",
+        ):
+            if key in raw:
+                if isinstance(merged.get(key), dict) and isinstance(raw[key], dict):
+                    merged[key].update(raw[key])
+                else:
+                    merged[key] = copy.deepcopy(raw[key])
+
+        # Merge mandatory + floor immutable paths
+        immut = list(raw.get("immutable_paths") or [])
+        for req in list(MANDATORY_IMMUTABLE_PATHS) + list(self._floor.get("immutable_paths") or []):
+            if req not in immut:
+                immut.append(req)
+        merged["immutable_paths"] = immut
+
+        # Merge floor deny_tags (workspace cannot remove floor deny_tags)
+        dtags = list(merged.get("deny_tags") or [])
+        for ft in self._floor.get("deny_tags") or []:
+            if ft not in dtags:
+                dtags.append(ft)
+        merged["deny_tags"] = dtags
+
+        # Enforce mandatory deny WebMCP tools in normalized view too
+        wpol = merged.setdefault("webmcp_policy", {})
+        deny_list = list(wpol.get("deny") or [])
+        for tool_name in list(MANDATORY_DENY_WEBMCP) + list(self._floor.get("webmcp_policy", {}).get("deny") or []):
+            if tool_name not in deny_list:
+                deny_list.append(tool_name)
+        wpol["deny"] = deny_list
+        return merged
+
+    def get_policy(self) -> dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._policy)
+
+    def get_summary(self) -> dict[str, Any]:
+        pol = self.get_policy()
+        rules = pol.get("rules") or []
+        floor_rules = self._floor.get("rules") or []
+        deny_pats = list(dict.fromkeys(
+            [r["pattern"] for r in floor_rules if r.get("mode") == "deny"]
+            + [r["pattern"] for r in rules if r.get("mode") == "deny"]
+        ))
+        return {
+            "version": pol.get("version", 1),
+            "default_file_mode": pol.get("default_file_mode", "ro"),
+            "immutable_paths": list(pol.get("immutable_paths") or []),
+            "deny_patterns": deny_pats,
+            "confirm_write_patterns": [r["pattern"] for r in rules if r.get("mode") == "confirm_write"],
+            "rw_patterns": [r["pattern"] for r in rules if r.get("mode") == "rw"],
+            "ro_patterns": [r["pattern"] for r in rules if r.get("mode") == "ro"],
+            "deny_tags": list(pol.get("deny_tags") or []),
+            "lens_policy": dict(pol.get("lens_policy") or {}),
+            "webmcp_policy": dict(pol.get("webmcp_policy") or {}),
+            "mcp_policy": dict(pol.get("mcp_policy") or {}),
+            "policy_file_exists": self.policy_path.exists(),
+            "audit_path": str(self.audit_path),
+            "rules": rules,
+        }
+
+    # ------------------------------------------------------------------
+    # External Append-Only Audit Log (Outside Workspace)
+    # ------------------------------------------------------------------
+
+    def record_audit(
+        self,
+        event: str,
+        actor: str,
+        target: str,
+        decision: str,
+        reason: str = "",
+        meta: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        entry = {
+            "ts": round(time.time(), 3),
+            "workspace": str(self.workspace_root),
+            "event": event,
+            "actor": actor,
+            "target": target,
+            "decision": decision,
+            "reason": reason,
+            "meta": meta or {},
+        }
+        with self._lock:
+            try:
+                self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.audit_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+        return entry
+
+    def recent_audit(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            if not self.audit_path.exists():
+                return []
+            try:
+                lines = self.audit_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                out: list[dict[str, Any]] = []
+                for ln in lines[-limit:]:
+                    if ln.strip():
+                        try:
+                            out.append(json.loads(ln))
+                        except json.JSONDecodeError:
+                            pass
+                return out
+            except OSError:
+                return []
+
+    # ------------------------------------------------------------------
+    # Host Rebinding, Origin, Content-Type & Human-Token Verification
+    # ------------------------------------------------------------------
+
+    def verify_host_header(
+        self,
+        headers: Mapping[str, str],
+        expected_port: Optional[int] = None,
+        allowed_hosts: Sequence[str] = ("127.0.0.1", "localhost", "[::1]", "::1"),
+    ) -> tuple[bool, str]:
+        """Validate `Host` header on EVERY request to defeat DNS-rebinding attacks."""
+        low = {k.lower(): v for k, v in headers.items()}
+        host_hdr = (low.get("host") or "").strip()
+        if not host_hdr:
+            return False, "Missing Host header"
+        parsed = urllib.parse.urlparse(f"http://{host_hdr}")
+        hostname = (parsed.hostname or "").lower()
+        if hostname not in allowed_hosts:
+            return False, f"Disallowed Host header: {host_hdr}"
+        if expected_port is not None and parsed.port is not None and parsed.port != expected_port:
+            return False, f"Host port mismatch: {parsed.port} != {expected_port}"
+        return True, "ok"
+
+    def verify_human_request(
+        self,
+        headers: Mapping[str, str],
+        allowed_hosts: Sequence[str] = ("127.0.0.1", "localhost", "[::1]", "::1"),
+        require_json_content_type: bool = False,
+    ) -> tuple[bool, str]:
+        """Verify per-session X-Studio-Human-Token, Origin/Referer, and JSON Content-Type."""
+        low = {k.lower(): v for k, v in headers.items()}
+
+        if require_json_content_type:
+            ct = (low.get("content-type") or "").split(";")[0].strip().lower()
+            if ct != "application/json":
+                return False, f"Content-Type must be application/json (got '{ct or 'none'}')"
+
+        origin = (low.get("origin") or "").strip()
+        if origin:
+            if origin.lower() == "null":
+                return False, "Origin: null is rejected on privileged requests"
+            parsed = urllib.parse.urlparse(origin)
+            host = (parsed.hostname or "").lower()
+            if host not in allowed_hosts:
+                return False, f"Disallowed Origin host: {host}"
+
+        referer = (low.get("referer") or "").strip()
+        if referer:
+            parsed_r = urllib.parse.urlparse(referer)
+            rhost = (parsed_r.hostname or "").lower()
+            if rhost and rhost not in allowed_hosts:
+                return False, f"Disallowed Referer host: {rhost}"
+
+        token = (low.get("x-studio-human-token") or "").strip()
+        if not token or not hmac.compare_digest(token, self.human_token):
+            return False, "Missing or invalid X-Studio-Human-Token"
+
+        return True, "ok"
+
+    def update_policy(
+        self,
+        new_policy: dict[str, Any],
+        headers: Mapping[str, str],
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Human-only mutation of `.kvstudio/guardrails.json` (still bounded by user floor)."""
+        ok, reason = self.verify_human_request(headers)
+        if not ok or actor != "human":
+            self.record_audit("guardrails_update", actor, ".kvstudio/guardrails.json", "deny", reason)
+            raise AccessDeniedByGuardrail(".kvstudio/guardrails.json", reason, actor=actor, mode="deny")
+
+        normalized = self._normalize_workspace_policy(new_policy)
+        with self._lock:
+            self._policy = normalized
+            self.kvstudio_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.policy_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(normalized, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, self.policy_path)
+        self.record_audit("guardrails_update", "human", ".kvstudio/guardrails.json", "allow", "Policy updated via verified human token")
+        return self.get_policy()
+
+    # ------------------------------------------------------------------
+    # Canonical Path Containment, Symlink/Hardlink Safety & Tighten-Only Eval
+    # ------------------------------------------------------------------
+
+    def canonicalize_path(self, raw_path: str) -> tuple[Path, str, str]:
+        """Resolve `raw_path` safely inside `workspace_root` preventing symlink escape."""
+        if not raw_path or "\x00" in raw_path:
+            raise AccessDeniedByGuardrail(str(raw_path), "Empty or invalid path", mode="deny")
+
+        cleaned = raw_path.strip()
+        if cleaned.startswith("file://"):
+            cleaned = cleaned[len("file://") :]
+
+        raw_p = Path(cleaned)
+        candidate = raw_p if raw_p.is_absolute() else (self.workspace_root / cleaned.lstrip("/"))
+
+        # Check lexical path first (catches `..` traversal AND symlink-named secrets)
+        lex_norm = Path(os.path.normpath(str(candidate)))
+        try:
+            lex_rel = lex_norm.relative_to(self.workspace_root).as_posix()
+        except ValueError:
+            raise AccessDeniedByGuardrail(raw_path, "Path traversal outside workspace root", mode="deny")
+
+        # Resolve symlinks (including dangling leaf symlinks) and verify containment
+        resolved = candidate.resolve(strict=False)
+        if not resolved.is_relative_to(self.workspace_root):
+            raise AccessDeniedByGuardrail(raw_path, "Symlink or path resolves outside workspace root", mode="deny")
+
+        res_rel = resolved.relative_to(self.workspace_root).as_posix()
+        return resolved, res_rel, lex_rel
+
+    def is_immutable_path(self, rel_posix: str) -> bool:
+        with self._lock:
+            patterns = list(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)
+        return any(glob_match(rel_posix, pat) for pat in patterns)
+
+    def evaluate_path_mode(self, raw_path: str) -> tuple[str, str, Optional[Path], str]:
+        """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor."""
+        try:
+            resolved, res_rel, lex_rel = self.canonicalize_path(raw_path)
+        except AccessDeniedByGuardrail as e:
+            return "deny", e.reason, None, raw_path
+
+        candidates = [res_rel] if res_rel == lex_rel else [res_rel, lex_rel]
+
+        with self._lock:
+            floor_rules = list(self._floor.get("rules") or [])
+            floor_default = str(self._floor.get("default_file_mode") or "rw")
+            repo_rules = list(self._policy.get("rules") or [])
+            repo_default = str(self._policy.get("default_file_mode") or "ro")
+
+        # Evaluate user security floor first (deny-wins)
+        floor_mode, floor_reason = _eval_rule_set_mode(candidates, floor_rules, floor_default)
+        # Evaluate workspace policy second (deny-wins)
+        repo_mode, repo_reason = _eval_rule_set_mode(candidates, repo_rules, repo_default)
+
+        # Tighten-only merge: workspace can NEVER loosen the user floor!
+        if FILE_MODE_RANK.get(floor_mode, 3) >= FILE_MODE_RANK.get(repo_mode, 3):
+            eff_mode, eff_reason = floor_mode, floor_reason
+        else:
+            eff_mode, eff_reason = repo_mode, repo_reason
+
+        if any(self.is_immutable_path(rel) for rel in candidates):
+            if eff_mode in ("rw", "confirm_write"):
+                eff_mode = "ro"
+                eff_reason = "Immutable policy/system path"
+        return eff_mode, eff_reason, resolved, res_rel
+
+    def check_file_access(
+        self,
+        raw_path: str,
+        op: str = "read",
+        actor: str = "agent",
+        approval_granted: bool = False,
+        audit: bool = True,
+    ) -> tuple[Path, str, str]:
+        """Enforce path guardrails for `read`, `write`, `mount`, or `delete`."""
+        mode, reason, resolved, rel_posix = self.evaluate_path_mode(raw_path)
+
+        if resolved is None:
+            if audit:
+                self.record_audit(f"file_{op}", actor, raw_path, "deny", reason)
+            raise AccessDeniedByGuardrail(raw_path, reason, actor=actor, mode="deny")
+
+        if op in ("write", "delete", "edit") and self.is_immutable_path(rel_posix):
+            msg = f"Immutable path cannot be modified via file {op}"
+            if audit:
+                self.record_audit(f"file_{op}", actor, rel_posix, "deny", msg)
+            raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="deny")
+
+        if actor == "agent" and op in ("read", "mount") and self.is_immutable_path(rel_posix):
+            msg = "Kernel policy and system files are hidden from agent context"
+            if audit:
+                self.record_audit(f"file_{op}", actor, rel_posix, "deny", msg)
+            raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="deny")
+
+        if mode == "deny":
+            if audit:
+                self.record_audit(f"file_{op}", actor, rel_posix, "deny", reason)
+            raise AccessDeniedByGuardrail(rel_posix, reason, actor=actor, mode="deny")
+
+        if op in ("write", "delete", "edit"):
+            if mode == "ro" and actor == "agent":
+                msg = f"Path is read-only for agents ({reason})"
+                if audit:
+                    self.record_audit(f"file_{op}", actor, rel_posix, "deny", msg)
+                raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="ro")
+            if mode == "confirm_write" and actor == "agent" and not approval_granted:
+                msg = f"Path requires explicit human approval before write ({reason})"
+                if audit:
+                    self.record_audit(f"file_{op}", actor, rel_posix, "confirm_required", msg)
+                raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="confirm_write")
+
+        return resolved, rel_posix, mode
+
+    def safe_read_text(self, raw_path: str, actor: str = "agent", max_bytes: int = 120_000) -> tuple[str, str, str, bool]:
+        """Open and read a regular workspace file safely using `O_NOFOLLOW` to prevent TOCTOU symlink swaps."""
+        resolved, rel_posix, mode = self.check_file_access(raw_path, op="read", actor=actor)
+        # Verify the path is not a symlink pointing outside and open with O_NOFOLLOW
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(resolved), flags)
+        except FileNotFoundError:
+            raise FileNotFoundError(f"File not found: {rel_posix}")
+        except OSError as e:
+            self.record_audit("file_read_nofollow", actor, rel_posix, "deny", str(e))
+            raise AccessDeniedByGuardrail(rel_posix, f"Unsafe file open rejected: {e}", actor=actor, mode="deny")
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise AccessDeniedByGuardrail(rel_posix, "Target is not a regular file", actor=actor, mode="deny")
+            with os.fdopen(fd, "rb") as fh:
+                raw_bytes = fh.read(max_bytes + 1)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        truncated = len(raw_bytes) > max_bytes
+        if truncated:
+            raw_bytes = raw_bytes[:max_bytes]
+        text = raw_bytes.decode("utf-8", errors="replace")
+        return text, rel_posix, mode, truncated
+
+    def is_path_visible_to_agent(self, raw_path: str) -> bool:
+        """Silent visibility check (zero audit spam, zero existence oracle)."""
+        mode, _, resolved, rel_posix = self.evaluate_path_mode(raw_path)
+        if resolved is None or mode == "deny":
+            return False
+        if self.is_immutable_path(rel_posix):
+            return False
+        return True
+
+    def filter_visible_paths(self, rel_paths: Iterable[str], actor: str = "agent") -> list[str]:
+        out: list[str] = []
+        for p in rel_paths:
+            if actor == "agent":
+                if self.is_path_visible_to_agent(p):
+                    out.append(p)
+            else:
+                mode, _, resolved, _ = self.evaluate_path_mode(p)
+                if resolved is not None and mode != "deny":
+                    out.append(p)
+        return out
+
+    # ------------------------------------------------------------------
+    # Entity Tag & Lens Guardrails
+    # ------------------------------------------------------------------
+
+    def check_entity_access(
+        self,
+        entity: Mapping[str, Any],
+        op: str = "read",
+        actor: str = "agent",
+        extra_deny_tags: Optional[Iterable[str]] = None,
+        audit: bool = True,
+    ) -> None:
+        with self._lock:
+            denied_tags = set(self._floor.get("deny_tags") or []) | set(self._policy.get("deny_tags") or [])
+        if extra_deny_tags:
+            denied_tags.update(str(t) for t in extra_deny_tags)
+
+        ent_tags = set(str(t) for t in (entity.get("tags") or []))
+        hit = sorted(ent_tags & denied_tags)
+        ent_id = str(entity.get("id") or entity.get("title") or "unknown")
+        if hit:
+            reason = f"Entity carries denied tag(s): {', '.join(hit)}"
+            if audit:
+                self.record_audit(f"entity_{op}", actor, ent_id, "deny", reason, {"tags": hit})
+            raise AccessDeniedByGuardrail(ent_id, reason, actor=actor, mode="deny")
+
+        uri = str(entity.get("uri") or "")
+        if uri.startswith("file://"):
+            rel_path = uri[len("file://") :]
+            self.check_file_access(rel_path, op=op, actor=actor, audit=audit)
+
+    def is_entity_visible(
+        self,
+        entity: Mapping[str, Any],
+        actor: str = "agent",
+        extra_deny_tags: Optional[Iterable[str]] = None,
+    ) -> bool:
+        try:
+            self.check_entity_access(entity, op="read", actor=actor, extra_deny_tags=extra_deny_tags, audit=False)
+            return True
+        except AccessDeniedByGuardrail:
+            return False
+
+    def check_lens_switch(self, target_lens_id: str, current_lens_id: str, actor: str = "agent") -> tuple[bool, str]:
+        if actor == "human":
+            return True, "ok"
+        with self._lock:
+            lpol = dict(self._policy.get("lens_policy") or {})
+        if not lpol.get("agent_can_switch_lens", True):
+            reason = "Lens switching by agents is disabled by guardrails"
+            self.record_audit("lens_switch", actor, target_lens_id, "deny", reason)
+            return False, reason
+        locked = set(lpol.get("locked_lenses") or [])
+        if current_lens_id in locked:
+            reason = f"Current lens '{current_lens_id}' is locked by guardrails"
+            self.record_audit("lens_switch", actor, target_lens_id, "deny", reason)
+            return False, reason
+        return True, "ok"
+
+    # ------------------------------------------------------------------
+    # WebMCP Tool Policy (Tighten-Only Floor + Namespace Enforcement)
+    # ------------------------------------------------------------------
+
+    def get_webmcp_tier(self, tool_name: str) -> str:
+        """Return `auto` | `confirm` | `deny` merging user floor with workspace policy (tighten-only)."""
+        name = (tool_name or "").strip()
+        if not name or name in MANDATORY_DENY_WEBMCP or name.startswith("studio."):
+            return "deny"
+        with self._lock:
+            floor_wpol = self._floor.get("webmcp_policy") or {}
+            repo_wpol = self._policy.get("webmcp_policy") or {}
+        floor_tier = _eval_webmcp_policy(name, floor_wpol)
+        repo_tier = _eval_webmcp_policy(name, repo_wpol)
+        return _more_restrictive_webmcp_tier(floor_tier, repo_tier)
+
+    def check_webmcp_namespace(self, tool_name: str, allowed_namespaces: Sequence[str]) -> tuple[bool, str]:
+        """Ensure a skin can ONLY register tools inside its declared `webmcp_namespace`."""
+        name = (tool_name or "").strip()
+        if "." not in name:
+            return False, f"WebMCP tool '{name}' must be namespaced (e.g. '<ns>.<action>')"
+        ns = name.split(".", 1)[0]
+        if ns in ("studio", "fs", "kernel", "guardrails"):
+            return False, f"Reserved kernel namespace '{ns}.*' cannot be registered by skins"
+        allowed = {str(n).strip() for n in allowed_namespaces if str(n).strip()}
+        if ns not in allowed:
+            return False, f"Tool '{name}' outside skin's declared webmcp_namespace ({sorted(allowed)})"
+        return True, "ok"
+
+    def get_default_tool_ttl(self) -> int:
+        with self._lock:
+            mpol = self._policy.get("mcp_policy") or {}
+            return max(1, int(mpol.get("default_tool_ttl_turns", 2)))

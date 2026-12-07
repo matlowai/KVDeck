@@ -1,0 +1,16 @@
+{
+  "id": "custom_template",
+  "name": "Custom Domain Skin Template",
+  "version": "0.1.0",
+  "isolation": "module",
+  "description": "Minimal starter scaffold for authoring new KVLink Studio skins with zero build tooling.",
+  "webmcp_namespace": "custom",
+  "entity_kinds": ["file", "note", "episode"],
+  "slots": {
+    "sidebar": "Custom Navigator",
+    "workbench_tabs": [
+      { "id": "main", "label": "Workspace", "icon": "◈" },
+      { "id": "inspector", "label": "Context", "icon": "🧬" }
+    ]
+  }
+}

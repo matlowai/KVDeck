@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KVLink Studio — Virtual-Memory AI Workspace</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <!--__STUDIO_TOKEN__-->
+</head>
+<body>
+  <div id="studio-app" class="studio-root">
+    <!-- Top Chrome Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-title">KVLink Studio</span>
+        </div>
+        <span id="workspace-pill" class="pill pill-muted">workspace</span>
+        <label class="selector-group" title="Active Context Lens">
+          <span class="selector-label">Lens</span>
+          <select id="lens-select" class="select-compact"></select>
+        </label>
+        <label class="selector-group" title="Active UI Skin">
+          <span class="selector-label">Skin</span>
+          <select id="skin-select" class="select-compact"></select>
+        </label>
+      </div>
+      <div class="topbar-right">
+        <span id="backend-pill" class="pill pill-status">Connecting…</span>
+        <button id="btn-sync-kv" class="btn btn-sm btn-accent" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
+        <button id="btn-undo" class="btn btn-sm" title="Undo last Studio event">↶ Undo</button>
+      </div>
+    </header>
+
+    <!-- 3-Pane Daily-Driver Workspace -->
+    <main class="workspace-grid">
+      <!-- Left Navigation & Context Rail -->
+      <aside class="pane pane-left" id="left-rail">
+        <nav class="rail-tabs" role="tablist">
+          <button class="rail-tab active" data-rail="files">Files</button>
+          <button class="rail-tab" data-rail="lenses">KV / Lenses</button>
+          <button class="rail-tab" data-rail="threads">Threads</button>
+          <button class="rail-tab" data-rail="guardrails">Guard</button>
+          <button class="rail-tab" data-rail="tools">MCP</button>
+        </nav>
+
+        <div class="rail-body">
+          <!-- Files Panel -->
+          <section class="rail-panel active" data-rail-panel="files">
+            <div class="rail-toolbar">
+              <input id="file-filter" type="search" class="input-compact" placeholder="Filter workspace files…" />
+              <button id="btn-refresh-files" class="btn btn-xs" title="Refresh files">↻</button>
+            </div>
+            <div id="file-tree" class="list-scroll"></div>
+          </section>
+
+          <!-- Lenses + Active Bricks + T4 Vault Panel -->
+          <section class="rail-panel" data-rail-panel="lenses">
+            <div class="section-hdr">
+              <span>Active GPU Bus</span>
+              <span id="bus-rev-badge" class="badge">rev 1</span>
+            </div>
+            <div id="active-bricks-list" class="brick-list"></div>
+
+            <div class="section-hdr" style="margin-top: 12px;">
+              <span>T4 Vault (0 GPU tok)</span>
+              <span id="vault-count" class="badge">0</span>
+            </div>
+            <div id="vault-bricks-list" class="brick-list"></div>
+
+            <div class="section-hdr" style="margin-top: 12px;">
+              <span>Context Lenses</span>
+              <button id="btn-new-lens" class="btn btn-xs">+ Lens</button>
+            </div>
+            <div id="lenses-list" class="brick-list"></div>
+          </section>
+
+          <!-- Threads Panel -->
+          <section class="rail-panel" data-rail-panel="threads">
+            <div class="rail-toolbar">
+              <span class="muted-label">Shared-VRAM Threads</span>
+              <button id="btn-fork-thread" class="btn btn-xs btn-accent">⑂ Fork</button>
+            </div>
+            <div id="threads-list" class="brick-list"></div>
+          </section>
+
+          <!-- Guardrails Panel -->
+          <section class="rail-panel" data-rail-panel="guardrails">
+            <div class="section-hdr">
+              <span>Layer 1 Guardrails</span>
+              <span class="badge badge-emerald">Kernel Enforced</span>
+            </div>
+            <div id="guardrails-summary" class="guard-summary"></div>
+            <div class="section-hdr" style="margin-top: 10px;">
+              <span>Quick Rule Add</span>
+            </div>
+            <div class="guard-form">
+              <input id="guard-pattern" class="input-compact" placeholder="Pattern (e.g. secrets/**)" />
+              <select id="guard-mode" class="select-compact">
+                <option value="deny">deny</option>
+                <option value="ro">ro</option>
+                <option value="confirm_write">confirm_write</option>
+                <option value="rw">rw</option>
+              </select>
+              <button id="btn-add-guard-rule" class="btn btn-xs btn-accent">Add</button>
+            </div>
+            <div class="section-hdr" style="margin-top: 10px;">
+              <span>Recent Security Audit</span>
+            </div>
+            <div id="audit-log-list" class="audit-list"></div>
+          </section>
+
+          <!-- WebMCP / Core Tools Panel -->
+          <section class="rail-panel" data-rail-panel="tools">
+            <div class="section-hdr">
+              <span>Registered WebMCP &amp; KV Tools</span>
+            </div>
+            <div id="tools-list" class="brick-list"></div>
+          </section>
+        </div>
+      </aside>
+
+      <!-- Center Chat & Virtual-Memory Ribbon Pane -->
+      <section class="pane pane-center" id="center-chat">
+        <!-- 1-Line Active Context Ribbon -->
+        <div id="context-ribbon" class="context-ribbon" title="Click to open KV Inspector">
+          <span class="ribbon-dot"></span>
+          <span id="ribbon-text">No bricks mounted · click + on a file or use @path</span>
+          <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
+        </div>
+
+        <!-- Shell-Chrome Approval Queue (Strictly outside Skin DOM) -->
+        <div id="approval-chrome" class="approval-chrome hidden"></div>
+
+        <!-- Quiet WebMCP / Undo Breadcrumb Strip -->
+        <div id="breadcrumb-bar" class="breadcrumb-bar hidden"></div>
+
+        <!-- Chat Messages -->
+        <div id="chat-messages" class="chat-messages">
+          <div class="welcome-card">
+            <h3>KVLink Studio</h3>
+            <p>Decoupled conversation threads, editable GPU KV bricks (<code>T0–T4</code>), kernel-enforced guardrails, and reactive WebMCP skins.</p>
+            <div class="hint-chips">
+              <span class="chip"><code>@path/to/file.py</code> mount brick</span>
+              <span class="chip"><code>-brick_name</code> evict to Vault</span>
+              <span class="chip"><code>/lens name</code> switch lens</span>
+              <span class="chip"><code>Ctrl+S</code> live Hot T2 GPU patch</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Composer -->
+        <div class="composer-wrap">
+          <div id="composer-autocomplete" class="autocomplete-popover hidden"></div>
+          <textarea
+            id="chat-input"
+            class="composer-input"
+            rows="2"
+            placeholder="Ask about mounted bricks, or type @file.py / -brick / /lens…"
+          ></textarea>
+          <div class="composer-bar">
+            <label class="toggle-inline">
+              <input type="checkbox" id="chk-enable-tools" checked />
+              <span>KV + WebMCP Tools</span>
+            </label>
+            <div class="composer-actions">
+              <span id="entropy-pill" class="muted-label"></span>
+              <button id="btn-send-chat" class="btn btn-accent">Send ↵</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Tabbed Workbench Host (Mounted by Active Skin) -->
+      <section class="pane pane-right" id="right-workbench">
+        <div id="skin-tabbar" class="workbench-tabbar" role="tablist"></div>
+        <div id="skin-mount-host" class="workbench-host"></div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/shell.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "id": "code_ide",
+  "name": "Code IDE Workbench",
+  "version": "0.1.0",
+  "isolation": "module",
+  "description": "Built-in daily-driver Code & Markdown Editor with live KV gutter, sandboxed HTML/MD Preview, Ephemeral T3 Tool Output, and 64-token GPU KV Inspector.",
+  "webmcp_namespaces": ["ui", "kv"],
+  "entity_kinds": ["file", "tool_output", "episode", "anchor"],
+  "slots": {
+    "sidebar": "Workspace Explorer & KV Bus",
+    "workbench_tabs": [
+      { "id": "editor", "label": "Editor", "icon": "✎" },
+      { "id": "preview", "label": "Live Preview", "icon": "◉" },
+      { "id": "diff_tools", "label": "Diff & T3 Output", "icon": "⚡" },
+      { "id": "kv_inspector", "label": "KV Inspector", "icon": "🧬" }
+    ]
+  }
+}

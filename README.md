@@ -160,6 +160,26 @@ python3 tools/spatial_lens/server.py \
 
 Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explorer**, **GPU VRAM Map**, **Old vs. New Live Proof**, and **Guided Real-GPU Labs**.
 
+### 5. Launch KVLink Studio (Pluggable Virtual-Memory Workspace)
+
+KVLink Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
+
+```bash
+# Run the 17 zero-GPU Studio unit & security guardrail tests
+python3 tests/test_studio_unit.py
+
+# Validate built-in and template skins
+python3 studio/validate_skin.py studio/skins/code_ide studio/skins/_template
+
+# Launch KVLink Studio against a live KVLink / Helios backend (http://127.0.0.1:8770)
+python3 -m kvlink.studio.server \
+  --host 127.0.0.1 --port 8770 \
+  --workspace . \
+  --backend http://127.0.0.1:8010
+```
+
+See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full architecture, security model, and skin authoring guide.
+
 ---
 
 ## Repository Layout
@@ -167,11 +187,14 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 | Path | Description |
 | :--- | :--- |
 | [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), 9-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
+| [`kvlink/studio/`](kvlink/studio/) | KVLink Studio headless kernel: Layer 1 Guardrails reference monitor (`guardrails.py`), Knowledge Graph & `DomainIndexer` (`graph.py`), Helios/OpenAI backend adapters (`adapters.py`), kernel (`kernel.py`), and HTTP/SSE server (`server.py`). |
+| [`studio/`](studio/) | KVLink Studio 3-pane workbench shell, SDK (`studio-sdk.js`, `sdk.d.ts`), built-in `code_ide` skin, `_template` starter skin, validator (`validate_skin.py`), and [`SKIN_CONTRACT.md`](studio/SKIN_CONTRACT.md). |
 | [`backends/llama_cpp/`](backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
 | [`tools/spatial_lens/`](tools/spatial_lens/) | Interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
 | [`experiments/`](experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
-| [`tests/`](tests/) | Zero-GPU unit test suite ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py)). |
+| [`tests/`](tests/) | Zero-GPU unit & security test suites ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py), [`tests/test_studio_unit.py`](tests/test_studio_unit.py)). |
 | [`docs/index.html`](docs/index.html) | Full technical report published on GitHub Pages ([matlowai.github.io/KVLink](https://matlowai.github.io/KVLink/)). |
+| [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) | KVLink Studio v0.2 architecture RFC (pluggable skins, WebMCP reactive UI piloting, `DomainIndexer`, and reference-monitor guardrails). |
 | [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) | Chronological systems writeup, failure autopsies, Tier-3 demand paging, and mid-`<think>` surgery notes. |
 | [`docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) | Rust/CUDA SM120 `Flare / Helios` backend blueprint (`KVB2-FP8`, `0.3–1.3 ms` GPU-to-GPU compose). |
 | [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) | Shared contract and 9-Law parity checklist across inference backends. |
