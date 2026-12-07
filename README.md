@@ -1,75 +1,182 @@
 # KVLink
 
-**KVLink** is a dynamic linker, Split-Plane Workspace Engine, and Relational Attention Database runtime for LLM KV caches. Instead of re-prefilling static or evolving workspaces from scratch on an append-only turn tape, KVLink compiles files into pre-warmed **KVBricks (`.kvb`)** or **L1 Checkpointed Resident Slots**, links or hot-patches them directly into GPU KV memory in milliseconds, and feeds the model a live **AST-Symbol + Cross-File Import Back Join-Table** right before `<think>` begins.
+**Virtual-memory KV-cache linking, in-place patching, and modular context composition for long-context LLMs.**
 
-- **KVLink** — the engine, Split-Plane ECS kernel, OpenAI-compatible HTTP server (`kvlink/server.py`), and dynamic linker across inference backends.
-- **KVBricks (`.kvb` / `KVB2-FP8`)** — compact, warm-canonical `Q8_0` (`14.10 KB/tok`) or split-precision `BF16+FP8` KV object modules compiled once and linked on demand.
-- **Backends** — backend-agnostic architecture:
-  - [`backends/llama_cpp/`](backends/llama_cpp/) — reference `llama.cpp` dual-context daemon (`kvlink_daemon.cpp`, `Qwen4-35B-A3B UD-Q6_K_XL`, `Q8_0` KV).
-  - [`docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) — **KVLink × Flare (Helios / Hyperflare)** SM120 Rust/CUDA backend blueprint (`WARMIND-Qwen4-35B-A3B-DUO v2`, `NVFP4 + MXFP8 + FP8 PLE + DFlash2`, `533 tok/s` avg / `804 tok/s` peak decode).
+[Technical Report](https://matlowai.github.io/KVLink/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Cross-Backend Contract](docs/CROSS_BACKEND_CONTRACT.md) · [Scoreboard](docs/SCOREBOARD.md) · [Spatial Lens UI](tools/spatial_lens/)
 
 ---
 
-## Headline Verified Benchmarks (`Qwen4-35B-A3B`, Hard `>= 65,536` (`64k`) Output Floor)
+## Why KVLink
 
-All benchmarks below enforce **`max_new >= 65,536`**, official `Qwen4-35B-A3B` Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`), and default-ON full raw `<think>` trace capture on `blackforge` (`2× RTX PRO 6000 Blackwell 96 GiB`).
+Standard LLM serving engines treat the KV cache as an immutable, append-only tape. For coding agents and multi-turn workspaces, that assumption creates three structural problems:
 
-### 1. External Uncontrolled GitHub CodeBench Trifecta
+1. **Middle edits invalidate everything downstream.** Modifying one file in a `100k`-token workspace forces a full re-prefill of every file after it, or leaves stale old file versions sitting earlier in the transcript where the model still attends to them.
+2. **Off-topic turns cannot be removed.** Telling a linear chat *"forget that tangent"* appends more tokens while leaving the original tangent pinned in GPU KV memory until lossy compaction blurs the rest of the session.
+3. **Cross-turn file swaps waste compute.** Switching between modules across a repository repeatedly re-prefills unchanged code.
 
-| Benchmark & Scale | Engine / Tier | Accuracy / Real `pytest` Pass@1 | `64k` Cutoffs | MeanGen | Prefill / Link Speedup | **Full E2E Wall Clock** | Receipt |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **SWE-bench Verified** (`12` `sympy`+`django` bugs) | `llama.cpp` Native *(Gold)* | `9/12` (`75%`) · `12/12` apply | `0/12` | `16,476` | `1.0×` (`3.84 s`) | `111.9 s` mean · `91.1 s` med | [`swebench_v2_k4_law7_graded.json`](experiments/results/swebench_v2_k4_law7_graded.json) |
-| **SWE-bench Verified** (`12` real bugs) | **KVLink Modular `.kvb` `arm4d_v2`** *(`H4` `DECAY_BLEND` + Laws #1–#9)* | **`9/12` (`75%` TIE! `6/6` `sympy`, `12/12` apply!)** | **`0/12`** | **`15,715`** *(`-761t` vs Native)* | **`44.2×` asm / `23.3×` TTFT** (`168.5 ms`) | **`103.6 s` (`1.08×` mean) · `74.4 s` (`1.22×` med!)** | [`swebench_v2_k4_law7_graded.json`](experiments/results/swebench_v2_k4_law7_graded.json) |
-| **SWE-bench Verified** (`12` real bugs) | **Flare `WARMIND v2` + KVLink Laws #7/#8/#9** *(`DFlash2` `533 tok/s`!)* | **`9/12` (`75%` TIE! `6/6` `sympy`, `11/12` apply!)** | `1/12` *(down from `3/12`)* | **`16,735`** *(`-29%` vs stock Flare)* | **`4.0×` cold PF** *(`~1.1 s` pre-`.kvb`)* | **`38.0 s` (`2.95×` mean!) · `27.3 s` (`3.33×` med!!)** | [`swebench_flare_p0_graded.json`](experiments/results/swebench_flare_p0_graded.json) |
-| **SWE-bench Verified** (`12` real bugs) | **KVLink Tier-1 L1 Resident v0.4.3** *(`BpeValidPagePadder` + `H2` + Laws #6–#8)* | **`9/12` (`75%` EXACT TIE! `6/6` `sympy`, `12/12` apply!!)** | **`0/12`** | **`11,984` (`1.37×`↓) · `7,652` Med (`1.71×`↓ vs Gold!!)** | **`29.1×` e2e** (`223k tok/s`, `167.5 ms` TTFT) | **`103.6 s` mean · `64.0 s` med** *(BEATS 450 W Gold on 250 W GPU 1!)* | [`stage23_swebench12_resident_bpe_valid_graded.json`](experiments/results/stage23_swebench12_resident_bpe_valid_graded.json) |
-| **RepoQA Python** (`40Q`, `4` repos up to `117.5k` tok) | **KVLink Modular `.kvb` v0.4** *(`H3` `kpool=4` + `H2` + `H6` Cohesive)* | **`40/40` (`100%` exact · `39/40` strict — BEATS Native `39/40`!)** | **`0/40`** *(Native `1/40`)* | **`1,027.1`** *(`2.25×` shorter than Native `2,312`!)* | **`22.4×` e2e** (`168k tok/s`; `244k` on `black`) | **`473.7 s`** *(4 compiles + 40Q)* | [`stage14_repoqa40_modular_v04_receipt.json`](experiments/results/stage14_repoqa40_modular_v04_receipt.json) |
-| **RepoQA Python** (`40Q`, up to `117.5k` tok) | **KVLink Tier-1 L1 Resident + Law #6** | **`39/40` (`97.5%` strict; `10/10` on `117.5k` `black`!)** | **`0/40`** | **`536.9`** *(`1.40×` shorter than Native `750`!)* | **`65.4×` e2e** (`476k tok/s`; **`118×` on `black`!**) | **`294.2 s`** *(4 repos + 40Q)* | [`stage9_external_repoqa_40q_showdown.json`](experiments/results/stage9_external_repoqa_40q_showdown.json) |
-| **LongBench v2 Code** (`12Q`, up to `116.6k` tok) | **KVLink Modular `.kvb` v0.4.2** *(`H4` `DECAY_BLEND` + Laws #8/#9 + `H6`/`H3`)* | **`10/12` (`83.3%`!! BEATS Native `9/12`! `6/7` Hard, `4/5` Easy!)** | **`0/12`** | **`4,854.8`** *(shorter than Native `5,188`; `1.68×` lower MaxGen)* | **`24.8×` e2e** (`172k tok/s`, `183.5 ms` compose) | **`544.4 s` warm (`1.45×`) · `660.4 s` cold (`1.20×` faster even cold!!)** | [`stage20_lbv2_12q_modular_v042_receipt.json`](experiments/results/stage20_lbv2_12q_modular_v042_receipt.json) |
-| **LongBench v2 Code** (`12Q`, up to `116.6k` tok) | **KVLink Tier-1 L1 Resident + Law #6** | **`9/12` (`75%` tie; `6/7` Hard BEATS Native `5/7`!)** | **`0/12`** | **`3,866`** *(`1.34×` shorter than Native `5,188`!)* | **`93.5×` e2e** (`648k tok/s`; peak **`1.18M`**!) | **`654.1 s` vs `790.7 s` (`1.21×` faster even cold!)** | [`stage11_lbv2_12q_showdown.json`](experiments/results/stage11_lbv2_12q_showdown.json) |
+**KVLink** decouples human conversation history from active GPU KV memory. Source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked, patched, evicted, or spliced in the middle of GPU memory in milliseconds (`0.3–1.3 ms` GPU-to-GPU via SM120 RoPE on Flare/Helios; `100–168 ms` on the `llama.cpp` reference daemon) followed by a compact AST/import join-table right before generation.
 
-### 2. Live Coding-Workspace, Scale (`128k`), Multi-Branch & Resilience Receipts
+```text
+  [ T0: Warm Anchor (>=512t) ]  ──▶  [ T1: Mounted File / Episode Bricks ]  ──▶  [ T2: Hot Open-Tab ]  ──▶  [ AST Join-Table + Query Tail ]
+           pos = 0                          relocated via RoPE in VRAM                 in-place CoW               fresh causal decode
+                                                       ▲  │
+                                            mount /    │  │  evict
+                                            splice     │  ▼  (/v1/kv/evict)
+                                            [ Archived Vault (RAM / NVMe) ]
+                                            lossless KVB2-FP8 / .kvb modules
+```
 
-| Milestone | Engine Configuration | Result | Speedup / Latency | Gate-1 Bit-Exact | Receipt |
+---
+
+## Interactive Live Demo: KVLink Spatial Lens
+
+[`tools/spatial_lens/`](tools/spatial_lens/) is a zero-mock browser workspace connected directly to a live Blackwell GPU 0 backend (`WARMIND-Qwen4-35B-A3B` on Helios `:8010`). Every screenshot below was captured against real GPU memory and live inference (`max_tokens = 65,536`, official Qwen4 Thinking sampling).
+
+### 1. Spatial Workspace: Active GPU Bus vs. Archived Vault
+
+Only bricks snapped onto the foreground rail are active in GPU attention; unmounted files and archived episodes sit in the Vault at zero active token cost until mounted.
+
+![KVLink Spatial Lens 3D Silicon Bench Workspace](docs/assets/spatial_lens_workspace.png)
+
+### 2. Text-to-KV-Block Selection (Real `64`-Token FP8 Pages)
+
+Opening **Block Explorer** beside the live chat pane maps every mounted brick to its exact `64`-token GPU KV pages (`P0..P44`, `0.664 MiB/page`). Highlighting text inside a middle brick (`squirrels_tangent.kvb`, Slots 4–6: `Mice → Squirrels → Raccoons`) lights up its exact GPU pages (`P27..P29`) for surgical text excision or full brick eviction.
+
+![Text-to-KV-Block Selection lighting up GPU pages P27..P29](docs/assets/spatial_lens_block_highlight.png)
+
+### 3. Mid-Bus Replacement & Live Grounded Verification
+
+Excising `squirrels_tangent.kvb` (`POST /v1/kv/evict`) and splicing `rabbits_garden_chat.kvb` directly into Slot 5 (`P27..P30`, `0.34 ms` mount) shifts downstream `raccoons_compost_chat.kvb` (`P31..P34`) and `query.py` (`P35..P39`) via RoPE. Querying `WARMIND` immediately in the left pane (`452.9 tok/s`, `TTFT 42.52 ms`) verifies: **Mice (before)** intact, **Squirrels (excised)** `NOT IN CONTEXT` (`0` ghosts), **Rabbits (spliced middle)** accurate, and **Raccoons (after RoPE shift)** intact.
+
+![Mid-bus replacement of Squirrels with Rabbits verified live in adjacent chat](docs/assets/spatial_lens_midbus_swap.png)
+
+### 4. Physical `96 GiB` Blackwell GPU VRAM Block Map
+
+Live telemetry combining `nvidia-smi`, on-disk safetensors weight sizes (`20.05 GiB` resident in VRAM, `19.07 GiB` Engram PLE in host RAM), and Prometheus KV page gauges (`109,888 × 64`-token pages = `71.26 GiB`), comparing **KVLink Modular blocks** (`40` pages) against **Classic Append-Only blocks** (`49` pages, `9` stuck squirrel pages that classic chat leaks even after being told to forget them).
+
+![Physical 96 GiB Blackwell GPU VRAM Block Graph comparing New-Way KVLink vs Old-Way Append-Only](docs/assets/spatial_lens_vram_map.png)
+
+---
+
+## Verified Benchmarks
+
+All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers) on `2× RTX PRO 6000 Blackwell 96 GiB`, enforcing a hard **`max_tokens >= 65,536`** output ceiling, official Qwen4 Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and full raw `<think>` trace capture. Full per-stage tables and receipts live in [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md).
+
+### External CodeBench Suites
+
+| Benchmark | Engine / Configuration | Pass / Exact | Cutoffs | Mean Gen | Prefill / Link | Wall Clock |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **SWE-bench Verified** (12 tasks) | `llama.cpp` Native baseline | `9/12` (75%) | `0/12` | `16,476` | `3.84 s` (1.0×) | `111.9 s` mean · `91.1 s` med |
+| **SWE-bench Verified** (12 tasks) | KVLink L1 Resident v0.4.3 | `9/12` (75%) | `0/12` | `11,984` | `168 ms` (29.1×) | `103.6 s` mean · `64.0 s` med |
+| **SWE-bench Verified** (12 tasks) | KVLink Modular `.kvb` (`arm4d_v2`) | `9/12` (75%) | `0/12` | `15,715` | `169 ms` (23.3×) | `103.6 s` mean · `74.4 s` med |
+| **SWE-bench Verified** (12 tasks) | KVLink Modular v0.4.3 daemon (strict T1) | `8/12` (67%) | `2/12` | `22,835` | `101 ms` compose | `6/6` sympy · `11/12` apply |
+| **SWE-bench Verified** (12 tasks) | Flare `WARMIND v2` + Laws #7–#9 | `9/12` (75%) | `1/12` | `16,735` | `1.1 s` cold PF | `38.0 s` mean · `27.3 s` med |
+| **RepoQA Python** (40Q, ≤117.5k) | KVLink Modular `.kvb` v0.4 | `40/40` exact | `0/40` | `1,027` | `22.4×` (168k t/s) | `473.7 s` (4 compiles + 40Q) |
+| **RepoQA Python** (40Q, ≤117.5k) | KVLink L1 Resident + Law #6 | `39/40` strict | `0/40` | `537` | `65.4×` (476k t/s) | `294.2 s` (4 repos + 40Q) |
+| **LongBench v2 Code** (12Q, ≤116.6k) | KVLink Modular `.kvb` v0.4.2 | `10/12` (83%) | `0/12` | `4,855` | `24.8×` (172k t/s) | `544.4 s` warm · `660.4 s` cold |
+| **LongBench v2 Code** (12Q, ≤116.6k) | KVLink L1 Resident + Law #6 | `9/12` (75%) | `0/12` | `3,866` | `93.5×` (648k t/s) | `654.1 s` vs `790.7 s` Native |
+
+<details>
+<summary>Receipt files for External CodeBench table</summary>
+
+- SWE-bench Native & Modular `arm4d_v2`: [`experiments/results/swebench_v2_k4_law7_graded.json`](experiments/results/swebench_v2_k4_law7_graded.json)
+- SWE-bench L1 Resident v0.4.3 (`BpeValidPagePadder`): [`experiments/results/stage23_swebench12_resident_bpe_valid_graded.json`](experiments/results/stage23_swebench12_resident_bpe_valid_graded.json)
+- SWE-bench Modular v0.4.3 daemon: [`experiments/results/stage24_swebench12_modular_v043_bpe_valid_graded.json`](experiments/results/stage24_swebench12_modular_v043_bpe_valid_graded.json)
+- SWE-bench Flare `WARMIND v2`: [`experiments/results/swebench_flare_p0_graded.json`](experiments/results/swebench_flare_p0_graded.json)
+- RepoQA Modular v0.4 & L1 Resident: [`stage14_repoqa40_modular_v04_receipt.json`](experiments/results/stage14_repoqa40_modular_v04_receipt.json), [`stage9_external_repoqa_40q_showdown.json`](experiments/results/stage9_external_repoqa_40q_showdown.json)
+- LongBench v2 Code Modular v0.4.2 & L1 Resident: [`stage20_lbv2_12q_modular_v042_receipt.json`](experiments/results/stage20_lbv2_12q_modular_v042_receipt.json), [`stage11_lbv2_12q_showdown.json`](experiments/results/stage11_lbv2_12q_showdown.json)
+
+</details>
+
+### Scale (`124k–128k`), Live Edits & Resilience
+
+| Workload | Tier / Mechanism | Outcome | Link / Switch Latency | Wall Clock vs. Tape | Receipt |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Stage 6 (`128.4k` Python+C++ Monorepo + GROW/SHRINK + LoRA)** | Tier-1 L1 Resident + Law #6 | **`6/6` (`100%`)**, `0` leaks, `0` cutoffs | **`135.2×` query PF** (`56–78 ms` TTFT) · **`2.55×` faster full wall** (`53.2 s` vs `135.7 s`) · `1.03×` Native MeanGen | YES (`0xf4e50c60e583c61b`) | [`stage6_124k_crown_showdown.json`](experiments/results/stage6_124k_crown_showdown.json) |
-| **Stage 3 v2 (`124k` Monorepo `pytest` + Spec Shift)** | Tier-2 Modular `.kvb` Paged `24k` + Law #5 | **`3/3` (1-shot!)**, `0` leaks, `4.6×` less VRAM | **`50.3×` PF** · **`2.65×` faster full wall** (`34.1 s` vs `90.5 s`) | YES | [`stage3_monorepo_100k_scoreboard.json`](experiments/results/stage3_monorepo_100k_scoreboard.json) |
-| **Stage 7A (`10`-Wave Stress + `slot_overflow` Auto-Compaction)** | `kvlink/server.py v0.3` HTTP | **`10/10` (`100%`)**, `2` transparent compactions, `0` leaks | `58.5 ms` mean TTFT · `638 ms` mean fast patch | YES (`0x97d85e04b53577d5`) | [`stage7a_10wave_compaction_receipt.json`](experiments/results/stage7a_10wave_compaction_receipt.json) |
-| **Stage 7B (8-Turn Stateful `S2` OpenAI Chat + Mid-Chat Patch)** | `POST /v1/chat/completions` + L1 Resident | **`8/8` (`100%`)** *(Native `4/8`)*, `0` cutoffs | **`31.9×` PF** · **`2.07×` faster wall** (`45.7 s` vs `94.5 s`) · `1.55×` shorter MeanGen | YES | [`stage7b_multiturn_s2_receipt.json`](experiments/results/stage7b_multiturn_s2_receipt.json) |
-| **Stage 5B (`WorkspaceFileWatcher` + `O(1)` Multi-Branch Fork)** | Tier-2 Modular `.kvb` + Watcher | Watcher **PASS** · `5/6` turns · `0` cross-branch leaks | **`62.0 ms` branch switch** · `0` shared re-prefills | YES (`0x9f8daf82b3011d1d`) | [`stage5b_multibranch_watcher_receipt.json`](experiments/results/stage5b_multibranch_watcher_receipt.json) |
-| **Stage 8 & 8B (Online C++ `<think>` Loop-Breaker)** | Live 10-gram`×4` detector in `kvlink_daemon.cpp` | **`4/4` normal (`0` FP) · `4/4` live rescues!** (`8/9` vs `2/9` control) | Caught at **token `48`** (`677 ms` = **`~930×` faster** than `65,536` cutoff!) | YES | [`stage8b_online_loop_breaker_receipt.json`](experiments/results/stage8b_online_loop_breaker_receipt.json) |
-| **Stage 17A/17B/19 (Zero-Leakage OOD No-MoE Glue DPO LoRA)** | `36.91 MiB` `r=8` No-MoE adapter (`41` RepoQA+LBv2 pairs) | **`6/6` (`100%`)** OOD SWE-bench A/B at `s=0.75` (`-16.8%` MedGen); `MaxGen -20.9k` on full `12/12` (`6/12` → `s=0.35` sweep live!) | **`13.6 ms` preload**, zero KV drift | YES (`18/18` + `12/12`) | [`stage17b_glue_lora_ood_ab_receipt.json`](experiments/results/stage17b_glue_lora_ood_ab_receipt.json) |
-| **Stage 18 (`kvlink-daemon` v0.4.2 Modular `.kvb` `H4+Law #9`)** | `H4` `DECAY_BLEND` + Law #9 Balanced B0 in daemon | **`7/12` T1 (`+33.3 pts` vs Stage 16) · `8/12` w/ `~134 ms` 1-retry (ties Native!)** | **`100.1 ms` compose** · **`7,358.5` MedGen** (`117k tok/s`) | YES | [`stage18_swebench12_modular_decay_blend_law9_graded.json`](experiments/results/stage18_swebench12_modular_decay_blend_law9_graded.json) |
+| **128.4k Monorepo** (grow/shrink + LoRA) | L1 Resident + Law #6 | `6/6` · `0` leaks | `56–78 ms` (`135.2×`) | `53.2 s` vs `135.7 s` (2.55×) | [`stage6`](experiments/results/stage6_124k_crown_showdown.json) |
+| **124k Monorepo** (`24k` VRAM budget) | Modular `.kvb` Paged + Law #5 | `3/3` · `4.6×` less VRAM | `50.3×` prefill | `34.1 s` vs `90.5 s` (2.65×) | [`stage3`](experiments/results/stage3_monorepo_100k_scoreboard.json) |
+| **8-Turn Stateful OpenAI Chat** (mid-chat edit) | `kvlink/server.py` + L1 Resident | `8/8` (Native `4/8`) | `31.9×` prefill | `45.7 s` vs `94.5 s` (2.07×) | [`stage7b`](experiments/results/stage7b_multiturn_s2_receipt.json) |
+| **10-Wave Edit Stress + Auto-Compaction** | `kvlink/server.py` HTTP | `10/10` · `0` leaks | `58.5 ms` mean TTFT | `638 ms` fast patch | [`stage7a`](experiments/results/stage7a_10wave_compaction_receipt.json) |
+| **Multi-Branch Fork + File Watcher** | Modular `.kvb` + `inotify` | `5/6` · `0` branch leaks | `62.0 ms` switch | `0` shared re-prefills | [`stage5b`](experiments/results/stage5b_multibranch_watcher_receipt.json) |
+| **Online `<think>` Loop-Breaker** | Live `kvlink_daemon.cpp` guard | `4/4` rescues · `0` FP | Caught at tok `48` | `677 ms` vs `65,536t` cutoff | [`stage8b`](experiments/results/stage8b_online_loop_breaker_receipt.json) |
 
 ---
 
-## The 9 Empirical KVLink Engine Laws (+ 3 Low-Level Guards)
+## Architecture & Empirical Engine Laws
 
-1. **Law #1 (Warm-Manifold Floor `>= 512t`):** Compile `.kvb` bricks against an in-domain `>= 512t` Brick 0 (never cold `pos = 0`, never off-domain prose inside live visible Brick 0) to clear Qwen4's `L35–L39` QSA cold-start cliff.
-2. **Law #2 (Whole-File / Cohesive `4k–8k` Bricks, `H6`):** Preserve intra-file Gated DeltaNet `S` (`30/40` layers); pack small sibling files into cohesive `4k–8k` package bricks (`pack_cohesive_files`), never split mid-AST.
-3. **Law #3 (Rich AST-Symbol + Import Back Join-Table Binder + `[STALE]` Flags, `H2`):** Decode a compact `~300–600t` Join-Table right before `<think>` to pre-fetch cross-file symbol anchors via QSA into DeltaNet `S` (paired with `H4` `DECAY_BLEND` `γ = 0.65` on multi-file modular assembly).
-4. **Law #4 (`Schema-in-Tail`):** Keep active output/tool contracts in `S3`/tail with positive phrasing, never only at `pos = 0`.
-5. **Law #5 (`min_brick_tokens = 256`):** Route `< 256t` / `< 1,024`-char hot micro-files to the causally-fresh `S2` Inline Tail (`0 ms` edit latency, zero newline-void islands).
-6. **Law #6 (Patchable Slot-0 `__repo_map__`):** Never freeze mutable symbol maps in immutable `T0`; patch Slot 0 in-place (`~95 ms`) on every edit or auto-compaction.
-7. **Law #7 (Single-File Guard `n_files <= 1`, `H5`):** Skip Slot-0 `__repo_map__`, multi-file Brick 0, and Cross-File Back Join-Table on single-file contexts (`sympy-24562` dropped **`6.35×`**: `52,822 → 8,317` tok!).
-8. **Law #8 (Earned-Signal "Open-Tab Last" Ordering, Zero Oracle):** Rank mounted files strictly by lexical/symbol overlap with the prompt or open tabs (`rank_files_by_prompt_overlap`) and mount the hottest `1–2` intact files LAST (`2/4 → 4/4` apply on edge cases, `-28%` Pass MeanGen on SWE-bench!).
-9. **Law #9 (Referential Integrity & Balanced Brick-0 / Anti-Contradiction Guard):** Every path, symbol, and import in Brick 0 & Back Binder must derive strictly from the *exact* currently mounted brick set, evenly balanced across all files (tight `~550–680t` Brick 0, zero phantom claims).
-- **Low-Level Guards A–C:** (A) Explicit `llama_synchronize(ctx)` / CUDA fence before every brick snapshot (eliminates Blackwell async `L31–L39` stream bleed); (B) **`H3` `kpool = 4` (`len % 4 == 0`, `64`-tok page alignment on Flare)** (`2.38×` shorter thinking at `0 ms` cost); (C) **`parse_special = false`** on all repo source files & binders (prevents literal `<|im_end|>`/`<think>` strings in code from hijacking the KV plane).
+Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such as Qwen4's `30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers). Through controlled ablations documented in [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) and [`docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md`](docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md), KVLink enforces **9 empirical laws** and **4 low-level guards**:
+
+1. **Warm-Manifold Floor (`>= 512t`, Law #1):** Compile `.kvb` bricks against an in-domain `>= 512`-token Brick 0 rather than cold `pos = 0` to clear Qwen4's `L35–L39` cold-start attention-sink cliff.
+2. **Cohesive Whole-File Packing (`4k–8k` bricks, Law #2):** Keep intra-file DeltaNet recurrent state intact; pack small sibling files into cohesive package bricks (`pack_cohesive_files`) rather than splitting mid-AST.
+3. **AST + Import Back Join-Table (`~300–600t`, Law #3):** Append a live symbol/import join-table right before `<think>` so QSA pre-fetches cross-file anchors into DeltaNet state, paired with `DECAY_BLEND` (`γ = 0.65`) on modular assembly.
+4. **Schema-in-Tail (Law #4):** Place active tool and output schemas in the causal query tail (`S3`), never solely at `pos = 0`.
+5. **Micro-File Inline Threshold (`min_brick_tokens = 256`, Law #5):** Route tiny `< 256`-token mutable files directly into the causally fresh `S2` inline tail (`0 ms` edit cost).
+6. **Patchable Slot-0 Repo Map (Law #6):** Keep the structural index in a patchable slot (`~95 ms` in-place update) rather than freezing mutable symbols in immutable `T0`.
+7. **Single-File Guard (`n_files <= 1`, Law #7):** Omit multi-file repo maps and cross-file join-tables on single-file contexts (`sympy-24562` generation dropped `6.35×`: `52,822 → 8,317` tokens).
+8. **Earned-Signal Open-Tab Last Ordering (Law #8):** Rank mounted files strictly by prompt/symbol overlap (`rank_files_by_prompt_overlap`) and mount the hottest `1–2` intact files last before the join-table.
+9. **Referential Integrity & Balanced Brick-0 (Law #9):** Derive every path, symbol, and import in Brick 0 and the join-table strictly from the exact mounted brick set, with zero phantom claims.
+
+**Low-Level Guards (A–D):**
+- **Explicit CUDA Snapshot Fencing (`llama_synchronize`):** Eliminates async Blackwell stream bleed across `L31–L39` before snapshotting bricks (`4/10 → 9/10` on Stage 4B).
+- **Page / Pool Alignment (`kpool = 4`, `64`-tok FP8 pages on Flare):** Align brick lengths to sparse-indexer pooling boundaries (`2.38×` shorter thinking at zero latency cost).
+- **BPE-Valid Seam Padding (`BpeValidPagePadder`):** Replaces unmerged `[198, 198]` newline padding with seam-verified tokens (`47×` KL drop; lifted L1 Resident to `9/12` SWE-bench at `1.37×` shorter `MeanGen` than Gold Native).
+- **`parse_special = false`:** Prevents literal `<|im_end|>` or `<think>` substrings inside source code from hijacking the KV stream.
 
 ---
 
-## Repository Map & Deep-Dive Docs
+## Quick Start
 
-- **[`ROADMAP.md`](ROADMAP.md)** — **Public Roadmap, Contributor Tracks ("Help Wanted"), & Moonshots:** Tier-3 Optane/NVMe QSA demand paging (`64 B/tok` VRAM + TBW guardrail), Speculative Shadow Golden Rebase, Inline `<think>` `<kv_fetch>` & Dead-Branch Rewind, `KVDelivery` subagent IPC, `vLLM`/`SGLang`/`MLX` ports, precompiled `.kvb` registries, and Architecture #2 validation.
-- **[`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md)** — **Cross-Backend Interface & Coordination Contract (`llama.cpp` ↔ `Flare/Helios`):** shared Python/HTTP/RPC contract, 9-Law parity, reporting standard, and append-only changelog.
-- **[`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md)** — Full chronological arXiv research narrative: all 9 Laws, forensic failure autopsies, Tier-3 QSA Optane/NVMe Block Paging (`64 B/tok` VRAM indexer + SSD TBW endurance guardrail), Shadow Golden Rebase, and Mid-`<think>` KV Surgery/Rewind.
-- **[`docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md)** — Complete `KVLink × Flare (Helios/Hyperflare)` backend blueprint (`KVB2-FP8` split-precision `.kvb`, `88×` smaller `GDNRecords` Dead-Branch Rewind, `~46 ms` Shadow Golden Rebase, `WARMIND DUO` `core_parameters`, `G0–G5` verification gates).
-- **[`docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md`](docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md)** — Deep `qwen4exp.cpp` mechanistic audit (`H1–H6`), `arm4d_v2` `DECAY_BLEND` `9/12` (`75%`) modular breakthrough, and Flare Phase 0 `2.95×/3.33×` E2E proof.
-- **[`docs/SCOREBOARD.md`](docs/SCOREBOARD.md)** & **[`docs/lab_notes/`](docs/lab_notes/)** — Permanent per-stage A/B telemetry tables & archived raw Dec 5–6 sprint lab notebooks (`OVERNIGHT_LOG.md`, `MORNING_BRIEFING_2026-12-06.md`).
-- **[`docs/RFC_SPLIT_PLANE_ENGINE.md`](docs/RFC_SPLIT_PLANE_ENGINE.md)** & **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Split-Plane ECS architecture, `.kvb` contract, and backend adapter spec.
-- **[`kvlink/`](kvlink/)** — Production Python runtime (`ecs.py`, `systems.py`, `join_table.py` [all 9 Laws + `CuratorPolicy`], `client.py`, `watcher.py`, `server.py` OpenAI `/v1/chat/completions` + `/kvlink/resident/{open,open_dir,sync_dir,patch,step}` + `/kvlink/workspace/*`) + zero-GPU unit tests ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py) — `8/8` PASS).
-- **[`backends/llama_cpp/`](backends/llama_cpp/)** — Reference `llama.cpp` backend patch, engine, and stateful dual-context daemon (`daemon/kvlink_daemon.cpp` with `H4 DECAY_BLEND` + `H3 kpool=4` + `BpeValidPagePadder` + online `severe_only` loop-breaker).
-- **[`experiments/`](experiments/)** — Reproducible Python benchmark harnesses (`exp1`–`exp36`, `build_kvlink_glue_dpo_v3_dataset.py`) and verified JSON receipts (`experiments/results/`).
-- **[`docs/index.html`](docs/index.html)** — Self-contained GitHub Pages technical report & interactive benchmark showcase (`https://matlowai.github.io/KVLink/`).
+### 1. Run the Zero-GPU Unit Tests
+
+```bash
+python3 tests/test_kvlink_unit.py
+```
+
+### 2. Build the Reference `llama.cpp` Daemon
+
+```bash
+./scripts/build_daemon.sh
+```
+
+See [`backends/llama_cpp/`](backends/llama_cpp/) for the dual-context daemon (`kvlink_daemon.cpp`) and [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) for the shared HTTP/RPC interface across `llama.cpp` and `Flare/Helios`.
+
+### 3. Run the OpenAI-Compatible KVLink Workspace Server
+
+```bash
+python3 -m kvlink.server --host 127.0.0.1 --port 18095
+```
+
+Exposes `POST /v1/chat/completions`, `/kvlink/resident/{open,open_dir,sync_dir,patch,step}`, and `/kvlink/workspace/*`.
+
+### 4. Launch the Interactive Spatial Lens UI
+
+Point it at a live KVLink / Helios endpoint (`http://127.0.0.1:8010` by default) and any local workspace directory:
+
+```bash
+python3 tools/spatial_lens/server.py \
+  --host 127.0.0.1 --port 8765 \
+  --backend http://127.0.0.1:8010 \
+  --workspace .
+```
+
+Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explorer**, **GPU VRAM Map**, **Old vs. New Live Proof**, and **Guided Real-GPU Labs**.
+
+---
+
+## Repository Layout
+
+| Path | Description |
+| :--- | :--- |
+| [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), 9-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
+| [`backends/llama_cpp/`](backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
+| [`tools/spatial_lens/`](tools/spatial_lens/) | Zero-mock interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
+| [`experiments/`](experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
+| [`tests/`](tests/) | Zero-GPU unit test suite ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py)). |
+| [`docs/index.html`](docs/index.html) | Full technical report published on GitHub Pages ([matlowai.github.io/KVLink](https://matlowai.github.io/KVLink/)). |
+| [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) | Chronological systems writeup, failure autopsies, Tier-3 demand paging, and mid-`<think>` surgery notes. |
+| [`docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) | Rust/CUDA SM120 `Flare / Helios` backend blueprint (`KVB2-FP8`, `0.3–1.3 ms` GPU-to-GPU compose). |
+| [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) | Shared contract and 9-Law parity checklist across inference backends. |
+| [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md) | Complete stage-by-stage A/B benchmark scoreboard and telemetry receipts. |
+| [`ROADMAP.md`](ROADMAP.md) | Shipped milestones, contributor tracks, and open research directions. |
 
 ---
 
@@ -78,7 +185,7 @@ All benchmarks below enforce **`max_new >= 65,536`**, official `Qwen4-35B-A3B` T
 - **Code:** Dual-licensed under **[Apache License 2.0](LICENSE-APACHE)** or **[MIT License](LICENSE-MIT)**, at your option. See [NOTICE](NOTICE) and [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Technical Writeups, Reports & Figures (`docs/`):** Licensed under **CC-BY-4.0**.
 
-If you use KVLink, KVBricks (`.kvb` / `KVB2-FP8`), the 9 Empirical Engine Laws, or the `[198, 198]` BPE-valid page/slack padding discovery in your work, please cite:
+If you use KVLink, KVBricks (`.kvb` / `KVB2-FP8`), the 9 Empirical Engine Laws, or the `BpeValidPagePadder` findings in your work, please cite:
 
 ```bibtex
 @software{matlowai2026kvlink,

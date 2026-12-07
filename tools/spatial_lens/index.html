@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KVLink Spatial Lens — Real Blackwell GPU 0 Virtual Memory Workspace</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232ee59d'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' font-family='monospace' font-weight='800' font-size='15' fill='%23061018'>KV</text></svg>" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">KV</div>
+      <div>
+        <div class="brand-title">KVLink Spatial Lens</div>
+        <div class="brand-sub">WARMIND-Qwen4 · SM120 Blackwell · 100% Real GPU 0</div>
+      </div>
+    </div>
+
+    <div class="mode-switch" role="tablist" aria-label="Render Mode">
+      <button class="mode-btn" data-mode="2d" title="Unmounts WebGL completely — 0% GPU overhead">
+        <span>◻</span> Focus 2D <span style="opacity:.65;font-size:10px">(0% GPU)</span>
+      </button>
+      <button class="mode-btn active" data-mode="bench" title="Theme A: Machined Obsidian Silicon Optical Bench">
+        <span>▬</span> Silicon Bench 3D
+      </button>
+      <button class="mode-btn" data-mode="orrery" title="Theme B: Foreground Silicon Bus + Orbital Orrery Vault">
+        <span>◎</span> Bus + Orrery 3D
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <span id="helios-pill" class="helios-pill off">○ Checking Helios…</span>
+      <button id="btn-vram" class="pill-btn" title="Live Physical 96 GiB Blackwell GPU VRAM Block Graph (Weights vs New-Way KVLink vs Old-Way Blocks)">
+        🧬 GPU VRAM Map
+      </button>
+      <button id="btn-xray" class="pill-btn" title="Interactive Text-to-KV-Block Explorer: highlight any text to light up its exact 64-tok GPU pages and remove them live">
+        🔍 Block Explorer
+      </button>
+      <button id="btn-inject" class="pill-btn primary" title="Select any real workspace file or custom text and inject it into the middle of the KV Bus">
+        ＋ Inject File
+      </button>
+      <button id="btn-slowmo" class="pill-btn" title="Time-dilate 3D animations to 0.15x">
+        ⏱ 0.15×
+      </button>
+      <button id="btn-contrast" class="pill-btn" title="Run 100% Real Side-by-Side Proof on GPU 0: Old Append-Only Chat vs New KVLink Eviction">
+        ⇄ Old vs New Live
+      </button>
+      <button id="btn-tour" class="pill-btn primary" title="Open 100% Real Interactive Tutorial Classes driving live GPU 0">
+        🎓 Tutorials
+      </button>
+    </div>
+  </header>
+
+  <div class="ambient-strip">
+    <div id="ambient-chips" class="ambient-chips"></div>
+    <div id="ambient-metrics" class="ambient-metrics"></div>
+  </div>
+
+  <main class="workspace">
+    <section class="chat-pane">
+      <div class="pane-header">
+        <h2>Human Narrative Transcript</h2>
+        <span class="no-compact-badge">100% REAL GPU 0 · ZERO MOCKS</span>
+      </div>
+
+      <div id="snapshot-banner" class="snapshot-banner">
+        <span id="snapshot-text">Viewing historical Turn snapshot</span>
+        <button id="btn-exit-snapshot">Return to Live</button>
+      </div>
+
+      <div id="chat-scroll" class="chat-scroll"></div>
+
+      <div class="composer">
+        <div class="chat-input-row">
+          <textarea id="chat-input" class="chat-textarea" placeholder="Ask live WARMIND on GPU 0 about mounted KV bricks, or say 'forget squirrels' / 'evict lookups.py'... (Enter to send)"></textarea>
+          <button id="btn-send" class="send-btn">Send ↵</button>
+        </div>
+        <div class="composer-meta">
+          <div style="display:flex;gap:10px;align-items:center">
+            <label><input id="chk-tools" type="checkbox" checked /> Live Curator KV Tools</label>
+            <span style="color:var(--emerald)">● Live Helios :8010</span>
+          </div>
+          <span>max_tokens=65536</span>
+        </div>
+        <div class="quick-actions">
+          <button id="act-xray" class="action-btn recall-btn">
+            <span>🔍 Block Explorer (Select→Evict)</span><span class="ms">64t/pg</span>
+          </button>
+          <button id="act-vram" class="action-btn patch-btn">
+            <span>🧬 96 GiB GPU VRAM Map</span><span class="ms">Live</span>
+          </button>
+          <button id="act-inject" class="action-btn patch-btn">
+            <span>＋ Inject File Mid-Bus</span><span class="ms">GPU RoPE</span>
+          </button>
+          <button id="act-fanout" class="action-btn fan-btn">
+            <span>◈ Real Parallel Fan-Out</span><span class="ms">C=4 Live</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section id="lens-pane" class="lens-pane mode-bench">
+      <div id="canvas-host"></div>
+
+      <div class="hud-top">
+        <div class="cam-presets">
+          <button class="cam-btn active" data-cam="overview">Overview</button>
+          <button class="cam-btn" data-cam="bus">VRAM Bus</button>
+          <button class="cam-btn" data-cam="vault">Vault / Orrery</button>
+          <button class="cam-btn" data-cam="fanout">C=4 Prism</button>
+          <button class="cam-btn" data-cam="top">Top Schematic</button>
+        </div>
+
+        <div class="telemetry-card">
+          <div class="tel-row"><span>Warm Compose</span><b class="em" id="tel-compose">—</b></div>
+          <div class="tel-row"><span>Last Live TTFT</span><b class="cy" id="tel-ttft">—</b></div>
+          <div class="tel-row"><span>Last Live Decode</span><b id="tel-decode">—</b></div>
+          <div class="tel-row"><span>Bus Occupancy</span><b id="tel-occ">—</b></div>
+          <div class="tel-row"><span>GPU VRAM (nvidia-smi)</span><b id="tel-vram">—</b></div>
+          <div class="tel-row"><span>GPU KV Pages (Cached)</span><b id="tel-gpu-pages">—</b></div>
+          <div class="tel-row"><span>STATE_ROWS Snapshots</span><b id="tel-gpu-snaps">—</b></div>
+          <div class="spark-wrap">
+            <span>H_top20 Entropy</span>
+            <canvas id="h20-spark" width="128" height="22"></canvas>
+            <b id="tel-h20" style="color:var(--emerald)">—</b>
+          </div>
+        </div>
+      </div>
+
+      <!-- Real Concurrent Fan-Out Live Results Card -->
+      <div id="fanout-panel" class="fanout-panel">
+        <div class="fanout-head" id="fanout-drag-handle" title="Drag to move Fan-Out panel">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="drag-grip">⋮⋮</span>
+            <b style="font-size:12px;color:var(--cyan)">◈ LIVE SHARED-VRAM FAN-OUT (REAL HELIOS GPU 0)</b>
+          </div>
+          <button id="btn-close-fanout" class="mini-btn">✕</button>
+        </div>
+        <div id="fanout-status" class="fanout-status">Idle</div>
+        <div id="fanout-lanes" class="fanout-lanes"></div>
+      </div>
+
+      <div id="director-bar" class="director-bar">
+        <div class="dir-tracks" id="dir-drag-handle" title="Drag to move Tutorial Academy anywhere (double-click to reset)">
+          <div class="dir-track-tabs">
+            <span class="drag-grip">⋮⋮</span>
+            <button class="dir-track-btn active" id="btn-show-catalog">📚 All Classes (6)</button>
+            <span id="dir-active-class-label" style="font-family:var(--mono);font-size:11px;color:var(--muted)">100% Real GPU 0 Labs</span>
+          </div>
+          <div style="display:flex;gap:5px">
+            <button id="dir-min" class="mini-btn" title="Minimize / Expand">▁</button>
+            <button id="dir-close" class="mini-btn">✕ Close</button>
+          </div>
+        </div>
+        <div class="dir-body">
+          <div id="dir-catalog-view">
+            <div style="font-size:12px;color:var(--muted);margin-bottom:9px">
+              Every class runs <b>100% real operations on Blackwell GPU 0</b> (zero mocks) — live VRAM block maps, real text→KV page selection, real eviction, and real WARMIND answers:
+            </div>
+            <div id="class-grid" class="class-grid"></div>
+          </div>
+
+          <div id="dir-step-view" style="display:none">
+            <div class="dir-top">
+              <span id="dir-step" class="dir-step">STEP 1 / 3</span>
+              <div id="dir-dots" class="dir-dots"></div>
+            </div>
+            <div id="dir-title" class="dir-title">Title</div>
+            <div id="dir-text" class="dir-text">Description</div>
+            <div id="dir-concept" class="dir-concept">Key takeaway</div>
+            <div class="dir-controls">
+              <button id="dir-try" class="mini-btn am">▶ Run Real GPU Step</button>
+              <div class="dir-nav">
+                <button id="dir-prev" class="mini-btn">← Prev</button>
+                <button id="dir-next" class="mini-btn em">Next Step →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="brick-inspector" class="brick-inspector"></div>
+
+      <div class="right-dock">
+        <div class="dock-tabs">
+          <button class="dock-tab active" data-tab="vault">Indexed Vault</button>
+          <button class="dock-tab" data-tab="receipt">KVReceipt JSON</button>
+          <button class="dock-tab" data-tab="cues">Live GPU Cues</button>
+        </div>
+        <div id="dock-body" class="dock-body"></div>
+      </div>
+
+      <div id="view-2d" class="view-2d"></div>
+
+      <!-- 100% REAL Side-by-Side Old Append-Only vs New KVLink Proof Overlay -->
+      <div id="contrast-overlay" class="contrast-overlay">
+        <div class="contrast-head" id="contrast-drag-handle" title="Drag to move Contrast window (double-click to reset)">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="drag-grip">⋮⋮</span>
+            <div>
+              <div style="font-family:var(--mono);font-size:11px;color:var(--cyan);font-weight:700">100% REAL GPU 0 BENCHMARK · OLD APPEND-ONLY TAPE VS. NEW KVLINK BUS</div>
+              <h2 style="margin:3px 0 0 0;font-size:16px">Live "Forget the Squirrels" Hardware Proof (Real WARMIND-Qwen4-35B-A3B on :8010)</h2>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button id="btn-open-vram-from-compare" class="pill-btn">🧬 View in GPU VRAM Map</button>
+            <button id="btn-close-contrast" class="pill-btn">✕ Close</button>
+          </div>
+        </div>
+
+        <div class="squirrel-bar">
+          <div style="flex:1;min-width:260px">
+            <div style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-bottom:4px">VERIFICATION PROMPT SENT LIVE TO BOTH ARMS ON GPU 0 (max_tokens=65536):</div>
+            <input id="compare-question" class="file-search" value="Check ONLY what is in your context right now and reply in 4 short bullets: (1) Mice (GARAGE_GAP_MM / MOUSE_SEAL_MATERIAL)? (2) Squirrels (BAFFLE_DIAMETER_INCHES / BIRDSEED_ADDITIVE)? (3) Rabbits (FENCE_HEIGHT_INCHES / FAVORITE_CROP)? (4) Raccoons (COMPOST_LATCH_TYPE / RACCOON_VISIT_HOUR)? If an animal is not in context, say NOT IN CONTEXT." />
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button id="btn-run-compare" class="pill-btn primary">⚡ Run Real GPU 0 Proof</button>
+          </div>
+        </div>
+        <div id="compare-status" class="compare-status">Ready — click <b>⚡ Run Real GPU 0 Proof</b> to execute Arm A (Old Append-Only Chat) and Arm B (KVLink Extract → /v1/kv/evict → /v1/kv/mount) live on Blackwell GPU 0.</div>
+
+        <div class="contrast-grid" id="contrast-dynamic-grid"></div>
+      </div>
+
+      <div id="toast" class="toast"></div>
+    </section>
+  </main>
+
+  <!-- Modal 1: Interactive Text-to-KV-Block Explorer & Live Surgical Editor -->
+  <div id="xray-modal" class="modal-backdrop">
+    <div class="modal-sheet wide" id="xray-sheet">
+      <div class="modal-head" id="xray-drag-handle" title="Drag to move Block Explorer window (double-click to reset)">
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="drag-grip">⋮⋮</span>
+          <div>
+            <h3 id="xray-title">🔍 Interactive Text-to-KV-Block Explorer (Real 64-Token GPU Pages)</h3>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)" id="xray-sub">Highlight ANY text inside a mounted brick below to light up its exact 64-tok GPU KV pages & 3D brick, then surgically excise or evict live on GPU 0</div>
+          </div>
+        </div>
+        <button id="xray-close" class="pill-btn">✕ Close</button>
+      </div>
+      <div class="modal-tabs" style="justify-content:space-between;align-items:center;flex-wrap:wrap">
+        <div style="display:flex;gap:6px">
+          <button class="mini-btn active" id="xray-tab-full">🔍 Text → GPU Page Explorer</button>
+          <button class="mini-btn" id="xray-tab-edit">✎ Full Brick Editor</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center" id="xray-quick-helpers"></div>
+      </div>
+      <div id="xray-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Physical 96 GiB Blackwell GPU VRAM Block Graph -->
+  <div id="vram-modal" class="modal-backdrop">
+    <div class="modal-sheet wide" id="vram-sheet">
+      <div class="modal-head" id="vram-drag-handle" title="Drag to move GPU VRAM Map window (double-click to reset)">
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="drag-grip">⋮⋮</span>
+          <div>
+            <h3>🧬 Physical 96 GiB Blackwell GPU 0 VRAM Block Graph (100% Live Telemetry)</h3>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Exact resident safetensors weights + CUDA runtime + 109,888-page FP8 KV Arena (New-Way KVLink blocks vs Old-Way Append-Only blocks vs Cached/Free)</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button id="btn-refresh-vram" class="mini-btn em">↻ Refresh Live GPU</button>
+          <button id="vram-close" class="pill-btn">✕ Close</button>
+        </div>
+      </div>
+      <div id="vram-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Select Any Real File (or Custom Text) & Inject Into Middle of KV Bus -->
+  <div id="inject-modal" class="modal-backdrop">
+    <div class="modal-sheet" id="inject-sheet">
+      <div class="modal-head" id="inject-drag-handle" title="Drag to move File Injector window (double-click to reset)">
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="drag-grip">⋮⋮</span>
+          <div>
+            <h3>Inject Real File Into Active GPU KV Bus</h3>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Pick any real file from the active workspace (or paste a custom test canary) and splice it into ANY slot position via SM120 RoPE</div>
+          </div>
+        </div>
+        <button id="inject-close" class="pill-btn">✕ Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="slot-picker" id="inject-slot-picker"></div>
+        <div class="injector-grid">
+          <div class="file-list-box">
+            <input id="file-search" class="file-search" placeholder="Filter workspace files (e.g. ecs.py, join_table, server, ROADMAP)..." />
+            <div style="display:flex;gap:6px">
+              <button id="btn-quick-slotbroker" class="mini-btn em" style="flex:1">⚡ Load kvlink/ecs.py</button>
+              <button id="btn-custom-canary" class="mini-btn am" style="flex:1">✎ Custom Canary</button>
+              <button id="btn-refresh-files" class="mini-btn">↻</button>
+            </div>
+            <div id="file-list" class="file-scroll"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;min-height:0">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <input id="inject-name" class="file-search" style="flex:1" placeholder="Brick file path (e.g. custom/secret_canary.py)" />
+              <span id="inject-tok-est" style="font-family:var(--mono);font-size:11px;color:var(--emerald)">~0 tok</span>
+            </div>
+            <textarea id="inject-content" class="kv-editor" placeholder="Select a file on the left, or paste custom text here to inject straight into the middle of GPU KV memory..."></textarea>
+            <div style="display:flex;justify-content:flex-end;gap:8px">
+              <button id="btn-confirm-inject" class="pill-btn primary">＋ Extract & Inject Into Live GPU KV Bus</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
