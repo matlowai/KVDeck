@@ -7,12 +7,21 @@ export type KVTier = "T0" | "T1" | "T2" | "T3" | "T4";
 export type GuardrailFileMode = "deny" | "ro" | "confirm_write" | "rw";
 export type WebMCPPolicyTier = "auto" | "confirm" | "deny";
 
+export type StudioTheme = "sage-light" | "evergreen-dark" | "midnight" | "manila";
+
+export interface SkinTabSpec {
+  id: string;
+  label: string;
+  icon?: string;
+}
+
 export interface SkinManifest {
   id: string;
   name: string;
   version: string;
-  isolation: "module" | "iframe";
-  description: string;
+  runtime?: "module" | "iframe";
+  isolation?: "module" | "iframe";
+  description?: string;
   entry?: string;
   styles?: string;
   webmcp_namespace?: string;
@@ -20,11 +29,34 @@ export interface SkinManifest {
   recommended_lens?: string;
   iframe_entry?: string;
   entity_kinds?: string[];
-  slots: {
+  tabs?: SkinTabSpec[];
+  slots?: {
     sidebar?: string;
-    workbench_tabs: Array<{ id: string; label: string; icon?: string }>;
+    workbench_tabs: SkinTabSpec[];
   };
 }
+
+export interface SanitizedIframeState {
+  activeBricks: ActiveBrick[];
+  vaultBricks: ActiveBrick[];
+  lenses: Array<Record<string, unknown>>;
+  activeLens: Record<string, unknown> | null;
+  busRevision: number;
+  skinId: string;
+  perfSummary: Record<string, unknown> | null;
+  adapter: { live: boolean; adapter: string; model_id: string | null };
+}
+
+export type IframeRpcMethod =
+  | "files.list"
+  | "files.read"
+  | "graph.get"
+  | "catalog.query"
+  | "kv.mountFile"
+  | "kv.evict"
+  | "ui.openFile"
+  | "ui.toast"
+  | "webmcp.registerTool";
 
 export interface ActiveBrick {
   id: string;
@@ -158,6 +190,15 @@ export interface KVStudioSDK {
     registerTool(spec: WebMCPToolRegistration, skinId?: string | null): void;
     clearSkinTools(skinId: string): void;
     flushTools(skinId?: string | null): Promise<Record<string, unknown>>;
+  };
+  iframeHost: {
+    sanitizeStateForIframe(state: StudioState | null): SanitizedIframeState | null;
+    mountSandboxedSkin(
+      hostEl: HTMLElement,
+      entryUrl: string,
+      skinManifest: SkinManifest,
+      opts?: { activeTabId?: string }
+    ): { unmount(): void };
   };
 }
 

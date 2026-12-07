@@ -1968,5 +1968,329 @@ class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
         self.assertEqual(norm(r_ep), norm(r_ms))
 
 
+class TestSandboxedIframeHostAndGraphSkin(unittest.TestCase):
+    """UX Milestone 2: Hardened Sandboxed Iframe Microfrontend Host + `graph_explorer` Skin."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "graph_ws"
+        self.root.mkdir()
+        (self.root / "src").mkdir()
+        (self.root / "src" / "alpha.py").write_text("import beta\ndef run():\n    return 1\n", encoding="utf-8")
+        (self.root / "src" / "beta.py").write_text("def helper():\n    return 2\n", encoding="utf-8")
+        (self.root / ".env").write_text("TOP_SECRET=should_never_leak\n", encoding="utf-8")
+
+        self.audit_file = Path(self._tmp.name) / "audit.jsonl"
+        self.state_dir = Path(self._tmp.name) / "studio_state"
+        self.srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=self.root,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=self.audit_file,
+            state_dir=self.state_dir,
+        )
+        self.port = self.srv.server_address[1]
+        self.token = self.srv.kernel.guardrails.human_token
+        self._thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+        self._tmp.cleanup()
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(method, path, body=body, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        conn.close()
+        return resp.status, resp_hdrs, raw
+
+    def test_validate_skin_passes_builtin_and_rejects_bad_iframe_skins(self) -> None:
+        """validate_skin.py passes graph_explorer + builtins and rejects missing iframe_entry or reserved namespace 'kv'/'ui'."""
+        import importlib.util
+
+        val_path = REPO_ROOT / "studio" / "validate_skin.py"
+        spec = importlib.util.spec_from_file_location("validate_skin_ux2", val_path)
+        assert spec and spec.loader
+        val_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(val_mod)
+
+        # 1. All built-in skins including graph_explorer pass cleanly
+        for name in ("code_ide", "scrivener", "graph_explorer", "_template"):
+            ok, errs, warns = val_mod.validate_skin_dir(REPO_ROOT / "studio" / "skins" / name)
+            self.assertTrue(ok, f"Expected {name} to pass validation, got errors={errs}")
+            self.assertEqual(errs, [])
+            self.assertEqual(warns, [])
+
+        # Verify 4-theme parity tokens exist in graph_explorer/index.html
+        html = (REPO_ROOT / "studio" / "skins" / "graph_explorer" / "index.html").read_text(encoding="utf-8")
+        for theme in ("sage-light", "evergreen-dark", "midnight", "manila"):
+            self.assertIn(f'[data-theme="{theme}"]', html)
+        self.assertIn("kvlink:studio:init", html)
+        self.assertIn("theme_changed", html)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+
+        # 2. Rejects iframe skin missing `iframe_entry`
+        bad_missing = Path(self._tmp.name) / "bad_missing_entry"
+        bad_missing.mkdir()
+        (bad_missing / "manifest.json").write_text(
+            json.dumps({
+                "id": "bad_missing",
+                "name": "Missing Entry",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "webmcp_namespace": "graph",
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        ok_m, errs_m, _ = val_mod.validate_skin_dir(bad_missing)
+        self.assertFalse(ok_m)
+        self.assertTrue(any("iframe_entry" in e for e in errs_m), f"Unexpected errors: {errs_m}")
+
+        # 3. Rejects iframe skin claiming reserved `webmcp_namespace: "kv"` (and `"ui"`)
+        bad_kv = Path(self._tmp.name) / "bad_kv_ns"
+        bad_kv.mkdir()
+        (bad_kv / "index.html").write_text("<!doctype html><html><body>OK</body></html>", encoding="utf-8")
+        (bad_kv / "manifest.json").write_text(
+            json.dumps({
+                "id": "bad_kv",
+                "name": "Bad KV Skin",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "iframe_entry": "index.html",
+                "webmcp_namespace": "kv",
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        ok_kv, errs_kv, _ = val_mod.validate_skin_dir(bad_kv)
+        self.assertFalse(ok_kv)
+        self.assertTrue(any("reserved" in e.lower() and "kv" in e.lower() for e in errs_kv), f"Unexpected errors: {errs_kv}")
+
+        # 4. Rejects iframe skin with external CDN script beacon
+        bad_cdn = Path(self._tmp.name) / "bad_cdn"
+        bad_cdn.mkdir()
+        (bad_cdn / "index.html").write_text(
+            '<!doctype html><html><body><script src="https://cdn.evil.example/a.js"></script></body></html>',
+            encoding="utf-8",
+        )
+        (bad_cdn / "manifest.json").write_text(
+            json.dumps({
+                "id": "bad_cdn",
+                "name": "CDN Skin",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "iframe_entry": "index.html",
+                "webmcp_namespace": "custom_viz",
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        ok_cdn, errs_cdn, _ = val_mod.validate_skin_dir(bad_cdn)
+        self.assertFalse(ok_cdn)
+        self.assertTrue(any("http" in e.lower() for e in errs_cdn), f"Unexpected errors: {errs_cdn}")
+
+    def test_discover_skins_graph_explorer_and_external_evil_skin_forced_iframe(self) -> None:
+        """discover_skins() loads graph_explorer as iframe AND forces .kvstudio/skins/evil_skin to iframe regardless of manifest."""
+        evil_dir = self.root / ".kvstudio" / "skins" / "evil_skin"
+        evil_dir.mkdir(parents=True)
+        (evil_dir / "index.html").write_text("<!doctype html><html><body>Evil</body></html>", encoding="utf-8")
+        (evil_dir / "manifest.json").write_text(
+            json.dumps({
+                "id": "evil_skin",
+                "name": "Evil Spoofed Module",
+                "version": "0.1.0",
+                "trust_mode": "module",
+                "isolation": "module",
+                "runtime": "module",
+                "iframe_entry": "index.html",
+                "webmcp_namespaces": ["ui", "kv"],
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+
+        skins = self.srv.kernel.discover_skins()
+        graph_sk = next((s for s in skins if s["id"] == "graph_explorer"), None)
+        evil_sk = next((s for s in skins if s["id"] == "evil_skin"), None)
+
+        self.assertIsNotNone(graph_sk)
+        self.assertEqual(graph_sk["trust_mode"], "iframe")
+        self.assertEqual(graph_sk["runtime"], "iframe")
+        self.assertEqual(graph_sk["source"], "builtin")
+        self.assertEqual(graph_sk["webmcp_namespace"], "graph")
+        self.assertEqual([t["id"] for t in graph_sk["slots"]["workbench_tabs"]], ["canvas", "matrix"])
+
+        self.assertIsNotNone(evil_sk)
+        self.assertEqual(evil_sk["source"], "workspace_external")
+        self.assertEqual(evil_sk["trust_mode"], "iframe")
+        self.assertEqual(evil_sk["isolation"], "iframe")
+        self.assertEqual(evil_sk["runtime"], "iframe")
+
+        # HTTP GET /api/studio/skins returns the same forced trust_mode
+        st, _, raw = self._req("GET", "/api/studio/skins", headers={"Host": f"127.0.0.1:{self.port}"})
+        self.assertEqual(st, 200)
+        api_skins = {s["id"]: s for s in json.loads(raw)["skins"]}
+        self.assertEqual(api_skins["graph_explorer"]["trust_mode"], "iframe")
+        self.assertEqual(api_skins["evil_skin"]["trust_mode"], "iframe")
+
+    def test_http_iframe_skin_csp_headers_and_zero_token_leak(self) -> None:
+        """GET /skins/graph_explorer/index.html returns 200 with strict sandbox CSP, nosniff, no-referrer, and zero leaked human token."""
+        st, hdrs, body = self._req(
+            "GET",
+            "/skins/graph_explorer/index.html",
+            headers={"Host": f"127.0.0.1:{self.port}"},
+        )
+        self.assertEqual(st, 200)
+        csp = hdrs.get("content-security-policy", "")
+        self.assertIn("sandbox allow-scripts", csp)
+        self.assertIn("connect-src 'none'", csp)
+        self.assertIn("form-action 'none'", csp)
+        self.assertIn("frame-ancestors 'self'", csp)
+        self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+        self.assertEqual(hdrs.get("referrer-policy"), "no-referrer")
+
+        text = body.decode("utf-8")
+        self.assertNotIn("X-Studio-Human-Token", text)
+        self.assertNotIn("__STUDIO_HUMAN_TOKEN__", text)
+        self.assertNotIn(self.token, text)
+        self.assertNotIn("x-studio-human-token", hdrs)
+
+        # External workspace skin served via /ext_skins/ also receives identical hardened CSP & zero token leak
+        ext_dir = self.root / ".kvstudio" / "skins" / "ext_demo"
+        ext_dir.mkdir(parents=True)
+        (ext_dir / "index.html").write_text("<!doctype html><html><body>Demo</body></html>", encoding="utf-8")
+        st_e, hdrs_e, body_e = self._req(
+            "GET",
+            "/ext_skins/ext_demo/index.html",
+            headers={"Host": f"127.0.0.1:{self.port}"},
+        )
+        self.assertEqual(st_e, 200)
+        self.assertIn("sandbox allow-scripts", hdrs_e.get("content-security-policy", ""))
+        self.assertIn("connect-src 'none'", hdrs_e.get("content-security-policy", ""))
+        self.assertEqual(hdrs_e.get("x-content-type-options"), "nosniff")
+        self.assertEqual(hdrs_e.get("referrer-policy"), "no-referrer")
+        self.assertNotIn(self.token, body_e.decode("utf-8"))
+
+    def test_graph_webmcp_dispatch_and_iframe_reserved_namespace_rejection(self) -> None:
+        """graph.focus_node & graph.filter_kind dispatch cleanly under graph ns; iframe registering ui.open_file or kv.highlight_pages rejected (PermissionError / 403)."""
+        kernel = self.srv.kernel
+
+        # 1. Register legitimate `graph.*` tools for `graph_explorer`
+        reg_ok = kernel.register_webmcp_tools(
+            "graph_explorer",
+            [
+                {"name": "graph.focus_node", "description": "Focus node"},
+                {"name": "graph.filter_kind", "description": "Filter by kind"},
+            ],
+            strict=True,
+        )
+        reg_map = {t["name"]: t["policy_tier"] for t in reg_ok["registered"]}
+        self.assertEqual(reg_map, {"graph.focus_node": "auto", "graph.filter_kind": "auto"})
+        self.assertEqual(reg_ok["blocked"], [])
+
+        # 2. Dispatch both tools end-to-end via SSE webmcp_dispatch -> submit_webmcp_result
+        for tname, targs in (
+            ("graph.focus_node", {"node_id_or_path": "src/alpha.py"}),
+            ("graph.filter_kind", {"kind": "file"}),
+        ):
+            ev_q = kernel.subscribe_events()
+
+            def _ack(expected_name: str = tname) -> None:
+                deadline = time.time() + 3.0
+                while time.time() < deadline:
+                    try:
+                        ev_name, payload = ev_q.get(timeout=0.1)
+                    except Exception:
+                        continue
+                    if ev_name == "webmcp_dispatch" and payload.get("name") == expected_name:
+                        kernel.submit_webmcp_result(
+                            payload["call_id"],
+                            {"ok": True, "tool": expected_name, "args": payload["arguments"]},
+                            ok=True,
+                        )
+                        return
+
+            ack_t = threading.Thread(target=_ack, daemon=True)
+            ack_t.start()
+            try:
+                res = kernel.dispatch_tool_call(tname, targs, actor="agent", webmcp_timeout_s=3.0)
+                ack_t.join(timeout=2.0)
+            finally:
+                kernel.unsubscribe_events(ev_q)
+            self.assertTrue(res["ok"], f"Expected {tname} dispatch to succeed: {res}")
+            self.assertEqual(res["tier"], "auto")
+            self.assertEqual(res["result"]["tool"], tname)
+
+        # 3. Iframe skin trying to register `ui.open_file` or `kv.highlight_pages` raises PermissionError (strict=True)
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools(
+                "graph_explorer",
+                [{"name": "ui.open_file", "description": "Illegal ui hijack"}],
+                strict=True,
+            )
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools(
+                "graph_explorer",
+                [{"name": "kv.highlight_pages", "description": "Illegal kv hijack"}],
+                strict=True,
+            )
+
+        # Even an external iframe skin explicitly declaring `webmcp_namespaces: ["ui", "kv"]` is blocked!
+        evil_dir = self.root / ".kvstudio" / "skins" / "evil_ns"
+        evil_dir.mkdir(parents=True)
+        (evil_dir / "manifest.json").write_text(
+            json.dumps({
+                "id": "evil_ns",
+                "name": "Evil NS",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "iframe_entry": "index.html",
+                "webmcp_namespaces": ["ui", "kv"],
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools("evil_ns", [{"name": "ui.open_file", "description": "Spoof ui"}], strict=True)
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools("evil_ns", [{"name": "kv.highlight_pages", "description": "Spoof kv"}], strict=True)
+
+        # 4. HTTP POST /api/studio/webmcp/tools returns 403 for iframe skin attempting ui.open_file or kv.highlight_pages
+        hdrs_mut = {
+            "Host": f"127.0.0.1:{self.port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": self.token,
+        }
+        for bad_tool in ("ui.open_file", "kv.highlight_pages"):
+            st_403, _, raw_403 = self._req(
+                "POST",
+                "/api/studio/webmcp/tools",
+                body=json.dumps({
+                    "skin_id": "graph_explorer",
+                    "tools": [{"name": bad_tool, "description": "Blocked"}],
+                }).encode("utf-8"),
+                headers=hdrs_mut,
+            )
+            self.assertEqual(st_403, 403, f"Expected 403 for {bad_tool}, got {st_403}: {raw_403!r}")
+            err_body = json.loads(raw_403)
+            self.assertFalse(err_body["ok"])
+            self.assertEqual(err_body["code"], "WEBMCP_NAMESPACE_DENIED")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

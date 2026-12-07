@@ -2040,11 +2040,23 @@ class StudioKernel:
     # ------------------------------------------------------------------
 
     def discover_skins(self) -> list[dict[str, Any]]:
-        """Discover built-in skins (trusted `module`) and external workspace skins (forced `iframe`)."""
+        """Discover built-in skins (`module` or explicit `iframe`) and external workspace skins (ALWAYS forced `iframe`)."""
         out: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
 
-        # 1. Built-in installed skins (`studio/skins/`) — host trusts `module` or `iframe`
+        def _normalize_tabs(data: dict[str, Any]) -> None:
+            slots = data.get("slots")
+            if not isinstance(slots, dict):
+                slots = {}
+                data["slots"] = slots
+            wb_tabs = slots.get("workbench_tabs")
+            top_tabs = data.get("tabs")
+            if isinstance(wb_tabs, list) and wb_tabs and not isinstance(top_tabs, list):
+                data["tabs"] = wb_tabs
+            elif isinstance(top_tabs, list) and top_tabs and not (isinstance(wb_tabs, list) and wb_tabs):
+                slots["workbench_tabs"] = top_tabs
+
+        # 1. Built-in installed skins (`studio/skins/`) — host honors explicit `iframe` runtime/entry or trusted `module`
         builtin_dir = self.studio_ui_dir / "skins"
         if builtin_dir.exists():
             for d in sorted(builtin_dir.iterdir()):
@@ -2059,7 +2071,16 @@ class StudioKernel:
                     data["id"] = sid
                     data["base_url"] = f"/skins/{d.name}"
                     data["source"] = "builtin"
-                    data["trust_mode"] = "iframe" if data.get("isolation") == "iframe" else "module"
+                    is_iframe = (
+                        data.get("runtime") == "iframe"
+                        or data.get("isolation") == "iframe"
+                        or bool(data.get("iframe_entry"))
+                    )
+                    mode = "iframe" if is_iframe else "module"
+                    data["trust_mode"] = mode
+                    data["isolation"] = mode
+                    data["runtime"] = mode
+                    _normalize_tabs(data)
                     out.append(data)
                     seen_ids.add(sid)
                 except Exception:
@@ -2085,6 +2106,8 @@ class StudioKernel:
                     # Host decides trust: external/workspace skins NEVER run in host DOM as `module`
                     data["trust_mode"] = "iframe"
                     data["isolation"] = "iframe"
+                    data["runtime"] = "iframe"
+                    _normalize_tabs(data)
                     out.append(data)
                     seen_ids.add(sid)
                 except Exception:
@@ -2111,6 +2134,7 @@ class StudioKernel:
         skin_id: str,
         tools: list[dict[str, Any]],
         declared_namespaces: Optional[Sequence[str]] = None,
+        strict: bool = False,
     ) -> dict[str, Any]:
         """Register WebMCP tools strictly within the skin's declared `webmcp_namespace` and trust mode."""
         skin_ns, trust_mode, source = self._skin_meta(skin_id)
@@ -2146,6 +2170,9 @@ class StudioKernel:
                 }
                 self.webmcp_tools[name] = desc
                 accepted.append(desc)
+        if strict and blocked:
+            first = blocked[0]
+            raise AccessDeniedByGuardrail(first["name"], first["reason"], actor=skin_id, mode="deny")
         self.emit("webmcp_tools_updated", {"skin_id": skin_id, "count": len(accepted)})
         return {"ok": True, "registered": accepted, "blocked": blocked}
 

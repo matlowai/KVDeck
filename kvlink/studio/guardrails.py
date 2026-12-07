@@ -64,6 +64,18 @@ RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
     "catalog",
 )
 
+# Sandboxed iframe skins (built-in or external) are additionally blocked from claiming `ui.*`
+# so they can never hijack host Code IDE / shell UI-piloting tools.
+IFRAME_RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
+    "ui",
+    "kv",
+    "studio",
+    "fs",
+    "kernel",
+    "guardrails",
+    "catalog",
+)
+
 # Only trusted built-in module skins (`trust_mode == "module"` & `source == "builtin"`)
 # may register UI-scoped KV visual tools; kernel core tools own `catalog.query` & `kv.apply_ids`.
 TRUSTED_BUILTIN_KV_UI_TOOLS: tuple[str, ...] = (
@@ -156,6 +168,8 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "book.toggle_corkboard",
             "book.focus_scene",
             "book.open_character_card",
+            "graph.focus_node",
+            "graph.filter_kind",
             "list_workspace_files",
             "read_workspace_file",
             "kv_mount_file",
@@ -886,6 +900,8 @@ class GuardrailsEngine:
             return False, f"WebMCP tool '{name}' must be namespaced (e.g. '<ns>.<action>')"
         ns = name.split(".", 1)[0]
         allowed = {str(n).strip() for n in allowed_namespaces if str(n).strip()}
+        if trust_mode == "iframe" and ns in IFRAME_RESERVED_WEBMCP_NAMESPACES:
+            return False, f"Reserved namespace '{ns}.*' cannot be registered by iframe skins"
         if ns in RESERVED_WEBMCP_NAMESPACES:
             if (
                 ns == "kv"

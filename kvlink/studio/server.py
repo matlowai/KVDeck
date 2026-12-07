@@ -35,7 +35,14 @@ SHELL_CSP = (
     "frame-src 'self' blob:;"
 )
 
-IFRAME_SKIN_CSP = "sandbox allow-scripts; default-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data: blob:;"
+IFRAME_SKIN_CSP = (
+    "sandbox allow-scripts; "
+    "default-src 'self' 'unsafe-inline'; "
+    "connect-src 'none'; "
+    "img-src 'self' data: blob:; "
+    "form-action 'none'; "
+    "frame-ancestors 'self'"
+)
 
 
 class StudioHTTPServer(ThreadingHTTPServer):
@@ -209,6 +216,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         finally:
             self.kernel.unsubscribe_events(q)
 
+    def _is_iframe_skin_rel_path(self, rel: str, target: Path) -> bool:
+        """Return True if a `/skins/<skin_id>/...` path is an HTML entry or belongs to an `iframe` trust-mode skin."""
+        if not rel.startswith("skins/"):
+            return False
+        parts = rel.split("/")
+        if len(parts) < 3:
+            return False
+        skin_dir_name = parts[1]
+        if target.suffix.lower() in (".html", ".htm"):
+            return True
+        expected_base = f"/skins/{skin_dir_name}"
+        for sk in self.kernel.discover_skins():
+            if sk.get("base_url") == expected_base or sk.get("id") == skin_dir_name:
+                return sk.get("trust_mode") == "iframe"
+        return False
+
     def _serve_static(self, path: str) -> None:
         # External workspace skins served strictly under sandboxed CSP (never receive human token!)
         if path.startswith("/ext_skins/"):
@@ -226,6 +249,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -240,7 +264,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
 
-        is_iframe_entry = rel.startswith("skins/") and target.suffix == ".html"
+        is_iframe_asset = self._is_iframe_skin_rel_path(rel, target)
         if rel == "index.html":
             html = target.read_text(encoding="utf-8")
             token_script = f'<script>window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};</script>'
@@ -261,8 +285,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if rel == "index.html":
             self.send_header("Content-Security-Policy", SHELL_CSP)
-        elif is_iframe_entry:
+        elif is_iframe_asset:
             self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
+            self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
@@ -546,7 +571,25 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/webmcp/tools":
             skin_id = str(body.get("skin_id") or self.kernel.active_skin_id)
             tools = list(body.get("tools") or [])
-            self.send_json(200, self.kernel.register_webmcp_tools(skin_id, tools))
+            strict = bool(body.get("strict", False))
+            try:
+                res = self.kernel.register_webmcp_tools(skin_id, tools, strict=strict)
+                if tools and not res.get("registered") and res.get("blocked"):
+                    first = res["blocked"][0]
+                    self.send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": first["reason"],
+                            "code": "WEBMCP_NAMESPACE_DENIED",
+                            "registered": res["registered"],
+                            "blocked": res["blocked"],
+                        },
+                    )
+                    return
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "WEBMCP_NAMESPACE_DENIED"})
             return
 
         if path == "/api/studio/webmcp/result":

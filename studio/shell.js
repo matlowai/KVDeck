@@ -1294,7 +1294,7 @@ async function mountSkin(skinManifest) {
   sdk.webmcp.clearSkinTools(loadedSkinId);
   loadedSkinId = skinManifest.id;
 
-  const tabs = skinManifest.slots?.workbench_tabs || [];
+  const tabs = skinManifest.slots?.workbench_tabs || skinManifest.tabs || [];
   activeTabId = tabs[0]?.id || "main";
   tabbarEl.innerHTML = tabs
     .map(
@@ -1321,8 +1321,8 @@ async function mountSkin(skinManifest) {
 
   // Host-decided trust: external/iframe skins ALWAYS run sandboxed!
   if (skinManifest.trust_mode === "iframe") {
-    const entry = `${skinManifest.base_url}/${skinManifest.iframe_entry || "preview.html"}`;
-    mountedSkin = sdk.iframeHost.mountSandboxedSkin(hostEl, entry, skinManifest);
+    const entry = `${skinManifest.base_url}/${skinManifest.iframe_entry || "index.html"}`;
+    mountedSkin = sdk.iframeHost.mountSandboxedSkin(hostEl, entry, skinManifest, { activeTabId });
     return;
   }
 
@@ -1380,10 +1380,11 @@ function renderShell(st) {
   const skins = st.skins || [];
   const skinSelect = $("#skin-select");
   skinSelect.innerHTML = skins
-    .map(
-      (sk) =>
-        `<option value="${esc(sk.id)}" ${sk.id === st.skinId ? "selected" : ""}>${esc(sk.name)}${sk.trust_mode === "iframe" ? " [sandbox]" : ""}</option>`
-    )
+    .map((sk) => {
+      const hasTag = String(sk.name || "").toLowerCase().includes("[sandbox]");
+      const suffix = sk.trust_mode === "iframe" && !hasTag ? " [sandbox]" : "";
+      return `<option value="${esc(sk.id)}" ${sk.id === st.skinId ? "selected" : ""}>${esc(sk.name)}${suffix}</option>`;
+    })
     .join("");
 
   const activeManifest = skins.find((s) => s.id === st.skinId) || skins[0];
@@ -1430,12 +1431,29 @@ function wireEvents() {
     expandedDirs.clear();
     renderFilesList();
   });
-  sdk.ui.onLocal("open_file", ({ path }) => {
+  sdk.ui.onLocal("open_file", async ({ path, switchToIde }) => {
     if (path && path !== activeFilePath) {
       activeFilePath = path;
       expandAncestors(path);
       renderFilesList();
     }
+    if (path && switchToIde && loadedSkinId !== "code_ide") {
+      try {
+        await sdk.skins.switchTo("code_ide");
+        const st = await sdk.refreshState();
+        const ideManifest = (st?.skins || []).find((s) => s.id === "code_ide");
+        if (ideManifest && loadedSkinId !== "code_ide") {
+          await mountSkin(ideManifest);
+        }
+        sdk.ui.emitLocal("open_file", { path });
+      } catch (err) {
+        showBreadcrumb(`Failed to open in Code IDE: ${err.message}`);
+      }
+    }
+  });
+
+  sdk.ui.onLocal("toast", ({ message }) => {
+    if (message) showBreadcrumb(message);
   });
 
   $("#lens-select")?.addEventListener("change", async (ev) => {
