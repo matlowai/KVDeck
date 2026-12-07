@@ -30,7 +30,7 @@ Standard LLM serving engines treat the KV cache as an immutable, append-only tap
 
 ## Interactive Live Demo: KVLink Spatial Lens
 
-[`tools/spatial_lens/`](tools/spatial_lens/) is a zero-mock browser workspace connected directly to a live Blackwell GPU 0 backend (`WARMIND-Qwen4-35B-A3B` on Helios `:8010`). Every screenshot below was captured against real GPU memory and live inference (`max_tokens = 65,536`, official Qwen4 Thinking sampling).
+[`tools/spatial_lens/`](tools/spatial_lens/) is an interactive browser workspace connected directly to a live Blackwell GPU 0 backend (`WARMIND-Qwen4-35B-A3B` on Helios `:8010`). Every screenshot below was captured against real GPU memory and live inference (`max_tokens = 65,536`, official Qwen4 Thinking sampling).
 
 ### 1. Spatial Workspace: Active GPU Bus vs. Archived Vault
 
@@ -168,7 +168,7 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 | :--- | :--- |
 | [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), 9-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
 | [`backends/llama_cpp/`](backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
-| [`tools/spatial_lens/`](tools/spatial_lens/) | Zero-mock interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
+| [`tools/spatial_lens/`](tools/spatial_lens/) | Interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
 | [`experiments/`](experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
 | [`tests/`](tests/) | Zero-GPU unit test suite ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py)). |
 | [`docs/index.html`](docs/index.html) | Full technical report published on GitHub Pages ([matlowai.github.io/KVLink](https://matlowai.github.io/KVLink/)). |

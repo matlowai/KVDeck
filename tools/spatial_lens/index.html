@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KVLink Spatial Lens — Real Blackwell GPU 0 Virtual Memory Workspace</title>
+  <title>KVLink Spatial Lens — Virtual Memory Workspace</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232ee59d'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' font-family='monospace' font-weight='800' font-size='15' fill='%23061018'>KV</text></svg>" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -13,7 +13,7 @@
       <div class="brand-mark">KV</div>
       <div>
         <div class="brand-title">KVLink Spatial Lens</div>
-        <div class="brand-sub">WARMIND-Qwen4 · SM120 Blackwell · 100% Real GPU 0</div>
+        <div class="brand-sub">WARMIND-Qwen4 · SM120 Blackwell · Virtual Memory</div>
       </div>
     </div>
 
@@ -43,10 +43,10 @@
       <button id="btn-slowmo" class="pill-btn" title="Time-dilate 3D animations to 0.15x">
         ⏱ 0.15×
       </button>
-      <button id="btn-contrast" class="pill-btn" title="Run 100% Real Side-by-Side Proof on GPU 0: Old Append-Only Chat vs New KVLink Eviction">
+      <button id="btn-contrast" class="pill-btn" title="Run side-by-side A/B benchmark: Append-Only Chat vs. KVLink Eviction">
         ⇄ Old vs New Live
       </button>
-      <button id="btn-tour" class="pill-btn primary" title="Open 100% Real Interactive Tutorial Classes driving live GPU 0">
+      <button id="btn-tour" class="pill-btn primary" title="Open interactive guided labs">
         🎓 Tutorials
       </button>
     </div>
@@ -61,7 +61,7 @@
     <section class="chat-pane">
       <div class="pane-header">
         <h2>Human Narrative Transcript</h2>
-        <span class="no-compact-badge">100% REAL GPU 0 · ZERO MOCKS</span>
+        <span class="no-compact-badge">LOSSLESS PAGING · NO COMPACTION</span>
       </div>
 
       <div id="snapshot-banner" class="snapshot-banner">
@@ -146,7 +146,7 @@
           <div class="dir-track-tabs">
             <span class="drag-grip">⋮⋮</span>
             <button class="dir-track-btn active" id="btn-show-catalog">📚 All Classes (6)</button>
-            <span id="dir-active-class-label" style="font-family:var(--mono);font-size:11px;color:var(--muted)">100% Real GPU 0 Labs</span>
+            <span id="dir-active-class-label" style="font-family:var(--mono);font-size:11px;color:var(--muted)">Interactive Labs</span>
           </div>
           <div style="display:flex;gap:5px">
             <button id="dir-min" class="mini-btn" title="Minimize / Expand">▁</button>
@@ -156,7 +156,7 @@
         <div class="dir-body">
           <div id="dir-catalog-view">
             <div style="font-size:12px;color:var(--muted);margin-bottom:9px">
-              Every class runs <b>100% real operations on Blackwell GPU 0</b> (zero mocks) — live VRAM block maps, real text→KV page selection, real eviction, and real WARMIND answers:
+              Interactive walkthroughs running directly against the active backend — VRAM block maps, text-to-page selection, eviction, and live inference:
             </div>
             <div id="class-grid" class="class-grid"></div>
           </div>
@@ -193,13 +193,13 @@
 
       <div id="view-2d" class="view-2d"></div>
 
-      <!-- 100% REAL Side-by-Side Old Append-Only vs New KVLink Proof Overlay -->
+      <!-- Side-by-Side Append-Only vs. KVLink Benchmark Overlay -->
       <div id="contrast-overlay" class="contrast-overlay">
         <div class="contrast-head" id="contrast-drag-handle" title="Drag to move Contrast window (double-click to reset)">
           <div style="display:flex;align-items:center;gap:6px">
             <span class="drag-grip">⋮⋮</span>
             <div>
-              <div style="font-family:var(--mono);font-size:11px;color:var(--cyan);font-weight:700">100% REAL GPU 0 BENCHMARK · OLD APPEND-ONLY TAPE VS. NEW KVLINK BUS</div>
+              <div style="font-family:var(--mono);font-size:11px;color:var(--cyan);font-weight:700">SIDE-BY-SIDE BENCHMARK · APPEND-ONLY TAPE VS. KVLINK BUS</div>
               <h2 style="margin:3px 0 0 0;font-size:16px">Live "Forget the Squirrels" Hardware Proof (Real WARMIND-Qwen4-35B-A3B on :8010)</h2>
             </div>
           </div>
@@ -258,7 +258,7 @@
         <div style="display:flex;align-items:center;gap:6px">
           <span class="drag-grip">⋮⋮</span>
           <div>
-            <h3>🧬 Physical 96 GiB Blackwell GPU 0 VRAM Block Graph (100% Live Telemetry)</h3>
+            <h3>🧬 Physical 96 GiB GPU VRAM Map</h3>
             <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Exact resident safetensors weights + CUDA runtime + 109,888-page FP8 KV Arena (New-Way KVLink blocks vs Old-Way Append-Only blocks vs Cached/Free)</div>
           </div>
         </div>
