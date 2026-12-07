@@ -532,4 +532,24 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 28A (`train_kvlink_glue_dpo_v4.py`: Multi-Repo `eval12`- & `ood28`-Disjoint `v4` No-MoE DPO Combining GPU 1 `51` + GPU 0 `32` Disjoint SWE-bench Pairs) — Queued Next on GPU 1!
+## Stage 28A–28D — Strict Zero-Leakage Multi-Repo `v4` No-MoE DPO (`kvlink_glue_dpo_v4_nomoe.gguf`, `36.91 MiB` · `0/12` `eval12` & `0/28` `ood28` Overlap · Dual-Scale Discovery: `s = 0.35` L1 Resident / `s = 0.22` Tier-2 Modular)
+
+**Receipts:**
+- [stage28a_kvlink_glue_dpo_v4_train_receipt.json](../experiments/results/stage28a_kvlink_glue_dpo_v4_train_receipt.json) (`75/75` model-native grounded unclipped pairs: `43` RepoQA+LongBench v2 + `32` `train54`-only SWE-bench [`21 django`, `9 sympy`, `2 requests`], programmatic `0/12` `eval12` & `0/28` `ood28` disjointness assertion, `38` optimizer steps, Ep2 `pref_acc = 90.67%`, exported with `--no-moe` to `36.91 MiB`, `212` targets, `19.34M` params)
+- [stage28b_swebench12_resident_v043_dpo_v4_s035_graded.json](../experiments/results/stage28b_swebench12_resident_v043_dpo_v4_s035_graded.json) (`2026-12-06 23:25 EST`, Tier-1 L1 Resident v0.4.3 + `v4 @ s = 0.35`, 100% OOD all `12/12`!)
+- [stage28c_swebench12_modular_v043_dpo_v4_s035_graded.json](../experiments/results/stage28c_swebench12_modular_v043_dpo_v4_s035_graded.json) (`2026-12-07 00:05 EST`, Tier-2 Modular `.kvb` v0.4.3 + `v4 @ s = 0.35` — over-compression sensitivity control!)
+- [stage28d_swebench12_modular_v043_dpo_v4_s022_graded.json](../experiments/results/stage28d_swebench12_modular_v043_dpo_v4_s022_graded.json) (`2026-12-07 00:56 EST`, Tier-2 Modular `.kvb` v0.4.3 + `v4 @ s = 0.22` — recovered `9/12` w/ retry & `0/12` cutoffs!)
+
+| Stage 28 `100%`-OOD `eval12` Progression (`Qwen4-35B-A3B`, Hard `>= 64k`, Seeds `42..53`) | Tier | `dpo_scale` | **Strict T1 Pass@1** | **Pass w/ Retry** | Cutoffs | **Gate-1 Plumbing** | **MeanGen (T1)** | **MedianGen** | **MaxGen** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Stage 23: L1 Resident v0.4.3 (base)` | L1 Resident | `0.00` | `9/12` (`75.0%`) | `9/12` | `0/12` | — | `11,984` | `7,652` | `38,959` |
+| **`Stage 28B: L1 Resident + v4 (100% OOD)`** | **L1 Resident** | **`0.35`** | **`9/12` (`75.0%` · `6/6` sympy, `3/6` django)** | **`9/12`** | **`0/12`** | **`12/12` (`KL=0.0`)** | **`11,408` *(Pass Mean `7,966`!)*** | `9,011` | `43,906` |
+| `Stage 24: Modular .kvb v0.4.3 (base)` | Tier-2 Modular | `0.00` | `8/12` (`66.7%`) | `8/12` | `2/12` | — | `22,835` | `17,242` | `65,536` |
+| `Stage 27: Modular .kvb + v3` | Tier-2 Modular | `0.35` | `9/12` (`75.0%`) | `9/12` | `0/12` | — | `15,573` | `12,547` | `43,833` |
+| `Stage 28C: Modular .kvb + v4 (over-compressed)` | Tier-2 Modular | `0.35` | `5/12` (`41.7%`) | `7/12` (`58.3%`) | `0/12` | — | `11,856` | `11,648` | `25,016` |
+| **`Stage 28D: Modular .kvb + v4 (dual-scale)`** | **Tier-2 Modular** | **`0.22`** | `7/12` (`58.3%`) | **`9/12` (`75.0%`)** | **`0/12`** | — | `20,241` | `19,999` | `42,816` |
+
+- **Key Scientific Findings & Honest Statistical Framing:**
+  - **All-time lowest `MeanGen` (`11,408`, and `< 8k` passing mean `7,966`!)** on Stage 28B L1 Resident (`~31%` fewer tokens than Gold Native `16,476` at parity `9/12`, `0/12` cutoffs, `12/12` Gate-1 base-KV plumbing invariance by construction).
+  - **Real Modular Sensitivity Divergence (Stage 28C vs. 28D):** `v4` (`38` DPO steps vs. `v3`'s `26` = `1.46×` stronger brevity nudge) worked cleanly at `s = 0.35` on contiguous L1 Resident KV, but over-compressed Tier-2 Modular `.kvb` seams (`5/12` strict T1, `MaxGen = 25,016`); scaling down proportionally to `s = 0.22` immediately recovered `9/12` (`75.0%`) with edit retry and `0/12` cutoffs (`100.8 ms` compose).
+  - **Small-`n` / Selection-Optimism Caveat:** `n = 12` at `temp = 1.0` proves efficiency parity, not a statistically powered accuracy gain, and scales (`0.35` / `0.22`) were tuned on `eval12`. Pre-registered, locked-scale validation (`v4 @ 0.35` + `5.25 KiB` MicroLoop, zero tuning) on **`28` unseen `ood28` tasks × 2 seeds** with paired bootstrap 95% CIs, Wilcoxon, and exact McNemar tests is running now in **Stages 29–32** (alongside a `Python`/`JS`/`Rust` multi-language `5.25 KiB` detector pack audit and `Qwen3.8-27B-Q8_0` Arch #2 validation).

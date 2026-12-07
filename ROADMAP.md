@@ -6,27 +6,33 @@ This roadmap organizes everything that has **shipped**, what is **actively runni
 
 ---
 
-## 1. Shipped & Verified (`v0.4.3`)
+## 1. Shipped & Verified (`v0.4.3` — Early Experimental Research Prototype)
 
 - **Three-Tier Split-Plane Memory Architecture:**
-  - **Tier-1 L1 Checkpointed Resident Patch:** In-place per-file KV rewrite with `+256t` live edit slack, patchable Slot-0 `__repo_map__` (Law #6), and transparent auto-compaction (`9/12` SWE-bench Verified = **exact Gold tie**, `12/12` verbatim apply, `1.37×` shorter `MeanGen`, `1.71×` shorter `MedianGen`, up to `135×` query prefill).
-  - **Tier-2 Warm-Canonical Modular `.kvb` / `KVB2-FP8`:** Independent, relocatable file bricks composed via `H4 DECAY_BLEND (γ=0.65)` + `H2` Rich AST/Import Back Join-Table + `H6` Cohesive Package Packing + `H3` 4-token/64-token alignment (`40/40` RepoQA, **`10/12` LongBench v2 Code beating Gold Native**, `9/12` SWE-bench Verified on both `llama.cpp` `arm4d_v2` and `Flare/Helios` at **`1.26 ms` / `24M–31M tok/s` warm GPU-to-GPU compose**).
+  - **Tier-1 L1 Checkpointed Resident Patch:** In-place per-file KV rewrite with `+256t` live edit slack, patchable Slot-0 `__repo_map__` (Law #6), and transparent auto-compaction (`9/12` SWE-bench Verified `eval12` parity, `12/12` verbatim apply, `MeanGen = 11,408` with `v4 @ 0.35` [`1.44×`↓ vs. Gold, Pass Mean `7,966`], `12/12` Gate-1 base-KV plumbing invariance).
+  - **Tier-2 Warm-Canonical Modular `.kvb` / `KVB2-FP8`:** Independent, relocatable file bricks composed via `H4 DECAY_BLEND (γ=0.65)` + `H2` Rich AST/Import Back Join-Table + `H6` Cohesive Package Packing + `H3` 4-token/64-token alignment (`40/40` RepoQA, `10/12` LongBench v2 Code, `9/12` SWE-bench Verified strict T1 on `kvlink-daemon` Stage 27 w/ `v3 @ 0.35` and `9/12` w/ retry on Stage 28D w/ `v4 @ 0.22`, `0/12` cutoffs; `1.17–1.26 ms` GPU-to-GPU compose on `Flare/Helios`).
 - **All 9 Empirical KVLink Engine Laws + 4 Low-Level Guards (A–D):**
   - Including the **`[198, 198]` BPE-Valid Page/Slack Padding** discovery (`47×` KL reduction & `16.7×` thinking-bloat elimination via seam-verified `BpeValidPagePadder`), explicit CUDA snapshot fencing (`llama_synchronize`), `kpool=4` / `64`-token page alignment, and `parse_special=false`.
-- **Dual-Backend Cross-Pollination Parity (`docs/CROSS_BACKEND_CONTRACT.md`):**
-  - Reference `llama.cpp` stateful dual-context daemon (`backends/llama_cpp/daemon/kvlink_daemon.cpp`) + OpenAI-compatible HTTP server (`kvlink/server.py`) + live `inotify` workspace watcher (`kvlink/watcher.py`) + Gate-1 bit-exact query-side LoRA isolation (`KL = 0.000000`).
-  - Independent Rust/SM120 `Flare / Helios` implementation proving the exact same 9 Laws and `BpeValidPagePadder` transfer cleanly to a `1.26 ms` GPU-to-GPU FP8 engine.
-- **Pluggable Policy Seams & Zero-GPU CI:**
-  - `CuratorPolicy` (`kvlink/join_table.py`), `ReasoningLoopPolicy` (`severe_only` live rescue), and `8/8` zero-GPU unit tests (`tests/test_kvlink_unit.py`).
+- **Published Experimental Hugging Face Collection ([`MATLOWAI/kvlink-modular-kv-memory-and-reasoning-efficiency`](https://huggingface.co/collections/MATLOWAI/kvlink-modular-kv-memory-and-reasoning-efficiency-6b163ec18c84f06f5cbd05c1)):**
+  - **Layer 1 (`36.91 MiB` No-MoE Glue DPO LoRA):** [`MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b`](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b) (`v3` 51 pairs & `v4` 75 pairs, 100% model-native grounded trajectories, `sft_weight = 0.0`, `Base-KV KL = 0.0` by construction; full per-task receipts in [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md)).
+  - **Layer 2 (`5.25 KiB` External Micro-Detector):** [`MATLOWAI/kvlink-think-loop-detector-v1`](https://huggingface.co/MATLOWAI/kvlink-think-loop-detector-v1) (`4.15 µs/tok`, `0` GPU FLOPs, `0` false alarms across `145` passing traces [`145/145` spared], cuts `65k` cutoffs `4/28 → 0/28` on `ood28`).
+- **Dual-Backend Parity & KVLink Studio (`docs/CROSS_BACKEND_CONTRACT.md`):**
+  - Reference `llama.cpp` stateful dual-context daemon (`backends/llama_cpp/daemon/kvlink_daemon.cpp`) + OpenAI-compatible HTTP server (`kvlink/server.py`) + live `inotify` watcher (`kvlink/watcher.py`) + interactive **KVLink Studio** (`kvlink/studio/`).
+  - Independent Rust/SM120 `Flare / Helios` implementation with live VRAM↔RAM DMA brick offload/reload (`KL = 0.0`, hard `SSD = OFF` default) and Phase A `4×4` Agentic View Permutation Swarm (`128/128`, `0/128` cutoffs, `v3_trim_top4` winning `5/8` Oracle@4 & `7/8` View Union in `< 3 ms`).
 
 ---
 
-## 2. Active Experiments (In Progress Now)
+## 2. Active Experiments & Next-Wave Blueprint (In Progress Now)
 
-- **Stage 24 — Tier-2 Modular `.kvb` v0.4.3 (`BpeValidPagePadder` + `H4 DECAY_BLEND` + Law #9 + `severe_only`):** Full `12/12` SWE-bench Verified parity check on `llama.cpp` reference daemon.
-- **Stage 25 — Clean Model-Native Grounded `v3` No-MoE DPO Glue-Calibration:**
-  - Fixing earlier `v1`/`v2` data artifacts (zero synthetic `clip_raw` mid-thought splicing, real target source code grounded in every prompt, `[198, 198]`-free `BpeValidPagePadder` chosen traces, pure KL-regularized DPO with `sft_weight=0.0` at `MAX_SEQ_LEN=16384`).
-  - Portable `~37 MiB` No-MoE adapter usable across both `llama.cpp` GGUF (`--lora-scaled`) and Flare `WARMIND` sidecar (`core_parameters.dpo_scale`) with zero base KV invalidation.
+See **[`docs/AGENTIC_MEMORY_OS_AND_2026_ARXIV_ROADMAP.md`](docs/AGENTIC_MEMORY_OS_AND_2026_ARXIV_ROADMAP.md)** for full trace forensics, typed-plane specs, and 2026 arXiv references:
+
+- **Stage 29 & 32 (GPU 1 — Pre-Registered Locked-Scale `ood28` Multi-Seed A/B):** Paired `Base (s=0.00)` vs. locked `v4 @ 0.35 + 5.25 KiB MicroLoop` across `28` unseen `ood28` tasks × `2` independent seeds (`56` paired runs/arm) with task-clustered bootstrap 95% CIs, Wilcoxon signed-rank, and exact McNemar stats.
+- **Stage 30 (GPU 1 — Multi-Language `5.25 KiB` Swappable Detector Pack):** `96` offline execution-graded `aider-polyglot` trajectories (`Rust`, `JavaScript`, `Python`) testing zero-shot `v1` drift vs. `< 50 µs` hot-swappable per-language `5.25 KiB` specialist heads.
+- **Stage 31 (GPU 1 — Arch #2 & Cross-Model Validation on `Qwen3.8-27B-Q8_0` Pure Dense):** 9 Engine Laws audit + `24` execution-graded traces testing zero-shot & `< 10s` LOTO-recalibrated detector transfer off `Qwen4-35B-A3B`.
+- **KVLink v2 Typed-Plane Memory OS (`B_env`, `B_last_test`, `B_notes`, Auto-Bash Sync, 3-Micro-Model Stack) + Clean `.git`-Scrubbed FeatureBench / Terminal-Bench 2.1 (`stock` vs. `text_3plane` vs. `kvlink_v2`):** Directly resolves Goldfish Turn-3 Amnesia, stale bash-edited bricks, silent `64k` truncation, and the FeatureBench container `.git HEAD` leak caught in trace forensics.
+- **Next-Wave Systems & Research Priorities (from 2026 arXiv Synthesis):**
+  1. **`ReplaySSM` / `DeltaLog` Input-Buffered GDN Checkpoints** (`arXiv:2610.13778`, `2608.15533`) in Helios — foundational primitive unlocking zero-copy `Power-SMC` (`2602.10273v3`), Idle-Window `Second Thought` over diverse `< 1 ms` brick views (`2608.13667`), and attention-layer parallel KV branch synthesis (`2606.14672` + Glue LoRA `v5`).
+  2. **Shared-Expert `W_down` Fast-Weights (`In-Place TTT` `2604.06169` + `TTT-E2E` `2512.23675` + `Doc-to-LoRA` `2602.15902`):** Cold parametric whole-repo gist on Qwen4's always-active shared expert (last 10–20 layers) paired with hot verbatim KVLink bricks for active editing.
 
 ---
 
