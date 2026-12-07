@@ -4,6 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KVLink Studio — Virtual-Memory AI Workspace</title>
+  <script>
+    (function () {
+      var valid = { "sage-light": 1, "evergreen-dark": 1, "midnight": 1, "manila": 1 };
+      var theme = "sage-light";
+      try {
+        var saved = localStorage.getItem("kvlink-studio-theme");
+        if (saved && valid[saved]) theme = saved;
+      } catch (e) {}
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
   <!--__STUDIO_TOKEN__-->
 </head>
@@ -25,6 +36,15 @@
           <span class="selector-label">Skin</span>
           <select id="skin-select" class="select-compact"></select>
         </label>
+        <label class="selector-group" title="Studio Color Theme">
+          <span class="selector-label">Theme</span>
+          <select id="theme-select" class="select-compact">
+            <option value="sage-light">Sage Light</option>
+            <option value="evergreen-dark">Evergreen Dark</option>
+            <option value="midnight">Midnight</option>
+            <option value="manila">Manila Paper</option>
+          </select>
+        </label>
       </div>
       <div class="topbar-right">
         <label class="selector-group dpo-control" id="dpo-control-wrap" title="Gate-1 bit-exact query adapter · 0 brick invalidation">
@@ -33,6 +53,24 @@
           <span id="dpo-scale-val" class="dpo-val">0.35</span>
           <span id="dpo-mode-badge" class="badge" title="Backend DPO capability">baked core</span>
         </label>
+        <div class="perf-anchor">
+          <button
+            id="perf-meter-btn"
+            class="perf-pill"
+            type="button"
+            aria-expanded="false"
+            aria-controls="perf-popover"
+            title="Live KVLink, Indexing &amp; Decode telemetry — click for task history &amp; charts"
+          >
+            <span id="perf-pill-spark" class="perf-pill-spark" aria-hidden="true"></span>
+            <span id="perf-pill-kv" class="perf-metric perf-metric-kv">⚡ —</span>
+            <span class="perf-sep">·</span>
+            <span id="perf-pill-dec" class="perf-metric perf-metric-dec">💬 —</span>
+            <span class="perf-sep">·</span>
+            <span id="perf-pill-inflight" class="perf-metric perf-metric-inf"><span class="perf-inf-dot"></span><span id="perf-pill-inf-num">0</span></span>
+          </button>
+          <div id="perf-popover" class="perf-popover hidden" role="dialog" aria-label="Live Performance Telemetry History"></div>
+        </div>
         <span id="backend-pill" class="pill pill-status">Connecting…</span>
         <button id="btn-sync-kv" class="btn btn-sm btn-accent" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
         <button id="btn-undo" class="btn btn-sm" title="Undo last Studio event">↶ Undo</button>

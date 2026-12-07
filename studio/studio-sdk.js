@@ -135,6 +135,7 @@ export function createStudioSDK() {
       "audit_alert",
       "undo_event",
       "ttl_evicted",
+      "perf_sample",
     ];
     for (const evName of watched) {
       evtSource.addEventListener(evName, (ev) => {
@@ -278,6 +279,11 @@ export function createStudioSDK() {
           method: "PUT",
           body: { dpo_scale },
         }),
+    },
+
+    perf: {
+      get: () => apiFetch("/api/studio/perf"),
+      clear: () => apiFetch("/api/studio/perf/clear", { method: "POST", body: {} }),
     },
 
     lenses: {

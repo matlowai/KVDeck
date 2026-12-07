@@ -62,6 +62,7 @@ from kvlink.studio.guardrails import (
     evaluate_structured_curator_rule,
 )
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
+from kvlink.studio.perf import PerfMonitor
 from kvlink.studio.server import create_server
 
 
@@ -1340,6 +1341,258 @@ class TestMilestone2AcceptanceGatesAndCQL(unittest.TestCase):
         finally:
             srv404.shutdown()
             srv404.server_close()
+
+    def test_perf_monitor_series_cache_hit_exclusion_and_concurrent_decode(self) -> None:
+        """Verify PerfMonitor indexing (ignoring cache hits), kvlink M tok/s, decode avg/concurrent agg & DMA MB/s."""
+        emitted: list[tuple[str, dict | None]] = []
+        pm = PerfMonitor(
+            max_samples=120,
+            on_sample=lambda cat, sample, _summ: emitted.append((cat, sample)),
+            metrics_getter=lambda: {"flare_active_requests": 2, "flare_free_request_slots": 6},
+        )
+
+        # 1. Indexing: real extract computes tok/s; subsequent 0.01ms cache hit MUST NOT overwrite last_indexing!
+        s_cold = pm.record_indexing(
+            kind="extract",
+            brick_id="b_app",
+            label="src/app.py",
+            n_tokens=2000,
+            n_pages=32,
+            elapsed_ms=250.0,
+            cached=False,
+            provenance="measured",
+        )
+        self.assertAlmostEqual(s_cold["tok_per_sec"], 8000.0, places=1)
+        self.assertFalse(s_cold["cached"])
+
+        s_hit = pm.record_indexing(
+            kind="extract",
+            brick_id="b_app",
+            label="src/app.py",
+            n_tokens=2000,
+            n_pages=32,
+            elapsed_ms=0.01,
+            cached=True,
+            provenance="measured",
+        )
+        self.assertIsNone(s_hit["tok_per_sec"])
+        self.assertTrue(s_hit["cached"])
+
+        summ1 = pm.summary()
+        self.assertEqual(summ1["last_indexing"]["label"], "src/app.py")
+        self.assertAlmostEqual(summ1["last_indexing"]["tok_per_sec"], 8000.0, places=1)
+        self.assertEqual(summ1["counts"]["indexing"], 1)
+        self.assertEqual(summ1["counts"]["indexing_total"], 2)
+
+        # 2. KVLink: 3,200 tokens in 0.4ms -> 8.0M tok/s
+        s_kv = pm.record_kvlink(
+            rev=3,
+            n_bricks=4,
+            total_tokens=3200,
+            total_pages=50,
+            compose_ms=0.4,
+            provenance="measured",
+        )
+        self.assertAlmostEqual(s_kv["link_tok_per_sec"], 8_000_000.0, places=1)
+        self.assertAlmostEqual(pm.summary()["last_kvlink"]["link_tok_per_sec"], 8_000_000.0, places=1)
+
+        # 3. Decode: concurrent active streams -> live aggregate sum + inflight_studio + avg_individual_tps
+        pm.start_stream("req_1", label="q1", max_tokens=65536, started_at=100.0)
+        pm.start_stream("req_2", label="q2", max_tokens=65536, started_at=100.1)
+        pm.update_stream("req_1", tokens=100, live_tps=400.0, now_mono=100.5)
+        pm.update_stream("req_2", tokens=90, live_tps=380.0, now_mono=100.5)
+
+        summ_live = pm.summary()
+        self.assertEqual(summ_live["inflight_studio"], 2)
+        self.assertEqual(summ_live["inflight_engine"], 2)
+        self.assertEqual(summ_live["free_request_slots"], 6)
+        self.assertTrue(summ_live["aggregate_live"])
+        self.assertAlmostEqual(summ_live["decode_aggregate_tps"], 780.0, places=1)
+
+        d1 = pm.finish_stream(
+            "req_1",
+            turn_id="turn_1",
+            prompt_tokens=1000,
+            completion_tokens=400,
+            ttft_ms=18.5,
+            elapsed_ms=1020.0,
+            decode_tps=400.0,
+            max_tokens=65536,
+        )
+        d2 = pm.finish_stream(
+            "req_2",
+            turn_id="turn_2",
+            prompt_tokens=1200,
+            completion_tokens=420,
+            ttft_ms=21.0,
+            elapsed_ms=1050.0,
+            decode_tps=420.0,
+            max_tokens=65536,
+        )
+        self.assertEqual(d1["inflight_peak"], 2)
+        self.assertEqual(d2["inflight_peak"], 2)
+
+        summ_done = pm.summary()
+        self.assertEqual(summ_done["inflight_studio"], 0)
+        self.assertFalse(summ_done["aggregate_live"])
+        self.assertAlmostEqual(summ_done["decode_avg_individual_tps"], 410.0, places=1)
+        self.assertAlmostEqual(summ_done["decode_last_tps"], 420.0, places=1)
+        self.assertAlmostEqual(summ_done["decode_aggregate_tps"], 420.0, places=1)
+        self.assertGreaterEqual(summ_done["decode_peak_aggregate_tps"], 780.0)
+
+        # 4. DMA: 64 MiB in 50ms -> 1280.0 MB/s
+        s_dma = pm.record_dma(
+            action="offload_ram",
+            n_bricks=2,
+            n_bytes=64 * 1024 * 1024,
+            elapsed_ms=50.0,
+            label="a.py, b.py",
+        )
+        self.assertAlmostEqual(s_dma["mb_per_sec"], 1280.0, places=1)
+
+        snap = pm.snapshot()
+        self.assertEqual(set(snap["series"].keys()), {"kvlink", "indexing", "decode", "dma"})
+        self.assertGreaterEqual(len(snap["recent"]), 6)
+        self.assertTrue(any(cat == "kvlink" for cat, _ in emitted))
+
+    def test_perf_http_endpoints_auth_and_empty_bus_anchor_residency(self) -> None:
+        """Verify GET /api/studio/perf, human-token guarded POST /api/studio/perf/clear, theme UI, & 0 VRAM_ACTIVE on empty bus."""
+        fstate = _FakeHeliosState(support_m2=True)
+        srv_h, port_h = _start_fake_helios(fstate)
+        ws = self.base / "ws_perf_http"
+        ws.mkdir()
+        (ws / "src").mkdir()
+        (ws / "src" / "alpha.py").write_text("def alpha():\n    return 'a'\n" * 80, encoding="utf-8")
+        (ws / "src" / "beta.py").write_text("def beta():\n    return 'b'\n" * 80, encoding="utf-8")
+        st_dir = self.base / "perf_http_state"
+
+        studio_srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend=f"http://127.0.0.1:{port_h}",
+            adapter_type="helios",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        s_port = studio_srv.server_address[1]
+        token = studio_srv.kernel.guardrails.human_token
+        th = threading.Thread(target=studio_srv.serve_forever, daemon=True)
+        th.start()
+
+        def _req(method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", s_port, timeout=5)
+            conn.request(method, path, body=body, headers=dict(headers or {}))
+            resp = conn.getresponse()
+            raw = resp.read()
+            conn.close()
+            return resp.status, raw
+
+        try:
+            k = studio_srv.kernel
+            # Mount 2 files -> auto-generates t0_repo_anchor + records indexing & kvlink samples
+            k.mount_file("src/alpha.py", tier="T1")
+            k.mount_file("src/beta.py", tier="T1")
+            self.assertTrue(any(b["id"] == "t0_repo_anchor" for b in k.active_bricks))
+            self.assertTrue(all(b.get("residency") == "VRAM_ACTIVE" for b in k.active_bricks))
+
+            # Run a chat turn -> records decode sample
+            list(k.stream_chat("summarize alpha and beta", enable_tools=False))
+
+            # Verify GET /api/studio/perf schema & recorded telemetry
+            hdrs_get = {"Host": f"127.0.0.1:{s_port}"}
+            st_p, raw_p = _req("GET", "/api/studio/perf", headers=hdrs_get)
+            self.assertEqual(st_p, 200)
+            perf_data = json.loads(raw_p)
+            self.assertIn("summary", perf_data)
+            self.assertIn("series", perf_data)
+            self.assertIn("recent", perf_data)
+            self.assertGreaterEqual(len(perf_data["series"]["kvlink"]), 1)
+            self.assertGreaterEqual(len(perf_data["series"]["indexing"]), 2)
+            self.assertGreaterEqual(len(perf_data["series"]["decode"]), 1)
+            self.assertEqual(perf_data["summary"]["inflight_studio"], 0)
+            self.assertEqual(perf_data["summary"]["free_request_slots"], 8)
+
+            # Verify state includes perfSummary
+            st_s, raw_s = _req("GET", "/api/studio/state", headers=hdrs_get)
+            self.assertEqual(st_s, 200)
+            self.assertIn("perfSummary", json.loads(raw_s))
+
+            # Verify index.html includes Topbar Perf Pill, Popover, and 4-Theme selector defaulting to sage-light
+            st_idx, raw_idx = _req("GET", "/", headers=hdrs_get)
+            self.assertEqual(st_idx, 200)
+            idx_html = raw_idx.decode("utf-8")
+            self.assertIn('id="perf-meter-btn"', idx_html)
+            self.assertIn('id="perf-popover"', idx_html)
+            self.assertIn('id="theme-select"', idx_html)
+            self.assertIn("kvlink-studio-theme", idx_html)
+            self.assertIn("sage-light", idx_html)
+
+            # POST /api/studio/perf/clear MUST reject unauthenticated & forged token with 403!
+            st_noauth, _ = _req(
+                "POST",
+                "/api/studio/perf/clear",
+                body=b"{}",
+                headers={"Host": f"127.0.0.1:{s_port}", "Content-Type": "application/json"},
+            )
+            self.assertEqual(st_noauth, 403)
+
+            st_forged, _ = _req(
+                "POST",
+                "/api/studio/perf/clear",
+                body=b"{}",
+                headers={
+                    "Host": f"127.0.0.1:{s_port}",
+                    "Content-Type": "application/json",
+                    "X-Studio-Human-Token": "forged-bad-token",
+                },
+            )
+            self.assertEqual(st_forged, 403)
+
+            # Valid human token clears history cleanly
+            st_clr, raw_clr = _req(
+                "POST",
+                "/api/studio/perf/clear",
+                body=b"{}",
+                headers={
+                    "Host": f"127.0.0.1:{s_port}",
+                    "Content-Type": "application/json",
+                    "X-Studio-Human-Token": token,
+                },
+            )
+            self.assertEqual(st_clr, 200)
+            self.assertTrue(json.loads(raw_clr)["ok"])
+            st_p2, raw_p2 = _req("GET", "/api/studio/perf", headers=hdrs_get)
+            self.assertEqual(st_p2, 200)
+            self.assertEqual(json.loads(raw_p2)["series"]["kvlink"], [])
+
+            # Unmounting all user bricks leaves ZERO VRAM_ACTIVE bricks (including t0_repo_anchor!)
+            k.evict_brick("src/alpha.py", exact_only=True)
+            k.evict_brick("src/beta.py", exact_only=True)
+            self.assertEqual(k.active_bricks, [])
+            q_active = k.query_catalog(kql="residency:vram_active")
+            self.assertEqual(q_active["rows"], [])
+
+            # Also verify offloading all user bricks leaves ZERO VRAM_ACTIVE bricks (including t0_repo_anchor!)
+            k.mount_file("src/alpha.py", tier="T1")
+            k.mount_file("src/beta.py", tier="T1")
+            self.assertTrue(any(b["id"] == "t0_repo_anchor" for b in k.active_bricks))
+            user_ids = [b["id"] for b in k.active_bricks if b["id"] != "t0_repo_anchor"]
+            off_res = k.apply_ids("offload", user_ids, target="ram", immutable=True, actor="human")
+            self.assertTrue(off_res["ok"])
+            self.assertEqual(k.active_bricks, [])
+            q_active_after_off = k.query_catalog(kql="residency:vram_active")
+            self.assertEqual(q_active_after_off["rows"], [])
+            # Verify DMA offload sample was recorded in PerfMonitor!
+            snap_after_dma = k.get_perf_snapshot()
+            self.assertGreaterEqual(len(snap_after_dma["series"]["dma"]), 1)
+            self.assertEqual(snap_after_dma["series"]["dma"][-1]["action"], "offload_ram")
+        finally:
+            studio_srv.shutdown()
+            studio_srv.server_close()
+            srv_h.shutdown()
+            srv_h.server_close()
 
 
 if __name__ == "__main__":
