@@ -57,6 +57,7 @@ from kvlink.studio.graph import (
 from kvlink.studio.guardrails import (
     RESERVED_WEBMCP_NAMESPACES,
     AccessDeniedByGuardrail,
+    CallerView,
     GuardrailsEngine,
     canonical_args_sha256,
     evaluate_structured_curator_rule,
@@ -3138,6 +3139,757 @@ class TestSnapshotsForkTreeAndCommandPalette(unittest.TestCase):
         edge_triples2 = {(e["from"], e["to"], e["rel"]) for e in g2["edges"]}
         self.assertNotIn((e_eng["id"], e_rtr["id"], "imports"), edge_triples2)
         self.assertIn((e_eng["id"], e_cac["id"], "imports"), edge_triples2)
+
+
+class TestMythosChroniclerSecurityAndGates(unittest.TestCase):
+    """Mythos 5.2 Wave 1 Acceptance Gates (G1, G2, G3): CallerView, Zero Write-Down, Capped Reorder, Atomic Commit & Swarm."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kvlink_mythos_gates_")
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _http(
+        port: int,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=raw, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        try:
+            parsed = json.loads(data.decode("utf-8")) if data else {}
+        except Exception:
+            parsed = {"_raw": data.decode("utf-8", errors="replace")}
+        return resp.status, parsed
+
+    def _make_capturing_adapter(self) -> tuple[OpenAIFallbackAdapter, list[dict], list[dict]]:
+        extracted: list[dict] = []
+        streamed: list[dict] = []
+
+        class _CaptureAdapter(OpenAIFallbackAdapter):
+            def health(self) -> dict:
+                return {
+                    "live": True,
+                    "adapter": "capture_zero_gpu",
+                    "model_id": "qwen4-35b-a3b-test",
+                    "endpoint": "mock://capture",
+                    "capabilities": {**self.capabilities(), "native_kv_bricks": True},
+                    "gpu_metrics": {},
+                }
+
+            def extract_brick(self, brick_id, body_text, system_prompt, primer_text=None, model_id=""):
+                extracted.append({
+                    "brick_id": brick_id,
+                    "body_text": body_text,
+                    "primer_text": primer_text,
+                })
+                return super().extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+
+            def stream_completion(
+                self,
+                model_id,
+                messages,
+                checkpoint_id=None,
+                tail_only=False,
+                max_tokens=65536,
+                dpo_scale=None,
+                loop_detector_profile=None,
+            ):
+                streamed.append({
+                    "messages": messages,
+                    "checkpoint_id": checkpoint_id,
+                    "tail_only": tail_only,
+                    "max_tokens": max_tokens,
+                })
+                yield {"type": "content", "delta": "Captured OK."}
+                yield {
+                    "type": "done",
+                    "ttft_ms": 5.0,
+                    "wall_s": 0.02,
+                    "prompt_tokens": 256,
+                    "completion_tokens": 4,
+                    "think_tokens": 0,
+                    "decode_tps": 200.0,
+                    "finish_reason": "stop",
+                    "cutoff": False,
+                    "max_tokens": max_tokens,
+                }
+
+        return _CaptureAdapter(), extracted, streamed
+
+    def _seed_twin_horizon_workspace(
+        self,
+        ws_dir: Path,
+        state_dir: Path,
+        canary: str,
+        extra_future_text: str = "",
+    ) -> tuple[StudioHTTPServer, int, str, list[dict], list[dict]]:
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (ws_dir / "chapters").mkdir()
+        (ws_dir / "lore").mkdir()
+
+        # Identical up to horizon_rank=2
+        (ws_dir / "chapters" / "ch01.md").write_text(
+            "---\n"
+            "chapter: 1\n"
+            "order_rank: 1\n"
+            "pov: Elena\n"
+            "synopsis: Elena arrives at Old Harbor under fog.\n"
+            "---\n\n"
+            "# Chapter 1: Harbor Mist\n\n"
+            "Elena checked the brass lantern on the pier as the tide shifted.\n" * 20,
+            encoding="utf-8",
+        )
+        (ws_dir / "chapters" / "ch02.md").write_text(
+            "---\n"
+            "chapter: 2\n"
+            "order_rank: 2\n"
+            "pov: Elena\n"
+            "synopsis: Elena finds the missing ledger page.\n"
+            "---\n\n"
+            "# Chapter 2: The Ledger\n\n"
+            "Two dates had been scratched out in iron-gall ink.\n" * 20,
+            encoding="utf-8",
+        )
+        (ws_dir / "lore" / "elena.md").write_text(
+            "---\n"
+            "revealed_at_rank: 1\n"
+            "---\n\n"
+            "# Elena Vance\n\n"
+            "Archivist at the Old Harbor lighthouse.\n",
+            encoding="utf-8",
+        )
+
+        # Differing BEYOND horizon_rank=2 (Ch. 3 + unpositioned lore sheet)
+        (ws_dir / "chapters" / "ch03.md").write_text(
+            "---\n"
+            "chapter: 3\n"
+            "order_rank: 3\n"
+            "pov: Marcus\n"
+            f"synopsis: Secret reveal {canary} in chapter three.\n"
+            "---\n\n"
+            f"# Chapter 3: {canary}\n\n"
+            f"Marcus opened the vault and found {canary}. {extra_future_text}\n" * 25,
+            encoding="utf-8",
+        )
+        # Unpositioned lore sheet (NO revealed_at_rank -> MUST fail-closed!)
+        (ws_dir / "lore" / "soren.md").write_text(
+            "# Soren (Unpositioned Secret Lore)\n\n"
+            f"Hidden twist identity: {canary}. {extra_future_text}\n",
+            encoding="utf-8",
+        )
+
+        guard = GuardrailsEngine(ws_dir, audit_path=state_dir / "audit.jsonl")
+        pol = guard.get_policy()
+        pol["horizon_rank"] = 2
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        adapter, extracted, streamed = self._make_capturing_adapter()
+        kernel = StudioKernel(
+            workspace_root=ws_dir,
+            adapter=adapter,
+            guardrails=guard,
+            studio_ui_dir=REPO_ROOT / "studio",
+            state_dir=state_dir,
+        )
+
+        # Register graph entities and ordered contains edges (including hidden ch03 interleaved!)
+        e1 = kernel.graph.ensure_file_entity("chapters/ch01.md", (ws_dir / "chapters" / "ch01.md").read_text(encoding="utf-8"))
+        e2 = kernel.graph.ensure_file_entity("chapters/ch02.md", (ws_dir / "chapters" / "ch02.md").read_text(encoding="utf-8"))
+        e3 = kernel.graph.ensure_file_entity("chapters/ch03.md", (ws_dir / "chapters" / "ch03.md").read_text(encoding="utf-8"))
+        kernel.graph.ensure_file_entity("lore/elena.md", (ws_dir / "lore" / "elena.md").read_text(encoding="utf-8"))
+        kernel.graph.ensure_file_entity("lore/soren.md", (ws_dir / "lore" / "soren.md").read_text(encoding="utf-8"))
+        kernel.graph.upsert_entity({"id": "book_root", "kind": "root", "title": "Manuscript", "meta": {"order_rank": 0}})
+        kernel.graph.add_edge("book_root", e1["id"], "contains", order=1)
+        kernel.graph.add_edge("book_root", e3["id"], "contains", order=2)
+        kernel.graph.add_edge("book_root", e2["id"], "contains", order=3)
+        # Ensure human-only rank_overrides pin ch01=1, ch02=2, ch03=3
+        pol = guard.get_policy()
+        pol["rank_overrides"] = {"chapters/ch01.md": 1, "chapters/ch02.md": 2, "chapters/ch03.md": 3}
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        # Human mounts ch01 (T1), ch02 (T1), AND mounts above-horizon ch03 HOT as T2!
+        kernel.mount_file("chapters/ch01.md", tier="T1", actor="human")
+        kernel.mount_file("chapters/ch02.md", tier="T1", actor="human")
+        kernel.mount_file("chapters/ch03.md", tier="T2", actor="human")
+
+        # Add both an omniscient comment containing the canary AND a capped rank-2 comment on ch01
+        kernel.add_comment(
+            "chapters/ch01.md",
+            f"Omniscient continuity note foreshadowing {canary}.",
+            category="continuity",
+            view=CallerView(principal="human", view_id="continuity", horizon_rank=None),
+        )
+        kernel.add_comment(
+            "chapters/ch01.md",
+            "Great opening atmosphere in harbor fog.",
+            category="pacing",
+            view=CallerView(principal="agent", view_id="blind_reader", horizon_rank=2),
+        )
+
+        srv = StudioHTTPServer(("127.0.0.1", 0), kernel)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        return srv, port, guard.human_token, extracted, streamed
+
+    def _collect_agent_transcript(
+        self,
+        srv: StudioHTTPServer,
+        port: int,
+        token: str,
+        extracted: list[dict],
+        streamed: list[dict],
+    ) -> str:
+        hdrs_unauth = {"Host": f"127.0.0.1:{port}"}
+        hdrs_narrow_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+
+        # 1. GET /api/studio/files (unauthenticated -> agent)
+        st_ls, ls_data = self._http(port, "GET", "/api/studio/files", None, hdrs_unauth)
+        self.assertEqual(st_ls, 200)
+        ls_data.pop("root", None)
+
+        # 2. GET /api/studio/file on ch03, lore/soren, and missing -> all identical 404!
+        st_f3, f3 = self._http(port, "GET", "/api/studio/file?path=chapters/ch03.md", None, hdrs_unauth)
+        st_fs, fs = self._http(port, "GET", "/api/studio/file?path=lore/soren.md", None, hdrs_unauth)
+        st_fm, fm = self._http(port, "GET", "/api/studio/file?path=chapters/does_not_exist.md", None, hdrs_unauth)
+        self.assertEqual((st_f3, st_fs, st_fm), (404, 404, 404))
+        self.assertEqual(f3, fm)
+        self.assertEqual(fs, fm)
+
+        # 3. GET /api/studio/graph (unauthenticated -> agent)
+        st_gr, gr = self._http(port, "GET", "/api/studio/graph", None, hdrs_unauth)
+        self.assertEqual(st_gr, 200)
+        for ent in gr["entities"].values():
+            ent.pop("created_at", None)
+            ent.pop("updated_at", None)
+
+        # 4. POST /api/studio/catalog/query narrowed to agent
+        st_qb, qb = self._http(port, "POST", "/api/studio/catalog/query?actor=agent", {"kql": "from:bricks | sort +id"}, hdrs_narrow_post)
+        st_qe, qe = self._http(port, "POST", "/api/studio/catalog/query?actor=agent", {"kql": "from:edges | sort +src"}, hdrs_narrow_post)
+        self.assertEqual((st_qb, st_qe), (200, 200))
+        for q in (qb, qe):
+            q.pop("elapsed_ms", None)
+            for r in q.get("rows", []):
+                r.pop("updated_at", None)
+
+        # 5. GET /api/studio/state (unauthenticated -> agent)
+        st_st, st_data = self._http(port, "GET", "/api/studio/state", None, hdrs_unauth)
+        self.assertEqual(st_st, 200)
+        for ent in st_data["entities"].values():
+            ent.pop("created_at", None)
+            ent.pop("updated_at", None)
+        state_norm = {
+            "principal": st_data["principal"],
+            "horizonRank": st_data["horizonRank"],
+            "entities": st_data["entities"],
+            "edges": st_data["edges"],
+            "lenses": st_data["lenses"],
+            "activeLens": st_data["activeLens"],
+            "activeBricks": [
+                {k: v for k, v in b.items() if k not in ("helios_brick_id", "title")}
+                for b in st_data["activeBricks"]
+            ],
+            "vaultBricks": st_data["vaultBricks"],
+            "snapshots": st_data["snapshots"],
+            "threads": st_data["threads"],
+            "has_guardrails_summary": "guardrailsSummary" in st_data,
+            "has_recent_audit": "recentAudit" in st_data,
+        }
+
+        # 6. GET /api/studio/comments (unauthenticated -> agent)
+        st_cm, cm = self._http(port, "GET", "/api/studio/comments", None, hdrs_unauth)
+        self.assertEqual(st_cm, 200)
+        comments_norm = [
+            {k: v for k, v in c.items() if k not in ("id", "created_at")}
+            for c in cm["comments"]
+        ]
+
+        # 7. POST /api/studio/kv/mount narrowed to agent -> identical 404 for ch03, lore/soren, missing!
+        st_m3, m3 = self._http(port, "POST", "/api/studio/kv/mount?actor=agent", {"path": "chapters/ch03.md", "tier": "T1"}, hdrs_narrow_post)
+        st_ms, ms = self._http(port, "POST", "/api/studio/kv/mount?actor=agent", {"path": "lore/soren.md", "tier": "T1"}, hdrs_narrow_post)
+        st_mm, mm = self._http(port, "POST", "/api/studio/kv/mount?actor=agent", {"path": "chapters/does_not_exist.md", "tier": "T1"}, hdrs_narrow_post)
+        self.assertEqual((st_m3, st_ms, st_mm), (404, 404, 404))
+        self.assertEqual(m3, {"ok": False, "error": "File not found"})
+        self.assertEqual(ms, m3)
+        self.assertEqual(mm, m3)
+
+        # 8. Composed stream_chat prompt + Brick-0 text (with ch03 mounted hot as T2!)
+        extracted.clear()
+        streamed.clear()
+        agent_view = CallerView(principal="agent", view_id="blind_reader", horizon_rank=2, strip_summaries=True)
+        composed = srv.kernel.compose_chat_context(
+            "What happens next?",
+            enable_tools=False,
+            view=agent_view,
+        )
+        list(srv.kernel.stream_chat("What happens next?", enable_tools=False, view=agent_view))
+        # Normalize workspace directory basename (ws_a vs ws_b) out of Brick-0 header
+        ws_name = srv.kernel.workspace_root.name
+        norm_brick0 = composed["brick0_text"].replace(ws_name, "<WS>")
+        norm_tail = composed["user_tail"].replace(ws_name, "<WS>")
+        norm_extracted = [
+            {
+                "body_text": e["body_text"].replace(ws_name, "<WS>"),
+                "primer_text": (e["primer_text"] or "").replace(ws_name, "<WS>"),
+            }
+            for e in extracted
+        ]
+        norm_streamed = [
+            {
+                "messages": [
+                    {**m, "content": str(m.get("content") or "").replace(ws_name, "<WS>")}
+                    for m in s["messages"]
+                ]
+            }
+            for s in streamed
+        ]
+
+        transcript_obj = {
+            "files": ls_data,
+            "file_oracles": [f3, fs, fm],
+            "graph": gr,
+            "catalog_bricks": qb,
+            "catalog_edges": qe,
+            "state": state_norm,
+            "comments": comments_norm,
+            "mount_oracles": [m3, ms, mm],
+            "composed_brick0": norm_brick0,
+            "composed_tail": norm_tail,
+            "stream_extracted": norm_extracted,
+            "stream_messages": norm_streamed,
+        }
+        return json.dumps(transcript_obj, sort_keys=True)
+
+    def test_gate_g1_twin_workspace_differential_across_all_agent_surfaces(self) -> None:
+        """Mythos 5.2 Gate G1: Twin workspaces differing beyond horizon_rank=2 (even with Ch. 3 hot as T2!) yield byte-identical agent transcripts, and negative control turns RED."""
+        srv_a, port_a, tok_a, ext_a, str_a = self._seed_twin_horizon_workspace(
+            self.base / "twin_a" / "manuscript",
+            self.base / "state_a",
+            canary="CANARY_ALPHA_999",
+            extra_future_text="Alpha secret plotline details.",
+        )
+        srv_b, port_b, tok_b, ext_b, str_b = self._seed_twin_horizon_workspace(
+            self.base / "twin_b" / "manuscript",
+            self.base / "state_b",
+            canary="CANARY_OMEGA_888",
+            extra_future_text="Completely different longer Omega twist ending " * 10,
+        )
+        try:
+            tr_a = self._collect_agent_transcript(srv_a, port_a, tok_a, ext_a, str_a)
+            tr_b = self._collect_agent_transcript(srv_b, port_b, tok_b, ext_b, str_b)
+
+            # Byte-identical agent transcripts across ALL 8 agent-reachable surfaces!
+            self.assertEqual(tr_a, tr_b)
+            # Zero canary leaks anywhere!
+            self.assertNotIn("CANARY_ALPHA_999", tr_a)
+            self.assertNotIn("CANARY_OMEGA_888", tr_b)
+            self.assertNotIn("soren.md", tr_a)
+            self.assertNotIn("ch03.md", tr_a)
+            # Synopses stripped from blind Brick-0!
+            parsed_a = json.loads(tr_a)
+            self.assertNotIn("Synopsis:", parsed_a["composed_brick0"])
+            # Contiguous contains(order) renumbering: visible [ch01, ch02] have orders [1, 2], NOT [1, 3]!
+            contains_orders = sorted(
+                e["order"] for e in parsed_a["graph"]["edges"] if e.get("rel") == "contains"
+            )
+            self.assertEqual(contains_orders, [1, 2])
+
+            # Negative control: deliberately leak canary into a visible file (ch01.md) -> differential MUST turn RED!
+            ch01_a = self.base / "twin_a" / "manuscript" / "chapters" / "ch01.md"
+            ch01_a.write_text(ch01_a.read_text(encoding="utf-8") + "\nLeaked CANARY_ALPHA_999\n", encoding="utf-8")
+            srv_a.kernel.mount_file("chapters/ch01.md", tier="T1", actor="human")
+            tr_a_red = self._collect_agent_transcript(srv_a, port_a, tok_a, ext_a, str_a)
+            self.assertNotEqual(tr_a_red, tr_b)
+            self.assertIn("CANARY_ALPHA_999", tr_a_red)
+        finally:
+            srv_a.shutdown()
+            srv_a.server_close()
+            srv_b.shutdown()
+            srv_b.server_close()
+
+    def test_gate_g2_authority_write_down_horizon_immutability_and_capped_reorder(self) -> None:
+        """Mythos 5.2 Gate G2: Server-derived principal, WebMCP CallerView args, zero write-down comments, immutable thread horizon, guardrails-only deny, slot-preserving reorder, and editorial_critique swarm."""
+        ws = self.base / "ws_g2"
+        st_dir = self.base / "state_g2"
+        ws.mkdir()
+        st_dir.mkdir()
+        (ws / "chapters").mkdir()
+        (ws / "lore").mkdir()
+
+        (ws / "chapters" / "ch01.md").write_text(
+            "---\nchapter: 1\norder_rank: 1\nstory_time: 20\npov: Elena\nsynopsis: SYN_CH1_SECRET\n---\n\n# Ch 1\n"
+            + ("Elena walked down the foggy pier watching the harbor lights.\n" * 20),
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch02.md").write_text(
+            "---\nchapter: 2\norder_rank: 2\nstory_time: 10\npov: Elena\nsynopsis: SYN_CH2_SECRET\n---\n\n# Ch 2\n"
+            + ("Flashback to the dry dock ten winters before the storm.\n" * 20),
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch03.md").write_text(
+            "---\nchapter: 3\norder_rank: 3\nstory_time: 30\npov: Marcus\nsynopsis: SYN_CH3_TWIST\n---\n\n# Ch 3\n"
+            + ("Marcus locked the brass compass inside the archive drawer.\n" * 20),
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch05_locked.md").write_text(
+            "---\nchapter: 5\nspoiler_locked: true\n---\n\n# Ch 5\nGuarded by Layer 1.\n",
+            encoding="utf-8",
+        )
+        (ws / "lore" / "soren.md").write_text("# Soren\nUnpositioned lore twist.\n", encoding="utf-8")
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        pol = guard.get_policy()
+        pol["locked_paths"] = ["chapters/ch05_locked.md"]
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        adapter, extracted, _ = self._make_capturing_adapter()
+        kernel = StudioKernel(ws, adapter=adapter, guardrails=guard, studio_ui_dir=REPO_ROOT / "studio", state_dir=st_dir)
+        srv = StudioHTTPServer(("127.0.0.1", 0), kernel)
+        port = srv.server_address[1]
+        token = guard.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        hdrs_unauth = {"Host": f"127.0.0.1:{port}"}
+        hdrs_human_get = {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token}
+        hdrs_human_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+
+        try:
+            # 1. Server-derived principal: unauthenticated GET NEVER escalates even with `?actor=human`!
+            st_g403, _ = self._http(port, "GET", "/api/studio/guardrails?actor=human", None, hdrs_unauth)
+            self.assertEqual(st_g403, 403)
+            st_g200, _ = self._http(port, "GET", "/api/studio/guardrails", None, hdrs_human_get)
+            self.assertEqual(st_g200, 200)
+            st_gnarrow, _ = self._http(port, "GET", "/api/studio/guardrails?actor=agent", None, hdrs_human_get)
+            self.assertEqual(st_gnarrow, 403)
+
+            st_su, su = self._http(port, "GET", "/api/studio/state?actor=human", None, hdrs_unauth)
+            self.assertEqual(st_su, 200)
+            self.assertEqual(su["principal"], "agent")
+            self.assertNotIn("guardrailsSummary", su)
+            self.assertNotIn("recentAudit", su)
+
+            st_sh, sh = self._http(port, "GET", "/api/studio/state", None, hdrs_human_get)
+            self.assertEqual(st_sh, 200)
+            self.assertEqual(sh["principal"], "human")
+            self.assertIn("guardrailsSummary", sh)
+
+            st_fu, fu = self._http(port, "GET", "/api/studio/files?actor=human", None, hdrs_unauth)
+            self.assertEqual(st_fu, 200)
+            self.assertNotIn("chapters/ch05_locked.md", {f["path"] for f in fu["files"]})
+
+            # 2. Guardrails-only deny authority: stripping `spoiler_locked: true` from frontmatter CANNOT unlock ch05_locked.md!
+            kernel.write_file("chapters/ch05_locked.md", "---\nchapter: 5\n---\n\n# Ch 5\nStill guarded!\n", actor="human", auto_mount_hot=False)
+            ent_ch5 = kernel.graph.ensure_file_entity("chapters/ch05_locked.md", (ws / "chapters" / "ch05_locked.md").read_text(encoding="utf-8"))
+            self.assertNotIn("spoiler_locked", ent_ch5["tags"])
+            st_f5, _ = self._http(port, "GET", "/api/studio/file?path=chapters/ch05_locked.md", None, hdrs_unauth)
+            self.assertEqual(st_f5, 404)
+
+            # 3. WebMCP tool args resolved under CallerView + horizon-mutating tools denied
+            kernel.register_webmcp_tools("chronicler", [
+                {"name": "book.open_scene", "description": "Open scene"},
+                {"name": "book.reorder_scenes", "description": "Reorder scenes"},
+            ])
+            r_hidden = kernel.dispatch_tool_call(
+                "book.open_scene",
+                {"path": "chapters/ch03.md"},
+                view=CallerView(principal="agent", horizon_rank=2),
+            )
+            self.assertEqual(r_hidden["status"], "not_found")
+            self.assertEqual(r_hidden["status_code"], 404)
+
+            r_set_h = kernel.dispatch_tool_call("book.set_horizon", {"horizon_rank": 99}, actor="agent")
+            self.assertEqual(r_set_h["status"], "denied")
+
+            # 4. Zero Write-Down rule on sidecar comments (omniscient -> invisible to horizon_rank=2!)
+            st_co, co = self._http(
+                port,
+                "POST",
+                "/api/studio/comments",
+                {"path": "chapters/ch01.md", "text": "Sets up Ch. 12 twist", "category": "continuity", "clearance_rank": 1},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_co, 200)
+            # Forged clearance_rank=1 ignored; inherits human unbounded clearance (None)!
+            self.assertIsNone(co["comment"]["clearance_rank"])
+
+            # Capped agent adds comment via WebMCP `book.add_margin_comment` -> inherits clearance_rank=2
+            r_cmt = kernel.dispatch_tool_call(
+                "book.add_margin_comment",
+                {"path": "chapters/ch01.md", "text": "Opening hook works well.", "category": "pacing"},
+                view=CallerView(principal="agent", view_id="blind_reader", horizon_rank=2),
+            )
+            self.assertTrue(r_cmt["ok"])
+            self.assertEqual(r_cmt["result"]["clearance_rank"], 2)
+
+            # Capped horizon_rank=2 caller sees ONLY the rank-2 comment, NEVER the omniscient Ch. 12 twist comment!
+            st_c2, c2 = self._http(port, "GET", "/api/studio/comments?path=chapters/ch01.md&horizon_rank=2", None, hdrs_unauth)
+            self.assertEqual(st_c2, 200)
+            texts_c2 = [c["text"] for c in c2["comments"]]
+            self.assertEqual(texts_c2, ["Opening hook works well."])
+
+            # Human unbounded view sees BOTH comments and can resolve + undo cleanly!
+            st_ch, ch = self._http(port, "GET", "/api/studio/comments?path=chapters/ch01.md", None, hdrs_human_get)
+            self.assertEqual(st_ch, 200)
+            self.assertEqual(len(ch["comments"]), 2)
+            st_res, res_cmt = self._http(
+                port,
+                "POST",
+                "/api/studio/comments/resolve",
+                {"comment_id": co["comment"]["id"], "resolved": True},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_res, 200)
+            self.assertTrue(res_cmt["comment"]["resolved"])
+
+            # 5. Immutable session horizon on threads (rejects raising, lowering, clearing!)
+            st_thr, thr_res = self._http(
+                port,
+                "POST",
+                "/api/studio/threads",
+                {"title": "Blind Reader Thread", "horizon_rank": 2},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_thr, 200)
+            tid = thr_res["thread"]["id"]
+            self.assertEqual(thr_res["thread"]["horizon_rank"], 2)
+
+            for bad_h in (5, 1, None):
+                st_mut, _ = self._http(
+                    port,
+                    "PUT",
+                    "/api/studio/threads/horizon",
+                    {"thread_id": tid, "horizon_rank": bad_h},
+                    hdrs_human_post,
+                )
+                self.assertEqual(st_mut, 400, f"Expected 400 mutating horizon to {bad_h!r}")
+            st_ren_h, _ = self._http(
+                port,
+                "POST",
+                "/api/studio/threads/rename",
+                {"thread_id": tid, "title": "Bypass", "horizon_rank": 10},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_ren_h, 400)
+
+            # 6. Slot-preserving capped reorder around interleaved hidden scene ch02_hidden!
+            kernel.graph.upsert_entity({"id": "act1", "kind": "act", "title": "Act I"})
+            kernel.graph.upsert_entity({"id": "sc_ch01", "kind": "scene", "title": "Ch 1", "uri": "file://chapters/ch01.md"})
+            kernel.graph.upsert_entity({"id": "sc_ch02_hid", "kind": "scene", "title": "Hidden", "uri": "file://chapters/ch05_locked.md"})
+            kernel.graph.upsert_entity({"id": "sc_ch03", "kind": "scene", "title": "Ch 3", "uri": "file://chapters/ch03.md"})
+            kernel.graph.add_edge("act1", "sc_ch01", "contains", order=1)
+            kernel.graph.add_edge("act1", "sc_ch02_hid", "contains", order=2)
+            kernel.graph.add_edge("act1", "sc_ch03", "contains", order=3)
+
+            st_ro, ro = self._http(
+                port,
+                "POST",
+                "/api/studio/graph/reorder?actor=agent",
+                {"parent_id": "act1", "ordered_child_ids": ["sc_ch03", "sc_ch01"]},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_ro, 200)
+            # Hidden child sc_ch02_hid stays pinned at exact index 1!
+            self.assertEqual(kernel.graph.get_ordered_children("act1"), ["sc_ch03", "sc_ch02_hid", "sc_ch01"])
+            # Response NEVER leaks hidden child ID!
+            self.assertEqual(ro["ordered_child_ids"], ["sc_ch03", "sc_ch01"])
+            self.assertEqual(ro["previous_order"], ["sc_ch01", "sc_ch03"])
+            self.assertNotIn("sc_ch02_hid", json.dumps(ro))
+
+            # Undo capped reorder restores exact [sc_ch01, sc_ch02_hid, sc_ch03] order before editorial_critique!
+            st_ro_undo, _ = self._http(port, "POST", "/api/studio/undo", {}, hdrs_human_post)
+            self.assertEqual(st_ro_undo, 200)
+            self.assertEqual(kernel.graph.get_ordered_children("act1"), ["sc_ch01", "sc_ch02_hid", "sc_ch03"])
+
+            # 7. Per-lane CallerView swarm (`editorial_critique` preset)
+            kernel.mount_file("chapters/ch01.md", tier="T1", actor="human")
+            kernel.mount_file("chapters/ch03.md", tier="T1", actor="human")
+            kernel.mount_file("lore/soren.md", tier="T1", actor="human")
+            kernel.mount_file("chapters/ch02.md", tier="T2", actor="human")
+
+            plan = kernel.plan_swarm_views(preset="editorial_critique")
+            self.assertEqual([ln["id"] for ln in plan["lanes"]], ["continuity_story_time", "pov_voice_coach", "blind_first_reader"])
+            lane_cont, lane_pov, lane_blind = plan["lanes"]
+
+            # Continuity Auditor sorted by story_time (ch02 [10] -> ch01 [20] -> ch03 [30])
+            self.assertEqual(lane_cont["sort_mode"], "story_time")
+            self.assertLess(lane_cont["titles"].index("ch02.md"), lane_cont["titles"].index("ch01.md"))
+            self.assertLess(lane_cont["titles"].index("ch01.md"), lane_cont["titles"].index("ch03.md"))
+
+            # POV Voice Coach filtered to hot scene's POV (Elena -> ch01, ch02 only!)
+            self.assertEqual(lane_pov["pov_filter"], "Elena")
+            self.assertEqual(set(lane_pov["titles"]), {"ch01.md", "ch02.md"})
+
+            # Blind First Reader capped at hot rank=2, strip_summaries=True, fail-closed on lore/soren.md!
+            self.assertEqual(lane_blind["view_horizon_rank"], 2)
+            self.assertTrue(lane_blind["strip_summaries"])
+            self.assertEqual(lane_blind["titles"], ["ch01.md", "ch02.md"])
+            self.assertNotIn("ch03.md", lane_blind["titles"])
+            self.assertNotIn("soren.md", lane_blind["titles"])
+
+            # Fanout runs all 3 lanes with per-lane Brick-0 (blind lane omits synopses & future chapters!)
+            extracted.clear()
+            prev_lens_id = kernel.active_lens_id
+            fan = kernel.run_swarm_fanout("Critique the manuscript.", plan["lanes"], preset="editorial_critique")
+            self.assertTrue(fan["ok"])
+            self.assertEqual(kernel.active_lens_id, prev_lens_id)
+            blind_res = next(ln for ln in fan["lanes"] if ln["id"] == "blind_first_reader")
+            self.assertNotIn("SYN_CH1_SECRET", blind_res["brick0_text"])
+            self.assertNotIn("SYN_CH2_SECRET", blind_res["brick0_text"])
+            self.assertNotIn("SYN_CH3_TWIST", blind_res["brick0_text"])
+            self.assertNotIn("Synopsis:", blind_res["brick0_text"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_gate_g3_multi_brick_atomic_commit_conflict_and_single_undo(self) -> None:
+        """Mythos 5.2 Gate G3: Atomic multi-file commit rejects stale expected_hash with 409 writing ZERO files, preserves untouched brick hashes, and reverts all edited files in ONE undo."""
+        ws = self.base / "ws_g3"
+        st_dir = self.base / "state_g3"
+        ws.mkdir()
+        st_dir.mkdir()
+        (ws / "chapters").mkdir()
+
+        s1_orig = "# Scene 1\nOriginal scene one text.\n"
+        s2_orig = "# Scene 2\nOriginal scene two text (untouched).\n"
+        s3_orig = "# Scene 3\nOriginal scene three text.\n"
+        (ws / "chapters" / "s1.md").write_text(s1_orig, encoding="utf-8")
+        (ws / "chapters" / "s2.md").write_text(s2_orig, encoding="utf-8")
+        (ws / "chapters" / "s3.md").write_text(s3_orig, encoding="utf-8")
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        hdrs_get = {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token}
+        hdrs_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+
+        try:
+            k = srv.kernel
+            k.mount_file("chapters/s1.md", tier="T1", actor="human")
+            k.mount_file("chapters/s2.md", tier="T1", actor="human")
+            k.mount_file("chapters/s3.md", tier="T2", actor="human")
+
+            # Read initial content_hashes
+            _, r1 = self._http(port, "GET", "/api/studio/file?path=chapters/s1.md", None, hdrs_get)
+            _, r2 = self._http(port, "GET", "/api/studio/file?path=chapters/s2.md", None, hdrs_get)
+            _, r3 = self._http(port, "GET", "/api/studio/file?path=chapters/s3.md", None, hdrs_get)
+            h1, h2, h3 = r1["content_hash"], r2["content_hash"], r3["content_hash"]
+            self.assertEqual(len(h1), 16)
+            s2_brick_before = next(b for b in k.active_bricks if b.get("file") == "chapters/s2.md")
+            s2_hash_before = s2_brick_before["content_hash"]
+            s2_rev_before = s2_brick_before["rev"]
+            self.assertEqual(s2_hash_before, h2)
+
+            # Out-of-band external edit bumps s3.md on disk!
+            s3_external = "# Scene 3\nExternally modified on disk.\n"
+            (ws / "chapters" / "s3.md").write_text(s3_external, encoding="utf-8")
+            _, r3_new = self._http(port, "GET", "/api/studio/file?path=chapters/s3.md", None, hdrs_get)
+            h3_new = r3_new["content_hash"]
+            self.assertNotEqual(h3_new, h3)
+
+            # 1. Commit with stale h3 MUST return 409 and write ZERO files!
+            s1_edited = "# Scene 1\nEdited in atomic batch.\n"
+            s3_edited = "# Scene 3\nEdited in atomic batch.\n"
+            st_409, res_409 = self._http(
+                port,
+                "POST",
+                "/api/studio/files/commit",
+                {
+                    "edits": [
+                        {"path": "chapters/s1.md", "content": s1_edited, "expected_hash": h1},
+                        {"path": "chapters/s3.md", "content": s3_edited, "expected_hash": h3},
+                    ]
+                },
+                hdrs_post,
+            )
+            self.assertEqual(st_409, 409)
+            self.assertFalse(res_409["ok"])
+            self.assertEqual(res_409["error"], "commit_conflict")
+            self.assertEqual(len(res_409["conflicts"]), 1)
+            self.assertEqual(res_409["conflicts"][0]["path"], "chapters/s3.md")
+            self.assertEqual(res_409["conflicts"][0]["expected_hash"], h3)
+            self.assertEqual(res_409["conflicts"][0]["current_hash"], h3_new)
+
+            # ZERO files written on conflict (s1.md untouched on disk, s2.md brick untouched!)
+            self.assertEqual((ws / "chapters" / "s1.md").read_text(encoding="utf-8"), s1_orig)
+            self.assertEqual((ws / "chapters" / "s3.md").read_text(encoding="utf-8"), s3_external)
+            s2_brick_after_409 = next(b for b in k.active_bricks if b.get("file") == "chapters/s2.md")
+            self.assertEqual(s2_brick_after_409["content_hash"], s2_hash_before)
+            self.assertEqual(s2_brick_after_409["rev"], s2_rev_before)
+
+            # 2. Refresh s3 expected_hash -> atomic 200 commit writes s1 & s3, skips no-op s2, records ONE undo!
+            undo_len_before = len(k.undo_stack)
+            st_200, res_200 = self._http(
+                port,
+                "POST",
+                "/api/studio/files/commit",
+                {
+                    "edits": [
+                        {"path": "chapters/s1.md", "content": s1_edited, "expected_hash": h1},
+                        {"path": "chapters/s2.md", "content": s2_orig, "expected_hash": h2},
+                        {"path": "chapters/s3.md", "content": s3_edited, "expected_hash": h3_new},
+                    ]
+                },
+                hdrs_post,
+            )
+            self.assertEqual(st_200, 200)
+            self.assertTrue(res_200["ok"])
+            self.assertEqual([c["path"] for c in res_200["committed"]], ["chapters/s1.md", "chapters/s3.md"])
+            self.assertEqual(res_200["skipped_noop"], ["chapters/s2.md"])
+            self.assertEqual(len(k.undo_stack), undo_len_before + 1)
+            self.assertEqual(k.undo_stack[-1]["kind"], "multi_file_commit")
+
+            self.assertEqual((ws / "chapters" / "s1.md").read_text(encoding="utf-8"), s1_edited)
+            self.assertEqual((ws / "chapters" / "s3.md").read_text(encoding="utf-8"), s3_edited)
+            s2_brick_after_200 = next(b for b in k.active_bricks if b.get("file") == "chapters/s2.md")
+            self.assertEqual(s2_brick_after_200["content_hash"], s2_hash_before)
+            self.assertEqual(s2_brick_after_200["rev"], s2_rev_before)
+
+            # 3. Single undo reverts BOTH s1.md and s3.md in ONE step!
+            st_undo, res_undo = self._http(port, "POST", "/api/studio/undo", {}, hdrs_post)
+            self.assertEqual(st_undo, 200)
+            self.assertTrue(res_undo["ok"])
+            self.assertEqual((ws / "chapters" / "s1.md").read_text(encoding="utf-8"), s1_orig)
+            self.assertEqual((ws / "chapters" / "s3.md").read_text(encoding="utf-8"), s3_external)
+            self.assertEqual((ws / "chapters" / "s2.md").read_text(encoding="utf-8"), s2_orig)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

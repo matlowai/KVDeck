@@ -47,6 +47,7 @@ from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_pl
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
+    CallerView,
     GuardrailsEngine,
     canonical_args_sha256,
 )
@@ -55,6 +56,7 @@ from kvlink.studio.perf import PerfMonitor
 MAX_APPLY_IDS: int = 12
 MAX_SUBDOC_READ_BYTES: int = 8_000_000
 MAX_SUBDOC_OUTPUT_CHARS: int = 100_000
+VALID_COMMENT_CATEGORIES: tuple[str, ...] = ("continuity", "voice", "pacing", "spoiler", "author")
 
 ALLOWED_TEXT_EXTS: set[str] = {
     ".py", ".md", ".markdown", ".txt", ".json", ".toml", ".yaml", ".yml",
@@ -73,14 +75,47 @@ STUDIO_SYS_PROMPT = (
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 
 
-class RevisionConflictError(RuntimeError):
-    """Raised when a file write or excision targets a stale revision."""
+def _content_hash(text: str) -> str:
+    """Short deterministic SHA-256 content revision hash (16 hex chars)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
-    def __init__(self, target: str, expected: int, actual: int) -> None:
+
+def _coerce_int_rank(val: Any) -> Optional[int]:
+    """Coerce an explicit integer rank (ignoring bools); return None if unpositioned."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        return None
+
+
+class RevisionConflictError(RuntimeError):
+    """Raised when a file write, multi-file commit, or excision targets a stale revision or content_hash."""
+
+    def __init__(
+        self,
+        target: str,
+        expected: Any,
+        actual: Any,
+        *,
+        expected_hash: Optional[str] = None,
+        current_hash: Optional[str] = None,
+        conflicts: Optional[list[dict[str, Any]]] = None,
+    ) -> None:
         self.target = target
+        self.path = target
         self.expected = expected
         self.actual = actual
-        super().__init__(f"RevisionConflict on {target}: expected rev {expected}, actual rev {actual}")
+        self.expected_hash = expected_hash
+        self.current_hash = current_hash
+        self.conflicts = list(conflicts or [])
+        super().__init__(f"RevisionConflict on {target}: expected {expected}, actual {actual}")
 
 
 def _format_brick_body(brick: dict[str, Any]) -> str:
@@ -180,6 +215,8 @@ class StudioKernel:
         )
         self.runtime_params_path = self.state_dir / f"runtime_{ws_sha}.json"
         self.snapshots_path = self.state_dir / f"snapshots_{ws_sha}.json"
+        self.comments_dir = self.state_dir / "comments"
+        self._comments_lock = threading.RLock()
         eff_catalog_path = (
             Path(catalog_path)
             if catalog_path is not None
@@ -238,6 +275,9 @@ class StudioKernel:
                 "parent_id": None,
                 "fork_turn_index": None,
                 "base_checkpoint_id": None,
+                "horizon_rank": None,
+                "horizon_immutable": False,
+                "strip_summaries": False,
                 "turns": [],
                 "created_at": round(time.time(), 3),
             }
@@ -690,6 +730,54 @@ class StudioKernel:
                 rev.get("previous_edges") or [],
                 rel=str(rev.get("rel") or "contains"),
             )
+        elif kind == "multi_file_commit":
+            restored_files = rev.get("files") or []
+            evict_ids: list[str] = []
+            for item in restored_files:
+                rel = str(item["path"])
+                prev_content = item.get("previous_content")
+                resolved, rel_posix, _ = self.guardrails.check_file_access(rel, op="write", actor="human")
+                if prev_content is None:
+                    if resolved.exists():
+                        resolved.unlink()
+                else:
+                    resolved.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
+                    tmp.write_text(prev_content, encoding="utf-8")
+                    os.replace(tmp, resolved)
+                    ent = self.graph.ensure_file_entity(rel_posix, content=prev_content)
+                    brick = self._refresh_mounted_file_brick(
+                        rel_posix, prev_content, promote_hot=False, entity_id=ent["id"]
+                    )
+                    if brick:
+                        evict_ids.append(brick["id"])
+                with self._lock:
+                    self._file_revisions[rel_posix] = self._file_revisions.get(rel_posix, 1) + 1
+            with self._lock:
+                for bid in evict_ids:
+                    self._pending_patch_ids.add(bid)
+                self.bus_revision += 1
+            for bid in evict_ids:
+                try:
+                    self.adapter.evict_brick(bid)
+                except Exception:
+                    pass
+            self._try_sync_kv_nonfatal()
+        elif kind == "comment_update":
+            sidecar_path = Path(str(rev["sidecar_path"]))
+            prev_payload = rev.get("previous_payload")
+            with self._comments_lock:
+                if prev_payload is None:
+                    try:
+                        if sidecar_path.exists():
+                            sidecar_path.unlink()
+                    except OSError:
+                        pass
+                else:
+                    sidecar_path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = sidecar_path.with_name(f".{sidecar_path.name}.{uuid.uuid4().hex[:6]}.tmp")
+                    tmp.write_text(json.dumps(prev_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                    os.replace(tmp, sidecar_path)
         elif kind == "swarm_promote":
             with self._lock:
                 self.active_bricks = copy.deepcopy(rev["active_bricks"])
@@ -719,13 +807,181 @@ class StudioKernel:
         return {"ok": True, "undone_id": target["id"], "label": target["label"]}
 
     # ------------------------------------------------------------------
-    # Guardrail-Filtered Filesystem Operations (Zero Existence Oracle)
+    # Single Filter Choke Point (`CallerView`, Ordered-Prefix Horizon, Fail-Closed)
     # ------------------------------------------------------------------
 
-    def _is_file_tag_denied_for_agent(self, rel_posix: str, content: Optional[str] = None) -> tuple[bool, str]:
-        """Check whether a file carries denied tags (e.g. `spoiler_locked`) in graph entities or YAML frontmatter."""
+    def resolve_view(
+        self,
+        view: Optional[CallerView] = None,
+        actor: str = "agent",
+        horizon_rank: Optional[int] = None,
+        strip_summaries: Optional[bool] = None,
+    ) -> CallerView:
+        """Normalize a `CallerView`, enforcing Layer 1 Guardrails policy horizon (tighten-only)."""
+        if view is None:
+            princ = "human" if actor == "human" else "agent"
+            base = CallerView(
+                principal=princ,
+                view_id=princ,
+                horizon_rank=int(horizon_rank) if horizon_rank is not None else None,
+                extra_deny_tags=(),
+                strip_summaries=bool(strip_summaries) if strip_summaries is not None else False,
+            )
+        else:
+            princ = "human" if view.principal == "human" else "agent"
+            eff_h = view.horizon_rank
+            if horizon_rank is not None:
+                h_req = int(horizon_rank)
+                eff_h = min(eff_h, h_req) if eff_h is not None else h_req
+            base = CallerView(
+                principal=princ,
+                view_id=view.view_id or princ,
+                horizon_rank=eff_h,
+                extra_deny_tags=tuple(view.extra_deny_tags),
+                strip_summaries=bool(strip_summaries) if strip_summaries is not None else bool(view.strip_summaries),
+            )
+
+        # Tighten-only policy horizon for agent callers (Guardrails-only authority!)
+        eff_horizon = base.horizon_rank
+        pol_h = self.guardrails.get_policy_horizon_rank()
+        if base.principal == "agent" and pol_h is not None:
+            eff_horizon = min(eff_horizon, pol_h) if eff_horizon is not None else pol_h
+
+        lens = self.graph.get_lens(self.active_lens_id)
+        merged_tags = tuple(dict.fromkeys([
+            *(str(t) for t in base.extra_deny_tags if str(t)),
+            *(str(t) for t in (lens.extra_deny_tags if lens else []) if str(t)),
+        ]))
+        return CallerView(
+            principal=base.principal,
+            view_id=base.view_id,
+            horizon_rank=eff_horizon,
+            extra_deny_tags=merged_tags,
+            strip_summaries=base.strip_summaries,
+        )
+
+    def _read_frontmatter_head(self, rel_posix: str, content: Optional[str] = None) -> dict[str, Any]:
+        ext = Path(rel_posix).suffix.lower()
+        if ext not in MarkdownProseIndexer.MD_EXTS:
+            return {}
+        raw_head = content
+        if raw_head is None:
+            try:
+                resolved = (self.workspace_root / rel_posix).resolve(strict=False)
+                if resolved.is_relative_to(self.workspace_root) and resolved.is_file():
+                    with resolved.open("rb") as fh:
+                        raw_head = fh.read(4096).decode("utf-8", errors="replace")
+            except OSError:
+                raw_head = ""
+        if raw_head and raw_head.startswith("---"):
+            fm, _ = MarkdownProseIndexer.parse_frontmatter(raw_head)
+            return fm
+        return {}
+
+    def resolve_item_rank(
+        self,
+        rel_posix: Optional[str] = None,
+        entity: Optional[Mapping[str, Any]] = None,
+        content: Optional[str] = None,
+    ) -> Optional[int]:
+        """Resolve an item's explicit integer rank for ordered-prefix horizon gating.
+
+        Precedence (domain-agnostic):
+          1. Human-only Layer 1 `guardrails.rank_overrides` (keyed by rel_posix or entity_id).
+          2. Ordered `contains(order)` edge position in `self.graph`.
+          3. Explicit integer rank metadata (`rank_keys` from Guardrails, e.g. `order_rank`, `revealed_at_rank`, `rank`, `sequence`, ...).
+        Returns `None` for unpositioned items -> FAIL-CLOSED when `view.horizon_rank` is set.
+        """
+        norm_rel: Optional[str] = None
+        if rel_posix:
+            s = str(rel_posix).strip()
+            if s.startswith("file://"):
+                s = s[len("file://") :]
+            norm_rel = s.replace("\\", "/").lstrip("/")
+        elif entity:
+            uri = str(entity.get("uri") or "")
+            if uri.startswith("file://"):
+                norm_rel = uri[len("file://") :].replace("\\", "/").lstrip("/")
+            elif entity.get("file"):
+                norm_rel = str(entity["file"]).replace("\\", "/").lstrip("/")
+            elif isinstance(entity.get("meta"), Mapping) and entity["meta"].get("path"):
+                norm_rel = str(entity["meta"]["path"]).replace("\\", "/").lstrip("/")
+
+        ent_id = str(entity.get("id") or "").strip() if entity else ""
+
+        # 1. Human-only Layer 1 rank_overrides (cannot be bypassed by file frontmatter edits!)
+        if norm_rel:
+            ov = self.guardrails.get_rank_override(norm_rel)
+            if ov is not None:
+                return ov
+        if ent_id:
+            ov = self.guardrails.get_rank_override(ent_id)
+            if ov is not None:
+                return ov
+
+        # Locate matching graph entity if not provided
+        graph_ent: Optional[Mapping[str, Any]] = entity
+        if norm_rel:
+            uri = f"file://{norm_rel}"
+            with self.graph._lock:
+                found_ent = None
+                if ent_id and ent_id in self.graph.entities:
+                    found_ent = self.graph.entities[ent_id]
+                else:
+                    for ge in self.graph.entities.values():
+                        if ge.uri == uri:
+                            found_ent = ge
+                            break
+                if found_ent is not None:
+                    ent_id = found_ent.id
+                    if graph_ent is None:
+                        graph_ent = found_ent.to_dict()
+                    ov_ent = self.guardrails.get_rank_override(ent_id)
+                    if ov_ent is not None:
+                        return ov_ent
+
+        # 2. Ordered `contains(order)` position in graph
+        if ent_id:
+            with self.graph._lock:
+                incoming_orders = [
+                    int(e.order)
+                    for e in self.graph.edges
+                    if e.to_id == ent_id and e.rel == "contains" and e.order is not None
+                ]
+            if incoming_orders:
+                return min(incoming_orders)
+
+        # 3. Explicit integer rank metadata (entity.meta or parsed frontmatter)
+        rank_keys = self.guardrails.get_rank_keys()
+        if graph_ent and isinstance(graph_ent.get("meta"), Mapping):
+            meta = graph_ent["meta"]
+            for rk in rank_keys:
+                if rk in meta:
+                    rval = _coerce_int_rank(meta[rk])
+                    if rval is not None:
+                        return rval
+
+        if norm_rel:
+            fm = self._read_frontmatter_head(norm_rel, content=content)
+            for rk in rank_keys:
+                if rk in fm:
+                    rval = _coerce_int_rank(fm[rk])
+                    if rval is not None:
+                        return rval
+
+        return None
+
+    def _is_file_tag_denied_for_agent(
+        self,
+        rel_posix: str,
+        content: Optional[str] = None,
+        extra_deny_tags: Optional[Sequence[str]] = None,
+    ) -> tuple[bool, str]:
+        """Check whether a file carries denied tags in graph entities or YAML frontmatter."""
         lens = self.graph.get_lens(self.active_lens_id)
         extra_deny = set(lens.extra_deny_tags) if lens else set()
+        if extra_deny_tags:
+            extra_deny.update(str(t) for t in extra_deny_tags if str(t))
         denied_tags = (
             set(self.guardrails._floor.get("deny_tags") or [])
             | set(self.guardrails.get_policy().get("deny_tags") or [])
@@ -740,33 +996,160 @@ class StudioKernel:
                     hit = sorted(set(str(t) for t in (ent.tags or [])) & denied_tags)
                     if hit:
                         return True, f"Entity carries denied tag(s): {', '.join(hit)}"
-        ext = Path(rel_posix).suffix.lower()
-        if ext in MarkdownProseIndexer.MD_EXTS:
-            raw_head = content
-            if raw_head is None:
-                try:
-                    resolved = (self.workspace_root / rel_posix).resolve(strict=False)
-                    if resolved.is_relative_to(self.workspace_root) and resolved.is_file():
-                        with resolved.open("rb") as fh:
-                            raw_head = fh.read(4096).decode("utf-8", errors="replace")
-                except OSError:
-                    raw_head = ""
-            if raw_head and raw_head.startswith("---"):
-                fm, _ = MarkdownProseIndexer.parse_frontmatter(raw_head)
-                fm_tags: set[str] = set()
-                raw_tags = fm.get("tags")
-                if isinstance(raw_tags, list):
-                    fm_tags.update(str(t) for t in raw_tags)
-                elif isinstance(raw_tags, str) and raw_tags.strip():
-                    fm_tags.add(raw_tags.strip())
-                if fm.get("spoiler_locked") is True:
-                    fm_tags.add("spoiler_locked")
-                hit = sorted(fm_tags & denied_tags)
-                if hit:
-                    return True, f"Frontmatter carries denied tag(s): {', '.join(hit)}"
+        fm = self._read_frontmatter_head(rel_posix, content=content)
+        if fm:
+            fm_tags: set[str] = set()
+            raw_tags = fm.get("tags")
+            if isinstance(raw_tags, list):
+                fm_tags.update(str(t) for t in raw_tags)
+            elif isinstance(raw_tags, str) and raw_tags.strip():
+                fm_tags.add(raw_tags.strip())
+            if fm.get("spoiler_locked") is True:
+                fm_tags.add("spoiler_locked")
+            hit = sorted(fm_tags & denied_tags)
+            if hit:
+                return True, f"Frontmatter carries denied tag(s): {', '.join(hit)}"
         return False, ""
 
-    def list_files(self, prefix: str = "", actor: str = "agent", limit: int = 300) -> list[dict[str, Any]]:
+    def is_path_visible_in_view(
+        self,
+        rel_path: str,
+        view: CallerView,
+        content: Optional[str] = None,
+    ) -> bool:
+        """Single choke point for path visibility under `CallerView` (fail-closed horizon)."""
+        eff_view = self.resolve_view(view)
+        mode, _, resolved, rel_posix = self.guardrails.evaluate_path_mode(rel_path)
+        if resolved is None or mode == "deny":
+            return False
+        if eff_view.principal == "agent":
+            if self.guardrails.is_immutable_path(rel_posix) or self.guardrails.is_locked_path(rel_posix):
+                return False
+            tag_denied, _ = self._is_file_tag_denied_for_agent(
+                rel_posix, content=content, extra_deny_tags=eff_view.extra_deny_tags
+            )
+            if tag_denied:
+                return False
+        elif eff_view.horizon_rank is not None:
+            # Even a human-narrowed horizon preview respects extra_deny_tags if explicitly provided
+            pass
+
+        if eff_view.horizon_rank is not None:
+            rank = self.resolve_item_rank(rel_posix=rel_posix, content=content)
+            if rank is None or rank > eff_view.horizon_rank:
+                return False
+        return True
+
+    def is_entity_visible_in_view(
+        self,
+        entity: Mapping[str, Any],
+        view: CallerView,
+        content: Optional[str] = None,
+    ) -> bool:
+        """Single choke point for graph/brick entity visibility under `CallerView` (fail-closed horizon)."""
+        eff_view = self.resolve_view(view)
+        if not self.guardrails.is_entity_visible(
+            entity,
+            actor=eff_view.principal,
+            extra_deny_tags=eff_view.extra_deny_tags,
+        ):
+            return False
+
+        rel_posix: Optional[str] = None
+        uri = str(entity.get("uri") or "")
+        if uri.startswith("file://"):
+            rel_posix = uri[len("file://") :].lstrip("/")
+        elif entity.get("file"):
+            rel_posix = str(entity["file"]).lstrip("/")
+        elif entity.get("source_file"):
+            rel_posix = str(entity["source_file"]).lstrip("/")
+
+        if rel_posix:
+            if not self.is_path_visible_in_view(rel_posix, eff_view, content=content or entity.get("content")):
+                return False
+            # Also check entity-level rank override if any
+            if eff_view.horizon_rank is not None:
+                rank = self.resolve_item_rank(rel_posix=rel_posix, entity=entity, content=content or entity.get("content"))
+                if rank is None or rank > eff_view.horizon_rank:
+                    return False
+        elif eff_view.horizon_rank is not None:
+            rank = self.resolve_item_rank(rel_posix=None, entity=entity, content=content or entity.get("content"))
+            if rank is None or rank > eff_view.horizon_rank:
+                return False
+        return True
+
+    def filter_bricks_for_view(
+        self,
+        bricks: Sequence[Mapping[str, Any]],
+        view: CallerView,
+        include_auto_t0: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Filter bricks strictly through `CallerView`.
+
+        NEVER exempts `T0` anchor from view-scoping: if `include_auto_t0=True`, rebuilds
+        a fresh `T0` Brick-0 anchor strictly from the visible bricks in `view` (honoring
+        `view.strip_summaries`).
+        """
+        eff_view = self.resolve_view(view)
+        visible_non_auto: list[dict[str, Any]] = []
+        for b in bricks:
+            if b.get("tier") == "T0" and (b.get("auto_generated") or b.get("id") == "t0_repo_anchor"):
+                continue
+            rel_file = b.get("file") or b.get("source_file")
+            ent = self.graph.get_entity(str(b["id"])) or {
+                "id": str(b["id"]),
+                "uri": f"file://{rel_file}" if rel_file else "",
+                "tags": list(b.get("tags") or []),
+                "meta": dict(b.get("meta") or {}),
+            }
+            if not self.is_entity_visible_in_view(ent, eff_view, content=b.get("content")):
+                continue
+            visible_non_auto.append(copy.deepcopy(dict(b)))
+
+        ordered = self._order_bricks_by_laws(visible_non_auto)
+        if not include_auto_t0:
+            return ordered
+
+        has_manual_t0 = any(b.get("tier") == "T0" and not b.get("auto_generated") for b in ordered)
+        file_bricks = [b for b in ordered if b.get("tier") != "T0" and b.get("content")]
+        if not has_manual_t0 and len(file_bricks) >= 2:
+            pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in file_bricks]
+            anchor_text = self._build_domain_aware_brick0(pairs, strip_summaries=eff_view.strip_summaries)
+            if anchor_text:
+                t0_id = (
+                    "t0_repo_anchor"
+                    if (eff_view.horizon_rank is None and not eff_view.strip_summaries)
+                    else f"t0_view_{re.sub(r'[^a-zA-Z0-9_]+', '_', eff_view.view_id)[:18]}_{_content_hash(anchor_text)[:8]}"
+                )
+                t0_brick = {
+                    "id": t0_id,
+                    "entity_id": t0_id,
+                    "title": f"{self.workspace_root.name} Map (T0 Anchor)",
+                    "file": None,
+                    "tier": "T0",
+                    "kind": "anchor",
+                    "rev": 1,
+                    "pinned": True,
+                    "auto_generated": True,
+                    "tokens": estimate_tokens(anchor_text),
+                    "content": anchor_text,
+                    "content_hash": _content_hash(anchor_text),
+                }
+                return [t0_brick] + ordered
+        return ordered
+
+    # ------------------------------------------------------------------
+    # Guardrail-Filtered Filesystem Operations (Zero Existence Oracle)
+    # ------------------------------------------------------------------
+
+    def list_files(
+        self,
+        prefix: str = "",
+        actor: str = "agent",
+        limit: int = 300,
+        view: Optional[CallerView] = None,
+    ) -> list[dict[str, Any]]:
+        eff_view = self.resolve_view(view, actor=actor)
         pref = prefix.strip().lstrip("/").lower()
         results: list[dict[str, Any]] = []
         for root, dirs, files in os.walk(self.workspace_root):
@@ -793,17 +1176,9 @@ class StudioKernel:
                     continue
                 if pref and pref not in rel.lower():
                     continue
-                if actor == "agent":
-                    if not self.guardrails.is_path_visible_to_agent(rel):
-                        continue
-                    tag_denied, _ = self._is_file_tag_denied_for_agent(rel)
-                    if tag_denied:
-                        continue
-                    mode, _, _, _ = self.guardrails.evaluate_path_mode(rel)
-                else:
-                    mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel)
-                    if resolved is None or mode == "deny":
-                        continue
+                if not self.is_path_visible_in_view(rel, eff_view):
+                    continue
+                mode, _, _, _ = self.guardrails.evaluate_path_mode(rel)
                 if p.suffix.lower() not in ALLOWED_TEXT_EXTS and fn not in ("Makefile", "Dockerfile", "LICENSE"):
                     continue
                 try:
@@ -812,7 +1187,14 @@ class StudioKernel:
                     continue
                 if sz > 512_000:
                     continue
+                try:
+                    raw_text = p.read_text(encoding="utf-8", errors="replace")
+                    chash = _content_hash(raw_text)
+                except OSError:
+                    continue
                 brick = self._find_brick_by_path(rel)
+                if brick and not self.is_path_visible_in_view(rel, eff_view, content=raw_text):
+                    continue
                 results.append({
                     "path": rel,
                     "name": fn,
@@ -820,6 +1202,7 @@ class StudioKernel:
                     "size_bytes": sz,
                     "est_tokens": max(64, int(sz / 3.8)) if sz else 0,
                     "mode": mode,
+                    "content_hash": chash,
                     "kv_tier": brick["tier"] if brick else None,
                     "brick_id": brick["id"] if brick else None,
                 })
@@ -827,20 +1210,29 @@ class StudioKernel:
                     return results
         return results
 
-    def read_file(self, rel_path: str, actor: str = "human") -> dict[str, Any]:
-        """Read a workspace file via `O_NOFOLLOW`. For `actor='agent'`, denied and missing both raise FileNotFoundError."""
+    def read_file(
+        self,
+        rel_path: str,
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        """Read a workspace file via `O_NOFOLLOW`. For agent views, denied/above-horizon/missing all raise FileNotFoundError."""
+        eff_view = self.resolve_view(view, actor=actor)
         try:
-            text, rel_posix, mode, truncated = self.guardrails.safe_read_text(rel_path, actor=actor, max_bytes=120_000)
+            text, rel_posix, mode, truncated = self.guardrails.safe_read_text(
+                rel_path, actor=eff_view.principal, max_bytes=120_000
+            )
         except AccessDeniedByGuardrail:
-            if actor == "agent":
+            if eff_view.principal == "agent":
                 # Zero existence oracle: uniform NotFound for denied and missing files
                 raise FileNotFoundError("File not found")
             raise
-        if actor == "agent":
-            tag_denied, tag_reason = self._is_file_tag_denied_for_agent(rel_posix, content=text)
-            if tag_denied:
-                self.guardrails.record_audit("file_read", actor, rel_posix, "deny", tag_reason)
+        if not self.is_path_visible_in_view(rel_posix, eff_view, content=text):
+            if eff_view.principal == "agent":
+                self.guardrails.record_audit("file_read", eff_view.principal, rel_posix, "deny", "Hidden in caller view")
                 raise FileNotFoundError("File not found")
+            raise AccessDeniedByGuardrail(rel_posix, "Hidden in caller view", actor=eff_view.principal, mode="deny")
+        chash = _content_hash(text)
         if truncated:
             text = text + "\n# ... [truncated at 120,000 bytes]\n"
         brick = self._find_brick_by_path(rel_posix)
@@ -852,6 +1244,7 @@ class StudioKernel:
             "name": Path(rel_posix).name,
             "ext": Path(rel_posix).suffix.lower(),
             "content": text,
+            "content_hash": chash,
             "chars": len(text),
             "est_tokens": estimate_tokens(text),
             "truncated": truncated,
@@ -870,6 +1263,7 @@ class StudioKernel:
         approval_granted: bool = False,
         auto_mount_hot: bool = True,
         expected_revision: Optional[int] = None,
+        expected_hash: Optional[str] = None,
     ) -> dict[str, Any]:
         resolved, rel_posix, mode = self.guardrails.check_file_access(
             rel_path,
@@ -877,15 +1271,30 @@ class StudioKernel:
             actor=actor,
             approval_granted=approval_granted,
         )
+        prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+        current_hash = _content_hash(prev_content) if prev_content is not None else None
         with self._lock:
             cur_rev = self._file_revisions.get(rel_posix, 1)
             if expected_revision is not None and int(expected_revision) != cur_rev:
-                raise RevisionConflictError(rel_posix, int(expected_revision), cur_rev)
+                raise RevisionConflictError(
+                    rel_posix,
+                    int(expected_revision),
+                    cur_rev,
+                    current_hash=current_hash,
+                )
+            if expected_hash is not None and str(expected_hash) != (current_hash or ""):
+                raise RevisionConflictError(
+                    rel_posix,
+                    str(expected_hash),
+                    current_hash,
+                    expected_hash=str(expected_hash),
+                    current_hash=current_hash,
+                    conflicts=[{"path": rel_posix, "expected_hash": str(expected_hash), "current_hash": current_hash}],
+                )
             new_rev = cur_rev + 1
             self._file_revisions[rel_posix] = new_rev
             self.bus_revision += 1
 
-        prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
         self._push_undo(
             "file_write",
             f"Saved {rel_posix}",
@@ -896,6 +1305,7 @@ class StudioKernel:
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, resolved)
 
+        new_hash = _content_hash(content)
         ent = self.graph.ensure_file_entity(rel_posix, content=content)
         brick = self._refresh_mounted_file_brick(rel_posix, content, promote_hot=auto_mount_hot, entity_id=ent["id"])
         # Evict old brick revision from GPU if currently active (safe even if an in-flight decode holds a pinned checkpoint!)
@@ -910,6 +1320,7 @@ class StudioKernel:
         self.emit("file_saved", {
             "path": rel_posix,
             "revision": new_rev,
+            "content_hash": new_hash,
             "bus_revision": self.bus_revision,
             "brick_id": brick["id"] if brick else None,
             "sync": sync_res,
@@ -919,10 +1330,159 @@ class StudioKernel:
             "path": rel_posix,
             "mode": mode,
             "revision": new_rev,
+            "content_hash": new_hash,
             "bus_revision": self.bus_revision,
             "chars": len(content),
             "est_tokens": estimate_tokens(content),
             "brick": brick,
+            "sync": sync_res,
+        }
+
+    def commit_files(
+        self,
+        edits: Sequence[Mapping[str, Any]],
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+        auto_mount_hot: bool = False,
+    ) -> dict[str, Any]:
+        """Atomic all-or-nothing multi-file commit with SHA-256 `expected_hash` checks and ONE undo entry.
+
+        Phase 1 validates guardrails write permission and on-disk `content_hash == expected_hash`
+        for EVERY edit before writing ANY file. On any conflict, writes ZERO files and raises
+        `RevisionConflictError` with `conflicts`.
+        Phase 2 skips no-op edits (preserving untouched bricks' hashes), writes modified files
+        atomically, refreshes only modified bricks, and records ONE `multi_file_commit` undo event.
+        """
+        if not isinstance(edits, Sequence) or isinstance(edits, (str, bytes)) or not edits:
+            raise ValueError("commit_files requires a non-empty list of edits")
+        eff_view = self.resolve_view(view, actor=actor)
+
+        prepared: list[dict[str, Any]] = []
+        conflicts: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
+
+        with self._lock:
+            # Phase 1: Validate ALL before writing ANY
+            for item in edits:
+                if not isinstance(item, Mapping):
+                    raise ValueError("Each edit must be a JSON object with 'path' and 'content'")
+                raw_path = str(item.get("path") or "").strip()
+                if not raw_path:
+                    raise ValueError("Each edit requires a non-empty 'path'")
+                new_content = str(item.get("content") if item.get("content") is not None else "")
+                exp_hash = item.get("expected_hash")
+
+                resolved, rel_posix, mode = self.guardrails.check_file_access(
+                    raw_path, op="write", actor=eff_view.principal
+                )
+                if eff_view.principal == "agent" or eff_view.horizon_rank is not None:
+                    if not self.is_path_visible_in_view(rel_posix, eff_view):
+                        raise AccessDeniedByGuardrail(rel_posix, "Path hidden in caller view", actor=eff_view.principal, mode="deny")
+                if rel_posix in seen_paths:
+                    raise ValueError(f"Duplicate path in commit_files batch: {rel_posix}")
+                seen_paths.add(rel_posix)
+
+                prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+                cur_hash = _content_hash(prev_content) if prev_content is not None else None
+                if exp_hash is not None and str(exp_hash) != (cur_hash or ""):
+                    conflicts.append({
+                        "path": rel_posix,
+                        "expected_hash": str(exp_hash),
+                        "current_hash": cur_hash,
+                    })
+                prepared.append({
+                    "resolved": resolved,
+                    "rel_posix": rel_posix,
+                    "mode": mode,
+                    "prev_content": prev_content,
+                    "cur_hash": cur_hash,
+                    "new_content": new_content,
+                    "new_hash": _content_hash(new_content),
+                })
+
+            if conflicts:
+                first = conflicts[0]
+                raise RevisionConflictError(
+                    first["path"],
+                    first["expected_hash"],
+                    first["current_hash"],
+                    expected_hash=first["expected_hash"],
+                    current_hash=first["current_hash"],
+                    conflicts=conflicts,
+                )
+
+            # Phase 2: Atomic Apply (skip no-op edits so untouched bricks keep identical hashes!)
+            committed: list[dict[str, Any]] = []
+            skipped_noop: list[str] = []
+            undo_files: list[dict[str, Any]] = []
+            evict_ids: list[str] = []
+
+            for entry in prepared:
+                rel_posix = entry["rel_posix"]
+                if entry["prev_content"] is not None and entry["cur_hash"] == entry["new_hash"]:
+                    skipped_noop.append(rel_posix)
+                    continue
+                resolved = entry["resolved"]
+                new_content = entry["new_content"]
+                new_hash = entry["new_hash"]
+
+                resolved.parent.mkdir(parents=True, exist_ok=True)
+                tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
+                tmp.write_text(new_content, encoding="utf-8")
+                os.replace(tmp, resolved)
+
+                new_rev = self._file_revisions.get(rel_posix, 1) + 1
+                self._file_revisions[rel_posix] = new_rev
+
+                ent = self.graph.ensure_file_entity(rel_posix, content=new_content)
+                brick = self._refresh_mounted_file_brick(
+                    rel_posix, new_content, promote_hot=auto_mount_hot, entity_id=ent["id"]
+                )
+                if brick:
+                    self._pending_patch_ids.add(brick["id"])
+                    evict_ids.append(brick["id"])
+
+                undo_files.append({
+                    "path": rel_posix,
+                    "previous_content": entry["prev_content"],
+                })
+                committed.append({
+                    "path": rel_posix,
+                    "mode": entry["mode"],
+                    "revision": new_rev,
+                    "content_hash": new_hash,
+                    "chars": len(new_content),
+                    "brick_id": brick["id"] if brick else None,
+                })
+
+            undo_ev = None
+            if undo_files:
+                self.bus_revision += 1
+                undo_ev = self._push_undo(
+                    "multi_file_commit",
+                    f"Committed {len(undo_files)} file(s)",
+                    {"files": undo_files},
+                )
+
+        for bid in evict_ids:
+            try:
+                self.adapter.evict_brick(bid)
+            except Exception:
+                pass
+        sync_res = self._try_sync_kv_nonfatal() if committed else {"ok": True, "skipped": True}
+        if committed:
+            self.emit("file_saved", {
+                "paths": [c["path"] for c in committed],
+                "multi_commit": True,
+                "bus_revision": self.bus_revision,
+                "sync": sync_res,
+            })
+        return {
+            "ok": True,
+            "committed": committed,
+            "skipped_noop": skipped_noop,
+            "undo_event_id": undo_ev["id"] if undo_ev else None,
+            "bus_revision": self.bus_revision,
             "sync": sync_res,
         }
 
@@ -949,6 +1509,7 @@ class StudioKernel:
             if existing:
                 old_id = existing["id"]
                 existing["content"] = content
+                existing["content_hash"] = _content_hash(content)
                 existing["rev"] = int(existing.get("rev", 1)) + 1
                 existing["tokens"] = max(64, estimate_tokens(content))
                 existing["excised_ranges"] = []
@@ -979,6 +1540,7 @@ class StudioKernel:
                 "pinned": False,
                 "tokens": max(64, estimate_tokens(content)),
                 "content": content,
+                "content_hash": _content_hash(content),
                 "excised_ranges": [],
             }
             self.active_bricks.append(new_b)
@@ -994,10 +1556,16 @@ class StudioKernel:
         lens.hot_id = next((b["id"] for b in self.active_bricks if b.get("tier") == "T2"), None)
         self.graph.save_lens(lens)
 
-    def _build_domain_aware_brick0(self, pairs: list[tuple[str, str]]) -> str:
-        """Build Brick-0 using DomainIndexers so Markdown `#` headings & frontmatter are preserved."""
+    def _build_domain_aware_brick0(
+        self,
+        pairs: list[tuple[str, str]],
+        strip_summaries: bool = False,
+    ) -> str:
+        """Build Brick-0 using DomainIndexers so Markdown `#` headings & frontmatter are preserved.
+        When `strip_summaries=True`, omits `Synopsis:` / docstring summary lines.
+        """
         has_prose = any(self.graph.indexers.pick(fid).name == "markdown_prose" for fid, _ in pairs)
-        if not has_prose:
+        if not has_prose and not strip_summaries:
             return build_balanced_brick0(pairs, repo=self.workspace_root.name)
         lines = [
             f"### MOUNTED WORKSPACE INDEX ({self.workspace_root.name}, {len(pairs)} mounted items)",
@@ -1005,20 +1573,38 @@ class StudioKernel:
             "",
         ]
         for fid, content in pairs:
-            lines.extend(self.graph.indexers.build_anchor_lines(fid, content, max_lines=14))
+            lines.extend(
+                self.graph.indexers.build_anchor_lines(
+                    fid, content, max_lines=14, strip_summaries=strip_summaries
+                )
+            )
         lines.append("### END MOUNTED WORKSPACE INDEX\n")
         text = "\n".join(lines)
         if estimate_tokens(text) < 512:
-            text = ensure_warm_manifold_floor(text, pairs, min_tokens=512)
+            floor_pairs = pairs
+            if strip_summaries:
+                floor_pairs = [
+                    (
+                        fid,
+                        MarkdownProseIndexer.parse_frontmatter(content)[1]
+                        if self.graph.indexers.pick(fid).name == "markdown_prose"
+                        else content,
+                    )
+                    for fid, content in pairs
+                ]
+            text = ensure_warm_manifold_floor(text, floor_pairs, min_tokens=512)
         return text
 
-    def _ensure_t0_anchor_if_needed(self) -> None:
+    def _ensure_t0_anchor_if_needed(self, view: Optional[CallerView] = None) -> None:
+        eff_view = self.resolve_view(view, actor="agent")
         with self._lock:
             non_anchor_bricks = [
                 b for b in self.active_bricks
                 if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"
             ]
-            file_bricks = [b for b in non_anchor_bricks if b.get("content")]
+            # Build Brick-0 strictly from bricks visible in eff_view (NEVER unfiltered active_bricks!)
+            visible_non_anchor = self.filter_bricks_for_view(non_anchor_bricks, eff_view, include_auto_t0=False)
+            file_bricks = [b for b in visible_non_anchor if b.get("content")]
             existing_t0 = next((b for b in self.active_bricks if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"), None)
 
             # When 0 non-anchor user bricks remain on the active bus, unmount t0_repo_anchor
@@ -1043,7 +1629,7 @@ class StudioKernel:
             if existing_t0 and not existing_t0.get("auto_generated"):
                 return
             pairs = [(b.get("file") or b["title"], b["content"]) for b in file_bricks]
-            anchor_text = self._build_domain_aware_brick0(pairs)
+            anchor_text = self._build_domain_aware_brick0(pairs, strip_summaries=eff_view.strip_summaries)
             if not anchor_text:
                 return
             t0_brick = {
@@ -1058,6 +1644,7 @@ class StudioKernel:
                 "auto_generated": True,
                 "tokens": estimate_tokens(anchor_text),
                 "content": anchor_text,
+                "content_hash": _content_hash(anchor_text),
             }
             rest = [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"]
             self.active_bricks = [t0_brick] + rest
@@ -1091,20 +1678,35 @@ class StudioKernel:
         tier: str = "T1",
         actor: str = "human",
         insert_index: Optional[int] = None,
+        view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
-        resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=actor)
+        eff_view = self.resolve_view(view, actor=actor)
+        try:
+            resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=eff_view.principal)
+        except AccessDeniedByGuardrail:
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
+            raise
         if not resolved.exists() or not resolved.is_file():
-            raise FileNotFoundError(f"File not found: {rel_posix}")
-        text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_posix, actor=actor, max_bytes=80_000)
-        if actor == "agent":
-            tag_denied, tag_reason = self._is_file_tag_denied_for_agent(rel_posix, content=text)
-            if tag_denied:
-                self.guardrails.record_audit("file_mount", actor, rel_posix, "deny", tag_reason)
-                raise AccessDeniedByGuardrail(rel_posix, tag_reason, actor=actor, mode="deny")
+            raise FileNotFoundError("File not found" if eff_view.principal == "agent" else f"File not found: {rel_posix}")
+        try:
+            text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_posix, actor=eff_view.principal, max_bytes=80_000)
+        except AccessDeniedByGuardrail:
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
+            raise
+        if not self.is_path_visible_in_view(rel_posix, eff_view, content=text):
+            self.guardrails.record_audit("file_mount", eff_view.principal, rel_posix, "deny", "Hidden in caller view")
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
+            raise AccessDeniedByGuardrail(rel_posix, "Hidden in caller view", actor=eff_view.principal, mode="deny")
         ent = self.graph.ensure_file_entity(rel_posix, content=text)
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
-        self.guardrails.check_entity_access(ent, op="mount", actor=actor, extra_deny_tags=extra_deny)
+        try:
+            self.guardrails.check_entity_access(ent, op="mount", actor=eff_view.principal, extra_deny_tags=eff_view.extra_deny_tags)
+        except AccessDeniedByGuardrail:
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
+            raise
 
         with self._lock:
             self._push_undo(
@@ -1120,6 +1722,7 @@ class StudioKernel:
             if existing:
                 existing["tier"] = tier
                 existing["content"] = text
+                existing["content_hash"] = _content_hash(text)
                 existing["tokens"] = max(64, estimate_tokens(text))
                 existing["residency"] = "TEXT_ONLY"
                 brick = existing
@@ -1136,6 +1739,7 @@ class StudioKernel:
                     "pinned": False,
                     "tokens": max(64, estimate_tokens(text)),
                     "content": text,
+                    "content_hash": _content_hash(text),
                     "tags": list(ent.get("tags") or []),
                     "excised_ranges": [],
                 }
@@ -1323,17 +1927,25 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "kv_mount_subdoc", "brick_id": sub_id, "bus_revision": self.bus_revision})
         return {"ok": True, "brick": brick, "slice_label": slice_label, "source_chars": source_size, "sync": sync_res}
 
-    def mount_entity(self, entity_id: str, tier: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
+    def mount_entity(
+        self,
+        entity_id: str,
+        tier: Optional[str] = None,
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        eff_view = self.resolve_view(view, actor=actor)
         with self._lock:
             if entity_id in self.vault_bricks:
-                recalled = copy.deepcopy(self.vault_bricks.pop(entity_id))
+                recalled = copy.deepcopy(self.vault_bricks[entity_id])
                 eff_tier = tier or (recalled.get("tier") if recalled.get("tier") != "T4" else "T1")
                 recalled["tier"] = eff_tier
                 ent_obj = self.graph.get_entity(entity_id) or recalled
-                lens = self.graph.get_lens(self.active_lens_id)
-                self.guardrails.check_entity_access(
-                    ent_obj, op="mount", actor=actor, extra_deny_tags=lens.extra_deny_tags if lens else []
-                )
+                if not self.is_entity_visible_in_view(ent_obj, eff_view, content=recalled.get("content")):
+                    if eff_view.principal == "agent":
+                        raise FileNotFoundError("File not found")
+                    raise AccessDeniedByGuardrail(entity_id, "Hidden in caller view", actor=eff_view.principal, mode="deny")
+                self.vault_bricks.pop(entity_id, None)
                 self._push_undo(
                     "kv_mount",
                     f"Recalled {recalled.get('title', entity_id)} from Vault",
@@ -1353,16 +1965,19 @@ class StudioKernel:
 
         ent = self.graph.get_entity(entity_id)
         if not ent:
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
             raise KeyError(f"Unknown entity: {entity_id}")
+        if not self.is_entity_visible_in_view(ent, eff_view):
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
+            raise AccessDeniedByGuardrail(entity_id, "Hidden in caller view", actor=eff_view.principal, mode="deny")
         lens = self.graph.get_lens(self.active_lens_id)
-        self.guardrails.check_entity_access(
-            ent, op="mount", actor=actor, extra_deny_tags=lens.extra_deny_tags if lens else []
-        )
         lens_tier = lens.tier_for(entity_id) if lens else "T1"
         eff_tier = tier or (lens_tier if lens_tier != "T4" else "T1")
         uri = str(ent.get("uri") or "")
         if uri.startswith("file://") and ent.get("kind") != "subdoc":
-            return self.mount_file(uri[len("file://") :], tier=eff_tier, actor=actor)
+            return self.mount_file(uri[len("file://") :], tier=eff_tier, actor=eff_view.principal, view=eff_view)
         content = str(ent.get("content") or "")
         with self._lock:
             self._push_undo(
@@ -1522,38 +2137,38 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "kv_pin", "brick_id": brick_id, "pinned": pinned})
         return {"ok": True, "brick_id": brick_id, "pinned": pinned}
 
-    def sync_kv(self, override_bricks: Optional[list[dict[str, Any]]] = None, model_id: str = "") -> dict[str, Any]:
-        """Extract & mount all allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans."""
+    def sync_kv(
+        self,
+        override_bricks: Optional[list[dict[str, Any]]] = None,
+        model_id: str = "",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans."""
         t0 = time.perf_counter()
-        if override_bricks is not None:
+        is_narrowed_view = view is not None and (view.horizon_rank is not None or view.strip_summaries)
+        eff_view = self.resolve_view(view, actor="agent")
+
+        if override_bricks is not None and not is_narrowed_view:
             with self._lock:
                 self.active_bricks = copy.deepcopy(override_bricks)
                 self.bus_revision += 1
 
-        self._ensure_t0_anchor_if_needed()
-
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
+        if not is_narrowed_view:
+            self._ensure_t0_anchor_if_needed(view=eff_view)
 
         with self._lock:
-            ordered = self._order_bricks_by_laws(list(self.active_bricks))
+            source_bricks = copy.deepcopy(override_bricks) if (override_bricks is not None and is_narrowed_view) else list(self.active_bricks)
+            ordered = self._order_bricks_by_laws(source_bricks)
             snap_rev = self.bus_revision
 
-        # Defense-in-depth Layer 1 check before ANY token touches GPU VRAM
-        safe_bricks: list[dict[str, Any]] = []
+        # Defense-in-depth Layer 1 + CallerView choke point before ANY token touches GPU VRAM
+        safe_bricks = self.filter_bricks_for_view(ordered, eff_view, include_auto_t0=True)
+        safe_ids = {b["id"] for b in safe_bricks}
         for b in ordered:
-            if b.get("tier") == "T0" and b.get("auto_generated"):
-                safe_bricks.append(b)
+            if b.get("tier") == "T0" and (b.get("auto_generated") or b.get("id") == "t0_repo_anchor"):
                 continue
-            ent = self.graph.get_entity(b["id"]) or {
-                "id": b["id"],
-                "uri": f"file://{b['file']}" if b.get("file") else "",
-                "tags": b.get("tags") or [],
-            }
-            if not self.guardrails.is_entity_visible(ent, actor="agent", extra_deny_tags=extra_deny):
-                self.guardrails.record_audit("kv_sync_drop", "kernel", b["id"], "deny", "Stripped denied brick before GPU mount")
-                continue
-            safe_bricks.append(b)
+            if b["id"] not in safe_ids:
+                self.guardrails.record_audit("kv_sync_drop", "kernel", b["id"], "deny", "Stripped denied/out-of-view brick before GPU mount")
 
         gpu_bricks: list[dict[str, Any]] = []
         inline_bricks: list[dict[str, Any]] = []
@@ -1711,28 +2326,29 @@ class StudioKernel:
         # Evict any orphan bricks that were previously tracked on the GPU bus but are no longer active
         new_active_ids = {m["id"] for m in brick_meta}
         with self._lock:
-            orphan_ids = [bid for bid in self._active_helios_ids if bid not in new_active_ids]
+            orphan_ids = [] if is_narrowed_view else [bid for bid in self._active_helios_ids if bid not in new_active_ids]
             for oid in orphan_ids:
                 self._active_helios_ids.pop(oid, None)
-            for m in brick_meta:
-                self._active_helios_ids[m["id"]] = m["helios_brick_id"]
+            if not is_narrowed_view:
+                for m in brick_meta:
+                    self._active_helios_ids[m["id"]] = m["helios_brick_id"]
 
-            self.active_bricks = safe_bricks
-            for b in self.active_bricks:
-                if b["id"] in page_map:
-                    pm = page_map[b["id"]]
-                    b["tokens"] = pm["tokens"]
-                    b["pages"] = pm["pages"]
-                    b["tokens_provenance"] = pm["tokens_provenance"]
-                    b["pages_provenance"] = pm["pages_provenance"]
-                    b["page_start"] = pm["page_start"]
-                    b["page_end"] = pm["page_end"]
-                    b["helios_brick_id"] = pm["helios_brick_id"]
-                    b["residency"] = "VRAM_ACTIVE"
-                else:
-                    b["residency"] = "TEXT_ONLY"
-            self.brick_page_map = page_map
-            self.last_mount_info = {
+                # Update residency on active_bricks without erasing human-mounted bricks outside policy view
+                for b in self.active_bricks:
+                    if b["id"] in page_map:
+                        pm = page_map[b["id"]]
+                        b["tokens"] = pm["tokens"]
+                        b["pages"] = pm["pages"]
+                        b["tokens_provenance"] = pm["tokens_provenance"]
+                        b["pages_provenance"] = pm["pages_provenance"]
+                        b["page_start"] = pm["page_start"]
+                        b["page_end"] = pm["page_end"]
+                        b["helios_brick_id"] = pm["helios_brick_id"]
+                        b["residency"] = "VRAM_ACTIVE"
+                    else:
+                        b["residency"] = "TEXT_ONLY"
+                self.brick_page_map = page_map
+            mount_summary = {
                 "bus_revision": snap_rev,
                 "checkpoint_id": mount_res["checkpoint_id"],
                 "compose_ms": round(float(mount_res["compose_ms"]), 2),
@@ -1743,6 +2359,8 @@ class StudioKernel:
                 "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "synced_at": round(time.time(), 3),
             }
+            if not is_narrowed_view:
+                self.last_mount_info = mount_summary
 
         for oid in orphan_ids:
             try:
@@ -1750,25 +2368,27 @@ class StudioKernel:
             except Exception:
                 pass
 
-        try:
-            self.refresh_catalog(include_engine_bricks=False)
-        except Exception:
-            pass
+        if not is_narrowed_view:
+            try:
+                self.refresh_catalog(include_engine_bricks=False)
+            except Exception:
+                pass
 
         vmap = self.adapter.vram_map()
         res = {
-            **self.last_mount_info,
+            **mount_summary,
             "brick_meta": brick_meta,
             "vram_map": vmap,
         }
-        self.emit("kv_mount", {
-            "bus_revision": snap_rev,
-            "checkpoint_id": res["checkpoint_id"],
-            "compose_ms": res["compose_ms"],
-            "total_tokens": res["total_tokens"],
-            "total_pages": res["total_pages"],
-            "brick_count": len(brick_meta),
-        })
+        if not is_narrowed_view:
+            self.emit("kv_mount", {
+                "bus_revision": snap_rev,
+                "checkpoint_id": res["checkpoint_id"],
+                "compose_ms": res["compose_ms"],
+                "total_tokens": res["total_tokens"],
+                "total_pages": res["total_pages"],
+                "brick_count": len(brick_meta),
+            })
         return res
 
     def _try_sync_kv_nonfatal(self) -> dict[str, Any]:
@@ -1901,35 +2521,40 @@ class StudioKernel:
         item: Mapping[str, Any],
         actor: str = "human",
         extra_deny: Sequence[str] = (),
+        view: Optional[CallerView] = None,
     ) -> bool:
-        """Check Layer 1 Guardrail visibility for a snapshot/diff brick item."""
+        """Check Layer 1 Guardrail + CallerView visibility for a snapshot/diff brick item."""
         bid = str(item.get("id") or "")
         if not bid or bid == "t0_repo_anchor" or item.get("auto_generated"):
             return False
+        base_view = view if view is not None else CallerView(
+            principal=("human" if actor == "human" else "agent"),
+            view_id=("human" if actor == "human" else "agent"),
+            extra_deny_tags=tuple(str(t) for t in extra_deny if str(t)),
+        )
+        eff_view = self.resolve_view(base_view)
+        if extra_deny:
+            merged_tags = tuple(dict.fromkeys([*eff_view.extra_deny_tags, *(str(t) for t in extra_deny if str(t))]))
+            eff_view = CallerView(
+                principal=eff_view.principal,
+                view_id=eff_view.view_id,
+                horizon_rank=eff_view.horizon_rank,
+                extra_deny_tags=merged_tags,
+                strip_summaries=eff_view.strip_summaries,
+            )
         rel_file = item.get("file") or item.get("source_file")
         ent = self.graph.get_entity(bid)
         if not rel_file and ent:
             uri = str(ent.get("uri") or "")
             if uri.startswith("file://"):
                 rel_file = uri[len("file://") :]
-        if rel_file:
-            rel_s = str(rel_file)
-            if actor == "agent":
-                if not self.guardrails.is_path_visible_to_agent(rel_s):
-                    return False
-                tag_denied, _ = self._is_file_tag_denied_for_agent(rel_s, content=item.get("content"))
-                if tag_denied:
-                    return False
-            else:
-                mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel_s)
-                if resolved is None or mode == "deny":
-                    return False
         ent_check = ent or {
             "id": bid,
             "uri": f"file://{rel_file}" if rel_file else "",
             "tags": list(item.get("tags") or []),
+            "meta": dict(item.get("meta") or {}),
         }
-        return self.guardrails.is_entity_visible(ent_check, actor=actor, extra_deny_tags=extra_deny)
+        return self.is_entity_visible_in_view(ent_check, eff_view, content=item.get("content"))
 
     def _snapshot_brick_descriptors(self, snap: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Extract normalized per-brick descriptors from a snapshot record (with backward compatibility)."""
@@ -1982,14 +2607,18 @@ class StudioKernel:
             })
         return out
 
-    def _sanitize_snapshot(self, snap: Mapping[str, Any], actor: str = "human") -> dict[str, Any]:
-        """Return a snapshot copy filtered by Layer 1 Guardrails for `actor`."""
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
+    def _sanitize_snapshot(
+        self,
+        snap: Mapping[str, Any],
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        """Return a snapshot copy filtered by Layer 1 Guardrails & CallerView."""
+        eff_view = self.resolve_view(view, actor=actor)
         descs = self._snapshot_brick_descriptors(snap)
         visible = [
             d for d in descs
-            if self._is_snapshot_item_visible(d, actor=actor, extra_deny=extra_deny)
+            if self._is_snapshot_item_visible(d, actor=eff_view.principal, view=eff_view)
         ]
         vis_ids = [d["id"] for d in visible]
         vis_titles = [d["title"] for d in visible]
@@ -2014,10 +2643,10 @@ class StudioKernel:
             "bus_revision": int(snap.get("bus_revision") or 1),
         }
 
-    def list_snapshots(self, actor: str = "human") -> list[dict[str, Any]]:
+    def list_snapshots(self, actor: str = "human", view: Optional[CallerView] = None) -> list[dict[str, Any]]:
         with self._lock:
             raw = copy.deepcopy(self.snapshots)
-        return [self._sanitize_snapshot(s, actor=actor) for s in raw]
+        return [self._sanitize_snapshot(s, actor=actor, view=view) for s in raw]
 
     def save_snapshot(self, name: str = "", note: str = "") -> dict[str, Any]:
         """Capture the current active KV bus into an externally persisted named Context Snapshot."""
@@ -2277,18 +2906,23 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "snapshot_deleted", "snapshot_id": sid})
         return {"ok": True, "deleted_id": sid}
 
-    def _resolve_diff_ref(self, ref: str, actor: str = "human") -> tuple[str, list[dict[str, Any]]]:
+    def _resolve_diff_ref(
+        self,
+        ref: str,
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+    ) -> tuple[str, list[dict[str, Any]]]:
         """Resolve `"current"`, `"lens:<id>"`, or `"<snapshot_id>"` into `(label, visible_bricks_list)`."""
         key = str(ref or "current").strip() or "current"
-        active_lens = self.graph.get_lens(self.active_lens_id)
-        base_extra_deny = list(active_lens.extra_deny_tags) if active_lens else []
+        eff_view = self.resolve_view(view, actor=actor)
+        base_extra_deny = list(eff_view.extra_deny_tags)
 
         if key == "current":
             with self._lock:
                 ordered = self._order_bricks_by_laws(copy.deepcopy(self.active_bricks))
             items: list[dict[str, Any]] = []
             for b in ordered:
-                if not self._is_snapshot_item_visible(b, actor=actor, extra_deny=base_extra_deny):
+                if not self._is_snapshot_item_visible(b, actor=eff_view.principal, extra_deny=base_extra_deny, view=eff_view):
                     continue
                 items.append({
                     "id": str(b["id"]),
@@ -2338,14 +2972,14 @@ class StudioKernel:
                     "tier": tier,
                     "tags": list((live.get("tags") if live else None) or (ent.get("tags") if ent else None) or []),
                 }
-                if not self._is_snapshot_item_visible(candidate, actor=actor, extra_deny=extra_deny):
+                if not self._is_snapshot_item_visible(candidate, actor=eff_view.principal, extra_deny=extra_deny, view=eff_view):
                     continue
                 tok = int(live.get("tokens") or 0) if live else 0
                 if tok <= 0 and ent and ent.get("content"):
                     tok = max(64, estimate_tokens(str(ent["content"])))
                 elif tok <= 0 and rel_file:
                     try:
-                        p, _, _ = self.guardrails.check_file_access(str(rel_file), op="read", actor=actor, audit=False)
+                        p, _, _ = self.guardrails.check_file_access(str(rel_file), op="read", actor=eff_view.principal, audit=False)
                         tok = max(64, int(p.stat().st_size / 3.8))
                     except Exception:
                         tok = 0
@@ -2366,7 +3000,7 @@ class StudioKernel:
         descs = self._snapshot_brick_descriptors(snap)
         items = []
         for d in descs:
-            if not self._is_snapshot_item_visible(d, actor=actor, extra_deny=base_extra_deny):
+            if not self._is_snapshot_item_visible(d, actor=eff_view.principal, extra_deny=base_extra_deny, view=eff_view):
                 continue
             items.append({
                 "id": d["id"],
@@ -2377,10 +3011,16 @@ class StudioKernel:
             })
         return f"Snapshot: {snap.get('name', snap_id)}", items
 
-    def diff_snapshots(self, a: str, b: str = "current", actor: str = "human") -> dict[str, Any]:
-        """Compare two snapshots, lenses (`lens:<id>`), or `"current"`, strictly filtered by Layer 1 Guardrails."""
-        a_label, a_items = self._resolve_diff_ref(a, actor=actor)
-        b_label, b_items = self._resolve_diff_ref(b, actor=actor)
+    def diff_snapshots(
+        self,
+        a: str,
+        b: str = "current",
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        """Compare two snapshots, lenses (`lens:<id>`), or `"current"`, strictly filtered by Layer 1 Guardrails & CallerView."""
+        a_label, a_items = self._resolve_diff_ref(a, actor=actor, view=view)
+        b_label, b_items = self._resolve_diff_ref(b, actor=actor, view=view)
 
         a_map = {x["id"]: x for x in a_items}
         b_map = {x["id"]: x for x in b_items}
@@ -2441,26 +3081,73 @@ class StudioKernel:
     # Guardrail-Filtered Graph, Derived SQLite Catalog & Bulk Actions
     # ------------------------------------------------------------------
 
-    def get_visible_graph(self, actor: str = "agent") -> dict[str, Any]:
-        """Return graph snapshot with BOTH entities AND edges strictly filtered by Layer 1 Guardrails."""
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
+    def _filter_lens_dict_for_view(
+        self,
+        lens_dict: Mapping[str, Any],
+        visible_entity_ids: set[str],
+        eff_view: CallerView,
+    ) -> dict[str, Any]:
+        d = copy.deepcopy(dict(lens_dict))
+        if eff_view.principal == "agent" or eff_view.horizon_rank is not None:
+            d["anchor_ids"] = [eid for eid in (d.get("anchor_ids") or []) if eid in visible_entity_ids]
+            d["mounted_ids"] = [eid for eid in (d.get("mounted_ids") or []) if eid in visible_entity_ids]
+            if d.get("hot_id") and d["hot_id"] not in visible_entity_ids:
+                d["hot_id"] = None
+            if isinstance(d.get("tier_overrides"), dict):
+                d["tier_overrides"] = {
+                    k: v for k, v in d["tier_overrides"].items() if k in visible_entity_ids
+                }
+        return d
+
+    def list_lenses_for_view(self, view: Optional[CallerView] = None, actor: str = "agent") -> list[dict[str, Any]]:
+        eff_view = self.resolve_view(view, actor=actor)
+        vis_graph = self.get_visible_graph(view=eff_view)
+        return vis_graph["lenses"]
+
+    def get_visible_graph(
+        self,
+        actor: str = "agent",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        """Return graph snapshot with entities, edges, and lenses strictly filtered by `CallerView`.
+
+        For `agent` or capped views, visible `contains(order)` edges are renumbered contiguously
+        (`1..K`) per parent so order gaps never leak hidden siblings' slots.
+        """
+        eff_view = self.resolve_view(view, actor=actor)
         g_snap = self.graph.snapshot()
         visible_entities = {
-            eid: ent
+            eid: copy.deepcopy(ent)
             for eid, ent in g_snap["entities"].items()
-            if self.guardrails.is_entity_visible(ent, actor=actor, extra_deny_tags=extra_deny)
+            if self.is_entity_visible_in_view(ent, eff_view)
         }
+        visible_ids = set(visible_entities.keys())
         visible_edges = [
-            e
+            copy.deepcopy(e)
             for e in g_snap["edges"]
-            if e.get("from") in visible_entities and e.get("to") in visible_entities
+            if e.get("from") in visible_ids and e.get("to") in visible_ids
+        ]
+
+        # Contiguous `contains(order)` renumbering for agent / capped callers (zero slot-gap oracle!)
+        if eff_view.principal == "agent" or eff_view.horizon_rank is not None:
+            by_parent: dict[str, list[dict[str, Any]]] = {}
+            for edge in visible_edges:
+                if edge.get("rel") == "contains" and edge.get("order") is not None:
+                    by_parent.setdefault(str(edge["from"]), []).append(edge)
+            for group in by_parent.values():
+                group.sort(key=lambda ed: (int(ed["order"]), str(ed["to"])))
+                for new_ord, edge in enumerate(group, start=1):
+                    edge["order"] = new_ord
+
+        filtered_lenses = [
+            self._filter_lens_dict_for_view(ld, visible_ids, eff_view)
+            for ld in g_snap["lenses"]
         ]
         return {
             "version": g_snap.get("version", 1),
             "entities": visible_entities,
             "edges": visible_edges,
-            "lenses": g_snap["lenses"],
+            "lenses": filtered_lenses,
         }
 
     def reorder_graph_contains(
@@ -2468,9 +3155,32 @@ class StudioKernel:
         parent_id: str,
         ordered_child_ids: Sequence[str],
         rel: str = "contains",
+        actor: str = "human",
+        view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
-        """Reorder `contains(order)` edges under `parent_id`, persist to `.kvstudio/graph.json`, and record undo."""
-        res = self.graph.reorder_contains(parent_id, ordered_child_ids, rel=rel)
+        """Reorder `contains(order)` edges under `parent_id`, persist to `.kvstudio/graph.json`, and record undo.
+
+        For agent or capped `CallerView`, performs slot-preserving reorder over visible children ONLY,
+        pinning hidden/denied children at their exact original slots and never leaking hidden IDs.
+        """
+        eff_view = self.resolve_view(view, actor=actor)
+        is_capped = eff_view.principal == "agent" or eff_view.horizon_rank is not None
+
+        if is_capped:
+            vis_graph = self.get_visible_graph(view=eff_view)
+            visible_ids = set(vis_graph["entities"].keys())
+            if self.graph.get_entity(parent_id) is not None and parent_id not in visible_ids:
+                raise FileNotFoundError("File not found")
+            for cid in ordered_child_ids:
+                scid = str(cid or "").strip()
+                if scid and self.graph.get_entity(scid) is not None and scid not in visible_ids:
+                    raise FileNotFoundError("File not found")
+            res = self.graph.reorder_contains(
+                parent_id, ordered_child_ids, rel=rel, visible_ids=visible_ids
+            )
+        else:
+            res = self.graph.reorder_contains(parent_id, ordered_child_ids, rel=rel)
+
         ev = self._push_undo(
             "graph_reorder",
             f"Reordered {rel} under {parent_id}",
@@ -2510,10 +3220,14 @@ class StudioKernel:
             except Exception:
                 engine_bricks = []
 
-        vis_graph = self.get_visible_graph(actor="agent")
+        agent_view = self.resolve_view(CallerView(principal="agent"))
+        vis_graph = self.get_visible_graph(view=agent_view)
         with self._lock:
-            active_copy = copy.deepcopy(self.active_bricks)
-            vault_copy = copy.deepcopy(self.vault_bricks)
+            active_copy = self.filter_bricks_for_view(self.active_bricks, agent_view, include_auto_t0=False)
+            vault_copy = {
+                b["id"]: b
+                for b in self.filter_bricks_for_view(list(self.vault_bricks.values()), agent_view, include_auto_t0=False)
+            }
 
         sync_stats = self.catalog.sync_bricks_and_graph(
             active_bricks=active_copy,
@@ -2531,11 +3245,276 @@ class StudioKernel:
         plan: Optional[Mapping[str, Any]] = None,
         kql: Optional[str] = None,
         refresh: bool = True,
+        view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
-        """Execute a read-only typed JSON query plan or KQL pipe string against the derived catalog."""
+        """Execute a read-only typed JSON query plan or KQL pipe string against the derived catalog, filtered by `CallerView`."""
+        eff_view = self.resolve_view(view, actor="agent")
         if refresh:
             self.refresh_catalog(include_engine_bricks=True)
-        return self.catalog.query(plan=plan, kql=kql)
+        res = self.catalog.query(plan=plan, kql=kql)
+        if not isinstance(res, dict):
+            return res
+
+        # Enforce CallerView (including horizon_rank & extra_deny_tags) over returned rows and coverage
+        tbl = str((res.get("plan") or {}).get("from") or "")
+        rows = list(res.get("rows") or [])
+        has_agg = bool((res.get("plan") or {}).get("aggregate"))
+        if not has_agg:
+            filtered_rows: list[dict[str, Any]] = []
+            if tbl in ("bricks", "residency"):
+                for r in rows:
+                    bid = str(r.get("id") or "")
+                    rpath = r.get("path")
+                    ent = self.graph.get_entity(bid) or {
+                        "id": bid,
+                        "uri": f"file://{rpath}" if rpath else "",
+                        "tags": list(r.get("tags") or []) if isinstance(r.get("tags"), list) else [],
+                    }
+                    if self.is_entity_visible_in_view(ent, eff_view):
+                        filtered_rows.append(r)
+            elif tbl == "edges":
+                vis_ids = set(self.get_visible_graph(view=eff_view)["entities"].keys())
+                for r in rows:
+                    if str(r.get("src") or "") in vis_ids and str(r.get("dst") or "") in vis_ids:
+                        filtered_rows.append(copy.deepcopy(r))
+                if eff_view.principal == "agent" or eff_view.horizon_rank is not None:
+                    by_src: dict[str, list[dict[str, Any]]] = {}
+                    for r in filtered_rows:
+                        if r.get("rel") == "contains" and r.get("order") is not None:
+                            by_src.setdefault(str(r["src"]), []).append(r)
+                    for grp in by_src.values():
+                        grp.sort(key=lambda ed: (int(ed["order"]), str(ed["dst"])))
+                        for idx, r in enumerate(grp, start=1):
+                            r["order"] = idx
+            elif tbl in ("benchmarks", "facts"):
+                for r in rows:
+                    sp = str(r.get("source_path") or "")
+                    if sp and not sp.startswith("ext://"):
+                        if not self.is_path_visible_in_view(sp, eff_view):
+                            continue
+                    filtered_rows.append(r)
+            else:
+                filtered_rows = rows
+            res["rows"] = filtered_rows
+            res["total"] = len(filtered_rows)
+
+        cov = res.get("coverage")
+        if isinstance(cov, dict) and (eff_view.horizon_rank is not None or eff_view.principal == "agent"):
+            for key in ("mapped_files", "unmapped_files"):
+                if isinstance(cov.get(key), list):
+                    cov[key] = [
+                        f for f in cov[key]
+                        if str(f.get("source_path") or "").startswith("ext://")
+                        or self.is_path_visible_in_view(str(f.get("source_path") or ""), eff_view)
+                    ]
+            if isinstance(cov.get("mapped_files"), list):
+                cov["mapped_count"] = len(cov["mapped_files"])
+            if isinstance(cov.get("unmapped_files"), list):
+                cov["unmapped_count"] = len(cov["unmapped_files"])
+        return res
+
+    # ------------------------------------------------------------------
+    # Per-Scene Label-Inheriting Comment Sidecars (Zero Write-Down)
+    # ------------------------------------------------------------------
+
+    def _comment_sidecar_path(self, rel_posix: str) -> Path:
+        norm = rel_posix.replace("\\", "/").lstrip("/")
+        safe = re.sub(r"[^a-zA-Z0-9_.-]+", "_", norm).strip("_")[:60] or "item"
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:8]
+        return self.comments_dir / f"{safe}_{digest}.json"
+
+    def _read_sidecar_comments_unlocked(self, fp: Path) -> list[dict[str, Any]]:
+        if not fp.exists():
+            return []
+        try:
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            items = raw.get("comments") if isinstance(raw, dict) else raw
+            return [dict(c) for c in items if isinstance(c, Mapping)] if isinstance(items, list) else []
+        except Exception:
+            return []
+
+    def _write_sidecar_comments_unlocked(self, fp: Path, rel_posix: str, comments: list[dict[str, Any]]) -> None:
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "path": rel_posix,
+            "updated_at": round(time.time(), 3),
+            "comments": comments,
+        }
+        tmp = fp.with_name(f".{fp.name}.{uuid.uuid4().hex[:6]}.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, fp)
+
+    def list_comments(
+        self,
+        path: Optional[str] = None,
+        view: Optional[CallerView] = None,
+        actor: str = "agent",
+        include_resolved: bool = True,
+    ) -> list[dict[str, Any]]:
+        """List margin comments filtered strictly through `CallerView` (Zero Write-Down Rule)."""
+        eff_view = self.resolve_view(view, actor=actor)
+        target_rel: Optional[str] = None
+        if path is not None and str(path).strip():
+            try:
+                _, rel_posix, _ = self.guardrails.canonicalize_path(str(path))
+            except AccessDeniedByGuardrail:
+                return []
+            if not self.is_path_visible_in_view(rel_posix, eff_view):
+                return []
+            target_rel = rel_posix
+
+        raw_comments: list[dict[str, Any]] = []
+        with self._comments_lock:
+            if target_rel is not None:
+                fp = self._comment_sidecar_path(target_rel)
+                raw_comments.extend(self._read_sidecar_comments_unlocked(fp))
+            elif self.comments_dir.exists():
+                for fp in sorted(self.comments_dir.glob("*.json")):
+                    raw_comments.extend(self._read_sidecar_comments_unlocked(fp))
+
+        visible: list[dict[str, Any]] = []
+        for c in raw_comments:
+            c_path = str(c.get("path") or "").strip()
+            if not c_path or not self.is_path_visible_in_view(c_path, eff_view):
+                continue
+            if not include_resolved and bool(c.get("resolved", False)):
+                continue
+            # Zero Write-Down Rule: capped views ONLY see comments with non-None clearance_rank <= view.horizon_rank
+            if eff_view.horizon_rank is not None:
+                c_rank = _coerce_int_rank(c.get("clearance_rank"))
+                if c_rank is None or c_rank > eff_view.horizon_rank:
+                    continue
+            visible.append(copy.deepcopy(c))
+        visible.sort(key=lambda x: (float(x.get("created_at") or 0.0), str(x.get("id") or "")))
+        return visible
+
+    def add_comment(
+        self,
+        path: str,
+        text: str,
+        *,
+        start_line: Optional[int] = None,
+        end_line: Optional[int] = None,
+        quote: str = "",
+        category: str = "author",
+        author: Optional[str] = None,
+        view: Optional[CallerView] = None,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Add a margin comment to a scene sidecar; `clearance_rank` strictly inherits `CallerView.horizon_rank`."""
+        eff_view = self.resolve_view(view, actor=actor)
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            raise ValueError("Comment text must be non-empty")
+        cat = str(category or "author").strip().lower()
+        if cat not in VALID_COMMENT_CATEGORIES:
+            raise ValueError(f"Invalid comment category '{cat}' (expected one of {list(VALID_COMMENT_CATEGORIES)})")
+
+        try:
+            resolved, rel_posix, _ = self.guardrails.check_file_access(path, op="read", actor=eff_view.principal)
+        except AccessDeniedByGuardrail:
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
+            raise
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError("File not found" if eff_view.principal == "agent" else f"File not found: {rel_posix}")
+        if not self.is_path_visible_in_view(rel_posix, eff_view):
+            if eff_view.principal == "agent":
+                raise FileNotFoundError("File not found")
+            raise AccessDeniedByGuardrail(rel_posix, "Path hidden in caller view", actor=eff_view.principal, mode="deny")
+
+        ent_id = ""
+        uri = f"file://{rel_posix}"
+        with self.graph._lock:
+            for ge in self.graph.entities.values():
+                if ge.uri == uri:
+                    ent_id = ge.id
+                    break
+        if not ent_id:
+            ent_id = slugify_id("ent", rel_posix)
+
+        # Clearance rank strictly inherits from caller's CallerView (never forged lower!)
+        comment = {
+            "id": f"cmt_{uuid.uuid4().hex[:10]}",
+            "path": rel_posix,
+            "entity_id": ent_id,
+            "start_line": int(start_line) if start_line is not None else None,
+            "end_line": int(end_line) if end_line is not None else None,
+            "quote": str(quote or "")[:500],
+            "category": cat,
+            "text": clean_text[:4000],
+            "author": str(author or eff_view.view_id or eff_view.principal)[:80],
+            "clearance_rank": eff_view.horizon_rank,
+            "view_id": eff_view.view_id,
+            "resolved": False,
+            "created_at": round(time.time(), 3),
+        }
+
+        fp = self._comment_sidecar_path(rel_posix)
+        with self._comments_lock:
+            existing = self._read_sidecar_comments_unlocked(fp)
+            existing.append(comment)
+            self._write_sidecar_comments_unlocked(fp, rel_posix, existing)
+
+        self.emit("state_sync", {"reason": "comment_added", "path": rel_posix, "comment_id": comment["id"]})
+        return copy.deepcopy(comment)
+
+    def resolve_comment(
+        self,
+        comment_id: str,
+        resolved: bool = True,
+        delete: bool = False,
+        path: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Resolve, unresolve, or delete a sidecar comment (human-only, undoable)."""
+        cid = str(comment_id or "").strip()
+        if not cid:
+            raise ValueError("comment_id is required")
+
+        candidates: list[Path] = []
+        with self._comments_lock:
+            if path and str(path).strip():
+                _, rel_posix, _ = self.guardrails.canonicalize_path(str(path))
+                candidates = [self._comment_sidecar_path(rel_posix)]
+            elif self.comments_dir.exists():
+                candidates = sorted(self.comments_dir.glob("*.json"))
+
+            for fp in candidates:
+                if not fp.exists():
+                    continue
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                items = list(raw.get("comments") or []) if isinstance(raw, dict) else []
+                idx = next((i for i, c in enumerate(items) if str(c.get("id")) == cid), None)
+                if idx is None:
+                    continue
+                prev_payload = copy.deepcopy(raw)
+                rel_posix = str(raw.get("path") or items[idx].get("path") or "")
+                target_cmt = copy.deepcopy(items[idx])
+                if delete:
+                    items.pop(idx)
+                    label = f"Deleted comment {cid}"
+                else:
+                    items[idx]["resolved"] = bool(resolved)
+                    target_cmt = copy.deepcopy(items[idx])
+                    label = f"{'Resolved' if resolved else 'Reopened'} comment {cid}"
+                self._write_sidecar_comments_unlocked(fp, rel_posix, items)
+                ev = self._push_undo(
+                    "comment_update",
+                    label,
+                    {"sidecar_path": str(fp), "previous_payload": prev_payload},
+                )
+                self.emit("state_sync", {"reason": "comment_updated", "comment_id": cid, "deleted": bool(delete)})
+                return {
+                    "ok": True,
+                    "comment": target_cmt,
+                    "deleted": bool(delete),
+                    "undo_event_id": ev["id"],
+                }
+        raise KeyError(f"Unknown comment_id: {cid}")
 
     def _resolve_helios_ids_for_studio_ids(self, ids: Sequence[str]) -> list[str]:
         out: list[str] = []
@@ -2947,6 +3926,93 @@ class StudioKernel:
         })
         return {"ok": True, "approval_id": approval_id, "call_id": req["call_id"], "status": req["status"]}
 
+    def _check_tool_arguments_under_view(
+        self,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+        eff_view: CallerView,
+    ) -> Optional[str]:
+        """Inspect ALL path-like and entity-id tool arguments under `CallerView`.
+
+        Returns None if allowed, or an error message (`"File not found"`) if any target is hidden/denied.
+        """
+        if eff_view.principal != "agent" and eff_view.horizon_rank is None:
+            return None
+
+        path_keys = ("path", "file", "from_path", "to_path", "source_path", "target_path")
+        entity_keys = ("entity_id", "parent_id", "brick_id", "target_id", "node_id")
+        list_keys = ("ordered_child_ids", "brick_ids", "ids", "paths", "entity_ids")
+
+        def _check_path_val(raw_p: Any) -> bool:
+            sp = str(raw_p or "").strip()
+            if not sp:
+                return True
+            if not self.is_path_visible_in_view(sp, eff_view):
+                return False
+            # For file-reading / file-opening tools, also hide missing files uniformly
+            if tool_name in ("book.open_scene", "book.highlight_passage", "ui.open_file", "ui.highlight_lines", "book.add_margin_comment"):
+                try:
+                    resolved, _, _ = self.guardrails.canonicalize_path(sp)
+                    if not resolved.exists() or not resolved.is_file():
+                        return False
+                except AccessDeniedByGuardrail:
+                    return False
+            return True
+
+        def _check_entity_or_path(raw_val: Any) -> bool:
+            sv = str(raw_val or "").strip()
+            if not sv:
+                return True
+            # Check known graph entity first
+            ent = self.graph.get_entity(sv)
+            if ent is not None:
+                return self.is_entity_visible_in_view(ent, eff_view)
+            # Check mounted / vaulted bricks
+            with self._lock:
+                b = next((x for x in self.active_bricks if x.get("id") == sv or x.get("file") == sv), None)
+                if b is None:
+                    b = self.vault_bricks.get(sv)
+            if b is not None:
+                rel_file = b.get("file") or b.get("source_file")
+                ent_b = {
+                    "id": str(b["id"]),
+                    "uri": f"file://{rel_file}" if rel_file else "",
+                    "tags": list(b.get("tags") or []),
+                    "meta": dict(b.get("meta") or {}),
+                }
+                return self.is_entity_visible_in_view(ent_b, eff_view, content=b.get("content"))
+            # Check if it looks like a workspace path (contains / or . or matches a file/denied path)
+            if "/" in sv or "." in sv or sv.startswith("file://"):
+                return self.is_path_visible_in_view(sv, eff_view)
+            return True
+
+        for pk in path_keys:
+            if pk in arguments and arguments[pk] is not None:
+                if not _check_path_val(arguments[pk]):
+                    return "File not found"
+
+        for ek in entity_keys:
+            if ek in arguments and arguments[ek] is not None:
+                if not _check_entity_or_path(arguments[ek]):
+                    return "File not found"
+
+        if "node_id_or_path" in arguments and arguments["node_id_or_path"] is not None:
+            if not _check_entity_or_path(arguments["node_id_or_path"]):
+                return "File not found"
+
+        for lk in list_keys:
+            raw_list = arguments.get(lk)
+            if isinstance(raw_list, (list, tuple)):
+                for item in raw_list:
+                    if lk == "paths":
+                        if not _check_path_val(item):
+                            return "File not found"
+                    else:
+                        if not _check_entity_or_path(item):
+                            return "File not found"
+
+        return None
+
     def dispatch_tool_call(
         self,
         tool_name: str,
@@ -2955,8 +4021,10 @@ class StudioKernel:
         wait_for_approval: bool = True,
         approval_timeout_s: float = 120.0,
         webmcp_timeout_s: float = 12.0,
+        view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
-        """Route a Core KV/Catalog or WebMCP tool call through Layer 1 Guardrails (`auto` / `confirm` / `deny`)."""
+        """Route a Core KV/Catalog or WebMCP tool call through Layer 1 Guardrails (`auto` / `confirm` / `deny`) and `CallerView`."""
+        eff_view = self.resolve_view(view, actor=actor)
         tier = self.guardrails.get_webmcp_tier(tool_name)
         # NVMe offload ALWAYS enforces the stricter `kv.offload_nvme` floor (confirm/deny)
         if tool_name == "kv.apply_ids" and str(arguments.get("action") or "").lower() == "offload" and str(arguments.get("target") or "").lower() == "nvme":
@@ -2969,7 +4037,7 @@ class StudioKernel:
         args_hash = canonical_args_sha256(arguments)
 
         if tier == "deny":
-            self.guardrails.record_audit("tool_dispatch", actor, tool_name, "deny", "Blocked by WebMCP deny policy", {"call_id": call_id})
+            self.guardrails.record_audit("tool_dispatch", eff_view.principal, tool_name, "deny", "Blocked by WebMCP deny policy", {"call_id": call_id})
             self.emit("audit_alert", {"tool_name": tool_name, "decision": "deny", "reason": "BlockedByGuardrail"})
             return {
                 "ok": False,
@@ -2980,7 +4048,20 @@ class StudioKernel:
                 "error": f"BlockedByGuardrail: tool '{tool_name}' is denied by Layer 1 policy",
             }
 
-        if tier == "confirm" and actor == "agent":
+        # Inspect ALL path-like & entity-id arguments under CallerView BEFORE approval/dispatch!
+        arg_err = self._check_tool_arguments_under_view(tool_name, arguments, eff_view)
+        if arg_err is not None:
+            return {
+                "ok": False,
+                "status": "not_found",
+                "status_code": 404,
+                "tier": tier,
+                "call_id": call_id,
+                "tool_name": tool_name,
+                "error": arg_err,
+            }
+
+        if tier == "confirm" and eff_view.principal == "agent":
             approval_id = f"apr_{uuid.uuid4().hex[:10]}"
             ev = threading.Event()
             record = {
@@ -3032,6 +4113,7 @@ class StudioKernel:
             "catalog.query",
             "kv.apply_ids",
             "kv.mount_subdoc",
+            "book.add_margin_comment",
             "list_workspace_files",
             "read_workspace_file",
             "kv_mount_file",
@@ -3039,25 +4121,9 @@ class StudioKernel:
             "kv_switch_lens",
             "kv_excise_range",
         ):
-            return self._execute_core_tool(tool_name, arguments, actor=actor)
+            return self._execute_core_tool(tool_name, arguments, actor=eff_view.principal, view=eff_view, call_id=call_id, tier=tier)
 
         if tool_name in self.webmcp_tools:
-            # Enforce Layer 1 path & spoiler-tag noninterference BEFORE dispatching file-opening UI tools to browser
-            if actor == "agent" and tool_name in ("book.open_scene", "book.highlight_passage", "ui.open_file", "ui.highlight_lines"):
-                target_path = arguments.get("path")
-                if target_path is not None and str(target_path).strip():
-                    try:
-                        self.read_file(str(target_path), actor="agent")
-                    except (FileNotFoundError, AccessDeniedByGuardrail):
-                        return {
-                            "ok": False,
-                            "status": "not_found",
-                            "status_code": 404,
-                            "tier": tier,
-                            "call_id": call_id,
-                            "tool_name": tool_name,
-                            "error": "File not found",
-                        }
             ev = threading.Event()
             with self._lock:
                 self._pending_webmcp[call_id] = {
@@ -3098,19 +4164,47 @@ class StudioKernel:
 
         return {"ok": False, "status": "unknown_tool", "tool_name": tool_name, "error": f"Unknown tool: {tool_name}"}
 
-    def _execute_core_tool(self, tool_name: str, args: dict[str, Any], actor: str = "agent") -> dict[str, Any]:
+    def _execute_core_tool(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        actor: str = "agent",
+        view: Optional[CallerView] = None,
+        call_id: Optional[str] = None,
+        tier: str = "auto",
+    ) -> dict[str, Any]:
+        eff_view = self.resolve_view(view, actor=actor)
         try:
             if tool_name == "catalog.query":
                 plan = args.get("plan")
                 kql = args.get("kql")
                 if plan is None and kql is None and "from" in args:
                     plan = args
-                res = self.query_catalog(plan=plan, kql=kql, refresh=True)
+                res = self.query_catalog(plan=plan, kql=kql, refresh=True, view=eff_view)
                 return {
                     "ok": True,
                     "status": "completed",
                     "tool_name": tool_name,
                     "result": res,
+                }
+            if tool_name == "book.add_margin_comment":
+                cmt = self.add_comment(
+                    path=str(args.get("path") or ""),
+                    text=str(args.get("text") or ""),
+                    start_line=args.get("start_line"),
+                    end_line=args.get("end_line"),
+                    quote=str(args.get("quote") or ""),
+                    category=str(args.get("category") or "continuity"),
+                    author=args.get("author") or eff_view.view_id,
+                    view=eff_view,
+                )
+                return {
+                    "ok": True,
+                    "status": "completed",
+                    "tier": tier,
+                    "call_id": call_id,
+                    "tool_name": tool_name,
+                    "result": cmt,
                 }
             if tool_name == "kv.apply_ids":
                 res = self.apply_ids(
@@ -3120,7 +4214,7 @@ class StudioKernel:
                     slice_key=args.get("slice_key"),
                     target=args.get("target"),
                     immutable=bool(args.get("immutable", True)),
-                    actor=actor,
+                    actor=eff_view.principal,
                 )
                 return {
                     "ok": bool(res.get("ok")),
@@ -3135,7 +4229,7 @@ class StudioKernel:
                     start_char=args.get("start_char"),
                     end_char=args.get("end_char"),
                     tier=str(args.get("tier") or "T1"),
-                    actor=actor,
+                    actor=eff_view.principal,
                 )
                 return {
                     "ok": True,
@@ -3148,7 +4242,7 @@ class StudioKernel:
                     },
                 }
             if tool_name == "list_workspace_files":
-                files = self.list_files(prefix=str(args.get("prefix") or ""), actor=actor, limit=60)
+                files = self.list_files(prefix=str(args.get("prefix") or ""), actor=eff_view.principal, limit=60, view=eff_view)
                 return {
                     "ok": True,
                     "status": "completed",
@@ -3156,19 +4250,25 @@ class StudioKernel:
                     "result": {"count": len(files), "files": [f["path"] for f in files]},
                 }
             if tool_name == "read_workspace_file":
-                data = self.read_file(str(args.get("path") or ""), actor=actor)
+                data = self.read_file(str(args.get("path") or ""), actor=eff_view.principal, view=eff_view)
                 return {
                     "ok": True,
                     "status": "completed",
                     "tool_name": tool_name,
-                    "result": {"path": data["path"], "chars": data["chars"], "content": data["content"][:16000]},
+                    "result": {
+                        "path": data["path"],
+                        "chars": data["chars"],
+                        "content_hash": data["content_hash"],
+                        "content": data["content"][:16000],
+                    },
                 }
             if tool_name == "kv_mount_file":
                 res = self.mount_file(
                     str(args.get("path") or ""),
                     tier=str(args.get("tier") or "T1"),
-                    actor=actor,
+                    actor=eff_view.principal,
                     insert_index=args.get("insert_index"),
+                    view=eff_view,
                 )
                 return {
                     "ok": True,
@@ -3177,21 +4277,34 @@ class StudioKernel:
                     "result": {"mounted": res["brick"]["file"], "tier": res["brick"]["tier"], "tokens": res["brick"]["tokens"]},
                 }
             if tool_name == "kv_evict_brick":
-                res = self.evict_brick(str(args.get("brick_id") or ""), actor=actor, exact_only=True)
+                res = self.evict_brick(str(args.get("brick_id") or ""), actor=eff_view.principal, exact_only=True)
                 return {"ok": res.get("ok", False), "status": "completed", "tool_name": tool_name, "result": res}
             if tool_name == "kv_switch_lens":
-                res = self.activate_lens(str(args.get("lens_id") or ""), actor=actor)
+                res = self.activate_lens(str(args.get("lens_id") or ""), actor=eff_view.principal)
                 return {"ok": True, "status": "completed", "tool_name": tool_name, "result": {"lens_id": res["lens"]["id"]}}
             if tool_name == "kv_excise_range":
                 res = self.excise_brick_range(
                     str(args.get("brick_id") or ""),
                     int(args.get("start_char", 0)),
                     int(args.get("end_char", 0)),
-                    actor=actor,
+                    actor=eff_view.principal,
                 )
                 return {"ok": res.get("ok", False), "status": "completed", "tool_name": tool_name, "result": res}
         except (AccessDeniedByGuardrail, FileNotFoundError) as e:
-            return {"ok": False, "status": "not_found" if isinstance(e, FileNotFoundError) else "denied", "tool_name": tool_name, "error": str(e)}
+            if eff_view.principal == "agent":
+                return {
+                    "ok": False,
+                    "status": "not_found",
+                    "status_code": 404,
+                    "tool_name": tool_name,
+                    "error": "File not found",
+                }
+            return {
+                "ok": False,
+                "status": "not_found" if isinstance(e, FileNotFoundError) else "denied",
+                "tool_name": tool_name,
+                "error": str(e),
+            }
         except (QueryPlanError, ValueError, KeyError) as e:
             return {"ok": False, "status": "invalid_request", "tool_name": tool_name, "error": str(e)}
         except Exception as e:
@@ -3199,8 +4312,72 @@ class StudioKernel:
         return {"ok": False, "status": "error", "tool_name": tool_name, "error": "Unhandled core tool"}
 
     # ------------------------------------------------------------------
-    # Threads: Fork, Page-Out, Save Episode & Pinned-Revision Streaming Chat
+    # Threads: Create (Immutable Horizon), Fork, Page-Out, Save Episode & Pinned-Revision Streaming Chat
     # ------------------------------------------------------------------
+
+    def create_thread(
+        self,
+        title: Optional[str] = None,
+        horizon_rank: Optional[int] = None,
+        strip_summaries: Optional[bool] = None,
+        select: bool = True,
+    ) -> dict[str, Any]:
+        """Create a new conversation thread with optional immutable `horizon_rank`."""
+        hr: Optional[int] = None
+        if horizon_rank is not None:
+            hr = _coerce_int_rank(horizon_rank)
+            if hr is None:
+                raise ValueError(f"horizon_rank must be an integer (got {horizon_rank!r})")
+        eff_strip = bool(strip_summaries) if strip_summaries is not None else (hr is not None)
+        new_id = f"thr_{uuid.uuid4().hex[:8]}"
+        clean_title = str(title or "").strip() or (f"Capped Session (<= {hr})" if hr is not None else "New Session")
+        thr = {
+            "id": new_id,
+            "title": clean_title[:120],
+            "parent_id": None,
+            "fork_turn_index": None,
+            "base_checkpoint_id": self.last_mount_info.get("checkpoint_id"),
+            "horizon_rank": hr,
+            "horizon_immutable": hr is not None,
+            "strip_summaries": eff_strip,
+            "turns": [],
+            "created_at": round(time.time(), 3),
+        }
+        with self._lock:
+            self.threads[new_id] = thr
+            if select:
+                self.active_thread_id = new_id
+        self.emit("state_sync", {"reason": "thread_created", "thread_id": new_id})
+        return copy.deepcopy(thr)
+
+    def update_thread_horizon(
+        self,
+        thread_id: str,
+        new_horizon_rank: Optional[int],
+    ) -> dict[str, Any]:
+        """Reject any attempt to raise, lower, or clear a thread's immutable `horizon_rank`."""
+        with self._lock:
+            thr = self.threads.get(str(thread_id or ""))
+            if not thr:
+                raise KeyError(f"Unknown thread: {thread_id}")
+            if thr.get("horizon_rank") is not None or thr.get("horizon_immutable"):
+                raise ValueError(
+                    f"Thread '{thread_id}' horizon_rank ({thr.get('horizon_rank')}) is immutable once created"
+                )
+            if new_horizon_rank is None:
+                return copy.deepcopy(thr)
+            hr = _coerce_int_rank(new_horizon_rank)
+            if hr is None:
+                raise ValueError(f"horizon_rank must be an integer (got {new_horizon_rank!r})")
+            # If the thread already has turns, refuse mutating its horizon mid-session as well
+            if thr.get("turns"):
+                raise ValueError("Cannot mutate horizon_rank on an active thread with existing turns")
+            thr["horizon_rank"] = hr
+            thr["horizon_immutable"] = True
+            thr["strip_summaries"] = True
+            updated = copy.deepcopy(thr)
+        self.emit("state_sync", {"reason": "thread_horizon_locked", "thread_id": updated["id"]})
+        return updated
 
     def fork_thread(self, thread_id: Optional[str] = None, title: Optional[str] = None) -> dict[str, Any]:
         with self._lock:
@@ -3215,6 +4392,9 @@ class StudioKernel:
                 "parent_id": parent_id,
                 "fork_turn_index": len(parent["turns"]),
                 "base_checkpoint_id": self.last_mount_info.get("checkpoint_id"),
+                "horizon_rank": parent.get("horizon_rank"),
+                "horizon_immutable": bool(parent.get("horizon_immutable", parent.get("horizon_rank") is not None)),
+                "strip_summaries": bool(parent.get("strip_summaries", False)),
                 "turns": copy.deepcopy(parent["turns"]),
                 "created_at": round(time.time(), 3),
             }
@@ -3297,7 +4477,11 @@ class StudioKernel:
         lines.append("If no tool is needed, answer directly and concisely.\n")
         return "\n".join(lines)
 
-    def _apply_inline_composer_commands(self, user_msg: str) -> tuple[str, list[dict[str, Any]]]:
+    def _apply_inline_composer_commands(
+        self,
+        user_msg: str,
+        view: Optional[CallerView] = None,
+    ) -> tuple[str, list[dict[str, Any]]]:
         """Parse safe explicit composer commands: `@path/to/file`, `/lens <id>`, `/unmount <exact_id_or_path>`, `/kql <query>`.
 
         Mythos 5.2 fix: hazardous `-brick` substring sniffing (where `-py` evicted the first brick
@@ -3305,13 +4489,14 @@ class StudioKernel:
         """
         actions: list[dict[str, Any]] = []
         raw = user_msg.strip()
+        eff_view = self.resolve_view(view, actor="human" if view is None else view.principal)
 
         # Check leading slash commands first so pipe queries containing `@` or flags are untouched
         m_kql = re.match(r"^/kql\s+(.+)$", raw, re.S)
         if m_kql:
             kql_str = m_kql.group(1).strip()
             try:
-                qres = self.query_catalog(kql=kql_str, refresh=True)
+                qres = self.query_catalog(kql=kql_str, refresh=True, view=eff_view)
                 actions.append({
                     "cmd": "kql",
                     "target": kql_str,
@@ -3328,7 +4513,7 @@ class StudioKernel:
         if m_unmount:
             target_id = m_unmount.group(1).strip()
             rest = (m_unmount.group(2) or "").strip()
-            res = self.evict_brick(target_id, actor="human", exact_only=True)
+            res = self.evict_brick(target_id, actor=eff_view.principal, exact_only=True)
             actions.append({
                 "cmd": "unmount",
                 "target": target_id,
@@ -3343,7 +4528,7 @@ class StudioKernel:
             lid = m_lens.group(1)
             rest = (m_lens.group(2) or "").strip()
             try:
-                self.activate_lens(lid, actor="human")
+                self.activate_lens(lid, actor=eff_view.principal)
                 actions.append({"cmd": "lens", "target": lid, "ok": True})
             except Exception as e:
                 actions.append({"cmd": "lens", "target": lid, "ok": False, "error": str(e)})
@@ -3354,7 +4539,7 @@ class StudioKernel:
             if token.startswith("@") and len(token) > 1 and ("/" in token or "." in token):
                 rel = token[1:].rstrip(",;:")
                 try:
-                    self.mount_file(rel, tier="T1", actor="human")
+                    self.mount_file(rel, tier="T1", actor=eff_view.principal, view=eff_view)
                     actions.append({"cmd": "mount", "target": rel, "ok": True})
                 except Exception as e:
                     actions.append({"cmd": "mount", "target": rel, "ok": False, "error": str(e)})
@@ -3364,14 +4549,92 @@ class StudioKernel:
         cleaned = " ".join(cleaned_tokens).strip()
         return cleaned, actions
 
+    def _effective_chat_view(self, thread_id: str, view: Optional[CallerView] = None) -> CallerView:
+        """Compute the tightened `CallerView` for a chat turn (always agent-scoped & bounded by thread horizon)."""
+        with self._lock:
+            thr = self.threads.get(thread_id) or {}
+            thr_h = _coerce_int_rank(thr.get("horizon_rank"))
+            thr_strip = bool(thr.get("strip_summaries", False))
+
+        base = view if view is not None else CallerView(principal="agent", view_id="agent")
+        eff_h = base.horizon_rank
+        if thr_h is not None:
+            eff_h = min(eff_h, thr_h) if eff_h is not None else thr_h
+        eff_strip = bool(base.strip_summaries or thr_strip)
+        return self.resolve_view(
+            CallerView(
+                principal="agent",
+                view_id=base.view_id or "agent",
+                horizon_rank=eff_h,
+                extra_deny_tags=base.extra_deny_tags,
+                strip_summaries=eff_strip,
+            )
+        )
+
+    def compose_chat_context(
+        self,
+        message: str,
+        thread_id: Optional[str] = None,
+        enable_tools: bool = True,
+        view: Optional[CallerView] = None,
+        gpu_ids: Optional[set[str]] = None,
+        tool_transcript: str = "",
+    ) -> dict[str, Any]:
+        """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
+
+        Guarantees ZERO bytes of denied or above-horizon bricks (even if mounted hot as T2 by a human)
+        ever enter Brick-0, binder, inline micro-bricks, or the composed messages.
+        """
+        tid = thread_id or self.active_thread_id
+        eff_view = self._effective_chat_view(tid, view=view)
+        with self._lock:
+            raw_bricks = copy.deepcopy(self.active_bricks)
+            thr = self.threads.get(tid) or {}
+            active_turns = [t for t in (thr.get("turns") or []) if not t.get("paged_out")][-6:]
+            tombstones = list(self.t3_tombstones[-4:]) if eff_view.horizon_rank is None else []
+
+        cur_bricks = self.filter_bricks_for_view(raw_bricks, eff_view, include_auto_t0=True)
+        t0_brick = next((b for b in cur_bricks if b.get("tier") == "T0"), None)
+        brick0_text = str(t0_brick.get("content") or "") if t0_brick else ""
+
+        non_t0 = [b for b in cur_bricks if b.get("tier") != "T0"]
+        file_pairs = [(b.get("file") or b["title"], str(b.get("content") or "")) for b in non_t0]
+        binder = build_rich_join_table(file_pairs, min_files=2) if len(file_pairs) >= 2 else ""
+
+        mounted_gpu_ids = gpu_ids if gpu_ids is not None else set()
+        inline_blocks = [
+            _format_brick_body(b).strip()
+            for b in non_t0
+            if b["id"] not in mounted_gpu_ids
+        ]
+        inline_section = ("\n### S2 INLINE MICRO-BRICKS\n" + "\n\n".join(inline_blocks) + "\n") if inline_blocks else ""
+        tomb_section = ("\n### SUPERSEDED TOOL TOMBSTONES\n" + "\n".join(tombstones) + "\n") if tombstones else ""
+
+        hist_parts = [f"User: {t['user']}\nAssistant: {t['assistant']}" for t in active_turns]
+        hist_section = ("\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n" + "\n\n".join(hist_parts) + "\n") if hist_parts else ""
+        tools_section = self._build_tools_prompt_block() if enable_tools else ""
+
+        user_tail = f"\n{binder}{inline_section}{tomb_section}{tools_section}{hist_section}\n### USER REQUEST\n{message}{tool_transcript}"
+        messages = [{"role": "user", "content": user_tail}]
+        return {
+            "view": eff_view,
+            "bricks": cur_bricks,
+            "brick0_text": brick0_text,
+            "binder": binder,
+            "inline_blocks": inline_blocks,
+            "user_tail": user_tail,
+            "messages": messages,
+        }
+
     def stream_chat(
         self,
         message: str,
         thread_id: Optional[str] = None,
         enable_tools: bool = True,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        view: Optional[CallerView] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Streaming Studio chat with immutable per-generation `bus_revision` pinning."""
+        """Streaming Studio chat with immutable per-generation `bus_revision` pinning and strict `CallerView` filtering."""
         eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
         tid = thread_id or self.active_thread_id
         if tid not in self.threads:
@@ -3381,12 +4644,16 @@ class StudioKernel:
                 "parent_id": None,
                 "fork_turn_index": None,
                 "base_checkpoint_id": None,
+                "horizon_rank": None,
+                "horizon_immutable": False,
+                "strip_summaries": False,
                 "turns": [],
                 "created_at": round(time.time(), 3),
             }
         self.active_thread_id = tid
+        chat_view = self._effective_chat_view(tid, view=view)
 
-        cleaned_msg, inline_actions = self._apply_inline_composer_commands(message)
+        cleaned_msg, inline_actions = self._apply_inline_composer_commands(message, view=view)
         if inline_actions:
             yield ("inline_commands", {"actions": inline_actions})
         if not cleaned_msg:
@@ -3410,7 +4677,8 @@ class StudioKernel:
 
         try:
             for round_idx in range(max_rounds):
-                mount_info = self.sync_kv(model_id=model_id)
+                # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
+                mount_info = self.sync_kv(model_id=model_id, view=chat_view)
                 pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
                 pinned_ckpt = mount_info["checkpoint_id"]
                 with self._lock:
@@ -3419,9 +4687,6 @@ class StudioKernel:
                         "checkpoint_id": pinned_ckpt,
                         "started_at": round(time.time(), 3),
                     }
-                    cur_bricks = copy.deepcopy(self.active_bricks)
-                    active_turns = [t for t in self.threads[tid]["turns"] if not t.get("paged_out")][-6:]
-                    tombstones = list(self.t3_tombstones[-4:])
 
                 yield ("mount", {
                     "round": round_idx,
@@ -3435,24 +4700,17 @@ class StudioKernel:
                     "vram_map": mount_info["vram_map"],
                 })
 
-                file_pairs = [(b.get("file") or b["title"], str(b.get("content") or "")) for b in cur_bricks if b.get("tier") != "T0"]
-                binder = build_rich_join_table(file_pairs, min_files=2) if len(file_pairs) >= 2 else ""
-
                 gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []}
-                inline_blocks = [
-                    _format_brick_body(b).strip()
-                    for b in cur_bricks
-                    if b["id"] not in gpu_ids and b.get("tier") != "T0"
-                ]
-                inline_section = ("\n### S2 INLINE MICRO-BRICKS\n" + "\n\n".join(inline_blocks) + "\n") if inline_blocks else ""
-                tomb_section = ("\n### SUPERSEDED TOOL TOMBSTONES\n" + "\n".join(tombstones) + "\n") if tombstones else ""
-
-                hist_parts = [f"User: {t['user']}\nAssistant: {t['assistant']}" for t in active_turns]
-                hist_section = ("\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n" + "\n\n".join(hist_parts) + "\n") if hist_parts else ""
-                tools_section = self._build_tools_prompt_block() if enable_tools else ""
-
-                user_tail = f"\n{binder}{inline_section}{tomb_section}{tools_section}{hist_section}\n### USER REQUEST\n{cleaned_msg}{tool_transcript}"
-                messages = [{"role": "user", "content": user_tail}]
+                composed = self.compose_chat_context(
+                    cleaned_msg,
+                    thread_id=tid,
+                    enable_tools=enable_tools,
+                    view=chat_view,
+                    gpu_ids=gpu_ids,
+                    tool_transcript=tool_transcript,
+                )
+                cur_bricks = composed["bricks"]
+                messages = composed["messages"]
 
                 content_acc: list[str] = []
                 stream_req_id = f"{turn_id}_r{round_idx}"
@@ -3532,7 +4790,7 @@ class StudioKernel:
                         tname = str(tc["name"])
                         targs = dict(tc.get("arguments") or {})
                         yield ("tool_call", {"name": tname, "arguments": targs})
-                        tres = self.dispatch_tool_call(tname, targs, actor="agent")
+                        tres = self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         yield ("tool_result", tres)
 
@@ -3667,51 +4925,95 @@ class StudioKernel:
     # Multi-View Split Swarm Planner, Concurrent Fan-Out & Promotion
     # ------------------------------------------------------------------
 
-    def _allowed_non_t0_active_bricks(self, actor: str = "agent") -> list[dict[str, Any]]:
-        """Return currently mounted non-T0 bricks strictly filtered by Layer 1 Guardrails."""
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
+    def _allowed_non_t0_active_bricks(
+        self,
+        actor: str = "agent",
+        view: Optional[CallerView] = None,
+    ) -> list[dict[str, Any]]:
+        """Return currently mounted non-T0 bricks strictly filtered by `CallerView`."""
+        eff_view = self.resolve_view(view, actor=actor)
         with self._lock:
             candidates = [
                 copy.deepcopy(b)
                 for b in self.active_bricks
                 if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"
             ]
-        allowed: list[dict[str, Any]] = []
-        for b in candidates:
-            rel_file = b.get("file") or b.get("source_file")
-            if rel_file:
-                if not self.guardrails.is_path_visible_to_agent(str(rel_file)):
-                    continue
-                tag_denied, _ = self._is_file_tag_denied_for_agent(str(rel_file), content=b.get("content"))
-                if tag_denied:
-                    continue
-            ent = self.graph.get_entity(str(b["id"])) or {
-                "id": str(b["id"]),
-                "uri": f"file://{rel_file}" if rel_file else "",
-                "tags": list(b.get("tags") or []),
-            }
-            if not self.guardrails.is_entity_visible(ent, actor=actor, extra_deny_tags=extra_deny):
-                continue
-            allowed.append(b)
-        return allowed
+        return self.filter_bricks_for_view(candidates, eff_view, include_auto_t0=False)
 
-    def _is_brick_allowed_for_swarm(self, b: Mapping[str, Any], extra_deny: Sequence[str]) -> bool:
-        if b.get("tier") == "T0" and b.get("auto_generated"):
-            return True
+    def _is_brick_allowed_for_swarm(
+        self,
+        b: Mapping[str, Any],
+        extra_deny: Sequence[str] = (),
+        view: Optional[CallerView] = None,
+    ) -> bool:
+        if b.get("tier") == "T0" and (b.get("auto_generated") or b.get("id") == "t0_repo_anchor"):
+            return False
+        base = view if view is not None else CallerView(principal="agent", view_id="swarm")
+        if extra_deny:
+            merged_tags = tuple(dict.fromkeys([*base.extra_deny_tags, *(str(t) for t in extra_deny if str(t))]))
+            base = CallerView(
+                principal=base.principal,
+                view_id=base.view_id,
+                horizon_rank=base.horizon_rank,
+                extra_deny_tags=merged_tags,
+                strip_summaries=base.strip_summaries,
+            )
+        eff_view = self.resolve_view(base)
         rel_file = b.get("file") or b.get("source_file")
-        if rel_file:
-            if not self.guardrails.is_path_visible_to_agent(str(rel_file)):
-                return False
-            tag_denied, _ = self._is_file_tag_denied_for_agent(str(rel_file), content=b.get("content"))
-            if tag_denied:
-                return False
         ent = self.graph.get_entity(str(b["id"])) or {
             "id": str(b["id"]),
             "uri": f"file://{rel_file}" if rel_file else "",
             "tags": list(b.get("tags") or []),
+            "meta": dict(b.get("meta") or {}),
         }
-        return self.guardrails.is_entity_visible(ent, actor="agent", extra_deny_tags=extra_deny)
+        return self.is_entity_visible_in_view(ent, eff_view, content=b.get("content"))
+
+    def _brick_meta_value(self, b: Mapping[str, Any], key: str) -> Any:
+        ent = self.graph.get_entity(str(b.get("id") or ""))
+        if ent and isinstance(ent.get("meta"), Mapping) and key in ent["meta"]:
+            return ent["meta"][key]
+        if isinstance(b.get("meta"), Mapping) and key in b["meta"]:
+            return b["meta"][key]
+        rel = b.get("file") or b.get("source_file")
+        if rel:
+            fm = self._read_frontmatter_head(str(rel), content=b.get("content"))
+            if key in fm:
+                return fm[key]
+        return None
+
+    def _sort_bricks_by_mode(self, bricks: Sequence[dict[str, Any]], sort_mode: str = "default") -> list[dict[str, Any]]:
+        mode = str(sort_mode or "default").strip().lower()
+        items = list(bricks)
+        if mode == "story_time":
+            def _st_key(b: Mapping[str, Any]) -> tuple[int, float, str, int, str]:
+                raw_st = self._brick_meta_value(b, "story_time")
+                rank = self.resolve_item_rank(
+                    rel_posix=b.get("file") or b.get("source_file"),
+                    entity=self.graph.get_entity(str(b.get("id") or "")),
+                    content=b.get("content"),
+                )
+                r_fallback = rank if rank is not None else 999_999
+                path_key = str(b.get("file") or b.get("title") or b.get("id") or "")
+                if raw_st is not None and str(raw_st).strip():
+                    s_val = str(raw_st).strip()
+                    try:
+                        return (0, float(s_val), "", r_fallback, path_key)
+                    except ValueError:
+                        return (1, 0.0, s_val.lower(), r_fallback, path_key)
+                return (2, float(r_fallback), "", r_fallback, path_key)
+            items.sort(key=_st_key)
+            return items
+        if mode == "telling":
+            def _tell_key(b: Mapping[str, Any]) -> tuple[int, str]:
+                rank = self.resolve_item_rank(
+                    rel_posix=b.get("file") or b.get("source_file"),
+                    entity=self.graph.get_entity(str(b.get("id") or "")),
+                    content=b.get("content"),
+                )
+                return (rank if rank is not None else 999_999, str(b.get("file") or b.get("title") or b.get("id") or ""))
+            items.sort(key=_tell_key)
+            return items
+        return items
 
     @staticmethod
     def _rank_bricks_by_signal(bricks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3734,6 +5036,12 @@ class StudioKernel:
         full_count: int,
         full_tokens: int,
         dpo_scale: float,
+        *,
+        view_horizon_rank: Optional[int] = None,
+        strip_summaries: bool = False,
+        sort_mode: str = "default",
+        pov_filter: Optional[str] = None,
+        lane_prompt_prefix: Optional[str] = None,
     ) -> dict[str, Any]:
         lane_tokens = sum(int(b.get("tokens") or 0) for b in ordered_bricks)
         trimmed_count = max(0, full_count - len(ordered_bricks))
@@ -3742,7 +5050,7 @@ class StudioKernel:
         else:
             savings_pct = 0.0
         est_compose_ms = round(0.25 + 0.08 * len(ordered_bricks), 2) if ordered_bricks else 0.0
-        return {
+        spec: dict[str, Any] = {
             "id": str(lane_id),
             "label": str(label),
             "brick_ids": [str(b["id"]) for b in ordered_bricks],
@@ -3752,7 +5060,14 @@ class StudioKernel:
             "token_savings_pct": float(savings_pct),
             "dpo_scale": validate_dpo_scale(dpo_scale),
             "est_compose_ms": est_compose_ms,
+            "view_horizon_rank": int(view_horizon_rank) if view_horizon_rank is not None else None,
+            "strip_summaries": bool(strip_summaries),
+            "sort_mode": str(sort_mode or "default"),
+            "pov_filter": str(pov_filter) if pov_filter else None,
         }
+        if lane_prompt_prefix:
+            spec["lane_prompt_prefix"] = str(lane_prompt_prefix)
+        return spec
 
     def plan_swarm_views(
         self,
@@ -3761,7 +5076,7 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Build 2–4 clean parallel KV View lanes from currently mounted guardrail-allowed bricks."""
         preset_clean = str(preset or "full_plus_trim").strip().lower()
-        valid_presets = ("full_plus_trim", "order_permutations", "dpo_ab", "custom")
+        valid_presets = ("full_plus_trim", "order_permutations", "dpo_ab", "editorial_critique", "custom")
         if preset_clean not in valid_presets:
             raise ValueError(f"Unsupported swarm preset: {preset!r} (expected one of {list(valid_presets)})")
 
@@ -3784,8 +5099,6 @@ class StudioKernel:
             if len(raw_lanes) > 4:
                 raw_lanes = raw_lanes[:4]
                 was_capped = True
-            lens = self.graph.get_lens(self.active_lens_id)
-            extra_deny = lens.extra_deny_tags if lens else []
             with self._lock:
                 pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
                 for vid, vb in self.vault_bricks.items():
@@ -3796,6 +5109,13 @@ class StudioKernel:
                 lid = str(spec.get("id") or f"custom_{idx}")
                 lbl = str(spec.get("label") or f"Custom View {idx + 1}")
                 dpo = validate_dpo_scale(float(spec["dpo_scale"])) if spec.get("dpo_scale") is not None else default_dpo
+                v_hr = _coerce_int_rank(spec.get("view_horizon_rank"))
+                v_strip = bool(spec.get("strip_summaries", False))
+                v_sort = str(spec.get("sort_mode") or "default").strip().lower()
+                v_pov = str(spec.get("pov_filter") or "").strip() or None
+                lane_view = self.resolve_view(
+                    CallerView(principal="agent", view_id=lid, horizon_rank=v_hr, strip_summaries=v_strip)
+                )
                 seen_ids: set[str] = set()
                 lane_bricks: list[dict[str, Any]] = []
                 for bid in (spec.get("brick_ids") or []):
@@ -3805,14 +5125,142 @@ class StudioKernel:
                     b = pool_by_id.get(sbid)
                     if b is None or b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
                         continue
-                    if not self._is_brick_allowed_for_swarm(b, extra_deny):
+                    if not self._is_brick_allowed_for_swarm(b, view=lane_view):
                         continue
+                    if v_pov:
+                        bpov = str(self._brick_meta_value(b, "pov") or "").strip().lower()
+                        if bpov != v_pov.lower():
+                            continue
                     seen_ids.add(sbid)
                     lane_bricks.append(b)
-                lanes.append(self._make_swarm_lane_spec(lid, lbl, lane_bricks, full_count, full_tokens, dpo))
+                if v_sort in ("story_time", "telling"):
+                    lane_bricks = self._sort_bricks_by_mode(lane_bricks, sort_mode=v_sort)
+                lanes.append(
+                    self._make_swarm_lane_spec(
+                        lid,
+                        lbl,
+                        lane_bricks,
+                        full_count,
+                        full_tokens,
+                        dpo,
+                        view_horizon_rank=lane_view.horizon_rank,
+                        strip_summaries=lane_view.strip_summaries,
+                        sort_mode=v_sort,
+                        pov_filter=v_pov,
+                        lane_prompt_prefix=spec.get("lane_prompt_prefix"),
+                    )
+                )
 
         elif full_count == 0:
             lanes = []
+
+        elif preset_clean == "editorial_critique":
+            # 3-lane critique over already-mounted bricks (zero redundant prefill!):
+            # 1. Continuity Auditor (story_time order, omniscient within policy)
+            # 2. POV Voice Coach (filtered to hot item's POV subset)
+            # 3. Blind First Reader (capped at hot item's rank, fail-closed, strip_summaries=True)
+            hot_brick = next((b for b in allowed if b.get("tier") == "T2"), ranked[0])
+            hot_rank = self.resolve_item_rank(
+                rel_posix=hot_brick.get("file") or hot_brick.get("source_file"),
+                entity=self.graph.get_entity(str(hot_brick["id"])),
+                content=hot_brick.get("content"),
+            )
+            if hot_rank is None:
+                known_ranks = [
+                    r for r in (
+                        self.resolve_item_rank(
+                            rel_posix=b.get("file") or b.get("source_file"),
+                            entity=self.graph.get_entity(str(b["id"])),
+                            content=b.get("content"),
+                        )
+                        for b in allowed
+                    )
+                    if r is not None
+                ]
+                hot_rank = max(known_ranks) if known_ranks else len(allowed)
+            hot_pov_raw = self._brick_meta_value(hot_brick, "pov")
+            hot_pov = str(hot_pov_raw).strip() if hot_pov_raw else None
+
+            # Lane 1: Continuity Auditor (story_time chronological order)
+            continuity_bricks = self._sort_bricks_by_mode(allowed, sort_mode="story_time")
+            lanes.append(
+                self._make_swarm_lane_spec(
+                    "continuity_story_time",
+                    "Continuity Auditor (Story-Time)",
+                    continuity_bricks,
+                    full_count,
+                    full_tokens,
+                    default_dpo,
+                    view_horizon_rank=None,
+                    strip_summaries=False,
+                    sort_mode="story_time",
+                    pov_filter=None,
+                    lane_prompt_prefix=(
+                        "You are the Continuity Auditor reviewing mounted documents in chronological story-time order. "
+                        "Check factual, timeline, and world-state consistency."
+                    ),
+                )
+            )
+
+            # Lane 2: POV Voice Coach (subset matching active hot POV)
+            if hot_pov:
+                pov_subset = [
+                    b for b in self._sort_bricks_by_mode(allowed, sort_mode="telling")
+                    if str(self._brick_meta_value(b, "pov") or "").strip().lower() == hot_pov.lower()
+                ]
+            else:
+                pov_subset = []
+            if not pov_subset:
+                pov_subset = _put_last(allowed, hot_brick["id"])
+            lanes.append(
+                self._make_swarm_lane_spec(
+                    "pov_voice_coach",
+                    f"POV Voice Coach ({hot_pov})" if hot_pov else "POV Voice Coach",
+                    pov_subset,
+                    full_count,
+                    full_tokens,
+                    default_dpo,
+                    view_horizon_rank=None,
+                    strip_summaries=False,
+                    sort_mode="telling",
+                    pov_filter=hot_pov,
+                    lane_prompt_prefix=(
+                        f"You are the POV Voice Coach focused exclusively on '{hot_pov or 'active'}' voice, interiority, and cadence."
+                    ),
+                )
+            )
+
+            # Lane 3: Blind First Reader (horizon_rank=hot_rank, fail-closed, strip_summaries=True)
+            blind_view = self.resolve_view(
+                CallerView(
+                    principal="agent",
+                    view_id="blind_first_reader",
+                    horizon_rank=hot_rank,
+                    strip_summaries=True,
+                )
+            )
+            blind_bricks = self._sort_bricks_by_mode(
+                self.filter_bricks_for_view(allowed, blind_view, include_auto_t0=False),
+                sort_mode="telling",
+            )
+            lanes.append(
+                self._make_swarm_lane_spec(
+                    "blind_first_reader",
+                    f"Blind First Reader (<= {blind_view.horizon_rank})",
+                    blind_bricks,
+                    full_count,
+                    full_tokens,
+                    default_dpo,
+                    view_horizon_rank=blind_view.horizon_rank,
+                    strip_summaries=True,
+                    sort_mode="telling",
+                    pov_filter=None,
+                    lane_prompt_prefix=(
+                        f"You are a blind first-time reader reading strictly up to position {blind_view.horizon_rank}. "
+                        "You have ZERO knowledge of later material or author synopses. React honestly to pacing, tension, and predictions."
+                    ),
+                )
+            )
 
         elif preset_clean == "full_plus_trim":
             # Phase A 4x4 Factorial Winner: v0_rank1_last, v1_rank2_last, v3_trim_top4
@@ -3909,6 +5357,8 @@ class StudioKernel:
             "lanes": lanes,
         }
 
+    plan_swarm = plan_swarm_views
+
     def run_swarm_fanout(
         self,
         prompt: str,
@@ -3916,7 +5366,7 @@ class StudioKernel:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         preset: str = "custom",
     ) -> dict[str, Any]:
-        """Run up to 4 KV View lanes concurrently with hard 64k max_tokens floor and PerfMonitor telemetry."""
+        """Run up to 4 KV View lanes concurrently with per-lane `CallerView` isolation and hard 64k max_tokens floor."""
         clean_prompt = str(prompt or "").strip()
         if not clean_prompt:
             raise ValueError("Swarm prompt must be non-empty")
@@ -3932,8 +5382,6 @@ class StudioKernel:
             raise RuntimeError(f"Backend ({self.adapter.name}) offline: {health.get('error', 'unreachable')}")
         model_id = str(health.get("model_id") or "qwen4")
 
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
         with self._lock:
             pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
             for vid, vb in self.vault_bricks.items():
@@ -3969,6 +5417,22 @@ class StudioKernel:
                 if spec.get("dpo_scale") is not None
                 else default_dpo
             )
+            v_hr = _coerce_int_rank(spec.get("view_horizon_rank"))
+            v_strip = bool(spec.get("strip_summaries", False))
+            v_sort = str(spec.get("sort_mode") or "default").strip().lower()
+            v_pov = str(spec.get("pov_filter") or "").strip() or None
+            lane_prefix = str(spec.get("lane_prompt_prefix") or "").strip()
+
+            # Build per-lane CallerView (zero global active_lens_id clobbering!)
+            lane_view = self.resolve_view(
+                CallerView(
+                    principal="agent",
+                    view_id=lid,
+                    horizon_rank=v_hr,
+                    strip_summaries=v_strip,
+                )
+            )
+
             raw_bids = [str(x).strip() for x in (spec.get("brick_ids") or []) if str(x).strip()]
             lane_bricks: list[dict[str, Any]] = []
             seen_ids: set[str] = set()
@@ -3978,26 +5442,36 @@ class StudioKernel:
                 b = pool_by_id.get(bid)
                 if b is None or b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
                     continue
-                if not self._is_brick_allowed_for_swarm(b, extra_deny):
+                if not self._is_brick_allowed_for_swarm(b, view=lane_view):
                     continue
+                if v_pov:
+                    bpov = str(self._brick_meta_value(b, "pov") or "").strip().lower()
+                    if bpov != v_pov.lower():
+                        continue
                 seen_ids.add(bid)
                 lane_bricks.append(copy.deepcopy(b))
+
+            if v_sort in ("story_time", "telling"):
+                lane_bricks = self._sort_bricks_by_mode(lane_bricks, sort_mode=v_sort)
 
             active_loop_prof = self.resolve_loop_detector_profile(lane_bricks)["active"]
             ckpt_id: Optional[str] = None
             compose_ms = 0.0
             mount_tokens = 0
             mount_pages = 0
+            lane_brick0_text = ""
 
             try:
                 if supports_kv_extract and lane_bricks:
                     mount_list: list[dict[str, Any]] = []
                     if len(lane_bricks) >= 2:
                         pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
-                        anchor_txt = self._build_domain_aware_brick0(pairs)
+                        anchor_txt = self._build_domain_aware_brick0(pairs, strip_summaries=lane_view.strip_summaries)
                         if anchor_txt:
+                            lane_brick0_text = anchor_txt
+                            t0_tag = f"h{lane_view.horizon_rank}_s{int(lane_view.strip_summaries)}"
                             mount_list.append({
-                                "id": f"t0_swarm_{lid}",
+                                "id": f"t0_swarm_{lid}_{t0_tag}_{_content_hash(anchor_txt)[:8]}",
                                 "title": f"Swarm Anchor ({lid})",
                                 "tier": "T0",
                                 "content": anchor_txt,
@@ -4045,7 +5519,8 @@ class StudioKernel:
 
                 file_pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
                 binder = build_rich_join_table(file_pairs, min_files=2) if len(file_pairs) >= 2 else ""
-                user_msg = f"\n{binder}\n### USER REQUEST\n{clean_prompt}"
+                framing = f"\n### VIEW FRAMING\n{lane_prefix}\n" if lane_prefix else ""
+                user_msg = f"\n{binder}{framing}\n### USER REQUEST\n{clean_prompt}"
                 messages = [{"role": "user", "content": user_msg}]
 
                 stream_req_id = f"{run_id}_{lid}"
@@ -4133,6 +5608,11 @@ class StudioKernel:
                     "loop_detector_profile": active_loop_prof,
                     "brick_ids": [b["id"] for b in lane_bricks],
                     "titles": [str(b.get("title") or b.get("file") or b["id"]) for b in lane_bricks],
+                    "view_horizon_rank": lane_view.horizon_rank,
+                    "strip_summaries": lane_view.strip_summaries,
+                    "sort_mode": v_sort,
+                    "pov_filter": v_pov,
+                    "brick0_text": lane_brick0_text,
                     "trimmed_count": int(spec.get("trimmed_count") or 0),
                     "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
                     "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
@@ -4158,6 +5638,10 @@ class StudioKernel:
                     "loop_detector_profile": active_loop_prof,
                     "brick_ids": [b["id"] for b in lane_bricks],
                     "titles": [str(b.get("title") or b.get("file") or b["id"]) for b in lane_bricks],
+                    "view_horizon_rank": lane_view.horizon_rank,
+                    "strip_summaries": lane_view.strip_summaries,
+                    "sort_mode": v_sort,
+                    "pov_filter": v_pov,
                     "trimmed_count": int(spec.get("trimmed_count") or 0),
                     "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
                     "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
@@ -4341,79 +5825,125 @@ class StudioKernel:
     # Hydrated State Snapshot
     # ------------------------------------------------------------------
 
-    def get_state(self, actor: str = "human") -> dict[str, Any]:
-        vis_graph = self.get_visible_graph(actor=actor)
+    def get_state(
+        self,
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        eff_view = self.resolve_view(view, actor=actor)
+        is_agent = eff_view.principal == "agent" or eff_view.horizon_rank is not None
+        vis_graph = self.get_visible_graph(view=eff_view)
+        vis_ids = set(vis_graph["entities"].keys())
         lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = lens.extra_deny_tags if lens else []
+        active_lens_pub = (
+            self._filter_lens_dict_for_view(lens.to_dict(), vis_ids, eff_view) if lens else None
+        )
 
         def _pub_brick(b: Mapping[str, Any], default_residency: str) -> dict[str, Any]:
             d = {k: v for k, v in b.items() if k != "content"}
-            d["chars"] = len(str(b.get("content") or ""))
+            txt = str(b.get("content") or "")
+            d["chars"] = len(txt)
+            d.setdefault("content_hash", _content_hash(txt))
             d.setdefault("residency", default_residency)
             return d
 
-        def _brick_allowed(b: Mapping[str, Any]) -> bool:
-            if b.get("tier") == "T0" and b.get("auto_generated"):
-                return True
-            rel_file = b.get("file") or b.get("source_file")
-            ent = self.graph.get_entity(str(b["id"])) or {
-                "id": str(b["id"]),
-                "uri": f"file://{rel_file}" if rel_file else "",
-                "tags": list(b.get("tags") or []),
-            }
-            return self.guardrails.is_entity_visible(ent, actor=actor, extra_deny_tags=extra_deny)
-
         with self._lock:
+            filtered_active = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=True)
+            filtered_vault = self.filter_bricks_for_view(list(self.vault_bricks.values()), eff_view, include_auto_t0=False)
             bricks_pub = [
                 _pub_brick(b, "VRAM_ACTIVE" if b["id"] in self.brick_page_map else "TEXT_ONLY")
-                for b in self.active_bricks
-                if _brick_allowed(b)
+                for b in filtered_active
             ]
             vault_pub = [
                 _pub_brick(b, "TEXT_ONLY")
-                for b in self.vault_bricks.values()
-                if _brick_allowed(b)
+                for b in filtered_vault
             ]
-            approvals_pub = [
-                {k: v for k, v in a.items() if k != "_event"}
-                for a in self.pending_approvals.values()
-                if a.get("status") == "pending"
-            ]
-            undo_pub = [{k: v for k, v in e.items() if k != "revert"} for e in self.undo_stack[-20:]]
+            approvals_pub = (
+                []
+                if is_agent
+                else [
+                    {k: v for k, v in a.items() if k != "_event"}
+                    for a in self.pending_approvals.values()
+                    if a.get("status") == "pending"
+                ]
+            )
+            undo_pub = [] if is_agent else [{k: v for k, v in e.items() if k != "revert"} for e in self.undo_stack[-20:]]
             webmcp_pub = list(self.webmcp_tools.values())
-            threads_pub = list(self.threads.values())
+
+            raw_threads = copy.deepcopy(list(self.threads.values()))
+            if is_agent:
+                threads_pub = []
+                for thr in raw_threads:
+                    if eff_view.horizon_rank is not None:
+                        th_h = _coerce_int_rank(thr.get("horizon_rank"))
+                        if th_h is None or th_h > eff_view.horizon_rank:
+                            continue
+                    for turn in thr.get("turns") or []:
+                        rcpt = turn.get("receipt")
+                        if isinstance(rcpt, dict) and isinstance(rcpt.get("mounted_bricks"), list):
+                            rcpt["mounted_bricks"] = [bid for bid in rcpt["mounted_bricks"] if bid in vis_ids]
+                    threads_pub.append(thr)
+                active_tid = (
+                    self.active_thread_id
+                    if any(t["id"] == self.active_thread_id for t in threads_pub)
+                    else (threads_pub[0]["id"] if threads_pub else None)
+                )
+            else:
+                threads_pub = raw_threads
+                active_tid = self.active_thread_id
+
             bus_rev = self.bus_revision
+            raw_last_mount = copy.deepcopy(self.last_mount_info)
+            if is_agent:
+                last_mount_pub = {
+                    "bus_revision": bus_rev,
+                    "checkpoint_id": None,
+                    "compose_ms": 0.0,
+                    "total_tokens": sum(int(b.get("tokens") or 0) for b in bricks_pub),
+                    "total_pages": sum(int(b.get("pages") or 0) for b in bricks_pub),
+                    "inline_count": sum(1 for b in bricks_pub if b.get("residency") == "TEXT_ONLY" and b.get("tier") != "T0"),
+                    "synced_at": None,
+                }
+            else:
+                last_mount_pub = raw_last_mount
+
+            pub_brick_ids = {b["id"] for b in bricks_pub}
+            page_map_pub = {k: v for k, v in self.brick_page_map.items() if k in pub_brick_ids}
+            tombstones_pub = [] if is_agent else list(self.t3_tombstones[-10:])
+            swarm_pub = None if is_agent else (copy.deepcopy(self.last_swarm_run) if self.last_swarm_run else None)
 
         adapter_health = self.adapter.health()
         gm = adapter_health.get("gpu_metrics") if isinstance(adapter_health.get("gpu_metrics"), dict) else None
         state: dict[str, Any] = {
             "workspace": str(self.workspace_root),
             "workspace_name": self.workspace_root.name,
+            "principal": eff_view.principal,
+            "horizonRank": eff_view.horizon_rank,
             "busRevision": bus_rev,
             "adapter": adapter_health,
             "runtimeParams": self.get_runtime_params(),
             "skinId": self.active_skin_id,
             "skins": self.discover_skins(),
-            "activeLens": lens.to_dict() if lens else None,
+            "activeLens": active_lens_pub,
             "lenses": vis_graph["lenses"],
-            "snapshots": self.list_snapshots(actor=actor),
+            "snapshots": self.list_snapshots(actor=eff_view.principal, view=eff_view),
             "entities": vis_graph["entities"],
             "edges": vis_graph["edges"],
             "activeBricks": bricks_pub,
             "vaultBricks": vault_pub,
-            "brickPageMap": {k: v for k, v in self.brick_page_map.items() if any(b["id"] == k for b in bricks_pub)},
-            "lastMount": self.last_mount_info,
+            "brickPageMap": page_map_pub,
+            "lastMount": last_mount_pub,
             "vramMap": self.adapter.vram_map(),
             "perfSummary": self.perf.summary(engine_metrics=gm),
             "threads": threads_pub,
-            "activeThreadId": self.active_thread_id,
+            "activeThreadId": active_tid,
             "webmcpTools": webmcp_pub,
             "pendingApprovals": approvals_pub,
             "undoStack": undo_pub,
-            "t3Tombstones": list(self.t3_tombstones[-10:]),
-            "lastSwarmRun": copy.deepcopy(self.last_swarm_run) if self.last_swarm_run else None,
+            "t3Tombstones": tombstones_pub,
+            "lastSwarmRun": swarm_pub,
         }
-        if actor != "agent":
+        if not is_agent:
             state["guardrailsSummary"] = self.guardrails.get_summary()
             state["recentAudit"] = self.guardrails.recent_audit(limit=25)
         return state

@@ -78,17 +78,25 @@ class CodeDomainIndexer:
             },
         }
 
-    def build_anchor_lines(self, rel_path: str, content: str, max_lines: int = 16) -> list[str]:
+    def build_anchor_lines(
+        self,
+        rel_path: str,
+        content: str,
+        max_lines: int = 16,
+        strip_summaries: bool = False,
+    ) -> list[str]:
         classes, funcs, imports = parse_file_ast(content, file_id=rel_path)
         out = [f"## {rel_path}"]
         if imports:
             out.append("  imports: " + "; ".join(imports[:6]))
         for cname, cdoc, meths in classes[:6]:
-            out.append(f"  class {cname}" + (f" # {cdoc}" if cdoc else ""))
+            doc_str = f" # {cdoc}" if (cdoc and not strip_summaries) else ""
+            out.append(f"  class {cname}{doc_str}")
             for m in meths[:4]:
                 out.append(f"    - def {m}")
         for fsig, fdoc in funcs[:8]:
-            out.append(f"  - def {fsig}" + (f" # {fdoc}" if fdoc else ""))
+            doc_str = f" # {fdoc}" if (fdoc and not strip_summaries) else ""
+            out.append(f"  - def {fsig}{doc_str}")
         return out[:max_lines]
 
 
@@ -160,7 +168,20 @@ class MarkdownProseIndexer:
             "word_count": words,
             "headings": headings[:24],
         }
-        for k in ("pov", "characters", "location", "synopsis", "status", "chapter", "act"):
+        for k in (
+            "pov",
+            "characters",
+            "location",
+            "synopsis",
+            "status",
+            "chapter",
+            "act",
+            "order_rank",
+            "revealed_at_rank",
+            "rank",
+            "sequence",
+            "story_time",
+        ):
             if k in fm:
                 meta[k] = fm[k]
         return {
@@ -171,8 +192,16 @@ class MarkdownProseIndexer:
             "meta": meta,
         }
 
-    def build_anchor_lines(self, rel_path: str, content: str, max_lines: int = 16) -> list[str]:
-        """Preserve Markdown `#` headings & frontmatter metadata in Brick-0 (never strip `#`!)."""
+    def build_anchor_lines(
+        self,
+        rel_path: str,
+        content: str,
+        max_lines: int = 16,
+        strip_summaries: bool = False,
+    ) -> list[str]:
+        """Preserve Markdown `#` headings & frontmatter metadata in Brick-0 (never strip `#`!).
+        When `strip_summaries=True` (capped / blind views), omits `Synopsis:` / `Summary:` lines.
+        """
         idx = self.index_document(rel_path, content)
         fm = idx["frontmatter"]
         out = [f"## {rel_path}"]
@@ -182,7 +211,7 @@ class MarkdownProseIndexer:
         if fm.get("characters"):
             chars = fm["characters"]
             meta_bits.append("Characters: " + (", ".join(chars) if isinstance(chars, list) else str(chars)))
-        if fm.get("synopsis"):
+        if not strip_summaries and fm.get("synopsis"):
             meta_bits.append(f"Synopsis: {fm['synopsis']}")
         if meta_bits:
             out.append("  " + " | ".join(meta_bits))
@@ -220,8 +249,18 @@ class IndexerRegistry:
     def index_document(self, rel_path: str, content: str) -> dict[str, Any]:
         return self.pick(rel_path).index_document(rel_path, content)
 
-    def build_anchor_lines(self, rel_path: str, content: str, max_lines: int = 16) -> list[str]:
-        return self.pick(rel_path).build_anchor_lines(rel_path, content, max_lines=max_lines)
+    def build_anchor_lines(
+        self,
+        rel_path: str,
+        content: str,
+        max_lines: int = 16,
+        strip_summaries: bool = False,
+    ) -> list[str]:
+        idx = self.pick(rel_path)
+        try:
+            return idx.build_anchor_lines(rel_path, content, max_lines=max_lines, strip_summaries=strip_summaries)  # type: ignore[call-arg]
+        except TypeError:
+            return idx.build_anchor_lines(rel_path, content, max_lines=max_lines)
 
 
 # ---------------------------------------------------------------------------
@@ -714,9 +753,14 @@ class StudioGraph:
                     changed = False
                     if indexed:
                         ent.meta.update(indexed.get("meta") or {})
-                        for tg in indexed.get("tags") or []:
+                        indexed_tags = list(indexed.get("tags") or [])
+                        for tg in indexed_tags:
                             if tg not in ent.tags:
                                 ent.tags.append(tg)
+                        # If frontmatter was edited to remove spoiler_locked, reflect that on entity tags
+                        # (Layer 1 Guardrails remains sole deny authority)
+                        if indexed.get("indexer") == "markdown_prose" and "spoiler_locked" not in indexed_tags:
+                            ent.tags = [t for t in ent.tags if t != "spoiler_locked"]
                         ent.updated_at = round(time.time(), 3)
                         changed = True
                     if self._sync_derived_file_edges_locked(changed_eid=ent.id if indexed else None):
@@ -790,23 +834,79 @@ class StudioGraph:
         parent_id: str,
         ordered_child_ids: Sequence[str],
         rel: str = "contains",
+        visible_ids: Optional[Iterable[str]] = None,
     ) -> dict[str, Any]:
-        """Atomically reorder `contains(order)` edges under `parent_id` and persist to `.kvstudio/graph.json`."""
+        """Atomically reorder `contains(order)` edges under `parent_id` and persist to `.kvstudio/graph.json`.
+
+        When `visible_ids` is provided (capped / agent view), splices ONLY the reordered visible
+        children back into the exact index slots previously occupied by visible children, leaving
+        every hidden/denied child pinned at its exact original slot and returning ONLY visible IDs.
+        """
         pid = str(parent_id or "").strip()
         if not pid:
             raise ValueError("parent_id is required")
+
+        vis_set: Optional[set[str]] = (
+            {str(v).strip() for v in visible_ids if str(v).strip()}
+            if visible_ids is not None
+            else None
+        )
+
         cleaned_order: list[str] = []
         seen: set[str] = set()
         for raw_cid in ordered_child_ids:
             cid = str(raw_cid or "").strip()
-            if cid and cid not in seen:
-                cleaned_order.append(cid)
-                seen.add(cid)
+            if not cid or cid in seen:
+                continue
+            if vis_set is not None and cid not in vis_set:
+                continue
+            cleaned_order.append(cid)
+            seen.add(cid)
 
         with self._lock:
             previous_edges = [e.to_dict() for e in self.edges if e.from_id == pid and e.rel == rel]
             previous_order = self.get_ordered_children(pid, rel=rel)
-            # Keep any existing children not explicitly listed appended in their prior relative order
+
+            if vis_set is not None:
+                vis_indices = [i for i, cid in enumerate(previous_order) if cid in vis_set]
+                prev_visible_order = [previous_order[i] for i in vis_indices]
+                # Preserve any visible children not explicitly listed in their prior relative order
+                for old_cid in prev_visible_order:
+                    if old_cid not in seen:
+                        cleaned_order.append(old_cid)
+                        seen.add(old_cid)
+
+                merged_order = list(previous_order)
+                for slot_idx, new_cid in zip(vis_indices, cleaned_order):
+                    merged_order[slot_idx] = new_cid
+                if len(cleaned_order) > len(vis_indices):
+                    merged_order.extend(cleaned_order[len(vis_indices) :])
+
+                other_edges = [e for e in self.edges if not (e.from_id == pid and e.rel == rel)]
+                new_edges = [
+                    Edge(from_id=pid, to_id=cid, rel=rel, order=idx)
+                    for idx, cid in enumerate(merged_order, start=1)
+                ]
+                self.edges = other_edges + new_edges
+                if self.auto_persist:
+                    self.save_graph()
+
+                # Return ONLY visible IDs & contiguously numbered visible edges (never leak hidden IDs!)
+                visible_new_edges = [
+                    {"from": pid, "to": cid, "rel": rel, "order": idx}
+                    for idx, cid in enumerate(cleaned_order, start=1)
+                ]
+                return {
+                    "ok": True,
+                    "parent_id": pid,
+                    "rel": rel,
+                    "previous_order": prev_visible_order,
+                    "previous_edges": previous_edges,
+                    "ordered_child_ids": cleaned_order,
+                    "edges": visible_new_edges,
+                }
+
+            # Uncapped reorder: keep any existing children not explicitly listed appended in prior relative order
             for old_cid in previous_order:
                 if old_cid not in seen:
                     cleaned_order.append(old_cid)

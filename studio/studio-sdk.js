@@ -20,11 +20,11 @@ if (typeof window !== "undefined" && "__STUDIO_HUMAN_TOKEN__" in window) {
 
 async function apiFetch(url, { method = "GET", body = undefined, privileged = false } = {}) {
   const headers = {};
+  if (_humanToken) {
+    headers["X-Studio-Human-Token"] = _humanToken;
+  }
   if (method !== "GET" || privileged) {
     headers["Content-Type"] = "application/json";
-    if (_humanToken) {
-      headers["X-Studio-Human-Token"] = _humanToken;
-    }
   }
   const resp = await fetch(url, {
     method,
@@ -156,7 +156,10 @@ export function createStudioSDK() {
 
   function connectEvents() {
     if (evtSource) return;
-    evtSource = new EventSource("/api/studio/events");
+    const sseUrl = _humanToken
+      ? `/api/studio/events?token=${encodeURIComponent(_humanToken)}`
+      : "/api/studio/events";
+    evtSource = new EventSource(sseUrl);
     const watched = [
       "connected",
       "state_sync",
@@ -238,6 +241,48 @@ export function createStudioSDK() {
             content,
             auto_mount_hot: opts.autoMountHot !== false,
             expected_revision: opts.expectedRevision ?? null,
+            expected_hash: opts.expectedHash ?? null,
+          },
+        }),
+      commit: (edits, opts = {}) =>
+        apiFetch("/api/studio/files/commit", {
+          method: "POST",
+          body: {
+            edits,
+            auto_mount_hot: Boolean(opts.autoMountHot),
+          },
+        }),
+    },
+
+    comments: {
+      list: (path = null, opts = {}) => {
+        const params = new URLSearchParams();
+        if (path) params.set("path", path);
+        if (opts.includeResolved === false) params.set("include_resolved", "0");
+        const q = params.toString();
+        return apiFetch(q ? `/api/studio/comments?${q}` : "/api/studio/comments");
+      },
+      add: ({ path, text, startLine = null, endLine = null, quote = "", category = "author", author = null } = {}) =>
+        apiFetch("/api/studio/comments", {
+          method: "POST",
+          body: {
+            path,
+            text,
+            start_line: startLine,
+            end_line: endLine,
+            quote,
+            category,
+            author,
+          },
+        }),
+      resolve: (commentId, { resolved = true, delete: del = false, path = null } = {}) =>
+        apiFetch("/api/studio/comments/resolve", {
+          method: "POST",
+          body: {
+            comment_id: commentId,
+            resolved: Boolean(resolved),
+            delete: Boolean(del),
+            path,
           },
         }),
     },
@@ -407,6 +452,16 @@ export function createStudioSDK() {
     },
 
     chat: {
+      createThread: ({ title = null, horizonRank = null, stripSummaries = null, select = true } = {}) =>
+        apiFetch("/api/studio/threads", {
+          method: "POST",
+          body: {
+            title,
+            horizon_rank: horizonRank,
+            strip_summaries: stripSummaries,
+            select: Boolean(select),
+          },
+        }),
       fork: (threadId = null, title = null) =>
         apiFetch("/api/studio/threads/fork", { method: "POST", body: { thread_id: threadId, title } }),
       renameThread: (threadId, title) =>
