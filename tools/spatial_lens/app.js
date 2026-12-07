@@ -410,7 +410,7 @@ const TUTORIAL_CLASSES = [
       },
       {
         step: 'LAB 1 · STEP 4 / 4',
-        title: 'Run 100% Real GPU 0 Proof: Old Append-Only vs. New KVLink Swap',
+        title: 'Run A/B Benchmark: Append-Only vs. KVLink Mid-Bus Swap',
         text: 'Finally, run POST /api/compare_live on live Blackwell GPU 0! Arm A sends Mice + Squirrels + Raccoons + "forget squirrels, talk about rabbits" as one classic append-only tape, while Arm B runs real /v1/kv/evict + mid-bus Rabbits splice. When you click Finish Lab or Close, every wildlife brick unloads cleanly from GPU 0 & your workspace!',
         concept: 'Old Way keeps all 9 squirrel pages stuck forever (and leaks them!). New KVLink drops all 9 squirrel pages cleanly with 0 ghosts.',
         spotlight: '#btn-run-compare',
@@ -659,7 +659,7 @@ class KVWorkspaceStore {
     this.concurrency = 1;
     this.h20History = [];
     this.cues = [
-      { t: '00:00.00', ev: 'boot', detail: 'Connecting to live Helios :8010 on Blackwell GPU 0 (100% real, 0 mocks)' },
+      { t: '00:00.00', ev: 'boot', detail: 'Connecting to Helios :8010 on GPU 0' },
     ];
     this.eventSeq = 1;
     this.startWall = performance.now();
@@ -1344,7 +1344,7 @@ class KVWorkspaceStore {
       const slotNote = act !== undefined && free !== undefined ? ` · GPU 0 load: ${act}/${act + free} slots` : '';
       if (stEl) {
         stEl.className = 'compare-status running';
-        stEl.innerHTML = `⏳ Running 100% REAL comparison on Blackwell GPU 0 (${elapsed}s${slotNote}): Arm A (Old Append-Only: Mice+Squirrels+Raccoons+Rabbits) → Arm B (KVLink Evict Squirrels + Splice Rabbits In-Place)…`;
+        stEl.innerHTML = `⏳ Running live A/B comparison on GPU 0 (${elapsed}s${slotNote}): Arm A (Old Append-Only: Mice+Squirrels+Raccoons+Rabbits) → Arm B (KVLink Evict Squirrels + Splice Rabbits In-Place)…`;
       }
     }, 300);
 
@@ -3486,7 +3486,7 @@ function closeModals() {
 }
 
 /* ============================================================================
- * 7. DRAGGABLE FLOATING WINDOWS + 100% REAL OLD-VS-NEW + REAL TUTORIAL ENGINE
+ * 7. DRAGGABLE FLOATING WINDOWS + SIDE-BY-SIDE BENCHMARK + TUTORIAL ENGINE
  * ========================================================================== */
 
 function makeDraggable(panelEl, handleEl) {
@@ -3575,7 +3575,7 @@ function renderContrastModal() {
   if (stEl && !store.compareRunning) {
     stEl.className = 'compare-status ok';
     const swapTxt = res.replaced_with ? ` & spliced <b>${escapeHtml(res.replaced_with)}</b> into its middle slot` : '';
-    stEl.innerHTML = `✓ <b>100% REAL GPU 0 PROOF COMPLETED</b> on <code>${escapeHtml(res.model_id)}</code> — Old Way kept <b>${o.squirrel_pages_stuck} squirrel 64-tok pages stuck</b> (${o.prompt_tokens}t total); KVLink evicted <b>${n.evicted_gpu_bricks} GPU brick</b> (−${n.pages_dropped} squirrel pg)${swapTxt} in <b>${n.compose_ms} ms</b>!`;
+    stEl.innerHTML = `✓ <b>A/B Benchmark Completed</b> on <code>${escapeHtml(res.model_id)}</code> — Old Way kept <b>${o.squirrel_pages_stuck} squirrel 64-tok pages stuck</b> (${o.prompt_tokens}t total); KVLink evicted <b>${n.evicted_gpu_bricks} GPU brick</b> (−${n.pages_dropped} squirrel pg)${swapTxt} in <b>${n.compose_ms} ms</b>!`;
   }
 
   const oldCleanPg = Math.max(0, o.kv_pages - o.squirrel_pages_stuck);
@@ -3653,7 +3653,7 @@ function showTutorialCatalog() {
   document.getElementById('dir-catalog-view').style.display = 'block';
   document.getElementById('dir-step-view').style.display = 'none';
   document.getElementById('btn-show-catalog').classList.add('active');
-  document.getElementById('dir-active-class-label').textContent = '100% Real GPU 0 Labs';
+  document.getElementById('dir-active-class-label').textContent = 'Interactive Labs';
 
   const grid = document.getElementById('class-grid');
   grid.innerHTML = TUTORIAL_CLASSES.map((c) => `

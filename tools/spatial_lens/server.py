@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KVLink Spatial Lens — 100% REAL Helios GPU Bridge (Zero Mocks, Zero Simulated Numbers)
+KVLink Spatial Lens — Live Helios GPU Bridge
 
 Every operation runs directly against live Helios (`http://127.0.0.1:8010`) on Blackwell GPU 0:
   - GET  /api/health          : Live Helios model ID + real Prometheus GPU gauges
@@ -527,7 +527,7 @@ def run_live_old_vs_new_comparison(
     question: str,
     replacement_brick: dict | None = None,
 ) -> dict:
-    """100% REAL GPU 0 side-by-side comparison:
+    """Live GPU 0 side-by-side A/B comparison:
     - OLD WAY: Monolithic append-only chat transcript containing Mice/Project + Squirrels + Raccoons
       + 'Forget squirrels!' (+ optional Rabbits appended at the end).
     - NEW WAY: KVLink mounts [...before, Squirrels, ...after] -> runs real POST /v1/kv/evict('squirrels')
@@ -808,7 +808,7 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": f"Unknown API endpoint: {path}"})
 
     def handle_real_fanout(self, body: dict) -> None:
-        """100% REAL concurrent shared-VRAM parallel requests on Helios GPU 0."""
+        """Concurrent shared-VRAM parallel requests on Helios GPU 0."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
