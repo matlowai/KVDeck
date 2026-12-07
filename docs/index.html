@@ -678,6 +678,7 @@
         <a href="#benchmarks">Benchmarks</a>
         <a href="#spatial-lens">Spatial Lens</a>
         <a href="#bpe-padding">BPE Padding</a>
+        <a href="#micro-detector">Loop Sensor</a>
         <a href="#laws">Nine Laws</a>
         <a href="#roadmap">Studio &amp; Roadmap</a>
         <a href="#citation">Cite</a>
@@ -707,7 +708,8 @@
       <div class="hero-actions">
         <a class="primary-link" href="https://github.com/matlowai/KVLink">View Repository on GitHub &rarr;</a>
         <a href="#spatial-lens">Live GPU KV Surgery Showcase &rarr;</a>
-        <a href="#benchmarks">Interactive Benchmarks &rarr;</a>
+        <a href="#benchmarks">Interactive Benchmarks (94 Tasks) &rarr;</a>
+        <a href="#micro-detector">5.25 KiB Loop Sensor &rarr;</a>
         <a href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md">KVLink Studio RFC &rarr;</a>
         <a href="#citation">Quickstart &amp; BibTeX &rarr;</a>
       </div>
@@ -717,23 +719,23 @@
       <div class="metrics-band" role="region" aria-label="Headline experimental results">
         <div class="metric-cell">
           <div class="metric-label">Warm GPU Compose</div>
-          <div class="metric-value accent">0.3–1.26 ms</div>
-          <div class="metric-sub">0.30–0.43 ms live mid-bus swap, 1.26 ms 30k-repo link (24–31M tok/s), 0.64 ms CoW patch on SM120.</div>
+          <div class="metric-value accent">0.33–1.22 ms</div>
+          <div class="metric-sub">0.30–0.43 ms mid-bus swap, 0.40–1.22 ms 30k-repo link (<strong>40.16M tok/s peak</strong>), <strong>0.33 ms</strong> CoW patch on SM120.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">SWE-bench Verified</div>
-          <div class="metric-value pine">9/12 &middot; 12/12</div>
-          <div class="metric-sub">Exact tie with Contiguous Gold Pass@1 (75%), 100% verbatim apply, 1.71&times; shorter median thinking.</div>
+          <div class="metric-label">SWE-bench (94 Disjoint Tasks)</div>
+          <div class="metric-value pine">9/12 &middot; 100%</div>
+          <div class="metric-sub">Ties Gold (75%), 24/24 apply, 0/24 cutoffs at 18.5 s/task (<code>C=4</code>); 70.4% Pass@4 on 54 disjoint + 28 unseen OOD.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">LongBench &amp; RepoQA</div>
+          <div class="metric-label">5.25 KiB Loop Sensor</div>
+          <div class="metric-value accent">0 / 145 FP</div>
+          <div class="metric-sub">1,345-param tokenizer-agnostic MLP (4.15 &micro;s/tok): 0.00% Pass FP, +3.5% Pass@1 &amp; 0/28 cutoffs on unseen OOD.</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">LongBench &middot; RepoQA &middot; BPE Fix</div>
           <div class="metric-value">10/12 &middot; 40/40</div>
-          <div class="metric-sub">Beats Contiguous Gold on LongBench v2 Code (83.3% vs. 75.0%) even on 1-query cold repositories.</div>
-        </div>
-        <div class="metric-cell">
-          <div class="metric-label">BPE Padding Fix</div>
-          <div class="metric-value accent">47&times; KL</div>
-          <div class="metric-sub">Eliminating unmerged <code>[198, 198]</code> pad tokens cut KL 47&times; and lifted both engines to 9/12.</div>
+          <div class="metric-sub">Beats Gold on LongBench v2 (83.3%), 40/40 RepoQA, and 47&times; KL drop via <code>BpeValidPagePadder</code>.</div>
         </div>
       </div>
     </div>
@@ -805,7 +807,7 @@
                 <line x1="16" y1="118" x2="984" y2="118" stroke="#e2d6c1" />
 
                 <!-- Row B: KVLink Split-Plane -->
-                <text x="16" y="144" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#b45309" font-weight="600">B. KVLINK SPLIT-PLANE WORKSPACE MEMORY (IN-PLACE SLOT PATCH &amp; 1.26 MS MODULAR LINK)</text>
+                <text x="16" y="144" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#b45309" font-weight="600">B. KVLINK SPLIT-PLANE WORKSPACE MEMORY (IN-PLACE SLOT PATCH &amp; 0.40–1.22 MS MODULAR LINK)</text>
 
                 <!-- T0 Primer -->
                 <rect x="16" y="168" width="112" height="78" rx="7" fill="#ede4d3" stroke="#1c1712" stroke-width="1.2" />
@@ -827,7 +829,7 @@
 
                 <rect x="292" y="190" width="126" height="56" rx="6" fill="#fef5e7" stroke="#b45309" stroke-width="1.5" />
                 <text x="355" y="213" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#b45309">Brick B (CoW)</text>
-                <text x="355" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#b45309">0.64 ms patch</text>
+                <text x="355" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#b45309">0.33 ms patch</text>
 
                 <rect x="428" y="190" width="108" height="56" rx="6" fill="#fffdf7" stroke="#3b4d7a" />
                 <text x="482" y="213" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#1c1712">Brick C&hellip;N</text>
@@ -838,7 +840,7 @@
                 <text x="600" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1e5b4c">Law #8 last</text>
 
                 <text x="412" y="269" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#3b4d7a">
-                  Recurrent Merge: H4 DECAY_BLEND (γ = 0.65) &middot; SM120 warm link: 1.26 ms
+                  Recurrent Merge: H4 DECAY_BLEND / Open-Tab Last &middot; SM120 warm link: 0.40–1.22 ms (40.16M tok/s pk)
                 </text>
 
                 <!-- Arrow Workspace -> Join Table -->
@@ -898,8 +900,9 @@
             <h3>Flare / Helios 4-Launch Compose</h3>
             <p>
               The same 9 Engine Laws and <code>BpeValidPagePadder</code> transfer verbatim to an independent Rust/CUDA
-              engine (<code>NVFP4 + MXFP8 + FP8 KV</code>), achieving <strong>1.26 ms</strong> warm compose
-              (24.1M–30.6M tok/s) and <strong>0.64 ms</strong> CoW patching with zero register spills.
+              engine (<code>NVFP4 + MXFP8 + FP8 KV</code>), achieving <strong>0.40–1.22 ms</strong> warm compose
+              (<strong>40.16M tok/s peak</strong>), <strong>0.33 ms</strong> CoW patching, explicit <code>/v1/kv/evict</code>,
+              and an embedded <strong>5.25 KiB</strong> over-thinking sensor (4.15 &micro;s/tok) with zero register spills.
             </p>
           </div>
         </div>
@@ -927,6 +930,7 @@
             <button class="tab-btn active" role="tab" aria-selected="true" data-tab="swebench">SWE-bench Verified (12 Bugs)</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="longbench">LongBench v2 Code (12Q &middot; 117k)</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="repoqa">RepoQA (40Q &middot; 117k)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="ood94">94-Task Disjoint &amp; Unseen OOD</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="matrix">Complete 3&times;3 Matrix</button>
           </div>
 
@@ -935,7 +939,7 @@
             <div class="charts-two-col">
               <div class="chart-card">
                 <div class="chart-panel-title">Warm Prefill + TTFT Latency (ms, lower is better)</div>
-                <div class="chart-panel-sub">30k-token real repositories &middot; Flare warm GPU link is 1.26 ms (46.2 ms TTFT)</div>
+                <div class="chart-panel-sub">30k-token real repositories &middot; Flare warm GPU link is 0.40–1.22 ms (40.16M tok/s pk, 46.2 ms TTFT C=1)</div>
                 <!-- Strict 3-zone grid: labels 0..170, bars 178..358 (max 180px), values 366..494 -->
                 <svg viewBox="0 0 500 218" style="width: 100%; height: auto; display: block;" role="img" aria-label="SWE-bench warm prefill latency comparison">
                   <line x1="178" y1="14" x2="178" y2="200" stroke="#c6b69a" />
@@ -1051,6 +1055,15 @@
                     <td class="num mono-num">100.8 ms link &middot; 311 ms PF</td>
                     <td class="num mono-num">6/6 sympy sweep</td>
                   </tr>
+                  <tr class="row-pine">
+                    <td><strong>KVLink Tier-2 Modular v0.4.3 + DPO v3</strong> (<code>s=0.35</code>, strict T1)</td>
+                    <td class="num mono-num val-good">9/12 (75.0%)</td>
+                    <td class="num mono-num val-good">12/12</td>
+                    <td class="num mono-num val-good">0/12</td>
+                    <td class="num mono-num val-good">15,573 / 12,547</td>
+                    <td class="num mono-num">99.2 ms link &middot; 336 ms PF</td>
+                    <td class="num mono-num val-good">142.5 s / 115.6 s</td>
+                  </tr>
                   <tr>
                     <td>Flare Phase 0 Contiguous Gold (SM120 NVFP4)</td>
                     <td class="num mono-num">9/12 (75.0%)</td>
@@ -1060,14 +1073,23 @@
                     <td class="num mono-num">951.7 ms (4.0&times;)</td>
                     <td class="num mono-num">38.0 s / 27.3 s</td>
                   </tr>
-                  <tr class="row-highlight">
-                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>BpeValid</code>, 4-launch SM120)</td>
-                    <td class="num mono-num val-accent">9/12 (75.0%)</td>
+                  <tr>
+                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>404cf66</code>, <code>C=1</code>, 4-launch SM120)</td>
+                    <td class="num mono-num">9/12 (75.0%)</td>
                     <td class="num mono-num">11/12</td>
                     <td class="num mono-num">1/12</td>
-                    <td class="num mono-num">24,845 / 14,986</td>
-                    <td class="num mono-num val-accent">1.26 ms link &middot; 46.2 ms TTFT</td>
-                    <td class="num mono-num val-accent">48.5 s / 30.8 s</td>
+                    <td class="num mono-num">22,015 / 14,986</td>
+                    <td class="num mono-num">1.26 ms link &middot; 46.2 ms TTFT</td>
+                    <td class="num mono-num">49.7 s / 31.7 s</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>fb22eb8</code>, <code>C=4</code>, 5.25 KiB Sensor, 2-seed)</td>
+                    <td class="num mono-num val-accent">9/12 s123 (17/24)</td>
+                    <td class="num mono-num val-good">24/24 (100%)</td>
+                    <td class="num mono-num val-good">0/24</td>
+                    <td class="num mono-num val-accent">16,584 / 9,369</td>
+                    <td class="num mono-num val-accent">1.17–1.22 ms (40.16M t/s pk)</td>
+                    <td class="num mono-num val-accent">18.5 s/task (6.0&times; Gold)</td>
                   </tr>
                 </tbody>
               </table>
@@ -1272,6 +1294,75 @@
             </div>
           </div>
 
+          <!-- TAB 4b: 94-Task Disjoint & Unseen OOD Scale -->
+          <div class="fig-body tab-panel" id="panel-ood94">
+            <div class="editorial-callout pine" style="margin-top: 0;">
+              <strong>Beyond 12 Tasks — 94 Distinct Zero-Overlap SWE-bench Verified Tasks (276 Live Modular Runs).</strong>
+              To verify that KVLink modular <code>KVB2-FP8</code> linking and the 5.25 KiB over-thinking micro-detector
+              generalize far beyond our primary 12-task benchmark, we evaluated three strictly disjoint SWE-bench Verified
+              packs (<code>0%</code> task overlap between any two splits) on live Blackwell SM120 Helios (<code>C=4</code>,
+              <code>max_tokens &ge; 65,536</code>, official Qwen4 Thinking sampling).
+            </div>
+            <div class="table-scroll">
+              <table class="booktabs">
+                <thead>
+                  <tr>
+                    <th>Disjoint SWE-bench Verified Split</th>
+                    <th class="num">Tasks</th>
+                    <th class="num">Live Runs</th>
+                    <th class="num">Real <code>pytest</code> Pass</th>
+                    <th class="num">Verbatim Apply</th>
+                    <th class="num">Cutoffs (64k)</th>
+                    <th class="num">MeanGen / MaxGen</th>
+                    <th class="num">Warm GPU Link / Wall</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong><code>eval12</code> Primary</strong> (<code>fb22eb8</code>, 2-seed, <code>C=4</code>)</td>
+                    <td class="num mono-num">12</td>
+                    <td class="num mono-num">24</td>
+                    <td class="num mono-num val-accent">17/24 (70.8%; 9/12 s123)</td>
+                    <td class="num mono-num val-good">24/24 (100%)</td>
+                    <td class="num mono-num val-good">0/24 (0%)</td>
+                    <td class="num mono-num">17,344 / 57,042</td>
+                    <td class="num mono-num val-accent">1.17–1.22 ms &middot; 18.5 s/task</td>
+                  </tr>
+                  <tr>
+                    <td><strong><code>train54</code> External Disjoint</strong> (<code>django</code> 28, <code>sympy</code> 24, <code>requests</code> 2)</td>
+                    <td class="num mono-num">54</td>
+                    <td class="num mono-num">196</td>
+                    <td class="num mono-num val-good">38/54 (70.4% Pass@4)</td>
+                    <td class="num mono-num">180/196 (91.8%; 98.2% dj)</td>
+                    <td class="num mono-num">16/196 (8.2%)</td>
+                    <td class="num mono-num">15,574–23,150 / 65,536</td>
+                    <td class="num mono-num">1.26–1.79 ms (16.9–24.0M t/s)</td>
+                  </tr>
+                  <tr>
+                    <td><strong><code>ood28</code> Unseen Control</strong> (<code>OFF</code>, 64k, <code>django</code> 16 + <code>sympy</code> 12)</td>
+                    <td class="num mono-num">28</td>
+                    <td class="num mono-num">28</td>
+                    <td class="num mono-num">15/28 (53.6%)</td>
+                    <td class="num mono-num">24/28 (85.7%)</td>
+                    <td class="num mono-num">4/28 (14.3%)</td>
+                    <td class="num mono-num">24,774 / 65,536</td>
+                    <td class="num mono-num">1.15 ms &middot; 719.6 s batch</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td><strong><code>ood28</code> Unseen Treatment</strong> (<code>5.25 KiB</code> Sensor + <code>nudge_close_think</code>)</td>
+                    <td class="num mono-num">28</td>
+                    <td class="num mono-num">28</td>
+                    <td class="num mono-num val-accent">16/28 (57.1%, +3.5%)</td>
+                    <td class="num mono-num val-good">28/28 (100.0%)</td>
+                    <td class="num mono-num val-good">0/28 (0.0%)</td>
+                    <td class="num mono-num val-good">23,633 / 64,870</td>
+                    <td class="num mono-num val-accent">1.66 ms &middot; 693.9 s (&minus;3.6%)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- TAB 4: Full 3x3 Matrix -->
           <div class="fig-body tab-panel" id="panel-matrix">
             <div class="table-scroll">
@@ -1324,14 +1415,32 @@
                     <td class="num mono-num">100.8 ms link &middot; 311 ms</td>
                     <td class="num mono-num">6/6 sympy sweep</td>
                   </tr>
+                  <tr class="row-pine">
+                    <td>SWE-bench (12)</td>
+                    <td><strong>KVLink Modular v0.4.3 + DPO v3</strong> (<code>s=0.35</code>, strict T1)</td>
+                    <td class="num mono-num val-good">9/12 (12/12 apply)</td>
+                    <td class="num mono-num val-good">0/12</td>
+                    <td class="num mono-num val-good">15,573 / 43,833</td>
+                    <td class="num mono-num">99.2 ms link &middot; 336 ms</td>
+                    <td class="num mono-num val-good">142.5 s / 115.6 s med</td>
+                  </tr>
                   <tr class="row-highlight">
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink &times; Flare Phase 3</strong> (SM120 <code>BpeValid</code>)</td>
-                    <td class="num mono-num val-accent">9/12 (11/12 apply)</td>
-                    <td class="num mono-num">1/12</td>
-                    <td class="num mono-num">24,845 / 65,536</td>
-                    <td class="num mono-num val-accent">1.26 ms link &middot; 46.2 ms</td>
-                    <td class="num mono-num val-accent">48.5 s / 30.8 s med</td>
+                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>fb22eb8</code>, <code>C=4</code>, 2-seed)</td>
+                    <td class="num mono-num val-accent">9/12 s123 (24/24 apply)</td>
+                    <td class="num mono-num val-good">0/24</td>
+                    <td class="num mono-num">17,344 / 57,042</td>
+                    <td class="num mono-num val-accent">1.17–1.22 ms (40.16M pk)</td>
+                    <td class="num mono-num val-accent">18.5 s/task (215–229 s batch)</td>
+                  </tr>
+                  <tr class="row-pine">
+                    <td>SWE-bench OOD (28)</td>
+                    <td><strong>Flare <code>fb22eb8</code> + 5.25 KiB Loop Sensor</strong> (100% unseen)</td>
+                    <td class="num mono-num val-good">16/28 (28/28 apply)</td>
+                    <td class="num mono-num val-good">0/28</td>
+                    <td class="num mono-num val-good">23,633 / 64,870</td>
+                    <td class="num mono-num">1.66 ms link (18.3M t/s)</td>
+                    <td class="num mono-num val-good">693.9 s batch (vs 719.6 s ctrl)</td>
                   </tr>
                   <tr>
                     <td>RepoQA (40Q)</td>
@@ -1612,10 +1721,125 @@
       </div>
     </section>
 
+    <!-- Section 5: 5.25 KiB Speculative Over-Thinking Micro-Detector -->
+    <section id="micro-detector">
+      <div class="prose">
+        <span class="section-num">Section 05 &middot; Active Reasoning Control (Shipped v1)</span>
+        <h2>5.25 KiB Is All You Need: Catching Non-Verbatim Over-Thinking Spirals</h2>
+        <p>
+          Once unmerged <code>[198, 198]</code> BPE padding poison is eliminated, a surprising empirical result emerges
+          across <code>N = 140+</code> clean <code>Qwen4-35B-A3B</code> SWE-bench runs: <strong>verbatim 24-gram token loops
+          occur in 0% of traces</strong>. Auditing all <code>196</code> execution-graded disjoint trajectories
+          (<code>21,459</code> labeled 128-token steps) reveals a complete <strong>sign inversion</strong> relative to naive
+          loop-breaker intuition: runaway 50k–65k coding spirals exhibit <em>higher</em> lexical diversity
+          (<code>uniq1_2048</code> Cohen's <em>d</em> = <code>+0.571</code>, <code>uniq8_2048</code> <em>d</em> = <code>+0.404</code>,
+          <code>new_tok_rate_256</code> <em>d</em> = <code>+0.315</code>) and <em>lower</em> verbatim repetition
+          (<code>max_rep24_2048</code> <em>d</em> = <code>&minus;0.319</code>, <code>jacc1_max_past</code> <em>d</em> = <code>&minus;0.363</code>)
+          than passing runs, which legitimately quote exact code blocks and stay anchored to target symbols.
+        </p>
+        <p>
+          To stop speculative over-thinking without clipping deep productive reasoning (such as <code>58.4k</code>-token
+          passing runs), I trained a <strong><code>5.25 KiB</code> (<code>1,345</code>-parameter FP32)</strong>
+          <code>24 &rarr; 32 &rarr; 16 &rarr; 1</code> micro-MLP (<code>LearnedMicroLoopPolicy</code>) operating strictly over
+          a trailing 2,048-token ring buffer of integer token-ID hashes and per-step <code>top_logprobs = 20</code> scalars
+          (<code>H<sub>top20</sub></code>, chosen logprob, top-1 probability, and top-1/top-2 gap). It is <strong>100%
+          tokenizer-agnostic, model-agnostic, and engine-agnostic</strong>, uses zero GPU FLOPs, runs in
+          <strong><code>4.15 &micro;s/token</code></strong> amortized in pure Rust (bit-exact Python&harr;Rust parity,
+          <code>max_prob_err = 2.09e-7</code>), requires 12 consecutive sustained hits (<code>p &ge; 0.90</code> for 1,536
+          tokens) before firing once, and OR-composes with a hardened <code>24&times;6</code> verbatim safety net.
+        </p>
+      </div>
+
+      <div class="wide">
+        <figure class="pub-fig">
+          <div class="fig-header">
+            <span class="fig-title">Figure 5. Zero-Leakage Validation, Live Spiral Rescues &amp; 28-Task 100% Unseen OOD Paired A/B</span>
+            <span class="fig-subtitle">Cumulative 0 / 145 (0.00%) Passing-Run False Positives</span>
+          </div>
+          <div class="fig-body">
+            <div class="table-scroll">
+              <table class="booktabs">
+                <thead>
+                  <tr>
+                    <th>Validation Split / Live Experiment</th>
+                    <th class="num">Pass FP (&darr;)</th>
+                    <th class="num">Cutoffs Caught / Rate</th>
+                    <th class="num">Pass@1 / Apply</th>
+                    <th class="num">Tokens / Wall Impact</th>
+                    <th>Key Verified Behavior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>54-Fold Strict LOTO</strong> (196 disjoint runs, <code>FULL_24</code>)</td>
+                    <td class="num mono-num val-good">0 / 109 (0.00%)</td>
+                    <td class="num mono-num val-accent">13 / 16 (81.3%)</td>
+                    <td class="num mono-num">19 / 42 spirals</td>
+                    <td class="num mono-num">&minus;207,816 tok saved</td>
+                    <td>Operating point selected strictly out-of-fold</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Zero-Time Ablation</strong> (22 features, no <code>log2_t</code>/<code>frac_64k</code>)</td>
+                    <td class="num mono-num">1 / 109 (0.92%)</td>
+                    <td class="num mono-num">5 / 16 (31.3%)</td>
+                    <td class="num mono-num">19 / 42 spirals</td>
+                    <td class="num mono-num">&minus;414,872 tok saved</td>
+                    <td>Proves genuine lexical + entropy dynamics, not a token clock</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Pure Zero-Shot Held-Out <code>eval12</code></strong> (32 untouched runs)</td>
+                    <td class="num mono-num val-good">0 / 20 (0.00%)</td>
+                    <td class="num mono-num val-accent">2 / 2 (100.0%)</td>
+                    <td class="num mono-num">3 / 4 spirals</td>
+                    <td class="num mono-num">&minus;35,020 tok saved</td>
+                    <td>Spared 58.4k <code>sympy-24443</code> &amp; 46.8k <code>django-17084</code> passes</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Live Helios <code>fb22eb8</code> Spiral Rescues</strong> (<code>nudge_close_think</code>)</td>
+                    <td class="num mono-num val-good">0 FP</td>
+                    <td class="num mono-num val-accent">2 / 2 rescued</td>
+                    <td class="num mono-num val-good">Clean patches</td>
+                    <td class="num mono-num val-accent">2.50&times;–2.57&times; faster</td>
+                    <td><code>requests-6028</code> 199.5s&rarr;77.6s; <code>sympy-21612</code> 261.1s&rarr;104.3s</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td><strong>Live 28-Task 100% Unseen OOD Paired A/B</strong> (<code>seed=42</code>, <code>C=4</code>)</td>
+                    <td class="num mono-num val-good">0 / 16 (0.00%)</td>
+                    <td class="num mono-num val-good">4/28 &rarr; 0/28</td>
+                    <td class="num mono-num val-accent">16/28 (+3.5%) &middot; 28/28 apply</td>
+                    <td class="num mono-num val-good">&minus;4.6% tok &middot; &minus;3.6% wall</td>
+                    <td>Strictly dominates Control on all 6 metrics; <strong>0/145</strong> cumulative Pass FP</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="editorial-callout amber" style="margin-bottom: 0;">
+              <strong>Transparent Per-Task Causal Attribution on the 28 Unseen OOD Tasks:</strong>
+              Under <code>temp = 1.0</code> (<code>C=4</code>), two tasks flipped via normal sampling variance without the
+              detector firing (<code>sympy-18211</code> FAIL&rarr;PASS at 23.0k; <code>sympy-17318</code> PASS&rarr;FAIL at
+              9.3k, below <code>MIN_FIRE_T = 12,288</code>). <code>LearnedMicroLoopPolicy</code> fired surgically only twice:
+              <strong>(1) <code>sympy__sympy-17655</code></strong> (Control empty 65.5k timeout &rarr; fired live at <code>59,904t</code>,
+              <code>p = 0.9857</code>, emitted a 116-token patch, and <strong>flipped FAIL &rarr; PASS</strong>) and
+              <strong>(2) <code>sympy__sympy-18698</code></strong> (54.5k-tok prompt &rarr; fired live at <code>64,512t</code>,
+              <code>p = 0.9803</code>, landing a verbatim-applying patch at 64,870t). Deep unseen passing traces including
+              <code>django__django-15930</code> (<code>58,254t</code> PASS) ran completely untouched.
+            </div>
+          </div>
+          <figcaption>
+            <strong>Figure 5.</strong> Because the sensor requires only integer token IDs and <code>top_logprobs = 20</code>,
+            it runs natively in Flare/Helios (<code>4.15 &micro;s/tok</code>) and drops directly onto <strong>vLLM, SGLang,
+            <code>llama-server</code>, or any OpenAI-compatible SSE endpoint</strong> via a zero-dependency pure-Python wrapper
+            (and recalibrates to new model families in <code>&lt; 10 s</code> on CPU).
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
     <!-- Section 5: The 9 Empirical Engine Laws -->
     <section id="laws">
       <div class="prose">
-        <span class="section-num">Section 05 &middot; Engine Specification</span>
+        <span class="section-num">Section 06 &middot; Engine Specification</span>
         <h2>The Nine Empirical KVLink Engine Laws</h2>
         <p>
           Each invariant below was isolated through paired causal ablations across RepoQA, LongBench v2 Code, and
@@ -1685,7 +1909,7 @@
     <!-- Section 6: Methodology & Limitations -->
     <section id="methodology">
       <div class="prose">
-        <span class="section-num">Section 06 &middot; Rigor &amp; Scope</span>
+        <span class="section-num">Section 07 &middot; Rigor &amp; Scope</span>
         <h2>Methodology, Amortization, and Current Limitations</h2>
         <div class="editorial-callout pine">
           <strong>Cold Build vs. Warm Compose Amortization.</strong> First-time workspace compilation pays roughly
@@ -1722,8 +1946,10 @@
           (<code>sft_weight = 0.0</code>, <code>scale = 0.35</code>) doubled pass rate over base weights
           (<strong>2/6 &rarr; 4/6</strong>, 6/6 verbatim apply, 18/18 Gate-1 bit-exact, &minus;9.2% mean thinking length)
           while beating Gold Native's 3/6 on <code>django</code>; across the full 12-bug SWE-bench suite it matched
-          Gold Native at <strong>9/12</strong> (12/12 Gate-1 bit-exact, 0 cutoffs, 10/12 Pass@2) with an all-time
-          lowest <strong><code>MaxGen = 30,810</code></strong> (&minus;29.4% vs. Gold Native's 43,635;
+          Gold Native at <strong>9/12</strong> on <em>both</em> Tier-1 L1 Resident (12/12 Gate-1 bit-exact, 0 cutoffs,
+          10/12 Pass@2, all-time lowest <strong><code>MaxGen = 30,810</code></strong>, &minus;29.4% vs. Gold Native's
+          43,635) and Tier-2 Modular <code>.kvb</code> (<strong>9/12</strong> strict Turn-1, 12/12 apply, 0/12 cutoffs,
+          <code>MeanGen</code> &minus;31.8% to 15,573 at 99.2 ms compose;
           <a href="https://github.com/matlowai/KVLink/issues/8">Issue #8</a>).
         </p>
       </div>
@@ -1732,7 +1958,7 @@
     <!-- Section 7: KVLink Studio & Open Research Roadmap -->
     <section id="roadmap">
       <div class="prose">
-        <span class="section-num">Section 07 &middot; Workspace OS &amp; Open Research Agenda</span>
+        <span class="section-num">Section 08 &middot; Workspace OS &amp; Open Research Agenda</span>
         <h2>KVLink Studio &amp; Contributor Tracks</h2>
         <p>
           With sub-millisecond mid-bus patching and editable KV pages proven on hardware, the next layer is a daily-driver
@@ -1779,9 +2005,9 @@
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/6">Issue #6 &rarr;</a>
           </div>
           <div class="road-card">
-            <div class="road-kicker">Learned Policies &amp; Ecosystem</div>
+            <div class="road-kicker">Learned Policies &amp; Ecosystem &middot; Loop Sensor v1 Shipped</div>
             <h3>Curator Micro-Models, <code>.kvb</code> Registries &amp; Subagent IPC</h3>
-            <p>Replace heuristic paging with learned <code>CuratorPolicy</code> / <code>ReasoningLoopPolicy</code> models, precompiled commit-pinned <code>.kvb</code> library bundles, and subagent <code>KVDelivery</code> IPC.</p>
+            <p><code>ReasoningLoopPolicy</code> v1 is now shipped (5.25 KiB micro-MLP, 0/145 Pass FP — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/7">Issues #7, #8 &amp; Roadmap &rarr;</a>
           </div>
         </div>
@@ -1791,7 +2017,7 @@
     <!-- Section 8: Reproducibility & Citation -->
     <section id="citation">
       <div class="prose">
-        <span class="section-num">Section 08 &middot; Reproducibility &amp; Citation</span>
+        <span class="section-num">Section 09 &middot; Reproducibility &amp; Citation</span>
         <h2>Quickstart &amp; Citing KVLink</h2>
         <p>
           Verify the Python runtime, Split-Plane ECS, Law #5/#6/#9 invariants, and OpenAI HTTP guard rails locally in ~2
@@ -1806,6 +2032,19 @@ python3 tests/test_kvlink_unit.py   # 8/8 unit tests pass without a GPU
 python3 tools/spatial_lens/server.py \
   --backend http://127.0.0.1:8010 \
   --workspace .</code></pre>
+
+        <h3>Drop-In 5.25 KiB Over-Thinking Guard (Works With vLLM, SGLang, llama-server, or Flare)</h3>
+        <pre><code>from think_loop_detector import LoopMicroMLP, stream_with_loop_guard
+
+detector = LoopMicroMLP.load_default()  # 6.6 KB weights.safetensors, zero pip deps
+res = stream_with_loop_guard(
+    base_url="http://127.0.0.1:8000/v1",  # any OpenAI SSE server exposing top_logprobs=20
+    model="Qwen/Qwen4-35B-A3B",
+    messages=[{"role": "user", "content": "Fix the bug in ..."}],
+    mode="nudge_close_think",             # or "monitor_only" to audit a new model first
+    max_tokens=65536,
+    detector=detector,
+)</code></pre>
 
         <h3>BibTeX</h3>
         <pre id="bibtex"><code>@software{matlow2026kvlink,

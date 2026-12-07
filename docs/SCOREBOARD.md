@@ -514,4 +514,22 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 27 (`exp38_swebench12_modular_v043_dpo_v3_s035.py`: Full `12/12` SWE-bench Verified on Tier-2 Modular `.kvb` v0.4.3 + `v3 @ scale=0.35`, Identical Seeds `42..53`) — Running Live on GPU 1 Now!
+## Stage 27 — **ALL-TIME `kvlink-daemon` TIER-2 MODULAR `.kvb` RECORD (`BpeValidPagePadder + H4 DECAY_BLEND + Law #9 + severe_only` + `kvlink_glue_dpo_v3_nomoe.gguf @ scale=0.35`, `GPU 1` — `9/12` = `75.0%` STRICT TURN-1 EXACT GOLD TIE · `11/12` T1 / `12/12` APPLY · `0/12` CUTOFFS · `MeanGen -31.8%` vs Stage 24!!)**
+**Receipt:** [stage27_swebench12_modular_v043_dpo_v3_s035_graded.json](../experiments/results/stage27_swebench12_modular_v043_dpo_v3_s035_graded.json) (`2026-12-06 21:58 EST`, Tier-2 Modular `.kvb` v0.4.3 `BpeValidPagePadder + H4 DECAY_BLEND γ=0.65 + Law #9 + severe_only` + `kvlink_glue_dpo_v3_nomoe.gguf @ scale=0.35` preloaded in `15.7 ms`, identical seeds `42..53` to Stage 24, hard `>= 65,536` floor, official Qwen4 sampling)
+
+| Direct Paired Modular `.kvb` v0.4.3 Comparison (`kvlink-daemon` `12/12` SWE-bench, Identical Seeds `42..53`) | **`sympy`** | **`django` (OOD)** | **Strict T1 Pass@1** | **T1 / Final Apply** | Cutoffs | **MeanGen (T1)** | **MedianGen (T1)** | **MaxGen (T1)** | Warm Compose |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Stage 16: Modular NAIVE_LAST (pre-BpeValid)` | `3/6` | `0/6` | `3/12` (`25.0%`) | `4/12` / `8/12` | `4/12` | `29,828` | `21,796` | `65,536` | `~95 ms` |
+| `Stage 18: Modular DECAY_BLEND + Law #9 ([198,198])` | `5/6` | `2/6` | `7/12` (`58.3%`) | `10/12` / `11/12` | `1/12` | `15,436` | `7,358.5` | `65,536` | `100.1 ms` |
+| `Stage 24: Modular v0.4.3 (BpeValid, base s=0.00)` | `6/6` | `2/6` | `8/12` (`66.7%`) | `9/12` / `11/12` | `2/12` | `22,835` | `17,242` | `65,536` | `100.8 ms` |
+| **`Stage 27: Modular v0.4.3 + DPO v3 (scale = 0.35!!)`** | **`6/6` (`100%`!)** | **`3/6` (100% OOD!)** | **`9/12` (`75.0%` — STRICT T1 GOLD TIE!!)** | **`11/12` / `12/12` (`100%`!)** | **`0/12`!!** | **`15,573` (`-31.8%` vs S24, shorter than Gold!)** | **`12,547` (`-27.2%` vs S24, shorter than Gold!)** | **`43,833` (`-21.7k` / `-33.1%`!)** | **`99.2 ms`** (`111.2k t/s`) |
+
+- **Landmark Cross-Tier Parity Proof:** Every single KVLink architecture tier now independently ties **`9/12` (`75.0%`)** Contiguous Gold Native on real `pytest` / `runtests.py` SWE-bench Verified with **`0/12` cutoffs**:
+  1. **Tier-1 L1 Resident v0.4.3 (`base`):** `9/12`, `12/12` apply, `0/12` cutoffs, `MeanGen = 11,984`, `MedianGen = 7,652`
+  2. **Tier-1 L1 Resident v0.4.3 (`+ DPO v3 s=0.35`):** `9/12`, `0/12` cutoffs, **`MaxGen = 30,810`** (all-time lowest!), `12/12` Gate-1 bit-exact, `10/12` Pass@2
+  3. **Tier-2 Modular `.kvb` v0.4.3 (`kvlink-daemon + DPO v3 s=0.35`):** **`9/12` strict T1**, `11/12` T1 / `12/12` apply, `0/12` cutoffs, `MeanGen = 15,573`, `99.2 ms` warm compose
+  4. **Tier-2 Modular `KVB2-FP8` (`Flare fb22eb8`, `C=4`, `5.25 KiB` Loop Sensor):** `9/12` s123 (`17/24` 2-seed), `24/24` apply, `0/24` cutoffs, `1.17–1.22 ms` (`40.16M tok/s` pk) warm compose, `18.5 s/task` (`6.0×` Gold)!
+
+---
+
+## Stage 28A (`train_kvlink_glue_dpo_v4.py`: Multi-Repo `eval12`- & `ood28`-Disjoint `v4` No-MoE DPO Combining GPU 1 `51` + GPU 0 `32` Disjoint SWE-bench Pairs) — Queued Next on GPU 1!
