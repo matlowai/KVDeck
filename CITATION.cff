@@ -3,8 +3,9 @@ title: "KVLink: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Mod
 message: "If you use KVLink, KVBricks (.kvb / KVB2-FP8), the 9 Engine Laws, or the BPE-valid page/slack padding finding in your research or inference engine, please cite this repository."
 type: software
 authors:
-  - alias: "matlowai"
+  - family-names: "Matlow"
     given-names: "Dylan"
+    alias: "matlowai"
 repository-code: "https://github.com/matlowai/KVLink"
 url: "https://matlowai.github.io/KVLink/"
 license:

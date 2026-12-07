@@ -188,8 +188,8 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 If you use KVLink, KVBricks (`.kvb` / `KVB2-FP8`), the 9 Empirical Engine Laws, or the `BpeValidPagePadder` findings in your work, please cite:
 
 ```bibtex
-@software{matlowai2026kvlink,
-  author       = {Dylan (matlowai)},
+@software{matlow2026kvlink,
+  author       = {Dylan Matlow},
   title        = {{KVLink: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs}},
   year         = {2026},
   version      = {0.4.3},
