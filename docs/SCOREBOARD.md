@@ -467,4 +467,19 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 24 (`exp35`: Full `12/12` SWE-bench on Tier-2 Modular `.kvb` v0.4.3 With `BpeValidPagePadder` + `H4 DECAY_BLEND` + Law #9) — Running Live on GPU 1 Now!
+## Stage 24 — Tier-2 Modular `.kvb` v0.4.3 (`BpeValidPagePadder` + `H4 DECAY_BLEND` + Law #9 + `severe_only`, `GPU 1` — **`8/12` = `66.7%` NEW `kvlink-daemon` STRICT TURN-1 MODULAR RECORD · `6/6` `sympy` CLEAN SWEEP · Live `severe_only` Rescue on `django-17087`!**)
+**Receipt:** [stage24_swebench12_modular_v043_bpe_valid_graded.json](../experiments/results/stage24_swebench12_modular_v043_bpe_valid_graded.json) (`2026-12-06 19:18 EST`, `kvlink-daemon` v0.4.3 Modular `.kvb` + `BpeValidPagePadder` + `H4 DECAY_BLEND γ=0.65` + Law #9 Balanced Brick-0 + `severe_only` loop-breaker, hard `>= 65,536` floor, official Qwen4 sampling, `n_ctx = 196,608`)
+
+| Direct Modular `.kvb` Progression (`kvlink-daemon` `12/12` SWE-bench) | **`sympy` (`6`)** | **`django` (`6`)** | **Strict T1 Pass@1** | **Pass w/ `edit_file` Retry** | **T1 / Final Apply** | Cutoffs (T1) | **Mean / Med Gen (T1)** | **Warm Compose / Total PF** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Stage 16: Modular NAIVE_LAST (pre-BpeValid)` | `3/6` | `0/6` | `3/12` (`25.0%`) | `4/12` (`33.3%`) | `4/12` / `8/12` | `4/12` | `29,828` / `21,796` | `~95 ms` |
+| `Stage 18: Modular DECAY_BLEND + Law #9 ([198,198])` | `5/6` | `2/6` | `7/12` (`58.3%`) | `8/12` (`66.7%`) | `10/12` / `11/12` | `1/12` | `15,436` / `7,358.5` | `100.1 ms` / `305.4 ms` |
+| **`Stage 24: Modular v0.4.3 (BpeValid + severe_only)`** | **`6/6` (`100%`!)** | **`2/6`** | **`8/12` (`66.7%` NEW STRICT T1 RECORD!)** | **`8/12` (`66.7%`)** | `9/12` / **`11/12`** | `2/12` | `22,835` / `17,242` | **`100.8 ms`** / **`311.0 ms`** (`115.4k tok/s`) |
+
+- **Key Takeaways & Ugly-Twin Audit:**
+  - **Clean `6/6` (`100%`) strict Turn-1 `sympy` sweep** and **new `kvlink-daemon` strict Turn-1 Modular record (`8/12 = 66.7%`, up from `3/12 → 7/12 → 8/12`)**, with `django-17087` rescued live by `severe_only` (`lb=1 → applied_sr:1 → PASS=1` at `15,968t`) and `django-17029` passing strict Turn-1 in `4,297t` (`71.4 ms` warm compose).
+  - **Honest Ugly-Twin failure audit:** `django-17084` (`1F naive_last`) and `django-16950` hit `65,536t` cutoffs on T1 (then applied cleanly on T2 retry without passing), `django-16938` applied on T1 (`22,333t`, `lb=1`) without passing, and `django-16901` hit a single-line `search_mismatch:django/db/models/sql/where.py` at `18,515t` (confirming why long-horizon `v3` DPO calibration targeting `15k–65k` doubt spirals is the highest-leverage next step!).
+
+---
+
+## Stage 25A (`train_kvlink_glue_dpo_v3.py`: Clean Grounded Zero-Splice `v3` No-MoE DPO, `51` Zero-`django` Pairs, `sft_weight=0.0`, `MAX_SEQ_LEN=16384`) — Running Live on GPU 1 Now!
