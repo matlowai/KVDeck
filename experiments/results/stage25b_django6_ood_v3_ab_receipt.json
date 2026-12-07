@@ -1,0 +1,254 @@
+{
+  "benchmark": "stage25b_django6_ood_v3_ab",
+  "timestamp": "2026-12-06T20:55:12-0500",
+  "lora_gguf": "/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v3_nomoe.gguf",
+  "pad_mode": "bpe_valid",
+  "zero_django_leakage": true,
+  "zero_synthetic_splicing": true,
+  "grounded_source_in_prompt": true,
+  "gate1_bit_exact_all": true,
+  "summary": {
+    "base_v043": {
+      "n": 6,
+      "applied": "5/6",
+      "pass_at_1": "2/6",
+      "cutoffs": 0,
+      "gate1_bit_exact_all": true,
+      "mean_gen": 19603.0,
+      "median_gen": 16993.5,
+      "max_gen": 44822,
+      "mean_ttft_ms": 214.4,
+      "total_wall_s": 1125.2
+    },
+    "glue_dpo_v3_s035": {
+      "n": 6,
+      "applied": "6/6",
+      "pass_at_1": "4/6",
+      "cutoffs": 0,
+      "gate1_bit_exact_all": true,
+      "mean_gen": 17798.7,
+      "median_gen": 15402.0,
+      "max_gen": 40981,
+      "mean_ttft_ms": 280.5,
+      "total_wall_s": 1156.5
+    },
+    "glue_dpo_v3_s060": {
+      "n": 6,
+      "applied": "4/6",
+      "pass_at_1": "1/6",
+      "cutoffs": 0,
+      "gate1_bit_exact_all": true,
+      "mean_gen": 16315.8,
+      "median_gen": 12418.5,
+      "max_gen": 32355,
+      "mean_ttft_ms": 210.2,
+      "total_wall_s": 1007.5
+    }
+  },
+  "arms": {
+    "base_v043": [
+      {
+        "task_id": "django__django-17087",
+        "ttft_ms": 250.0,
+        "gen_tokens": 13883,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 132.2
+      },
+      {
+        "task_id": "django__django-17084",
+        "ttft_ms": 103.1,
+        "gen_tokens": 23760,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 228.6
+      },
+      {
+        "task_id": "django__django-17029",
+        "ttft_ms": 145.3,
+        "gen_tokens": 1166,
+        "cutoff": false,
+        "applied": false,
+        "reason": "search_mismatch:django/apps/registry.py",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 9.7
+      },
+      {
+        "task_id": "django__django-16950",
+        "ttft_ms": 208.3,
+        "gen_tokens": 44822,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 460.5
+      },
+      {
+        "task_id": "django__django-16938",
+        "ttft_ms": 346.4,
+        "gen_tokens": 18593,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 156.9
+      },
+      {
+        "task_id": "django__django-16901",
+        "ttft_ms": 233.1,
+        "gen_tokens": 15394,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 137.3
+      }
+    ],
+    "glue_dpo_v3_s035": [
+      {
+        "task_id": "django__django-17087",
+        "ttft_ms": 637.7,
+        "gen_tokens": 16752,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 187.2
+      },
+      {
+        "task_id": "django__django-17084",
+        "ttft_ms": 111.7,
+        "gen_tokens": 24818,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 271.6
+      },
+      {
+        "task_id": "django__django-17029",
+        "ttft_ms": 152.2,
+        "gen_tokens": 1181,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 11.6
+      },
+      {
+        "task_id": "django__django-16950",
+        "ttft_ms": 212.5,
+        "gen_tokens": 40981,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 463.4
+      },
+      {
+        "task_id": "django__django-16938",
+        "ttft_ms": 334.0,
+        "gen_tokens": 14052,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 135.0
+      },
+      {
+        "task_id": "django__django-16901",
+        "ttft_ms": 234.7,
+        "gen_tokens": 9008,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 87.7
+      }
+    ],
+    "glue_dpo_v3_s060": [
+      {
+        "task_id": "django__django-17087",
+        "ttft_ms": 224.3,
+        "gen_tokens": 4178,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": true,
+        "gate1_bit_exact": true,
+        "wall_s": 46.0
+      },
+      {
+        "task_id": "django__django-17084",
+        "ttft_ms": 95.3,
+        "gen_tokens": 32355,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 335.0
+      },
+      {
+        "task_id": "django__django-17029",
+        "ttft_ms": 140.5,
+        "gen_tokens": 5712,
+        "cutoff": false,
+        "applied": false,
+        "reason": "search_mismatch:django/apps/registry.py",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 57.0
+      },
+      {
+        "task_id": "django__django-16950",
+        "ttft_ms": 212.7,
+        "gen_tokens": 30813,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:1",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 325.2
+      },
+      {
+        "task_id": "django__django-16938",
+        "ttft_ms": 361.2,
+        "gen_tokens": 14157,
+        "cutoff": false,
+        "applied": false,
+        "reason": "search_mismatch:django/core/serializers/python.py",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 137.3
+      },
+      {
+        "task_id": "django__django-16901",
+        "ttft_ms": 227.4,
+        "gen_tokens": 10680,
+        "cutoff": false,
+        "applied": true,
+        "reason": "applied_sr:2",
+        "passed": false,
+        "gate1_bit_exact": true,
+        "wall_s": 107.0
+      }
+    ]
+  }
+}
