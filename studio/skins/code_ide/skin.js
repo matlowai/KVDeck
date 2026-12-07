@@ -267,7 +267,7 @@ export async function mount(sdk, container, ctx) {
           <div class="ide-toolbar-right">
             <button id="ide-btn-mount-hot" class="btn btn-xs btn-emerald" title="Mount as Hot T2 on GPU">🔥 Hot T2</button>
             <button id="ide-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV">✂ Excise Selection</button>
-            <button id="ide-btn-preview" class="btn btn-xs" title="Preview HTML or Markdown">◉ Preview</button>
+            <button id="ide-btn-wrap" class="btn btn-xs" title="Toggle line soft-wrap">↩ Wrap</button>
             <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)">💾 Save (Ctrl+S)</button>
           </div>
         </div>
@@ -470,6 +470,9 @@ export async function mount(sdk, container, ctx) {
         await sdk.kv.promoteHot(data.path, true);
         await sdk.refreshState();
       }
+      const isProseFile = /\.(md|markdown|mdx|txt)$/i.test(data.path || "");
+      textarea.classList.toggle("soft-wrap", isProseFile);
+      container.querySelector("#ide-btn-wrap")?.classList.toggle("btn-accent", isProseFile);
       updateEditorHeader(sdk.getState());
       renderGutter();
       if (activeTab === "preview") refreshPreview();
@@ -1521,10 +1524,9 @@ export async function mount(sdk, container, ctx) {
     await sdk.kv.promoteHot(currentFile.path, true);
     await sdk.refreshState();
   });
-  container.querySelector("#ide-btn-preview").addEventListener("click", () => {
-    customPreviewHtml = null;
-    sdk.ui.openTab("preview");
-    refreshPreview();
+  container.querySelector("#ide-btn-wrap")?.addEventListener("click", (ev) => {
+    const wrapped = textarea.classList.toggle("soft-wrap");
+    ev.target.classList.toggle("btn-accent", wrapped);
   });
 
   container.querySelector("#preview-btn-file").addEventListener("click", () => {
@@ -1711,6 +1713,9 @@ export async function mount(sdk, container, ctx) {
   });
 
   renderGutter();
+  if (ctx?.activeFilePath) {
+    openFile(ctx.activeFilePath);
+  }
 
   return {
     unmount() {

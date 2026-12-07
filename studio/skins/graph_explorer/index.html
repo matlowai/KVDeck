@@ -587,8 +587,6 @@
         <span class="stat-pill" id="stat-mounted">0 mounted</span>
       </div>
       <div class="header-right">
-        <button class="btn btn-xs" id="btn-tab-canvas" data-local-tab="canvas">🕸 Canvas</button>
-        <button class="btn btn-xs" id="btn-tab-matrix" data-local-tab="matrix">🔗 Edges &amp; Hubs</button>
         <button class="btn btn-xs" id="btn-refresh" title="Reload guardrail-filtered graph">↻ Refresh</button>
       </div>
     </div>
@@ -727,8 +725,8 @@
         activeTab = tabId === "matrix" ? "matrix" : "canvas";
         $("panel-canvas").classList.toggle("active", activeTab === "canvas");
         $("panel-matrix").classList.toggle("active", activeTab === "matrix");
-        $("btn-tab-canvas").classList.toggle("active", activeTab === "canvas");
-        $("btn-tab-matrix").classList.toggle("active", activeTab === "matrix");
+        $("btn-tab-canvas")?.classList.toggle("active", activeTab === "canvas");
+        $("btn-tab-matrix")?.classList.toggle("active", activeTab === "matrix");
       }
 
       function rpc(method, params = {}) {
@@ -1113,7 +1111,7 @@
             const dim = hasSelection && !isNeighbor;
             const color = tierColorVar(n.tier);
             const r = Math.min(20, 13 + Math.min(n.degree, 6) * 1.1);
-            const shortLabel = n.title.length > 18 ? n.title.slice(0, 16) + "…" : n.title;
+            const shortLabel = n.title.length > 20 ? `${n.title.slice(0, 9)}…${n.title.slice(-9)}` : n.title;
             return `
               <g class="graph-node ${dim ? "dimmed" : ""}" data-node-id="${esc(n.id)}" transform="translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})">
                 ${
@@ -1540,8 +1538,8 @@
       }
 
       // Wire UI controls
-      $("btn-tab-canvas").addEventListener("click", () => setActiveTab("canvas"));
-      $("btn-tab-matrix").addEventListener("click", () => setActiveTab("matrix"));
+      $("btn-tab-canvas")?.addEventListener("click", () => setActiveTab("canvas"));
+      $("btn-tab-matrix")?.addEventListener("click", () => setActiveTab("matrix"));
       $("btn-refresh").addEventListener("click", () => refreshGraph({ resetView: true }));
 
       $("flt-all").addEventListener("click", () => {

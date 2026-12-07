@@ -451,6 +451,7 @@
 .scriv-scene-crop-divider {
   width: 100%;
   max-width: 780px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -481,6 +482,7 @@
 .scriv-scriv-card {
   width: 100%;
   max-width: 780px;
+  flex-shrink: 0;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1180,6 +1182,8 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1224,16 +1228,31 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 11px 12px;
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
+.scriv-lore-card .scriv-chip-row {
+  min-width: 0;
+}
+.scriv-lore-card .scriv-pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  vertical-align: middle;
+}
 
 .scriv-lore-card-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
+}
+.scriv-lore-card-top .scriv-pill {
+  flex-shrink: 0;
 }
 
 .scriv-lore-name {

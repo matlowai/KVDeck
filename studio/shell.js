@@ -1661,7 +1661,7 @@ async function mountSkin(skinManifest) {
 
   hostEl.innerHTML = "";
   const mod = await import(`${skinManifest.base_url}/skin.js`);
-  mountedSkin = await mod.mount(sdk, hostEl, { manifest: skinManifest, activeTabId });
+  mountedSkin = await mod.mount(sdk, hostEl, { manifest: skinManifest, activeTabId, activeFilePath });
   await sdk.webmcp.flushTools(skinManifest.id);
 }
 

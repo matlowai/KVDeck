@@ -128,8 +128,8 @@
   --border-strong: #33415c;
   --border-bright: #33415c;
   --text: #e6edf7;
-  --text-dim: #8b9bb4;
-  --text-muted: #62728d;
+  --text-dim: #b6c5dc;
+  --text-muted: #94a6c2;
 
   --accent: #38bdf8;
   --accent-soft: rgba(56, 189, 248, 0.14);
@@ -421,6 +421,11 @@ html, body {
   background: var(--btn-emerald-bg);
   border-color: var(--btn-emerald-border);
   color: var(--btn-emerald-ink);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(0.35);
 }
 
 /* 3-Pane Workspace Grid */

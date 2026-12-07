@@ -261,8 +261,10 @@ function extractExcerpt(body, maxLen = 170) {
   const prose = [];
   for (const ln of lines) {
     const t = ln.trim();
-    if (!t || t.startsWith("#") || t.startsWith("```") || /^[-*_]{3,}$/.test(t)) continue;
-    prose.push(t.replace(/[*_`[\]]/g, ""));
+    if (!t || t.startsWith("#") || t.startsWith("```") || t.startsWith("|") || /^[-*_]{3,}$/.test(t)) continue;
+    const clean = t.replace(/^>\s*/, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`[\]]/g, "").trim();
+    if (!clean) continue;
+    prose.push(clean);
     if (prose.join(" ").length >= maxLen) break;
   }
   const joined = prose.join(" ");
@@ -329,12 +331,33 @@ function renderTypesetHtml(rawMarkdown, filePath, { theme = getCurrentStudioThem
   const pages = Math.max(1, Math.ceil(words / 275));
   const readMin = formatReadingTime(words);
 
-  const inlineFmt = (txt) =>
-    escHtml(txt)
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-      .replace(/--/g, "—");
+  const inlineFmt = (txt) => {
+    const fmtSpan = (s) =>
+      escHtml(s)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+        .replace(/--/g, "—");
+    // Parse Markdown links `[label](url)` first so backticks inside link text render cleanly
+    const parts = [];
+    const linkRe = /\[([^\]]+)\]\(([^)\s]+)\)/g;
+    let last = 0;
+    let m;
+    while ((m = linkRe.exec(String(txt || ""))) !== null) {
+      if (m.index > last) parts.push(fmtSpan(txt.slice(last, m.index)));
+      const labelHtml = fmtSpan(m[1]);
+      const rawUrl = m[2];
+      const safeHref = /^https?:\/\//i.test(rawUrl) ? escHtml(rawUrl) : "";
+      if (safeHref) {
+        parts.push(`<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color:${pal.accent};text-decoration:underline;">${labelHtml}</a>`);
+      } else {
+        parts.push(`<span style="color:${pal.accent};text-decoration:underline;text-underline-offset:2px;" title="${escHtml(rawUrl)}">${labelHtml}</span>`);
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < String(txt || "").length) parts.push(fmtSpan(String(txt || "").slice(last)));
+    return parts.join("");
+  };
 
   const lines = String(body || "").split("\n");
   const htmlParts = [];
@@ -633,6 +656,7 @@ export async function mount(sdk, container, ctx) {
   let commentCountsByPath = new Map(); // path -> { total, open }
   let highlightInfo = null; // { startLine, endLine, label }
   let manuscriptDocs = [];
+  let workspaceScannedOnce = false;
   let docMetaCache = new Map(); // path -> { size_bytes, parsed }
   let guardrailsData = null;
   let dragCardId = null;
@@ -1112,6 +1136,7 @@ export async function mount(sdk, container, ctx) {
       }
 
       manuscriptDocs = docs;
+      workspaceScannedOnce = true;
       renderBinderList();
       updateProseStageVisibility();
       if (proseMode === "scrivenings" && activeTab === "binder") {
@@ -1121,6 +1146,7 @@ export async function mount(sdk, container, ctx) {
       if (activeTab === "outliner") renderOutliner();
       if (activeTab === "lore") renderLoreTab();
     } catch (err) {
+      workspaceScannedOnce = true;
       setStatus(`Workspace scan error: ${err.message}`);
     }
   }
@@ -1139,6 +1165,12 @@ export async function mount(sdk, container, ctx) {
     container.querySelectorAll("[data-prose-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.proseMode === proseMode);
     });
+
+    const singleOnlyRight = ["#scriv-btn-font", "#scriv-btn-mount-lore", "#scriv-btn-hot-t2", "#scriv-btn-excise", "#scriv-btn-save"];
+    const showSingleActions = proseMode === "single";
+    for (const sel of singleOnlyRight) {
+      container.querySelector(sel)?.classList.toggle("scriv-hidden", !showSingleActions);
+    }
 
     if (proseMode === "scrivenings") {
       emptyWrap?.classList.add("scriv-hidden");
@@ -1833,7 +1865,7 @@ export async function mount(sdk, container, ctx) {
               `<button class="btn btn-xs btn-accent scriv-empty-open" data-path="${escHtml(d.path)}">📄 ${escHtml(d.path)}</button>`
           )
           .join("")
-      : `<span class="scriv-doc-path">No Markdown files found yet — select any file from the left Workspace rail.</span>`;
+      : `<span class="scriv-doc-path">${workspaceScannedOnce ? "No Markdown files found yet — select any file from the left Workspace rail." : "Scanning workspace Markdown files…"}</span>`;
 
     emptyWrap.innerHTML = `
       <div class="scriv-empty-card">
@@ -1909,7 +1941,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     });
 
     if (!filtered.length) {
-      host.innerHTML = `<div class="scriv-doc-path" style="padding:10px;">No matching Markdown scenes.</div>`;
+      host.innerHTML = `<div class="scriv-doc-path" style="padding:10px;">${workspaceScannedOnce ? "No matching Markdown scenes." : "Scanning workspace…"}</div>`;
       return;
     }
 
@@ -2000,14 +2032,23 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       setStatus(`Opened ${data.path}`);
 
       await loadCommentsForCurrentScene();
+      const { hasFrontmatter } = parseFrontmatter(data.content || "");
+      const inspEl = container.querySelector("#scriv-inspector-strip");
+      const togBtn = container.querySelector("#scriv-btn-toggle-inspector");
       if (openCommentsTab) {
-        if (inspectorCollapsed) {
-          inspectorCollapsed = false;
-          container.querySelector("#scriv-inspector-strip")?.classList.remove("collapsed");
-          const tog = container.querySelector("#scriv-btn-toggle-inspector");
-          if (tog) tog.textContent = "▾";
-        }
+        inspectorCollapsed = false;
+        inspEl?.classList.remove("collapsed");
+        if (togBtn) togBtn.textContent = "▾";
         setInspectorTab("comments");
+      } else if (!hasFrontmatter && currentSceneComments.length === 0) {
+        // Give full vertical writing room on plain Markdown/RFC docs without frontmatter or comments
+        inspectorCollapsed = true;
+        inspEl?.classList.add("collapsed");
+        if (togBtn) togBtn.textContent = "▸";
+      } else {
+        inspectorCollapsed = false;
+        inspEl?.classList.remove("collapsed");
+        if (togBtn) togBtn.textContent = "▾";
       }
 
       if (mountHot) {
@@ -2175,7 +2216,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
               <button class="btn btn-xs scriv-card-left" data-idx="${idx}" ${idx === 0 ? "disabled" : ""} title="Move left">←</button>
               <button class="btn btn-xs scriv-card-right" data-idx="${idx}" ${idx === totalCount - 1 ? "disabled" : ""} title="Move right">→</button>
             `
-                : `<span class="scriv-doc-path">${corkboardOrder === "story_time" ? "Chronological" : "POV Rail"}</span>`
+                : `<span class="scriv-doc-path">${corkboardOrder === "story_time" ? (d.meta?.story_time ? "Chronological" : "Telling order") : "POV Rail"}</span>`
             }
           </div>
           <div class="scriv-card-actions-group">
@@ -3548,6 +3589,10 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
   });
 
   updateProseStageVisibility();
+  const initialPath = ctx?.activeFilePath;
+  if (initialPath && MD_EXTS.has(`.${String(initialPath).split(".").pop().toLowerCase()}`)) {
+    openScene(initialPath);
+  }
   await scanManuscriptWorkspace(true);
 
   return {
