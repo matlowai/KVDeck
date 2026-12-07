@@ -10,28 +10,29 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #faf9f6;
-      --surface: #ffffff;
-      --surface-subtle: #f3f1eb;
-      --ink: #141413;
-      --ink-body: #2d2c29;
-      --ink-muted: #68665f;
-      --border: #e5e2da;
-      --border-strong: #c9c4b8;
-      --accent: #c8522e;
-      --accent-soft: #fdf2ee;
-      --teal: #0f766e;
-      --teal-soft: #effaf8;
-      --cobalt: #234e9b;
-      --cobalt-soft: #eff4fc;
-      --danger: #b42318;
-      --danger-soft: #fef2f2;
-      --neutral-bar: #a8a397;
+      /* Distinct warm sunlit-parchment / burnished-amber / deep-pine palette */
+      --bg: #f5efe4;
+      --surface: #fffdf7;
+      --surface-subtle: #ede4d3;
+      --ink: #1c1712;
+      --ink-body: #332b23;
+      --ink-muted: #6e6153;
+      --border: #e2d6c1;
+      --border-strong: #c6b69a;
+      --accent: #b45309;        /* burnished amber / copper */
+      --accent-soft: #fef5e7;
+      --pine: #1e5b4c;          /* deep pine forest */
+      --pine-soft: #edf6f2;
+      --slate: #3b4d7a;         /* warm mineral indigo */
+      --slate-soft: #f0f3f9;
+      --danger: #9f2b21;        /* deep rust crimson */
+      --danger-soft: #fdf1ef;
+      --neutral-bar: #a69884;
       --serif: "Newsreader", Georgia, "Times New Roman", serif;
       --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      --measure: 720px;
-      --wide: 1020px;
+      --measure: 730px;
+      --wide: 1060px;
     }
 
     * { box-sizing: border-box; }
@@ -47,12 +48,11 @@
       text-rendering: optimizeLegibility;
     }
 
-    /* Reading progress hairline */
     #progress-bar {
       position: fixed;
       top: 0;
       left: 0;
-      height: 2px;
+      height: 2.5px;
       width: 0%;
       background: var(--accent);
       z-index: 100;
@@ -64,7 +64,7 @@
       position: sticky;
       top: 0;
       z-index: 50;
-      background: rgba(250, 249, 246, 0.92);
+      background: rgba(245, 239, 228, 0.93);
       backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
     }
@@ -88,11 +88,11 @@
       letter-spacing: -0.01em;
     }
     .brand-mark {
-      width: 22px;
-      height: 22px;
-      border-radius: 5px;
-      background: var(--ink);
-      color: var(--bg);
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #fffdf7;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -115,13 +115,14 @@
     .nav-links a:hover { color: var(--ink); }
     .nav-links a.nav-cta {
       color: var(--ink);
-      padding: 5px 12px;
+      padding: 5px 13px;
       border: 1px solid var(--border-strong);
       border-radius: 999px;
       background: var(--surface);
     }
     .nav-links a.nav-cta:hover {
-      border-color: var(--ink);
+      border-color: var(--accent);
+      color: var(--accent);
     }
 
     /* Layout containers */
@@ -136,10 +137,11 @@
       padding: 0 24px;
     }
 
-    /* Paper Hero */
+    /* Hero */
     header.hero {
-      padding: 72px 0 48px;
+      padding: 72px 0 52px;
       border-bottom: 1px solid var(--border);
+      background: linear-gradient(180deg, #f8f3e9 0%, var(--bg) 100%);
     }
     .eyebrow {
       font-family: var(--mono);
@@ -147,14 +149,14 @@
       letter-spacing: 0.08em;
       text-transform: uppercase;
       color: var(--accent);
-      font-weight: 500;
+      font-weight: 600;
       margin-bottom: 18px;
     }
     h1 {
       font-family: var(--serif);
-      font-size: clamp(2.35rem, 4.8vw, 3.35rem);
+      font-size: clamp(2.35rem, 4.7vw, 3.3rem);
       font-weight: 500;
-      line-height: 1.1;
+      line-height: 1.12;
       letter-spacing: -0.025em;
       color: var(--ink);
       margin: 0 0 22px;
@@ -189,7 +191,7 @@
     .hero-actions a {
       color: var(--ink);
       text-decoration: none;
-      border-bottom: 1px solid var(--border-strong);
+      border-bottom: 1.5px solid var(--border-strong);
       padding-bottom: 2px;
       transition: border-color 0.15s ease, color 0.15s ease;
     }
@@ -202,7 +204,7 @@
       border-color: var(--accent);
     }
 
-    /* Key Headline Metrics Band */
+    /* Headline Metrics Band */
     .metrics-band {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -212,6 +214,7 @@
       border-radius: 10px;
       overflow: hidden;
       margin-top: 40px;
+      box-shadow: 0 2px 10px rgba(28, 23, 18, 0.03);
     }
     .metric-cell {
       background: var(--surface);
@@ -223,21 +226,22 @@
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--ink-muted);
-      margin-bottom: 6px;
+      margin-bottom: 8px;
     }
     .metric-value {
       font-family: var(--serif);
-      font-size: 32px;
+      font-size: clamp(23px, 2.35vw, 30px);
       font-weight: 500;
-      line-height: 1.1;
+      line-height: 1.15;
       color: var(--ink);
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
     .metric-value.accent { color: var(--accent); }
-    .metric-value.teal { color: var(--teal); }
+    .metric-value.pine { color: var(--pine); }
     .metric-sub {
-      font-size: 12.5px;
-      line-height: 1.45;
+      font-size: 13px;
+      line-height: 1.48;
       color: var(--ink-muted);
       margin-top: 8px;
     }
@@ -251,9 +255,10 @@
       font-size: 11.5px;
       letter-spacing: 0.08em;
       text-transform: uppercase;
-      color: var(--ink-muted);
+      color: var(--accent);
       display: block;
       margin-bottom: 8px;
+      font-weight: 500;
     }
     h2 {
       font-family: var(--serif);
@@ -273,19 +278,19 @@
       letter-spacing: -0.01em;
     }
     p { margin: 0 0 18px; }
-    a { color: var(--cobalt); text-underline-offset: 3px; }
+    a { color: var(--accent); text-underline-offset: 3px; }
     code {
       font-family: var(--mono);
       font-size: 0.86em;
       background: var(--surface-subtle);
       color: var(--ink);
-      padding: 1.5px 5px;
+      padding: 1.5px 5.5px;
       border-radius: 4px;
     }
 
-    /* Pull quote / Key Finding Callout */
+    /* Callout */
     .editorial-callout {
-      border-left: 2.5px solid var(--accent);
+      border-left: 3px solid var(--accent);
       background: var(--surface);
       border-top: 1px solid var(--border);
       border-right: 1px solid var(--border);
@@ -295,7 +300,7 @@
       margin: 26px 0;
       font-size: 15.5px;
     }
-    .editorial-callout.teal { border-left-color: var(--teal); }
+    .editorial-callout.pine { border-left-color: var(--pine); }
     .editorial-callout strong { color: var(--ink); }
 
     /* Publication Figure Container */
@@ -305,6 +310,7 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       overflow: hidden;
+      box-shadow: 0 2px 12px rgba(28, 23, 18, 0.03);
     }
     .fig-header {
       padding: 18px 24px 14px;
@@ -314,6 +320,7 @@
       align-items: baseline;
       justify-content: space-between;
       gap: 12px;
+      background: #fbf7ef;
     }
     .fig-title {
       font-weight: 600;
@@ -321,37 +328,46 @@
       color: var(--ink);
     }
     .fig-subtitle {
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--ink-muted);
       font-family: var(--mono);
     }
     .fig-body {
-      padding: 24px;
+      padding: 24px 26px;
+    }
+    .svg-scroll {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .svg-scroll svg {
+      display: block;
+      width: 100%;
+      height: auto;
     }
     figcaption {
       padding: 14px 24px 16px;
       border-top: 1px solid var(--border);
-      background: var(--bg);
-      font-size: 13px;
-      line-height: 1.55;
+      background: #f8f3e9;
+      font-size: 13.2px;
+      line-height: 1.58;
       color: var(--ink-muted);
     }
     figcaption strong { color: var(--ink); font-weight: 600; }
 
-    /* Interactive Benchmark Suite Tabs */
+    /* Benchmark Suite Tabs */
     .tab-bar {
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
       border-bottom: 1px solid var(--border);
-      padding: 14px 24px 0;
-      background: var(--bg);
+      padding: 12px 24px 0;
+      background: #f8f3e9;
     }
     .tab-btn {
       appearance: none;
       background: transparent;
       border: none;
-      border-bottom: 2px solid transparent;
+      border-bottom: 2.5px solid transparent;
       padding: 10px 14px 12px;
       font-family: var(--sans);
       font-size: 13.5px;
@@ -374,28 +390,35 @@
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 28px;
-      margin-bottom: 24px;
+      margin-bottom: 26px;
+    }
+    .chart-card {
+      background: #fdfaf3;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 18px 12px;
     }
     .chart-panel-title {
-      font-size: 13px;
+      font-size: 13.5px;
       font-weight: 600;
       color: var(--ink);
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
     .chart-panel-sub {
       font-size: 12px;
       color: var(--ink-muted);
-      margin-bottom: 14px;
+      margin-bottom: 12px;
+      line-height: 1.45;
     }
 
-    /* Booktabs Academic Tables */
+    /* Academic Booktabs Tables */
     .table-scroll { overflow-x: auto; }
     table.booktabs {
       width: 100%;
       border-collapse: collapse;
-      font-size: 13.2px;
+      font-size: 13.3px;
       font-variant-numeric: tabular-nums;
-      min-width: 720px;
+      min-width: 740px;
     }
     table.booktabs thead th {
       text-align: left;
@@ -407,7 +430,7 @@
       padding: 10px 12px;
       border-top: 2px solid var(--ink);
       border-bottom: 1px solid var(--ink);
-      background: var(--bg);
+      background: #f8f3e9;
       white-space: nowrap;
     }
     table.booktabs th.num, table.booktabs td.num { text-align: right; }
@@ -422,15 +445,14 @@
     table.booktabs tr.row-highlight td {
       background: var(--accent-soft);
     }
-    table.booktabs tr.row-teal td {
-      background: var(--teal-soft);
+    table.booktabs tr.row-pine td {
+      background: var(--pine-soft);
     }
-    .mono-num { font-family: var(--mono); font-size: 12.5px; }
-    .val-good { color: var(--teal); font-weight: 600; }
+    .mono-num { font-family: var(--mono); font-size: 12.4px; }
+    .val-good { color: var(--pine); font-weight: 600; }
     .val-accent { color: var(--accent); font-weight: 600; }
-    .val-muted { color: var(--ink-muted); }
 
-    /* Two-tier comparison cards */
+    /* Three-tier cards */
     .tier-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -450,14 +472,14 @@
       letter-spacing: 0.06em;
       color: var(--accent);
       margin-bottom: 8px;
-      font-weight: 500;
+      font-weight: 600;
     }
-    .tier-tag.cobalt { color: var(--cobalt); }
-    .tier-tag.teal { color: var(--teal); }
+    .tier-tag.slate { color: var(--slate); }
+    .tier-tag.pine { color: var(--pine); }
     .tier-card h3 { margin: 0 0 8px; font-size: 16px; }
     .tier-card p { font-size: 14px; line-height: 1.58; color: var(--ink-muted); margin: 0; }
 
-    /* 9 Engine Laws editorial specification list */
+    /* 9 Engine Laws editorial spec */
     .laws-spec {
       border-top: 2px solid var(--ink);
       border-bottom: 2px solid var(--ink);
@@ -466,7 +488,7 @@
     }
     .law-row {
       display: grid;
-      grid-template-columns: 88px 240px 1fr;
+      grid-template-columns: 88px 245px 1fr;
       gap: 18px;
       padding: 15px 20px;
       border-bottom: 1px solid var(--border);
@@ -495,11 +517,11 @@
       border-radius: 8px;
       padding: 16px 20px;
       font-size: 13.8px;
-      line-height: 1.6;
+      line-height: 1.62;
       margin-top: 16px;
     }
 
-    /* Roadmap editorial list */
+    /* Roadmap grid */
     .roadmap-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -517,7 +539,8 @@
       font-size: 11px;
       letter-spacing: 0.05em;
       text-transform: uppercase;
-      color: var(--ink-muted);
+      color: var(--pine);
+      font-weight: 600;
       margin-bottom: 6px;
     }
     .road-card h3 { margin: 0 0 8px; font-size: 15.5px; }
@@ -527,13 +550,14 @@
       font-size: 12px;
       color: var(--accent);
       text-decoration: none;
+      font-weight: 500;
     }
     .road-card a.issue-link:hover { text-decoration: underline; }
 
     /* Code & Citation */
     pre {
-      background: #1a1918;
-      color: #f4f2ec;
+      background: #231d17;
+      color: #f7f1e6;
       border-radius: 8px;
       padding: 18px 20px;
       overflow-x: auto;
@@ -549,7 +573,7 @@
       color: var(--ink);
       border: 1px solid var(--border-strong);
       border-radius: 6px;
-      padding: 7px 14px;
+      padding: 7px 15px;
       font-family: var(--sans);
       font-size: 13px;
       font-weight: 500;
@@ -557,14 +581,16 @@
       transition: all 0.15s ease;
     }
     .copy-btn:hover {
-      border-color: var(--ink);
-      background: var(--surface-subtle);
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
     }
 
     /* Footer */
     footer {
       margin-top: 84px;
       border-top: 1px solid var(--border);
+      background: #efe7d8;
       padding: 36px 0 56px;
       font-size: 13.5px;
       color: var(--ink-muted);
@@ -575,10 +601,10 @@
       justify-content: space-between;
       gap: 16px;
     }
-    footer a { color: var(--ink-muted); text-decoration: none; border-bottom: 1px solid var(--border); }
-    footer a:hover { color: var(--ink); border-color: var(--ink); }
+    footer a { color: var(--ink-body); text-decoration: none; border-bottom: 1px solid var(--border-strong); }
+    footer a:hover { color: var(--accent); border-color: var(--accent); }
 
-    @media (max-width: 860px) {
+    @media (max-width: 920px) {
       .metrics-band { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .charts-two-col { grid-template-columns: 1fr; }
       .tier-grid { grid-template-columns: 1fr; }
@@ -611,7 +637,7 @@
 
   <header class="hero">
     <div class="prose">
-      <div class="eyebrow">Research Report · Systems &amp; Inference · December 6, 2026</div>
+      <div class="eyebrow">Research Report &middot; Systems &amp; Inference &middot; December 6, 2026</div>
       <h1>KVLink: Dynamic Linking &amp; Split-Plane KV Memory for Hybrid Linear-Sparse LLMs</h1>
       <p class="abstract">
         Modern coding and research agents treat GPU KV memory as an append-only transcript, forcing full context
@@ -624,7 +650,7 @@
         <span><strong>Author:</strong> Dylan (<code>matlowai</code>)</span>
         <span><strong>Release:</strong> v0.4.3</span>
         <span><strong>Backends:</strong> <code>llama.cpp</code> (C++) &amp; Flare/Helios (Rust / SM120 CUDA)</span>
-        <span><strong>License:</strong> Apache-2.0 OR MIT · Docs CC-BY-4.0</span>
+        <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
       </div>
       <div class="hero-actions">
         <a class="primary-link" href="https://github.com/matlowai/KVLink">View Repository on GitHub &rarr;</a>
@@ -643,18 +669,18 @@
         </div>
         <div class="metric-cell">
           <div class="metric-label">SWE-bench Verified</div>
-          <div class="metric-value teal">9/12 · 12/12</div>
-          <div class="metric-sub">Exact tie with Contiguous Gold Pass@1 (75%), 100% verbatim apply, 1.71× shorter median thinking.</div>
+          <div class="metric-value pine">9/12 &middot; 12/12</div>
+          <div class="metric-sub">Exact tie with Contiguous Gold Pass@1 (75%), 100% verbatim apply, 1.71&times; shorter median thinking.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">LongBench v2 &amp; RepoQA</div>
-          <div class="metric-value">10/12 · 40/40</div>
+          <div class="metric-label">LongBench &amp; RepoQA</div>
+          <div class="metric-value">10/12 &middot; 40/40</div>
           <div class="metric-sub">Beats Contiguous Gold on LongBench v2 Code (83.3% vs. 75.0%) even on 1-query cold repositories.</div>
         </div>
         <div class="metric-cell">
           <div class="metric-label">BPE Padding Fix</div>
-          <div class="metric-value accent">47× KL</div>
-          <div class="metric-sub">Eliminating unmerged <code>[198, 198]</code> pad tokens cut KL 47× and lifted both independent engines to 9/12.</div>
+          <div class="metric-value accent">47&times; KL</div>
+          <div class="metric-sub">Eliminating unmerged <code>[198, 198]</code> pad tokens cut KL 47&times; and lifted both independent engines to 9/12.</div>
         </div>
       </div>
     </div>
@@ -687,107 +713,106 @@
         <figure class="pub-fig">
           <div class="fig-header">
             <span class="fig-title">Figure 1. Append-Only Prefix Tape vs. KVLink Split-Plane Memory Architecture</span>
-            <span class="fig-subtitle">Hybrid 30× Gated DeltaNet + 10× QSA Sparse Attention</span>
+            <span class="fig-subtitle">Hybrid 30&times; Gated DeltaNet + 10&times; QSA Sparse Attention</span>
           </div>
           <div class="fig-body">
-            <svg viewBox="0 0 960 315" width="100%" height="auto" role="img" aria-label="Architecture diagram comparing conventional append-only tape to KVLink split-plane memory">
-              <defs>
-                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#68665f" />
-                </marker>
-                <marker id="arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#c8522e" />
-                </marker>
-              </defs>
+            <div class="svg-scroll">
+              <svg viewBox="0 0 1000 375" style="min-width: 760px;" role="img" aria-label="Architecture diagram comparing conventional append-only tape to KVLink split-plane memory">
+                <defs>
+                  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#6e6153" />
+                  </marker>
+                  <marker id="arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#b45309" />
+                  </marker>
+                </defs>
 
-              <!-- Row 1: Conventional Tape -->
-              <text x="16" y="24" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f" font-weight="600">A. CONVENTIONAL APPEND-ONLY PREFIX TAPE (FULL SUFFIX INVALIDATION ON EDIT)</text>
+                <!-- Row A: Conventional Tape -->
+                <text x="16" y="24" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#6e6153" font-weight="600">A. CONVENTIONAL APPEND-ONLY PREFIX TAPE (FULL SUFFIX INVALIDATION ON SINGLE-FILE EDIT)</text>
 
-              <rect x="16" y="38" width="110" height="44" rx="5" fill="#f3f1eb" stroke="#c9c4b8" />
-              <text x="71" y="64" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#2d2c29">System</text>
+                <rect x="16" y="40" width="108" height="52" rx="6" fill="#ede4d3" stroke="#c6b69a" />
+                <text x="70" y="70" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="#1c1712">System</text>
 
-              <rect x="130" y="38" width="145" height="44" rx="5" fill="#f3f1eb" stroke="#c9c4b8" />
-              <text x="202" y="64" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#2d2c29">File A (cached)</text>
+                <rect x="130" y="40" width="146" height="52" rx="6" fill="#ede4d3" stroke="#c6b69a" />
+                <text x="203" y="63" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="#1c1712">File A</text>
+                <text x="203" y="81" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#6e6153">prefix hit</text>
 
-              <rect x="279" y="38" width="145" height="44" rx="5" fill="#fef2f2" stroke="#b42318" stroke-dasharray="4 3" />
-              <text x="351" y="57" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#b42318" font-weight="600">File B (edited)</text>
-              <text x="351" y="73" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#b42318">cache miss</text>
+                <rect x="282" y="40" width="152" height="52" rx="6" fill="#fdf1ef" stroke="#9f2b21" stroke-dasharray="4 3" />
+                <text x="358" y="63" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#9f2b21">File B (edited)</text>
+                <text x="358" y="81" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#9f2b21">cache miss</text>
 
-              <rect x="428" y="38" width="335" height="44" rx="5" fill="#fef2f2" stroke="#b42318" stroke-dasharray="4 3" />
-              <text x="595" y="57" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#b42318">Files C…Z + Prior Turns (all invalidated)</text>
-              <text x="595" y="73" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#b42318">re-prefill 30k–128k tok (~3,838 ms on llama.cpp)</text>
+                <rect x="440" y="40" width="368" height="52" rx="6" fill="#fdf1ef" stroke="#9f2b21" stroke-dasharray="4 3" />
+                <text x="624" y="63" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="#9f2b21">Files C&hellip;Z + Prior Turns (all invalidated)</text>
+                <text x="624" y="81" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#9f2b21">re-prefill 30k–128k tok (~3,838 ms)</text>
 
-              <rect x="767" y="38" width="177" height="44" rx="5" fill="#f3f1eb" stroke="#c9c4b8" />
-              <text x="855" y="64" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#2d2c29">Query + &lt;think&gt;</text>
+                <rect x="814" y="40" width="170" height="52" rx="6" fill="#ede4d3" stroke="#c6b69a" />
+                <text x="899" y="70" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="#1c1712">Query + &lt;think&gt;</text>
 
-              <!-- Divider -->
-              <line x1="16" y1="108" x2="944" y2="108" stroke="#e5e2da" />
+                <!-- Divider -->
+                <line x1="16" y1="118" x2="984" y2="118" stroke="#e2d6c1" />
 
-              <!-- Row 2: KVLink Split-Plane -->
-              <text x="16" y="134" font-family="JetBrains Mono, monospace" font-size="11" fill="#c8522e" font-weight="600">B. KVLINK SPLIT-PLANE WORKSPACE MEMORY (IN-PLACE PATCH &amp; 1.26 MS MODULAR LINK)</text>
+                <!-- Row B: KVLink Split-Plane -->
+                <text x="16" y="144" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#b45309" font-weight="600">B. KVLINK SPLIT-PLANE WORKSPACE MEMORY (IN-PLACE SLOT PATCH &amp; 1.26 MS MODULAR LINK)</text>
 
-              <!-- T0 -->
-              <rect x="16" y="152" width="118" height="68" rx="6" fill="#f3f1eb" stroke="#141413" stroke-width="1.2" />
-              <text x="75" y="175" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#141413" font-weight="600">T0 Primer</text>
-              <text x="75" y="193" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" fill="#68665f">Warm floor</text>
-              <text x="75" y="209" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#68665f">&gt;= 512 tok</text>
+                <!-- T0 Primer -->
+                <rect x="16" y="168" width="112" height="78" rx="7" fill="#ede4d3" stroke="#1c1712" stroke-width="1.2" />
+                <text x="72" y="194" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" fill="#1c1712" font-weight="600">T0 Primer</text>
+                <text x="72" y="214" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#6e6153">Warm floor</text>
+                <text x="72" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#6e6153">&ge; 512 tok</text>
 
-              <!-- Arrow T0 -> Workspace -->
-              <line x1="134" y1="186" x2="154" y2="186" stroke="#68665f" stroke-width="1.4" marker-end="url(#arrow)" />
+                <!-- Arrow T0 -> Workspace -->
+                <line x1="128" y1="207" x2="152" y2="207" stroke="#6e6153" stroke-width="1.5" marker-end="url(#arrow)" />
 
-              <!-- Workspace Plane Group -->
-              <rect x="158" y="144" width="444" height="114" rx="8" fill="#eff4fc" stroke="#234e9b" stroke-width="1.2" />
-              <text x="172" y="162" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#234e9b" font-weight="600">WORKSPACE STATE PLANE (TIER-1 L1 SLOTS OR TIER-2 .KVB BRICKS)</text>
+                <!-- Workspace Plane Container (x=156..668, width=512) -->
+                <rect x="156" y="158" width="512" height="124" rx="9" fill="#f0f3f9" stroke="#3b4d7a" stroke-width="1.25" />
+                <text x="172" y="178" font-family="JetBrains Mono, monospace" font-size="11" fill="#3b4d7a" font-weight="600">WORKSPACE STATE PLANE (L1 RESIDENT SLOTS OR MODULAR .KVB BRICKS)</text>
 
-              <!-- Brick 1 -->
-              <rect x="172" y="172" width="96" height="48" rx="5" fill="#ffffff" stroke="#234e9b" />
-              <text x="220" y="192" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#141413">Brick A</text>
-              <text x="220" y="208" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#0f766e">BpeValid pad</text>
+                <!-- 4 generously spaced bricks inside 172..652 (480px inner width) -->
+                <rect x="172" y="190" width="110" height="56" rx="6" fill="#fffdf7" stroke="#3b4d7a" />
+                <text x="227" y="213" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#1c1712">Brick A</text>
+                <text x="227" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1e5b4c">BpeValid pad</text>
 
-              <!-- Brick 2 patched -->
-              <rect x="278" y="172" width="108" height="48" rx="5" fill="#fdf2ee" stroke="#c8522e" stroke-width="1.4" />
-              <text x="332" y="192" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#c8522e">Brick B (CoW)</text>
-              <text x="332" y="208" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#c8522e">0.64 ms patch</text>
+                <rect x="292" y="190" width="126" height="56" rx="6" fill="#fef5e7" stroke="#b45309" stroke-width="1.5" />
+                <text x="355" y="213" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#b45309">Brick B (CoW)</text>
+                <text x="355" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#b45309">0.64 ms patch</text>
 
-              <!-- Brick 3 -->
-              <rect x="396" y="172" width="94" height="48" rx="5" fill="#ffffff" stroke="#234e9b" />
-              <text x="443" y="192" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#141413">Brick C…N</text>
-              <text x="443" y="208" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#68665f">MRoPE shift</text>
+                <rect x="428" y="190" width="108" height="56" rx="6" fill="#fffdf7" stroke="#3b4d7a" />
+                <text x="482" y="213" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#1c1712">Brick C&hellip;N</text>
+                <text x="482" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#6e6153">MRoPE shift</text>
 
-              <!-- Hot Open Tab Last -->
-              <rect x="500" y="172" width="90" height="48" rx="5" fill="#effaf8" stroke="#0f766e" stroke-width="1.3" />
-              <text x="545" y="192" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#0f766e">Open Tab</text>
-              <text x="545" y="208" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#0f766e">Law #8 last</text>
+                <rect x="546" y="190" width="108" height="56" rx="6" fill="#edf6f2" stroke="#1e5b4c" stroke-width="1.35" />
+                <text x="600" y="213" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#1e5b4c">Open Tab</text>
+                <text x="600" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1e5b4c">Law #8 last</text>
 
-              <!-- GDN DECAY_BLEND Footer inside workspace -->
-              <text x="380" y="244" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#234e9b">
-                Recurrent State Merge: H4 DECAY_BLEND (γ = 0.65) · 4-launch SM120 cubin: 1.26 ms warm compose
-              </text>
+                <text x="412" y="269" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#3b4d7a">
+                  Recurrent Merge: H4 DECAY_BLEND (γ = 0.65) &middot; SM120 warm link: 1.26 ms
+                </text>
 
-              <!-- Arrow Workspace -> Join Table -->
-              <line x1="602" y1="186" x2="622" y2="186" stroke="#c8522e" stroke-width="1.5" marker-end="url(#arrow-accent)" />
+                <!-- Arrow Workspace -> Join Table -->
+                <line x1="668" y1="207" x2="692" y2="207" stroke="#b45309" stroke-width="1.6" marker-end="url(#arrow-accent)" />
 
-              <!-- H2 Back Join-Table -->
-              <rect x="626" y="152" width="136" height="68" rx="6" fill="#effaf8" stroke="#0f766e" stroke-width="1.3" />
-              <text x="694" y="174" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e" font-weight="600">H2 Join-Table</text>
-              <text x="694" y="192" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">AST + imports</text>
-              <text x="694" y="208" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#0f766e">~300–600 tok</text>
+                <!-- H2 Back Join-Table (x=696..826, width=130) -->
+                <rect x="696" y="168" width="130" height="78" rx="7" fill="#edf6f2" stroke="#1e5b4c" stroke-width="1.35" />
+                <text x="761" y="194" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1e5b4c" font-weight="600">H2 Join-Table</text>
+                <text x="761" y="214" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#332b23">AST + imports</text>
+                <text x="761" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1e5b4c">~300–600 tok</text>
 
-              <!-- Arrow Join Table -> S3 -->
-              <line x1="762" y1="186" x2="782" y2="186" stroke="#68665f" stroke-width="1.4" marker-end="url(#arrow)" />
+                <!-- Arrow Join Table -> S2/S3 -->
+                <line x1="826" y1="207" x2="848" y2="207" stroke="#6e6153" stroke-width="1.5" marker-end="url(#arrow)" />
 
-              <!-- S2/S3 Query & Think -->
-              <rect x="786" y="152" width="158" height="68" rx="6" fill="#ffffff" stroke="#141413" stroke-width="1.3" />
-              <text x="865" y="174" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#141413" font-weight="600">S2/S3 Tail</text>
-              <text x="865" y="192" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">Schema + Query</text>
-              <text x="865" y="208" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#68665f">&lt;think&gt; (64k cap)</text>
+                <!-- S2/S3 Tail (x=852..984, width=132) -->
+                <rect x="852" y="168" width="132" height="78" rx="7" fill="#fffdf7" stroke="#1c1712" stroke-width="1.35" />
+                <text x="918" y="194" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1c1712" font-weight="600">S2/S3 Tail</text>
+                <text x="918" y="214" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#332b23">Schema + Query</text>
+                <text x="918" y="232" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#6e6153">&lt;think&gt; (64k)</text>
 
-              <!-- Gate-1 LoRA note -->
-              <rect x="626" y="242" width="318" height="44" rx="5" fill="#f3f1eb" stroke="#c9c4b8" />
-              <text x="785" y="261" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" fill="#141413" font-weight="500">Dual-Context Gate-1 Query LoRA Isolation</text>
-              <text x="785" y="277" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#68665f">KL = 0.000000 vs. base KV · zero brick invalidation</text>
-              <line x1="865" y1="242" x2="865" y2="224" stroke="#68665f" stroke-dasharray="3 2" stroke-width="1.2" marker-end="url(#arrow)" />
-            </svg>
+                <!-- Gate-1 LoRA Isolation Box (plenty of vertical breathing room y=306..358) -->
+                <rect x="652" y="306" width="332" height="52" rx="6" fill="#ede4d3" stroke="#c6b69a" />
+                <text x="818" y="328" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" fill="#1c1712" font-weight="600">Dual-Context Gate-1 Query LoRA Isolation</text>
+                <text x="818" y="346" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#6e6153">KL = 0.000000 vs. base KV &middot; zero brick invalidation</text>
+                <line x1="918" y1="306" x2="918" y2="252" stroke="#6e6153" stroke-dasharray="3 2" stroke-width="1.3" marker-end="url(#arrow)" />
+              </svg>
+            </div>
           </div>
           <figcaption>
             <strong>Figure 1.</strong> By decoupling mutable workspace files from the conversational tail and reconciling
@@ -798,7 +823,7 @@
 
         <div class="tier-grid">
           <div class="tier-card">
-            <div class="tier-tag">Tier 1 · Live Workspaces (&le; 128k)</div>
+            <div class="tier-tag">Tier 1 &middot; Live Workspaces (&le; 128k)</div>
             <h3>L1 Checkpointed Resident Patch</h3>
             <p>
               Allocates each file a padded KV slot (<code>+256t</code> live BPE-valid slack) plus a patchable Slot-0
@@ -807,7 +832,7 @@
             </p>
           </div>
           <div class="tier-card">
-            <div class="tier-tag cobalt">Tier 2 · Overflow, RAG &amp; Forks</div>
+            <div class="tier-tag slate">Tier 2 &middot; Overflow, RAG &amp; Forks</div>
             <h3>Modular KVBricks (<code>.kvb</code>)</h3>
             <p>
               Pre-compiles files once against a warm <code>&ge; 512t</code> in-domain primer into relocatable
@@ -816,7 +841,7 @@
             </p>
           </div>
           <div class="tier-card">
-            <div class="tier-tag teal">Cross-Engine Proof · SM120 CUDA</div>
+            <div class="tier-tag pine">Cross-Engine Proof &middot; SM120 CUDA</div>
             <h3>Flare / Helios 4-Launch Compose</h3>
             <p>
               The same 9 Engine Laws and <code>BpeValidPagePadder</code> transfer verbatim to an independent Rust/CUDA
@@ -847,78 +872,78 @@
         <figure class="pub-fig">
           <div class="tab-bar" role="tablist" aria-label="Benchmark suites">
             <button class="tab-btn active" role="tab" aria-selected="true" data-tab="swebench">SWE-bench Verified (12 Bugs)</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-tab="longbench">LongBench v2 Code (12Q · 117k)</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-tab="repoqa">RepoQA (40Q · 117k)</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-tab="matrix">Complete 3×3 Matrix</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="longbench">LongBench v2 Code (12Q &middot; 117k)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="repoqa">RepoQA (40Q &middot; 117k)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="matrix">Complete 3&times;3 Matrix</button>
           </div>
 
           <!-- TAB 1: SWE-bench Verified -->
           <div class="fig-body tab-panel active" id="panel-swebench">
             <div class="charts-two-col">
-              <div>
+              <div class="chart-card">
                 <div class="chart-panel-title">Warm Prefill + TTFT Latency (ms, lower is better)</div>
-                <div class="chart-panel-sub">30k-token real repositories · up to 83.1× faster warm TTFT</div>
-                <svg viewBox="0 0 430 198" width="100%" height="auto" role="img" aria-label="SWE-bench warm prefill latency comparison">
-                  <!-- Grid lines -->
-                  <line x1="150" y1="16" x2="150" y2="176" stroke="#c9c4b8" />
-                  <line x1="230" y1="16" x2="230" y2="176" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="310" y1="16" x2="310" y2="176" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="390" y1="16" x2="390" y2="176" stroke="#ece9e2" stroke-dasharray="3 3" />
+                <div class="chart-panel-sub">30k-token real repositories &middot; Flare warm GPU link is 1.26 ms (46.2 ms TTFT)</div>
+                <!-- Strict 3-zone grid: labels 0..170, bars 178..358 (max 180px), values 366..494 -->
+                <svg viewBox="0 0 500 218" width="100%" height="auto" role="img" aria-label="SWE-bench warm prefill latency comparison">
+                  <line x1="178" y1="14" x2="178" y2="200" stroke="#c6b69a" />
+                  <line x1="238" y1="14" x2="238" y2="200" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="298" y1="14" x2="298" y2="200" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="14" x2="358" y2="200" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <!-- Bar 1: llama.cpp Gold 3838 ms -->
-                  <text x="142" y="39" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">llama.cpp Gold Native</text>
-                  <rect x="150" y="25" width="215" height="20" rx="3" fill="#a8a397" />
-                  <text x="371" y="39" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f">3,838 ms</text>
+                  <!-- 3838 ms -> 180px -->
+                  <text x="170" y="38" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">llama.cpp Gold Native</text>
+                  <rect x="178" y="23" width="180" height="22" rx="3" fill="#a69884" />
+                  <text x="366" y="38" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#6e6153">3,838 ms (1.0&times;)</text>
 
-                  <!-- Bar 2: Flare Phase 0 952 ms -->
-                  <text x="142" y="75" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">Flare Contiguous Gold</text>
-                  <rect x="150" y="61" width="53.3" height="20" rx="3" fill="#c9c4b8" />
-                  <text x="210" y="75" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f">952 ms (4.0×)</text>
+                  <!-- 952 ms -> 44.6px -->
+                  <text x="170" y="76" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">Flare Contiguous Gold</text>
+                  <rect x="178" y="61" width="44.6" height="22" rx="3" fill="#c6b69a" />
+                  <text x="231" y="76" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#6e6153">952 ms (4.0&times;)</text>
 
-                  <!-- Bar 3: KVLink Modular arm4d_v2 168.5 ms -->
-                  <text x="142" y="111" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">KVLink Modular (llama.cpp)</text>
-                  <rect x="150" y="97" width="10.5" height="20" rx="3" fill="#234e9b" />
-                  <text x="168" y="111" font-family="JetBrains Mono, monospace" font-size="11" fill="#234e9b" font-weight="600">168.5 ms (22.8×)</text>
+                  <!-- 168.5 ms -> 8.0px -->
+                  <text x="170" y="114" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">KVLink Modular (llama)</text>
+                  <rect x="178" y="99" width="8.5" height="22" rx="3" fill="#3b4d7a" />
+                  <text x="195" y="114" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#3b4d7a" font-weight="600">168.5 ms (22.8&times;)</text>
 
-                  <!-- Bar 4: KVLink L1 Resident v0.4.3 167.5 ms -->
-                  <text x="142" y="147" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#141413" font-weight="600">KVLink L1 Resident v0.4.3</text>
-                  <rect x="150" y="133" width="10.4" height="20" rx="3" fill="#0f766e" />
-                  <text x="168" y="147" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e" font-weight="600">167.5 ms (29.1×)</text>
+                  <!-- 167.5 ms -> 8.0px -->
+                  <text x="170" y="152" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c" font-weight="600">KVLink L1 Resident v0.4.3</text>
+                  <rect x="178" y="137" width="8.4" height="22" rx="3" fill="#1e5b4c" />
+                  <text x="195" y="152" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c" font-weight="600">167.5 ms (29.1&times;)</text>
 
-                  <!-- Bar 5: KVLink x Flare Phase 3 46.2 ms (1.26 ms compose) -->
-                  <text x="142" y="182" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#c8522e" font-weight="600">KVLink × Flare Phase 3</text>
-                  <rect x="150" y="168" width="4" height="20" rx="2" fill="#c8522e" />
-                  <text x="162" y="182" font-family="JetBrains Mono, monospace" font-size="11" fill="#c8522e" font-weight="600">46.2 ms (83.1× · 1.26 ms link)</text>
+                  <!-- 46.2 ms -> 4px min visible -->
+                  <text x="170" y="190" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#b45309" font-weight="600">KVLink &times; Flare Phase 3</text>
+                  <rect x="178" y="175" width="4" height="22" rx="2" fill="#b45309" />
+                  <text x="191" y="190" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#b45309" font-weight="600">46.2 ms (83.1&times;)</text>
                 </svg>
               </div>
 
-              <div>
-                <div class="chart-panel-title">Median Thinking Length on 9/12-Passing Arms (tokens)</div>
-                <div class="chart-panel-sub">All arms tie 9/12 (75.0%) Pass@1 · BPE-valid padding trims reasoning 1.71×</div>
-                <svg viewBox="0 0 430 198" width="100%" height="auto" role="img" aria-label="SWE-bench median thinking tokens comparison">
-                  <line x1="150" y1="16" x2="150" y2="176" stroke="#c9c4b8" />
-                  <line x1="255" y1="16" x2="255" y2="176" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="360" y1="16" x2="360" y2="176" stroke="#ece9e2" stroke-dasharray="3 3" />
+              <div class="chart-card">
+                <div class="chart-panel-title">Median Thinking Length (tokens, lower is better)</div>
+                <div class="chart-panel-sub">All top arms tie 9/12 (75.0%) Pass@1 &middot; BpeValid cuts median thinking 1.71&times;</div>
+                <svg viewBox="0 0 500 218" width="100%" height="auto" role="img" aria-label="SWE-bench median thinking tokens comparison">
+                  <line x1="178" y1="14" x2="178" y2="200" stroke="#c6b69a" />
+                  <line x1="268" y1="14" x2="268" y2="200" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="14" x2="358" y2="200" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <!-- Native 13,075 -->
-                  <text x="142" y="42" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">llama.cpp Gold (9/12)</text>
-                  <rect x="150" y="28" width="210" height="22" rx="3" fill="#a8a397" />
-                  <text x="366" y="43" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f">13,075</text>
+                  <!-- 13,075 -> 180px -->
+                  <text x="170" y="45" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">llama.cpp Gold (9/12)</text>
+                  <rect x="178" y="30" width="180" height="24" rx="3" fill="#a69884" />
+                  <text x="366" y="46" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#6e6153">13,075 tok</text>
 
-                  <!-- Modular arm4d_v2 10,803 -->
-                  <text x="142" y="84" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">Modular arm4d_v2 (9/12)</text>
-                  <rect x="150" y="70" width="173.5" height="22" rx="3" fill="#234e9b" />
-                  <text x="330" y="85" font-family="JetBrains Mono, monospace" font-size="11" fill="#234e9b">10,803 (-17%)</text>
+                  <!-- 10,803 -> 148.7px -->
+                  <text x="170" y="93" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">Modular arm4d_v2 (9/12)</text>
+                  <rect x="178" y="78" width="148.7" height="24" rx="3" fill="#3b4d7a" />
+                  <text x="335" y="94" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#3b4d7a">10,803 (-17%)</text>
 
-                  <!-- L1 Resident pre-fix 9,823 -->
-                  <text x="142" y="126" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#68665f">L1 Resident [198,198] (8/12)</text>
-                  <rect x="150" y="112" width="157.8" height="22" rx="3" fill="#c9c4b8" />
-                  <text x="314" y="127" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f">9,823 (-25%)</text>
+                  <!-- 9,823 -> 135.2px -->
+                  <text x="170" y="141" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#6e6153">L1 Res. [198,198] (8/12)</text>
+                  <rect x="178" y="126" width="135.2" height="24" rx="3" fill="#c6b69a" />
+                  <text x="321" y="142" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#6e6153">9,823 (-25%)</text>
 
-                  <!-- L1 Resident v0.4.3 BpeValid 7,652 -->
-                  <text x="142" y="168" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#0f766e" font-weight="600">L1 Resident v0.4.3 (9/12)</text>
-                  <rect x="150" y="154" width="122.9" height="22" rx="3" fill="#0f766e" />
-                  <text x="279" y="169" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e" font-weight="600">7,652 (1.71×↓)</text>
+                  <!-- 7,652 -> 105.3px -->
+                  <text x="170" y="189" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c" font-weight="600">L1 Res. v0.4.3 (9/12)</text>
+                  <rect x="178" y="174" width="105.3" height="24" rx="3" fill="#1e5b4c" />
+                  <text x="291" y="190" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c" font-weight="600">7,652 (1.71&times;&darr;)</text>
                 </svg>
               </div>
             </div>
@@ -943,7 +968,7 @@
                     <td class="num mono-num">12/12</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">16,476 / 13,075</td>
-                    <td class="num mono-num">3,838 ms (1.0×)</td>
+                    <td class="num mono-num">3,838 ms (1.0&times;)</td>
                     <td class="num mono-num">111.9 s / 91.1 s</td>
                   </tr>
                   <tr>
@@ -952,10 +977,10 @@
                     <td class="num mono-num val-good">12/12</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">15,715 / 10,803</td>
-                    <td class="num mono-num">87.3 ms link · 168.5 ms TTFT</td>
+                    <td class="num mono-num">87.3 ms link &middot; 168.5 ms TTFT</td>
                     <td class="num mono-num val-good">103.6 s / 74.4 s</td>
                   </tr>
-                  <tr class="row-teal">
+                  <tr class="row-pine">
                     <td><strong>KVLink Tier-1 L1 Resident v0.4.3</strong> (<code>BpeValid</code>, 250W)</td>
                     <td class="num mono-num val-good">9/12 (75.0%)</td>
                     <td class="num mono-num val-good">12/12</td>
@@ -970,16 +995,16 @@
                     <td class="num mono-num">11/12</td>
                     <td class="num mono-num">1/12</td>
                     <td class="num mono-num">16,735 / 12,188</td>
-                    <td class="num mono-num">951.7 ms (4.0×)</td>
+                    <td class="num mono-num">951.7 ms (4.0&times;)</td>
                     <td class="num mono-num">38.0 s / 27.3 s</td>
                   </tr>
                   <tr class="row-highlight">
-                    <td><strong>KVLink × Flare Phase 3</strong> (<code>BpeValid</code>, 4-launch SM120)</td>
+                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>BpeValid</code>, 4-launch SM120)</td>
                     <td class="num mono-num val-accent">9/12 (75.0%)</td>
                     <td class="num mono-num">11/12</td>
                     <td class="num mono-num">1/12</td>
                     <td class="num mono-num">24,845 / 14,986</td>
-                    <td class="num mono-num val-accent">1.26 ms link · 46.2 ms TTFT</td>
+                    <td class="num mono-num val-accent">1.26 ms link &middot; 46.2 ms TTFT</td>
                     <td class="num mono-num val-accent">48.5 s / 30.8 s</td>
                   </tr>
                 </tbody>
@@ -990,46 +1015,52 @@
           <!-- TAB 2: LongBench v2 Code -->
           <div class="fig-body tab-panel" id="panel-longbench">
             <div class="charts-two-col">
-              <div>
-                <div class="chart-panel-title">Accuracy on External LongBench v2 Code (12Q, up to 117k tok)</div>
-                <div class="chart-panel-sub">Tier-2 Modular v0.4.2 outperforms Contiguous Gold on full 12-question suite</div>
-                <svg viewBox="0 0 430 164" width="100%" height="auto" role="img" aria-label="LongBench v2 Code accuracy chart">
-                  <line x1="160" y1="16" x2="160" y2="146" stroke="#c9c4b8" />
-                  <line x1="250" y1="16" x2="250" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="340" y1="16" x2="340" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
+              <div class="chart-card">
+                <div class="chart-panel-title">Accuracy on External LongBench v2 Code (12Q, up to 117k)</div>
+                <div class="chart-panel-sub">Modular v0.4.2 beats Contiguous Gold (6/7 Hard vs. 5/7 Hard)</div>
+                <svg viewBox="0 0 500 168" width="100%" height="auto" role="img" aria-label="LongBench v2 Code accuracy chart">
+                  <line x1="178" y1="14" x2="178" y2="152" stroke="#c6b69a" />
+                  <line x1="268" y1="14" x2="268" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="14" x2="358" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <text x="152" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">Gold Native (116.6k)</text>
-                  <rect x="160" y="30" width="150" height="22" rx="3" fill="#a8a397" />
-                  <text x="316" y="45" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f">9/12 (75.0% · 5/7 Hard)</text>
+                  <!-- 9/12 = 75% -> 135px -->
+                  <text x="170" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">Gold Native (116.6k)</text>
+                  <rect x="178" y="28" width="135" height="24" rx="3" fill="#a69884" />
+                  <text x="321" y="44" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#6e6153">9/12 (75.0%)</text>
 
-                  <text x="152" y="88" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#0f766e">L1 Resident + Law #6</text>
-                  <rect x="160" y="74" width="150" height="22" rx="3" fill="#0f766e" />
-                  <text x="316" y="89" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e" font-weight="600">9/12 (75.0% · 6/7 Hard)</text>
+                  <!-- 9/12 = 75% -> 135px -->
+                  <text x="170" y="90" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c">L1 Resident + Law #6</text>
+                  <rect x="178" y="74" width="135" height="24" rx="3" fill="#1e5b4c" />
+                  <text x="321" y="90" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c" font-weight="600">9/12 (6/7 Hard)</text>
 
-                  <text x="152" y="132" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#c8522e" font-weight="600">Modular v0.4.2 (.kvb)</text>
-                  <rect x="160" y="118" width="166.7" height="22" rx="3" fill="#c8522e" />
-                  <text x="333" y="133" font-family="JetBrains Mono, monospace" font-size="11" fill="#c8522e" font-weight="600">10/12 (83.3% · 6/7 Hard)</text>
+                  <!-- 10/12 = 83.3% -> 150px -->
+                  <text x="170" y="136" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#b45309" font-weight="600">Modular v0.4.2 (.kvb)</text>
+                  <rect x="178" y="120" width="150" height="24" rx="3" fill="#b45309" />
+                  <text x="336" y="136" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#b45309" font-weight="600">10/12 (83.3%)</text>
                 </svg>
               </div>
-              <div>
+              <div class="chart-card">
                 <div class="chart-panel-title">Total 12-Question Suite Wall Clock (seconds, lower is better)</div>
-                <div class="chart-panel-sub">Faster than Native even when paying full cold compilation on single-query repos</div>
-                <svg viewBox="0 0 430 164" width="100%" height="auto" role="img" aria-label="LongBench v2 Code wall clock chart">
-                  <line x1="160" y1="16" x2="160" y2="146" stroke="#c9c4b8" />
-                  <line x1="250" y1="16" x2="250" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="340" y1="16" x2="340" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
+                <div class="chart-panel-sub">Beats Native even when paying full cold compilation (660.4 s cold, 544.4 s warm)</div>
+                <svg viewBox="0 0 500 168" width="100%" height="auto" role="img" aria-label="LongBench v2 Code wall clock chart">
+                  <line x1="178" y1="14" x2="178" y2="152" stroke="#c6b69a" />
+                  <line x1="268" y1="14" x2="268" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="14" x2="358" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <text x="152" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">Gold Native</text>
-                  <rect x="160" y="30" width="195" height="22" rx="3" fill="#a8a397" />
-                  <text x="361" y="45" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f">790.7 s</text>
+                  <!-- 790.7s -> 180px -->
+                  <text x="170" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">Gold Native</text>
+                  <rect x="178" y="28" width="180" height="24" rx="3" fill="#a69884" />
+                  <text x="366" y="44" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#6e6153">790.7 s (1.0&times;)</text>
 
-                  <text x="152" y="88" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#0f766e">L1 Resident (incl. cold)</text>
-                  <rect x="160" y="74" width="161.3" height="22" rx="3" fill="#0f766e" />
-                  <text x="328" y="89" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e">654.1 s (1.21×)</text>
+                  <!-- 654.1s -> 148.9px -->
+                  <text x="170" y="90" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c">L1 Resident (incl. cold)</text>
+                  <rect x="178" y="74" width="148.9" height="24" rx="3" fill="#1e5b4c" />
+                  <text x="335" y="90" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c" font-weight="600">654.1 s (1.21&times;)</text>
 
-                  <text x="152" y="132" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#c8522e" font-weight="600">Modular v0.4.2 (warm)</text>
-                  <rect x="160" y="118" width="134.2" height="22" rx="3" fill="#c8522e" />
-                  <text x="301" y="133" font-family="JetBrains Mono, monospace" font-size="11" fill="#c8522e" font-weight="600">544.4 s (1.45× · 660s cold)</text>
+                  <!-- 544.4s -> 123.9px -->
+                  <text x="170" y="136" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#b45309" font-weight="600">Modular v0.4.2 (warm)</text>
+                  <rect x="178" y="120" width="123.9" height="24" rx="3" fill="#b45309" />
+                  <text x="310" y="136" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#b45309" font-weight="600">544.4 s (1.45&times;)</text>
                 </svg>
               </div>
             </div>
@@ -1054,7 +1085,7 @@
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">5,188 / 26,053</td>
                     <td class="num mono-num">9,771 ms</td>
-                    <td class="num mono-num">6.9k tok/s (1.0×)</td>
+                    <td class="num mono-num">6.9k tok/s (1.0&times;)</td>
                     <td class="num mono-num">790.7 s</td>
                   </tr>
                   <tr>
@@ -1063,7 +1094,7 @@
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">3,866 / 13,541</td>
                     <td class="num mono-num">119.5 ms TTFT</td>
-                    <td class="num mono-num val-good">648k tok/s (93.5×)</td>
+                    <td class="num mono-num val-good">648k tok/s (93.5&times;)</td>
                     <td class="num mono-num">654.1 s (cold+warm)</td>
                   </tr>
                   <tr class="row-highlight">
@@ -1072,7 +1103,7 @@
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">4,855 / 15,549</td>
                     <td class="num mono-num">183.5 ms link</td>
-                    <td class="num mono-num">172k tok/s (24.8×)</td>
+                    <td class="num mono-num">172k tok/s (24.8&times;)</td>
                     <td class="num mono-num val-accent">544.4 s warm (660.4 s cold)</td>
                   </tr>
                 </tbody>
@@ -1083,46 +1114,52 @@
           <!-- TAB 3: RepoQA -->
           <div class="fig-body tab-panel" id="panel-repoqa">
             <div class="charts-two-col">
-              <div>
-                <div class="chart-panel-title">Mean Thinking Tokens per Query (40Q across 4 repos up to 117.5k)</div>
-                <div class="chart-panel-sub">Both KVLink tiers substantially compress thinking verbosity while matching or beating Gold accuracy</div>
-                <svg viewBox="0 0 430 164" width="100%" height="auto" role="img" aria-label="RepoQA mean generation length chart">
-                  <line x1="155" y1="16" x2="155" y2="146" stroke="#c9c4b8" />
-                  <line x1="255" y1="16" x2="255" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="355" y1="16" x2="355" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
+              <div class="chart-card">
+                <div class="chart-panel-title">Mean Thinking Tokens per Query (40Q, up to 117.5k)</div>
+                <div class="chart-panel-sub">Both KVLink tiers substantially compress thinking while matching or beating Gold</div>
+                <svg viewBox="0 0 500 168" width="100%" height="auto" role="img" aria-label="RepoQA mean generation length chart">
+                  <line x1="178" y1="14" x2="178" y2="152" stroke="#c6b69a" />
+                  <line x1="268" y1="14" x2="268" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="14" x2="358" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <text x="147" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#2d2c29">Gold Native (39/40)</text>
-                  <rect x="155" y="30" width="195" height="22" rx="3" fill="#a8a397" />
-                  <text x="356" y="45" font-family="JetBrains Mono, monospace" font-size="11" fill="#68665f">2,312 tok</text>
+                  <!-- 2312 -> 180px -->
+                  <text x="170" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#332b23">Gold Native (39/40)</text>
+                  <rect x="178" y="28" width="180" height="24" rx="3" fill="#a69884" />
+                  <text x="366" y="44" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#6e6153">2,312 tok</text>
 
-                  <text x="147" y="88" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#234e9b">Modular v0.4 (40/40)</text>
-                  <rect x="155" y="74" width="86.6" height="22" rx="3" fill="#234e9b" />
-                  <text x="248" y="89" font-family="JetBrains Mono, monospace" font-size="11" fill="#234e9b" font-weight="600">1,027 tok (2.25×↓)</text>
+                  <!-- 1027 -> 80px -->
+                  <text x="170" y="90" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#3b4d7a">Modular v0.4 (40/40)</text>
+                  <rect x="178" y="74" width="80" height="24" rx="3" fill="#3b4d7a" />
+                  <text x="266" y="90" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#3b4d7a" font-weight="600">1,027 (2.25&times;&darr;)</text>
 
-                  <text x="147" y="132" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#0f766e" font-weight="600">L1 Resident (39/40)</text>
-                  <rect x="155" y="118" width="45.3" height="22" rx="3" fill="#0f766e" />
-                  <text x="207" y="133" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e" font-weight="600">537 tok (4.30×↓)</text>
+                  <!-- 537 -> 41.8px -->
+                  <text x="170" y="136" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c" font-weight="600">L1 Resident (39/40)</text>
+                  <rect x="178" y="120" width="41.8" height="24" rx="3" fill="#1e5b4c" />
+                  <text x="228" y="136" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c" font-weight="600">537 (4.30&times;&darr;)</text>
                 </svg>
               </div>
-              <div>
+              <div class="chart-card">
                 <div class="chart-panel-title">Worst-Case Max Generation Spikes (tokens, 64k ceiling)</div>
-                <div class="chart-panel-sub">Eliminates the 65,536-token Native cutoff completely (0/40 cutoffs on both KVLink tiers)</div>
-                <svg viewBox="0 0 430 164" width="100%" height="auto" role="img" aria-label="RepoQA max generation spikes chart">
-                  <line x1="155" y1="16" x2="155" y2="146" stroke="#c9c4b8" />
-                  <line x1="255" y1="16" x2="255" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="355" y1="16" x2="355" y2="146" stroke="#ece9e2" stroke-dasharray="3 3" />
+                <div class="chart-panel-sub">Eliminates the 65,536-token Native cutoff completely (0/40 cutoffs on both tiers)</div>
+                <svg viewBox="0 0 500 168" width="100%" height="auto" role="img" aria-label="RepoQA max generation spikes chart">
+                  <line x1="178" y1="14" x2="178" y2="152" stroke="#c6b69a" />
+                  <line x1="268" y1="14" x2="268" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="14" x2="358" y2="152" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <text x="147" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#b42318">Gold Native (1 cutoff)</text>
-                  <rect x="155" y="30" width="195" height="22" rx="3" fill="#b42318" />
-                  <text x="356" y="45" font-family="JetBrains Mono, monospace" font-size="11" fill="#b42318">65,536</text>
+                  <!-- 65536 -> 180px -->
+                  <text x="170" y="44" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#9f2b21">Gold Native (1 cutoff)</text>
+                  <rect x="178" y="28" width="180" height="24" rx="3" fill="#9f2b21" />
+                  <text x="366" y="44" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#9f2b21" font-weight="600">65,536</text>
 
-                  <text x="147" y="88" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#234e9b">Modular v0.4 (0 cutoffs)</text>
-                  <rect x="155" y="74" width="19.5" height="22" rx="3" fill="#234e9b" />
-                  <text x="181" y="89" font-family="JetBrains Mono, monospace" font-size="11" fill="#234e9b" font-weight="600">6,538 (10.0×↓)</text>
+                  <!-- 6538 -> 18px -->
+                  <text x="170" y="90" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#3b4d7a">Modular v0.4 (0 cut)</text>
+                  <rect x="178" y="74" width="18" height="24" rx="3" fill="#3b4d7a" />
+                  <text x="204" y="90" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#3b4d7a" font-weight="600">6,538 (10.0&times;&darr;)</text>
 
-                  <text x="147" y="132" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#0f766e" font-weight="600">L1 Resident (0 cutoffs)</text>
-                  <rect x="155" y="118" width="9.3" height="22" rx="3" fill="#0f766e" />
-                  <text x="171" y="133" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e" font-weight="600">3,111 (21.1×↓)</text>
+                  <!-- 3111 -> 8.5px -->
+                  <text x="170" y="136" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c" font-weight="600">L1 Resident (0 cut)</text>
+                  <rect x="178" y="120" width="8.5" height="24" rx="3" fill="#1e5b4c" />
+                  <text x="195" y="136" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c" font-weight="600">3,111 (21.1&times;&darr;)</text>
                 </svg>
               </div>
             </div>
@@ -1147,17 +1184,17 @@
                     <td class="num mono-num">1/40</td>
                     <td class="num mono-num">2,312 / 65,536</td>
                     <td class="num mono-num">7,739 ms</td>
-                    <td class="num mono-num">7.3k tok/s (1.0×)</td>
+                    <td class="num mono-num">7.3k tok/s (1.0&times;)</td>
                     <td class="num mono-num">698.6 s</td>
                   </tr>
-                  <tr class="row-teal">
+                  <tr class="row-pine">
                     <td><strong>KVLink Tier-1 L1 Resident + Law #6</strong></td>
                     <td class="num mono-num val-good">39/40 (97.5%)</td>
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num val-good">537 / 3,111</td>
                     <td class="num mono-num">118.4 ms TTFT</td>
-                    <td class="num mono-num val-good">476k tok/s (65.4×)</td>
-                    <td class="num mono-num val-good">192.4 s (3.63×)</td>
+                    <td class="num mono-num val-good">476k tok/s (65.4&times;)</td>
+                    <td class="num mono-num val-good">192.4 s (3.63&times;)</td>
                   </tr>
                   <tr class="row-highlight">
                     <td><strong>KVLink Tier-2 Modular v0.4</strong> (<code>H3+H2+H6</code>)</td>
@@ -1165,8 +1202,8 @@
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num val-good">1,027 / 6,538</td>
                     <td class="num mono-num">345.9 ms TTFT</td>
-                    <td class="num mono-num">163k tok/s (22.4×)</td>
-                    <td class="num mono-num val-good">332.9 s (2.10×)</td>
+                    <td class="num mono-num">163k tok/s (22.4&times;)</td>
+                    <td class="num mono-num val-good">332.9 s (2.10&times;)</td>
                   </tr>
                 </tbody>
               </table>
@@ -1195,16 +1232,16 @@
                     <td class="num mono-num">9/12 (12/12 apply)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">16,476 / 43,635</td>
-                    <td class="num mono-num">3,838 ms (1.0×)</td>
+                    <td class="num mono-num">3,838 ms (1.0&times;)</td>
                     <td class="num mono-num">111.9 s mean</td>
                   </tr>
-                  <tr class="row-teal">
+                  <tr class="row-pine">
                     <td>SWE-bench (12)</td>
                     <td><strong>KVLink L1 Resident v0.4.3</strong> (<code>BpeValid</code>)</td>
                     <td class="num mono-num val-good">9/12 (12/12 apply)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">11,984 / 38,959</td>
-                    <td class="num mono-num">167.5 ms (29.1×)</td>
+                    <td class="num mono-num">167.5 ms (29.1&times;)</td>
                     <td class="num mono-num val-good">103.6 s / 64.0 s med</td>
                   </tr>
                   <tr>
@@ -1213,16 +1250,16 @@
                     <td class="num mono-num val-good">9/12 (12/12 apply)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">15,715 / 51,791</td>
-                    <td class="num mono-num">87.3 ms link · 168.5 ms</td>
+                    <td class="num mono-num">87.3 ms link &middot; 168.5 ms</td>
                     <td class="num mono-num">103.6 s / 74.4 s med</td>
                   </tr>
                   <tr class="row-highlight">
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink × Flare Phase 3</strong> (SM120 <code>BpeValid</code>)</td>
+                    <td><strong>KVLink &times; Flare Phase 3</strong> (SM120 <code>BpeValid</code>)</td>
                     <td class="num mono-num val-accent">9/12 (11/12 apply)</td>
                     <td class="num mono-num">1/12</td>
                     <td class="num mono-num">24,845 / 65,536</td>
-                    <td class="num mono-num val-accent">1.26 ms link · 46.2 ms</td>
+                    <td class="num mono-num val-accent">1.26 ms link &middot; 46.2 ms</td>
                     <td class="num mono-num val-accent">48.5 s / 30.8 s med</td>
                   </tr>
                   <tr>
@@ -1231,7 +1268,7 @@
                     <td class="num mono-num">39/40 (97.5%)</td>
                     <td class="num mono-num">1/40</td>
                     <td class="num mono-num">2,312 / 65,536</td>
-                    <td class="num mono-num">7,739 ms (1.0×)</td>
+                    <td class="num mono-num">7,739 ms (1.0&times;)</td>
                     <td class="num mono-num">698.6 s</td>
                   </tr>
                   <tr>
@@ -1240,8 +1277,8 @@
                     <td class="num mono-num val-good">39/40 (97.5%)</td>
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num val-good">537 / 3,111</td>
-                    <td class="num mono-num">118.4 ms (65.4×)</td>
-                    <td class="num mono-num val-good">192.4 s (3.63×)</td>
+                    <td class="num mono-num">118.4 ms (65.4&times;)</td>
+                    <td class="num mono-num val-good">192.4 s (3.63&times;)</td>
                   </tr>
                   <tr>
                     <td>RepoQA (40Q)</td>
@@ -1249,8 +1286,8 @@
                     <td class="num mono-num val-accent">40/40 (100% exact)</td>
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num">1,027 / 6,538</td>
-                    <td class="num mono-num">345.9 ms (22.4×)</td>
-                    <td class="num mono-num">332.9 s (2.10×)</td>
+                    <td class="num mono-num">345.9 ms (22.4&times;)</td>
+                    <td class="num mono-num val-good">332.9 s (2.10&times;)</td>
                   </tr>
                   <tr>
                     <td>LongBench v2 (12Q)</td>
@@ -1258,7 +1295,7 @@
                     <td class="num mono-num">9/12 (5/7 Hard)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">5,188 / 26,053</td>
-                    <td class="num mono-num">9,771 ms (1.0×)</td>
+                    <td class="num mono-num">9,771 ms (1.0&times;)</td>
                     <td class="num mono-num">790.7 s</td>
                   </tr>
                   <tr>
@@ -1267,7 +1304,7 @@
                     <td class="num mono-num">9/12 (6/7 Hard)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">3,866 / 13,541</td>
-                    <td class="num mono-num">119.5 ms (93.5×)</td>
+                    <td class="num mono-num">119.5 ms (93.5&times;)</td>
                     <td class="num mono-num">654.1 s (cold+warm)</td>
                   </tr>
                   <tr class="row-highlight">
@@ -1276,7 +1313,7 @@
                     <td class="num mono-num val-accent">10/12 (83.3%)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">4,855 / 15,549</td>
-                    <td class="num mono-num">183.5 ms (24.8×)</td>
+                    <td class="num mono-num">183.5 ms (24.8&times;)</td>
                     <td class="num mono-num val-accent">544.4 s warm (660s cold)</td>
                   </tr>
                 </tbody>
@@ -1296,7 +1333,7 @@
     <!-- Section 3: BPE Padding Discovery -->
     <section id="bpe-padding">
       <div class="prose">
-        <span class="section-num">Section 03 · Mechanistic Finding</span>
+        <span class="section-num">Section 03 &middot; Mechanistic Finding</span>
         <h2>Out-of-Distribution BPE Padding: Why Unmerged <code>[198, 198]</code> Poisons KV Bricks</h2>
         <p>
           To satisfy hardware block-alignment constraints (<code>len % 64</code> page alignment on Flare,
@@ -1317,46 +1354,52 @@
         <figure class="pub-fig">
           <div class="fig-header">
             <span class="fig-title">Figure 3. Causal Ablation of Unmerged <code>[198, 198]</code> Padding on 30k-Token <code>django-17087</code></span>
-            <span class="fig-subtitle">Identical prefix · zero seams · only 7 padding tokens changed</span>
+            <span class="fig-subtitle">Identical prefix &middot; zero seams &middot; only 7 padding tokens changed</span>
           </div>
           <div class="fig-body">
             <div class="charts-two-col">
-              <div>
+              <div class="chart-card">
                 <div class="chart-panel-title">Panel A. Next-Token KL Divergence vs. Contiguous Gold</div>
-                <div class="chart-panel-sub">7 unmerged single-newline IDs trigger a 47.3× distribution shift</div>
-                <svg viewBox="0 0 420 148" width="100%" height="auto" role="img" aria-label="KL divergence ablation chart">
-                  <line x1="150" y1="16" x2="150" y2="128" stroke="#c9c4b8" />
-                  <line x1="250" y1="16" x2="250" y2="128" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="350" y1="16" x2="350" y2="128" stroke="#ece9e2" stroke-dasharray="3 3" />
+                <div class="chart-panel-sub">7 unmerged single-newline IDs trigger a 47.3&times; distribution shift</div>
+                <!-- Strict 3-zone grid: labels 0..170, bars 178..358 (max 180px), values 366..494 -->
+                <svg viewBox="0 0 500 156" width="100%" height="auto" role="img" aria-label="KL divergence ablation chart">
+                  <line x1="178" y1="16" x2="178" y2="136" stroke="#c6b69a" />
+                  <line x1="268" y1="16" x2="268" y2="136" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="16" x2="358" y2="136" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <text x="142" y="48" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#0f766e">Valid BPE "\n"×32</text>
-                  <rect x="150" y="34" width="4.2" height="22" rx="2" fill="#0f766e" />
-                  <text x="162" y="49" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#0f766e" font-weight="600">0.0042</text>
+                  <!-- 0.0042 -> 4px min visible -->
+                  <text x="170" y="52" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c">Valid BPE "\n"&times;32</text>
+                  <rect x="178" y="36" width="4.2" height="24" rx="2" fill="#1e5b4c" />
+                  <text x="191" y="52" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c" font-weight="600">0.0042</text>
 
-                  <text x="142" y="102" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#b42318" font-weight="600">7× unmerged [198]</text>
-                  <rect x="150" y="88" width="198" height="22" rx="3" fill="#b42318" />
-                  <text x="355" y="103" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#b42318" font-weight="600">0.1987 (47×)</text>
+                  <!-- 0.1987 -> 180px -->
+                  <text x="170" y="108" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#9f2b21" font-weight="600">7&times; unmerged [198]</text>
+                  <rect x="178" y="92" width="180" height="24" rx="3" fill="#9f2b21" />
+                  <text x="366" y="108" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#9f2b21" font-weight="600">0.1987 (47&times;)</text>
                 </svg>
               </div>
-              <div>
+              <div class="chart-card">
                 <div class="chart-panel-title">Panel B. Downstream Thinking Length (tokens)</div>
                 <div class="chart-panel-sub">Seam-verified <code>BpeValidPagePadder</code> restores clean reasoning immediately</div>
-                <svg viewBox="0 0 420 148" width="100%" height="auto" role="img" aria-label="Thinking length ablation chart">
-                  <line x1="150" y1="16" x2="150" y2="128" stroke="#c9c4b8" />
-                  <line x1="250" y1="16" x2="250" y2="128" stroke="#ece9e2" stroke-dasharray="3 3" />
-                  <line x1="350" y1="16" x2="350" y2="128" stroke="#ece9e2" stroke-dasharray="3 3" />
+                <svg viewBox="0 0 500 156" width="100%" height="auto" role="img" aria-label="Thinking length ablation chart">
+                  <line x1="178" y1="16" x2="178" y2="136" stroke="#c6b69a" />
+                  <line x1="268" y1="16" x2="268" y2="136" stroke="#ebe2d3" stroke-dasharray="3 3" />
+                  <line x1="358" y1="16" x2="358" y2="136" stroke="#ebe2d3" stroke-dasharray="3 3" />
 
-                  <text x="142" y="37" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#0f766e">Valid BPE "\n"×32</text>
-                  <rect x="150" y="23" width="11.5" height="20" rx="2" fill="#0f766e" />
-                  <text x="168" y="37" font-family="JetBrains Mono, monospace" font-size="11" fill="#0f766e">182 tok</text>
+                  <!-- 182 -> 10.7px -->
+                  <text x="170" y="40" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#1e5b4c">Valid BPE "\n"&times;32</text>
+                  <rect x="178" y="25" width="10.7" height="22" rx="2" fill="#1e5b4c" />
+                  <text x="197" y="40" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#1e5b4c">182 tok</text>
 
-                  <text x="142" y="77" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#b42318" font-weight="600">7× unmerged [198]</text>
-                  <rect x="150" y="63" width="192" height="20" rx="3" fill="#b42318" />
-                  <text x="348" y="77" font-family="JetBrains Mono, monospace" font-size="11" fill="#b42318" font-weight="600">3,061 (16.7×)</text>
+                  <!-- 3061 -> 180px -->
+                  <text x="170" y="82" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#9f2b21" font-weight="600">7&times; unmerged [198]</text>
+                  <rect x="178" y="67" width="180" height="22" rx="3" fill="#9f2b21" />
+                  <text x="366" y="82" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#9f2b21" font-weight="600">3,061 (16.7&times;)</text>
 
-                  <text x="142" y="117" text-anchor="end" font-family="Inter, sans-serif" font-size="11.5" fill="#234e9b" font-weight="600">7× BpeValidPadder</text>
-                  <rect x="150" y="103" width="18.8" height="20" rx="2" fill="#234e9b" />
-                  <text x="176" y="117" font-family="JetBrains Mono, monospace" font-size="11" fill="#234e9b" font-weight="600">298 (10.3×↓)</text>
+                  <!-- 298 -> 17.5px -->
+                  <text x="170" y="124" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="#3b4d7a" font-weight="600">7&times; BpeValidPadder</text>
+                  <rect x="178" y="109" width="17.5" height="22" rx="2" fill="#3b4d7a" />
+                  <text x="204" y="124" font-family="JetBrains Mono, monospace" font-size="11.8" fill="#3b4d7a" font-weight="600">298 (10.3&times;&darr;)</text>
                 </svg>
               </div>
             </div>
@@ -1375,7 +1418,7 @@
     <!-- Section 4: The 9 Empirical Engine Laws -->
     <section id="laws">
       <div class="prose">
-        <span class="section-num">Section 04 · Engine Specification</span>
+        <span class="section-num">Section 04 &middot; Engine Specification</span>
         <h2>The Nine Empirical KVLink Engine Laws</h2>
         <p>
           Each invariant below was isolated through paired causal ablations across RepoQA, LongBench v2 Code, and
@@ -1418,7 +1461,7 @@
           <div class="law-row">
             <div class="law-id">LAW 07</div>
             <div class="law-name">Single-File Guard (<code>H5</code>)</div>
-            <div class="law-desc">When <code>n_files &le; 1</code>, bypass Brick-0, Slot-0 map, and multi-file join-tables (reduced <code>sympy-24562</code> thinking length 6.35× from 52,822 to 8,317 tokens).</div>
+            <div class="law-desc">When <code>n_files &le; 1</code>, bypass Brick-0, Slot-0 map, and multi-file join-tables (reduced <code>sympy-24562</code> thinking length 6.35&times; from 52,822 to 8,317 tokens).</div>
           </div>
           <div class="law-row">
             <div class="law-id">LAW 08</div>
@@ -1445,14 +1488,14 @@
     <!-- Section 5: Methodology & Limitations -->
     <section id="methodology">
       <div class="prose">
-        <span class="section-num">Section 05 · Rigor &amp; Scope</span>
+        <span class="section-num">Section 05 &middot; Rigor &amp; Scope</span>
         <h2>Methodology, Amortization, and Current Limitations</h2>
-        <div class="editorial-callout teal">
+        <div class="editorial-callout pine">
           <strong>Cold Build vs. Warm Compose Amortization.</strong> First-time workspace compilation pays roughly
-          <code>1×</code> prefill once per repository snapshot (<code>1.09 s</code> on Flare, <code>3.9–4.7 s</code> on
+          <code>1&times;</code> prefill once per repository snapshot (<code>1.09 s</code> on Flare, <code>3.9–4.7 s</code> on
           <code>llama.cpp</code>). Every subsequent turn, single-file edit, multi-branch fork, and subagent handoff
           executes on the warm path (<code>1.26 ms</code>–<code>168 ms</code>). On LongBench v2 Code, KVLink beat
-          Contiguous Gold total wall clock (<code>1.20×</code>–<code>1.21×</code>) even while paying full cold
+          Contiguous Gold total wall clock (<code>1.20&times;</code>–<code>1.21&times;</code>) even while paying full cold
           compilation on single-query repositories due to thinking-length compression.
         </div>
         <p>
@@ -1476,7 +1519,7 @@
     <!-- Section 6: Open Research & Roadmap -->
     <section id="roadmap">
       <div class="prose">
-        <span class="section-num">Section 06 · Open Research Agenda</span>
+        <span class="section-num">Section 06 &middot; Open Research Agenda</span>
         <h2>Contributor Tracks &amp; Long-Horizon Directions</h2>
         <p>
           KVLink is developed in the open. Actionable engineering deliverables are tracked in
@@ -1519,7 +1562,7 @@
     <!-- Section 7: Reproducibility & Citation -->
     <section id="citation">
       <div class="prose">
-        <span class="section-num">Section 07 · Reproducibility &amp; Citation</span>
+        <span class="section-num">Section 07 &middot; Reproducibility &amp; Citation</span>
         <h2>Quickstart &amp; Citing KVLink</h2>
         <p>
           Verify the complete Python runtime, Split-Plane ECS, Law #5/#6/#9 invariants, and OpenAI HTTP guard rails
@@ -1546,9 +1589,9 @@ python3 tests/test_kvlink_unit.py   # 8/8 unit tests pass without a GPU</code></
   <footer>
     <div class="wide footer-inner">
       <div>
-        <strong>KVLink &amp; KVBricks</strong> · Copyright &copy; 2026 Dylan (<code>matlowai</code>) ·
+        <strong>KVLink &amp; KVBricks</strong> &middot; Copyright &copy; 2026 Dylan (<code>matlowai</code>) &middot;
         Code dual-licensed <a href="https://github.com/matlowai/KVLink/blob/main/LICENSE-APACHE">Apache-2.0</a> OR
-        <a href="https://github.com/matlowai/KVLink/blob/main/LICENSE-MIT">MIT</a> ·
+        <a href="https://github.com/matlowai/KVLink/blob/main/LICENSE-MIT">MIT</a> &middot;
         Report &amp; figures <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY-4.0</a>.
       </div>
       <div>
@@ -1562,7 +1605,6 @@ python3 tests/test_kvlink_unit.py   # 8/8 unit tests pass without a GPU</code></
   </footer>
 
   <script>
-    // Interactive benchmark suite tabs
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const target = btn.getAttribute('data-tab');
@@ -1577,7 +1619,6 @@ python3 tests/test_kvlink_unit.py   # 8/8 unit tests pass without a GPU</code></
       });
     });
 
-    // BibTeX copy button
     const copyBtn = document.getElementById('copy-bibtex');
     copyBtn.addEventListener('click', () => {
       navigator.clipboard.writeText(document.getElementById('bibtex').innerText).then(() => {
@@ -1586,7 +1627,6 @@ python3 tests/test_kvlink_unit.py   # 8/8 unit tests pass without a GPU</code></
       });
     });
 
-    // Reading progress hairline
     const bar = document.getElementById('progress-bar');
     window.addEventListener('scroll', () => {
       const h = document.documentElement;
