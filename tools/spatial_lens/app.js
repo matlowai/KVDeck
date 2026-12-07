@@ -64,7 +64,7 @@ relocate cleanly via 4-launch SM120 RoPE shifts at ~1.2 ms).
     - def get_group_by(self, select, order_by)
 
 ## Operational Notes
-  - Active bricks may be dynamically mounted, evicted to lossless Vault RAM, or injected mid-bus.
+  - Active bricks may be dynamically mounted, evicted to Vault RAM, or injected mid-bus.
   - Always check the Live Linkage Join-Table at the tail for exact current slot order and revisions.
 ### END MOUNTED REPOSITORY INDEX
 `;
@@ -162,7 +162,7 @@ class Count(Aggregate):
     id: 'lookups', name: 'lookups.py', file: 'django/db/models/lookups.py',
     table: 'T1', tokens: 256, rev: 1, pinned: false, state: 'mounted', slotOrder: 3, force_gpu: true,
     reason: 'Red-herring suspect from earlier check (safe to evict!)',
-    desc: 'Mounted during earlier exploration. Evict back into the lossless Vault anytime to drop its GPU KV pages.',
+    desc: 'Mounted during earlier exploration. Evict back into the Vault anytime to drop its GPU KV pages.',
     content: `LOOKUP_MODULE_TAG = "BUILTIN_LOOKUP_V1"
 
 class Lookup:
@@ -231,8 +231,8 @@ class SQLCompiler:
   turn_03: {
     id: 'turn_03', name: 'Turn 3: SQL Spec', file: 'vault/episodes/turn_03_sql_constraint.kvb',
     table: 'T4', tokens: 256, rev: 1, pinned: false, state: 'vault', slotOrder: 12, force_gpu: true,
-    reason: 'Paged out losslessly (Zero Compaction!)',
-    desc: 'Exact verbatim KVB2-FP8 episode from Turn 3 (PostgreSQL subquery constraint PG-WINDOW-003). Mounts losslessly on GPU 0.',
+    reason: 'Paged out verbatim (No Summarization)',
+    desc: 'Exact verbatim KVB2-FP8 episode from Turn 3 (PostgreSQL subquery constraint PG-WINDOW-003). Mounts directly onto GPU 0.',
     content: `### EPISODE BRICK: TURN 3 ARCHITECTURAL CONSTRAINT (VERBATIM — NOT SUMMARIZED)
 Constraint ID: PG-WINDOW-003
 Rule: PostgreSQL strictly rejects aggregate functions wrapping window functions
@@ -301,7 +301,7 @@ Assistant: Secure the compost hatch with dual stainless bungee carabiners (COMPO
     id: 'rabbits', name: '🐇 Rabbits Garden', file: 'chat/topics/rabbits_garden_chat.kvb',
     table: 'T4', tokens: 288, rev: 1, pinned: false, state: 'vault', slotOrder: 16, force_gpu: true,
     reason: 'Replacement Brick — splice RIGHT INTO Squirrels\' middle slot!',
-    desc: 'Raised-bed cottontail rabbit notes. Excising Squirrels and splicing Rabbits into that exact middle slot between Mice and Raccoons proves lossless mid-bus KV replacement on live Blackwell GPU 0!',
+    desc: 'Raised-bed cottontail rabbit notes. Excising Squirrels and splicing Rabbits into that exact middle slot between Mice and Raccoons demonstrates editable mid-bus KV replacement on Blackwell GPU 0.',
     content: `### CHAT TOPIC BRICK: COTTONTAIL RABBITS GARDEN PROTECTION (SPLICED INTO MIDDLE SLOT)
 User: Forget the squirrels — what we actually need to protect this week is the raised vegetable bed from eastern cottontail rabbits nibbling the seedlings at dusk. What crops are they targeting first?
 Assistant: Cottontails go straight for tender butterhead lettuce (FAVORITE_CROP = "butterhead lettuce"), young snap peas, and clover shoots, clipping stems cleanly at a 45-degree angle near soil level.
@@ -331,12 +331,12 @@ const INITIAL_TURNS = [
   },
   {
     id: 'turn_03', num: 3, pagedOut: true,
-    user: 'Record the Postgres constraint PG-WINDOW-003 (approval DYLAN-SPEC-7742) into a lossless Turn 3 episode brick and page it to Vault.',
+    user: 'Record the Postgres constraint PG-WINDOW-003 (approval DYLAN-SPEC-7742) into a verbatim Turn 3 episode brick and page it to Vault.',
     agent: 'Archived Turn 3 verbatim into vault/episodes/turn_03_sql_constraint.kvb. Ask real WARMIND about PG-WINDOW-003 right now (when unmounted) vs after mounting Turn 3 onto GPU 0!',
     think: '',
     tools: [],
     badges: [
-      { cls: 'page', txt: 'Lossless Vault Brick · 0 Compaction' },
+      { cls: 'page', txt: 'Verbatim Vault Brick · Editable Paging' },
     ],
     snapshot: {
       activeIds: ['b0_map', 'expressions', 'aggregates', 'query'],
@@ -767,7 +767,7 @@ class KVWorkspaceStore {
           pinned: b.pinned,
         };
       }),
-      vault_lossless_count: vault.length,
+      vault_archived_count: vault.length,
       compactions_performed: 0,
     };
   }
@@ -2438,7 +2438,7 @@ function renderAmbient() {
   document.getElementById('ambient-metrics').innerHTML = `
     <span>GPU Mount: <b class="good">${composeTxt}</b></span>
     <span>Bus: <b>${totalTok.toLocaleString()} / 196,608</b></span>
-    <span>Vault: <b>${store.getVaultBricks().length} lossless</b></span>
+    <span>Vault: <b>${store.getVaultBricks().length} archived</b></span>
     <span>Decode: <b class="good">${decodeTxt}</b></span>
   `;
 
@@ -3042,7 +3042,7 @@ function renderXrayModal() {
         <pre class="kv-seg-pre">${escapeHtml(
           activeHist.length
             ? activeHist.map((h) => `[Turn ${h.num}] User: ${h.user}\nAssistant: ${h.agent}`).join('\n\n')
-            : '(All earlier turns are paged losslessly into the Vault — active chat tail is 100% clean!)'
+            : '(All earlier turns are paged verbatim into the Vault — active chat tail is 100% clean!)'
         )}</pre>
       </div>
       </div>
