@@ -23,7 +23,7 @@ Standard LLM serving engines treat the KV cache as an immutable, append-only tap
                                             mount /    │  │  evict
                                             splice     │  ▼  (/v1/kv/evict)
                                             [ Archived Vault (RAM / NVMe) ]
-                                            lossless KVB2-FP8 / .kvb modules
+                                            verbatim KVB2-FP8 / .kvb modules
 ```
 
 ---
@@ -46,7 +46,7 @@ Opening **Block Explorer** beside the live chat pane maps every mounted brick to
 
 ### 3. Mid-Bus Replacement & Live Grounded Verification
 
-Excising `squirrels_tangent.kvb` (`POST /v1/kv/evict`) and splicing `rabbits_garden_chat.kvb` directly into Slot 5 (`P27..P30`, `0.34 ms` mount) shifts downstream `raccoons_compost_chat.kvb` (`P31..P34`) and `query.py` (`P35..P39`) via RoPE. Querying `WARMIND` immediately in the left pane (`452.9 tok/s`, `TTFT 42.52 ms`) verifies: **Mice (before)** intact, **Squirrels (excised)** `NOT IN CONTEXT` (`0` ghosts), **Rabbits (spliced middle)** accurate, and **Raccoons (after RoPE shift)** intact.
+Excising `squirrels_tangent.kvb` (`POST /v1/kv/evict`) and splicing `rabbits_garden_chat.kvb` directly into Slot 5 (`P27..P30`, `0.43 ms` mount) shifts downstream `raccoons_compost_chat.kvb` (`P31..P34`) and `query.py` (`P35..P39`) via RoPE. Querying `WARMIND` immediately in the left pane (`394.8 tok/s`, `TTFT 38.4 ms`) verifies: **Mice (before)** intact, **Squirrels (excised)** `NOT IN CONTEXT` (`0` ghosts), **Rabbits (spliced middle)** accurate, and **Raccoons (after RoPE shift)** intact.
 
 ![Mid-bus replacement of Squirrels with Rabbits verified live in adjacent chat](docs/assets/spatial_lens_midbus_swap.png)
 
