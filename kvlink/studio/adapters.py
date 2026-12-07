@@ -1,11 +1,18 @@
 """Layer 0: KVBackendAdapter Protocol, HeliosAdapter (Blackwell GPU 0), and OpenAIFallbackAdapter.
 
-Hard Standing Orders & Mythos 5.2 Hardening:
+Hard Standing Orders & Mythos 5.2 Milestone 2 Hardening:
   - Thinking/reasoning models MUST set `max_tokens >= 65536` (64k floor).
   - Official Qwen4 Thinking sampling: `temp=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0`.
-  - Protocol includes `capabilities()` and `patch_brick()`.
-  - Extracted bricks are keyed on `(brick_id, content_sha, model_id, primer_sha)`.
-  - Delimited eviction prefixes (`sl_{brick_id}_`) prevent prefix collisions (`ch1` never evicts `ch14`).
+  - Protocol includes `capabilities()`, `patch_brick()`, `list_engine_bricks()`, `offload_bricks()`, `reload_bricks()`.
+  - Extracted bricks are keyed on `(brick_id, content_sha, model_id, primer_sha)` and read Helios's real
+    `n_tokens` / `n_pages` fields first with honest provenance (`measured` | `derived` | `fallback`).
+  - `vram_map()` never double-counts `flare_snapshot_backing_pages` as `active_inflight_pages` and never
+    substitutes silent fake hardcoded numbers when `/metrics` or `nvidia-smi` fails (`null` + `unavailable`).
+  - Telemetry covers all 3 memory tiers: GPU 0 VRAM & Arena, Host DDR5 RAM + Helios Linux cgroup (`swap=0`),
+    and `/mnt/weights` NVMe + rolling 24h TBW guardrail (20 GiB/day cap, immutable-only spill policy).
+  - Supports Helios M2 routes (`GET /v1/kv/bricks`, `POST /v1/kv/offload`, `POST /v1/kv/reload`) with
+    graceful 404 capability detection, live `kvlink_loop` (`5.25 KiB` over-thinking sensor) SSE telemetry,
+    and honest `dpo_scale` (`0.00–0.60`) capability detection (`baked core` vs `live`).
 """
 from __future__ import annotations
 
@@ -13,10 +20,12 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Iterator, Optional, Protocol, runtime_checkable
@@ -37,10 +46,22 @@ QWEN4_THINKING_SAMPLING: dict[str, Any] = {
 # 10 QSA layers * (64 tok * 2 KV heads * 256 dim * 2 [K+V FP8] + 16 compressed * 128 * 2 BF16) = 696,320 B
 KV_BYTES_PER_PAGE: int = 10 * (64 * 2 * 256 * 2 + 16 * 128 * 2)
 
+# Global host RAM safety floor (14 GiB = 14,336 MiB)
+HOST_RAM_SAFETY_FLOOR_MIB: float = 14.0 * 1024.0
+
+# NVMe rolling 24h TBW write budget cap (20 GiB = 21,474,836,480 bytes)
+DEFAULT_TBW_24H_CAP_BYTES: int = 20 * 1024 * 1024 * 1024
+
+# Valid DPO scale range (Gate-1 bit-exact query adapter)
+DPO_SCALE_MIN: float = 0.0
+DPO_SCALE_MAX: float = 0.60
+DEFAULT_DPO_SCALE: float = 0.35
+
 DEFAULT_WEIGHTS_DIR = Path(
     os.environ.get("KVLINK_WEIGHTS_DIR")
     or "/mnt/weights/ai/flare/models/WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202/weights"
 )
+DEFAULT_NVME_ROOT = Path(os.environ.get("KVLINK_NVME_ROOT") or "/mnt/weights")
 
 
 def enforce_thinking_max_tokens(requested: Optional[int]) -> int:
@@ -48,6 +69,14 @@ def enforce_thinking_max_tokens(requested: Optional[int]) -> int:
     if requested is None:
         return MIN_THINKING_MAX_TOKENS
     return max(int(requested), MIN_THINKING_MAX_TOKENS)
+
+
+def validate_dpo_scale(scale: float) -> float:
+    """Validate `dpo_scale` strictly within `[0.0, 0.60]`."""
+    val = float(scale)
+    if not math.isfinite(val) or val < DPO_SCALE_MIN or val > DPO_SCALE_MAX:
+        raise ValueError(f"dpo_scale must be between {DPO_SCALE_MIN:.2f} and {DPO_SCALE_MAX:.2f} (got {scale!r})")
+    return round(val, 4)
 
 
 def sha12(text: str) -> str:
@@ -78,23 +107,64 @@ def compute_h_top20(lp_item: dict[str, Any]) -> float:
     return h if (math.isfinite(h) and h > 0.0) else 0.0
 
 
-def _measure_weight_bytes(weights_dir: Path) -> tuple[int, int]:
+def extract_loop_telemetry_event(ev: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Extract normalized `kvlink_loop` (`5.25 KiB` over-thinking sensor) telemetry from an SSE chunk or payload."""
+    if not isinstance(ev, dict):
+        return None
+    loop_obj = ev.get("kvlink_loop")
+    if not isinstance(loop_obj, dict):
+        choices = ev.get("choices") or []
+        if choices and isinstance(choices[0], dict):
+            ch = choices[0]
+            loop_obj = ch.get("kvlink_loop") or (ch.get("delta") or {}).get("kvlink_loop")
+    if not isinstance(loop_obj, dict):
+        if "p_loop" in ev or "nudge_close_think" in ev:
+            loop_obj = ev
+        else:
+            return None
+
+    p_loop = loop_obj.get("p_loop")
+    peak_p_loop = loop_obj.get("peak_p_loop")
+    triggered = bool(loop_obj.get("triggered", False) or loop_obj.get("nudge_close_think", False))
+    nudge = bool(loop_obj.get("nudge_close_think", triggered))
+    out: dict[str, Any] = {
+        "type": "loop_telemetry",
+        "p_loop": round(float(p_loop), 4) if p_loop is not None else None,
+        "peak_p_loop": round(float(peak_p_loop), 4) if peak_p_loop is not None else (round(float(p_loop), 4) if p_loop is not None else None),
+        "consec_hits": int(loop_obj.get("consec_hits", 0) or 0),
+        "triggered": triggered,
+        "nudge_close_think": nudge,
+        "source": str(loop_obj.get("source") or "kvlink_loop"),
+        "mode": str(loop_obj.get("mode") or "monitor"),
+        "reasoning_tokens": int(loop_obj.get("reasoning_tokens", 0) or 0),
+    }
+    return out
+
+
+def _measure_weight_bytes(weights_dir: Path) -> tuple[Optional[int], Optional[int], str]:
+    """Measure safetensors file sizes on disk. Returns `(gpu_w_bytes, ram_engram_bytes, provenance)`."""
+    if not weights_dir.exists():
+        return None, None, "unavailable"
     gpu_w = 0
     ram_engram = 0
-    if weights_dir.exists():
-        for p in weights_dir.glob("*.safetensors"):
-            try:
-                sz = p.stat().st_size
-            except OSError:
-                continue
-            if p.name.startswith("engram-"):
-                ram_engram += sz
-            else:
-                gpu_w += sz
-    return gpu_w, ram_engram
+    found = 0
+    for p in weights_dir.glob("*.safetensors"):
+        try:
+            sz = p.stat().st_size
+        except OSError:
+            continue
+        found += 1
+        if p.name.startswith("engram-"):
+            ram_engram += sz
+        else:
+            gpu_w += sz
+    if found == 0:
+        return None, None, "unavailable"
+    return gpu_w, ram_engram, "derived"
 
 
 def _nvidia_smi_gpu0() -> dict[str, Any]:
+    """Query physical GPU 0 stats via `nvidia-smi`. Never fabricates fake numbers on error."""
     try:
         out = subprocess.check_output(
             [
@@ -106,6 +176,7 @@ def _nvidia_smi_gpu0() -> dict[str, Any]:
             ],
             text=True,
             timeout=3,
+            stderr=subprocess.DEVNULL,
         ).strip()
         parts = [p.strip() for p in out.splitlines()[0].split(",")]
         return {
@@ -113,9 +184,222 @@ def _nvidia_smi_gpu0() -> dict[str, Any]:
             "used_mib": int(parts[1]),
             "total_mib": int(parts[2]),
             "util_pct": int(parts[3]),
+            "provenance": "measured",
         }
+    except Exception as e:
+        return {
+            "name": None,
+            "used_mib": None,
+            "total_mib": None,
+            "util_pct": None,
+            "provenance": "unavailable",
+            "error": str(e),
+        }
+
+
+def _read_host_meminfo(meminfo_path: Path = Path("/proc/meminfo")) -> dict[str, Any]:
+    """Read real Linux `/proc/meminfo` with global 14 GiB safety floor."""
+    try:
+        raw = meminfo_path.read_text(encoding="utf-8", errors="replace")
+        vals_kb: dict[str, int] = {}
+        for ln in raw.splitlines():
+            if ":" not in ln:
+                continue
+            k, rest = ln.split(":", 1)
+            toks = rest.strip().split()
+            if toks and toks[0].isdigit():
+                vals_kb[k.strip()] = int(toks[0])
+        if "MemTotal" not in vals_kb or "MemAvailable" not in vals_kb:
+            raise ValueError("Missing MemTotal/MemAvailable")
+        total_mib = vals_kb["MemTotal"] / 1024.0
+        avail_mib = vals_kb["MemAvailable"] / 1024.0
+        free_mib = vals_kb.get("MemFree", 0) / 1024.0
+        used_mib = max(0.0, total_mib - avail_mib)
+        avail_offload_mib = max(0.0, avail_mib - HOST_RAM_SAFETY_FLOOR_MIB)
+        return {
+            "total_mib": round(total_mib, 1),
+            "available_mib": round(avail_mib, 1),
+            "free_mib": round(free_mib, 1),
+            "used_mib": round(used_mib, 1),
+            "safety_floor_mib": round(HOST_RAM_SAFETY_FLOOR_MIB, 1),
+            "available_for_offload_mib": round(avail_offload_mib, 1),
+            "provenance": "measured",
+        }
+    except Exception as e:
+        return {
+            "total_mib": None,
+            "available_mib": None,
+            "free_mib": None,
+            "used_mib": None,
+            "safety_floor_mib": round(HOST_RAM_SAFETY_FLOOR_MIB, 1),
+            "available_for_offload_mib": None,
+            "provenance": "unavailable",
+            "error": str(e),
+        }
+
+
+def _parse_cgroup_memory_file(path: Path) -> Optional[int]:
+    try:
+        txt = path.read_text(encoding="utf-8").strip()
+        if txt == "max" or not txt:
+            return None
+        return int(txt)
     except Exception:
-        return {"name": "RTX PRO 6000 Blackwell", "used_mib": 0, "total_mib": 97887, "util_pct": 0}
+        return None
+
+
+def _inspect_helios_cgroup(port: int = 8010, proc_root: Path = Path("/proc"), cgroup_root: Path = Path("/sys/fs/cgroup")) -> dict[str, Any]:
+    """Detect running Helios/Flare process and read its Linux cgroup v2 `memory.current`/`memory.max`/`memory.swap.max`."""
+    my_pid = os.getpid()
+    port_str = str(port)
+    try:
+        entries = list(proc_root.iterdir())
+    except Exception as e:
+        return {
+            "pid": None,
+            "cgroup_path": None,
+            "used_mib": None,
+            "cap_mib": None,
+            "swap_cap_bytes": None,
+            "provenance": "unavailable",
+            "error": str(e),
+        }
+
+    for ent in entries:
+        if not ent.name.isdigit():
+            continue
+        pid = int(ent.name)
+        if pid == my_pid:
+            continue
+        try:
+            cmd = (ent / "cmdline").read_bytes().decode("utf-8", errors="replace").replace("\x00", " ").strip()
+        except Exception:
+            continue
+        if not cmd:
+            continue
+        low = cmd.lower()
+        is_helios = ("helios" in low or "hyperflare" in low or "flare" in low) and (
+            port_str in low or "serve" in low or "worker" in low or "kvlink" in low
+        )
+        # Avoid matching python studio scripts or grep/bash wrappers
+        if not is_helios or "kvlink.studio" in low or "python" in low.split()[0]:
+            continue
+        try:
+            cg_raw = (ent / "cgroup").read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        rel_cg = None
+        for ln in cg_raw.splitlines():
+            parts = ln.split(":", 2)
+            if len(parts) == 3 and parts[0] == "0":
+                rel_cg = parts[2].strip()
+                break
+        if not rel_cg:
+            continue
+
+        cg_dir = cgroup_root / rel_cg.lstrip("/")
+        cur_bytes = _parse_cgroup_memory_file(cg_dir / "memory.current")
+        cap_bytes = _parse_cgroup_memory_file(cg_dir / "memory.max")
+        swap_bytes = _parse_cgroup_memory_file(cg_dir / "memory.swap.max")
+
+        # Walk ancestor cgroups if immediate leaf has `memory.max == max`
+        walk_dir = cg_dir.parent
+        while cap_bytes is None and walk_dir != cgroup_root.parent and walk_dir.is_relative_to(cgroup_root):
+            cap_bytes = _parse_cgroup_memory_file(walk_dir / "memory.max")
+            if swap_bytes is None:
+                swap_bytes = _parse_cgroup_memory_file(walk_dir / "memory.swap.max")
+            if walk_dir == cgroup_root:
+                break
+            walk_dir = walk_dir.parent
+
+        if cur_bytes is not None:
+            return {
+                "pid": pid,
+                "cgroup_path": rel_cg,
+                "used_mib": round(cur_bytes / (1024.0 * 1024.0), 1),
+                "cap_mib": round(cap_bytes / (1024.0 * 1024.0), 1) if cap_bytes is not None else None,
+                "swap_cap_bytes": swap_bytes,
+                "provenance": "measured",
+            }
+
+    return {
+        "pid": None,
+        "cgroup_path": None,
+        "used_mib": None,
+        "cap_mib": None,
+        "swap_cap_bytes": None,
+        "provenance": "unavailable",
+    }
+
+
+def _read_nvme_disk_usage(nvme_root: Path = DEFAULT_NVME_ROOT, fallback_root: Optional[Path] = None) -> dict[str, Any]:
+    """Read `/mnt/weights` (or fallback path in tests) disk capacity & free space."""
+    target = nvme_root
+    prov = "measured"
+    if not target.exists():
+        if fallback_root is not None and fallback_root.exists():
+            target = fallback_root
+            prov = "fallback"
+        else:
+            return {
+                "path": str(nvme_root),
+                "total_gib": None,
+                "used_gib": None,
+                "free_gib": None,
+                "used_pct": None,
+                "provenance": "unavailable",
+            }
+    try:
+        du = shutil.disk_usage(str(target))
+        total_gib = du.total / (1024.0 ** 3)
+        used_gib = du.used / (1024.0 ** 3)
+        free_gib = du.free / (1024.0 ** 3)
+        used_pct = (du.used / du.total * 100.0) if du.total > 0 else 0.0
+        return {
+            "path": str(target),
+            "total_gib": round(total_gib, 1),
+            "used_gib": round(used_gib, 1),
+            "free_gib": round(free_gib, 1),
+            "used_pct": round(used_pct, 1),
+            "provenance": prov,
+        }
+    except Exception as e:
+        return {
+            "path": str(target),
+            "total_gib": None,
+            "used_gib": None,
+            "free_gib": None,
+            "used_pct": None,
+            "provenance": "unavailable",
+            "error": str(e),
+        }
+
+
+class _RollingTBWTracker:
+    """Thread-safe 24-hour rolling NVMe write budget tracker (20 GiB/day default cap)."""
+
+    def __init__(self, cap_bytes: int = DEFAULT_TBW_24H_CAP_BYTES) -> None:
+        self.cap_bytes = int(cap_bytes)
+        self._lock = threading.Lock()
+        self._events: list[tuple[float, int]] = []
+
+    def record_write(self, n_bytes: int, now: Optional[float] = None) -> None:
+        if n_bytes <= 0:
+            return
+        ts = now if now is not None else time.time()
+        with self._lock:
+            self._prune_locked(ts)
+            self._events.append((ts, int(n_bytes)))
+
+    def _prune_locked(self, now: float) -> None:
+        cutoff = now - 86400.0
+        self._events = [(t, b) for (t, b) in self._events if t >= cutoff]
+
+    def total_24h_bytes(self, now: Optional[float] = None) -> int:
+        ts = now if now is not None else time.time()
+        with self._lock:
+            self._prune_locked(ts)
+            return sum(b for _, b in self._events)
 
 
 @runtime_checkable
@@ -127,6 +411,10 @@ class KVBackendAdapter(Protocol):
     def capabilities(self) -> dict[str, Any]: ...
     def health(self) -> dict[str, Any]: ...
     def vram_map(self) -> dict[str, Any]: ...
+    def list_engine_bricks(self) -> dict[str, Any]: ...
+    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True) -> dict[str, Any]: ...
+    def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]: ...
+    def set_dpo_scale(self, scale: float) -> dict[str, Any]: ...
     def extract_brick(
         self,
         brick_id: str,
@@ -160,6 +448,164 @@ class KVBackendAdapter(Protocol):
     ) -> Iterator[dict[str, Any]]: ...
 
 
+def _reconcile_gpu_and_arena(
+    nv: dict[str, Any],
+    weights_mib: Optional[float],
+    weights_prov: str,
+    total_pages: Optional[int],
+    free_pages: Optional[int],
+    cached_pages: Optional[int],
+    snapshot_backing_pages: Optional[int],
+    kvlink_brick_pages: Optional[int],
+    active_bus_pages: int,
+    active_bus_tokens: int,
+    kv_page_tokens: int,
+    arena_prov: str,
+) -> dict[str, Any]:
+    """Reconcile GPU VRAM and KV Arena segments cleanly with zero double-counting and honest provenance."""
+    page_mib = KV_BYTES_PER_PAGE / (1024.0 * 1024.0)
+
+    kv_arena_mib: Optional[float] = round(total_pages * page_mib, 1) if total_pages is not None else None
+    cached_kv_mib: Optional[float] = round(cached_pages * page_mib, 1) if cached_pages is not None else None
+    snapshot_backing_mib: Optional[float] = round(snapshot_backing_pages * page_mib, 1) if snapshot_backing_pages is not None else None
+    free_kv_mib: Optional[float] = round(free_pages * page_mib, 1) if free_pages is not None else None
+    active_mounted_bus_mib: float = round(max(0, active_bus_pages) * page_mib, 1)
+
+    active_inflight_pages: Optional[int] = None
+    active_inflight_mib: Optional[float] = None
+    arena_overlap_pages: int = 0
+    if total_pages is not None and free_pages is not None:
+        used_pages = max(0, total_pages - free_pages)
+        c_p = cached_pages or 0
+        s_p = snapshot_backing_pages or 0
+        # Never double-count snapshot_backing_pages as active_inflight_pages!
+        rem = used_pages - c_p - s_p
+        if rem < 0:
+            arena_overlap_pages = -rem
+            active_inflight_pages = 0
+        else:
+            active_inflight_pages = rem
+        active_inflight_mib = round(active_inflight_pages * page_mib, 1)
+
+    gpu_used_mib = nv.get("used_mib")
+    gpu_total_mib = nv.get("total_mib")
+
+    runtime_unaccounted_mib: Optional[float] = None
+    if gpu_used_mib is not None and weights_mib is not None and kv_arena_mib is not None:
+        runtime_unaccounted_mib = round(max(0.0, float(gpu_used_mib) - weights_mib - kv_arena_mib), 1)
+    elif gpu_used_mib is not None and kv_arena_mib is not None:
+        runtime_unaccounted_mib = round(max(0.0, float(gpu_used_mib) - kv_arena_mib), 1)
+
+    # Build visually non-overlapping GPU bar segments that sum cleanly to GPU total/used MiB
+    denom_mib = float(gpu_total_mib) if (gpu_total_mib and gpu_total_mib > 0) else None
+    if denom_mib is None and weights_mib is not None and kv_arena_mib is not None:
+        denom_mib = weights_mib + kv_arena_mib + (runtime_unaccounted_mib or 0.0)
+
+    def _pct(val_mib: Optional[float]) -> Optional[float]:
+        if val_mib is None or not denom_mib or denom_mib <= 0:
+            return None
+        return round(min(100.0, max(0.0, (val_mib / denom_mib) * 100.0)), 2)
+
+    # Cap visual arena slices cleanly if engine reports any shared overlap pages
+    vis_cached_mib = cached_kv_mib
+    vis_snap_mib = snapshot_backing_mib
+    vis_inflight_mib = active_inflight_mib
+    vis_free_mib = free_kv_mib
+    if kv_arena_mib is not None and arena_overlap_pages > 0 and vis_cached_mib is not None and vis_snap_mib is not None:
+        non_free_budget = max(0.0, kv_arena_mib - (vis_free_mib or 0.0))
+        raw_sum = vis_cached_mib + vis_snap_mib
+        if raw_sum > non_free_budget and raw_sum > 0:
+            scale = non_free_budget / raw_sum
+            vis_cached_mib = round(vis_cached_mib * scale, 1)
+            vis_snap_mib = round(non_free_budget - vis_cached_mib, 1)
+
+    gpu_segments = [
+        {
+            "id": "weights",
+            "label": "Weights (Resident)",
+            "mib": round(weights_mib, 1) if weights_mib is not None else None,
+            "gib": round(weights_mib / 1024.0, 2) if weights_mib is not None else None,
+            "pct": _pct(weights_mib),
+            "pages": None,
+            "tokens": None,
+            "provenance": weights_prov,
+            "note": "Sum of non-engram .safetensors on disk",
+        },
+        {
+            "id": "snapshot_backing",
+            "label": "Snapshot & KVLink Bricks",
+            "mib": vis_snap_mib,
+            "gib": round(vis_snap_mib / 1024.0, 2) if vis_snap_mib is not None else None,
+            "pct": _pct(vis_snap_mib),
+            "pages": snapshot_backing_pages,
+            "tokens": (snapshot_backing_pages * kv_page_tokens) if snapshot_backing_pages is not None else None,
+            "provenance": arena_prov if snapshot_backing_pages is not None else "unavailable",
+            "note": (
+                f"Active Studio bus subset: {active_mounted_bus_mib / 1024.0:.2f} GiB "
+                f"({active_bus_pages}p / {active_bus_tokens}t)"
+                + (f"; kvlink_brick_pages={kvlink_brick_pages}" if kvlink_brick_pages is not None else "")
+            ),
+        },
+        {
+            "id": "cached_kv",
+            "label": "Warm Cached KV (Prefix)",
+            "mib": vis_cached_mib,
+            "gib": round(vis_cached_mib / 1024.0, 2) if vis_cached_mib is not None else None,
+            "pct": _pct(vis_cached_mib),
+            "pages": cached_pages,
+            "tokens": (cached_pages * kv_page_tokens) if cached_pages is not None else None,
+            "provenance": arena_prov if cached_pages is not None else "unavailable",
+            "note": "Evictable prefix cache pages in arena",
+        },
+        {
+            "id": "active_inflight",
+            "label": "Active In-Flight KV",
+            "mib": vis_inflight_mib,
+            "gib": round(vis_inflight_mib / 1024.0, 2) if vis_inflight_mib is not None else None,
+            "pct": _pct(vis_inflight_mib),
+            "pages": active_inflight_pages,
+            "tokens": (active_inflight_pages * kv_page_tokens) if active_inflight_pages is not None else None,
+            "provenance": "derived" if active_inflight_pages is not None else "unavailable",
+            "note": "Non-snapshot, non-prefix-cached pages actively allocated",
+        },
+        {
+            "id": "free_kv",
+            "label": "Free KV Arena",
+            "mib": vis_free_mib,
+            "gib": round(vis_free_mib / 1024.0, 2) if vis_free_mib is not None else None,
+            "pct": _pct(vis_free_mib),
+            "pages": free_pages,
+            "tokens": (free_pages * kv_page_tokens) if free_pages is not None else None,
+            "provenance": arena_prov if free_pages is not None else "unavailable",
+            "note": "Immediately free 64-token arena pages",
+        },
+        {
+            "id": "runtime_unaccounted",
+            "label": "Runtime / CUDA Unaccounted",
+            "mib": runtime_unaccounted_mib,
+            "gib": round(runtime_unaccounted_mib / 1024.0, 2) if runtime_unaccounted_mib is not None else None,
+            "pct": _pct(runtime_unaccounted_mib),
+            "pages": None,
+            "tokens": None,
+            "provenance": "derived" if runtime_unaccounted_mib is not None else "unavailable",
+            "note": "CUDA graphs, allocator overhead & unaccounted GPU VRAM remainder",
+        },
+    ]
+
+    return {
+        "kv_arena_mib": kv_arena_mib,
+        "cached_kv_mib": cached_kv_mib,
+        "snapshot_backing_mib": snapshot_backing_mib,
+        "active_mounted_bus_mib": active_mounted_bus_mib,
+        "active_inflight_pages": active_inflight_pages,
+        "active_inflight_mib": active_inflight_mib,
+        "free_kv_mib": free_kv_mib,
+        "runtime_unaccounted_mib": runtime_unaccounted_mib,
+        "arena_overlap_pages": arena_overlap_pages,
+        "gpu_segments": gpu_segments,
+    }
+
+
 class HeliosAdapter:
     """Live Flare/Helios GPU 0 KVLink Adapter (`http://127.0.0.1:8010`)."""
 
@@ -169,18 +615,56 @@ class HeliosAdapter:
         self,
         base_url: str = "http://127.0.0.1:8010",
         weights_dir: Optional[Path | str] = None,
+        nvme_root: Optional[Path | str] = None,
         brick_ns: str = "sl",
+        dpo_scale: float = DEFAULT_DPO_SCALE,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.weights_dir = Path(weights_dir) if weights_dir else DEFAULT_WEIGHTS_DIR
+        self.nvme_root = Path(nvme_root) if nvme_root else DEFAULT_NVME_ROOT
         self.brick_ns = brick_ns
-        self.resident_weight_bytes, self.engram_ram_bytes = _measure_weight_bytes(self.weights_dir)
+        self.resident_weight_bytes, self.engram_ram_bytes, self._weights_provenance = _measure_weight_bytes(self.weights_dir)
         self._cache_lock = threading.Lock()
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha)
         self._extracted_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self._id_to_key: dict[str, tuple[str, str, str, str]] = {}
         self._last_model_id: str = "unknown"
         self._last_alloc: dict[str, Any] = {"tokens": 0, "pages": 0, "brick_ids": []}
+
+        # Runtime capabilities detected live against Helios
+        self._supports_kv_bricks_list: bool = False
+        self._supports_kv_offload: bool = False
+        self._offload_status_reason: str = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
+        self._last_engine_bricks: list[dict[str, Any]] = []
+        self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
+
+        # Honest DPO scale state (default 0.35, validated in [0.0, 0.60])
+        self.dpo_scale: float = validate_dpo_scale(dpo_scale)
+        self._dpo_scale_configured: bool = False
+        self._supports_live_dpo_scale: bool = False
+        self._dpo_scale_mode: str = "baked_core"
+        self._dpo_scale_note: str = "baked core · v4 pending"
+        self._core_parameters_meta: Optional[dict[str, Any]] = None
+
+    def _parsed_port(self) -> int:
+        try:
+            p = urllib.parse.urlparse(self.base_url).port
+            return int(p) if p else 8010
+        except Exception:
+            return 8010
+
+    def set_dpo_scale(self, scale: float) -> dict[str, Any]:
+        """Update target `dpo_scale` (`0.00–0.60`). Zero KV brick invalidation."""
+        val = validate_dpo_scale(scale)
+        with self._cache_lock:
+            self.dpo_scale = val
+            self._dpo_scale_configured = True
+        return {
+            "dpo_scale": self.dpo_scale,
+            "supports_live_dpo_scale": self._supports_live_dpo_scale,
+            "mode": self._dpo_scale_mode,
+            "note": self._dpo_scale_note,
+        }
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -191,7 +675,30 @@ class HeliosAdapter:
             "physical_vram_map": True,
             "kv_page_tokens": 64,
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
+            "supports_kv_bricks_list": self._supports_kv_bricks_list,
+            "supports_kv_offload": self._supports_kv_offload,
+            "ram_warm_supported": self._supports_kv_offload,
+            "nvme_cold_supported": self._supports_kv_offload,
+            "supports_loop_telemetry": True,
+            "supports_live_dpo_scale": self._supports_live_dpo_scale,
+            "dpo_scale": self.dpo_scale,
+            "dpo_scale_mode": self._dpo_scale_mode,
+            "dpo_scale_note": self._dpo_scale_note,
         }
+
+    def _get_json(self, path: str, timeout: float = 2.5) -> tuple[int, dict[str, Any]]:
+        req = urllib.request.Request(f"{self.base_url}{path}", method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                return e.code, json.loads(raw)
+            except Exception:
+                return e.code, {"error": raw}
+        except Exception as e:
+            return 503, {"error": str(e)}
 
     def _post(self, path: str, payload: dict[str, Any], timeout: int = 180) -> tuple[int, dict[str, Any]]:
         req = urllib.request.Request(
@@ -211,6 +718,59 @@ class HeliosAdapter:
                 return e.code, {"error": raw}
         except Exception as e:
             return 503, {"error": str(e)}
+
+    def list_engine_bricks(self) -> dict[str, Any]:
+        """Probe Helios M2 `GET /v1/kv/bricks`. Gracefully detects 404 on pre-M2 Helios."""
+        st, data = self._get_json("/v1/kv/bricks", timeout=2.5)
+        if st == 200 and isinstance(data, dict) and isinstance(data.get("bricks"), list):
+            with self._cache_lock:
+                self._supports_kv_bricks_list = True
+                self._supports_kv_offload = True
+                self._offload_status_reason = "Helios M2 /v1/kv/{bricks,offload,reload} live"
+                self._last_engine_bricks = list(data["bricks"])
+            return {"supported": True, "status": 200, "data": data}
+        if st == 404:
+            with self._cache_lock:
+                self._supports_kv_bricks_list = False
+                self._supports_kv_offload = False
+                self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
+                self._last_engine_bricks = []
+            return {"supported": False, "status": 404, "reason": self._offload_status_reason}
+        return {"supported": False, "status": st, "error": data.get("error", f"HTTP {st}")}
+
+    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True) -> dict[str, Any]:
+        """Call Helios M2 `POST /v1/kv/offload` (`target='ram'|'nvme'`). NVMe enforces `immutable=True`."""
+        tgt = str(target or "ram").strip().lower()
+        if tgt not in ("ram", "nvme"):
+            raise ValueError(f"Unsupported offload target: {target!r} (expected 'ram' or 'nvme')")
+        if tgt == "nvme" and not immutable:
+            raise ValueError("NVMe offload strictly requires immutable=True (TBW guardrail policy)")
+        eff_immutable = True if tgt == "nvme" else bool(immutable)
+        st, res = self._post(
+            "/v1/kv/offload",
+            {"brick_ids": list(brick_ids), "target": tgt, "immutable": eff_immutable},
+            timeout=60,
+        )
+        if st == 404:
+            with self._cache_lock:
+                self._supports_kv_offload = False
+                self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
+            return {"ok": False, "status": 404, "supported": False, "error": self._offload_status_reason}
+        if st == 200 and tgt == "nvme":
+            written = int(res.get("bytes_written") or res.get("disk_bytes") or 0)
+            if written > 0:
+                self._tbw_tracker.record_write(written)
+        return {"ok": st == 200, "status": st, "supported": True, "target": tgt, "immutable": eff_immutable, "result": res}
+
+    def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]:
+        """Call Helios M2 `POST /v1/kv/reload` to pull offloaded bricks back into GPU VRAM."""
+        st, res = self._post("/v1/kv/reload", {"brick_ids": list(brick_ids)}, timeout=60)
+        if st == 404:
+            with self._cache_lock:
+                self._supports_kv_offload = False
+                self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
+            return {"ok": False, "status": 404, "supported": False, "error": self._offload_status_reason}
+        return {"ok": st == 200, "status": st, "supported": True, "result": res}
 
     def metrics(self) -> dict[str, Any]:
         wanted = {
@@ -247,67 +807,266 @@ class HeliosAdapter:
             pass
         return out
 
+    def _inspect_models_dpo_capability(self, models_payload: dict[str, Any]) -> None:
+        """Inspect `/v1/models` for `flare.core_parameters` (baked core vs live dpo_scale)."""
+        items = models_payload.get("data") or []
+        first = items[0] if (items and isinstance(items[0], dict)) else {}
+        flare_meta = first.get("flare") if isinstance(first.get("flare"), dict) else None
+        core_params = (flare_meta.get("core_parameters") if flare_meta else None) or first.get("core_parameters")
+        self._core_parameters_meta = core_params if isinstance(core_params, dict) else None
+
+        if first.get("supports_live_dpo_scale") is True or (
+            isinstance(core_params, dict) and core_params.get("live_dpo_scale") is True
+        ):
+            self._supports_live_dpo_scale = True
+            self._dpo_scale_mode = "live"
+            self._dpo_scale_note = "live query adapter scaling"
+        elif flare_meta is not None or isinstance(core_params, dict):
+            # Signed/baked CUDA-graph core on Helios: dpo_scale cannot hot-swap until v4 core export
+            self._supports_live_dpo_scale = False
+            self._dpo_scale_mode = "baked_core"
+            self._dpo_scale_note = "baked core · v4 pending"
+        elif str(first.get("owned_by") or "").lower() in ("llamacpp", "llama.cpp", "llama-server"):
+            self._supports_live_dpo_scale = True
+            self._dpo_scale_mode = "live"
+            self._dpo_scale_note = "llama-server live lora_scale"
+        else:
+            self._supports_live_dpo_scale = False
+            self._dpo_scale_mode = "baked_core"
+            self._dpo_scale_note = "baked core · v4 pending"
+
     def health(self) -> dict[str, Any]:
-        try:
-            with urllib.request.urlopen(f"{self.base_url}/v1/models", timeout=2.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                mid = data["data"][0]["id"] if data.get("data") else "unknown"
-                self._last_model_id = mid
-                return {
-                    "live": True,
-                    "adapter": self.name,
-                    "model_id": mid,
-                    "endpoint": self.base_url,
-                    "capabilities": self.capabilities(),
-                    "gpu_metrics": self.metrics(),
-                }
-        except Exception as e:
+        st, data = self._get_json("/v1/models", timeout=2.5)
+        if st == 200 and isinstance(data, dict):
+            mid = data["data"][0]["id"] if data.get("data") else "unknown"
+            self._last_model_id = mid
+            self._inspect_models_dpo_capability(data)
+            # Probe M2 /v1/kv/bricks capability cleanly (non-fatal)
+            bricks_probe = self.list_engine_bricks()
             return {
-                "live": False,
+                "live": True,
                 "adapter": self.name,
-                "model_id": None,
+                "model_id": mid,
                 "endpoint": self.base_url,
                 "capabilities": self.capabilities(),
-                "error": str(e),
-                "gpu_metrics": {},
+                "gpu_metrics": self.metrics(),
+                "kv_bricks_supported": bool(bricks_probe.get("supported")),
             }
+        return {
+            "live": False,
+            "adapter": self.name,
+            "model_id": None,
+            "endpoint": self.base_url,
+            "capabilities": self.capabilities(),
+            "error": data.get("error", f"HTTP {st}"),
+            "gpu_metrics": {},
+            "kv_bricks_supported": False,
+        }
 
     def vram_map(self) -> dict[str, Any]:
         nv = _nvidia_smi_gpu0()
         gm = self.metrics()
-        total_pages = int(gm.get("flare_total_kv_pages", 109888))
-        free_pages = int(gm.get("flare_free_kv_pages", 0))
-        cached_pages = int(gm.get("flare_cached_kv_pages", 0))
-        used_pages = max(0, total_pages - free_pages)
-        active_inflight = max(0, used_pages - cached_pages)
+        bricks_probe = self.list_engine_bricks()
+        bricks_data = bricks_probe.get("data") if bricks_probe.get("supported") else None
+        arena_api = bricks_data.get("arena") if isinstance(bricks_data, dict) else None
 
-        kv_arena_mib = (total_pages * KV_BYTES_PER_PAGE) / (1024 * 1024)
-        weights_mib = self.resident_weight_bytes / (1024 * 1024)
-        engram_ram_mib = self.engram_ram_bytes / (1024 * 1024)
-        runtime_mib = max(0.0, nv["used_mib"] - weights_mib - kv_arena_mib)
+        # Prefer `[measured]` arena from GET /v1/kv/bricks when live, else `/metrics`. NEVER fake defaults!
+        def _pick_int(api_key: str, metric_key: str) -> Optional[int]:
+            if isinstance(arena_api, dict) and arena_api.get(api_key) is not None:
+                return int(arena_api[api_key])
+            if metric_key in gm and gm[metric_key] is not None:
+                return int(gm[metric_key])
+            return None
+
+        total_pages = _pick_int("total_pages", "flare_total_kv_pages")
+        free_pages = _pick_int("free_pages", "flare_free_kv_pages")
+        cached_pages = _pick_int("prefix_cached_pages", "flare_cached_kv_pages")
+        snapshot_backing_pages = _pick_int("snapshot_backing_pages", "flare_snapshot_backing_pages")
+        kvlink_brick_pages = int(arena_api["kvlink_brick_pages"]) if (isinstance(arena_api, dict) and arena_api.get("kvlink_brick_pages") is not None) else None
+        kvlink_brick_count = int(arena_api["kvlink_brick_count"]) if (isinstance(arena_api, dict) and arena_api.get("kvlink_brick_count") is not None) else None
+        kv_page_tokens = int(gm["flare_kv_page_tokens"]) if "flare_kv_page_tokens" in gm else 64
+        arena_prov = "measured" if (total_pages is not None) else "unavailable"
+
+        weights_mib: Optional[float] = (
+            round(self.resident_weight_bytes / (1024.0 * 1024.0), 1)
+            if self.resident_weight_bytes is not None
+            else None
+        )
+        engram_ram_mib: Optional[float] = (
+            round(self.engram_ram_bytes / (1024.0 * 1024.0), 1)
+            if self.engram_ram_bytes is not None
+            else None
+        )
 
         with self._cache_lock:
             alloc = dict(self._last_alloc)
 
+        rec = _reconcile_gpu_and_arena(
+            nv=nv,
+            weights_mib=weights_mib,
+            weights_prov=self._weights_provenance,
+            total_pages=total_pages,
+            free_pages=free_pages,
+            cached_pages=cached_pages,
+            snapshot_backing_pages=snapshot_backing_pages,
+            kvlink_brick_pages=kvlink_brick_pages,
+            active_bus_pages=int(alloc.get("pages", 0) or 0),
+            active_bus_tokens=int(alloc.get("tokens", 0) or 0),
+            kv_page_tokens=kv_page_tokens,
+            arena_prov=arena_prov,
+        )
+
+        snap_cap = int(gm["flare_snapshot_capacity"]) if "flare_snapshot_capacity" in gm else None
+        free_snaps = int(gm["flare_free_snapshots"]) if "flare_free_snapshots" in gm else None
+        snapshot_slots = {
+            "free": free_snaps,
+            "capacity": snap_cap,
+            "used": (max(0, snap_cap - free_snaps) if (snap_cap is not None and free_snaps is not None) else None),
+            "provenance": "measured" if (snap_cap is not None and free_snaps is not None) else "unavailable",
+        }
+
+        # Bar 2: Host DDR5 RAM + Helios Linux cgroup
+        host_ram = _read_host_meminfo()
+        helios_cgroup = _inspect_helios_cgroup(port=self._parsed_port())
+        host_cache_mib: Optional[float] = (
+            round(float(gm["flare_host_cache_memory_bytes"]) / (1024.0 * 1024.0), 1)
+            if "flare_host_cache_memory_bytes" in gm
+            else None
+        )
+        host_ram_segments: list[dict[str, Any]] = []
+        if host_ram.get("total_mib"):
+            h_tot = float(host_ram["total_mib"])
+            h_used = float(host_ram["used_mib"] or 0.0)
+            h_avail = float(host_ram["available_mib"] or 0.0)
+            h_eng = min(h_used, engram_ram_mib or 0.0)
+            h_hc = min(max(0.0, h_used - h_eng), host_cache_mib or 0.0)
+            h_os = max(0.0, h_used - h_eng - h_hc)
+            h_floor = min(h_avail, HOST_RAM_SAFETY_FLOOR_MIB)
+            h_offload = max(0.0, h_avail - h_floor)
+            host_ram_segments = [
+                {
+                    "id": "engram_ple",
+                    "label": "Engram PLE Tables",
+                    "mib": round(h_eng, 1),
+                    "gib": round(h_eng / 1024.0, 2),
+                    "pct": round((h_eng / h_tot) * 100.0, 2),
+                    "provenance": self._weights_provenance if engram_ram_mib is not None else "unavailable",
+                    "note": "On-disk engram-*.safetensors resident in host DRAM",
+                },
+                {
+                    "id": "helios_host_cache",
+                    "label": "Helios Host Prefix Cache",
+                    "mib": round(h_hc, 1),
+                    "gib": round(h_hc / 1024.0, 2),
+                    "pct": round((h_hc / h_tot) * 100.0, 2),
+                    "provenance": "measured" if host_cache_mib is not None else "unavailable",
+                    "note": "flare_host_cache_memory_bytes",
+                },
+                {
+                    "id": "os_other",
+                    "label": "OS / Other Processes",
+                    "mib": round(h_os, 1),
+                    "gib": round(h_os / 1024.0, 2),
+                    "pct": round((h_os / h_tot) * 100.0, 2),
+                    "provenance": "derived",
+                    "note": "MemUsed minus Engram PLE and Helios host cache",
+                },
+                {
+                    "id": "available_offload",
+                    "label": "Available Offload Headroom",
+                    "mib": round(h_offload, 1),
+                    "gib": round(h_offload / 1024.0, 2),
+                    "pct": round((h_offload / h_tot) * 100.0, 2),
+                    "provenance": "derived",
+                    "note": "max(0, MemAvailable - 14 GiB safety floor)",
+                },
+                {
+                    "id": "safety_floor",
+                    "label": "14 GiB Safety Floor",
+                    "mib": round(h_floor, 1),
+                    "gib": round(h_floor / 1024.0, 2),
+                    "pct": round((h_floor / h_tot) * 100.0, 2),
+                    "provenance": "derived",
+                    "note": "Standing order: keep MemAvailable >= 14 GiB at all times",
+                },
+            ]
+        host_ram["engram_ram_mib"] = engram_ram_mib
+        host_ram["helios_host_cache_mib"] = host_cache_mib
+        host_ram["segments"] = host_ram_segments
+
+        # Bar 3: /mnt/weights NVMe & Rolling 24h TBW Guardrail
+        nvme = _read_nvme_disk_usage(self.nvme_root, fallback_root=Path.cwd())
+        if isinstance(bricks_data, dict) and bricks_data.get("tbw_24h_bytes") is not None:
+            tbw_bytes = int(bricks_data["tbw_24h_bytes"])
+            tbw_cap = int(bricks_data.get("tbw_24h_cap_bytes") or DEFAULT_TBW_24H_CAP_BYTES)
+            tbw_prov = "measured"
+        else:
+            tbw_bytes = self._tbw_tracker.total_24h_bytes()
+            tbw_cap = self._tbw_tracker.cap_bytes
+            tbw_prov = "derived"
+        nvme["tbw_24h_bytes"] = tbw_bytes
+        nvme["tbw_24h_gb"] = round(tbw_bytes / (1024.0 ** 3), 3)
+        nvme["tbw_24h_cap_bytes"] = tbw_cap
+        nvme["tbw_24h_cap_gb"] = round(tbw_cap / (1024.0 ** 3), 1)
+        nvme["tbw_provenance"] = tbw_prov
+        nvme["immutable_only_policy"] = True
+
+        offload_caps = {
+            "ram_warm_supported": self._supports_kv_offload,
+            "nvme_cold_supported": self._supports_kv_offload,
+            "supports_kv_bricks_list": self._supports_kv_bricks_list,
+            "supports_kv_offload": self._supports_kv_offload,
+            "reason": self._offload_status_reason,
+        }
+
         return {
             "adapter": self.name,
             "gpu": nv,
-            "weights_resident_mib": round(weights_mib, 1),
-            "engram_ram_mib": round(engram_ram_mib, 1),
-            "runtime_graphs_mib": round(runtime_mib, 1),
-            "kv_arena_mib": round(kv_arena_mib, 1),
+            "weights_resident_mib": weights_mib,
+            "engram_ram_mib": engram_ram_mib,
+            "runtime_graphs_mib": rec["runtime_unaccounted_mib"],
+            "runtime_unaccounted_mib": rec["runtime_unaccounted_mib"],
+            "kv_arena_mib": rec["kv_arena_mib"],
+            "active_mounted_bus_mib": rec["active_mounted_bus_mib"],
+            "cached_kv_mib": rec["cached_kv_mib"],
+            "snapshot_backing_mib": rec["snapshot_backing_mib"],
+            "active_inflight_mib": rec["active_inflight_mib"],
+            "free_kv_mib": rec["free_kv_mib"],
             "kv_bytes_per_page": KV_BYTES_PER_PAGE,
-            "kv_page_tokens": int(gm.get("flare_kv_page_tokens", 64)),
+            "kv_page_tokens": kv_page_tokens,
             "total_kv_pages": total_pages,
             "free_kv_pages": free_pages,
             "cached_kv_pages": cached_pages,
-            "active_inflight_pages": active_inflight,
-            "snapshot_capacity": int(gm.get("flare_snapshot_capacity", 972)),
-            "free_snapshots": int(gm.get("flare_free_snapshots", 0)),
-            "cached_checkpoints": int(gm.get("flare_cached_checkpoints", 0)),
-            "active_requests": int(gm.get("flare_active_requests", 0)),
-            "free_request_slots": int(gm.get("flare_free_request_slots", 0)),
-            "host_cache_mib": round(gm.get("flare_host_cache_memory_bytes", 0) / (1024 * 1024), 1),
+            "snapshot_backing_pages": snapshot_backing_pages,
+            "kvlink_brick_pages": kvlink_brick_pages,
+            "kvlink_brick_count": kvlink_brick_count,
+            "active_inflight_pages": rec["active_inflight_pages"],
+            "arena_overlap_pages": rec["arena_overlap_pages"],
+            "snapshot_capacity": snap_cap,
+            "free_snapshots": free_snaps,
+            "snapshot_slots": snapshot_slots,
+            "cached_checkpoints": int(gm["flare_cached_checkpoints"]) if "flare_cached_checkpoints" in gm else None,
+            "active_requests": int(gm["flare_active_requests"]) if "flare_active_requests" in gm else None,
+            "free_request_slots": int(gm["flare_free_request_slots"]) if "flare_free_request_slots" in gm else None,
+            "host_cache_mib": host_cache_mib,
+            "host_ram": host_ram,
+            "helios_cgroup": helios_cgroup,
+            "nvme": nvme,
+            "offload_capabilities": offload_caps,
+            "segments": {
+                "gpu_bar": rec["gpu_segments"],
+                "host_ram_bar": host_ram_segments,
+            },
+            "provenance": {
+                "gpu": nv.get("provenance", "unavailable"),
+                "weights": self._weights_provenance,
+                "arena": arena_prov,
+                "snapshot_slots": snapshot_slots["provenance"],
+                "host_ram": host_ram.get("provenance", "unavailable"),
+                "helios_cgroup": helios_cgroup.get("provenance", "unavailable"),
+                "nvme": nvme.get("provenance", "unavailable"),
+                "tbw": tbw_prov,
+            },
             "session_alloc": alloc,
         }
 
@@ -345,13 +1104,38 @@ class HeliosAdapter:
         if st != 200:
             raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
 
-        toks = int(res.get("body_tokens") or res.get("tokens") or max(64, int(len(body_text) / 3.8)))
+        # Read Helios's actual `n_tokens` and `n_pages` fields FIRST, with honest provenance!
+        raw_toks = res.get("n_tokens")
+        if raw_toks is None:
+            raw_toks = res.get("body_tokens")
+        if raw_toks is None:
+            raw_toks = res.get("tokens")
+        if raw_toks is not None and int(raw_toks) > 0:
+            toks = int(raw_toks)
+            tokens_prov = "measured"
+        else:
+            toks = max(64, int(len(body_text) / 3.8))
+            tokens_prov = "fallback"
+
+        raw_pages = res.get("n_pages")
+        if raw_pages is None:
+            raw_pages = res.get("pages")
+        if raw_pages is not None and int(raw_pages) > 0:
+            pages = int(raw_pages)
+            pages_prov = "measured"
+        else:
+            pages = max(1, (toks + 63) // 64)
+            pages_prov = "derived"
+
         info = {
             "helios_brick_id": helios_bid,
             "tokens": toks,
-            "pages": max(1, (toks + 63) // 64),
+            "pages": pages,
+            "tokens_provenance": tokens_prov,
+            "pages_provenance": pages_prov,
             "extract_ms": float(res.get("extract_ms", 0.0)),
             "body_sha": b_hash,
+            "primer_sha": p_hash,
             "model_id": eff_model,
             "cached": False,
         }
@@ -391,7 +1175,9 @@ class HeliosAdapter:
         if st != 200:
             raise RuntimeError(f"Helios /v1/kv/mount failed ({st}): {rm}")
         total_tokens = int(rm.get("total_tokens", 0))
-        total_pages = max(1, (total_tokens + 63) // 64) if total_tokens > 0 else 0
+        total_pages = int(rm["total_pages"]) if rm.get("total_pages") is not None else (
+            max(1, (total_tokens + 63) // 64) if total_tokens > 0 else 0
+        )
         with self._cache_lock:
             self._last_alloc = {
                 "tokens": total_tokens,
@@ -441,12 +1227,15 @@ class HeliosAdapter:
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        dpo_scale: Optional[float] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
+        eff_dpo = validate_dpo_scale(dpo_scale) if dpo_scale is not None else self.dpo_scale
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": messages,
             "loop_breaker_mode": "off",
+            "include_loop_telemetry": True,
             "monitor_entropy": True,
             "logprobs": True,
             "top_logprobs": 20,
@@ -456,6 +1245,8 @@ class HeliosAdapter:
             "stream_options": {"include_usage": True},
             "core_parameters": {"steering_scale": 0.0},
         }
+        if self._supports_live_dpo_scale and (self._dpo_scale_configured or dpo_scale is not None):
+            payload["dpo_scale"] = eff_dpo
         if checkpoint_id:
             payload["kvlink_checkpoint_id"] = checkpoint_id
             payload["kvlink_tail_only"] = bool(tail_only)
@@ -468,6 +1259,7 @@ class HeliosAdapter:
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        dpo_scale: Optional[float] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -475,6 +1267,7 @@ class HeliosAdapter:
             checkpoint_id=checkpoint_id,
             tail_only=tail_only,
             max_tokens=max_tokens,
+            dpo_scale=dpo_scale,
         )
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
@@ -489,6 +1282,7 @@ class HeliosAdapter:
         think_toks = 0
         content_chunks = 0
         finish_reason: Optional[str] = None
+        last_loop_ev: Optional[dict[str, Any]] = None
 
         with urllib.request.urlopen(req, timeout=600) as resp:
             for raw_line in resp:
@@ -501,6 +1295,12 @@ class HeliosAdapter:
                 ev = json.loads(chunk)
                 if ev.get("usage"):
                     usage = ev["usage"]
+
+                loop_ev = extract_loop_telemetry_event(ev)
+                if loop_ev is not None:
+                    last_loop_ev = loop_ev
+                    yield loop_ev
+
                 choices = ev.get("choices") or []
                 if not choices:
                     continue
@@ -538,7 +1338,7 @@ class HeliosAdapter:
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
         comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
         prompt_toks = int(usage.get("prompt_tokens") or 0)
-        yield {
+        done_ev: dict[str, Any] = {
             "type": "done",
             "ttft_ms": round(ttft_ms, 2),
             "wall_s": round(t_end - t0, 2),
@@ -549,7 +1349,15 @@ class HeliosAdapter:
             "finish_reason": finish_reason or "stop",
             "cutoff": finish_reason == "length",
             "max_tokens": payload["max_tokens"],
+            "dpo_scale": self.dpo_scale,
+            "dpo_scale_applied": bool("dpo_scale" in payload),
+            "dpo_scale_mode": self._dpo_scale_mode,
         }
+        if last_loop_ev is not None:
+            done_ev["kvlink_loop"] = {k: v for k, v in last_loop_ev.items() if k != "type"}
+            done_ev["p_loop"] = last_loop_ev.get("p_loop")
+            done_ev["nudge_close_think"] = last_loop_ev.get("nudge_close_think")
+        yield done_ev
 
 
 class OpenAIFallbackAdapter:
@@ -563,14 +1371,26 @@ class OpenAIFallbackAdapter:
         api_key: str = "",
         default_model: str = "qwen4-thinking",
         brick_ns: str = "sl",
+        dpo_scale: float = DEFAULT_DPO_SCALE,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self.default_model = default_model
         self.brick_ns = brick_ns
+        self.dpo_scale = validate_dpo_scale(dpo_scale)
         self._lock = threading.Lock()
         self._bricks: dict[str, dict[str, Any]] = {}
         self._checkpoints: dict[str, list[str]] = {}
+        self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
+
+    def set_dpo_scale(self, scale: float) -> dict[str, Any]:
+        self.dpo_scale = validate_dpo_scale(scale)
+        return {
+            "dpo_scale": self.dpo_scale,
+            "supports_live_dpo_scale": True,
+            "mode": "live",
+            "note": "OpenAI / llama-server compatible live scale",
+        }
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -581,6 +1401,41 @@ class OpenAIFallbackAdapter:
             "physical_vram_map": False,
             "kv_page_tokens": 64,
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
+            "supports_kv_bricks_list": False,
+            "supports_kv_offload": False,
+            "ram_warm_supported": False,
+            "nvme_cold_supported": False,
+            "supports_loop_telemetry": False,
+            "supports_live_dpo_scale": True,
+            "dpo_scale": self.dpo_scale,
+            "dpo_scale_mode": "live",
+            "dpo_scale_note": "OpenAI / llama-server compatible",
+        }
+
+    def list_engine_bricks(self) -> dict[str, Any]:
+        return {
+            "supported": False,
+            "status": 404,
+            "reason": "OpenAI fallback adapter uses prompt assembly (no native KV arena)",
+        }
+
+    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True) -> dict[str, Any]:
+        tgt = str(target or "ram").strip().lower()
+        if tgt == "nvme" and not immutable:
+            raise ValueError("NVMe offload strictly requires immutable=True")
+        return {
+            "ok": False,
+            "status": 404,
+            "supported": False,
+            "error": "Offload requires native Helios M2 KV backend",
+        }
+
+    def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "status": 404,
+            "supported": False,
+            "error": "Reload requires native Helios M2 KV backend",
         }
 
     def health(self) -> dict[str, Any]:
@@ -613,25 +1468,62 @@ class OpenAIFallbackAdapter:
         with self._lock:
             total_toks = sum(b["tokens"] for b in self._bricks.values())
             total_pages = sum(b["pages"] for b in self._bricks.values())
+        host_ram = _read_host_meminfo()
+        nvme = _read_nvme_disk_usage(DEFAULT_NVME_ROOT, fallback_root=Path.cwd())
+        nvme["tbw_24h_bytes"] = self._tbw_tracker.total_24h_bytes()
+        nvme["tbw_24h_gb"] = round(nvme["tbw_24h_bytes"] / (1024.0 ** 3), 3)
+        nvme["tbw_24h_cap_bytes"] = self._tbw_tracker.cap_bytes
+        nvme["tbw_24h_cap_gb"] = round(self._tbw_tracker.cap_bytes / (1024.0 ** 3), 1)
+        nvme["tbw_provenance"] = "derived"
+        nvme["immutable_only_policy"] = True
         return {
             "adapter": self.name,
-            "gpu": {"name": "OpenAI Fallback (Prompt Assembly)", "used_mib": 0, "total_mib": 0, "util_pct": 0},
-            "weights_resident_mib": 0.0,
-            "engram_ram_mib": 0.0,
-            "runtime_graphs_mib": 0.0,
-            "kv_arena_mib": 0.0,
+            "gpu": {"name": "OpenAI Fallback (Prompt Assembly)", "used_mib": None, "total_mib": None, "util_pct": None, "provenance": "unavailable"},
+            "weights_resident_mib": None,
+            "engram_ram_mib": None,
+            "runtime_graphs_mib": None,
+            "runtime_unaccounted_mib": None,
+            "kv_arena_mib": None,
+            "active_mounted_bus_mib": round((total_pages * KV_BYTES_PER_PAGE) / (1024.0 * 1024.0), 1),
+            "cached_kv_mib": None,
+            "snapshot_backing_mib": None,
+            "active_inflight_mib": None,
+            "free_kv_mib": None,
             "kv_bytes_per_page": KV_BYTES_PER_PAGE,
             "kv_page_tokens": 64,
-            "total_kv_pages": 0,
-            "free_kv_pages": 0,
+            "total_kv_pages": None,
+            "free_kv_pages": None,
             "cached_kv_pages": total_pages,
-            "active_inflight_pages": 0,
-            "snapshot_capacity": 0,
-            "free_snapshots": 0,
+            "snapshot_backing_pages": None,
+            "active_inflight_pages": None,
+            "snapshot_capacity": None,
+            "free_snapshots": None,
+            "snapshot_slots": {"free": None, "capacity": None, "used": None, "provenance": "unavailable"},
             "cached_checkpoints": len(self._checkpoints),
             "active_requests": 0,
-            "free_request_slots": 0,
-            "host_cache_mib": 0.0,
+            "free_request_slots": None,
+            "host_cache_mib": None,
+            "host_ram": host_ram,
+            "helios_cgroup": {"pid": None, "cgroup_path": None, "used_mib": None, "cap_mib": None, "swap_cap_bytes": None, "provenance": "unavailable"},
+            "nvme": nvme,
+            "offload_capabilities": {
+                "ram_warm_supported": False,
+                "nvme_cold_supported": False,
+                "supports_kv_bricks_list": False,
+                "supports_kv_offload": False,
+                "reason": "OpenAI fallback adapter does not manage physical KV pages",
+            },
+            "segments": {"gpu_bar": [], "host_ram_bar": []},
+            "provenance": {
+                "gpu": "unavailable",
+                "weights": "unavailable",
+                "arena": "unavailable",
+                "snapshot_slots": "unavailable",
+                "host_ram": host_ram.get("provenance", "unavailable"),
+                "helios_cgroup": "unavailable",
+                "nvme": nvme.get("provenance", "unavailable"),
+                "tbw": "derived",
+            },
             "session_alloc": {"tokens": total_toks, "pages": total_pages},
         }
 
@@ -657,8 +1549,11 @@ class OpenAIFallbackAdapter:
                 "helios_brick_id": hid,
                 "tokens": toks,
                 "pages": pages,
+                "tokens_provenance": "fallback",
+                "pages_provenance": "derived",
                 "extract_ms": 0.1,
                 "body_sha": b_hash,
+                "primer_sha": p_hash,
                 "model_id": eff_model,
                 "cached": was_cached,
                 "body_text": body_text,
@@ -712,6 +1607,7 @@ class OpenAIFallbackAdapter:
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        dpo_scale: Optional[float] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         assembled_msgs = list(messages)
@@ -733,13 +1629,16 @@ class OpenAIFallbackAdapter:
                 prefix_msgs.append({"role": "user", "content": "\n".join(chunks)})
                 prefix_msgs.append({"role": "assistant", "content": "Workspace context bricks mounted."})
             assembled_msgs = prefix_msgs + assembled_msgs
-        return {
+        payload: dict[str, Any] = {
             "model": model_id or self.default_model,
             "messages": assembled_msgs,
             "max_tokens": eff_max,
             **QWEN4_THINKING_SAMPLING,
             "stream": True,
         }
+        if dpo_scale is not None:
+            payload["dpo_scale"] = validate_dpo_scale(dpo_scale)
+        return payload
 
     def stream_completion(
         self,
@@ -748,6 +1647,7 @@ class OpenAIFallbackAdapter:
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        dpo_scale: Optional[float] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -755,6 +1655,7 @@ class OpenAIFallbackAdapter:
             checkpoint_id=checkpoint_id,
             tail_only=tail_only,
             max_tokens=max_tokens,
+            dpo_scale=dpo_scale,
         )
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -771,6 +1672,7 @@ class OpenAIFallbackAdapter:
         content_chunks = 0
         usage: dict[str, Any] = {}
         finish_reason: Optional[str] = None
+        last_loop_ev: Optional[dict[str, Any]] = None
         with urllib.request.urlopen(req, timeout=600) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
@@ -782,6 +1684,10 @@ class OpenAIFallbackAdapter:
                 ev = json.loads(chunk)
                 if ev.get("usage"):
                     usage = ev["usage"]
+                loop_ev = extract_loop_telemetry_event(ev)
+                if loop_ev is not None:
+                    last_loop_ev = loop_ev
+                    yield loop_ev
                 choices = ev.get("choices") or []
                 if not choices:
                     continue
@@ -807,7 +1713,7 @@ class OpenAIFallbackAdapter:
         ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
         comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
-        yield {
+        done_ev: dict[str, Any] = {
             "type": "done",
             "ttft_ms": round(ttft_ms, 2),
             "wall_s": round(t_end - t0, 2),
@@ -818,7 +1724,15 @@ class OpenAIFallbackAdapter:
             "finish_reason": finish_reason or "stop",
             "cutoff": finish_reason == "length",
             "max_tokens": payload["max_tokens"],
+            "dpo_scale": self.dpo_scale,
+            "dpo_scale_applied": bool("dpo_scale" in payload),
+            "dpo_scale_mode": "live",
         }
+        if last_loop_ev is not None:
+            done_ev["kvlink_loop"] = {k: v for k, v in last_loop_ev.items() if k != "type"}
+            done_ev["p_loop"] = last_loop_ev.get("p_loop")
+            done_ev["nudge_close_think"] = last_loop_ev.get("nudge_close_think")
+        yield done_ev
 
 
 def total_tokens_pos(n: int) -> bool:

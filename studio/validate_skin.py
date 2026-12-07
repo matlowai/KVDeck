@@ -14,7 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-RESERVED_NAMESPACES = {"studio", "fs", "kernel", "guardrails"}
+RESERVED_NAMESPACES = {"studio", "fs", "kernel", "guardrails", "catalog"}
+TRUSTED_BUILTIN_KV_TOOLS = {"kv.highlight_pages"}
 REQUIRED_MANIFEST_KEYS = ("id", "name", "version", "isolation", "description", "slots")
 
 
@@ -78,6 +79,8 @@ def validate_skin_dir(skin_dir: Path) -> tuple[bool, list[str], list[str]]:
     for ns in namespaces:
         if ns in RESERVED_NAMESPACES:
             errors.append(f"Skin cannot claim reserved kernel namespace '{ns}'")
+        if ns == "kv" and isolation != "module":
+            errors.append("External/iframe skins cannot claim reserved kernel namespace 'kv'")
 
     # Check entry files
     if isolation == "module":
@@ -97,6 +100,8 @@ def validate_skin_dir(skin_dir: Path) -> tuple[bool, list[str], list[str]]:
                 tns = tname.split(".", 1)[0] if "." in tname else ""
                 if namespaces and tns not in namespaces:
                     errors.append(f"Tool '{tname}' in skin.js is outside declared webmcp_namespace {namespaces}")
+                if tns == "kv" and tname not in TRUSTED_BUILTIN_KV_TOOLS:
+                    errors.append(f"Tool '{tname}' uses reserved 'kv.*' namespace (only {sorted(TRUSTED_BUILTIN_KV_TOOLS)} allowed for built-in module skins)")
             if shutil.which("node"):
                 proc = subprocess.run(["node", "--check", str(skin_js)], capture_output=True, text=True)
                 if proc.returncode != 0:

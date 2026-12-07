@@ -1,6 +1,6 @@
 # RFC: KVLink Studio — Virtual-Memory AI Workspace Platform
 
-- **Status:** Draft v0.2 (Hardened Architecture & Implementation Specification — incorporates Mythos 5.2 Principal-Engineer & Security Review)
+- **Status:** Draft v0.3 (Memory Hierarchy, Context Query Engine & Helios M2 Contract — incorporates Mythos 5.2 Live Helios & Security Audit + GPU 0/1 Tri-Lane Contract)
 - **Author:** Dylan Matlow
 - **Repository:** [`matlowai/KVLink`](https://github.com/matlowai/KVLink)
 - **Target Packages:** `kvlink/studio/` (headless kernel), `studio/` (workbench shell + pluggable skins)
@@ -124,7 +124,43 @@ class KVBackendAdapter(Protocol):
     ) -> Iterator[dict]: ...
 ```
 
-- **Split Compare + LoRA Invariance:** Varying LoRA scale across parallel Split Compare lanes is **only** permitted under the verified Gate-1 regime (*base KV prefix compiled at `lora_scale = 0.0` + reader-side No-MoE adapter applied exclusively during decode*, `KL = 0.000000` on base KV). Adapters must never write LoRA-contaminated states into shared base bricks.
+- **Split Compare + LoRA Invariance:** Varying LoRA scale across parallel Split Compare lanes is **only** permitted under the verified Gate-1 regime (*base KV prefix compiled at `lora_scale = 0.0` + reader-side No-MoE adapter applied exclusively during decode*, `KL = 0.000000` on base KV). Adapters must never write LoRA-contaminated states into shared base bricks. On `llama-server`, `dpo_scale` (`0.00–0.60`, default `0.35`) is hot-adjustable per request; on Flare/Helios pre-compiled CUDA-graph cores, `GET /v1/models` advertises `flare.core_parameters` and Studio exposes the honest capability (`supports_live_dpo_scale`) without faking runtime hot-swap.
+
+### 4.4 Physical Residency, 3-Tier Memory Telemetry & Helios M2 Offload Contract
+
+Studio strictly separates **Semantic Role** (`T0`–`T4` — how the model uses a brick) from **Physical Residency** (where tensors live):
+
+| Residency | Location | How Studio Tracks It |
+| :--- | :--- | :--- |
+| **`VRAM_ACTIVE`** | Mounted on GPU 0 attention bus | Active bus list + `GET /v1/kv/bricks` (`tier: "vram"`). |
+| **`VRAM_WARM`** | Extracted in GPU KV arena, off active bus | `GET /v1/kv/bricks` (`tier: "vram"`, unmounted) + persisted external Vault (`~/.local/state/kvlink/vault_<ws_sha>.json`). |
+| **`RAM_WARM`** | Host DDR5 offload cache (DMA VRAM ↔ RAM) | Enabled when backend exposes `POST /v1/kv/offload` (`target: "ram"`) & `POST /v1/kv/reload`; strictly respects the `14 GiB` host `MemAvailable` floor **and** the Helios Linux cgroup `memory.max` (`swap=0`). |
+| **`NVME_COLD`** | Immutable `.kvb2` on `/mnt/weights` | Enabled only with `immutable: true` + human confirm gate + rolling 24h SSD TBW cap (`tbw_24h_bytes / tbw_24h_cap_bytes`); **never** spills rapid mutable `T2` editor edits to consumer NVMe. |
+| **`TEXT_ONLY`** | Uncompiled source/receipt on disk | Compiles on demand; supports `subdoc` slicing for large (>80 KB) JSON receipts/traces. |
+
+- **Helios Studio M2 HTTP Contract (Capability-Probed):**
+  - `GET /v1/kv/bricks` → `{ bricks: [{ brick_id, tier, n_tokens, n_pages, orig_pos_offset, vram_bytes, ram_bytes, disk_bytes, state_slot_id, checkpoint_id, aligned_64, core_parameters_digest }], arena: { total_pages, free_pages, prefix_cached_pages, snapshot_backing_pages, kvlink_brick_pages, kvlink_brick_count }, tbw_24h_bytes, tbw_24h_cap_bytes }`.
+  - `POST /v1/kv/offload` (`{ brick_ids, target: "ram"|"nvme", immutable: true }`) and `POST /v1/kv/reload` (`{ brick_ids }`).
+  - **Live Over-Thinking Sensor (`5.25 KiB`):** Requests pass `include_loop_telemetry: true` on `/v1/chat/completions` and stream `kvlink_loop: { p_loop, peak_p_loop, consec_hits, triggered, source, mode, reasoning_tokens }` into the chat telemetry footer alongside `H20`.
+- **Telemetry Honesty & Provenance:** Every memory bar segment in the 3-tier KV Inspector (GPU 0 VRAM Arena, Host DDR5 + Helios Cgroup, `/mnt/weights` NVMe + 24h TBW) carries an explicit provenance tag (`measured` | `derived` | `fallback` | `unavailable`), reads exact Helios `n_tokens` / `n_pages` (never silent `len/3.8` estimates), separates `snapshot_backing_pages` from active in-flight pages (zero double-counting), and never fabricates hardcoded capacities when `/metrics` or `nvidia-smi` fails.
+- **Stable `T0` Primer vs. Patchable Slot-0 Map:** Brick extraction cache keys use a **stable** domain primer hash so mounting or evicting one file does not cascade-invalidate every other brick's key or leave orphan revisions in Helios; mutable file/symbol maps live in the patchable Slot-0 `repo_map` (Law #6).
+
+---
+
+## 4.5 External Derived Catalog & Context Query Engine (`kvlink/studio/catalog.py`)
+
+To answer questions across active/warm bricks, graph edges, and heterogeneous benchmark receipts (e.g. `experiments/results/stage*.json` and 94-task SWE-bench sweeps) without exposing raw SQL or leaking denied artifacts:
+
+1. **External Derived SQLite Store:** Lives **outside** the workspace (`~/.local/state/kvlink/catalog_<ws_sha>.db`), while `.kvstudio/**` is denied to agents in Layer 1 Guardrails. Denied files and tags are **never ingested**; tightening guardrails immediately purges newly denied rows.
+2. **One Unified Typed JSON Query Plan (Zero Raw Agent SQL):**
+   - Schema: `{ from: "bricks"|"benchmarks"|"residency"|"edges"|"facts", where: [...], hops: {...}|null, group_by: [...], agg: [...], sort: [...], limit: int<=200 }`, executed with parameterized SQLite queries + `set_progress_handler` deadline (`0.5s`).
+   - **Agent Front Door (Kernel Core Tools — NOT WebMCP):**
+     - `catalog.query(plan)` — read-only, always returning `n` and `seed` beside benchmark metrics and landing compact results in an ephemeral `T3` brick (`ttl=2`).
+     - `kv.apply_ids(action, ids, tier, target)` — **separate** mutating tool taking explicit resolved IDs (capped per call, single-use `(call_id, args_sha256)` approval-gated; `NVME_COLD` writes always confirm). Action pipes are prohibited inside `catalog.query`.
+   - **Human Front Door (Splunk/KQL Pipe DSL):** Compiles human pipe queries (`from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 10`, `from:benchmarks | stats avg(mean_gen) by arm`, `residency:vram_active,vram_warm | sort -tokens`, `from:bricks | where path ~ ecs | hops(1, imports)`) directly to the exact same typed JSON plan (zero `eval()`), replacing hazardous `-brick` substring chat sniffing with `/kql` and `/unmount <exact_id_or_path>`.
+3. **Heterogeneous Receipt Flattening (`json_tree`) + Canonical Alias Map:**
+   - Flattens every allowed JSON receipt generically into `facts(source_id, json_path, val_type, num_val, text_val)` indexing **typed scalars and clipped strings (`<= 240` chars) ONLY** — never ingesting raw multi-100 KB model outputs (eliminates prompt injection & catalog bloat).
+   - Maps heterogeneous benchmark keys (`pass_rate`, `mean_gen`, `max_gen`, `cutoffs`, `n`, `seed`, `gold`, `ttft_ms`, `compose_ms`, coercing `"9/12 (75.0%)"` fractions) through one human-owned canonical alias map + exposes a live `/api/studio/catalog/coverage` report of mapped vs. unmapped files.
 
 ---
 
@@ -133,7 +169,7 @@ class KVBackendAdapter(Protocol):
 ### 5.1 Two-Tier Tighten-Only Policy
 
 1. **User Security Floor (Outside Workspace):** `~/.config/kvlink/studio_floor.json` (human-owned; built-in safe defaults if absent):
-   - Always denies `.env*`, `**/*.pem`, `**/*.key`, `**/.npmrc`, `**/secrets/**`, `.git/**`, `.kvstudio/guardrails.json`.
+   - Always denies `.env*`, `**/*.pem`, `**/*.key`, `**/.npmrc`, `**/secrets/**`, `.git/**`, `.kvstudio/**`.
    - Default file mode: `ro` for workspace text files, `deny` for hidden dotfiles unless explicitly allowed.
    - Egress policy: `allow_remote_egress: false` by default (blocks cloud API fallback unless human enables).
 2. **Workspace Policy (`.kvstudio/guardrails.json`, Tighten-Only):**
@@ -200,7 +236,8 @@ To make one-shot agent skin authoring effortless, `sdk.ui` provides reusable bui
 | Milestone | Scope | Verification Gate |
 | :--- | :--- | :--- |
 | **M1 — Hardened Kernel + Guardrails + `code_ide` Skin + `scrivener` Thin Proof + Validator** | `kvlink/studio/` (Reference Monitor `guardrails.py`, `graph.py`, `indexers.py` [Code + MarkdownProse], `adapters.py` [Helios + OpenAI fallback], `kernel.py`, `server.py`) + `studio/` (3-pane shell, `studio-sdk.js`, `sdk.d.ts`, `SKIN_CONTRACT.md`, `validate_skin.py`, `skins/code_ide/`, `skins/_template/`) + `tests/test_studio_unit.py`. | **G1 (Adversarial + Live GPU 0):** Zero-GPU unit suite passes including: deny-wins, tighten-only repo floor, symlink escape, identical 404 oracle, Host rebinding, `Origin: null`, non-JSON form-POST CSRF, WebMCP namespace hijack, forged/replayed approval, `ch1` vs `ch14` evict non-collision, `T3` TTL + supersession, and `MarkdownProseIndexer` preserving `#` headings; live GPU 0 test verifies editor save → Hot `T2` sync + WebMCP `ui.focus_entity` + live HTML preview. |
-| **M2 — Full `scrivener` Book Skin + Sandboxed Iframe Microfrontend Host** | `studio/skins/scrivener/` (Binder, Corkboard w/ `contains(order)`, Character/Location edges, Spoiler Shield lens, Typeset Preview, `book.*` WebMCP tools) + `<iframe sandbox="allow-scripts">` host with `MessageChannel` SDK proxy & separate-origin CSP. | **G2:** Fresh coding agent builds/extends a skin from `SKIN_CONTRACT.md` with zero kernel edits; Spoiler-Shield lens blocks denied twist files from GPU VRAM (`0` ghosts on live WARMIND); sandboxed iframe cannot read session token or host DOM. |
+| **M2A — Memory Telemetry, Context Query Engine & Mythos 5.2 Hardening** | External derived SQLite catalog (`catalog.py`), `json_tree` receipt flattener + canonical alias map, typed JSON Query Plan (`catalog.query` + human KQL pipe DSL + separate `kv.apply_ids`), 3-bar KV Inspector w/ hover tooltips & provenance tags (GPU VRAM + Helios `28 GiB` cgroup / Host RAM `14 GiB` floor + `/mnt/weights` TBW), Helios M2 contract probe (`GET /v1/kv/bricks`, `POST /v1/kv/{offload,reload}`, `kvlink_loop`), live `dpo_scale` capability control, stable `T0` primer, persisted external Vault, `subdoc` trace bricks, `.kvstudio/**` deny, `kv.*` namespace reservation, and filtered graph edges. | **G2A (3 Mandatory Mythos 5.2 Gates + Live GPU 0):** (1) **Noninterference:** agent-visible `catalog.query`, coverage, graph, and state outputs byte-identical with/without denied twin artifacts; (2) **Stale Canary:** file edit or policy tightening immediately updates/purges query results; (3) **Telemetry Reconciliation:** 3-bar segment totals reconcile cleanly with zero `snapshot_backing_pages` double-counting and zero silent fake fallbacks. |
+| **M2B — Full `scrivener` Book Skin + Sandboxed Iframe Microfrontend Host** | `studio/skins/scrivener/` (Binder, Corkboard w/ `contains(order)`, Character/Location edges, Spoiler Shield lens, Typeset Preview, `book.*` WebMCP tools) + `<iframe sandbox="allow-scripts">` host with `MessageChannel` SDK proxy & separate-origin CSP. | **G2B:** Fresh coding agent builds/extends a skin from `SKIN_CONTRACT.md` with zero kernel edits; Spoiler-Shield lens blocks denied twist files from GPU VRAM (`0` ghosts on live WARMIND); sandboxed iframe cannot read session token or host DOM. |
 | **M3 — OS-Sandboxed MCP Client (`stdio` + Streamable HTTP) + Shared-VRAM Split Compare** | Sandboxed MCP tool/resource client (ephemeral `T3` tools + live `T1` resource bricks) + Gate-1 Shared-VRAM Split Compare (`2–4` concurrent lanes sharing base KV prefix). | **G3:** Live MCP resource updates patch `T1` in-place; sandboxed MCP/terminal cannot read denied paths or unauthenticated `:8010`; Shared-VRAM Split completes 2+ concurrent lanes on GPU 0. |
 
 ---

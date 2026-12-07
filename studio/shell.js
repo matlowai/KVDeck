@@ -35,6 +35,20 @@ function fmtTokens(n) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`;
 }
 
+function updateLoopPill(loop) {
+  const lp = $("#loop-pill");
+  if (!lp) return;
+  if (!loop || (loop.p_loop === undefined && loop.p_loop === null && !loop.triggered)) {
+    return;
+  }
+  lp.classList.remove("hidden");
+  const pVal = loop.p_loop !== null && loop.p_loop !== undefined ? Number(loop.p_loop).toFixed(2) : "—";
+  const triggered = Boolean(loop.triggered || loop.nudge_close_think);
+  lp.textContent = triggered ? `⚠ p_loop ${pVal} · nudge_close_think` : `p_loop ${pVal}`;
+  lp.className = `pill ${triggered ? "pill-loop-alert" : "pill-loop-ok"}`;
+  lp.title = `Over-Thinking Sensor (5.25 KiB) · peak=${loop.peak_p_loop ?? pVal} · hits=${loop.consec_hits ?? 0} · mode=${loop.mode || "monitor"}`;
+}
+
 function showBreadcrumb(text, undoEventId = null) {
   const bar = $("#breadcrumb-bar");
   bar.classList.remove("hidden");
@@ -284,7 +298,7 @@ function renderLensesAndBricks(st) {
               <span class="badge badge-${esc(b.tier)}">${esc(b.tier)}</span>
             </div>
             <div class="brick-card-meta">
-              <span>${fmtTokens(b.tokens)} tok · rev v${b.rev || 1} ${ttlBadge}</span>
+              <span>${fmtTokens(b.tokens)} tok · rev v${b.rev || 1} · <span class="badge badge-res">${esc(b.residency || "VRAM_ACTIVE")}</span> ${ttlBadge}</span>
               <span style="display:flex;gap:3px;">
                 ${b.tier === "T3" ? `<button class="btn btn-xs" data-pin="${esc(b.id)}">📌</button>` : ""}
                 ${b.tier !== "T0" ? `<button class="btn btn-xs" data-evict="${esc(b.id)}" title="Evict to T4 Vault">✕</button>` : ""}
@@ -322,7 +336,7 @@ function renderLensesAndBricks(st) {
           <span class="brick-title">${esc(v.title)}</span>
           <button class="btn btn-xs btn-accent" data-recall="${esc(v.id)}">Recall</button>
         </div>
-        <div class="brick-card-meta"><span>${fmtTokens(v.tokens)} tok · T4 Vault</span></div>
+        <div class="brick-card-meta"><span>${fmtTokens(v.tokens)} tok · ${esc(v.residency || "TEXT_ONLY")}</span></div>
       </div>
     `
         )
@@ -642,7 +656,17 @@ async function sendChatMessage() {
       msg,
       {
         inline_commands(d) {
-          showBreadcrumb(`Inline commands: ${(d.actions || []).map((a) => `${a.cmd}:${a.target}`).join(", ")}`);
+          const acts = d.actions || [];
+          showBreadcrumb(`Inline commands: ${acts.map((a) => `${a.cmd}:${a.target}`).join(", ")}`);
+          const kqlAct = acts.find((a) => a.cmd === "kql");
+          if (kqlAct) {
+            if (kqlAct.ok) {
+              const preview = JSON.stringify((kqlAct.rows || []).slice(0, 10), null, 2);
+              contentEl.innerHTML = `<div class="assistant-md"><p><strong>KQL Result</strong> (${kqlAct.total} rows)</p><pre><code>${esc(preview)}</code></pre></div>`;
+            } else {
+              contentEl.textContent = `KQL Error: ${kqlAct.error}`;
+            }
+          }
         },
         mount(d) {
           metaEl.textContent = `Mounted ${fmtTokens(d.total_tokens)}t (${d.total_pages}p) in ${Number(d.compose_ms || 0).toFixed(1)}ms`;
@@ -665,6 +689,9 @@ async function sendChatMessage() {
         entropy(d) {
           $("#entropy-pill").textContent = `H20 ${d.h20}`;
         },
+        loop_telemetry(d) {
+          updateLoopPill(d);
+        },
         tool_call(d) {
           showBreadcrumb(`🤖 Agent invoked ${d.name}(${JSON.stringify(d.arguments)})`);
         },
@@ -673,14 +700,22 @@ async function sendChatMessage() {
         },
         done(d) {
           if (d.inline_only) {
-            contentEl.textContent = "Applied inline KV commands.";
+            const kqlAct = (d.actions || []).find((a) => a.cmd === "kql");
+            if (kqlAct) {
+              metaEl.textContent = kqlAct.ok ? `KQL · ${kqlAct.total} rows` : "KQL error";
+            } else {
+              contentEl.textContent = "Applied inline KV commands.";
+              metaEl.textContent = "Inline KV command applied";
+            }
           } else if (contentAcc.trim()) {
             contentEl.classList.add("assistant-md");
             contentEl.innerHTML = renderChatMarkdown(contentAcc);
           }
           const r = d.turn?.receipt;
           if (r) {
-            metaEl.textContent = `TTFT ${r.ttft_ms}ms · ${r.decode_tps} tok/s · ${r.completion_tokens}t · compose ${r.compose_ms}ms`;
+            if (r.kvlink_loop) updateLoopPill(r.kvlink_loop);
+            const loopStr = r.p_loop !== null && r.p_loop !== undefined ? ` · p_loop ${Number(r.p_loop).toFixed(2)}` : "";
+            metaEl.textContent = `TTFT ${r.ttft_ms}ms · ${r.decode_tps} tok/s · ${r.completion_tokens}t · compose ${r.compose_ms}ms${loopStr}`;
           }
         },
       },
@@ -776,6 +811,27 @@ function renderShell(st) {
     bp.textContent = `○ ${st.adapter?.adapter || "backend"} offline`;
   }
 
+  const rp = st.runtimeParams || {};
+  const dpoSlider = $("#dpo-scale-slider");
+  const dpoVal = $("#dpo-scale-val");
+  const dpoBadge = $("#dpo-mode-badge");
+  if (dpoSlider && dpoVal) {
+    const val = Number(rp.dpo_scale ?? 0.35);
+    dpoSlider.value = val.toFixed(2);
+    dpoVal.textContent = val.toFixed(2);
+  }
+  if (dpoBadge) {
+    if (rp.supports_live_dpo_scale) {
+      dpoBadge.textContent = "live";
+      dpoBadge.className = "badge badge-emerald";
+      dpoBadge.title = rp.dpo_scale_note || "Live query adapter scaling supported";
+    } else {
+      dpoBadge.textContent = "baked core · v4 pending";
+      dpoBadge.className = "badge badge-warn";
+      dpoBadge.title = rp.dpo_scale_note || "Pre-compiled signed Flare CUDA-graph core; live scaling pending v4 export";
+    }
+  }
+
   const skins = st.skins || [];
   const skinSelect = $("#skin-select");
   skinSelect.innerHTML = skins
@@ -837,6 +893,22 @@ function wireEvents() {
   $("#skin-select")?.addEventListener("change", async (ev) => {
     await sdk.skins.switchTo(ev.target.value);
     await sdk.refreshState();
+  });
+
+  const dpoSlider = $("#dpo-scale-slider");
+  const dpoVal = $("#dpo-scale-val");
+  dpoSlider?.addEventListener("input", () => {
+    if (dpoVal) dpoVal.textContent = Number(dpoSlider.value).toFixed(2);
+  });
+  dpoSlider?.addEventListener("change", async () => {
+    const val = Number(dpoSlider.value);
+    try {
+      const res = await sdk.runtime.updateParams({ dpo_scale: val });
+      const note = res.runtime_params?.supports_live_dpo_scale ? "live applied" : "stored (baked core · v4 pending)";
+      showBreadcrumb(`DPO scale → ${val.toFixed(2)} (${note} · 0 brick invalidation)`);
+    } catch (err) {
+      showBreadcrumb(`DPO scale error: ${err.message}`);
+    }
   });
 
   $("#btn-sync-kv")?.addEventListener("click", async () => {
