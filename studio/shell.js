@@ -12,6 +12,7 @@ import { createStudioSDK } from "/studio-sdk.js";
 const sdk = createStudioSDK();
 
 let cachedFiles = [];
+let filesLoadedOnce = false;
 let expandedDirs = new Set();
 let activeFilePath = null;
 let mountedSkin = null;
@@ -625,8 +626,10 @@ async function loadFilesList() {
     const q = ($("#file-filter")?.value || "").trim();
     const res = await sdk.files.list(q);
     cachedFiles = res.files || [];
+    filesLoadedOnce = true;
     renderFilesList();
   } catch (err) {
+    filesLoadedOnce = true;
     $("#file-tree").innerHTML = `<div class="muted-label">Failed to load files: ${esc(err.message)}</div>`;
   }
 }
@@ -724,7 +727,7 @@ function renderFilesList() {
   const filterQuery = ($("#file-filter")?.value || "").trim();
 
   if (!cachedFiles.length) {
-    host.innerHTML = `<div class="muted-label" style="padding:8px;">No matching files</div>`;
+    host.innerHTML = `<div class="muted-label" style="padding:8px;">${filesLoadedOnce ? "No matching files" : "Loading workspace…"}</div>`;
     return;
   }
 
@@ -1337,7 +1340,9 @@ function renderContextRibbon(st) {
   parts.push(`${bricks.length} Brick${bricks.length === 1 ? "" : "s"}`);
   if (hot) parts.push(`🔥 ${hot.title}`);
   $("#ribbon-text").textContent = parts.join(" · ");
-  $("#ribbon-metrics").textContent = `${fmtTokens(lm.total_tokens || 0)} / 196k · ${Number(lm.compose_ms || 0).toFixed(1)}ms`;
+  const activeTokSum = bricks.reduce((acc, b) => acc + (Number(b.tokens) || 0), 0);
+  const displayToks = Number(lm.total_tokens) > 0 ? Number(lm.total_tokens) : activeTokSum;
+  $("#ribbon-metrics").textContent = `${fmtTokens(displayToks)} / 196k · ${Number(lm.compose_ms || 0).toFixed(1)}ms`;
 }
 
 function renderApprovalsChrome(st) {

@@ -1595,8 +1595,8 @@ class TestMilestone2AcceptanceGatesAndCQL(unittest.TestCase):
             srv_h.server_close()
 
 
-class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
-    """Zero-GPU tests for the built-in `scrivener` Book/Novel/Worldbuilding skin."""
+class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
+    """Zero-GPU tests for the built-in `chronicler` Book/Novel/Worldbuilding skin."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -1681,8 +1681,8 @@ class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
         conn.close()
         return resp.status, resp_hdrs, raw
 
-    def test_scrivener_skin_validator_discovery_and_theme_parity(self) -> None:
-        """validate_skin.py passes on scrivener, discovery marks it builtin module (book ns), and CSS has zero hardcoded colors."""
+    def test_chronicler_skin_validator_discovery_and_theme_parity(self) -> None:
+        """validate_skin.py passes on chronicler, discovery marks it builtin module (book ns), and CSS has zero hardcoded colors."""
         import importlib.util
         import re
 
@@ -1692,17 +1692,17 @@ class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
         val_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(val_mod)
 
-        scriv_dir = REPO_ROOT / "studio" / "skins" / "scrivener"
+        scriv_dir = REPO_ROOT / "studio" / "skins" / "chronicler"
         ok, errs, warns = val_mod.validate_skin_dir(scriv_dir)
         self.assertTrue(ok, f"validate_skin failed: {errs}")
         self.assertEqual(errs, [])
         self.assertEqual(warns, [])
 
-        # Built-in discovery registers scrivener as trusted module skin with webmcp_namespace == "book"
+        # Built-in discovery registers chronicler as trusted module skin with webmcp_namespace == "book"
         skins = self.srv.kernel.discover_skins()
-        scriv = next((s for s in skins if s["id"] == "scrivener"), None)
+        scriv = next((s for s in skins if s["id"] == "chronicler"), None)
         self.assertIsNotNone(scriv)
-        self.assertEqual(scriv["name"], "Scrivener Manuscript")
+        self.assertEqual(scriv["name"], "Chronicler Manuscript")
         self.assertEqual(scriv["version"], "0.2.0")
         self.assertEqual(scriv["source"], "builtin")
         self.assertEqual(scriv["trust_mode"], "module")
@@ -1711,7 +1711,7 @@ class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
         tab_ids = [t["id"] for t in scriv["slots"]["workbench_tabs"]]
         self.assertEqual(tab_ids, ["binder", "corkboard", "typeset", "lore"])
 
-        # Strict 4-theme parity: zero hardcoded hex/rgb/hsl colors in scrivener/styles.css
+        # Strict 4-theme parity: zero hardcoded hex/rgb/hsl colors in chronicler/styles.css
         css_text = (scriv_dir / "styles.css").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(", css_text))
 
@@ -1721,12 +1721,12 @@ class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
         self.assertEqual(book_lens["id"], "book_manuscript")
         self.assertIn("spoiler_locked", book_lens["extra_deny_tags"])
 
-    def test_scrivener_book_webmcp_routing_and_namespace_isolation(self) -> None:
-        """book.* tools route with auto/confirm tiers; scrivener trying ui.* or kv.* is strictly rejected."""
+    def test_chronicler_book_webmcp_routing_and_namespace_isolation(self) -> None:
+        """book.* tools route with auto/confirm tiers; chronicler trying ui.* or kv.* is strictly rejected."""
         kernel = self.srv.kernel
 
         reg = kernel.register_webmcp_tools(
-            "scrivener",
+            "chronicler",
             [
                 {"name": "book.open_scene", "description": "Open scene"},
                 {"name": "book.highlight_passage", "description": "Highlight passage"},
@@ -1897,7 +1897,7 @@ class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
             "uri": "file://notes/ending_spoilers/twist.md",
             "tags": ["spoiler_locked"],
         })
-        kernel.graph.add_edge(ent_ch1["id"], ent_elena["id"], "appears_in")
+        kernel.graph.add_edge(ent_elena["id"], ent_ch1["id"], "appears_in")
         kernel.graph.add_edge(ent_ch1["id"], ent_twist["id"], "mentions")
         kernel.graph.add_edge(ent_ch1["id"], ent_epi["id"], "contains", order=2)
 
@@ -1953,7 +1953,7 @@ class TestScrivenerSkinAndBookWorkflow(unittest.TestCase):
         self.assertNotIn("ent_twist_spoiler", cat_dump)
 
         # 5. book.open_scene returns identical 404 for spoiler path, spoiler_locked scene, and missing file
-        kernel.register_webmcp_tools("scrivener", [{"name": "book.open_scene", "description": "Open scene"}])
+        kernel.register_webmcp_tools("chronicler", [{"name": "book.open_scene", "description": "Open scene"}])
         r_tw = kernel.dispatch_tool_call("book.open_scene", {"path": "notes/ending_spoilers/twist.md"}, actor="agent")
         r_ep = kernel.dispatch_tool_call("book.open_scene", {"path": "chapters/epilogue_secret.md"}, actor="agent")
         r_ms = kernel.dispatch_tool_call("book.open_scene", {"path": "chapters/does_not_exist.md"}, actor="agent")
@@ -2028,7 +2028,7 @@ class TestSandboxedIframeHostAndGraphSkin(unittest.TestCase):
         spec.loader.exec_module(val_mod)
 
         # 1. All built-in skins including graph_explorer pass cleanly
-        for name in ("code_ide", "scrivener", "graph_explorer", "_template"):
+        for name in ("code_ide", "chronicler", "graph_explorer", "_template"):
             ok, errs, warns = val_mod.validate_skin_dir(REPO_ROOT / "studio" / "skins" / name)
             self.assertTrue(ok, f"Expected {name} to pass validation, got errors={errs}")
             self.assertEqual(errs, [])
@@ -3093,6 +3093,51 @@ class TestSnapshotsForkTreeAndCommandPalette(unittest.TestCase):
         self.assertEqual(by_id[grandchild["id"]]["parent_id"], child["id"])
         self.assertEqual(by_id[grandchild["id"]]["fork_turn_index"], 3)
         self.assertEqual(st["activeThreadId"], grandchild["id"])
+
+    def test_auto_import_and_prose_lore_edges(self) -> None:
+        """Indexing code files & prose frontmatter automatically derives `imports` and `appears_in` edges, updating cleanly on edits."""
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        (self.ws / "src").mkdir(exist_ok=True)
+        (self.ws / "chapters").mkdir(exist_ok=True)
+        (self.ws / "lore").mkdir(exist_ok=True)
+
+        # Write Python modules with multi-hop imports (mounted out-of-order!)
+        (self.ws / "src" / "cli.py").write_text("from src.engine import KVEngine\n", encoding="utf-8")
+        (self.ws / "src" / "engine.py").write_text("from src.router import Router\nfrom .cache import PageCache\n", encoding="utf-8")
+        (self.ws / "src" / "router.py").write_text("from src.cache import PageCache\n", encoding="utf-8")
+        (self.ws / "src" / "cache.py").write_text("class PageCache:\n    pass\n", encoding="utf-8")
+
+        # Write prose chapter + lore character sheet
+        (self.ws / "chapters" / "ch01.md").write_text(
+            "---\nchapter: 1\npov: Elena\ncharacters: [Elena]\n---\n\n# Chapter 1\nFog rolled in.\n",
+            encoding="utf-8",
+        )
+        (self.ws / "lore" / "elena.md").write_text("# Elena Vance\nCartographer.\n", encoding="utf-8")
+
+        # Index cli.py FIRST (before engine.py exists in graph), then the rest
+        e_cli = k.graph.ensure_file_entity("src/cli.py", (self.ws / "src" / "cli.py").read_text(encoding="utf-8"))
+        e_eng = k.graph.ensure_file_entity("src/engine.py", (self.ws / "src" / "engine.py").read_text(encoding="utf-8"))
+        e_rtr = k.graph.ensure_file_entity("src/router.py", (self.ws / "src" / "router.py").read_text(encoding="utf-8"))
+        e_cac = k.graph.ensure_file_entity("src/cache.py", (self.ws / "src" / "cache.py").read_text(encoding="utf-8"))
+        e_ch1 = k.graph.ensure_file_entity("chapters/ch01.md", (self.ws / "chapters" / "ch01.md").read_text(encoding="utf-8"))
+        e_eln = k.graph.ensure_file_entity("lore/elena.md", (self.ws / "lore" / "elena.md").read_text(encoding="utf-8"))
+
+        g = k.get_visible_graph(actor="agent")
+        edge_triples = {(e["from"], e["to"], e["rel"]) for e in g["edges"]}
+        self.assertIn((e_cli["id"], e_eng["id"], "imports"), edge_triples)
+        self.assertIn((e_eng["id"], e_rtr["id"], "imports"), edge_triples)
+        self.assertIn((e_eng["id"], e_cac["id"], "imports"), edge_triples)
+        self.assertIn((e_rtr["id"], e_cac["id"], "imports"), edge_triples)
+        self.assertIn((e_eln["id"], e_ch1["id"], "appears_in"), edge_triples)
+
+        # Editing engine.py to remove router import cleans up stale `imports` edge
+        k.graph.ensure_file_entity("src/engine.py", "from .cache import PageCache\n")
+        g2 = k.get_visible_graph(actor="agent")
+        edge_triples2 = {(e["from"], e["to"], e["rel"]) for e in g2["edges"]}
+        self.assertNotIn((e_eng["id"], e_rtr["id"], "imports"), edge_triples2)
+        self.assertIn((e_eng["id"], e_cac["id"], "imports"), edge_triples2)
 
 
 if __name__ == "__main__":

@@ -789,6 +789,9 @@
         if (entList.length > 0) {
           usingFileFallback = false;
           for (const ent of entList) {
+            if (ent.id === "manuscript_root" || String(ent.id || "").startsWith("folder:") || ent.meta?.synthetic) {
+              continue;
+            }
             const path = extractPath(ent);
             const brick = byId.get(ent.id) || (path ? byPath.get(path) : null) || null;
             const tier = brick ? String(brick.tier || "T1") : "";

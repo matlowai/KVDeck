@@ -49,13 +49,33 @@ class CodeDomainIndexer:
 
     def index_document(self, rel_path: str, content: str) -> dict[str, Any]:
         classes, funcs, imports = parse_file_ast(content, file_id=rel_path)
+        ext = Path(rel_path).suffix.lower()
+        imp_list = list(imports)
+        if not imp_list and ext in {".js", ".mjs", ".ts", ".tsx", ".jsx"}:
+            for m in re.finditer(
+                r"""(?:import\s+(?:[^'"]+?\s+from\s+)?|require\s*\(\s*)['"]([^'"]+)['"]""",
+                content,
+            ):
+                spec = m.group(1).strip()
+                if spec and spec not in imp_list:
+                    imp_list.append(spec)
+        elif not imp_list and ext == ".rs":
+            for m in re.finditer(r"^\s*use\s+(?:crate::)?([A-Za-z0-9_:]+)", content, re.M):
+                spec = m.group(1).replace("::", ".").strip(".")
+                if spec and spec not in imp_list:
+                    imp_list.append(spec)
         return {
             "indexer": self.name,
             "classes": [c[0] for c in classes],
             "functions": [f[0] for f in funcs],
-            "imports": list(imports),
+            "imports": imp_list,
             "tags": [],
-            "meta": {"language": Path(rel_path).suffix.lstrip(".") or "text"},
+            "meta": {
+                "language": ext.lstrip(".") or "text",
+                "imports": imp_list,
+                "classes": [c[0] for c in classes][:24],
+                "functions": [f[0] for f in funcs][:32],
+            },
         }
 
     def build_anchor_lines(self, rel_path: str, content: str, max_lines: int = 16) -> list[str]:
@@ -354,11 +374,11 @@ def make_book_manuscript_lens(
     mounted_ids: Optional[Sequence[str]] = None,
     hot_id: Optional[str] = None,
 ) -> ContextLens:
-    """Create the recommended `book_manuscript` ContextLens for Scrivener workflows."""
+    """Create the recommended `book_manuscript` ContextLens for Chronicler workflows."""
     return ContextLens(
         id="book_manuscript",
         name="Book Manuscript (Spoiler-Safe)",
-        recommended_skin="scrivener",
+        recommended_skin="chronicler",
         anchor_ids=list(anchor_ids or []),
         mounted_ids=list(mounted_ids or []),
         hot_id=hot_id,
@@ -499,9 +519,186 @@ class StudioGraph:
                 ent.created_at = prev.created_at
             ent.updated_at = now
             self.entities[ent.id] = ent
+            if ent.uri.startswith("file://"):
+                self._sync_derived_file_edges_locked()
             if self.auto_persist:
                 self.save_graph()
             return ent.to_dict()
+
+    def _resolve_import_targets_locked(
+        self,
+        src_rel: str,
+        raw_imports: Sequence[str],
+        path_to_eid: dict[str, str],
+        stem_dir_to_eid: dict[tuple[str, str], str],
+        unique_stem_to_eid: dict[str, Optional[str]],
+    ) -> list[str]:
+        """Resolve parsed import specs to existing workspace file entity IDs."""
+        src_parent = Path(src_rel).parent.as_posix()
+        if src_parent == ".":
+            src_parent = ""
+        targets: list[str] = []
+        seen: set[str] = set()
+
+        def _try_key(cand: str) -> Optional[str]:
+            norm = cand.strip("/").replace("\\", "/")
+            if not norm:
+                return None
+            if norm in path_to_eid:
+                return path_to_eid[norm]
+            # Strip common extension if provided
+            p = Path(norm)
+            no_ext = p.with_suffix("").as_posix() if p.suffix else norm
+            if no_ext in path_to_eid:
+                return path_to_eid[no_ext]
+            return None
+
+        for raw in raw_imports:
+            spec = str(raw or "").strip()
+            if not spec:
+                continue
+            mod = spec
+            names: list[str] = []
+            if "(" in spec and spec.endswith(")"):
+                mod, rest = spec.split("(", 1)
+                mod = mod.strip()
+                names = [n.strip() for n in rest[:-1].split(",") if n.strip()]
+
+            candidates: list[str] = []
+            if mod.startswith(".") and ("/" in mod or mod.startswith("./") or mod.startswith("../")):
+                # JS/TS relative path
+                joined = os.path.normpath(os.path.join(src_parent, mod)).replace("\\", "/")
+                if not joined.startswith(".."):
+                    candidates.append(joined)
+            elif mod:
+                mod_clean = mod.lstrip(".")
+                mod_slash = mod_clean.replace(".", "/")
+                candidates.append(mod_slash)
+                if src_parent:
+                    candidates.append(f"{src_parent}/{mod_slash}")
+                for nm in names:
+                    candidates.append(f"{mod_slash}/{nm}")
+                    if src_parent:
+                        candidates.append(f"{src_parent}/{mod_slash}/{nm}")
+            else:
+                for nm in names:
+                    if src_parent:
+                        candidates.append(f"{src_parent}/{nm}")
+                    candidates.append(nm)
+
+            matched_any = False
+            for cand in candidates:
+                tid = _try_key(cand)
+                if tid and tid not in seen:
+                    seen.add(tid)
+                    targets.append(tid)
+                    matched_any = True
+
+            if not matched_any and mod:
+                leaf = mod.lstrip(".").split(".")[-1]
+                tid = stem_dir_to_eid.get((src_parent, leaf)) or unique_stem_to_eid.get(leaf)
+                if tid and tid not in seen:
+                    seen.add(tid)
+                    targets.append(tid)
+        return targets
+
+    def _sync_derived_file_edges_locked(self, changed_eid: Optional[str] = None) -> bool:
+        """Synchronize `imports` edges for indexed code files and `appears_in` edges for prose lore."""
+        path_to_eid: dict[str, str] = {}
+        stem_dir_to_eid: dict[tuple[str, str], str] = {}
+        stem_counts: dict[str, list[str]] = {}
+        lore_name_to_eid: dict[str, str] = {}
+
+        for eid, ent in self.entities.items():
+            if not ent.uri.startswith("file://"):
+                continue
+            rel = ent.uri[7:].lstrip("/")
+            p = Path(rel)
+            no_ext = p.with_suffix("").as_posix()
+            path_to_eid[rel] = eid
+            path_to_eid[no_ext] = eid
+            if p.name == "__init__.py" and p.parent.as_posix() not in ("", "."):
+                path_to_eid[p.parent.as_posix()] = eid
+            parent_str = "" if p.parent.as_posix() in ("", ".") else p.parent.as_posix()
+            stem_dir_to_eid[(parent_str, p.stem)] = eid
+            stem_counts.setdefault(p.stem, []).append(eid)
+
+            # Index lore/character/location markdown files for prose `appears_in` links
+            low_rel = rel.lower()
+            if p.suffix.lower() in MarkdownProseIndexer.MD_EXTS and low_rel.startswith(
+                ("lore/", "characters/", "cast/", "locations/", "places/", "world/")
+            ):
+                lore_name_to_eid[p.stem.lower()] = eid
+                if ent.title:
+                    t_low = ent.title.strip().lower()
+                    lore_name_to_eid[t_low] = eid
+                    first_tok = t_low.split()[0] if t_low.split() else ""
+                    if first_tok and len(first_tok) >= 3:
+                        lore_name_to_eid.setdefault(first_tok, eid)
+
+        unique_stem_to_eid: dict[str, Optional[str]] = {
+            st: (eids[0] if len(eids) == 1 else None) for st, eids in stem_counts.items()
+        }
+
+        mutated = False
+        existing_set = {(e.from_id, e.to_id, e.rel) for e in self.edges}
+
+        for eid, ent in self.entities.items():
+            if not ent.uri.startswith("file://"):
+                continue
+            rel = ent.uri[7:].lstrip("/")
+
+            # 1. Code `imports` edges
+            raw_imports = ent.meta.get("imports")
+            if isinstance(raw_imports, list):
+                resolved = [
+                    tid
+                    for tid in self._resolve_import_targets_locked(
+                        rel, raw_imports, path_to_eid, stem_dir_to_eid, unique_stem_to_eid
+                    )
+                    if tid != eid
+                ]
+                if changed_eid == eid:
+                    desired = set(resolved)
+                    kept: list[Edge] = []
+                    for e in self.edges:
+                        if e.from_id == eid and e.rel == "imports" and e.to_id not in desired:
+                            existing_set.discard((e.from_id, e.to_id, e.rel))
+                            mutated = True
+                            continue
+                        kept.append(e)
+                    self.edges = kept
+                for tid in resolved:
+                    key = (eid, tid, "imports")
+                    if key not in existing_set:
+                        self.edges.append(Edge(from_id=eid, to_id=tid, rel="imports"))
+                        existing_set.add(key)
+                        mutated = True
+
+            # 2. Markdown prose `appears_in` edges (lore/character -> scene)
+            if lore_name_to_eid and Path(rel).suffix.lower() in MarkdownProseIndexer.MD_EXTS:
+                names_ref: list[str] = []
+                if ent.meta.get("pov"):
+                    names_ref.append(str(ent.meta["pov"]))
+                chars = ent.meta.get("characters")
+                if isinstance(chars, list):
+                    names_ref.extend(str(c) for c in chars)
+                if ent.meta.get("location"):
+                    names_ref.append(str(ent.meta["location"]))
+                for nm in names_ref:
+                    clean = nm.strip().lower()
+                    if not clean:
+                        continue
+                    lore_eid = lore_name_to_eid.get(clean) or lore_name_to_eid.get(clean.split()[0])
+                    if lore_eid and lore_eid != eid:
+                        key = (lore_eid, eid, "appears_in")
+                        rev_key = (eid, lore_eid, "appears_in")
+                        if key not in existing_set and rev_key not in existing_set:
+                            self.edges.append(Edge(from_id=lore_eid, to_id=eid, rel="appears_in"))
+                            existing_set.add(key)
+                            mutated = True
+
+        return mutated
 
     def ensure_file_entity(
         self,
@@ -514,14 +711,18 @@ class StudioGraph:
         with self._lock:
             for ent in self.entities.values():
                 if ent.uri == uri:
+                    changed = False
                     if indexed:
                         ent.meta.update(indexed.get("meta") or {})
                         for tg in indexed.get("tags") or []:
                             if tg not in ent.tags:
                                 ent.tags.append(tg)
                         ent.updated_at = round(time.time(), 3)
-                        if self.auto_persist:
-                            self.save_graph()
+                        changed = True
+                    if self._sync_derived_file_edges_locked(changed_eid=ent.id if indexed else None):
+                        changed = True
+                    if changed and self.auto_persist:
+                        self.save_graph()
                     return ent.to_dict()
 
             eid = slugify_id("ent", rel_posix)
@@ -542,6 +743,7 @@ class StudioGraph:
                 meta=merged_meta,
             )
             self.entities[eid] = ent
+            self._sync_derived_file_edges_locked(changed_eid=eid if indexed else None)
             if self.auto_persist:
                 self.save_graph()
             return ent.to_dict()

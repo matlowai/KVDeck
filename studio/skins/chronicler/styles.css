@@ -1,4 +1,4 @@
-/* KVLink Studio Built-in Skin: Scrivener Manuscript (`scrivener`)
+/* KVLink Studio Built-in Skin: Chronicler Manuscript (`chronicler`)
  * Strict Theme Parity: 100% Studio CSS variables — zero hardcoded hex/rgba colors.
  * Crisp across sage-light, evergreen-dark, midnight, and manila.
  */
@@ -153,8 +153,11 @@
   padding: 7px 8px;
   border-bottom: 1px solid var(--border);
   display: flex;
-  gap: 5px;
+  gap: 6px;
   align-items: center;
+}
+.scriv-binder-top .btn {
+  flex-shrink: 0;
 }
 
 .scriv-binder-search {
@@ -545,10 +548,20 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-muted);
+}
+.scriv-card-meta-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scriv-card-meta-row > span:last-child {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .scriv-card-actions {

@@ -1,5 +1,5 @@
 /**
- * KVLink Studio Built-in Skin: `scrivener` (Scrivener Manuscript)
+ * KVLink Studio Built-in Skin: `chronicler` (Chronicler Manuscript)
  *
  * Book, Novel & Worldbuilding workbench:
  *  - Tab 1 (`binder`): Split Manuscript Binder + Distraction-Free Prose Editor + YAML Frontmatter Inspector + Linked Lore Strip
@@ -363,7 +363,7 @@ function renderTypesetHtml(rawMarkdown, filePath, { theme = getCurrentStudioThem
   const headerHtml = `
     <header class="running-head">
       <span>${escHtml(chapterHeading || filePath || "Manuscript Draft")}</span>
-      <span>${metaBits.join(" · ") || "Scrivener Typeset"}</span>
+      <span>${metaBits.join(" · ") || "Chronicler Typeset"}</span>
     </header>
   `;
 
@@ -615,7 +615,7 @@ export async function mount(sdk, container, ctx) {
                   <input id="scriv-fm-location" class="scriv-fm-input" placeholder="e.g. Old Harbor" />
                 </div>
                 <div class="scriv-fm-field">
-                  <label for="scriv-fm-characters">Characters (comma-sep)</label>
+                  <label for="scriv-fm-characters">Characters</label>
                   <input id="scriv-fm-characters" class="scriv-fm-input" placeholder="Elena, Marcus" />
                 </div>
                 <div class="scriv-fm-field">
@@ -649,7 +649,7 @@ export async function mount(sdk, container, ctx) {
             <span id="scriv-cork-stats" class="scriv-pill">0 scenes</span>
           </div>
           <div class="scriv-toolbar-right">
-            <span class="scriv-doc-path">Drag cards or use ← / → to persist contains(order)</span>
+            <span class="scriv-doc-path">Drag cards or use ← / → to reorder chapters &amp; scenes</span>
             <button id="scriv-cork-refresh" class="btn btn-xs">↻ Refresh</button>
           </div>
         </div>
@@ -789,7 +789,7 @@ export async function mount(sdk, container, ctx) {
       await sdk.lenses.save({
         id: "book_manuscript",
         name: "Book Manuscript (Spoiler-Safe)",
-        recommended_skin: "scrivener",
+        recommended_skin: "chronicler",
         anchor_ids: [],
         mounted_ids: (st?.activeBricks || []).filter((b) => b.tier === "T1").map((b) => b.id),
         hot_id: (st?.activeBricks || []).find((b) => b.tier === "T2")?.id || null,
@@ -1089,9 +1089,9 @@ export async function mount(sdk, container, ctx) {
 
     emptyWrap.innerHTML = `
       <div class="scriv-empty-card">
-        <h3>📖 Scrivener Manuscript Workbench</h3>
+        <h3>📖 Chronicler Manuscript Workbench</h3>
         <p>
-          Designed for novels, books, design docs, and worldbuilding vaults. Scrivener indexes
+          Designed for novels, books, design docs, and worldbuilding vaults. Chronicler indexes
           <code>.md</code> files using <strong>YAML frontmatter</strong> (<code>chapter</code>, <code>pov</code>,
           <code>characters</code>, <code>location</code>, <code>status</code>, <code>synopsis</code>) to power the
           <strong>Binder</strong>, <strong>Reorderable Corkboard</strong>, <strong>Typeset Preview</strong>, and
@@ -1300,10 +1300,12 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     const orderedIds = [];
     // Ensure parent & child entities exist in Layer 2 graph before reordering `contains(order)`
     if (!st?.entities?.[parentId]) {
+      const isSynthetic = parentId === "manuscript_root" || parentId.startsWith("folder:");
       await sdk.graph.upsertEntity({
         id: parentId,
         kind: "chapter",
         title: parentId.replace(/^folder:/, ""),
+        meta: isSynthetic ? { synthetic: true } : {},
       });
     }
     for (const d of orderedDocs) {
@@ -1632,6 +1634,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     // 2. Merge explicit graph entities (`character`, `location`, `arc`, `chapter`) and `appears_in` / `located_in` edges
     if (st?.entities) {
       for (const ent of Object.values(st.entities)) {
+        if (ent.id === "manuscript_root" || String(ent.id || "").startsWith("folder:") || ent.meta?.synthetic) continue;
         if (!["character", "location", "arc", "chapter"].includes(ent.kind)) continue;
         const kind = ent.kind === "character" ? "character" : (ent.kind === "location" ? "location" : "scene");
         const key = `${kind}:${String(ent.title || ent.id).toLowerCase()}`;
@@ -1713,7 +1716,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       const pol = g.policy || {};
       const existing = pol.rules || [];
       if (!existing.some((r) => r.pattern === pat && r.mode === "deny")) {
-        pol.rules = [...existing, { pattern: pat, mode: "deny", reason: "Spoiler shield (Scrivener)" }];
+        pol.rules = [...existing, { pattern: pat, mode: "deny", reason: "Spoiler shield (Chronicler)" }];
         await sdk.guardrails.update(pol);
       }
       await sdk.refreshState();
@@ -1996,7 +1999,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
   sdk.webmcp.registerTool(
     {
       name: "book.open_scene",
-      description: "Open a manuscript scene or Markdown chapter in the Scrivener editor and optionally mount it as Hot T2.",
+      description: "Open a manuscript scene or Markdown chapter in the Chronicler editor and optionally mount it as Hot T2.",
       inputSchema: {
         type: "object",
         properties: {
@@ -2011,13 +2014,13 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         return openScene(String(path), { mountHot: Boolean(mount_hot) });
       },
     },
-    "scrivener"
+    "chronicler"
   );
 
   sdk.webmcp.registerTool(
     {
       name: "book.highlight_passage",
-      description: "Open a scene (if given) and highlight a specific passage line range in the Scrivener editor.",
+      description: "Open a scene (if given) and highlight a specific passage line range in the Chronicler editor.",
       inputSchema: {
         type: "object",
         properties: {
@@ -2048,13 +2051,13 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         return { ok: true, path: currentScene?.path || path || null, start_line: sLine, end_line: eLine };
       },
     },
-    "scrivener"
+    "chronicler"
   );
 
   sdk.webmcp.registerTool(
     {
       name: "book.toggle_corkboard",
-      description: "Switch the Scrivener workbench view between binder, corkboard, typeset, and lore.",
+      description: "Switch the Chronicler workbench view between binder, corkboard, typeset, and lore.",
       inputSchema: {
         type: "object",
         properties: {
@@ -2073,7 +2076,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         return { ok: true, view: target };
       },
     },
-    "scrivener"
+    "chronicler"
   );
 
   sdk.webmcp.registerTool(
@@ -2098,7 +2101,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         return { ok: true, parent_id: res.parent_id, ordered_child_ids: res.ordered_child_ids };
       },
     },
-    "scrivener"
+    "chronicler"
   );
 
   // -------------------------------------------------------------------------

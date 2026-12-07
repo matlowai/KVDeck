@@ -9,14 +9,14 @@
 
 ## Shipped Overnight Milestones (`UX-1` → `UX-5`)
 
-### `UX-1` — Full `scrivener` Book / Novel / Worldbuilding Skin (`87034e8`)
-- **Files:** `studio/skins/scrivener/{manifest.json,skin.js,styles.css}`, `kvlink/studio/{graph.py,guardrails.py,kernel.py,server.py}`
+### `UX-1` — Full `chronicler` Book / Novel / Worldbuilding Skin (`87034e8`)
+- **Files:** `studio/skins/chronicler/{manifest.json,skin.js,styles.css}`, `kvlink/studio/{graph.py,guardrails.py,kernel.py,server.py}`
 - **What's new:**
   - 4-tab manuscript workbench: **Manuscript (`binder`)** with collapsible folder/frontmatter outline & distraction-free serif/sans editor + YAML Frontmatter Inspector, **Corkboard (`corkboard`)** with `←`/`→` + HTML5 drag-and-drop reordering backed by `contains(order)` edges (`POST /api/studio/graph/reorder`, human-token guarded + undoable), **Typeset Preview (`typeset`)** adapting across all 4 Studio themes, and **Lore & Spoiler Shield (`lore`)** displaying character/location links + Layer 1 Spoiler-Shield locks.
   - Strict `book.*` WebMCP namespace (`book.open_scene`, `book.highlight_passage`, `book.toggle_corkboard`, confirm-gated `book.reorder_scenes`) + `_is_file_tag_denied_for_agent()` enforcing uniform `404` noninterference for `spoiler_locked` scenes.
   - Zero hardcoded colors — 100% Studio CSS variable parity across `Sage Light`, `Evergreen Dark`, `Midnight`, and `Manila Paper`.
 
-![KVLink Studio Scrivener Manuscript Skin in Sage Light](assets/studio_sage_scrivener.png)
+![KVLink Studio Chronicler Manuscript Skin in Sage Light](assets/studio_sage_chronicler.png)
 
 ---
 
@@ -60,6 +60,6 @@
 ---
 
 ## Suggested Morning Next Steps
-1. **Kick the tires live at `http://127.0.0.1:8770/`:** Try `Ctrl+K`, switch skins (`Code IDE` ↔ `Scrivener Manuscript` ↔ `Knowledge Graph [Sandbox]`), test `Phase A / Swarms` in KV Inspector KQL, and run a real 3-lane **`Full + Trim`** fanout in **`⑂ Split Swarm`** once GPU 0 has a free slot.
+1. **Kick the tires live at `http://127.0.0.1:8770/`:** Try `Ctrl+K`, switch skins (`Code IDE` ↔ `Chronicler Manuscript` ↔ `Knowledge Graph [Sandbox]`), test `Phase A / Swarms` in KV Inspector KQL, and run a real 3-lane **`Full + Trim`** fanout in **`⑂ Split Swarm`** once GPU 0 has a free slot.
 2. **Review & Merge PR:** Open or merge `ux/overnight-studio-m2b-2026-12-07` → `main` when ready.
 3. **Next High-Leverage UX Wave (`UX-6` — "Local Pro Mode" on `⑂ Split Swarm`):** Wire GPU 0/1's 2026 arXiv synthesis directly into `Split Swarm` — live **PreG early branch pruning** + **V1-Infer Swiss pairwise picker** + **Idle-Window Second Thought** during test runs!

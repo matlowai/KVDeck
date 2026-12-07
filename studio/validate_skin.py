@@ -3,7 +3,7 @@
 
 Usage:
   python3 studio/validate_skin.py studio/skins/code_ide
-  python3 studio/validate_skin.py studio/skins/scrivener
+  python3 studio/validate_skin.py studio/skins/chronicler
   python3 studio/validate_skin.py studio/skins/graph_explorer
   python3 studio/validate_skin.py studio/skins/_template
 """

@@ -1,6 +1,6 @@
 {
-  "id": "scrivener",
-  "name": "Scrivener Manuscript",
+  "id": "chronicler",
+  "name": "Chronicler Manuscript",
   "version": "0.2.0",
   "isolation": "module",
   "entry": "skin.js",
