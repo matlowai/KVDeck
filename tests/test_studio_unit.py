@@ -2770,5 +2770,330 @@ class TestSplitSwarmAndDetectorProfiles(unittest.TestCase):
         self.assertEqual(q_ood["rows"][0]["cutoffs"], 0)
 
 
+class TestSnapshotsForkTreeAndCommandPalette(unittest.TestCase):
+    """Zero-GPU UX-4 tests: Named Context Snapshots, Structural KV Diff, Fork-Tree & Command Palette."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.ws = self.base / "ws_ux4"
+        self.ws.mkdir(parents=True)
+        (self.ws / "src").mkdir()
+        (self.ws / "src" / "alpha.py").write_text("def alpha():\n    return 'alpha'\n" * 60, encoding="utf-8")
+        (self.ws / "src" / "beta.py").write_text("def beta():\n    return 'beta'\n" * 80, encoding="utf-8")
+        (self.ws / "src" / "gamma.py").write_text("def gamma():\n    return 'gamma'\n" * 100, encoding="utf-8")
+        (self.ws / "src" / "secret_later.py").write_text("TOKEN = 'classified'\n" * 40, encoding="utf-8")
+        (self.ws / ".env").write_text("SECRET_KEY=never_expose\n", encoding="utf-8")
+        self.state_dir = self.base / "ext_state"
+        self.state_dir.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _start_server(self):
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=self.ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=self.state_dir / "audit.jsonl",
+            state_dir=self.state_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        return srv, port, token
+
+    def _req(
+        self,
+        port: int,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=raw, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        try:
+            parsed = json.loads(data.decode("utf-8")) if data else {}
+        except Exception:
+            parsed = {"_raw": data.decode("utf-8", errors="replace")}
+        return resp.status, parsed
+
+    def test_snapshot_save_external_persist_restore_undo_and_delete(self) -> None:
+        """Snapshot save persists outside workspace across restart, restore+undo reverts cleanly, delete removes cleanly."""
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k1 = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        k1.mount_file("src/alpha.py", tier="T1")
+        k1.mount_file("src/beta.py", tier="T2")
+        saved = k1.save_snapshot("Baseline AB", note="Alpha ref + Beta hot")
+        self.assertTrue(saved["ok"])
+        snap = saved["snapshot"]
+        self.assertTrue(snap["id"].startswith("snap_"))
+        self.assertEqual(snap["name"], "Baseline AB")
+        self.assertEqual(len(snap["brick_ids"]), 2)
+        self.assertEqual(snap["brick_titles"], ["alpha.py", "beta.py"])
+        self.assertIsNotNone(snap["hot_id"])
+        self.assertGreater(snap["total_tokens"], 0)
+
+        # Persisted strictly OUTSIDE workspace root (never inside .kvstudio/)
+        self.assertTrue(k1.snapshots_path.exists())
+        self.assertFalse(k1.snapshots_path.resolve().is_relative_to(self.ws.resolve()))
+        self.assertIn("snapshots", k1.get_state())
+        self.assertEqual(len(k1.get_state()["snapshots"]), 1)
+
+        # Restart kernel -> snapshot survives restart!
+        guard2 = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k2 = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard2, state_dir=self.state_dir)
+        self.assertEqual(len(k2.list_snapshots()), 1)
+        self.assertEqual(k2.list_snapshots()[0]["id"], snap["id"])
+
+        # Mount a different file (gamma.py) on k2, then restore Baseline AB
+        k2.mount_file("src/gamma.py", tier="T2")
+        pre_restore_files = sorted(b["file"] for b in k2.active_bricks if b.get("file"))
+        self.assertEqual(pre_restore_files, ["src/gamma.py"])
+
+        rest = k2.restore_snapshot(snap["id"])
+        self.assertTrue(rest["ok"])
+        self.assertIn("undo_event_id", rest)
+        post_restore_files = sorted(b["file"] for b in k2.active_bricks if b.get("file"))
+        self.assertEqual(post_restore_files, ["src/alpha.py", "src/beta.py"])
+        hot_brick = next((b for b in k2.active_bricks if b.get("tier") == "T2"), None)
+        self.assertIsNotNone(hot_brick)
+        self.assertEqual(hot_brick["file"], "src/beta.py")
+
+        # Undo snapshot_restore -> cleanly reverts back to [gamma.py]!
+        undone = k2.undo_event(rest["undo_event_id"])
+        self.assertTrue(undone["ok"])
+        reverted_files = sorted(b["file"] for b in k2.active_bricks if b.get("file"))
+        self.assertEqual(reverted_files, ["src/gamma.py"])
+
+        # Delete snapshot -> removed from memory & persisted file
+        deleted = k2.delete_snapshot(snap["id"])
+        self.assertTrue(deleted["ok"])
+        self.assertEqual(deleted["deleted_id"], snap["id"])
+        self.assertEqual(k2.list_snapshots(), [])
+
+        k3 = StudioKernel(
+            self.ws,
+            adapter=OpenAIFallbackAdapter(),
+            guardrails=GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl"),
+            state_dir=self.state_dir,
+        )
+        self.assertEqual(k3.list_snapshots(), [])
+
+    def test_snapshots_and_thread_rename_http_auth_403_and_ui_shell(self) -> None:
+        """POST /snapshots, /snapshots/restore, DELETE /snapshots/<id>, and /threads/rename enforce X-Studio-Human-Token (403)."""
+        srv, port, token = self._start_server()
+        try:
+            k = srv.kernel
+            k.mount_file("src/alpha.py", tier="T1")
+
+            hdrs_get = {"Host": f"127.0.0.1:{port}"}
+            hdrs_noauth = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}
+            hdrs_forged = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": "forged-token-xyz",
+            }
+            hdrs_ok = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # 1. Unauthenticated & forged requests MUST return 403 on all 4 mutating routes
+            for method, path, payload in [
+                ("POST", "/api/studio/snapshots", {"name": "Blocked"}),
+                ("POST", "/api/studio/snapshots/restore", {"snapshot_id": "snap_none"}),
+                ("DELETE", "/api/studio/snapshots/snap_none", None),
+                ("POST", "/api/studio/threads/rename", {"thread_id": "thr_main", "title": "Hacked"}),
+            ]:
+                st_no, _ = self._req(port, method, path, payload, hdrs_noauth)
+                self.assertEqual(st_no, 403, f"Expected 403 without token for {method} {path}")
+                st_fg, _ = self._req(port, method, path, payload, hdrs_forged)
+                self.assertEqual(st_fg, 403, f"Expected 403 with forged token for {method} {path}")
+
+            # 2. Valid human token succeeds for save -> list -> restore -> rename -> delete
+            st_sv, sv = self._req(port, "POST", "/api/studio/snapshots", {"name": "HTTP Snap 1", "note": "via http"}, hdrs_ok)
+            self.assertEqual(st_sv, 200)
+            self.assertTrue(sv["ok"])
+            snap_id = sv["snapshot"]["id"]
+
+            st_ls, ls = self._req(port, "GET", "/api/studio/snapshots", None, hdrs_get)
+            self.assertEqual(st_ls, 200)
+            self.assertEqual([s["id"] for s in ls["snapshots"]], [snap_id])
+
+            k.mount_file("src/beta.py", tier="T2")
+            st_rs, rs = self._req(port, "POST", "/api/studio/snapshots/restore", {"snapshot_id": snap_id}, hdrs_ok)
+            self.assertEqual(st_rs, 200)
+            self.assertTrue(rs["ok"])
+            self.assertEqual([b["file"] for b in k.active_bricks if b.get("file")], ["src/alpha.py"])
+
+            st_rn, rn = self._req(
+                port,
+                "POST",
+                "/api/studio/threads/rename",
+                {"thread_id": "thr_main", "title": "Renamed Workbench"},
+                hdrs_ok,
+            )
+            self.assertEqual(st_rn, 200)
+            self.assertEqual(rn["thread"]["title"], "Renamed Workbench")
+
+            st_dl, dl = self._req(port, "DELETE", f"/api/studio/snapshots/{snap_id}", None, {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token})
+            self.assertEqual(st_dl, 200)
+            self.assertEqual(dl["deleted_id"], snap_id)
+
+            # 3. Shell HTML includes Command Palette overlay, Topbar ⌘K button, and Snapshots panel
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/", headers=hdrs_get)
+            html = conn.getresponse().read().decode("utf-8")
+            conn.close()
+            self.assertIn('id="cmd-palette-overlay"', html)
+            self.assertIn('id="btn-cmd-palette"', html)
+            self.assertIn('id="btn-save-snapshot"', html)
+            self.assertIn('id="snapshots-list"', html)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_snapshot_diff_reordering_lenses_and_guardrail_noninterference(self) -> None:
+        """GET /api/studio/snapshots/diff computes added/removed/unchanged/reordered/token_delta and hides denied files from agents."""
+        srv, port, token = self._start_server()
+        try:
+            k = srv.kernel
+            hdrs_get = {"Host": f"127.0.0.1:{port}"}
+            hdrs_ok = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # Snapshot A: [alpha (T1), beta (T2)]
+            k.mount_file("src/alpha.py", tier="T1")
+            k.mount_file("src/beta.py", tier="T2")
+            snap_a = k.save_snapshot("Snap A")["snapshot"]
+
+            # Save a named Lens containing [alpha (T1), gamma (T2)]
+            ent_alpha = k.graph.ensure_file_entity("src/alpha.py")
+            ent_gamma = k.graph.ensure_file_entity("src/gamma.py")
+            k.graph.save_lens(
+                ContextLens(
+                    id="lens_ag",
+                    name="Alpha + Gamma",
+                    mounted_ids=[ent_alpha["id"]],
+                    hot_id=ent_gamma["id"],
+                )
+            )
+
+            # Now reorder & modify current bus: beta (T1), alpha (T2), plus gamma (T1) -> beta & alpha swapped relative order, gamma added!
+            k.evict_brick("src/alpha.py", exact_only=True)
+            k.evict_brick("src/beta.py", exact_only=True)
+            k.mount_file("src/beta.py", tier="T1")
+            k.mount_file("src/gamma.py", tier="T1")
+            k.mount_file("src/alpha.py", tier="T2")
+
+            # Diff Snap A -> current via HTTP
+            st_d1, d1 = self._req(port, "GET", f"/api/studio/snapshots/diff?a={snap_a['id']}&b=current", None, hdrs_get)
+            self.assertEqual(st_d1, 200)
+            self.assertTrue(d1["ok"])
+            self.assertEqual([x["file"] for x in d1["added"]], ["src/gamma.py"])
+            self.assertEqual(d1["removed"], [])
+            self.assertEqual(sorted(x["file"] for x in d1["reordered"]), ["src/alpha.py", "src/beta.py"])
+            self.assertGreater(d1["token_delta"], 0)
+
+            # Diff Snap A -> lens:lens_ag via HTTP (beta removed, gamma added, alpha unchanged!)
+            st_d2, d2 = self._req(port, "GET", f"/api/studio/snapshots/diff?a={snap_a['id']}&b=lens:lens_ag", None, hdrs_get)
+            self.assertEqual(st_d2, 200)
+            self.assertEqual([x["file"] for x in d2["added"]], ["src/gamma.py"])
+            self.assertEqual([x["file"] for x in d2["removed"]], ["src/beta.py"])
+            self.assertEqual([x["file"] for x in d2["unchanged"]], ["src/alpha.py"])
+
+            # Guardrail Noninterference: mount secret_later.py, save Snap S, then tighten guardrails to DENY secret_later.py!
+            k.mount_file("src/secret_later.py", tier="T1")
+            snap_s = k.save_snapshot("Snap With Secret")["snapshot"]
+            self.assertIn("secret_later.py", snap_s["brick_titles"])
+
+            pol = k.guardrails.get_policy()
+            pol["rules"].append({"pattern": "src/secret_later.py", "mode": "deny", "reason": "Now classified"})
+            k.update_guardrails_policy(pol, headers=hdrs_ok, actor="human")
+
+            # Agent view of snapshots & diff MUST NEVER see secret_later.py!
+            agent_snaps = k.list_snapshots(actor="agent")
+            snap_s_agent = next(s for s in agent_snaps if s["id"] == snap_s["id"])
+            self.assertNotIn("secret_later.py", snap_s_agent["brick_titles"])
+
+            st_da, da = self._req(
+                port,
+                "GET",
+                f"/api/studio/snapshots/diff?a={snap_s['id']}&b=current&actor=agent",
+                None,
+                hdrs_get,
+            )
+            self.assertEqual(st_da, 200)
+            all_diff_files = [
+                x.get("file")
+                for bucket in ("added", "removed", "unchanged", "reordered")
+                for x in da[bucket]
+            ]
+            self.assertNotIn("src/secret_later.py", all_diff_files)
+
+            # Restoring Snap S after guardrail tightening MUST skip secret_later.py!
+            rest_s = k.restore_snapshot(snap_s["id"], actor="human")
+            self.assertTrue(rest_s["ok"])
+            self.assertIn("src/secret_later.py", rest_s["skipped_denied"])
+            self.assertNotIn("src/secret_later.py", [b.get("file") for b in k.active_bricks])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_thread_fork_tree_hierarchy_and_rename(self) -> None:
+        """Thread fork chain (root -> child -> grandchild) and rename_thread preserve exact parent_id & fork_turn_index in get_state()."""
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        # Seed 2 turns on root thread
+        k.threads["thr_main"]["turns"].append({"id": "t1", "user": "q1", "assistant": "a1", "paged_out": False})
+        k.threads["thr_main"]["turns"].append({"id": "t2", "user": "q2", "assistant": "a2", "paged_out": False})
+
+        child = k.fork_thread("thr_main", title="Branch A")
+        self.assertEqual(child["parent_id"], "thr_main")
+        self.assertEqual(child["fork_turn_index"], 2)
+
+        # Add 1 turn on child, then fork grandchild
+        k.threads[child["id"]]["turns"].append({"id": "t3", "user": "q3", "assistant": "a3", "paged_out": False})
+        grandchild = k.fork_thread(child["id"], title="Branch A.1")
+        self.assertEqual(grandchild["parent_id"], child["id"])
+        self.assertEqual(grandchild["fork_turn_index"], 3)
+
+        # Rename child thread
+        renamed = k.rename_thread(child["id"], "Branch A (Refactored)")
+        self.assertTrue(renamed["ok"])
+        self.assertEqual(renamed["thread"]["title"], "Branch A (Refactored)")
+
+        # Empty title rejected
+        with self.assertRaises(ValueError):
+            k.rename_thread(child["id"], "   ")
+
+        # Verify full tree structure in get_state()
+        st = k.get_state()
+        by_id = {t["id"]: t for t in st["threads"]}
+        self.assertIsNone(by_id["thr_main"]["parent_id"])
+        self.assertEqual(by_id[child["id"]]["parent_id"], "thr_main")
+        self.assertEqual(by_id[child["id"]]["fork_turn_index"], 2)
+        self.assertEqual(by_id[child["id"]]["title"], "Branch A (Refactored)")
+        self.assertEqual(by_id[grandchild["id"]]["parent_id"], child["id"])
+        self.assertEqual(by_id[grandchild["id"]]["fork_turn_index"], 3)
+        self.assertEqual(st["activeThreadId"], grandchild["id"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

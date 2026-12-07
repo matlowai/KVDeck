@@ -27,6 +27,15 @@ let perfPopoverOpen = false;
 let perfActiveTab = "kvlink"; // "kvlink" | "indexing" | "decode" | "dma"
 let perfLoading = false;
 
+// UX-4: Snapshots Diff, Fork-Tree Inline Rename & Command Palette State
+const openSnapshotDiffs = new Map(); // snapshotId -> diff payload
+let editingThreadId = null;
+let cmdPaletteOpen = false;
+let cmdPaletteQuery = "";
+let cmdPaletteItems = [];
+let cmdPaletteActiveIdx = 0;
+let applyThemeFn = null;
+
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
@@ -926,29 +935,341 @@ function renderLensesAndBricks(st) {
       await sdk.refreshState();
     });
   });
+
+  renderSnapshots(st);
+}
+
+function fmtSignedTokens(delta) {
+  const n = Number(delta || 0);
+  if (n === 0) return "±0 tok";
+  const sign = n > 0 ? "+" : "-";
+  const abs = Math.abs(n);
+  return `${sign}${fmtTokens(abs)} tok`;
+}
+
+function renderSnapshotDiffHtml(diff) {
+  if (!diff) return "";
+  const delta = Number(diff.token_delta || 0);
+  const deltaCls = delta > 0 ? "diff-delta-pos" : delta < 0 ? "diff-delta-neg" : "diff-delta-zero";
+  const added = diff.added || [];
+  const removed = diff.removed || [];
+  const reordered = diff.reordered || [];
+  const unchanged = diff.unchanged || [];
+  const hasChanges = added.length > 0 || removed.length > 0 || reordered.length > 0;
+
+  const lines = [];
+  for (const it of added) {
+    lines.push(`
+      <div class="diff-line diff-line-add" title="Added in current bus: ${esc(it.file || it.title)}">
+        <span class="diff-line-name">+ ${esc(it.title)}</span>
+        <span>+${fmtTokens(it.tokens)}</span>
+      </div>
+    `);
+  }
+  for (const it of removed) {
+    lines.push(`
+      <div class="diff-line diff-line-rem" title="Removed vs snapshot: ${esc(it.file || it.title)}">
+        <span class="diff-line-name">− ${esc(it.title)}</span>
+        <span>−${fmtTokens(it.tokens)}</span>
+      </div>
+    `);
+  }
+  for (const it of reordered) {
+    lines.push(`
+      <div class="diff-line diff-line-reord" title="Reordered #${it.from_index + 1} → #${it.to_index + 1}">
+        <span class="diff-line-name">⇅ ${esc(it.title)}</span>
+        <span>#${it.from_index + 1}→#${it.to_index + 1}</span>
+      </div>
+    `);
+  }
+
+  return `
+    <div class="snap-diff-box">
+      <div class="snap-diff-hdr">
+        <span>vs Current Bus</span>
+        <span class="badge ${deltaCls}">Δ ${esc(fmtSignedTokens(delta))}</span>
+      </div>
+      <div class="snap-diff-list">
+        ${lines.join("")}
+        <div class="diff-line-unchanged">
+          ${hasChanges ? `✓ ${unchanged.length} unchanged brick${unchanged.length === 1 ? "" : "s"}` : `✓ Identical to current bus (${unchanged.length} brick${unchanged.length === 1 ? "" : "s"})`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSnapshots(st) {
+  const host = $("#snapshots-list");
+  if (!host) return;
+  const snaps = [...(st.snapshots || [])].reverse();
+  const validIds = new Set(snaps.map((s) => s.id));
+  for (const key of Array.from(openSnapshotDiffs.keys())) {
+    if (!validIds.has(key)) openSnapshotDiffs.delete(key);
+  }
+
+  if (!snaps.length) {
+    host.innerHTML = `<div class="muted-label">No snapshots saved yet. Capture the active KV bus with 📸 Snapshot.</div>`;
+    return;
+  }
+
+  host.innerHTML = snaps
+    .map((s) => {
+      const count = (s.brick_ids || []).length;
+      const diffOpen = openSnapshotDiffs.has(s.id);
+      const diffData = openSnapshotDiffs.get(s.id);
+      const titlesTip = (s.brick_titles || []).join(", ");
+      return `
+        <div class="snap-card" data-snap-id="${esc(s.id)}">
+          <div class="brick-card-top">
+            <span class="brick-title" title="${esc(s.note ? `${s.name} — ${s.note}` : titlesTip || s.name)}">📸 ${esc(s.name)}</span>
+            <span class="badge">r${esc(s.bus_revision || 1)}</span>
+          </div>
+          <div class="brick-card-meta">
+            <span title="${esc(titlesTip)}">${count} brick${count === 1 ? "" : "s"} · ${fmtTokens(s.total_tokens)} tok</span>
+            <span class="snap-actions">
+              <button class="btn btn-xs btn-accent" data-snap-restore="${esc(s.id)}" title="Restore this snapshot onto the GPU KV bus (undoable)">Restore</button>
+              <button class="btn btn-xs ${diffOpen ? "btn-emerald" : ""}" data-snap-diff="${esc(s.id)}" title="Toggle structural diff vs current bus">Diff</button>
+              <button class="btn btn-xs btn-danger" data-snap-delete="${esc(s.id)}" title="Delete snapshot">✕</button>
+            </span>
+          </div>
+          ${diffOpen ? renderSnapshotDiffHtml(diffData) : ""}
+        </div>
+      `;
+    })
+    .join("");
+
+  host.querySelectorAll("[data-snap-restore]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sid = btn.dataset.snapRestore;
+      try {
+        const res = await sdk.snapshots.restore(sid);
+        const skipped = (res.skipped_denied || []).length;
+        const suffix = skipped ? ` (${skipped} denied skipped)` : "";
+        showBreadcrumb(`Restored snapshot "${res.snapshot?.name || sid}"${suffix}`, res.undo_event_id || null);
+        openSnapshotDiffs.delete(sid);
+        await sdk.refreshState();
+      } catch (err) {
+        showBreadcrumb(`Restore snapshot failed: ${err.message}`);
+      }
+    });
+  });
+
+  host.querySelectorAll("[data-snap-diff]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sid = btn.dataset.snapDiff;
+      if (openSnapshotDiffs.has(sid)) {
+        openSnapshotDiffs.delete(sid);
+        renderSnapshots(sdk.getState() || st);
+        return;
+      }
+      try {
+        const diff = await sdk.snapshots.diff(sid, "current");
+        openSnapshotDiffs.set(sid, diff);
+        renderSnapshots(sdk.getState() || st);
+      } catch (err) {
+        showBreadcrumb(`Snapshot diff failed: ${err.message}`);
+      }
+    });
+  });
+
+  host.querySelectorAll("[data-snap-delete]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sid = btn.dataset.snapDelete;
+      try {
+        await sdk.snapshots.remove(sid);
+        openSnapshotDiffs.delete(sid);
+        showBreadcrumb("Deleted context snapshot");
+        await sdk.refreshState();
+      } catch (err) {
+        showBreadcrumb(`Delete snapshot failed: ${err.message}`);
+      }
+    });
+  });
+}
+
+async function saveNamedSnapshot() {
+  const st = sdk.getState();
+  const defaultName = `Snapshot #${(st?.snapshots?.length || 0) + 1}`;
+  const rawName = window.prompt("Save Context Snapshot name:", defaultName);
+  if (rawName === null) return;
+  const name = rawName.trim() || defaultName;
+  try {
+    const res = await sdk.snapshots.save(name);
+    const snap = res.snapshot || {};
+    showBreadcrumb(`Saved snapshot "${snap.name || name}" (${(snap.brick_ids || []).length} bricks · ${fmtTokens(snap.total_tokens)} tok)`);
+    await sdk.refreshState();
+  } catch (err) {
+    showBreadcrumb(`Snapshot failed: ${err.message}`);
+  }
+}
+
+function buildThreadTreeRows(threads) {
+  const byId = new Map();
+  for (const t of threads || []) byId.set(t.id, t);
+
+  const childrenMap = new Map();
+  const roots = [];
+  for (const t of threads || []) {
+    if (t.parent_id && byId.has(t.parent_id) && t.parent_id !== t.id) {
+      if (!childrenMap.has(t.parent_id)) childrenMap.set(t.parent_id, []);
+      childrenMap.get(t.parent_id).push(t);
+    } else {
+      roots.push(t);
+    }
+  }
+
+  const byCreated = (a, b) => Number(a.created_at || 0) - Number(b.created_at || 0);
+  roots.sort(byCreated);
+  for (const list of childrenMap.values()) list.sort(byCreated);
+
+  const flat = [];
+  const walk = (node, depth, ancestorContinues, isLast) => {
+    flat.push({ node, depth, ancestorContinues: [...ancestorContinues], isLast });
+    const kids = childrenMap.get(node.id) || [];
+    kids.forEach((child, idx) => {
+      const childIsLast = idx === kids.length - 1;
+      const nextAncestors = depth > 0 ? [...ancestorContinues, !isLast] : ancestorContinues;
+      walk(child, depth + 1, nextAncestors, childIsLast);
+    });
+  };
+
+  roots.forEach((r, idx) => walk(r, 0, [], idx === roots.length - 1));
+  return flat;
+}
+
+function renderForkGuides(depth, ancestorContinues, isLast) {
+  if (depth <= 0) return "";
+  const step = 16;
+  const width = depth * step;
+  const parts = [];
+  for (let d = 0; d < depth - 1; d++) {
+    if (ancestorContinues[d]) {
+      parts.push(`<span class="fork-guide-v" style="left:${d * step + 7}px;"></span>`);
+    }
+  }
+  const elbowLeft = (depth - 1) * step + 7;
+  parts.push(`<span class="fork-guide-elbow" style="left:${elbowLeft}px;"></span>`);
+  if (!isLast) {
+    parts.push(`<span class="fork-guide-stem" style="left:${elbowLeft}px;"></span>`);
+  }
+  return `<div class="fork-tree-guides" style="width:${width}px;">${parts.join("")}</div>`;
 }
 
 function renderThreads(st) {
   const host = $("#threads-list");
+  if (!host) return;
   const threads = st.threads || [];
-  host.innerHTML = threads
-    .map(
-      (t) => `
-    <div class="brick-card" style="cursor:pointer;${t.id === st.activeThreadId ? "border-color: var(--accent);" : ""}" data-tid="${esc(t.id)}">
-      <div class="brick-card-top">
-        <span class="brick-title">${esc(t.title)}</span>
-        <span class="badge">${(t.turns || []).length}t</span>
-      </div>
-      <div class="brick-card-meta">
-        <span>${t.parent_id ? `fork ← ${esc(t.parent_id)}` : "root thread"}</span>
-      </div>
-    </div>
-  `
-    )
+  if (!threads.length) {
+    host.innerHTML = `<div class="muted-label">No threads yet.</div>`;
+    return;
+  }
+
+  const rows = buildThreadTreeRows(threads);
+  host.className = "fork-tree";
+  host.innerHTML = rows
+    .map(({ node: t, depth, ancestorContinues, isLast }) => {
+      const isActive = t.id === st.activeThreadId;
+      const isEditing = editingThreadId === t.id;
+      const turnCount = (t.turns || []).length;
+      const forkBadge = t.parent_id
+        ? `<span class="badge badge-fork" title="Forked at turn ${t.fork_turn_index ?? 0}">↳ @T${esc(t.fork_turn_index ?? 0)}</span>`
+        : `<span class="badge">root</span>`;
+      return `
+        <div class="fork-tree-row">
+          ${renderForkGuides(depth, ancestorContinues, isLast)}
+          <div class="fork-card ${isActive ? "active" : ""} ${!t.parent_id ? "root" : ""}" data-tid="${esc(t.id)}">
+            <div class="fork-card-top">
+              <div class="fork-title-wrap">
+                <span class="fork-node-icon" aria-hidden="true">${t.parent_id ? "⑂" : "◈"}</span>
+                ${
+                  isEditing
+                    ? `<input class="fork-rename-input" data-rename-input="${esc(t.id)}" value="${esc(t.title)}" aria-label="Rename thread" />`
+                    : `<span class="brick-title" title="${esc(t.title)}">${esc(t.title)}</span>`
+                }
+              </div>
+              <span class="badge">${turnCount}t</span>
+            </div>
+            <div class="fork-card-meta">
+              <div class="fork-card-badges">
+                ${forkBadge}
+                ${isActive ? `<span class="badge badge-emerald">active</span>` : ""}
+              </div>
+              <div class="fork-card-actions">
+                <button class="btn btn-xs" data-thread-rename="${esc(t.id)}" title="Rename thread">✎</button>
+                <button class="btn btn-xs btn-accent" data-thread-fork="${esc(t.id)}" title="Fork a shared-VRAM branch from this thread">⑂ Fork</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    })
     .join("");
+
+  if (editingThreadId) {
+    const inp = host.querySelector(`[data-rename-input="${CSS.escape(editingThreadId)}"]`);
+    if (inp) {
+      inp.focus();
+      inp.select();
+      const commitRename = async () => {
+        const tid = inp.dataset.renameInput;
+        const nextTitle = inp.value.trim();
+        editingThreadId = null;
+        if (nextTitle) {
+          try {
+            await sdk.chat.renameThread(tid, nextTitle);
+            showBreadcrumb(`Renamed thread to "${nextTitle}"`);
+          } catch (err) {
+            showBreadcrumb(`Rename failed: ${err.message}`);
+          }
+        }
+        await sdk.refreshState();
+      };
+      inp.addEventListener("click", (ev) => ev.stopPropagation());
+      inp.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          commitRename();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          editingThreadId = null;
+          renderThreads(sdk.getState() || st);
+        }
+      });
+      inp.addEventListener("blur", () => {
+        if (editingThreadId === inp.dataset.renameInput) {
+          commitRename();
+        }
+      });
+    }
+  }
+
+  host.querySelectorAll("[data-thread-rename]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      editingThreadId = btn.dataset.threadRename;
+      renderThreads(sdk.getState() || st);
+    });
+  });
+
+  host.querySelectorAll("[data-thread-fork]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const tid = btn.dataset.threadFork;
+      try {
+        const res = await sdk.chat.fork(tid);
+        showBreadcrumb(`Forked shared-VRAM thread: ${res.thread?.title}`);
+        await sdk.refreshState();
+      } catch (err) {
+        showBreadcrumb(`Fork failed: ${err.message}`);
+      }
+    });
+  });
 
   host.querySelectorAll("[data-tid]").forEach((card) => {
     card.addEventListener("click", async () => {
+      if (editingThreadId === card.dataset.tid) return;
       await sdk.chat.selectThread(card.dataset.tid);
       await sdk.refreshState();
     });
@@ -1504,6 +1825,7 @@ function wireEvents() {
       sdk.ui.emitLocal("theme_changed", { theme });
     }
   };
+  applyThemeFn = applyStudioTheme;
   applyStudioTheme(document.documentElement.dataset.theme || "sage-light", { persist: false, broadcast: false });
   themeSelect?.addEventListener("change", (ev) => {
     applyStudioTheme(ev.target.value, { persist: true, broadcast: true });
@@ -1570,6 +1892,51 @@ function wireEvents() {
       hot_id: (st?.activeBricks || []).find((b) => b.tier === "T2")?.id || null,
     });
     await sdk.refreshState();
+  });
+
+  $("#btn-save-snapshot")?.addEventListener("click", () => {
+    saveNamedSnapshot();
+  });
+
+  $("#btn-cmd-palette")?.addEventListener("click", () => {
+    toggleCommandPalette();
+  });
+
+  $("#cmd-palette-overlay")?.addEventListener("click", (ev) => {
+    if (ev.target === $("#cmd-palette-overlay")) {
+      closeCommandPalette();
+    }
+  });
+
+  $("#cmd-palette-input")?.addEventListener("input", (ev) => {
+    cmdPaletteQuery = ev.target.value || "";
+    cmdPaletteActiveIdx = 0;
+    renderCommandPalette();
+  });
+
+  $("#cmd-palette-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (cmdPaletteItems.length) {
+        cmdPaletteActiveIdx = (cmdPaletteActiveIdx + 1) % cmdPaletteItems.length;
+        updateCommandPaletteHighlight();
+      }
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (cmdPaletteItems.length) {
+        cmdPaletteActiveIdx = (cmdPaletteActiveIdx - 1 + cmdPaletteItems.length) % cmdPaletteItems.length;
+        updateCommandPaletteHighlight();
+      }
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const item = cmdPaletteItems[cmdPaletteActiveIdx];
+      if (item) {
+        executePaletteItem(item, { shiftKey: ev.shiftKey });
+      }
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeCommandPalette();
+    }
   });
 
   $("#btn-add-guard-rule")?.addEventListener("click", async () => {
@@ -1658,6 +2025,34 @@ function wireEvents() {
   });
 
   document.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      toggleCommandPalette();
+      return;
+    }
+    if (cmdPaletteOpen) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeCommandPalette();
+      } else if (ev.key === "ArrowDown" && document.activeElement !== $("#cmd-palette-input")) {
+        ev.preventDefault();
+        if (cmdPaletteItems.length) {
+          cmdPaletteActiveIdx = (cmdPaletteActiveIdx + 1) % cmdPaletteItems.length;
+          updateCommandPaletteHighlight();
+        }
+      } else if (ev.key === "ArrowUp" && document.activeElement !== $("#cmd-palette-input")) {
+        ev.preventDefault();
+        if (cmdPaletteItems.length) {
+          cmdPaletteActiveIdx = (cmdPaletteActiveIdx - 1 + cmdPaletteItems.length) % cmdPaletteItems.length;
+          updateCommandPaletteHighlight();
+        }
+      } else if (ev.key === "Enter" && document.activeElement !== $("#cmd-palette-input")) {
+        ev.preventDefault();
+        const item = cmdPaletteItems[cmdPaletteActiveIdx];
+        if (item) executePaletteItem(item, { shiftKey: ev.shiftKey });
+      }
+      return;
+    }
     if (ev.key === "Escape" && perfPopoverOpen) {
       perfPopoverOpen = false;
       renderPerfPill();
@@ -1666,6 +2061,422 @@ function wireEvents() {
   });
 
   sdk.onEvent("perf_sample", handlePerfSampleEvent);
+}
+
+// ---------------------------------------------------------------------------
+// Instant Keyboard Command Palette (Ctrl+K / Cmd+K)
+// ---------------------------------------------------------------------------
+
+function fuzzyScore(query, text) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return 1;
+  const t = String(text || "").toLowerCase();
+  if (!t) return 0;
+
+  const subIdx = t.indexOf(q);
+  if (subIdx >= 0) {
+    const boundaryBonus = subIdx === 0 || "/._- ".includes(t[subIdx - 1]) ? 30 : 0;
+    return 100 + boundaryBonus - subIdx * 0.25;
+  }
+
+  let qi = 0;
+  let score = 0;
+  let streak = 0;
+  let firstMatch = -1;
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) {
+      if (firstMatch < 0) firstMatch = ti;
+      streak += 1;
+      const boundary = ti === 0 || "/._- ".includes(t[ti - 1]) ? 6 : 0;
+      score += 4 + streak * 2 + boundary;
+      qi += 1;
+    } else {
+      streak = 0;
+    }
+  }
+  if (qi < q.length) return 0;
+  return Math.max(1, score - firstMatch * 0.2 - (t.length - q.length) * 0.05);
+}
+
+async function ensureCodeIdeTab(tabId) {
+  if (loadedSkinId !== "code_ide") {
+    await sdk.skins.switchTo("code_ide");
+    const st = await sdk.refreshState();
+    const ideManifest = (st?.skins || []).find((s) => s.id === "code_ide");
+    if (ideManifest && loadedSkinId !== "code_ide") {
+      await mountSkin(ideManifest);
+    }
+  }
+  sdk.ui.openTab(tabId);
+}
+
+async function runKqlPresetFromPalette(label, kql) {
+  await ensureCodeIdeTab("kv_inspector");
+  const kqlInput = $("#kql-input");
+  const kqlRunBtn = $("#kql-run-btn");
+  if (kqlInput && kqlRunBtn) {
+    kqlInput.value = kql;
+    kqlRunBtn.click();
+    showBreadcrumb(`KQL Preset: ${label}`);
+  } else {
+    const res = await sdk.catalog.query({ kql });
+    showBreadcrumb(`KQL (${label}): ${res.total || 0} row(s)`);
+  }
+}
+
+const PALETTE_THEMES = [
+  { id: "sage-light", title: "Sage Light", sub: "Default daylight sage palette" },
+  { id: "evergreen-dark", title: "Evergreen Dark", sub: "Deep forest low-glare dark mode" },
+  { id: "midnight", title: "Midnight", sub: "Slate blue high-contrast dark mode" },
+  { id: "manila", title: "Manila Paper", sub: "Warm editorial paper light mode" },
+];
+
+const PALETTE_KQL_PRESETS = [
+  {
+    id: "kql_bench_0cut",
+    title: "Benchmarks (0 Cutoffs)",
+    kql: "from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 15",
+  },
+  {
+    id: "kql_phaseA",
+    title: "Phase A / Swarms",
+    kql: "from:benchmarks | where suite in (phaseA_factorial, featurebench, terminal_bench, swebench_ood28) | sort -pass_rate | top 20",
+  },
+  {
+    id: "kql_active_warm",
+    title: "Active & Warm KV",
+    kql: "residency:vram_active,vram_warm,ram_warm,nvme_cold | sort -tokens",
+  },
+  {
+    id: "kql_stats_arm",
+    title: "Stats by Arm",
+    kql: "from:benchmarks | stats avg(mean_gen), max(max_gen), count() by arm",
+  },
+];
+
+function buildCommandPaletteItems(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  const st = sdk.getState() || {};
+  const currentTheme = document.documentElement?.dataset?.theme || "sage-light";
+  const mountedByPath = new Map((st.activeBricks || []).filter((b) => b.file).map((b) => [b.file, b]));
+
+  const groups = [];
+  const pushScored = (category, candidates, limit) => {
+    const scored = [];
+    for (const c of candidates) {
+      const hay = `${c.title} ${c.sub || ""} ${c.keywords || ""}`;
+      const sc = fuzzyScore(q, hay);
+      if (sc > 0) scored.push({ ...c, category, _score: sc });
+    }
+    if (q) scored.sort((a, b) => b._score - a._score);
+    const sliced = limit ? scored.slice(0, limit) : scored;
+    if (sliced.length) groups.push({ category, items: sliced });
+  };
+
+  // 1. Quick Actions
+  pushScored("Quick Actions", [
+    {
+      id: "act_save_snap",
+      icon: "📸",
+      title: "Save Context Snapshot",
+      sub: "Persist active mounted KV bricks to named snapshot",
+      keywords: "snapshot capture save context bus",
+      run: () => saveNamedSnapshot(),
+    },
+    {
+      id: "act_fork_thread",
+      icon: "⑂",
+      title: "Fork Current Thread",
+      sub: "Branch a zero-copy shared-VRAM conversation thread",
+      keywords: "thread branch fork conversation",
+      run: async () => {
+        const res = await sdk.chat.fork();
+        showBreadcrumb(`Forked shared-VRAM thread: ${res.thread?.title}`);
+        await sdk.refreshState();
+      },
+    },
+    {
+      id: "act_toggle_perf",
+      icon: "⚡",
+      title: "Toggle Performance Telemetry",
+      sub: "Open or close live KVLink, Indexing, Decode & DMA charts",
+      keywords: "perf telemetry speed metrics charts",
+      run: () => {
+        perfPopoverOpen = !perfPopoverOpen;
+        renderPerfPill();
+        renderPerfPopover();
+        if (perfPopoverOpen) loadPerfSnapshot();
+      },
+    },
+    {
+      id: "act_undo",
+      icon: "↶",
+      title: "Undo Last Action",
+      sub: "Revert the latest undoable StudioEvent",
+      keywords: "undo revert history",
+      run: async () => {
+        const res = await sdk.events.undo();
+        showBreadcrumb(res.ok ? `Undid: ${res.label}` : res.error);
+        await sdk.refreshState();
+      },
+    },
+    {
+      id: "act_sync_kv",
+      icon: "⚡",
+      title: "Sync GPU KV",
+      sub: "Extract & mount active bricks onto GPU KV bus",
+      keywords: "sync gpu kv bus mount extract",
+      run: async () => {
+        const res = await sdk.kv.sync();
+        showBreadcrumb(`Synced ${res.total_pages} pages (${fmtTokens(res.total_tokens)}t) in ${res.compose_ms}ms`);
+      },
+    },
+    {
+      id: "act_open_swarm",
+      icon: "🔀",
+      title: "Open Split Swarm Tab",
+      sub: "Multi-view parallel KV comparison workbench",
+      keywords: "swarm parallel split lanes compare",
+      run: () => ensureCodeIdeTab("swarm"),
+    },
+    {
+      id: "act_open_inspector",
+      icon: "🔬",
+      title: "Open KV Inspector Tab",
+      sub: "3-tier VRAM hierarchy, KQL catalog & 64-tok page explorer",
+      keywords: "inspector vram pages kql memory",
+      run: () => ensureCodeIdeTab("kv_inspector"),
+    },
+  ]);
+
+  // 2. Skins
+  const skinCandidates = (st.skins || []).map((sk) => {
+    const hasTag = String(sk.name || "").toLowerCase().includes("[sandbox]");
+    const label = `${sk.name}${sk.trust_mode === "iframe" && !hasTag ? " [Sandbox]" : ""}`;
+    return {
+      id: `skin_${sk.id}`,
+      icon: "🎨",
+      title: label,
+      sub: sk.description || `Skin · ${sk.id}`,
+      keywords: `skin ui workbench ${sk.id} ${sk.trust_mode}`,
+      badge: sk.id === st.skinId ? "Active" : (sk.trust_mode === "iframe" ? "Sandbox" : "Skin"),
+      badgeCls: sk.id === st.skinId ? "badge-emerald" : "",
+      run: async () => {
+        await sdk.skins.switchTo(sk.id);
+        await sdk.refreshState();
+        showBreadcrumb(`Switched skin → ${label}`);
+      },
+    };
+  });
+  pushScored("Skins", skinCandidates);
+
+  // 3. Themes
+  pushScored(
+    "Themes",
+    PALETTE_THEMES.map((th) => ({
+      id: `theme_${th.id}`,
+      icon: "◐",
+      title: th.title,
+      sub: th.sub,
+      keywords: `theme color dark light ${th.id}`,
+      badge: currentTheme === th.id ? "Active" : "Theme",
+      badgeCls: currentTheme === th.id ? "badge-emerald" : "",
+      run: () => {
+        if (applyThemeFn) applyThemeFn(th.id, { persist: true, broadcast: true });
+        showBreadcrumb(`Theme → ${th.title}`);
+      },
+    }))
+  );
+
+  // 4. Lenses & Snapshots
+  const lensAndSnapCandidates = [
+    ...(st.lenses || []).map((l) => ({
+      id: `lens_${l.id}`,
+      icon: "🔭",
+      title: `Lens: ${l.name}`,
+      sub: `${(l.mounted_ids || []).length} T1 · ${l.hot_id ? "1 Hot T2" : "0 Hot"}`,
+      keywords: `lens context activate ${l.id} ${l.name}`,
+      badge: l.id === st.activeLens?.id ? "Active" : "Lens",
+      badgeCls: l.id === st.activeLens?.id ? "badge-emerald" : "",
+      run: async () => {
+        await sdk.lenses.activate(l.id);
+        await sdk.refreshState();
+        showBreadcrumb(`Activated lens "${l.name}"`);
+      },
+    })),
+    ...[...(st.snapshots || [])].reverse().map((s) => ({
+      id: `snap_${s.id}`,
+      icon: "📸",
+      title: `Restore Snapshot: ${s.name}`,
+      sub: `${(s.brick_ids || []).length} bricks · ${fmtTokens(s.total_tokens)} tok`,
+      keywords: `snapshot restore context ${s.name} ${(s.brick_titles || []).join(" ")}`,
+      badge: "Snapshot",
+      badgeCls: "badge-T0",
+      run: async () => {
+        const res = await sdk.snapshots.restore(s.id);
+        showBreadcrumb(`Restored snapshot "${s.name}"`, res.undo_event_id || null);
+        await sdk.refreshState();
+      },
+    })),
+  ];
+  pushScored("Lenses & Snapshots", lensAndSnapCandidates);
+
+  // 5. KQL Presets
+  pushScored(
+    "KQL Presets",
+    PALETTE_KQL_PRESETS.map((kp) => ({
+      id: kp.id,
+      icon: "⌕",
+      title: kp.title,
+      sub: kp.kql,
+      keywords: `kql query catalog sql ${kp.title} ${kp.kql}`,
+      badge: "KQL",
+      badgeCls: "badge-T1",
+      run: () => runKqlPresetFromPalette(kp.title, kp.kql),
+    }))
+  );
+
+  // 6. Workspace Files
+  const fileCandidates = (cachedFiles || []).map((f) => {
+    const b = mountedByPath.get(f.path);
+    return {
+      id: `file_${f.path}`,
+      kind: "file",
+      filePath: f.path,
+      icon: b ? "●" : "📄",
+      title: f.path,
+      sub: `${fmtTokens(f.est_tokens)} tok · Shift+↵ mount T1`,
+      keywords: `${f.name} ${f.path} file open mount`,
+      badge: b ? b.tier : "Open",
+      badgeCls: b ? `badge-${b.tier}` : "",
+      run: async ({ shiftKey = false } = {}) => {
+        if (shiftKey) {
+          await sdk.kv.mountFile(f.path, "T1");
+          showBreadcrumb(`Mounted ${f.path} (T1) onto GPU KV bus`);
+          await sdk.refreshState();
+        } else {
+          sdk.ui.emitLocal("open_file", { path: f.path, switchToIde: true });
+        }
+      },
+    };
+  });
+  pushScored("Workspace Files", fileCandidates, q ? 12 : 8);
+
+  return groups;
+}
+
+function updateCommandPaletteHighlight() {
+  const host = $("#cmd-palette-results");
+  if (!host) return;
+  host.querySelectorAll(".cmd-item").forEach((el) => {
+    const idx = Number(el.dataset.cmdIdx);
+    const isAct = idx === cmdPaletteActiveIdx;
+    el.classList.toggle("active", isAct);
+    el.setAttribute("aria-selected", isAct ? "true" : "false");
+    if (isAct) el.scrollIntoView({ block: "nearest" });
+  });
+}
+
+async function executePaletteItem(item, opts = {}) {
+  if (!item) return;
+  closeCommandPalette();
+  try {
+    await item.run(opts);
+  } catch (err) {
+    showBreadcrumb(`Command error: ${err.message}`);
+  }
+}
+
+function renderCommandPalette() {
+  const host = $("#cmd-palette-results");
+  if (!host) return;
+  const groups = buildCommandPaletteItems(cmdPaletteQuery);
+  cmdPaletteItems = [];
+  if (!groups.length) {
+    host.innerHTML = `<div class="cmd-palette-empty">No matching actions, lenses, snapshots, or files for "${esc(cmdPaletteQuery)}".</div>`;
+    return;
+  }
+
+  let flatIdx = 0;
+  const html = [];
+  for (const grp of groups) {
+    html.push(`<div class="cmd-group-hdr">${esc(grp.category)}</div>`);
+    for (const item of grp.items) {
+      const idx = flatIdx++;
+      cmdPaletteItems.push(item);
+      const isAct = idx === Math.min(cmdPaletteActiveIdx, Math.max(0, cmdPaletteItems.length - 1));
+      html.push(`
+        <div class="cmd-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" data-cmd-idx="${idx}">
+          <div class="cmd-item-main">
+            <span class="cmd-item-icon">${esc(item.icon || "▸")}</span>
+            <div class="cmd-item-text">
+              <span class="cmd-item-title">${esc(item.title)}</span>
+              ${item.sub ? `<span class="cmd-item-sub">${esc(item.sub)}</span>` : ""}
+            </div>
+          </div>
+          <div class="cmd-item-right">
+            ${item.badge ? `<span class="badge ${esc(item.badgeCls || "")}">${esc(item.badge)}</span>` : ""}
+            ${
+              item.kind === "file"
+                ? `<button class="btn btn-xs btn-accent" data-cmd-mount="${idx}" title="Mount directly to GPU KV (T1)">+ T1</button>`
+                : ""
+            }
+          </div>
+        </div>
+      `);
+    }
+  }
+  if (cmdPaletteActiveIdx >= cmdPaletteItems.length) {
+    cmdPaletteActiveIdx = Math.max(0, cmdPaletteItems.length - 1);
+  }
+  host.innerHTML = html.join("");
+  updateCommandPaletteHighlight();
+
+  host.querySelectorAll("[data-cmd-mount]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const idx = Number(btn.dataset.cmdMount);
+      const item = cmdPaletteItems[idx];
+      if (item) executePaletteItem(item, { shiftKey: true });
+    });
+  });
+
+  host.querySelectorAll(".cmd-item").forEach((el) => {
+    const idx = Number(el.dataset.cmdIdx);
+    el.addEventListener("mouseenter", () => {
+      cmdPaletteActiveIdx = idx;
+      updateCommandPaletteHighlight();
+    });
+    el.addEventListener("click", (ev) => {
+      const item = cmdPaletteItems[idx];
+      if (item) executePaletteItem(item, { shiftKey: ev.shiftKey });
+    });
+  });
+}
+
+function openCommandPalette() {
+  const overlay = $("#cmd-palette-overlay");
+  const inp = $("#cmd-palette-input");
+  if (!overlay || !inp) return;
+  cmdPaletteOpen = true;
+  cmdPaletteQuery = "";
+  cmdPaletteActiveIdx = 0;
+  overlay.classList.remove("hidden");
+  inp.value = "";
+  renderCommandPalette();
+  inp.focus();
+}
+
+function closeCommandPalette() {
+  const overlay = $("#cmd-palette-overlay");
+  if (!overlay) return;
+  cmdPaletteOpen = false;
+  overlay.classList.add("hidden");
+}
+
+function toggleCommandPalette() {
+  if (cmdPaletteOpen) closeCommandPalette();
+  else openCommandPalette();
 }
 
 async function boot() {

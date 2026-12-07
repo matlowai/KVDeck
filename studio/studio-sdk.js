@@ -362,6 +362,18 @@ export function createStudioSDK() {
         apiFetch("/api/studio/lenses", { method: "POST", body: { action: "save", lens: lensSpec } }),
     },
 
+    snapshots: {
+      list: () => apiFetch("/api/studio/snapshots"),
+      save: (name = "", note = "") =>
+        apiFetch("/api/studio/snapshots", { method: "POST", body: { name, note } }),
+      restore: (snapshotId) =>
+        apiFetch("/api/studio/snapshots/restore", { method: "POST", body: { snapshot_id: snapshotId } }),
+      remove: (snapshotId) =>
+        apiFetch(`/api/studio/snapshots/${encodeURIComponent(snapshotId)}`, { method: "DELETE" }),
+      diff: (a, b = "current") =>
+        apiFetch(`/api/studio/snapshots/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
+    },
+
     graph: {
       get: () => apiFetch("/api/studio/graph"),
       upsertEntity: (entity) =>
@@ -397,6 +409,8 @@ export function createStudioSDK() {
     chat: {
       fork: (threadId = null, title = null) =>
         apiFetch("/api/studio/threads/fork", { method: "POST", body: { thread_id: threadId, title } }),
+      renameThread: (threadId, title) =>
+        apiFetch("/api/studio/threads/rename", { method: "POST", body: { thread_id: threadId, title } }),
       selectThread: (threadId) =>
         apiFetch("/api/studio/threads/select", { method: "POST", body: { thread_id: threadId } }),
       pageOut: (turnId, saveEpisode = false, threadId = null) =>

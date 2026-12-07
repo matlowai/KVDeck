@@ -177,6 +177,54 @@ export interface SwarmRunResult {
   lanes: SwarmLaneResult[];
 }
 
+export interface ContextSnapshot {
+  id: string;
+  name: string;
+  note: string;
+  created_at: number;
+  lens_id: string | null;
+  active_thread_id: string | null;
+  brick_ids: string[];
+  brick_titles: string[];
+  hot_id: string | null;
+  total_tokens: number;
+  bus_revision: number;
+}
+
+export interface SnapshotDiffBrick {
+  id: string;
+  title: string;
+  file: string | null;
+  tier?: KVTier | string;
+  tokens: number;
+}
+
+export interface SnapshotDiffReorderedBrick {
+  id: string;
+  title: string;
+  file: string | null;
+  from_index: number;
+  to_index: number;
+  from_tier?: KVTier | string;
+  to_tier?: KVTier | string;
+  tokens: number;
+}
+
+export interface SnapshotDiffResult {
+  ok: boolean;
+  a: string;
+  b: string;
+  a_label: string;
+  b_label: string;
+  a_tokens: number;
+  b_tokens: number;
+  added: SnapshotDiffBrick[];
+  removed: SnapshotDiffBrick[];
+  unchanged: SnapshotDiffBrick[];
+  reordered: SnapshotDiffReorderedBrick[];
+  token_delta: number;
+}
+
 export interface StudioState {
   workspace: string;
   workspace_name: string;
@@ -187,6 +235,7 @@ export interface StudioState {
   skins: Array<SkinManifest & { base_url: string; source: string; trust_mode: "module" | "iframe" }>;
   activeLens: Record<string, unknown> | null;
   lenses: Array<Record<string, unknown>>;
+  snapshots?: ContextSnapshot[];
   entities: Record<string, Record<string, unknown>>;
   edges: Array<{ from: string; to: string; rel: string; order?: number }>;
   activeBricks: ActiveBrick[];
@@ -252,6 +301,20 @@ export interface KVStudioSDK {
     list(): Promise<Record<string, unknown>>;
     activate(lensId: string): Promise<Record<string, unknown>>;
     save(lensSpec: Record<string, unknown>): Promise<Record<string, unknown>>;
+  };
+  snapshots: {
+    list(): Promise<{ ok: boolean; snapshots: ContextSnapshot[] }>;
+    save(name?: string, note?: string): Promise<{ ok: boolean; snapshot: ContextSnapshot }>;
+    restore(snapshotId: string): Promise<Record<string, unknown>>;
+    remove(snapshotId: string): Promise<{ ok: boolean; deleted_id: string }>;
+    diff(a: string, b?: string): Promise<SnapshotDiffResult>;
+  };
+  chat?: {
+    fork(threadId?: string | null, title?: string | null): Promise<{ ok: boolean; thread: Record<string, unknown> }>;
+    renameThread(threadId: string, title: string): Promise<{ ok: boolean; thread: Record<string, unknown> }>;
+    selectThread(threadId: string): Promise<{ ok: boolean; activeThreadId: string }>;
+    pageOut(turnId: string, saveEpisode?: boolean, threadId?: string | null): Promise<Record<string, unknown>>;
+    send(message: string, handlers?: Record<string, (data: Record<string, unknown>) => void>, opts?: Record<string, unknown>): Promise<void>;
   };
   graph: {
     get(): Promise<Record<string, unknown>>;

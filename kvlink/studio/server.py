@@ -92,18 +92,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _require_human_json_request(self) -> bool:
+    def _require_human_request(self, require_json: bool = False) -> bool:
         if not self._require_valid_host():
             return False
         ok, reason = self.kernel.guardrails.verify_human_request(
             dict(self.headers.items()),
-            require_json_content_type=True,
+            require_json_content_type=require_json,
         )
         if not ok:
             code = 415 if "Content-Type" in reason else 403
             self.send_json(code, {"error": reason, "code": "HUMAN_AUTH_OR_CSRF_FAILED"})
             return False
         return True
+
+    def _require_human_json_request(self) -> bool:
+        return self._require_human_request(require_json=True)
 
     def _send_sse(self, event_name: str, data: dict[str, Any]) -> None:
         msg = f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -160,6 +163,30 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "active_lens_id": self.kernel.active_lens_id,
                 "lenses": self.kernel.graph.list_lenses(),
             })
+            return
+
+        if path == "/api/studio/snapshots":
+            actor = (qs.get("actor") or ["human"])[0]
+            self.send_json(200, {
+                "ok": True,
+                "snapshots": self.kernel.list_snapshots(actor=actor),
+            })
+            return
+
+        if path == "/api/studio/snapshots/diff":
+            ref_a = (qs.get("a") or [""])[0]
+            ref_b = (qs.get("b") or ["current"])[0]
+            actor = (qs.get("actor") or ["human"])[0]
+            if not ref_a:
+                self.send_json(400, {"ok": False, "error": "Query parameter 'a' is required"})
+                return
+            try:
+                res = self.kernel.diff_snapshots(ref_a, ref_b, actor=actor)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/graph":
@@ -644,6 +671,43 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": str(e)})
             return
 
+        if path == "/api/studio/threads/rename":
+            try:
+                res = self.kernel.rename_thread(
+                    str(body.get("thread_id") or ""),
+                    str(body.get("title") or ""),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/snapshots":
+            try:
+                res = self.kernel.save_snapshot(
+                    name=str(body.get("name") or ""),
+                    note=str(body.get("note") or ""),
+                )
+                self.send_json(200, res)
+            except Exception as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/snapshots/restore":
+            try:
+                sid = str(body.get("snapshot_id") or body.get("id") or "")
+                res = self.kernel.restore_snapshot(sid, actor="human")
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/threads/select":
             tid = str(body.get("thread_id") or "")
             if tid in self.kernel.threads:
@@ -714,6 +778,31 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         self.send_json(404, {"error": f"Unknown POST endpoint: {path}"})
+
+    # ------------------------------------------------------------------
+    # DELETE Routes (Host + Human Token guarded)
+    # ------------------------------------------------------------------
+
+    def do_DELETE(self) -> None:
+        if not self._require_human_request(require_json=False):
+            return
+
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path.startswith("/api/studio/snapshots/"):
+            sid = urllib.parse.unquote(path[len("/api/studio/snapshots/") :]).strip("/")
+            if not sid:
+                self.send_json(400, {"ok": False, "error": "Snapshot ID is required"})
+                return
+            try:
+                res = self.kernel.delete_snapshot(sid)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        self.send_json(404, {"error": f"Unknown DELETE endpoint: {path}"})
 
     def _handle_streaming_chat(self, body: dict[str, Any]) -> None:
         self.send_response(200)

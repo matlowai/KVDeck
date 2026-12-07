@@ -72,6 +72,7 @@
           <div id="perf-popover" class="perf-popover hidden" role="dialog" aria-label="Live Performance Telemetry History"></div>
         </div>
         <span id="backend-pill" class="pill pill-status">Connecting…</span>
+        <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
         <button id="btn-sync-kv" class="btn btn-sm btn-accent" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
         <button id="btn-undo" class="btn btn-sm" title="Undo last Studio event">↶ Undo</button>
       </div>
@@ -120,6 +121,12 @@
               <button id="btn-new-lens" class="btn btn-xs">+ Lens</button>
             </div>
             <div id="lenses-list" class="brick-list"></div>
+
+            <div class="section-hdr" style="margin-top: 12px;">
+              <span>Context Snapshots</span>
+              <button id="btn-save-snapshot" class="btn btn-xs btn-accent" title="Save current KV bus as a named snapshot">📸 Snapshot</button>
+            </div>
+            <div id="snapshots-list" class="brick-list"></div>
           </section>
 
           <!-- Threads Panel -->
@@ -192,6 +199,7 @@
               <span class="chip"><code>/kql from:benchmarks | top 10</code> query catalog</span>
               <span class="chip"><code>/unmount &lt;id&gt;</code> evict to Vault</span>
               <span class="chip"><code>/lens name</code> switch lens</span>
+              <span class="chip"><code>Ctrl+K</code> command palette</span>
               <span class="chip"><code>Ctrl+S</code> live Hot T2 GPU patch</span>
             </div>
           </div>
@@ -237,6 +245,31 @@
         <div id="skin-mount-host" class="workbench-host"></div>
       </section>
     </main>
+  </div>
+
+  <!-- Instant Keyboard Command Palette (Ctrl+K / Cmd+K) -->
+  <div id="cmd-palette-overlay" class="cmd-palette-overlay hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmd-palette-modal">
+      <div class="cmd-palette-input-wrap">
+        <span class="cmd-palette-icon" aria-hidden="true">⌘</span>
+        <input
+          id="cmd-palette-input"
+          class="cmd-palette-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Search actions, skins, themes, lenses, snapshots, KQL presets, or files…"
+        />
+        <kbd class="cmd-kbd">ESC</kbd>
+      </div>
+      <div id="cmd-palette-results" class="cmd-palette-results" role="listbox"></div>
+      <div class="cmd-palette-footer">
+        <span><kbd class="cmd-kbd">↑↓</kbd> move</span>
+        <span><kbd class="cmd-kbd">↵</kbd> run / open</span>
+        <span><kbd class="cmd-kbd">Shift+↵</kbd> mount file to GPU T1</span>
+        <span><kbd class="cmd-kbd">Esc</kbd> close</span>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="/shell.js"></script>

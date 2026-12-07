@@ -179,6 +179,7 @@ class StudioKernel:
             else (self.state_dir / f"vault_{ws_sha}.json")
         )
         self.runtime_params_path = self.state_dir / f"runtime_{ws_sha}.json"
+        self.snapshots_path = self.state_dir / f"snapshots_{ws_sha}.json"
         eff_catalog_path = (
             Path(catalog_path)
             if catalog_path is not None
@@ -190,6 +191,7 @@ class StudioKernel:
         self.active_skin_id: str = "code_ide"
         self.active_bricks: list[dict[str, Any]] = []
         self.vault_bricks: dict[str, dict[str, Any]] = {}
+        self.snapshots: list[dict[str, Any]] = []
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
         self._pending_patch_ids: set[str] = set()
@@ -234,6 +236,7 @@ class StudioKernel:
                 "id": default_tid,
                 "title": "Main Workbench",
                 "parent_id": None,
+                "fork_turn_index": None,
                 "base_checkpoint_id": None,
                 "turns": [],
                 "created_at": round(time.time(), 3),
@@ -259,9 +262,10 @@ class StudioKernel:
             extra_receipts_dirs=extra_receipts_dirs,
         )
 
-        # Load persisted external Vault & runtime params (outside workspace!)
+        # Load persisted external Vault, runtime params & snapshots (outside workspace!)
         self._load_persisted_vault()
         self._load_runtime_params()
+        self._load_persisted_snapshots()
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -340,6 +344,42 @@ class StudioKernel:
             tmp = self.runtime_params_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(self.runtime_params, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.runtime_params_path)
+        except OSError:
+            pass
+
+    def _load_persisted_snapshots(self) -> None:
+        if not self.snapshots_path.exists():
+            return
+        try:
+            raw = json.loads(self.snapshots_path.read_text(encoding="utf-8"))
+            items = raw.get("snapshots") if isinstance(raw, dict) else raw
+            if not isinstance(items, list):
+                return
+            loaded: list[dict[str, Any]] = []
+            for snap in items:
+                if not isinstance(snap, dict) or not snap.get("id"):
+                    continue
+                loaded.append(copy.deepcopy(snap))
+            with self._lock:
+                self.snapshots = loaded
+        except Exception:
+            pass
+
+    def _save_persisted_snapshots(self) -> None:
+        if not self.auto_persist:
+            return
+        with self._lock:
+            payload = {
+                "version": 1,
+                "workspace": str(self.workspace_root),
+                "updated_at": round(time.time(), 3),
+                "snapshots": copy.deepcopy(self.snapshots),
+            }
+        try:
+            self.snapshots_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.snapshots_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, self.snapshots_path)
         except OSError:
             pass
 
@@ -618,15 +658,32 @@ class StudioKernel:
                 self._file_revisions[rel_posix] = self._file_revisions.get(rel_posix, 1) + 1
                 self.bus_revision += 1
             self._try_sync_kv_nonfatal()
-        elif kind in ("kv_mount", "kv_evict", "kv_excise", "lens_switch"):
+        elif kind in ("kv_mount", "kv_evict", "kv_excise", "lens_switch", "snapshot_restore"):
             with self._lock:
+                prev_ids = {b["id"] for b in self.active_bricks}
                 self.active_bricks = copy.deepcopy(rev["active_bricks"])
                 self.vault_bricks = copy.deepcopy(rev["vault_bricks"])
                 if "active_lens_id" in rev:
                     self.active_lens_id = rev["active_lens_id"]
+                restored_ids = {b["id"] for b in self.active_bricks}
+                orphan_ids = sorted(prev_ids - restored_ids)
+                for oid in orphan_ids:
+                    self._active_helios_ids.pop(oid, None)
+                    self.brick_page_map.pop(oid, None)
+                self._ensure_t0_anchor_if_needed()
+                self._update_active_lens_membership()
                 self.bus_revision += 1
+            for oid in orphan_ids:
+                try:
+                    self.adapter.evict_brick(oid)
+                except Exception:
+                    pass
             self._save_persisted_vault()
             self._try_sync_kv_nonfatal()
+            try:
+                self.refresh_catalog(include_engine_bricks=False)
+            except Exception:
+                pass
         elif kind == "graph_reorder":
             self.graph.restore_contains_edges(
                 rev["parent_id"],
@@ -1836,6 +1893,551 @@ class StudioKernel:
         }
 
     # ------------------------------------------------------------------
+    # Named Context Snapshots & Structural KV Diff
+    # ------------------------------------------------------------------
+
+    def _is_snapshot_item_visible(
+        self,
+        item: Mapping[str, Any],
+        actor: str = "human",
+        extra_deny: Sequence[str] = (),
+    ) -> bool:
+        """Check Layer 1 Guardrail visibility for a snapshot/diff brick item."""
+        bid = str(item.get("id") or "")
+        if not bid or bid == "t0_repo_anchor" or item.get("auto_generated"):
+            return False
+        rel_file = item.get("file") or item.get("source_file")
+        ent = self.graph.get_entity(bid)
+        if not rel_file and ent:
+            uri = str(ent.get("uri") or "")
+            if uri.startswith("file://"):
+                rel_file = uri[len("file://") :]
+        if rel_file:
+            rel_s = str(rel_file)
+            if actor == "agent":
+                if not self.guardrails.is_path_visible_to_agent(rel_s):
+                    return False
+                tag_denied, _ = self._is_file_tag_denied_for_agent(rel_s, content=item.get("content"))
+                if tag_denied:
+                    return False
+            else:
+                mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel_s)
+                if resolved is None or mode == "deny":
+                    return False
+        ent_check = ent or {
+            "id": bid,
+            "uri": f"file://{rel_file}" if rel_file else "",
+            "tags": list(item.get("tags") or []),
+        }
+        return self.guardrails.is_entity_visible(ent_check, actor=actor, extra_deny_tags=extra_deny)
+
+    def _snapshot_brick_descriptors(self, snap: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Extract normalized per-brick descriptors from a snapshot record (with backward compatibility)."""
+        raw_bricks = snap.get("bricks")
+        if isinstance(raw_bricks, list) and raw_bricks:
+            out: list[dict[str, Any]] = []
+            for item in raw_bricks:
+                if not isinstance(item, Mapping) or not item.get("id"):
+                    continue
+                out.append({
+                    "id": str(item["id"]),
+                    "title": str(item.get("title") or item.get("file") or item["id"]),
+                    "file": item.get("file") or item.get("source_file"),
+                    "tier": str(item.get("tier") or ("T2" if item["id"] == snap.get("hot_id") else "T1")),
+                    "kind": str(item.get("kind") or "file"),
+                    "tokens": int(item.get("tokens") or 0),
+                    "tags": list(item.get("tags") or []),
+                    "pinned": bool(item.get("pinned", False)),
+                })
+            return out
+
+        brick_ids = [str(x) for x in (snap.get("brick_ids") or []) if str(x)]
+        titles_raw = snap.get("brick_titles")
+        hot_id = snap.get("hot_id")
+        out = []
+        for idx, bid in enumerate(brick_ids):
+            if isinstance(titles_raw, Mapping):
+                title = str(titles_raw.get(bid) or bid)
+            elif isinstance(titles_raw, list) and idx < len(titles_raw):
+                title = str(titles_raw[idx] or bid)
+            else:
+                title = bid
+            ent = self.graph.get_entity(bid)
+            rel_file = None
+            tags: list[str] = []
+            if ent:
+                uri = str(ent.get("uri") or "")
+                if uri.startswith("file://"):
+                    rel_file = uri[len("file://") :]
+                tags = list(ent.get("tags") or [])
+            out.append({
+                "id": bid,
+                "title": title,
+                "file": rel_file,
+                "tier": "T2" if bid == hot_id else "T1",
+                "kind": str(ent.get("kind") if ent else "file"),
+                "tokens": 0,
+                "tags": tags,
+                "pinned": bool(ent.get("pinned", False)) if ent else False,
+            })
+        return out
+
+    def _sanitize_snapshot(self, snap: Mapping[str, Any], actor: str = "human") -> dict[str, Any]:
+        """Return a snapshot copy filtered by Layer 1 Guardrails for `actor`."""
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        descs = self._snapshot_brick_descriptors(snap)
+        visible = [
+            d for d in descs
+            if self._is_snapshot_item_visible(d, actor=actor, extra_deny=extra_deny)
+        ]
+        vis_ids = [d["id"] for d in visible]
+        vis_titles = [d["title"] for d in visible]
+        hot_id = snap.get("hot_id")
+        if hot_id not in vis_ids:
+            hot_id = next((d["id"] for d in visible if d.get("tier") == "T2"), None)
+        if len(visible) == len(descs) and snap.get("total_tokens") is not None:
+            total_tokens = int(snap.get("total_tokens") or 0)
+        else:
+            total_tokens = sum(int(d.get("tokens") or 0) for d in visible)
+        return {
+            "id": str(snap["id"]),
+            "name": str(snap.get("name") or snap["id"]),
+            "note": str(snap.get("note") or ""),
+            "created_at": snap.get("created_at"),
+            "lens_id": snap.get("lens_id"),
+            "active_thread_id": snap.get("active_thread_id"),
+            "brick_ids": vis_ids,
+            "brick_titles": vis_titles,
+            "hot_id": hot_id,
+            "total_tokens": total_tokens,
+            "bus_revision": int(snap.get("bus_revision") or 1),
+        }
+
+    def list_snapshots(self, actor: str = "human") -> list[dict[str, Any]]:
+        with self._lock:
+            raw = copy.deepcopy(self.snapshots)
+        return [self._sanitize_snapshot(s, actor=actor) for s in raw]
+
+    def save_snapshot(self, name: str = "", note: str = "") -> dict[str, Any]:
+        """Capture the current active KV bus into an externally persisted named Context Snapshot."""
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        with self._lock:
+            ordered = self._order_bricks_by_laws(list(self.active_bricks))
+            captured: list[dict[str, Any]] = []
+            for b in ordered:
+                if b.get("id") == "t0_repo_anchor" or (b.get("tier") == "T0" and b.get("auto_generated")):
+                    continue
+                if not self._is_snapshot_item_visible(b, actor="human", extra_deny=extra_deny):
+                    continue
+                captured.append(b)
+            clean_name = str(name or "").strip() or f"Snapshot #{len(self.snapshots) + 1}"
+            clean_note = str(note or "").strip()
+            snap_id = f"snap_{uuid.uuid4().hex[:8]}"
+            descs = [
+                {
+                    "id": str(b["id"]),
+                    "title": str(b.get("title") or b.get("file") or b["id"]),
+                    "file": b.get("file") or b.get("source_file"),
+                    "tier": str(b.get("tier") or "T1"),
+                    "kind": str(b.get("kind") or "file"),
+                    "tokens": int(b.get("tokens") or 0),
+                    "tags": list(b.get("tags") or []),
+                    "pinned": bool(b.get("pinned", False)),
+                }
+                for b in captured
+            ]
+            snap: dict[str, Any] = {
+                "id": snap_id,
+                "name": clean_name[:120],
+                "note": clean_note[:500],
+                "created_at": round(time.time(), 3),
+                "lens_id": self.active_lens_id,
+                "active_thread_id": self.active_thread_id,
+                "brick_ids": [d["id"] for d in descs],
+                "brick_titles": [d["title"] for d in descs],
+                "bricks": descs,
+                "hot_id": next((d["id"] for d in descs if d.get("tier") == "T2"), None),
+                "total_tokens": sum(int(d["tokens"]) for d in descs),
+                "bus_revision": self.bus_revision,
+            }
+            self.snapshots.append(snap)
+        self._save_persisted_snapshots()
+        pub = self._sanitize_snapshot(snap, actor="human")
+        self.emit("state_sync", {"reason": "snapshot_saved", "snapshot_id": snap_id, "name": snap["name"]})
+        return {"ok": True, "snapshot": pub}
+
+    def restore_snapshot(self, snapshot_id: str, actor: str = "human") -> dict[str, Any]:
+        """Restore a named Context Snapshot's exact mounted bricks & hot_id, skipping guardrail-denied files, with Undo."""
+        sid = str(snapshot_id or "").strip()
+        with self._lock:
+            snap = next((copy.deepcopy(s) for s in self.snapshots if s.get("id") == sid), None)
+            if not snap:
+                raise KeyError(f"Unknown snapshot: {sid}")
+            prev_active = copy.deepcopy(self.active_bricks)
+            prev_vault = copy.deepcopy(self.vault_bricks)
+            prev_lens_id = self.active_lens_id
+            pool: dict[str, dict[str, Any]] = {}
+            for b in self.active_bricks:
+                if b.get("id") != "t0_repo_anchor" and not b.get("auto_generated"):
+                    pool[b["id"]] = copy.deepcopy(b)
+            for vid, vb in self.vault_bricks.items():
+                pool.setdefault(vid, copy.deepcopy(vb))
+
+        lens = self.graph.get_lens(self.active_lens_id)
+        extra_deny = lens.extra_deny_tags if lens else []
+        descs = self._snapshot_brick_descriptors(snap)
+        target_hot_id = snap.get("hot_id")
+
+        restored_bricks: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        skipped_denied: list[str] = []
+        skipped_missing: list[str] = []
+
+        for d in descs:
+            bid = d["id"]
+            if bid in seen:
+                continue
+            rel_file = d.get("file")
+            ent = self.graph.get_entity(bid)
+            if not rel_file and ent:
+                uri = str(ent.get("uri") or "")
+                if uri.startswith("file://"):
+                    rel_file = uri[len("file://") :]
+
+            # Layer 1 Guardrail enforcement on restore (always skip newly denied files/tags!)
+            if not self._is_snapshot_item_visible(d, actor=actor, extra_deny=extra_deny):
+                skipped_denied.append(str(rel_file or bid))
+                self.guardrails.record_audit(
+                    "snapshot_restore_skip",
+                    actor,
+                    str(rel_file or bid),
+                    "deny",
+                    f"Skipped denied brick while restoring snapshot '{snap.get('name', sid)}'",
+                )
+                continue
+
+            tier = "T2" if (target_hot_id and bid == target_hot_id) else str(d.get("tier") or "T1")
+            if tier == "T2" and target_hot_id and bid != target_hot_id:
+                tier = "T1"
+            if tier == "T4":
+                tier = "T1"
+
+            hydrated: Optional[dict[str, Any]] = None
+            if rel_file and d.get("kind") != "subdoc":
+                try:
+                    text, rel_posix, _, _ = self.guardrails.safe_read_text(str(rel_file), actor=actor, max_bytes=80_000)
+                except AccessDeniedByGuardrail:
+                    skipped_denied.append(str(rel_file))
+                    continue
+                except FileNotFoundError:
+                    skipped_missing.append(str(rel_file))
+                    continue
+                if actor == "agent":
+                    tag_denied, _ = self._is_file_tag_denied_for_agent(rel_posix, content=text)
+                    if tag_denied:
+                        skipped_denied.append(rel_posix)
+                        continue
+                ent_live = self.graph.ensure_file_entity(rel_posix, content=text)
+                try:
+                    self.guardrails.check_entity_access(ent_live, op="mount", actor=actor, extra_deny_tags=extra_deny)
+                except AccessDeniedByGuardrail:
+                    skipped_denied.append(rel_posix)
+                    continue
+                existing = pool.get(bid) or pool.get(ent_live["id"])
+                hydrated = {
+                    "id": bid if bid == ent_live["id"] else ent_live["id"],
+                    "entity_id": ent_live["id"],
+                    "title": Path(rel_posix).name,
+                    "file": rel_posix,
+                    "tier": tier,
+                    "kind": "file",
+                    "residency": "TEXT_ONLY",
+                    "rev": int(existing.get("rev", 1)) if existing else 1,
+                    "pinned": bool(d.get("pinned", existing.get("pinned", False) if existing else False)),
+                    "tokens": max(64, estimate_tokens(text)),
+                    "content": text,
+                    "tags": list(ent_live.get("tags") or []),
+                    "excised_ranges": [],
+                }
+            else:
+                src = pool.get(bid)
+                if src is not None:
+                    hydrated = copy.deepcopy(src)
+                    hydrated["tier"] = tier
+                    hydrated.setdefault("residency", "TEXT_ONLY")
+                elif ent is not None and ent.get("content") is not None:
+                    try:
+                        self.guardrails.check_entity_access(ent, op="mount", actor=actor, extra_deny_tags=extra_deny)
+                    except AccessDeniedByGuardrail:
+                        skipped_denied.append(bid)
+                        continue
+                    content = str(ent.get("content") or "")
+                    hydrated = {
+                        "id": ent["id"],
+                        "entity_id": ent["id"],
+                        "title": ent.get("title", bid),
+                        "file": (ent.get("meta") or {}).get("source_file"),
+                        "tier": tier,
+                        "kind": ent.get("kind", "note"),
+                        "residency": "TEXT_ONLY",
+                        "rev": 1,
+                        "pinned": bool(ent.get("pinned", False)),
+                        "tokens": max(64, estimate_tokens(content)),
+                        "content": content,
+                        "tags": list(ent.get("tags") or []),
+                    }
+                else:
+                    skipped_missing.append(bid)
+                    continue
+
+            if hydrated is not None:
+                seen.add(hydrated["id"])
+                seen.add(bid)
+                restored_bricks.append(hydrated)
+
+        with self._lock:
+            new_ids = {b["id"] for b in restored_bricks}
+            orphan_ids: list[str] = []
+            for old_b in self.active_bricks:
+                if old_b.get("id") == "t0_repo_anchor" or (old_b.get("tier") == "T0" and old_b.get("auto_generated")):
+                    continue
+                if old_b["id"] not in new_ids:
+                    vcopy = copy.deepcopy(old_b)
+                    vcopy["tier"] = "T4"
+                    vcopy["residency"] = "TEXT_ONLY"
+                    self.vault_bricks[old_b["id"]] = vcopy
+                    self._active_helios_ids.pop(old_b["id"], None)
+                    self.brick_page_map.pop(old_b["id"], None)
+                    orphan_ids.append(old_b["id"])
+            for nid in new_ids:
+                self.vault_bricks.pop(nid, None)
+
+            self.active_bricks = self._order_bricks_by_laws(restored_bricks)
+            self._ensure_t0_anchor_if_needed()
+            self._update_active_lens_membership()
+            self.bus_revision += 1
+            undo_ev = self._push_undo(
+                "snapshot_restore",
+                f"Restored snapshot {snap.get('name', sid)}",
+                {
+                    "snapshot_id": sid,
+                    "active_bricks": prev_active,
+                    "vault_bricks": prev_vault,
+                    "active_lens_id": prev_lens_id,
+                },
+            )
+            restored_pub_ids = [
+                b["id"]
+                for b in self.active_bricks
+                if not (b.get("id") == "t0_repo_anchor" or (b.get("tier") == "T0" and b.get("auto_generated")))
+            ]
+
+        for oid in orphan_ids:
+            try:
+                self.adapter.evict_brick(oid)
+            except Exception:
+                pass
+
+        self._save_persisted_vault()
+        sync_res = self._try_sync_kv_nonfatal()
+        try:
+            self.refresh_catalog(include_engine_bricks=False)
+        except Exception:
+            pass
+
+        self.emit("state_sync", {
+            "reason": "snapshot_restore",
+            "snapshot_id": sid,
+            "bus_revision": self.bus_revision,
+            "skipped_denied": skipped_denied,
+        })
+        return {
+            "ok": True,
+            "snapshot": self._sanitize_snapshot(snap, actor=actor),
+            "restored_ids": restored_pub_ids,
+            "skipped_denied": skipped_denied,
+            "skipped_missing": skipped_missing,
+            "evicted_orphans": orphan_ids,
+            "undo_event_id": undo_ev["id"],
+            "bus_revision": self.bus_revision,
+            "sync": sync_res,
+        }
+
+    def delete_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        """Delete a persisted Context Snapshot by ID."""
+        sid = str(snapshot_id or "").strip()
+        with self._lock:
+            before = len(self.snapshots)
+            self.snapshots = [s for s in self.snapshots if s.get("id") != sid]
+            if len(self.snapshots) == before:
+                raise KeyError(f"Unknown snapshot: {sid}")
+        self._save_persisted_snapshots()
+        self.emit("state_sync", {"reason": "snapshot_deleted", "snapshot_id": sid})
+        return {"ok": True, "deleted_id": sid}
+
+    def _resolve_diff_ref(self, ref: str, actor: str = "human") -> tuple[str, list[dict[str, Any]]]:
+        """Resolve `"current"`, `"lens:<id>"`, or `"<snapshot_id>"` into `(label, visible_bricks_list)`."""
+        key = str(ref or "current").strip() or "current"
+        active_lens = self.graph.get_lens(self.active_lens_id)
+        base_extra_deny = list(active_lens.extra_deny_tags) if active_lens else []
+
+        if key == "current":
+            with self._lock:
+                ordered = self._order_bricks_by_laws(copy.deepcopy(self.active_bricks))
+            items: list[dict[str, Any]] = []
+            for b in ordered:
+                if not self._is_snapshot_item_visible(b, actor=actor, extra_deny=base_extra_deny):
+                    continue
+                items.append({
+                    "id": str(b["id"]),
+                    "title": str(b.get("title") or b.get("file") or b["id"]),
+                    "file": b.get("file") or b.get("source_file"),
+                    "tier": str(b.get("tier") or "T1"),
+                    "tokens": int(b.get("tokens") or 0),
+                })
+            return "Current Bus", items
+
+        if key.startswith("lens:"):
+            lid = key[len("lens:") :].strip()
+            lens = self.graph.get_lens(lid)
+            if not lens:
+                raise KeyError(f"Unknown lens: {lid}")
+            extra_deny = list(dict.fromkeys([*base_extra_deny, *(lens.extra_deny_tags or [])]))
+            with self._lock:
+                live_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
+                vault_by_id = copy.deepcopy(self.vault_bricks)
+            ordered_specs: list[tuple[str, str]] = []
+            seen: set[str] = set()
+            for aid in lens.anchor_ids:
+                if aid not in seen:
+                    seen.add(aid)
+                    ordered_specs.append((aid, "T0"))
+            for mid in lens.mounted_ids:
+                if mid not in seen and mid != lens.hot_id:
+                    seen.add(mid)
+                    ordered_specs.append((mid, "T1"))
+            if lens.hot_id and lens.hot_id not in seen:
+                seen.add(lens.hot_id)
+                ordered_specs.append((lens.hot_id, "T2"))
+
+            items = []
+            for eid, tier in ordered_specs:
+                live = live_by_id.get(eid) or vault_by_id.get(eid)
+                ent = self.graph.get_entity(eid)
+                rel_file = (live.get("file") or live.get("source_file")) if live else None
+                if not rel_file and ent:
+                    uri = str(ent.get("uri") or "")
+                    if uri.startswith("file://"):
+                        rel_file = uri[len("file://") :]
+                candidate = {
+                    "id": eid,
+                    "title": str((live.get("title") if live else None) or (ent.get("title") if ent else None) or rel_file or eid),
+                    "file": rel_file,
+                    "tier": tier,
+                    "tags": list((live.get("tags") if live else None) or (ent.get("tags") if ent else None) or []),
+                }
+                if not self._is_snapshot_item_visible(candidate, actor=actor, extra_deny=extra_deny):
+                    continue
+                tok = int(live.get("tokens") or 0) if live else 0
+                if tok <= 0 and ent and ent.get("content"):
+                    tok = max(64, estimate_tokens(str(ent["content"])))
+                elif tok <= 0 and rel_file:
+                    try:
+                        p, _, _ = self.guardrails.check_file_access(str(rel_file), op="read", actor=actor, audit=False)
+                        tok = max(64, int(p.stat().st_size / 3.8))
+                    except Exception:
+                        tok = 0
+                items.append({
+                    "id": eid,
+                    "title": candidate["title"],
+                    "file": rel_file,
+                    "tier": tier,
+                    "tokens": tok,
+                })
+            return f"Lens: {lens.name}", items
+
+        snap_id = key[len("snap:") :] if key.startswith("snap:") else key
+        with self._lock:
+            snap = next((copy.deepcopy(s) for s in self.snapshots if s.get("id") == snap_id), None)
+        if not snap:
+            raise KeyError(f"Unknown snapshot or reference: {ref}")
+        descs = self._snapshot_brick_descriptors(snap)
+        items = []
+        for d in descs:
+            if not self._is_snapshot_item_visible(d, actor=actor, extra_deny=base_extra_deny):
+                continue
+            items.append({
+                "id": d["id"],
+                "title": d["title"],
+                "file": d.get("file"),
+                "tier": d.get("tier") or "T1",
+                "tokens": int(d.get("tokens") or 0),
+            })
+        return f"Snapshot: {snap.get('name', snap_id)}", items
+
+    def diff_snapshots(self, a: str, b: str = "current", actor: str = "human") -> dict[str, Any]:
+        """Compare two snapshots, lenses (`lens:<id>`), or `"current"`, strictly filtered by Layer 1 Guardrails."""
+        a_label, a_items = self._resolve_diff_ref(a, actor=actor)
+        b_label, b_items = self._resolve_diff_ref(b, actor=actor)
+
+        a_map = {x["id"]: x for x in a_items}
+        b_map = {x["id"]: x for x in b_items}
+        a_full_idx = {x["id"]: i for i, x in enumerate(a_items)}
+        b_full_idx = {x["id"]: i for i, x in enumerate(b_items)}
+
+        added = [x for x in b_items if x["id"] not in a_map]
+        removed = [x for x in a_items if x["id"] not in b_map]
+
+        common_a = [x["id"] for x in a_items if x["id"] in b_map]
+        common_b = [x["id"] for x in b_items if x["id"] in a_map]
+        pos_a = {bid: i for i, bid in enumerate(common_a)}
+        pos_b = {bid: i for i, bid in enumerate(common_b)}
+
+        unchanged: list[dict[str, Any]] = []
+        reordered: list[dict[str, Any]] = []
+        for bid in common_b:
+            ia = a_map[bid]
+            ib = b_map[bid]
+            if pos_a[bid] != pos_b[bid]:
+                reordered.append({
+                    "id": bid,
+                    "title": ib["title"],
+                    "file": ib.get("file"),
+                    "from_index": a_full_idx[bid],
+                    "to_index": b_full_idx[bid],
+                    "from_tier": ia.get("tier"),
+                    "to_tier": ib.get("tier"),
+                    "tokens": ib["tokens"],
+                })
+            else:
+                unchanged.append({
+                    "id": bid,
+                    "title": ib["title"],
+                    "file": ib.get("file"),
+                    "tier": ib.get("tier"),
+                    "tokens": ib["tokens"],
+                })
+
+        a_tokens = sum(int(x.get("tokens") or 0) for x in a_items)
+        b_tokens = sum(int(x.get("tokens") or 0) for x in b_items)
+        return {
+            "ok": True,
+            "a": str(a),
+            "b": str(b),
+            "a_label": a_label,
+            "b_label": b_label,
+            "a_tokens": a_tokens,
+            "b_tokens": b_tokens,
+            "added": added,
+            "removed": removed,
+            "unchanged": unchanged,
+            "reordered": reordered,
+            "token_delta": b_tokens - a_tokens,
+        }
+
+    # ------------------------------------------------------------------
     # Guardrail-Filtered Graph, Derived SQLite Catalog & Bulk Actions
     # ------------------------------------------------------------------
 
@@ -2611,6 +3213,7 @@ class StudioKernel:
                 "id": new_id,
                 "title": title or f"Fork of {parent['title']}",
                 "parent_id": parent_id,
+                "fork_turn_index": len(parent["turns"]),
                 "base_checkpoint_id": self.last_mount_info.get("checkpoint_id"),
                 "turns": copy.deepcopy(parent["turns"]),
                 "created_at": round(time.time(), 3),
@@ -2619,6 +3222,19 @@ class StudioKernel:
             self.active_thread_id = new_id
         self.emit("state_sync", {"reason": "thread_fork", "thread_id": new_id})
         return child
+
+    def rename_thread(self, thread_id: str, title: str) -> dict[str, Any]:
+        clean_title = str(title or "").strip()
+        if not clean_title:
+            raise ValueError("Thread title must be non-empty")
+        with self._lock:
+            thr = self.threads.get(str(thread_id or ""))
+            if not thr:
+                raise KeyError(f"Unknown thread: {thread_id}")
+            thr["title"] = clean_title[:120]
+            updated = copy.deepcopy(thr)
+        self.emit("state_sync", {"reason": "thread_renamed", "thread_id": updated["id"], "title": updated["title"]})
+        return {"ok": True, "thread": updated}
 
     def page_out_turn(self, thread_id: str, turn_id: str, save_episode: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -2763,6 +3379,7 @@ class StudioKernel:
                 "id": tid,
                 "title": "Session",
                 "parent_id": None,
+                "fork_turn_index": None,
                 "base_checkpoint_id": None,
                 "turns": [],
                 "created_at": round(time.time(), 3),
@@ -3779,6 +4396,7 @@ class StudioKernel:
             "skins": self.discover_skins(),
             "activeLens": lens.to_dict() if lens else None,
             "lenses": vis_graph["lenses"],
+            "snapshots": self.list_snapshots(actor=actor),
             "entities": vis_graph["entities"],
             "edges": vis_graph["edges"],
             "activeBricks": bricks_pub,
