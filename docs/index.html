@@ -400,6 +400,160 @@
     }
     .metric-sub strong { color: var(--ink); font-weight: 600; }
 
+    /* Front-Page Hero Video & Flight Recorder Showcase */
+    .hero-video-showcase {
+      margin-top: 34px;
+      border: 1px solid var(--studio-border);
+      border-radius: 12px;
+      background: var(--studio-bg);
+      box-shadow: var(--shadow-soft);
+      overflow: hidden;
+    }
+    .hero-video-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 18px;
+      padding: 16px 22px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .hero-video-eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-deep);
+      margin-bottom: 3px;
+    }
+    .hero-video-title {
+      font-family: var(--serif);
+      font-size: clamp(1.18rem, 1.9vw, 1.48rem);
+      font-weight: 500;
+      color: var(--ink);
+      line-height: 1.25;
+      margin: 0;
+    }
+    .hero-video-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent-deep);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-radius: 999px;
+      padding: 5px 12px;
+      white-space: nowrap;
+    }
+    .hero-video-stage {
+      background: var(--shot-frame-bg);
+      position: relative;
+      line-height: 0;
+    }
+    .hero-video-stage video {
+      display: block;
+      width: 100%;
+      max-height: 760px;
+      aspect-ratio: 16 / 9;
+      background: #07100d;
+      object-fit: contain;
+    }
+    .hero-video-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px 20px;
+      padding: 16px 22px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .hero-video-kpis {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .hero-kpi-chip {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 11.8px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+      color: var(--ink-body);
+      white-space: nowrap;
+    }
+    .hero-kpi-chip.win {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-deep);
+      font-weight: 600;
+    }
+    .hero-kpi-chip.teal {
+      background: var(--teal-soft);
+      border-color: var(--teal-border);
+      color: var(--teal);
+      font-weight: 600;
+    }
+    .hero-video-cta-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .hero-replay-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      text-decoration: none;
+      font-family: var(--sans);
+      font-size: 13.8px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      box-shadow: 0 4px 16px rgba(29, 122, 92, 0.28);
+      transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease;
+      white-space: nowrap;
+    }
+    .hero-replay-cta:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 22px rgba(29, 122, 92, 0.38);
+      filter: brightness(1.06);
+    }
+    [data-theme="dark"] .hero-replay-cta {
+      box-shadow: 0 4px 18px rgba(110, 224, 180, 0.24);
+    }
+    [data-theme="dark"] .hero-replay-cta:hover {
+      box-shadow: 0 6px 24px rgba(110, 224, 180, 0.38);
+    }
+    .hero-replay-note {
+      font-size: 12.6px;
+      color: var(--ink-muted);
+      line-height: 1.4;
+      width: 100%;
+      margin: 2px 0 0;
+    }
+    .hero-replay-note code {
+      font-family: var(--mono);
+      font-size: 11.6px;
+      background: var(--code-inline-bg);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--ink);
+    }
+
     /* Editorial Sections */
     main section {
       padding: 64px 0 0;
@@ -1249,6 +1403,8 @@
       .prose, .wide, .topbar-inner { padding-left: 16px; padding-right: 16px; }
       .fig-body { padding: 18px 16px; }
       .fig-header, figcaption, .tab-bar { padding-left: 16px; padding-right: 16px; }
+      .hero-video-head, .hero-video-footer { padding: 14px 16px; }
+      .hero-replay-cta { white-space: normal; text-align: center; justify-content: center; width: 100%; }
     }
   </style>
 </head>
@@ -1303,15 +1459,47 @@
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
       </div>
       <div class="hero-actions">
-        <a class="primary-link" href="#live-proof">See the 30-Second Live Proof &rarr;</a>
+        <a class="primary-link" href="#hero-race-video">&#9654; Watch 56.2s Live Blackwell Race &darr;</a>
+        <a class="primary-link" href="demo/kv_os_arena_replay.html">&#9889; Open Interactive Flight Recorder &rarr;</a>
+        <a href="#live-proof">30-Second Live Proof &rarr;</a>
         <a href="#shared-memory">Multi-Agent Block Reuse &rarr;</a>
-        <a href="https://github.com/matlowai/KVLink">View Repository on GitHub &rarr;</a>
-        <a href="#whats-the-catch">What&rsquo;s the Catch? &rarr;</a>
+        <a href="https://github.com/matlowai/KVLink">GitHub &rarr;</a>
         <a href="#architecture">Full Technical Report &amp; Benchmarks &darr;</a>
       </div>
     </div>
 
     <div class="wide">
+      <section class="hero-video-showcase" id="hero-race-video" aria-label="Live Blackwell telemetry race video and interactive flight recorder">
+        <div class="hero-video-head">
+          <div>
+            <div class="hero-video-eyebrow">Real Blackwell Telemetry &middot; Unsynchronized Full-Speed 3-Issue SymPy Race</div>
+            <h2 class="hero-video-title">KV-GraphRAG OS vs. Normal Chat &mdash; 3/3 Real <code>pytest</code> PASS, #1 in 56.2s vs. 68.7s</h2>
+          </div>
+          <span class="hero-video-badge">&#127942; #1 · 56.2s (&minus;81% VRAM · 39.8&times; TTFT)</span>
+        </div>
+        <div class="hero-video-stage">
+          <video controls playsinline preload="metadata" poster="assets/kv_os_arena_showmanship_poster.jpg" aria-label="1080p KV-GraphRAG OS vs Cold Normal Chat full-speed Blackwell race recording">
+            <source src="assets/kv_os_arena_showmanship_1080p.mp4" type="video/mp4" />
+            Your browser does not support HTML5 video. Open the <a href="demo/kv_os_arena_replay.html">Interactive Flight Recorder Replay</a> instead.
+          </video>
+        </div>
+        <div class="hero-video-footer">
+          <div class="hero-video-kpis">
+            <span class="hero-kpi-chip win">&#127942; #1 in 56.2s vs. 68.7s</span>
+            <span class="hero-kpi-chip win">3/3 Real pytest PASS</span>
+            <span class="hero-kpi-chip teal">&minus;81% Active Context (21.4k vs. 115.0k)</span>
+            <span class="hero-kpi-chip teal">59.8&times; T2 / 39.8&times; T3 TTFT</span>
+            <span class="hero-kpi-chip">&minus;31.5% MeanGen (5,452 vs. 7,961 &middot; 0/3 cutoffs)</span>
+          </div>
+          <div class="hero-video-cta-wrap">
+            <a class="hero-replay-cta" href="demo/kv_os_arena_replay.html">&#9889; Open Interactive Flight Recorder (Explore &amp; Rewind Live Trace) &rarr;</a>
+          </div>
+          <p class="hero-replay-note">
+            Recorded live on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>ed702869</code> + <code>DPOv4</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> token floor, <code>0</code> false alarms). Click the button above to scrub every turn, inspect the live AST dependency graph, expand <code>W0</code> micro-compact capsules, and audit all <code>3/3</code> real <code>pytest</code> verdicts right in your browser &mdash; zero GPU required.
+          </p>
+        </div>
+      </section>
+
       <div class="metrics-band" role="region" aria-label="Headline capabilities and results">
         <div class="metric-cell">
           <div class="metric-label">Open llama.cpp &middot; First Token After Edit</div>
@@ -3484,9 +3672,10 @@
                 turn history, live <code>pytest</code> grading, and a synchronized 7-tab timeline scrubber.
               </div>
               <div class="shot-kpis">
-                <span class="shot-kpi pine">Attention Context: &minus;71% (33.5k vs 114.5k)</span>
-                <span class="shot-kpi">TTFT: 32 ms vs 2,018 ms &middot; Reload 5.35 ms</span>
+                <span class="shot-kpi pine">Take 5 Race: 3/3 pytest PASS &middot; #1 in 56.2s vs. 68.7s</span>
+                <span class="shot-kpi">Context: &minus;81% (21.4k vs. 115.0k) &middot; 59.8&times;/39.8&times; TTFT</span>
                 <span class="shot-kpi amber">W0 Micro-Compact: 61.2&times; (27.4k &rarr; 448t)</span>
+                <a class="hero-replay-cta" href="demo/kv_os_arena_replay.html" style="padding: 6px 14px; font-size: 12.6px;">&#9889; Launch Interactive Flight Recorder &rarr;</a>
               </div>
             </div>
           </div>
