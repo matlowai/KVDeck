@@ -30,6 +30,7 @@ from kvlink.studio.adapters import (
     _read_host_meminfo,
     _read_nvme_disk_usage,
     extract_loop_telemetry_event,
+    helios_loop_breaker_profile,
     validate_dpo_scale,
     validate_loop_detector_profile,
 )
@@ -66,13 +67,22 @@ class LlamaCppAdapter:
         return {"loop_detector_profile": self.loop_detector_profile}
 
     def set_dpo_scale(self, scale: float) -> dict[str, Any]:
-        self.dpo_scale = validate_dpo_scale(scale)
-        return {
+        val = validate_dpo_scale(scale)
+        lora_resp: Optional[dict[str, Any]] = None
+        code, data = self._post("/v1/lora/scale", {"scale": val}, timeout=5)
+        if code == 200 and isinstance(data, dict) and data.get("ok"):
+            lora_resp = data
+        self.dpo_scale = val
+        out: dict[str, Any] = {
+            "ok": True,
             "dpo_scale": self.dpo_scale,
             "supports_live_dpo_scale": True,
             "mode": "live",
             "note": "llama.cpp Gate-1 dual-context GGUF LoRA live scale",
         }
+        if lora_resp is not None:
+            out["lora_patch"] = lora_resp
+        return out
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -172,7 +182,7 @@ class LlamaCppAdapter:
         brick_ids: list[str],
         target: str = "ram",
         immutable: bool = True,
-        strip_state: bool = True,
+        strip_state: bool = False,
     ) -> dict[str, Any]:
         tgt = str(target or "ram").strip().lower()
         if tgt == "nvme" and not immutable:
@@ -356,12 +366,15 @@ class LlamaCppAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        brick_ids: Optional[list[str]] = None,
+        compose_mode: Optional[str] = None,
     ) -> dict[str, Any]:
         eff_max = max(int(max_tokens), MIN_THINKING_MAX_TOKENS)
         eff_scale = validate_dpo_scale(self.dpo_scale if dpo_scale is None else dpo_scale)
         eff_prof = validate_loop_detector_profile(
             self.loop_detector_profile if loop_detector_profile is None else loop_detector_profile
         )
+        wire_prof = helios_loop_breaker_profile(eff_prof)
         payload: dict[str, Any] = {
             "model": model_id or self.default_model,
             "messages": messages,
@@ -374,11 +387,17 @@ class LlamaCppAdapter:
             "lora_path": self.lora_path,
             "lora_scale": eff_scale,
             "dpo_scale": eff_scale,
+            "loop_breaker_profile": wire_prof,
             "loop_detector_profile": eff_prof,
             "micro_loop_mode": "monitor_only" if eff_prof != "off" else "off",
             "include_loop_telemetry": True,
         }
-        if checkpoint_id:
+        # Wave U6.3: prefer atomic inline modular brick list (`kvlink_brick_ids`) when supplied
+        if brick_ids:
+            payload["kvlink_brick_ids"] = [str(bid) for bid in brick_ids]
+            payload["kvlink_compose_mode"] = str(compose_mode or "decay_blend")
+            payload["kvlink_tail_only"] = bool(tail_only)
+        elif checkpoint_id:
             payload["kvlink_checkpoint_id"] = checkpoint_id
             payload["kvlink_tail_only"] = bool(tail_only)
         if self.wait_governor:
@@ -394,6 +413,8 @@ class LlamaCppAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        brick_ids: Optional[list[str]] = None,
+        compose_mode: Optional[str] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -403,6 +424,8 @@ class LlamaCppAdapter:
             max_tokens=max_tokens,
             dpo_scale=dpo_scale,
             loop_detector_profile=loop_detector_profile,
+            brick_ids=brick_ids,
+            compose_mode=compose_mode,
         )
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",

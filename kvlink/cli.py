@@ -24,6 +24,8 @@ import os
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -467,6 +469,63 @@ def _cmd_kvb_convert(args: argparse.Namespace) -> int:
         return 2
 
 
+def _cmd_library_register(args: argparse.Namespace) -> int:
+    """Register a verified read-only `.kvb3` brick on a live Helios or llama.cpp KVLink server."""
+    kvb_path = Path(args.path).resolve(strict=False)
+    if not kvb_path.is_file():
+        _emit({"ok": False, "error": f"KVB3 file not found: {kvb_path}"}, args.json)
+        return 2
+    # Fail-closed local pre-check before contacting the backend
+    try:
+        br = read_kvb3(
+            kvb_path,
+            expected_identity=_build_identity(args),
+            verify_sections=not args.skip_sections,
+            require_identity=bool(args.require_identity),
+        )
+    except (KvbFormatError, KvbIdentityError, OSError) as exc:
+        _emit({"ok": False, "path": str(kvb_path), "error": str(exc)}, args.json)
+        return 2
+
+    sb = br.superblock
+    payload: Dict[str, Any] = {
+        "brick_id": str(args.brick_id),
+        "path": str(kvb_path),
+        "kvb3_path": str(kvb_path),
+        "state_stripped": not bool(args.keep_state),
+        "require_identity": bool(args.require_identity),
+        "expected_encoding_id": int(args.encoding_id if args.encoding_id is not None else sb.encoding_id),
+        "primer_hash_hex": sb.primer_hash.hex() if (args.primer_hash or args.require_identity) else "",
+        "expected_model_arch_id_hex": sb.model_arch_id.hex() if (args.model_id or args.require_identity) else "",
+        "expected_params_hash_hex": sb.params_hash.hex() if (args.params_hash or args.require_identity) else "",
+        "model_arch_id": sb.model_arch_id.hex() if (args.model_id or args.require_identity) else "",
+        "params_hash": sb.params_hash.hex() if (args.params_hash or args.require_identity) else "",
+    }
+    url = f"{str(args.backend).rstrip('/')}/v1/kv/register_kvb3"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=float(args.timeout)) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            _emit({"ok": True, "status": resp.status, "backend": args.backend, "response": body}, args.json)
+            return 0
+    except urllib.error.HTTPError as he:
+        raw = he.read().decode("utf-8", errors="replace")
+        try:
+            err_body = json.loads(raw)
+        except Exception:
+            err_body = {"error": raw}
+        _emit({"ok": False, "status": he.code, "backend": args.backend, "response": err_body}, args.json)
+        return 2
+    except Exception as exc:
+        _emit({"ok": False, "backend": args.backend, "error": str(exc)}, args.json)
+        return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python3 -m kvlink", description="KVLink KVB3 & Pinned Library CLI")
     sub = parser.add_subparsers(dest="group", required=True)
@@ -511,6 +570,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_lv.add_argument("--state-dir", default=None, help="External KVLink state dir override")
     p_lv.add_argument("--json", action="store_true", help="Emit JSON output")
     p_lv.set_defaults(func=_cmd_library_verify)
+
+    p_lr = lib_sub.add_parser("register", help="Fail-closed register a verified .kvb3 library brick via POST /v1/kv/register_kvb3 (Helios or llama.cpp)")
+    p_lr.add_argument("brick_id", help="Logical brick ID to register (e.g. lib:django:where)")
+    p_lr.add_argument("path", help="Path to read-only .kvb3 artifact")
+    p_lr.add_argument("--backend", default="http://127.0.0.1:8095", help="KVLink server URL (Helios :8010 or llama.cpp :8095)")
+    p_lr.add_argument("--model-id", default=None, help="Expected model_arch_id (32-char hex or raw string)")
+    p_lr.add_argument("--primer-hash", default=None, help="Expected primer_hash (32-char hex or raw string, e.g. canon:code_py:v1)")
+    p_lr.add_argument("--params-hash", default=None, help="Expected params_hash (32-char hex or raw string)")
+    p_lr.add_argument("--encoding-id", type=int, default=None, help="Expected encoding_id (1=llama.cpp, 2=Flare)")
+    p_lr.add_argument("--require-identity", action="store_true", help="Fail closed unless full 4-tuple identity matches")
+    p_lr.add_argument("--keep-state", action="store_true", help="Preserve recurrent state instead of default state_stripped=True")
+    p_lr.add_argument("--skip-sections", action="store_true", help="Skip local per-section CRC32C pre-check (backend still validates)")
+    p_lr.add_argument("--timeout", type=float, default=60.0, help="HTTP timeout seconds")
+    p_lr.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_lr.set_defaults(func=_cmd_library_register)
 
     # --- kvb ---
     p_kvb = sub.add_parser("kvb", help="Inspect, fail-closed verify, or convert KVB1/KVB3 brick files")

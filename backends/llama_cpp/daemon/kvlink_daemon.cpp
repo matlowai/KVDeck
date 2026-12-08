@@ -374,6 +374,7 @@ struct GenerateParams {
     uint32_t    seed                  = 42u;
     llama_seq_id seq_id               = 0;
     std::string loop_breaker_mode     = "off";
+    std::string loop_breaker_profile  = "pooled_multilang";
     std::string micro_loop_mode       = "off"; // off | monitor_only | nudge_close_think
     const kvlink::MicroLoopMLP * mlp  = nullptr;
     std::string trace_bin_path;
@@ -395,6 +396,7 @@ static json loop_telemetry_to_json(const GenerateStats & gs, const GenerateParam
     json j = {
         {"micro_loop_mode", gp.micro_loop_mode},
         {"loop_breaker_mode", gp.loop_breaker_mode},
+        {"profile", gp.loop_breaker_profile},
         {"p_loop_max", gs.ml_tel.p_max},
         {"p_loop_last", gs.ml_tel.p_last},
         {"consec_max", gs.ml_tel.consec_max},
@@ -596,14 +598,15 @@ static std::string generate_toks(
 
 int main(int argc, char ** argv) {
     std::string model_path        = "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf";
-    int32_t     reader_n_ctx      = 131072;
-    int32_t     writer_n_ctx      = 65536;
-    int32_t     n_batch           = 2048;
+    int32_t reader_n_ctx   = 131072;
+    int32_t writer_n_ctx   = 65536;
+    int32_t n_batch        = 2048;
     std::string kv_type_str       = "q8_0";
     std::string nvme_offload_dir; // Empty = SSD=OFF default (matches Helios Phase 3B!)
     double      max_write_gb_day  = 20.0;
     double      ram_floor_gib     = 14.0;
     std::string default_mlp_path;
+    std::string mlp_pack_dir;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -616,6 +619,7 @@ int main(int argc, char ** argv) {
         else if (a == "--max-write-gb-per-day" && i + 1 < argc) max_write_gb_day = std::atof(argv[++i]);
         else if (a == "--ram-floor-gib" && i + 1 < argc) ram_floor_gib = std::atof(argv[++i]);
         else if (a == "--micro-loop-weights" && i + 1 < argc) default_mlp_path = argv[++i];
+        else if (a == "--micro-loop-pack-dir" && i + 1 < argc) mlp_pack_dir = argv[++i];
     }
 
     ggml_type kv_dtype = GGML_TYPE_Q8_0;
@@ -704,7 +708,32 @@ int main(int argc, char ** argv) {
         return &mlp_cache.emplace(p, std::move(m)).first->second;
     };
 
-    // Tier-3 RAM/NVMe Governance + Brick Registry
+    auto normalize_loop_profile = [](const std::string & raw) -> std::string {
+        if (raw.empty() || raw == "auto" || raw == "pooled_multilang") return "pooled_multilang";
+        if (raw == "js-ts" || raw == "javascript") return "javascript";
+        if (raw == "python" || raw == "rust" || raw == "v1") return raw;
+        return "pooled_multilang";
+    };
+    auto resolve_mlp_for_profile = [&](const std::string & explicit_path, const std::string & profile) -> const kvlink::MicroLoopMLP * {
+        if (!explicit_path.empty()) {
+            return resolve_mlp(explicit_path);
+        }
+        if (!mlp_pack_dir.empty()) {
+            const std::vector<std::string> candidates = {
+                mlp_pack_dir + "/" + profile + ".json",
+                mlp_pack_dir + "/specialist_" + profile + "_combined.json",
+                mlp_pack_dir + "/specialist_" + profile + ".json",
+                mlp_pack_dir + "/pooled_multilang.json"
+            };
+            for (const auto & cand : candidates) {
+                struct stat st{};
+                if (stat(cand.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+                    if (const auto * ptr = resolve_mlp(cand)) return ptr;
+                }
+            }
+        }
+        return resolve_mlp("");
+    };
     struct BrickEntry {
         llama_kv_brick * ptr          = nullptr; // null if evicted to nvme-only
         std::string      tier         = "ram";   // "ram" | "nvme"
@@ -858,8 +887,12 @@ int main(int argc, char ** argv) {
         gp.seed                   = req.value("seed", 42u);
         gp.seq_id                 = seq_id;
         gp.loop_breaker_mode      = req.value("loop_breaker_mode", "off");
+        const std::string raw_prof = req.contains("loop_breaker_profile")
+            ? req.value("loop_breaker_profile", "")
+            : req.value("loop_detector_profile", "");
+        gp.loop_breaker_profile   = normalize_loop_profile(raw_prof);
         gp.micro_loop_mode        = req.value("micro_loop_mode", "off");
-        gp.mlp                    = resolve_mlp(req.value("micro_loop_weights", ""));
+        gp.mlp                    = resolve_mlp_for_profile(req.value("micro_loop_weights", ""), gp.loop_breaker_profile);
         gp.trace_bin_path         = req.value("trace_bin_path", "");
         gp.nudge_text             = req.value("nudge_text", "");
         gp.stream_tokens          = req.value("stream_tokens", false);
@@ -1586,7 +1619,7 @@ int main(int argc, char ** argv) {
             std::vector<uint64_t> hits(brick_ends.size(), 0);
             llama_kv_bricks_idx_trace_end(reader_ctx, hits.data(), hits.size());
 
-            const int32_t avail = allow_ctx_clamp ? std::min(max_new, remaining) : max_new;
+            const int32_t avail = max_new;
             const GenerateParams gp = parse_gen_params(req, run_seq);
             std::vector<llama_token> gen_toks;
             GenerateStats gs{};
@@ -1694,7 +1727,7 @@ int main(int argc, char ** argv) {
                 continue;
             }
             const double pf_ms = ms_since(t0);
-            const int32_t avail = allow_ctx_clamp ? std::min(max_new, remaining) : max_new;
+            const int32_t avail = max_new;
             const GenerateParams gp = parse_gen_params(req, 0);
             std::vector<llama_token> gen_toks;
             GenerateStats gs{};
@@ -1974,7 +2007,7 @@ int main(int argc, char ** argv) {
             std::vector<uint64_t> hits(seg_ends.size(), 0);
             llama_kv_bricks_idx_trace_end(reader_ctx, hits.data(), hits.size());
 
-            const int32_t avail = allow_ctx_clamp ? std::min(max_new, remaining) : max_new;
+            const int32_t avail = max_new;
             const GenerateParams gp = parse_gen_params(req, 0);
             std::vector<llama_token> gen_toks;
             GenerateStats gs{};

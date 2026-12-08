@@ -38,6 +38,7 @@ class KVLinkDaemonClient:
         max_write_gb_per_day: float = 20.0,
         ram_floor_gib: float = 14.0,
         micro_loop_weights: str = "",
+        micro_loop_pack_dir: str = "",
     ) -> None:
         daemon_bin = daemon_bin or os.environ.get("KVLINK_DAEMON_BIN", DEFAULT_DAEMON_BIN)
         model_path = model_path or os.environ.get("KVLINK_MODEL_PATH", DEFAULT_MODEL_PATH)
@@ -65,6 +66,8 @@ class KVLinkDaemonClient:
             cmd.extend(["--nvme-offload-dir", str(nvme_offload_dir)])
         if micro_loop_weights:
             cmd.extend(["--micro-loop-weights", str(micro_loop_weights)])
+        if micro_loop_pack_dir:
+            cmd.extend(["--micro-loop-pack-dir", str(micro_loop_pack_dir)])
 
         self.proc = subprocess.Popen(
             cmd,
@@ -260,6 +263,7 @@ class KVLinkDaemonClient:
         seed: int = 42,
         capture_raw_output: bool = True,
         loop_breaker_mode: str = "off",
+        loop_breaker_profile: str = "",
         micro_loop_mode: str = "off",
         micro_loop_weights: str = "",
         wait_governor: Optional[Dict[str, Any]] = None,
@@ -292,6 +296,8 @@ class KVLinkDaemonClient:
             "include_loop_telemetry": include_loop_telemetry,
             "allow_ctx_clamp": allow_ctx_clamp,
         }
+        if loop_breaker_profile:
+            payload["loop_breaker_profile"] = loop_breaker_profile
         if prompt_messages is not None:
             payload["prompt_messages"] = prompt_messages
         if wait_governor is not None:
@@ -317,6 +323,7 @@ class KVLinkDaemonClient:
         seed: int = 42,
         capture_raw_output: bool = True,
         loop_breaker_mode: str = "off",
+        loop_breaker_profile: str = "",
         micro_loop_mode: str = "off",
         micro_loop_weights: str = "",
         wait_governor: Optional[Dict[str, Any]] = None,
@@ -331,6 +338,7 @@ class KVLinkDaemonClient:
             lora_path=lora_path, lora_scale=lora_scale, max_new=max_new, temp=temp,
             top_p=top_p, top_k=top_k, presence_penalty=presence_penalty, seed=seed,
             capture_raw_output=capture_raw_output, loop_breaker_mode=loop_breaker_mode,
+            loop_breaker_profile=loop_breaker_profile,
             micro_loop_mode=micro_loop_mode, micro_loop_weights=micro_loop_weights,
             wait_governor=wait_governor, include_loop_telemetry=include_loop_telemetry,
             allow_ctx_clamp=allow_ctx_clamp,
@@ -425,6 +433,7 @@ class KVLinkDaemonClient:
         seed: int = 42,
         capture_raw_output: bool = True,
         loop_breaker_mode: str = "off",
+        loop_breaker_profile: str = "",
         micro_loop_mode: str = "off",
         micro_loop_weights: str = "",
         wait_governor: Optional[Dict[str, Any]] = None,
@@ -452,6 +461,8 @@ class KVLinkDaemonClient:
             "include_loop_telemetry": include_loop_telemetry,
             "allow_ctx_clamp": allow_ctx_clamp,
         }
+        if loop_breaker_profile:
+            payload["loop_breaker_profile"] = loop_breaker_profile
         if prompt_messages is not None:
             payload["prompt_messages"] = prompt_messages
         if wait_governor is not None:
@@ -472,6 +483,7 @@ class KVLinkDaemonClient:
         seed: int = 42,
         capture_raw_output: bool = True,
         loop_breaker_mode: str = "off",
+        loop_breaker_profile: str = "",
         micro_loop_mode: str = "off",
         micro_loop_weights: str = "",
         wait_governor: Optional[Dict[str, Any]] = None,
@@ -484,6 +496,7 @@ class KVLinkDaemonClient:
             lora_path=lora_path, lora_scale=lora_scale, max_new=max_new, temp=temp,
             top_p=top_p, top_k=top_k, presence_penalty=presence_penalty, seed=seed,
             capture_raw_output=capture_raw_output, loop_breaker_mode=loop_breaker_mode,
+            loop_breaker_profile=loop_breaker_profile,
             micro_loop_mode=micro_loop_mode, micro_loop_weights=micro_loop_weights,
             wait_governor=wait_governor, include_loop_telemetry=include_loop_telemetry,
             allow_ctx_clamp=allow_ctx_clamp,

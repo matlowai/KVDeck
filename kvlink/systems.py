@@ -7,10 +7,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .client import HARD_MIN_MAX_NEW, KVLinkDaemonClient
 from .ecs import Entity, TableKind, WorldKernel, sha256_short
 from .join_table import (
+    CuratorCandidate,
     CuratorPolicy,
     build_balanced_brick0,
     ensure_warm_manifold_floor,
     extract_file_join_entry,
+    pack_cohesive_files,
     rank_files_by_prompt_overlap,
     verify_referential_integrity,
 )
@@ -300,6 +302,35 @@ class PagerSystem:
         selected_ids = world.neighborhood(seeds, hops=hops)
         candidates = [world.entities[eid] for eid in selected_ids]
 
+        # Optional pluggable CuratorPolicy (e.g., HeuristicCuratorPolicy / ShadowCurator)
+        if curator is not None and prompt and candidates:
+            code_cands = [e for e in candidates if e.table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)]
+            other_cands = [e for e in candidates if e.table not in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)]
+            if code_cands:
+                by_id = {e.id: e for e in code_cands}
+                cc_list = [
+                    CuratorCandidate(
+                        file_id=e.id,
+                        content=e.content,
+                        token_estimate=e.compiled_tokens or max(1, len(e.content) // 4),
+                        pinned=bool(e.pinned or e.id in fold_members),
+                        heat=float(e.heat),
+                        stale_reason=e.stale_reason or "",
+                    )
+                    for e in code_cands
+                ]
+                eff_budget = token_budget if use_token_pager else sum(c.token_estimate for c in cc_list) + 1024
+                dec = curator.rank_and_select(
+                    prompt=prompt,
+                    candidates=cc_list,
+                    token_budget=eff_budget,
+                    open_tabs=[eid for eid in fold_members if eid in by_id],
+                )
+                chosen_ids: List[str] = [fid for fid, _ in dec.mounted_files] + [fid for fid, _ in dec.inline_tail_files]
+                ordered_code = [by_id[fid] for fid in chosen_ids if fid in by_id]
+                ordered_other = sorted(other_cands, key=lambda e: (TABLE_ORDER[e.table], e.id))
+                return ordered_other + ordered_code
+
         if use_token_pager:
             hop1 = world.neighborhood(list(fold_members), hops=1) if fold_members else set()
 
@@ -330,6 +361,23 @@ class PagerSystem:
                 code_ents = [by_id[eid] for eid, _ in ranked_pairs]
             ordered = other_ents + code_ents
         return ordered
+
+
+def pack_world_cohesive_bricks(
+    world: WorldKernel,
+    *,
+    target_chars: int = 18000,
+    max_chars: int = 32000,
+) -> List[Dict[str, Any]]:
+    """Engine Law #2 helper: pack small sibling code entities into cohesive ~4k-8k package bricks."""
+    code_files = [
+        (e.title or e.id, e.content)
+        for e in sorted(world.entities.values(), key=lambda x: (TABLE_ORDER[x.table], x.id))
+        if e.table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)
+    ]
+    if not code_files:
+        return []
+    return list(pack_cohesive_files(code_files, target_chars=target_chars, max_chars=max_chars))
 
 
 class ThinkSystem:

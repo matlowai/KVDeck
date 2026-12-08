@@ -149,6 +149,7 @@ class KVLinkServerState:
         self.cfg = cfg
         self.system_prompt = system_prompt
         self.default_lora_path = default_lora_path
+        self.default_lora_scale: float = 0.35 if default_lora_path else 1.0
         self.loop_profile_weights: Dict[str, str] = dict(loop_profile_weights or {})
         self.engine = KVLinkEngine(client, system_prompt)
         self.lock = threading.Lock()
@@ -572,6 +573,21 @@ def make_handler(state: KVLinkServerState):
                     ],
                 })
                 return
+            if self.path == "/v1/lora/status":
+                with state.lock:
+                    loaded = bool(state.default_lora_path)
+                    lora_name = Path(state.default_lora_path).stem if loaded else ""
+                    self._send(200, {
+                        "ok": True,
+                        "loaded": loaded,
+                        "enabled": loaded,
+                        "adapter": lora_name or "gguf_lora",
+                        "lora_name": lora_name,
+                        "lora_path": state.default_lora_path,
+                        "scale": state.default_lora_scale,
+                        "backend": "llama_cpp",
+                    })
+                return
             if self.path == "/v1/kv/bricks":
                 with state.lock:
                     if not hasattr(state.client, "list_bricks"):
@@ -861,6 +877,30 @@ def make_handler(state: KVLinkServerState):
                         self._send(200, r)
                         return
 
+                    if self.path == "/v1/lora/scale":
+                        if "scale" not in body:
+                            self._send(400, {"ok": False, "error": "scale is required"})
+                            return
+                        try:
+                            sc = float(body["scale"])
+                        except (TypeError, ValueError):
+                            self._send(400, {"ok": False, "error": "scale must be a finite float"})
+                            return
+                        if sc < 0.0 or sc > 2.0:
+                            self._send(400, {"ok": False, "error": f"scale={sc} out of supported range [0.0, 2.0]"})
+                            return
+                        if body.get("lora_path"):
+                            state.default_lora_path = str(body["lora_path"])
+                        state.default_lora_scale = sc
+                        self._send(200, {
+                            "ok": True,
+                            "scale": state.default_lora_scale,
+                            "lora_path": state.default_lora_path,
+                            "loaded": bool(state.default_lora_path),
+                            "backend": "llama_cpp",
+                        })
+                        return
+
                     if self.path == "/v1/kv/register_kvb3":
                         brick_id = str(body.get("brick_id") or body.get("id") or "")
                         kvb3_path = str(body.get("kvb3_path") or body.get("path") or "")
@@ -985,16 +1025,17 @@ def make_handler(state: KVLinkServerState):
                         req_model = str(body.get("model", "kvlink-resident" if state.resident_open_flag else "kvlink-ecs"))
                         want_stream = bool(body.get("stream", False))
                         lora_path = str(body.get("lora_path", state.default_lora_path))
-                        lora_scale = float(body.get("lora_scale", body.get("dpo_scale", 1.0)))
+                        lora_scale = float(body.get("lora_scale", body.get("dpo_scale", state.default_lora_scale)))
                         temp = float(body.get("temperature", state.cfg.temp))
                         top_p = float(body.get("top_p", state.cfg.top_p))
                         top_k = int(body.get("top_k", state.cfg.top_k))
                         pres_pen = float(body.get("presence_penalty", state.cfg.presence_penalty))
                         seed = int(body.get("seed", state.cfg.seed))
                         lb_mode = str(body.get("loop_breaker_mode", "off"))
+                        lb_profile = str(body.get("loop_breaker_profile") or body.get("loop_detector_profile") or "")
                         ml_mode = str(body.get("micro_loop_mode", "off"))
                         ml_weights = state.resolve_loop_weights(
-                            str(body.get("loop_detector_profile", "")),
+                            lb_profile,
                             str(body.get("micro_loop_weights", "")),
                         )
                         wait_gov = body.get("wait_governor")
@@ -1057,6 +1098,7 @@ def make_handler(state: KVLinkServerState):
                                     lora_scale=lora_scale,
                                     gdn_decay_gamma=decay_gamma,
                                     prompt_messages=msg_list,
+                                    loop_breaker_profile=lb_profile,
                                     micro_loop_mode=ml_mode,
                                     micro_loop_weights=ml_weights,
                                     wait_governor=wait_gov,
@@ -1136,6 +1178,7 @@ def make_handler(state: KVLinkServerState):
                                 res_kwargs.update(
                                     lora_scale=lora_scale,
                                     prompt_messages=msg_list,
+                                    loop_breaker_profile=lb_profile,
                                     micro_loop_mode=ml_mode,
                                     micro_loop_weights=ml_weights,
                                     wait_governor=wait_gov,
