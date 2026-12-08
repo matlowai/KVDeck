@@ -1,0 +1,74 @@
+"""Auto-discovery registry for pluggable `KVArchAdapter` modules."""
+from __future__ import annotations
+
+from typing import Any, Callable, Optional
+
+from .base import ArchCapabilities, KVArchAdapter, config_get
+from .nope_gdn import OlmicroNoPEGDNAdapter
+from .qwen35_gdn_imrope import Qwen35GDNIMRoPEAdapter
+from .qwen4_gdn_mrope import Qwen4GDNMRoPEAdapter
+from .relpos_local import Inkling2RelPosLocalAdapter
+from .rope_standard import StandardRoPEAdapter
+
+AdapterFactory = Callable[[], KVArchAdapter]
+
+_REGISTRY: dict[str, AdapterFactory] = {
+    "qwen4_gdn_mrope": Qwen4GDNMRoPEAdapter,
+    "qwen35_gdn_imrope": Qwen35GDNIMRoPEAdapter,
+    "inkling2_local_relpos": Inkling2RelPosLocalAdapter,
+    "olmicro_nope_gdn": OlmicroNoPEGDNAdapter,
+    "rope_standard": StandardRoPEAdapter,
+}
+
+
+def register_arch_adapter(arch_id: str, factory: AdapterFactory, *, overwrite: bool = False) -> None:
+    """Register a custom `KVArchAdapter` factory under `arch_id`."""
+    key = str(arch_id or "").strip().lower()
+    if not key:
+        raise ValueError("arch_id must be a non-empty string")
+    if key in _REGISTRY and not overwrite:
+        raise ValueError(f"KVArchAdapter {key!r} is already registered (pass overwrite=True to replace)")
+    _REGISTRY[key] = factory
+
+
+def get_arch_adapter(arch_id: str) -> KVArchAdapter:
+    """Instantiate a registered `KVArchAdapter` by canonical `arch_id`."""
+    key = str(arch_id or "").strip().lower()
+    if key not in _REGISTRY:
+        raise KeyError(f"Unknown KVArchAdapter {arch_id!r}; available: {sorted(_REGISTRY)}")
+    return _REGISTRY[key]()
+
+
+def list_arch_adapters() -> dict[str, ArchCapabilities]:
+    """Return capability manifests for all registered architecture adapters."""
+    return {aid: factory().capabilities() for aid, factory in sorted(_REGISTRY.items())}
+
+
+def resolve_arch_adapter(
+    *,
+    arch_id: Optional[str] = None,
+    model_id: str = "",
+    config: Any = None,
+    model: Any = None,
+) -> KVArchAdapter:
+    """Resolve and HF-configure the right `KVArchAdapter` from explicit ID, config, or model name."""
+    if arch_id and str(arch_id).strip().lower() not in ("", "auto"):
+        adapter = get_arch_adapter(arch_id)
+        return adapter.configure_from_hf(config=config, model=model)
+
+    mtype = str(config_get(config, "model_type", default="") or "").lower()
+    archs = config_get(config, "architectures", default=[]) or []
+    arch_blob = " ".join([mtype, str(model_id or "").lower()] + [str(a).lower() for a in archs])
+
+    if "inkling" in arch_blob or "tml-d24" in arch_blob or "tml_d24" in arch_blob:
+        chosen = Inkling2RelPosLocalAdapter()
+    elif "olmicro" in arch_blob:
+        chosen = OlmicroNoPEGDNAdapter()
+    elif "qwen4" in arch_blob or "warmind" in arch_blob:
+        chosen = Qwen4GDNMRoPEAdapter()
+    elif "qwen35" in arch_blob or "qwen3.8" in arch_blob or "qwen3_8" in arch_blob:
+        chosen = Qwen35GDNIMRoPEAdapter()
+    else:
+        chosen = StandardRoPEAdapter()
+
+    return chosen.configure_from_hf(config=config, model=model)

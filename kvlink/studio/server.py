@@ -1429,15 +1429,40 @@ def create_server(
     extra_receipts_dirs: Optional[list[str | Path]] = None,
     arena_traces_dir: Optional[str | Path] = None,
     default_max_tokens: int = 65536,
+    hf_model: Optional[str] = None,
+    hf_arch: Optional[str] = None,
+    hf_device: str = "auto",
+    hf_dtype: str = "auto",
+    hf_trust_remote_code: bool = False,
+    adapter_override: Any = None,
+    extra_allowed_hosts: tuple[str, ...] = (),
 ) -> StudioHTTPServer:
     from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
 
-    if adapter_type == "openai":
+    if adapter_override is not None:
+        adapter = adapter_override
+    elif adapter_type == "openai":
         adapter = OpenAIFallbackAdapter(base_url=backend)
+    elif adapter_type == "transformers":
+        from kvlink.backends.hf_transformers import create_transformers_adapter
+
+        model_ref = hf_model or backend
+        adapter = create_transformers_adapter(
+            model_ref,
+            arch_id=hf_arch,
+            device=hf_device,
+            dtype=hf_dtype,
+            trust_remote_code=hf_trust_remote_code,
+        )
     else:
         adapter = HeliosAdapter(base_url=backend, weights_dir=weights_dir)
-    guardrails = GuardrailsEngine(workspace, floor_path=floor_path, audit_path=audit_path)
+    guardrails = GuardrailsEngine(
+        workspace,
+        floor_path=floor_path,
+        audit_path=audit_path,
+        extra_allowed_hosts=extra_allowed_hosts,
+    )
     kernel = StudioKernel(
         workspace_root=workspace,
         adapter=adapter,
@@ -1459,10 +1484,16 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--workspace", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
-    ap.add_argument("--adapter", choices=["helios", "openai"], default="helios")
+    ap.add_argument("--adapter", choices=["helios", "openai", "transformers"], default="helios")
+    ap.add_argument("--model", default=None, help="HF model repo/path when --adapter transformers")
+    ap.add_argument("--arch", default="auto", help="KVArchAdapter ID (auto|olmicro_nope_gdn|inkling2_local_relpos|rope_standard|qwen4_gdn_mrope|qwen35_gdn_imrope)")
+    ap.add_argument("--device", default="auto", help="PyTorch device when --adapter transformers (auto|cuda|cpu)")
+    ap.add_argument("--dtype", default="auto", help="PyTorch dtype when --adapter transformers (auto|bfloat16|float16|float32)")
+    ap.add_argument("--trust-remote-code", action="store_true", help="Pass trust_remote_code=True to Hugging Face loaders")
     ap.add_argument("--weights-dir", default=None)
     ap.add_argument("--max-tokens", type=int, default=65536, help="Default output token ceiling (enforced >= 65536)")
     ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
+    ap.add_argument("--allow-host", action="append", default=None, help="Optional extra allowed Host/Origin hostname or .suffix (e.g. .hf.space for Hugging Face Spaces)")
     args = ap.parse_args()
 
     srv = create_server(
@@ -1474,6 +1505,12 @@ def main() -> None:
         weights_dir=args.weights_dir,
         extra_receipts_dirs=args.extra_receipts_dir,
         default_max_tokens=args.max_tokens,
+        hf_model=args.model,
+        hf_arch=args.arch,
+        hf_device=args.device,
+        hf_dtype=args.dtype,
+        hf_trust_remote_code=args.trust_remote_code,
+        extra_allowed_hosts=tuple(args.allow_host or ()),
     )
     h = srv.kernel.adapter.health()
     print(

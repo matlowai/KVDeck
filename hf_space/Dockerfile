@@ -1,0 +1,21 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HF_HOME=/tmp/hf_cache \
+    KVLINK_MODEL=allenai/olmicro-2.7b-base \
+    KVLINK_ARCH=auto \
+    KVLINK_DEVICE=auto \
+    KVLINK_DTYPE=auto \
+    PORT=7860
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir torch transformers accelerate
+
+COPY . /app
+
+EXPOSE 7860
+
+CMD ["sh", "-c", "python3 -m kvlink.studio.server --host 0.0.0.0 --port ${PORT} --workspace /app --adapter transformers --model ${KVLINK_MODEL} --arch ${KVLINK_ARCH} --device ${KVLINK_DEVICE} --dtype ${KVLINK_DTYPE} --allow-host .hf.space"]

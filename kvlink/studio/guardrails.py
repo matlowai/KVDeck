@@ -410,8 +410,12 @@ class GuardrailsEngine:
         policy: Optional[dict[str, Any]] = None,
         floor_path: Optional[Path | str] = None,
         audit_path: Optional[Path | str] = None,
+        extra_allowed_hosts: Sequence[str] = (),
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve(strict=False)
+        self.extra_allowed_hosts: tuple[str, ...] = tuple(
+            str(h).strip().lower() for h in extra_allowed_hosts if str(h).strip()
+        )
         self.kvstudio_dir = self.workspace_root / ".kvstudio"
         self.policy_path = self.kvstudio_dir / "guardrails.json"
         self.floor_path = (
@@ -684,6 +688,17 @@ class GuardrailsEngine:
     # Host Rebinding, Origin, Content-Type & Human-Token Verification
     # ------------------------------------------------------------------
 
+    def _is_host_allowed(self, hostname: str, allowed_hosts: Sequence[str]) -> bool:
+        host = hostname.lower()
+        if host in allowed_hosts:
+            return True
+        for rule in self.extra_allowed_hosts:
+            if rule.startswith(".") and host.endswith(rule) and len(host) > len(rule):
+                return True
+            if host == rule:
+                return True
+        return False
+
     def verify_host_header(
         self,
         headers: Mapping[str, str],
@@ -697,9 +712,14 @@ class GuardrailsEngine:
             return False, "Missing Host header"
         parsed = urllib.parse.urlparse(f"http://{host_hdr}")
         hostname = (parsed.hostname or "").lower()
-        if hostname not in allowed_hosts:
+        if not self._is_host_allowed(hostname, allowed_hosts):
             return False, f"Disallowed Host header: {host_hdr}"
-        if expected_port is not None and parsed.port is not None and parsed.port != expected_port:
+        if (
+            expected_port is not None
+            and parsed.port is not None
+            and parsed.port != expected_port
+            and hostname in allowed_hosts
+        ):
             return False, f"Host port mismatch: {parsed.port} != {expected_port}"
         return True, "ok"
 
@@ -723,14 +743,14 @@ class GuardrailsEngine:
                 return False, "Origin: null is rejected on privileged requests"
             parsed = urllib.parse.urlparse(origin)
             host = (parsed.hostname or "").lower()
-            if host not in allowed_hosts:
+            if not self._is_host_allowed(host, allowed_hosts):
                 return False, f"Disallowed Origin host: {host}"
 
         referer = (low.get("referer") or "").strip()
         if referer:
             parsed_r = urllib.parse.urlparse(referer)
             rhost = (parsed_r.hostname or "").lower()
-            if rhost and rhost not in allowed_hosts:
+            if rhost and not self._is_host_allowed(rhost, allowed_hosts):
                 return False, f"Disallowed Referer host: {rhost}"
 
         token = (low.get("x-studio-human-token") or "").strip()
