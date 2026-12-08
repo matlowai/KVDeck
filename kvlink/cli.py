@@ -1,8 +1,9 @@
 """KVLink Phase 1 CLI (`python3 -m kvlink`) for Pinned Read-Only KVB3 Libraries & KVB Containers.
 
-Provides 100% manifest parity with KVLink Studio's Manual Pinned Read-Only KVB3 Library manager
-(`<state_dir>/pinned_libraries_<ws_sha>.json`, write-once, 0 B/read SSD wear, Auto Active Spill = OFF)
-plus direct fail-closed inspection, CRC32C/identity verification, and `kvb1 -> kvb3` conversion.
+Provides 100% manifest parity with KVLink Studio's Pinned Read-Only Library manifest manager
+(`<state_dir>/pinned_libraries_<ws_sha>.json`, `index_state="manifest_pinned"`, live `source_sha256` drift
+checks, Auto Active Spill = OFF; direct Helios binary `.kvb3` engine registration is planned in P0-3)
+plus real fail-closed binary `.kvb3` inspection, CRC32C/identity verification, and `kvb1 -> kvb3` conversion.
 
 Usage:
     python3 -m kvlink library list   [--workspace PATH] [--state-dir PATH] [--json]
@@ -251,7 +252,7 @@ def _cmd_library_pin(args: argparse.Namespace) -> int:
         _emit(
             {
                 "ok": False,
-                "error": "Explicit --confirm-one-time-write is required to pin a read-only KVB3 library pack (Auto Active Spill remains OFF).",
+                "error": "Explicit --confirm-one-time-write is required to register a pinned read-only library manifest (Auto Active Spill remains OFF).",
             },
             args.json,
         )
@@ -474,18 +475,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_lib = sub.add_parser("library", help="Manage manual read-only pinned KVB3 libraries (Studio-compatible)")
     lib_sub = p_lib.add_subparsers(dest="cmd", required=True)
 
-    p_ll = lib_sub.add_parser("list", help="List pinned read-only KVB3 libraries with live source drift status")
+    p_ll = lib_sub.add_parser("list", help="List pinned read-only library manifests with live source_sha256 drift status")
     p_ll.add_argument("--workspace", default=".", help="Workspace root directory")
     p_ll.add_argument("--state-dir", default=None, help="External KVLink state dir override")
     p_ll.add_argument("--json", action="store_true", help="Emit JSON output")
     p_ll.set_defaults(func=_cmd_library_list)
 
-    p_lp = lib_sub.add_parser("pin", help="Pin a static read-only KVB3 library pack (write-once, 0 B/read wear)")
+    p_lp = lib_sub.add_parser("pin", help="Register a pinned read-only library manifest (Studio-compatible; binary .kvb3 via kvb convert / planned P0-3)")
     p_lp.add_argument("--name", required=True, help="Human-readable library pack name")
     p_lp.add_argument("--paths", nargs="+", required=True, help="Relative workspace files or directories")
     p_lp.add_argument("--note", default="", help="Optional library description")
     p_lp.add_argument("--kv-type", choices=("q8_0", "f16"), default="q8_0", help="Target KV quantization geometry")
-    p_lp.add_argument("--confirm-one-time-write", action="store_true", help="Required explicit opt-in for one-time NVMe write")
+    p_lp.add_argument("--confirm-one-time-write", action="store_true", help="Required explicit opt-in acknowledging read-only manifest/future write-once policy")
     p_lp.add_argument("--workspace", default=".", help="Workspace root directory")
     p_lp.add_argument("--state-dir", default=None, help="External KVLink state dir override")
     p_lp.add_argument("--json", action="store_true", help="Emit JSON output")

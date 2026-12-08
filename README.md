@@ -14,9 +14,9 @@ Standard LLM serving engines treat the KV cache like an **append-only cassette t
 2. **Off-topic turns cannot be removed.** Telling a linear chat *"forget that tangent"* appends more tokens while leaving the original tangent pinned in GPU KV memory until lossy compaction blurs the rest of the session.
 3. **Prefix caching breaks when file order changes.** Two agents or branches looking at the same repo in different orders drop linear prefix-cache hit rate to `0%`.
 
-**KVLink** works like separate compilation and a build cache for model memory: source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked in any order, patched in place, or evicted cleanly (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the separate Flare/Helios preview engine) followed by a compact AST/import join-table right before generation.
+**KVLink** works like separate compilation and a build cache for model memory: source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked in any order, patched in place, or evicted cleanly (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the public Flare/Helios SM120 fork) followed by a compact AST/import join-table right before generation.
 
-> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 9 empirical laws + `BpeValidPagePadder`. Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3), `kvlink-phase3`) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages). Non-Qwen architectures are an open track ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
+> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 9 empirical laws + `BpeValidPagePadder`. Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3), `kvlink-phase3@8534d21`) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Non-Qwen architectures are an open track ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
 
 ```text
   [ T0: Warm Anchor (>=512t) ]  ──▶  [ T1: Mounted File / Episode Bricks ]  ──▶  [ T2: Hot Open-Tab ]  ──▶  [ AST Join-Table + Query Tail ]
@@ -52,9 +52,9 @@ Click the topbar sparkline pill anytime to inspect separate-scale task history g
 
 ![KVLink Studio Topbar Live Performance Telemetry popover showing KVLink, Indexing, Decode, and DMA history](docs/assets/studio_sage_perf_meter.png)
 
-### 4. KVB3 `O_DIRECT` Bandwidth Waterfall (`22.75 GB/s`) & Manual Read-Only Pinned Libraries (`0 B/Read` Wear)
+### 4. KVB3 `O_DIRECT` Bandwidth Waterfall (`22.75 GB/s`) & Manual Read-Only Pinned Library Manifests
 
-Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift → Query Tail = TTFT` waterfalls in both the Topbar Performance Meter and `KV Inspector`, and manage **write-once static read-only KVB3 library packs** (stdlibs, reference docs, world bibles) with `source_sha256` drift checks and **`0 B` SSD write wear per read** while keeping automatic active-session KV spill hard **`OFF`**.
+Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift → Query Tail = TTFT` waterfalls in both the Topbar Performance Meter and `KV Inspector` (backed by our shipped Phase 0 `22.75 GB/s` cold `O_DIRECT` C++ loader & `python3 -m kvlink kvb` CLI), and manage **pinned read-only library manifests** (stdlibs, reference docs, world bibles) with `source_sha256` drift checks and T1 mounting (up to 24 source files, **`0 B` active SSD spill** with Auto Active Spill hard **`OFF`**; direct Helios binary `.kvb3` pack import via `POST /v1/kv/register_kvb3` is planned next as `P0-3`).
 
 ![KVLink Studio KV Inspector showing KVB3 O_DIRECT 22.75 GB/s waterfall, Auto Active Spill OFF, and Manual Pinned Read-Only KVB3 Libraries](docs/assets/studio_sage_kvb3_pinned_libraries.png)
 
@@ -97,7 +97,7 @@ All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers 
 | **SWE-bench Verified** (12 tasks) | KVLink L1 Resident v0.4.3 | `9/12` (75%) | `0/12` | `11,984` | `167.5 ms` (22.9×) | `103.6 s` mean · `64.0 s` med |
 | **SWE-bench Verified** (12 tasks) | KVLink Modular `.kvb` (`arm4d_v2`) | `9/12` (75%) | `0/12` | `15,715` | `168.5 ms` (22.8×; `87 ms` link) | `103.6 s` mean · `74.4 s` med |
 | **SWE-bench Verified** (12 tasks) | KVLink Modular v0.4.3 daemon (strict T1) | `8/12` (67%) | `2/12` | `22,835` | `101 ms` compose | `6/6` sympy · `11/12` apply |
-| **SWE-bench Verified** (12 tasks) | Flare `WARMIND v2` + Laws #7–#9 *(preview)* | `9/12` (75%) | `1/12` | `16,735` | `1.1 s` cold PF | `38.0 s` mean · `27.3 s` med |
+| **SWE-bench Verified** (12 tasks) | Flare `WARMIND v2` + Laws #7–#9 *(SM120 fork)* | `9/12` (75%) | `1/12` | `16,735` | `1.1 s` cold PF | `38.0 s` mean · `27.3 s` med |
 | **RepoQA Python** (40Q, ≤117.5k) | KVLink Modular `.kvb` v0.4 | `40/40` exact | `0/40` | `1,027` | `22.4×` (168k t/s) | `473.7 s` (4 compiles + 40Q) |
 | **RepoQA Python** (40Q, ≤117.5k) | KVLink L1 Resident + Law #6 | `39/40` strict | `0/40` | `537` | `65.4×` (476k t/s) | `294.2 s` (4 repos + 40Q) |
 | **LongBench v2 Code** (12Q, ≤116.6k) | KVLink Modular `.kvb` v0.4.2 | `10/12` (83%) | `0/12` | `4,855` | `24.8×` (172k t/s) | `544.4 s` warm · `660.4 s` cold |
@@ -192,7 +192,7 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 KVLink Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
 ```bash
-# Run the 17 zero-GPU Studio unit & security guardrail tests
+# Run the zero-GPU Studio unit & security guardrail tests (56/56)
 python3 tests/test_studio_unit.py
 
 # Validate built-in and template skins

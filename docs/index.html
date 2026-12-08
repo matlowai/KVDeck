@@ -1941,7 +1941,7 @@
             <div class="tier-tag slate" style="margin-bottom: 4px;">Building Next (Open Roadmap)</div>
             <ul>
               <li><strong>Zero-copy reordered VRAM sharing (long-term research):</strong> Explore dual K/V page tables and on-the-fly dynamic RoPE inside sparse attention so even reordered multi-brick views share 100% of physical VRAM pages zero-copy.</li>
-              <li><strong>KVB3 direct-load format &amp; pinned RAM slabs:</strong> Profile <code>llama_kv_brick_load</code> (<code>~1.8 GB/s</code> warm), add embedded identity/CRC32C headers, <code>io_uring</code>, and pinned host RAM slabs.</li>
+              <li><strong>KVB3 engine integration &amp; pinned RAM slabs (Phase 0 <code>22.75 GB/s</code> cold <code>O_DIRECT</code> loader, <code>IDX_K</code>-first v3.0 &amp; CLI shipped):</strong> Wire direct binary <code>.kvb3</code> pack registration into Helios (<code>POST /v1/kv/register_kvb3</code>, <code>P0-3</code>) and <code>kvlink-daemon</code>, add pinned host upload slabs, and keep <code>io_uring</code>/<code>cuFile</code> gated on hardware ROI.</li>
               <li><strong>Cross-agent <code>KVDelivery</code> IPC &amp; mid-<code>&lt;think&gt;</code> <code>&lt;kv_fetch&gt;</code>:</strong> Pass verified block handles between subagents, plus non-Qwen validation (DeepSeek MLA+DSA, Llama, Gemma) and <code>vLLM</code>/<code>SGLang</code>/<code>MLX</code> adapters.</li>
             </ul>
           </div>
@@ -3055,7 +3055,7 @@
         <figure class="pub-fig">
           <div class="fig-header">
             <span class="fig-title">Figure 5. Zero-Leakage Validation, Live Spiral Rescues &amp; 28-Task 100% Unseen OOD Paired A/B</span>
-            <span class="fig-subtitle">0 False Alarms Across 145 Passing Traces (100% Spared)</span>
+            <span class="fig-subtitle">0 False Alarms Across 145 Flare FP8 Passing Traces (185/185 Including llama.cpp &amp; Dense 27B)</span>
           </div>
           <div class="fig-body">
             <div class="table-scroll">
@@ -3109,7 +3109,7 @@
                     <td class="num mono-num val-good">4/28 &rarr; 0/28</td>
                     <td class="num mono-num val-accent">16/28 (+3.5%) &middot; 28/28 apply</td>
                     <td class="num mono-num val-good">&minus;4.6% tok &middot; &minus;3.6% wall</td>
-                    <td>Strictly dominates Control on all 6 metrics; <strong>0 false alarms across 145 passing traces</strong></td>
+                    <td>Strictly dominates Control on all 6 metrics; <strong>0 false alarms across 145 Flare FP8 passes (185/185 cross-engine)</strong></td>
                   </tr>
                 </tbody>
               </table>
@@ -3287,9 +3287,10 @@
             <p>
               Separates <strong>Durable Bricks</strong> (VRAM &harr; Host RAM DMA, stripped <code>STATE_ROWS</code> for
               non-tail bricks), <strong>Ephemeral Views</strong> (<code>0.4–1.2 ms</code> recipes auto-culled at
-              <code>refcount == 0</code>), and TTL-leased <strong>Session Deltas</strong>. Consumer SSD offloading is
-              strictly <strong>OFF by default</strong> (<code>0 B/day</code> NAND wear), while high-endurance
-              <strong>Intel Optane (3D XPoint)</strong> unlocks a persistent on-disk Code-Graph KV library.
+              <code>refcount == 0</code>), and TTL-leased <strong>Session Deltas</strong>. Automatic active-session SSD spill is
+              strictly <strong>OFF by default</strong> (<code>0 B/day</code> NAND wear); mutable spill targets
+              Host RAM or high-endurance <strong>Intel Optane (3D XPoint)</strong>, while static read-only library
+              packs target write-once Gen5 NVMe (<code>0 B</code> SSD write wear per read).
             </p>
           </div>
         </div>
@@ -3392,17 +3393,18 @@
             </div>
             <div class="shot-meta">
               <div>
-                <strong>KVB3 Bandwidth Waterfall &amp; Manual Read-Only Pinned Libraries.</strong> Shows the
-                4-tab committed-receipt waterfall (including <code>22.75 GB/s</code> cold <code>O_DIRECT</code> and
-                <code>15.80 GB/s</code> SSE4.2 CRC32C) alongside the two-policy SSD endurance split:
-                <strong>Auto Active Spill stays OFF</strong>, while static libraries, docs, and world bibles can be
-                manually pinned write-once (<code>READ-ONLY &middot; KVB3</code>, SHA-verified drift detection,
-                <strong>0 B SSD write wear per read</strong>).
+                <strong>KVB3 Bandwidth Waterfall &amp; Manual Pinned Library Manifests.</strong> Shows the
+                4-tab committed-receipt waterfall (including our Phase 0 <code>22.75 GB/s</code> cold <code>O_DIRECT</code>
+                and <code>15.80 GB/s</code> SSE4.2 CRC32C benchmark) alongside the SSD endurance policy split:
+                <strong>Auto Active Spill stays OFF</strong>, while Studio ships the manual pinned library manifest
+                and <code>source_sha256</code> drift-tracking UI (mounting up to 24 source files as T1 with
+                <strong>0 B active SSD spill</strong>, preparing for planned Helios <code>P0-3</code> direct binary
+                <code>.kvb3</code> pack loading).
               </div>
               <div class="shot-kpis">
                 <span class="shot-kpi pine">O_DIRECT Cold: 22.75 GB/s (13.9&times;)</span>
                 <span class="shot-kpi">+CRC32C: 15.80 GB/s (9.7&times;)</span>
-                <span class="shot-kpi amber">Pinned Reads: 0 B SSD Wear</span>
+                <span class="shot-kpi amber">Auto Spill: OFF &middot; 0 B Wear</span>
               </div>
             </div>
           </div>
@@ -3438,7 +3440,7 @@
           <div class="road-card">
             <div class="road-kicker">Tier-3 Storage &middot; KVB3 Format &middot; Hard SSD = OFF Default</div>
             <h3>KVB3 Direct Loader (22.75 GB/s Cold Shipped) &amp; Gated Tier-3 Paging</h3>
-            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default, while users can manually pin static read-only library packs (stdlibs, docs, world bibles) write-once in Studio &mdash; incurring <code>0 B</code> of SSD wear on unlimited reads. Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
+            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default; Studio &amp; <code>python3 -m kvlink library</code> ship manifest pinning + <code>source_sha256</code> drift checks (T1 source mount up to 24 files, <code>0 B</code> active SSD spill), while direct binary <code>.kvb3</code> pack registration in Helios (<code>POST /v1/kv/register_kvb3</code>) is planned next. Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/5">Issue #5 &rarr;</a>
           </div>
           <div class="road-card">
@@ -3450,7 +3452,7 @@
           <div class="road-card">
             <div class="road-kicker">Learned Policies &amp; Ecosystem &middot; Loop Sensor v1 Shipped</div>
             <h3>Curator Micro-Models, <code>.kvb</code> Registries &amp; Subagent IPC</h3>
-            <p><code>ReasoningLoopPolicy</code> v1 is now shipped (5.25 KiB micro-MLP, 0 false alarms across 145 passing traces — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
+            <p><code>ReasoningLoopPolicy</code> v1 is now shipped (5.25 KiB micro-MLP, 0 false alarms across 145 Flare FP8 passes / 185/185 cumulative cross-engine — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/7">Issues #7, #8 &amp; Roadmap &rarr;</a>
           </div>
         </div>
@@ -3469,8 +3471,8 @@
         </p>
         <pre><code>git clone https://github.com/matlowai/KVLink.git
 cd KVLink
-python3 tests/test_kvlink_unit.py   # 8/8 core runtime tests (no GPU needed)
-python3 tests/test_studio_unit.py   # 28/28 Studio kernel & security tests
+python3 tests/test_kvlink_unit.py   # 12/12 core runtime tests (no GPU needed)
+python3 tests/test_studio_unit.py   # 56/56 Studio kernel & security tests
 
 # Launch KVLink Studio against a live KVLink / Helios backend (http://127.0.0.1:8770)
 python3 -m kvlink.studio.server \
