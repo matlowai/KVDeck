@@ -564,8 +564,21 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 | **Arm A (`Base s = 0.00` + `v1` monitor_only)** | `13/28` (`46.4%` · `7/16` / `6/12`) | `[29.5%, 64.2%]` | `1/28` | `19,117.0` | `15,714.0` | `10,452.7` | `65,536` | `28/28` |
 | **Arm B (`Locked v4 @ 0.35` + MicroLoop)** | **`13/28` (`46.4%` · `7/16` / `6/12`)** | `[29.5%, 64.2%]` | `1/28` | **`15,052.7` (`-21.3%`!)** | **`9,809.5` (`-37.6%`!)** | **`8,931.8` (`-14.6%`)** | `65,536` | **`28/28`** |
 
-- **Paired Statistics:** Exact Pass@1 parity (`10` both pass, `3` base-only, `3` v4-only, `12` both fail; exact McNemar `p = 1.00`, paired delta `+0.0%` 95% CI `[-17.9%, +17.9%]`). Paired token reduction `-4,064.3` tok (`-21.3%`, ratio `0.787`, 95% bootstrap CI `[0.598, 1.049]`, **Wilcoxon signed-rank `p = 0.0235`**, `19/28` tasks shorter).
+- **Paired Statistics (Seed 1):** Exact Pass@1 parity (`10` both pass, `3` base-only, `3` v4-only, `12` both fail; exact McNemar `p = 1.00`, paired delta `+0.0%` 95% CI `[-17.9%, +17.9%]`). Paired token reduction `-4,064.3` tok (`-21.3%`, ratio `0.787`, 95% bootstrap CI `[0.598, 1.049]`, **Wilcoxon signed-rank `p = 0.0235`**, `19/28` tasks shorter).
 - **Zero-Shot `5.25 KiB` MLP Attribution & `verbatim_24x6` Guard Fix:** `9/9` (`100%`) trajectories reaching `p >= 0.90` were true failures (incl. `sympy-19040` `65k` cutoff at `p = 0.9236`), while `26/26` passing traces peaked at `<= 0.8722` (`0` false alarms from the MLP). The `consec_k = 12` gate fired `0` times on `llama.cpp`, cleanly isolating the `-21.3%` token cut to Layer 1 (`v4 @ 0.35`). The `3` false alarms on passing runs came solely from the legacy `verbatim_24x6` (`8,192`-token) heuristic, which was immediately raised to **`24,576` tokens** across `kvlink-daemon` and `MATLOWAI/kvlink-think-loop-detector-v1` (`v1.0.1`).
+
+---
+
+## Stage 32 — Pooled 2-Seed `ood28` Paired Replication (`n = 56` Paired Runs/Arm = `112` Total Runs, Task-Clustered Bootstrap, `GPU 1`)
+**Receipt:** [stage32_ood28_2seed_pooled_receipt.json](../experiments/results/stage32_ood28_2seed_pooled_receipt.json) (`2026-12-08`, `Qwen4-35B-A3B UD-Q6_K_XL`, Tier-1 L1 Resident bit-exact KV, Seed 1 `2026+i` + Seed 2 `2027+i`, locked `v4 @ 0.35`, `0%` overlap with `v4` train & `eval12`, hard `>= 65,536` ceiling)
+
+| Paired Split (`ood28`, Identical Bit-Exact Base KV) | Base Pass@1 | `v4 @ 0.35 + ML` Pass@1 | McNemar `p` | Base MeanGen → `v4` MeanGen | Base MedianGen → `v4` MedianGen | Base PassMean → `v4` PassMean | Wilcoxon `p` / Sign `p` | Gate-1 Bit-Exact |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Seed 1 (`n = 28`, `2026+i`)** | `13/28` (`46.4%`) | **`13/28` (`46.4%`)** | `1.00` | `19,117` → **`15,053`** (`-21.3%`) | `15,714` → **`9,810`** (`-37.6%`) | `10,453` → **`8,932`** (`-14.6%`) | `0.0235` / `0.0872` | `28/28` |
+| **Seed 2 (`n = 28`, `2027+i`, `VERBATIM=24576`)** | `12/28` (`42.9%`) | **`12/28` (`42.9%`)** | `1.00` | `17,881` → **`15,804`** (`-11.6%`) | `15,187` → **`8,920`** (`-41.3%`) | `13,758` → **`8,631`** (`-37.3%`) | `0.4874` / `0.3449` | `28/28` |
+| **Pooled 2-Seed (`n = 56`, clustered by `task_id`)** | **`25/56` (`44.6%`)** | **`25/56` (`44.6%`)** | **`1.00`** | `18,499` → **`15,429`** (**`-16.6%`**) | `15,564` → **`9,333`** (**`-40.0%`**, 95% CI `[-11.8k, -223]`) | `12,039` → **`8,787`** (**`-27.0%`**) | **`0.0379` / `0.0440`** (`36/56` shorter) | **`56/56` (`100%`)** |
+
+- **Pooled Statistical Summary:** Exact Pass@1 parity on BOTH seeds (`17` both pass, `8` base-only, `8` v4-only, `23` both fail; task-clustered 95% CI `[-14.3%, +14.3%]`, McNemar `p = 1.00`), `2/56` vs `2/56` cutoffs (including `sympy-17655` Base `65,536` cutoff rescued to `3,920` tok PASS under `v4`), **`0/12` `v4` passing false alarms on Seed 2**, and statistically significant token reduction across **all non-parametric tests** (**`-40.0%` MedianGen** with task-clustered 95% CI excluding zero `[-11,811.7, -223.0]`, **Wilcoxon `p = 0.0379`**, **exact sign test `p = 0.0440`**).
 
 ---
 
@@ -581,7 +594,8 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 - **Two Real Engine Portability Bugs Caught & Fixed:**
   1. `llama-kv-bricks.cpp` previously cast `ctx->get_memory()` strictly to `llama_memory_hybrid_idx`, rejecting both `llama_memory_hybrid` (`Qwen3.8-27B` `qwen35`, `0` Lightning Indexer) and pure-attention `llama_kv_cache` (`Llama`/`Gemma`). Fixed via `resolve_memory()`.
   2. `llama-kv-cache.cpp:1251` (`get_can_shift()`) only whitelisted `LLM_ARCH_QWEN4EXP` for `n_pos_per_embd() > 1`, aborting IMRoPE K-shift on `LLM_ARCH_QWEN35`. Whitelisting `LLM_ARCH_QWEN35`/`QWEN35MOE`/`QWEN3VL`/`QWEN3VLMOE` immediately unblocked **Tier-1 Resident (`open=13.9s`, `patch=3.7s`), Tier-2 Modular (`2,612 tok/s` compile, `.kvb3` `335.4 MiB` `81`-section round-trip), `12/12` `writer_hash_exact`, and `169.4 ms` GPU IMRoPE K-shift assembly** on Arch #2!
-- **Honest Cross-Arch Quality Finding:** While engine portability, `.kvb3` round-trip, `11/12` valid unified diffs, and `0/12` cutoffs all passed cleanly on `Qwen3.8-27B-Q8_0`, zero-shot modular `decay_blend` without a `Qwen3.8`-calibrated LoRA dropped from `8/12` Native to **`3/12`** (`3/6` SymPy, `0/6` Django despite `6/6` valid applied diffs) — highlighting that `48`-layer dense GDN (`75%` recurrent, no Lightning Indexer) is more sensitive to modular GDN seam state than `Qwen4-35B-A3B` and motivates Tier-1 Resident / `Qwen3.8` GDN calibration as an explicit next step.
+- **Forensic Hash Proof (`Stage 31C` Part A):** Confirmed LAST-slot mutate/restore is **100% bit-exact** (`h_open == h_last_res1 == h_last_res2 == 0x6e5abd89d878d332`) and Slot-0 restore #1 == restore #2 (`0x31ede0e324d4399a`), ruling out any `begin_inplace_redecode`/`mem_recr` restore bug (Slot-0 vs `open` differs solely by 1-ULP CUDA FlashAttention `n_kv`-tiling when trailing `-inf`-masked cells exist).
+- **Grader Venv Audit Notice (Re-Running Now):** Forensic inspection caught that the initial Stage 31B run above fell back from a missing venv path to Python 3.13 (`sys.executable`) instead of the Python 3.10 SWE-bench venv (`swebench_py310_venv`), causing all `6` Django `runtests.py` checks to fail at import time (`0/6`). A 4-arm probe on `django__django-17029` with `swebench_py310_venv` immediately passed `4/4` (`native` + `resident` variants); clean `swebench_py310_venv` Stage 31B re-grading is running now and will update the table above upon completion.
 
 ---
 

@@ -1,0 +1,243 @@
+{
+  "stage": "stage32_ood28_2seed_pooled",
+  "ts": "2026-12-08T04:46:48-0500",
+  "seed1_summary": {
+    "n_paired": 28,
+    "clustered_by": null,
+    "arm_a_base": {
+      "pass_count": 13,
+      "pass_rate": 0.4643,
+      "pass_wilson_95ci": [
+        0.2953,
+        0.6419
+      ],
+      "apply_count": 24,
+      "cutoffs": 1,
+      "mean_gen": 19117.0,
+      "median_gen": 15714.0,
+      "max_gen": 65536,
+      "pass_mean_gen": 10452.7,
+      "micro_monitor_fired": 6,
+      "micro_false_alarms_on_pass": 3
+    },
+    "arm_b_v4_microloop": {
+      "pass_count": 13,
+      "pass_rate": 0.4643,
+      "pass_wilson_95ci": [
+        0.2953,
+        0.6419
+      ],
+      "apply_count": 23,
+      "cutoffs": 1,
+      "mean_gen": 15052.7,
+      "median_gen": 9809.5,
+      "max_gen": 65536,
+      "pass_mean_gen": 8931.8,
+      "micro_nudge_fired": 6,
+      "micro_false_alarms_on_pass": 3
+    },
+    "paired_delta_b_minus_a": {
+      "pass_diff": 0.0,
+      "pass_diff_95ci": [
+        -0.1786,
+        0.1786
+      ],
+      "discordant": {
+        "both_pass": 10,
+        "base_only": 3,
+        "v4_only": 3,
+        "both_fail": 12
+      },
+      "mcnemar_exact_p": 1.0,
+      "mean_gen_diff": -4064.3,
+      "mean_gen_diff_95ci": [
+        -8725.0625,
+        814.9179
+      ],
+      "mean_gen_pct_change": -21.26,
+      "mean_gen_ratio": 0.7874,
+      "mean_gen_ratio_95ci": [
+        0.5981,
+        1.0487
+      ],
+      "median_gen_diff": -5904.5,
+      "median_gen_diff_95ci": [
+        -13885.8125,
+        704.0
+      ],
+      "wilcoxon_tokens_saved": {
+        "n_nonzero": 28,
+        "n_positive": 19,
+        "w_pos": 303.0,
+        "w_neg": 103.0,
+        "z": 2.2658,
+        "p_wilcoxon_approx": 0.02346628824614589,
+        "p_sign_exact": 0.08715855330228806
+      },
+      "gate1_hash_exact_count": 28
+    },
+    "detector_attribution_audit": {
+      "micro_mlp_fired_arm_a": 0,
+      "micro_mlp_fired_arm_b": 0,
+      "micro_mlp_false_alarms_on_26_passes": 0,
+      "micro_mlp_max_p_across_26_passes": 0.8722,
+      "micro_mlp_traces_ge_0_90_total": 9,
+      "micro_mlp_traces_ge_0_90_true_fails": 9,
+      "verbatim_24x6_fired_arm_a": 6,
+      "verbatim_24x6_fired_arm_b": 6,
+      "note": "All 12 firings were hard-coded verbatim_24x6 (t>=8192); 5.25 KiB micro_mlp had 0/26 false alarms (max pass p=0.8722) and 9/9=100% precision on failures above p>=0.90!"
+    }
+  },
+  "seed2_summary": {
+    "n_paired": 28,
+    "clustered_by": null,
+    "arm_a_base": {
+      "pass_count": 12,
+      "pass_rate": 0.4286,
+      "pass_wilson_95ci": [
+        0.2651,
+        0.6093
+      ],
+      "apply_count": 24,
+      "cutoffs": 1,
+      "mean_gen": 17880.8,
+      "median_gen": 15187.0,
+      "max_gen": 65536,
+      "pass_mean_gen": 13757.7,
+      "micro_monitor_fired": 3,
+      "micro_false_alarms_on_pass": 2
+    },
+    "arm_b_v4_microloop": {
+      "pass_count": 12,
+      "pass_rate": 0.4286,
+      "pass_wilson_95ci": [
+        0.2651,
+        0.6093
+      ],
+      "apply_count": 24,
+      "cutoffs": 1,
+      "mean_gen": 15804.4,
+      "median_gen": 8919.5,
+      "max_gen": 65536,
+      "pass_mean_gen": 8631.0,
+      "micro_nudge_fired": 0,
+      "micro_false_alarms_on_pass": 0
+    },
+    "paired_delta_b_minus_a": {
+      "pass_diff": 0.0,
+      "pass_diff_95ci": [
+        -0.2143,
+        0.2143
+      ],
+      "discordant": {
+        "both_pass": 7,
+        "base_only": 5,
+        "v4_only": 5,
+        "both_fail": 11
+      },
+      "mcnemar_exact_p": 1.0,
+      "mean_gen_diff": -2076.4,
+      "mean_gen_diff_95ci": [
+        -8668.3438,
+        3978.0696
+      ],
+      "mean_gen_pct_change": -11.61,
+      "mean_gen_ratio": 0.8839,
+      "mean_gen_ratio_95ci": [
+        0.5854,
+        1.2487
+      ],
+      "median_gen_diff": -6267.5,
+      "median_gen_diff_95ci": [
+        -14364.5375,
+        4404.525
+      ],
+      "wilcoxon_tokens_saved": {
+        "n_nonzero": 28,
+        "n_positive": 17,
+        "w_pos": 234.0,
+        "w_neg": 172.0,
+        "z": 0.6945,
+        "p_wilcoxon_approx": 0.4873508882522878,
+        "p_sign_exact": 0.34492845088243484
+      },
+      "gate1_hash_exact_count": 28
+    }
+  },
+  "pooled_summary": {
+    "n_paired": 56,
+    "clustered_by": "task_id",
+    "arm_a_base": {
+      "pass_count": 25,
+      "pass_rate": 0.4464,
+      "pass_wilson_95ci": [
+        0.3239,
+        0.5759
+      ],
+      "apply_count": 48,
+      "cutoffs": 2,
+      "mean_gen": 18498.9,
+      "median_gen": 15564.0,
+      "max_gen": 65536,
+      "pass_mean_gen": 12039.1,
+      "micro_monitor_fired": 9,
+      "micro_false_alarms_on_pass": 5
+    },
+    "arm_b_v4_microloop": {
+      "pass_count": 25,
+      "pass_rate": 0.4464,
+      "pass_wilson_95ci": [
+        0.3239,
+        0.5759
+      ],
+      "apply_count": 47,
+      "cutoffs": 2,
+      "mean_gen": 15428.6,
+      "median_gen": 9332.5,
+      "max_gen": 65536,
+      "pass_mean_gen": 8787.4,
+      "micro_nudge_fired": 6,
+      "micro_false_alarms_on_pass": 3
+    },
+    "paired_delta_b_minus_a": {
+      "pass_diff": 0.0,
+      "pass_diff_95ci": [
+        -0.1429,
+        0.1429
+      ],
+      "discordant": {
+        "both_pass": 17,
+        "base_only": 8,
+        "v4_only": 8,
+        "both_fail": 23
+      },
+      "mcnemar_exact_p": 1.0,
+      "mean_gen_diff": -3070.3,
+      "mean_gen_diff_95ci": [
+        -6848.121,
+        703.0746
+      ],
+      "mean_gen_pct_change": -16.6,
+      "mean_gen_ratio": 0.834,
+      "mean_gen_ratio_95ci": [
+        0.6446,
+        1.039
+      ],
+      "median_gen_diff": -6231.5,
+      "median_gen_diff_95ci": [
+        -11811.7,
+        -223.0
+      ],
+      "wilcoxon_tokens_saved": {
+        "n_nonzero": 56,
+        "n_positive": 36,
+        "w_pos": 1053.0,
+        "w_neg": 543.0,
+        "z": 2.076,
+        "p_wilcoxon_approx": 0.037895986811189365,
+        "p_sign_exact": 0.04404654610215078
+      },
+      "gate1_hash_exact_count": 56
+    }
+  }
+}

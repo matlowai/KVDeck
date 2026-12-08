@@ -20,7 +20,7 @@ class KVLinkDaemonClient:
         daemon_bin: Optional[str] = None,
         model_path: Optional[str] = None,
         n_ctx: int = 131072,
-        writer_ctx: int = 32768,
+        writer_ctx: int = 65536,
         n_batch: int = 2048,
         gpu_id: Optional[int] = None,
     ) -> None:

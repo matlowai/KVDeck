@@ -347,7 +347,7 @@ static void emit_json(const json & j) {
 int main(int argc, char ** argv) {
     std::string model_path = "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf";
     int32_t reader_n_ctx   = 131072;
-    int32_t writer_n_ctx   = 32768;
+    int32_t writer_n_ctx   = 65536;
     int32_t n_batch        = 2048;
 
     for (int i = 1; i < argc; ++i) {
@@ -782,8 +782,19 @@ int main(int argc, char ** argv) {
             auto tail_toks = tokenize_text(vocab, binder_text, false, false);
             auto prompt_toks_only = tokenize_text(vocab, prompt_text, false, true);
             tail_toks.insert(tail_toks.end(), prompt_toks_only.begin(), prompt_toks_only.end());
-            if ((int32_t) (cursor + tail_toks.size() + 1024) >= reader_n_ctx) {
-                emit_json({{"ok", false}, {"error", "linked context + tail exceeds reader_n_ctx"}, {"linked", cursor}, {"tail", tail_toks.size()}});
+            const int64_t prompt_tokens = (int64_t) cursor + (int64_t) tail_toks.size();
+            const int64_t required_n_ctx = prompt_tokens + (int64_t) max_new + 16;
+            if (required_n_ctx > (int64_t) reader_n_ctx) {
+                emit_json({
+                    {"ok", false},
+                    {"error", "linked context + tail + max_new exceeds reader_n_ctx (fail-closed: never silently shrink max_new below 64k)"},
+                    {"linked", cursor},
+                    {"tail", tail_toks.size()},
+                    {"prompt_tokens", prompt_tokens},
+                    {"max_new", max_new},
+                    {"required_n_ctx", required_n_ctx},
+                    {"reader_n_ctx", reader_n_ctx}
+                });
                 continue;
             }
 
@@ -840,7 +851,7 @@ int main(int argc, char ** argv) {
             std::vector<uint64_t> hits(brick_ends.size(), 0);
             llama_kv_bricks_idx_trace_end(reader_ctx, hits.data(), hits.size());
 
-            const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) (cursor + tail_toks.size()) - 16));
+            const int32_t avail = max_new;
             std::vector<llama_token> gen_toks;
             double gen_ms = 0.0;
             int32_t lb_triggers = 0, lb_at_token = -1;
@@ -919,8 +930,17 @@ int main(int argc, char ** argv) {
             }
             if (res_repo_end > 0) free_resident_state();
             auto toks = tokenize_text(vocab, full_text, true);
-            if ((int32_t) toks.size() + 1024 >= reader_n_ctx) {
-                emit_json({{"ok", false}, {"error", "native prompt exceeds reader_n_ctx"}, {"tokens", toks.size()}});
+            const int64_t required_n_ctx = (int64_t) toks.size() + (int64_t) max_new + 16;
+            if (required_n_ctx > (int64_t) reader_n_ctx) {
+                emit_json({
+                    {"ok", false},
+                    {"error", "native prompt + max_new exceeds reader_n_ctx (fail-closed: never silently shrink max_new below 64k)"},
+                    {"tokens", toks.size()},
+                    {"prompt_tokens", toks.size()},
+                    {"max_new", max_new},
+                    {"required_n_ctx", required_n_ctx},
+                    {"reader_n_ctx", reader_n_ctx}
+                });
                 continue;
             }
             if (res_repo_end > 0) free_resident_state();
@@ -932,7 +952,7 @@ int main(int argc, char ** argv) {
                 continue;
             }
             const double pf_ms = ms_since(t0);
-            const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) toks.size() - 16));
+            const int32_t avail = max_new;
             std::vector<llama_token> gen_toks;
             double gen_ms = 0.0;
             const std::string raw = generate_toks(
@@ -1165,8 +1185,19 @@ int main(int argc, char ** argv) {
             auto tail_toks = tokenize_text(vocab, binder_text, false, false);
             auto prompt_toks_only = tokenize_text(vocab, prompt_text, false, true);
             tail_toks.insert(tail_toks.end(), prompt_toks_only.begin(), prompt_toks_only.end());
-            if ((int32_t) (res_repo_end + tail_toks.size() + 1024) >= reader_n_ctx) {
-                emit_json({{"ok", false}, {"error", "resident context + tail exceeds reader_n_ctx"}});
+            const int64_t prompt_tokens = (int64_t) res_repo_end + (int64_t) tail_toks.size();
+            const int64_t required_n_ctx = prompt_tokens + (int64_t) max_new + 16;
+            if (required_n_ctx > (int64_t) reader_n_ctx) {
+                emit_json({
+                    {"ok", false},
+                    {"error", "resident context + tail + max_new exceeds reader_n_ctx (fail-closed: never silently shrink max_new below 64k)"},
+                    {"repo_tokens", res_repo_end},
+                    {"tail", tail_toks.size()},
+                    {"prompt_tokens", prompt_tokens},
+                    {"max_new", max_new},
+                    {"required_n_ctx", required_n_ctx},
+                    {"reader_n_ctx", reader_n_ctx}
+                });
                 continue;
             }
             llama_kv_bricks_end_inplace_redecode(reader_ctx, res_repo_end, res_stale_from, res_end_s);
@@ -1195,7 +1226,7 @@ int main(int argc, char ** argv) {
             std::vector<uint64_t> hits(seg_ends.size(), 0);
             llama_kv_bricks_idx_trace_end(reader_ctx, hits.data(), hits.size());
 
-            const int32_t avail = std::max(64, std::min(max_new, reader_n_ctx - (int32_t) (res_repo_end + tail_toks.size()) - 16));
+            const int32_t avail = max_new;
             std::vector<llama_token> gen_toks;
             double gen_ms = 0.0;
             int32_t lb_triggers = 0, lb_at_token = -1;

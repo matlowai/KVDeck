@@ -739,6 +739,24 @@ def test_kvb3_idx_k_first_token_primer_hash_and_require_identity() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_daemon_fail_closed_reader_n_ctx_and_writer_ctx_64k() -> None:
+    """Verify #196 zero-truncation guard in kvlink_daemon.cpp & client.py:
+    - Never silently shrink avail below max_new (65536 hard floor).
+    - Fail closed when prompt_tokens + max_new + 16 > reader_n_ctx across all 3 generation ops.
+    - Default writer_ctx / writer_n_ctx >= 65536 so large 37k+ repo bricks never clip."""
+    import inspect
+    from kvlink.client import KVLinkDaemonClient
+
+    sig = inspect.signature(KVLinkDaemonClient.__init__)
+    assert int(sig.parameters["writer_ctx"].default) >= 65536
+
+    daemon_cpp = (ROOT / "backends" / "llama_cpp" / "daemon" / "kvlink_daemon.cpp").read_text(encoding="utf-8")
+    assert "int32_t writer_n_ctx   = 65536;" in daemon_cpp
+    assert daemon_cpp.count("required_n_ctx > (int64_t) reader_n_ctx") == 3
+    assert daemon_cpp.count("const int32_t avail = max_new;") == 3
+    assert "std::max(64, std::min(max_new" not in daemon_cpp
+
+
 def main() -> None:
     tests = [
         test_salsa_early_cutoff_and_stale_propagation,
@@ -753,6 +771,7 @@ def main() -> None:
         test_phase0_nvme_load_telemetry_in_compile_system,
         test_cli_library_and_kvb3_parity,
         test_kvb3_idx_k_first_token_primer_hash_and_require_identity,
+        test_daemon_fail_closed_reader_n_ctx_and_writer_ctx_64k,
     ]
     for fn in tests:
         fn()
