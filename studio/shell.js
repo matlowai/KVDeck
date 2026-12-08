@@ -1648,7 +1648,7 @@ async function mountSkin(skinManifest) {
   // Host-decided trust: external/iframe skins ALWAYS run sandboxed!
   if (skinManifest.trust_mode === "iframe") {
     const entry = `${skinManifest.base_url}/${skinManifest.iframe_entry || "index.html"}`;
-    mountedSkin = sdk.iframeHost.mountSandboxedSkin(hostEl, entry, skinManifest, { activeTabId });
+    mountedSkin = sdk.iframeHost.mountSandboxedSkin(hostEl, entry, skinManifest, { activeTabId, activeFilePath });
     return;
   }
 

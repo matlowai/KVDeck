@@ -919,6 +919,31 @@
 .scriv-index-card.tier-T0 { border-top-color: var(--t0); }
 .scriv-index-card.tier-T4 { border-top-color: var(--t4); }
 .scriv-index-card.spoiler-card { border-top-color: var(--danger); }
+.scriv-index-card.dep-violation {
+  border-color: var(--warn);
+  border-top-color: var(--warn);
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+
+.scriv-dep-warn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scriv-dep-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--warn);
+  background: var(--bg-panel);
+  color: var(--warn);
+  line-height: 1.35;
+}
 
 .scriv-card-watermark {
   position: absolute;

@@ -252,6 +252,17 @@ export function createStudioSDK() {
             auto_mount_hot: Boolean(opts.autoMountHot),
           },
         }),
+      split: ({ path, splitOffset, newPath = null, newTitle = null, expectedHash = null } = {}) =>
+        apiFetch("/api/studio/files/split", {
+          method: "POST",
+          body: {
+            path,
+            split_offset: splitOffset,
+            new_path: newPath,
+            new_title: newTitle,
+            expected_hash: expectedHash,
+          },
+        }),
     },
 
     comments: {
@@ -776,6 +787,10 @@ export function createStudioSDK() {
           if (!portTransferred) return;
           postToIframe({ type: "tab_changed", tabId: currentTabId });
         });
+        const unsubOpen = sdk.ui.onLocal("open_file", ({ path }) => {
+          if (!portTransferred || !path) return;
+          postToIframe({ type: "open_file", path });
+        });
 
         iframe.addEventListener("load", () => {
           if (unmounted || portTransferred) return;
@@ -787,6 +802,7 @@ export function createStudioSDK() {
                 manifest: safeManifest,
                 theme: getCurrentTheme(),
                 activeTabId: currentTabId,
+                activeFilePath: opts.activeFilePath || null,
                 state: sanitizeStateForIframe(state),
               },
               "*",
@@ -812,6 +828,7 @@ export function createStudioSDK() {
             unsubState();
             unsubTheme();
             unsubTab();
+            unsubOpen();
             sdk.webmcp.clearSkinTools(manifest.id);
             port.onmessage = null;
             try {

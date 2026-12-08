@@ -1,0 +1,25 @@
+{
+  "id": "chronicler_craft",
+  "name": "Chronicler Craft [Sandbox]",
+  "version": "0.1.0",
+  "runtime": "iframe",
+  "isolation": "iframe",
+  "trust_mode": "iframe",
+  "iframe_entry": "index.html",
+  "description": "Sandboxed iframe microfrontend for Story Intelligence & Craft: Linguistic Focus (dialogue, adverbs, passive/weak prose, long sentences), Word Frequency Concordance & 6-word Shingle Repetition Radar, and 3-Tier Writing Targets with Overrun Trimming & Deadline Auto-Pacer.",
+  "webmcp_namespace": "craft",
+  "recommended_lens": "book_manuscript",
+  "tabs": [
+    { "id": "focus", "label": "Linguistic Focus", "icon": "🔍" },
+    { "id": "radar", "label": "Concordance & Radar", "icon": "🔁" },
+    { "id": "targets", "label": "Targets & Pacer", "icon": "🎯" }
+  ],
+  "slots": {
+    "sidebar": "Chronicler Craft [Sandbox]",
+    "workbench_tabs": [
+      { "id": "focus", "label": "Linguistic Focus", "icon": "🔍" },
+      { "id": "radar", "label": "Concordance & Radar", "icon": "🔁" },
+      { "id": "targets", "label": "Targets & Pacer", "icon": "🎯" }
+    ]
+  }
+}

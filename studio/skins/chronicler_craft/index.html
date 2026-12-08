@@ -1,0 +1,1685 @@
+<!doctype html>
+<html lang="en" data-theme="sage-light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:;" />
+  <title>Chronicler Craft [Sandbox] — KVLink Studio</title>
+  <style>
+    :root,
+    [data-theme="sage-light"] {
+      color-scheme: light;
+      --bg: #eef5f0;
+      --bg-elev: #ffffff;
+      --bg-panel: #e4efe8;
+      --bg-hover: #dae9df;
+      --border: #cfe0d6;
+      --border-strong: #a4c2b2;
+      --text: #0f231c;
+      --text-dim: #264037;
+      --text-muted: #4b685e;
+      --accent: #1d7a5c;
+      --accent-soft: rgba(29, 122, 92, 0.13);
+      --accent-contrast: #ffffff;
+      --t0: #6d4ec7;
+      --t1: #1d6f8a;
+      --t2: #157a55;
+      --t3: #b06c14;
+      --t4: #4f5fc7;
+      --danger: #b53d38;
+      --warn: #b06c14;
+      --btn-accent-bg: rgba(29, 122, 92, 0.14);
+      --btn-accent-border: rgba(29, 122, 92, 0.45);
+      --btn-accent-ink: #12543e;
+      --btn-emerald-bg: rgba(21, 122, 85, 0.14);
+      --btn-emerald-border: rgba(21, 122, 85, 0.45);
+      --btn-emerald-ink: #0f563c;
+      --btn-warn-bg: rgba(176, 108, 20, 0.13);
+      --btn-warn-border: rgba(176, 108, 20, 0.44);
+      --btn-warn-ink: #7d4a08;
+      --btn-danger-bg: rgba(181, 61, 56, 0.12);
+      --btn-danger-border: rgba(181, 61, 56, 0.42);
+      --btn-danger-ink: #8f2622;
+      --shield-bg: rgba(29, 122, 92, 0.12);
+      --shield-border: rgba(29, 122, 92, 0.42);
+      --shield-ink: #12543e;
+      --hl-dialogue-bg: rgba(29, 122, 92, 0.15);
+      --hl-dialogue-border: rgba(29, 122, 92, 0.42);
+      --hl-adverb-bg: rgba(109, 78, 199, 0.15);
+      --hl-adverb-border: rgba(109, 78, 199, 0.45);
+      --hl-weak-bg: rgba(176, 108, 20, 0.17);
+      --hl-weak-border: rgba(176, 108, 20, 0.50);
+      --hl-long-bg: rgba(181, 61, 56, 0.13);
+      --hl-long-border: rgba(181, 61, 56, 0.42);
+      --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-serif: "Charter", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+      --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --fade-opacity: 0.30;
+    }
+
+    [data-theme="evergreen-dark"] {
+      color-scheme: dark;
+      --bg: #0b1411;
+      --bg-elev: #111e19;
+      --bg-panel: #172822;
+      --bg-hover: #1d322a;
+      --border: #233a32;
+      --border-strong: #2f4d43;
+      --text: #ebf5f0;
+      --text-dim: #c5dad1;
+      --text-muted: #8aa89c;
+      --accent: #6ee0b4;
+      --accent-soft: rgba(110, 224, 180, 0.14);
+      --accent-contrast: #062118;
+      --t0: #c4b5fd;
+      --t1: #5eead4;
+      --t2: #6ee0b4;
+      --t3: #fbbf24;
+      --t4: #a5b4fc;
+      --danger: #f87171;
+      --warn: #f59e0b;
+      --btn-accent-bg: rgba(110, 224, 180, 0.16);
+      --btn-accent-border: rgba(110, 224, 180, 0.45);
+      --btn-accent-ink: #c7f9e5;
+      --btn-emerald-bg: rgba(52, 211, 153, 0.16);
+      --btn-emerald-border: rgba(52, 211, 153, 0.45);
+      --btn-emerald-ink: #a7f3d0;
+      --btn-warn-bg: rgba(245, 158, 11, 0.16);
+      --btn-warn-border: rgba(245, 158, 11, 0.45);
+      --btn-warn-ink: #fde68a;
+      --btn-danger-bg: rgba(248, 113, 113, 0.15);
+      --btn-danger-border: rgba(248, 113, 113, 0.45);
+      --btn-danger-ink: #fecaca;
+      --shield-bg: rgba(110, 224, 180, 0.14);
+      --shield-border: rgba(110, 224, 180, 0.45);
+      --shield-ink: #c7f9e5;
+      --hl-dialogue-bg: rgba(110, 224, 180, 0.18);
+      --hl-dialogue-border: rgba(110, 224, 180, 0.50);
+      --hl-adverb-bg: rgba(196, 181, 253, 0.20);
+      --hl-adverb-border: rgba(196, 181, 253, 0.50);
+      --hl-weak-bg: rgba(245, 158, 11, 0.22);
+      --hl-weak-border: rgba(245, 158, 11, 0.55);
+      --hl-long-bg: rgba(248, 113, 113, 0.20);
+      --hl-long-border: rgba(248, 113, 113, 0.50);
+    }
+
+    [data-theme="midnight"] {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --bg-elev: #111622;
+      --bg-panel: #151b28;
+      --bg-hover: #1c2436;
+      --border: #242e42;
+      --border-strong: #33415c;
+      --text: #e6edf7;
+      --text-dim: #a9b8cf;
+      --text-muted: #7b8da8;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --accent-contrast: #061826;
+      --t0: #a78bfa;
+      --t1: #38bdf8;
+      --t2: #34d399;
+      --t3: #fbbf24;
+      --t4: #818cf8;
+      --danger: #f87171;
+      --warn: #f59e0b;
+      --btn-accent-bg: rgba(56, 189, 248, 0.18);
+      --btn-accent-border: rgba(56, 189, 248, 0.45);
+      --btn-accent-ink: #bae6fd;
+      --btn-emerald-bg: rgba(52, 211, 153, 0.16);
+      --btn-emerald-border: rgba(52, 211, 153, 0.45);
+      --btn-emerald-ink: #a7f3d0;
+      --btn-warn-bg: rgba(245, 158, 11, 0.16);
+      --btn-warn-border: rgba(245, 158, 11, 0.45);
+      --btn-warn-ink: #fde68a;
+      --btn-danger-bg: rgba(248, 113, 113, 0.15);
+      --btn-danger-border: rgba(248, 113, 113, 0.45);
+      --btn-danger-ink: #fecaca;
+      --shield-bg: rgba(56, 189, 248, 0.14);
+      --shield-border: rgba(56, 189, 248, 0.45);
+      --shield-ink: #bae6fd;
+      --hl-dialogue-bg: rgba(56, 189, 248, 0.18);
+      --hl-dialogue-border: rgba(56, 189, 248, 0.50);
+      --hl-adverb-bg: rgba(167, 139, 250, 0.22);
+      --hl-adverb-border: rgba(167, 139, 250, 0.52);
+      --hl-weak-bg: rgba(245, 158, 11, 0.22);
+      --hl-weak-border: rgba(245, 158, 11, 0.55);
+      --hl-long-bg: rgba(248, 113, 113, 0.20);
+      --hl-long-border: rgba(248, 113, 113, 0.50);
+    }
+
+    [data-theme="manila"] {
+      color-scheme: light;
+      --bg: #f5efe4;
+      --bg-elev: #fffdf7;
+      --bg-panel: #ede4d3;
+      --bg-hover: #e5dac5;
+      --border: #dfd2bc;
+      --border-strong: #c6b69a;
+      --text: #1c1712;
+      --text-dim: #3d3328;
+      --text-muted: #6e6153;
+      --accent: #b45309;
+      --accent-soft: rgba(180, 83, 9, 0.12);
+      --accent-contrast: #fffdf7;
+      --t0: #6d4ec7;
+      --t1: #1d6f8a;
+      --t2: #157a55;
+      --t3: #b45309;
+      --t4: #4f5fc7;
+      --danger: #b53d38;
+      --warn: #b45309;
+      --btn-accent-bg: rgba(180, 83, 9, 0.13);
+      --btn-accent-border: rgba(180, 83, 9, 0.45);
+      --btn-accent-ink: #853b05;
+      --btn-emerald-bg: rgba(21, 122, 85, 0.13);
+      --btn-emerald-border: rgba(21, 122, 85, 0.42);
+      --btn-emerald-ink: #0f563c;
+      --btn-warn-bg: rgba(180, 83, 9, 0.14);
+      --btn-warn-border: rgba(180, 83, 9, 0.45);
+      --btn-warn-ink: #853b05;
+      --btn-danger-bg: rgba(181, 61, 56, 0.12);
+      --btn-danger-border: rgba(181, 61, 56, 0.42);
+      --btn-danger-ink: #8f2622;
+      --shield-bg: rgba(180, 83, 9, 0.12);
+      --shield-border: rgba(180, 83, 9, 0.42);
+      --shield-ink: #853b05;
+      --hl-dialogue-bg: rgba(21, 122, 85, 0.15);
+      --hl-dialogue-border: rgba(21, 122, 85, 0.42);
+      --hl-adverb-bg: rgba(109, 78, 199, 0.15);
+      --hl-adverb-border: rgba(109, 78, 199, 0.45);
+      --hl-weak-bg: rgba(180, 83, 9, 0.16);
+      --hl-weak-border: rgba(180, 83, 9, 0.48);
+      --hl-long-bg: rgba(181, 61, 56, 0.14);
+      --hl-long-border: rgba(181, 61, 56, 0.42);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.45;
+      overflow: hidden;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 12px;
+      background: var(--bg-elev);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .header-left, .header-right, .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .shield-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--shield-bg);
+      border: 1px solid var(--shield-border);
+      color: var(--shield-ink);
+      white-space: nowrap;
+    }
+
+    .stat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-dim);
+      white-space: nowrap;
+    }
+    .stat-pill.warn {
+      background: var(--btn-warn-bg);
+      border-color: var(--btn-warn-border);
+      color: var(--btn-warn-ink);
+      font-weight: 600;
+    }
+    .stat-pill.emerald {
+      background: var(--btn-emerald-bg);
+      border-color: var(--btn-emerald-border);
+      color: var(--btn-emerald-ink);
+      font-weight: 600;
+    }
+    .stat-pill.danger {
+      background: var(--btn-danger-bg);
+      border-color: var(--btn-danger-border);
+      color: var(--btn-danger-ink);
+      font-weight: 600;
+    }
+
+    .btn {
+      background: var(--bg-panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    .btn.active, .btn-accent {
+      background: var(--btn-accent-bg);
+      border-color: var(--btn-accent-border);
+      color: var(--btn-accent-ink);
+      font-weight: 600;
+    }
+    .btn-warn {
+      background: var(--btn-warn-bg);
+      border-color: var(--btn-warn-border);
+      color: var(--btn-warn-ink);
+      font-weight: 600;
+    }
+    .btn-xs { padding: 2px 7px; font-size: 10.5px; }
+
+    .input, .select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .input:focus, .select:focus { border-color: var(--accent); }
+    .input-num {
+      width: 84px;
+      font-family: var(--font-mono);
+      text-align: right;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .view-panel {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .view-panel.active { display: flex; }
+
+    .scroll-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 16px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Tab 1: Linguistic Focus */
+    .focus-stage {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 20px 18px 40px;
+      display: flex;
+      justify-content: center;
+      background: var(--bg);
+    }
+
+    .focus-page {
+      width: 100%;
+      max-width: 740px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 26px 34px 36px;
+      font-family: var(--font-serif);
+      font-size: 16px;
+      line-height: 1.82;
+      color: var(--text);
+      height: fit-content;
+    }
+
+    .focus-page h1, .focus-page h2, .focus-page h3 {
+      margin: 14px 0 10px;
+      line-height: 1.3;
+      color: var(--text);
+    }
+    .focus-page h1 { font-size: 1.6em; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    .focus-page h2 { font-size: 1.25em; color: var(--accent); }
+    .focus-page p { margin: 0 0 1em; }
+
+    .dim-span {
+      opacity: var(--fade-opacity);
+      transition: opacity 0.14s ease;
+    }
+    .hl-dialogue {
+      background: var(--hl-dialogue-bg);
+      border-bottom: 1.5px solid var(--hl-dialogue-border);
+      border-radius: 3px;
+      padding: 0 2px;
+      opacity: 1;
+    }
+    .hl-adverb {
+      background: var(--hl-adverb-bg);
+      border-bottom: 1.5px solid var(--hl-adverb-border);
+      border-radius: 3px;
+      padding: 0 2px;
+      font-weight: 600;
+      opacity: 1;
+    }
+    .hl-weak {
+      background: var(--hl-weak-bg);
+      border-bottom: 1.5px solid var(--hl-weak-border);
+      border-radius: 3px;
+      padding: 0 2px;
+      font-weight: 600;
+      opacity: 1;
+    }
+    .hl-long {
+      background: var(--hl-long-bg);
+      border-bottom: 1.5px solid var(--hl-long-border);
+      border-radius: 3px;
+      padding: 1px 3px;
+      opacity: 1;
+    }
+    .long-tag {
+      display: inline-block;
+      margin-left: 4px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--btn-danger-ink);
+      background: var(--btn-danger-bg);
+      border: 1px solid var(--btn-danger-border);
+      border-radius: 4px;
+      padding: 0 4px;
+      vertical-align: middle;
+    }
+
+    .fade-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+    }
+    .fade-control input[type="range"] {
+      width: 82px;
+      accent-color: var(--accent);
+    }
+
+    /* Tab 2: Concordance & Radar */
+    .radar-grid {
+      display: grid;
+      grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.35fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 780px) {
+      .radar-grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .card-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      font-weight: 700;
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    .card-body {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+    th {
+      text-align: left;
+      padding: 6px 9px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    td {
+      padding: 6px 9px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-dim);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: var(--bg-hover); }
+    .td-num, .th-num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+    .freq-bar-wrap {
+      width: 100%;
+      min-width: 72px;
+      height: 7px;
+      background: var(--bg-panel);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .freq-bar-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+    }
+
+    .overlap-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+    }
+    .overlap-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warn);
+      border-radius: 6px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .overlap-phrase {
+      font-family: var(--font-serif);
+      font-size: 13.5px;
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .overlap-badges {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    /* Tab 3: Targets & Pacer */
+    .targets-top-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 14px;
+    }
+
+    .metric-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .metric-big {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .metric-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .prog-track {
+      width: 100%;
+      height: 10px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .prog-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.16s ease, background 0.16s ease;
+    }
+    .prog-fill.complete { background: var(--t2); }
+    .prog-fill.overrun { background: var(--warn); }
+    .prog-fill.danger { background: var(--danger); }
+
+    .days-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .day-pill {
+      width: 26px;
+      height: 24px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .day-pill.active {
+      background: var(--btn-accent-bg);
+      border-color: var(--btn-accent-border);
+      color: var(--btn-accent-ink);
+    }
+
+    .field-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--text-dim);
+    }
+
+    .empty-state {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-left">
+        <span class="shield-badge">🛡️ Sandboxed Iframe · connect-src 'none'</span>
+        <span class="stat-pill" id="stat-workspace">0 scenes · 0 words</span>
+        <span class="stat-pill" id="stat-status">Connecting…</span>
+      </div>
+      <div class="header-right">
+        <select class="select" id="scene-picker" aria-label="Select manuscript scene" style="max-width:250px;">
+          <option value="">Scanning Markdown scenes…</option>
+        </select>
+        <button class="btn btn-xs" id="btn-rescan" title="Rescan guardrail-filtered Markdown scenes">↻ Rescan</button>
+      </div>
+    </header>
+
+    <!-- Tab 1: Linguistic Focus -->
+    <section class="view-panel active" id="panel-focus">
+      <div class="toolbar">
+        <div class="toolbar-group" role="group" aria-label="Linguistic Focus Mode">
+          <button class="btn btn-xs active" data-focus-mode="normal">Normal</button>
+          <button class="btn btn-xs" data-focus-mode="dialogue">💬 Dialogue</button>
+          <button class="btn btn-xs" data-focus-mode="adverbs">✨ Adverbs (-ly)</button>
+          <button class="btn btn-xs" data-focus-mode="weak">⚠️ Weak / Passive</button>
+          <button class="btn btn-xs" data-focus-mode="long">📏 Long Sentences (&gt;28w)</button>
+        </div>
+        <div class="toolbar-group">
+          <label class="fade-control" for="focus-fade">
+            Fade
+            <input type="range" id="focus-fade" min="0.15" max="0.75" step="0.05" value="0.30" />
+            <span id="focus-fade-val">0.30</span>
+          </label>
+          <span class="stat-pill" id="focus-summary-pill">0 dialogue · 0 adverbs · 0 passive · 0 long</span>
+        </div>
+      </div>
+      <div class="focus-stage">
+        <article class="focus-page" id="focus-canvas">
+          <div class="empty-state">Select a Markdown scene above to inspect dialogue, adverbs, weak/passive phrasing, and sentence rhythm.</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Tab 2: Concordance & Repetition Radar -->
+    <section class="view-panel" id="panel-radar">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <select class="select" id="radar-scope" aria-label="Concordance scope">
+            <option value="all">All Manuscript Scenes</option>
+            <option value="active">Active Scene Only</option>
+          </select>
+          <input class="input" id="radar-stopwords" style="width:270px;" placeholder="Extra ignored words (comma-separated)…" />
+          <button class="btn btn-xs" id="radar-recompute">↻ Update</button>
+        </div>
+        <div class="toolbar-group">
+          <span class="stat-pill" id="radar-summary-pill">0 unique words · 0 repeated phrases</span>
+        </div>
+      </div>
+      <div class="scroll-body">
+        <div class="radar-grid">
+          <div class="card">
+            <div class="card-hdr">
+              <span>📊 Word Frequency Concordance (Top 40)</span>
+              <span class="stat-pill" id="conc-total-pill">0 words</span>
+            </div>
+            <div style="overflow:auto;max-height:360px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="th-num">#</th>
+                    <th>Word</th>
+                    <th class="th-num">Count</th>
+                    <th class="th-num">%</th>
+                    <th>Distribution</th>
+                  </tr>
+                </thead>
+                <tbody id="conc-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hdr">
+              <span>🔁 Matching-Text Repetition Radar (6-Word Shingles)</span>
+              <span class="stat-pill" id="overlap-count-pill">0 hits</span>
+            </div>
+            <div class="overlap-list" id="overlap-host">
+              <div class="empty-state">Scanning manuscript shingles for repeated phrases…</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Targets & Deadline Auto-Pacer -->
+    <section class="view-panel" id="panel-targets">
+      <div class="scroll-body">
+        <div class="targets-top-grid">
+          <!-- Draft Target & Deadline Auto-Pacer -->
+          <div class="card">
+            <div class="card-hdr">
+              <span>📖 Draft Target &amp; Deadline Auto-Pacer</span>
+              <span class="stat-pill emerald" id="pacer-daily-pill">0 words/day</span>
+            </div>
+            <div class="card-body">
+              <div class="metric-row">
+                <span class="metric-big" id="draft-words-big">0 / 50,000 w</span>
+                <span class="metric-sub" id="draft-pct-sub">0.0%</span>
+              </div>
+              <div class="prog-track">
+                <div class="prog-fill" id="draft-prog-fill" style="width:0%;"></div>
+              </div>
+              <div class="field-row">
+                <label for="draft-goal-input">Draft Goal:</label>
+                <input class="input input-num" id="draft-goal-input" type="number" min="100" step="500" value="50000" />
+                <label for="draft-deadline-input">Deadline:</label>
+                <input class="input" id="draft-deadline-input" type="date" />
+              </div>
+              <div class="field-row">
+                <span>Writing Days:</span>
+                <div class="days-row" id="pacer-days"></div>
+              </div>
+              <div class="metric-sub" id="pacer-breakdown">Select writing days and deadline to calculate exact daily pace.</div>
+            </div>
+          </div>
+
+          <!-- Session Target & Overrun Trimming -->
+          <div class="card">
+            <div class="card-hdr">
+              <span>⚡ Session Target &amp; Overrun Trimming</span>
+              <button class="btn btn-xs" id="btn-reset-baseline" title="Reset session baseline to current workspace word count">↺ Reset Baseline</button>
+            </div>
+            <div class="card-body">
+              <div class="metric-row">
+                <span class="metric-big" id="session-delta-big">+0 w</span>
+                <span class="stat-pill" id="session-state-pill">Baseline: 0w</span>
+              </div>
+              <div class="prog-track">
+                <div class="prog-fill" id="session-prog-fill" style="width:0%;"></div>
+              </div>
+              <div class="field-row">
+                <label for="session-goal-input">Session Target:</label>
+                <input class="input input-num" id="session-goal-input" type="number" min="50" step="50" value="750" />
+                <button class="btn btn-xs" id="btn-overrun-toggle" title="Highlight warning state when word count exceeds ceiling">✂ Overrun Trimming: Off</button>
+              </div>
+              <div class="metric-sub" id="session-note">Tracks net words added or trimmed since this Craft session opened.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Per-Scene Document Goals Table -->
+        <div class="card">
+          <div class="card-hdr">
+            <span>📄 Per-Scene Document Goals</span>
+            <span class="stat-pill" id="scene-goals-pill">0 scenes</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Scene</th>
+                  <th class="th-num">Words</th>
+                  <th class="th-num">Goal</th>
+                  <th style="min-width:130px;">Progress</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="scene-goals-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "manila"]);
+      const VALID_TABS = new Set(["focus", "radar", "targets"]);
+      const MD_EXTS = new Set([".md", ".markdown", ".mdx", ".txt"]);
+      const DEFAULT_STOPWORDS = new Set([
+        "the","and","that","have","for","not","with","you","this","but","his","from","they","she","her",
+        "was","were","are","had","has","been","will","would","could","should","their","there","what","when",
+        "where","which","while","into","about","than","then","them","these","those","your","ours","into",
+        "over","under","after","before","again","back","down","just","like","more","most","only","other",
+        "some","such","very","also","still","even","here","much","many","well","through","between","both",
+        "each","because","being","does","did","doing","him","its","itself","ourselves","myself","himself",
+        "herself","themselves","said","says","upon","onto","off","out","all","any","can","may","might",
+        "must","shall","too","now","one","two","three","how","who","whom","whose","why","our","youre"
+      ]);
+      const NON_ADVERB_LY = new Set([
+        "only","early","family","reply","supply","fly","ally","belly","jelly","lily","holy","daily",
+        "friendly","lonely","lovely","elderly","silly","ugly","likely","unlikely","chilly","hilly","oily",
+        "curly","burly","italy","july","emily","rely","apply","comply","imply","multiply","rally","tally",
+        "bully","folly","gully","holly","jolly","molly","polly","sally","trolley","valley","volley","alley",
+        "galley","pulley","barley","parsley","medley","motley","parley","assembly","anomaly","monopoly",
+        "butterfly","dragonfly","firefly","monthly","weekly","yearly","nightly","hourly","deadly","costly",
+        "ghostly","ghastly","kingly","knightly","lively","manly","motherly","fatherly","brotherly","sisterly",
+        "orderly","disorderly","scholarly","timely","untimely","worldly","unruly","wily","sly","ply","shyly"
+      ]);
+      const WEAK_PASSIVE_RE = /\b(?:(?:am|is|are|was|were|be|been|being)\s+(?:not\s+)?(?:[a-z]+ly\s+)?(?:[a-z]{3,}ed|built|bought|caught|chosen|done|drawn|driven|eaten|fallen|felt|found|forgotten|forgiven|frozen|given|gone|grown|heard|held|hidden|hit|hurt|kept|known|laid|led|left|lent|lost|made|meant|met|paid|put|read|ridden|risen|run|said|seen|sent|set|shaken|shown|shut|sung|sunk|sat|slept|spoken|spent|stood|stolen|struck|sworn|swept|swum|taken|taught|torn|told|thought|thrown|understood|woken|worn|won|written)|began to|started to|tried to|managed to|very|really|just|actually|basically|literally|suddenly|somewhat|rather|quite|seems|seemed)\b/gi;
+      const DAY_LABELS = ["M", "T", "W", "T", "F", "S", "S"]; // JS weekday index mapped: Mon=1..Sat=6, Sun=0
+      const DAY_JS_MAP = [1, 2, 3, 4, 5, 6, 0];
+
+      let hostPort = null;
+      let rpcSeq = 1;
+      const pendingRpc = new Map();
+
+      let activeTab = "focus";
+      let studioState = null;
+      let preferredFilePath = null;
+      let docs = []; // { path, name, title, raw, body, words }
+      let selectedScenePath = "";
+
+      // Tab 1 state
+      let focusMode = "normal";
+      let focusFade = 0.30;
+
+      // Tab 2 state
+      let radarScope = "all";
+      let customStopwordsRaw = "";
+
+      // Tab 3 state
+      let draftGoal = 50000;
+      let deadlineIso = defaultDeadlineIso(30);
+      let activeWritingDays = new Set([1, 2, 3, 4, 5]); // Mon-Fri
+      let sessionBaselineWords = null;
+      let sessionGoal = 750;
+      let overrunTrimmingMode = false;
+      const sceneGoals = new Map(); // path -> number
+
+      const $ = (id) => document.getElementById(id);
+
+      function defaultDeadlineIso(daysAhead) {
+        const d = new Date();
+        d.setDate(d.getDate() + daysAhead);
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        const dd = String(d.getDate()).padStart(2, "0");
+        return `${yyyy}-${mm}-${dd}`;
+      }
+
+      function esc(s) {
+        return String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function applyTheme(theme) {
+        document.documentElement.dataset.theme = VALID_THEMES.has(theme) ? theme : "sage-light";
+      }
+
+      function setActiveTab(tabId) {
+        activeTab = VALID_TABS.has(tabId) ? tabId : "focus";
+        for (const t of VALID_TABS) {
+          $(`panel-${t}`)?.classList.toggle("active", activeTab === t);
+        }
+        if (activeTab === "focus") renderFocusView();
+        else if (activeTab === "radar") renderRadarView();
+        else if (activeTab === "targets") renderTargetsView();
+      }
+
+      function rpc(method, params = {}) {
+        return new Promise((resolve, reject) => {
+          if (!hostPort) {
+            reject(new Error("Host MessageChannel not connected"));
+            return;
+          }
+          const id = `craft_${rpcSeq++}`;
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error(`RPC '${method}' timed out`));
+          }, 12000);
+          pendingRpc.set(id, { resolve, reject, timer });
+          hostPort.postMessage({ type: "rpc_request", id, method, params });
+        });
+      }
+
+      function stripFrontmatter(raw) {
+        const src = String(raw || "");
+        if (!src.startsWith("---")) return src;
+        const lines = src.split("\n");
+        if (!lines.length || lines[0].trim() !== "---") return src;
+        for (let i = 1; i < lines.length; i++) {
+          const t = lines[i].trim();
+          if (t === "---" || t === "...") {
+            return lines.slice(i + 1).join("\n");
+          }
+        }
+        return src;
+      }
+
+      function countWords(txt) {
+        const m = String(txt || "").match(/\b[\w'’-]+\b/g);
+        return m ? m.length : 0;
+      }
+
+      function extractTitle(body, fallbackName) {
+        for (const ln of String(body || "").split("\n")) {
+          const m = ln.trim().match(/^#{1,6}\s+(.+)$/);
+          if (m) return m[1].trim();
+        }
+        return String(fallbackName || "Untitled").replace(/\.[^.]+$/, "");
+      }
+
+      function isMdPath(p) {
+        const idx = String(p || "").lastIndexOf(".");
+        if (idx < 0) return false;
+        return MD_EXTS.has(String(p).slice(idx).toLowerCase());
+      }
+
+      function pickInitialScene() {
+        if (selectedScenePath && docs.some((d) => d.path === selectedScenePath)) {
+          return selectedScenePath;
+        }
+        if (preferredFilePath && docs.some((d) => d.path === preferredFilePath)) {
+          return preferredFilePath;
+        }
+        const hot = (studioState?.activeBricks || []).find((b) => b.tier === "T2" && b.file && isMdPath(b.file));
+        if (hot && docs.some((d) => d.path === hot.file)) {
+          return hot.file;
+        }
+        return docs[0]?.path || "";
+      }
+
+      async function rescanWorkspace() {
+        $("stat-status").textContent = "Scanning…";
+        try {
+          const listing = await rpc("files.list", { prefix: "" });
+          const files = (listing?.files || []).filter((f) => MD_EXTS.has(String(f.ext || "").toLowerCase()));
+          files.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+
+          const nextDocs = [];
+          const BATCH = 10;
+          for (let i = 0; i < files.length; i += BATCH) {
+            const slice = files.slice(i, i + BATCH);
+            const loaded = await Promise.all(
+              slice.map(async (f) => {
+                try {
+                  const res = await rpc("files.read", { path: f.path });
+                  const raw = String(res?.content || "");
+                  const body = stripFrontmatter(raw);
+                  return {
+                    path: f.path,
+                    name: f.name || f.path.split("/").pop(),
+                    title: extractTitle(body, f.name || f.path.split("/").pop()),
+                    raw,
+                    body,
+                    words: countWords(body),
+                  };
+                } catch {
+                  return null;
+                }
+              })
+            );
+            for (const item of loaded) {
+              if (item) nextDocs.push(item);
+            }
+          }
+
+          docs = nextDocs;
+          const totalWords = docs.reduce((acc, d) => acc + d.words, 0);
+          if (sessionBaselineWords === null) {
+            sessionBaselineWords = totalWords;
+          }
+          selectedScenePath = pickInitialScene();
+          $("stat-workspace").textContent = `${docs.length} scene${docs.length === 1 ? "" : "s"} · ${totalWords.toLocaleString()} words`;
+          $("stat-status").textContent = "Ready";
+          renderScenePicker();
+          renderFocusView();
+          renderRadarView();
+          renderTargetsView();
+        } catch (err) {
+          $("stat-status").textContent = `Scan error: ${err.message}`;
+        }
+      }
+
+      function renderScenePicker() {
+        const sel = $("scene-picker");
+        if (!docs.length) {
+          sel.innerHTML = `<option value="">No Markdown scenes found</option>`;
+          return;
+        }
+        sel.innerHTML = docs
+          .map(
+            (d) =>
+              `<option value="${esc(d.path)}" ${d.path === selectedScenePath ? "selected" : ""}>${esc(d.title)} (${d.words.toLocaleString()}w) — ${esc(d.path)}</option>`
+          )
+          .join("");
+      }
+
+      // ---------------------------------------------------------------------
+      // Tab 1: Linguistic Focus
+      // ---------------------------------------------------------------------
+
+      function analyzeSceneLinguistics(body) {
+        let dialogueCount = 0;
+        let adverbCount = 0;
+        let weakCount = 0;
+        let longSentenceCount = 0;
+
+        const dialogueRe = /(?:"[^"\n]+"|“[^”\n]+”)/g;
+        const adverbRe = /\b([A-Za-z]{3,}ly)\b/g;
+
+        const paragraphs = String(body || "").split(/\n\s*\n/);
+        for (const para of paragraphs) {
+          const t = para.trim();
+          if (!t || /^#{1,6}\s/.test(t) || /^[-*_]{3,}$/.test(t)) continue;
+          const dm = t.match(dialogueRe);
+          if (dm) dialogueCount += dm.length;
+          let am;
+          adverbRe.lastIndex = 0;
+          while ((am = adverbRe.exec(t)) !== null) {
+            if (!NON_ADVERB_LY.has(am[1].toLowerCase())) adverbCount += 1;
+          }
+          WEAK_PASSIVE_RE.lastIndex = 0;
+          const wm = t.match(WEAK_PASSIVE_RE);
+          if (wm) weakCount += wm.length;
+          const sentences = t.split(/(?<=[.!?]["”']?)\s+/);
+          for (const s of sentences) {
+            if (countWords(s) > 28) longSentenceCount += 1;
+          }
+        }
+        return { dialogueCount, adverbCount, weakCount, longSentenceCount };
+      }
+
+      function highlightTextWithRegex(text, re, hlClass, predicate = null) {
+        let out = "";
+        let last = 0;
+        let m;
+        re.lastIndex = 0;
+        while ((m = re.exec(text)) !== null) {
+          if (predicate && !predicate(m[0])) continue;
+          if (m.index > last) {
+            out += `<span class="dim-span">${esc(text.slice(last, m.index))}</span>`;
+          }
+          out += `<span class="${hlClass}">${esc(m[0])}</span>`;
+          last = m.index + m[0].length;
+        }
+        if (last < text.length) {
+          out += `<span class="dim-span">${esc(text.slice(last))}</span>`;
+        }
+        return out || `<span class="dim-span">${esc(text)}</span>`;
+      }
+
+      function formatFocusParagraph(text) {
+        if (focusMode === "normal") {
+          return esc(text);
+        }
+        if (focusMode === "dialogue") {
+          return highlightTextWithRegex(text, /(?:"[^"\n]+"|“[^”\n]+”)/g, "hl-dialogue");
+        }
+        if (focusMode === "adverbs") {
+          return highlightTextWithRegex(
+            text,
+            /\b([A-Za-z]{3,}ly)\b/g,
+            "hl-adverb",
+            (word) => !NON_ADVERB_LY.has(word.toLowerCase())
+          );
+        }
+        if (focusMode === "weak") {
+          return highlightTextWithRegex(text, WEAK_PASSIVE_RE, "hl-weak");
+        }
+        if (focusMode === "long") {
+          const sentences = text.split(/(?<=[.!?]["”']?)\s+/);
+          return sentences
+            .map((s) => {
+              const wc = countWords(s);
+              if (wc > 28) {
+                return `<span class="hl-long">${esc(s)}<span class="long-tag">${wc}w</span></span>`;
+              }
+              return `<span class="dim-span">${esc(s)}</span>`;
+            })
+            .join(" ");
+        }
+        return esc(text);
+      }
+
+      function renderFocusView() {
+        document.documentElement.style.setProperty("--fade-opacity", String(focusFade));
+        $("focus-fade-val").textContent = focusFade.toFixed(2);
+        document.querySelectorAll("[data-focus-mode]").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.focusMode === focusMode);
+        });
+
+        const canvas = $("focus-canvas");
+        const doc = docs.find((d) => d.path === selectedScenePath);
+        if (!doc) {
+          $("focus-summary-pill").textContent = "0 dialogue · 0 adverbs · 0 passive · 0 long";
+          canvas.innerHTML = `<div class="empty-state">No Markdown scene selected. Add a <code>.md</code> file or click ↻ Rescan.</div>`;
+          return;
+        }
+
+        const stats = analyzeSceneLinguistics(doc.body);
+        $("focus-summary-pill").textContent =
+          `${stats.dialogueCount} dialogue spans · ${stats.adverbCount} adverbs · ${stats.weakCount} passive/weak · ${stats.longSentenceCount} long sentences`;
+
+        const blocks = String(doc.body || "").split(/\n\s*\n/).filter((b) => b.trim());
+        if (!blocks.length) {
+          canvas.innerHTML = `<div class="empty-state">This scene has no body text yet.</div>`;
+          return;
+        }
+
+        const html = blocks
+          .map((blk) => {
+            const trimmed = blk.trim();
+            const h = trimmed.match(/^(#{1,3})\s+(.+)$/);
+            if (h) {
+              const lvl = h[1].length;
+              const inner = focusMode === "normal" ? esc(h[2]) : `<span class="dim-span">${esc(h[2])}</span>`;
+              return `<h${lvl}>${inner}</h${lvl}>`;
+            }
+            if (/^[-*_]{3,}$/.test(trimmed)) {
+              return `<p style="text-align:center;" class="dim-span">⁂</p>`;
+            }
+            const joined = trimmed.replace(/\n+/g, " ");
+            return `<p>${formatFocusParagraph(joined)}</p>`;
+          })
+          .join("");
+        canvas.innerHTML = html;
+      }
+
+      // ---------------------------------------------------------------------
+      // Tab 2: Concordance & 6-Word Shingle Repetition Radar
+      // ---------------------------------------------------------------------
+
+      function buildStopwordSet() {
+        const s = new Set(DEFAULT_STOPWORDS);
+        for (const w of customStopwordsRaw.split(/[\s,;]+/)) {
+          const clean = w.trim().toLowerCase();
+          if (clean) s.add(clean);
+        }
+        return s;
+      }
+
+      function renderRadarView() {
+        const targetDocs =
+          radarScope === "active"
+            ? docs.filter((d) => d.path === selectedScenePath)
+            : docs;
+
+        const stop = buildStopwordSet();
+        const wordCounts = new Map();
+        let totalNonStop = 0;
+
+        for (const d of targetDocs) {
+          const tokens = String(d.body || "").toLowerCase().match(/[a-z][a-z'’-]{2,}/g) || [];
+          for (const tok of tokens) {
+            const clean = tok.replace(/^['’-]+|['’-]+$/g, "");
+            if (clean.length < 3 || stop.has(clean)) continue;
+            wordCounts.set(clean, (wordCounts.get(clean) || 0) + 1);
+            totalNonStop += 1;
+          }
+        }
+
+        const topWords = Array.from(wordCounts.entries())
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .slice(0, 40);
+        const maxCnt = topWords[0]?.[1] || 1;
+
+        $("conc-total-pill").textContent = `${totalNonStop.toLocaleString()} indexed words`;
+        const concBody = $("conc-tbody");
+        if (!topWords.length) {
+          concBody.innerHTML = `<tr><td colspan="5" class="empty-state">No non-stop words found in current scope.</td></tr>`;
+        } else {
+          concBody.innerHTML = topWords
+            .map(([w, cnt], idx) => {
+              const pct = ((cnt / Math.max(1, totalNonStop)) * 100).toFixed(2);
+              const barW = Math.max(6, Math.round((cnt / maxCnt) * 100));
+              return `
+                <tr>
+                  <td class="td-num">${idx + 1}</td>
+                  <td><strong>${esc(w)}</strong></td>
+                  <td class="td-num">${cnt}</td>
+                  <td class="td-num">${pct}%</td>
+                  <td>
+                    <div class="freq-bar-wrap"><div class="freq-bar-fill" style="width:${barW}%;"></div></div>
+                  </td>
+                </tr>
+              `;
+            })
+            .join("");
+        }
+
+        // 6-word shingle overlap radar across scoped scenes
+        const SHINGLE_N = 6;
+        const shingleMap = new Map(); // key -> { display, totalCount, scenes: Map<path, { title, count }> }
+        for (const d of targetDocs) {
+          const rawTokens = String(d.body || "").match(/[A-Za-z0-9'’-]+/g) || [];
+          const normTokens = rawTokens.map((t) => t.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean);
+          if (normTokens.length < SHINGLE_N) continue;
+          for (let i = 0; i <= normTokens.length - SHINGLE_N; i++) {
+            const key = normTokens.slice(i, i + SHINGLE_N).join(" ");
+            let rec = shingleMap.get(key);
+            if (!rec) {
+              rec = {
+                key,
+                display: normTokens.slice(i, i + SHINGLE_N).join(" "),
+                totalCount: 0,
+                scenes: new Map(),
+              };
+              shingleMap.set(key, rec);
+            }
+            rec.totalCount += 1;
+            const prev = rec.scenes.get(d.path) || { path: d.path, title: d.title, count: 0 };
+            prev.count += 1;
+            rec.scenes.set(d.path, prev);
+          }
+        }
+
+        const rawHits = Array.from(shingleMap.values())
+          .filter((r) => r.scenes.size >= 2 || r.totalCount >= 2)
+          .sort((a, b) => b.scenes.size - a.scenes.size || b.totalCount - a.totalCount || a.key.localeCompare(b.key));
+
+        // Collapse directly overlapping duplicate shingles that share 5/6 tokens in the same scenes
+        const dedupHits = [];
+        const seenRuns = new Set();
+        for (const hit of rawHits) {
+          const words6 = hit.key.split(" ");
+          const sig5Head = words6.slice(0, 5).join(" ");
+          const sig5Tail = words6.slice(1, 6).join(" ");
+          const sceneSig = Array.from(hit.scenes.keys()).sort().join("|");
+          if (seenRuns.has(`${sceneSig}::${sig5Head}`) || seenRuns.has(`${sceneSig}::${sig5Tail}`)) {
+            continue;
+          }
+          seenRuns.add(`${sceneSig}::${sig5Head}`);
+          seenRuns.add(`${sceneSig}::${sig5Tail}`);
+          dedupHits.push(hit);
+          if (dedupHits.length >= 40) break;
+        }
+
+        $("overlap-count-pill").textContent = `${dedupHits.length} repeated phrase${dedupHits.length === 1 ? "" : "s"}`;
+        $("radar-summary-pill").textContent = `${wordCounts.size.toLocaleString()} unique words · ${dedupHits.length} repeated phrases`;
+
+        const overlapHost = $("overlap-host");
+        if (!dedupHits.length) {
+          overlapHost.innerHTML = `<div class="empty-state">No repeated 6-word phrases detected across ${targetDocs.length} scene(s). Clean prose!</div>`;
+        } else {
+          overlapHost.innerHTML = dedupHits
+            .map((h) => {
+              const sceneList = Array.from(h.scenes.values());
+              const badgeLabel =
+                sceneList.length >= 2
+                  ? `${sceneList.length} scenes · ${h.totalCount}×`
+                  : `${h.totalCount}× in same scene`;
+              return `
+                <div class="overlap-item">
+                  <div class="overlap-phrase">“…${esc(h.display)}…”</div>
+                  <div class="overlap-badges">
+                    <span class="stat-pill warn">${esc(badgeLabel)}</span>
+                    ${sceneList
+                      .map(
+                        (sc) =>
+                          `<button class="btn btn-xs overlap-jump" data-path="${esc(sc.path)}" title="Jump to ${esc(sc.path)}">↗ ${esc(sc.title)} (${sc.count}×)</button>`
+                      )
+                      .join("")}
+                  </div>
+                </div>
+              `;
+            })
+            .join("");
+
+          overlapHost.querySelectorAll(".overlap-jump").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const p = btn.dataset.path;
+              selectedScenePath = p;
+              renderScenePicker();
+              try {
+                await rpc("ui.openFile", { path: p });
+                await rpc("ui.toast", { message: `Opened ${p} from Craft Radar` });
+              } catch {
+                // Non-fatal
+              }
+            });
+          });
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // Tab 3: Targets, Overrun Trimming & Deadline Auto-Pacer
+      // ---------------------------------------------------------------------
+
+      function countWritingDaysUntil(isoDate) {
+        if (!isoDate) return 0;
+        const parts = isoDate.split("-").map(Number);
+        if (parts.length !== 3 || parts.some(Number.isNaN)) return 0;
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const end = new Date(parts[0], parts[1] - 1, parts[2]);
+        end.setHours(0, 0, 0, 0);
+        if (end < today) return 0;
+        let count = 0;
+        const cur = new Date(today.getTime());
+        while (cur <= end) {
+          if (activeWritingDays.has(cur.getDay())) count += 1;
+          cur.setDate(cur.getDate() + 1);
+        }
+        return count;
+      }
+
+      function computeTargetsSummary() {
+        const totalWords = docs.reduce((acc, d) => acc + d.words, 0);
+        const remaining = Math.max(0, draftGoal - totalWords);
+        const writingDaysLeft = countWritingDaysUntil(deadlineIso);
+        const dailyPace = remaining === 0 ? 0 : (writingDaysLeft > 0 ? Math.ceil(remaining / writingDaysLeft) : remaining);
+        const baseline = sessionBaselineWords ?? totalWords;
+        const sessionDelta = totalWords - baseline;
+        return {
+          total_words: totalWords,
+          draft_goal: draftGoal,
+          remaining_words: remaining,
+          deadline: deadlineIso,
+          writing_days_left: writingDaysLeft,
+          daily_pace_needed: dailyPace,
+          session_baseline: baseline,
+          session_delta: sessionDelta,
+          session_goal: sessionGoal,
+          overrun_trimming_mode: overrunTrimmingMode,
+          scene_count: docs.length,
+        };
+      }
+
+      function renderPacerDays() {
+        const host = $("pacer-days");
+        host.innerHTML = DAY_LABELS.map((lbl, idx) => {
+          const jsDay = DAY_JS_MAP[idx];
+          const on = activeWritingDays.has(jsDay);
+          return `<button class="day-pill ${on ? "active" : ""}" data-js-day="${jsDay}" type="button">${lbl}</button>`;
+        }).join("");
+        host.querySelectorAll(".day-pill").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const d = Number(btn.dataset.jsDay);
+            if (activeWritingDays.has(d)) {
+              if (activeWritingDays.size > 1) activeWritingDays.delete(d);
+            } else {
+              activeWritingDays.add(d);
+            }
+            renderTargetsView();
+          });
+        });
+      }
+
+      function renderTargetsView() {
+        renderPacerDays();
+        const summary = computeTargetsSummary();
+        const pct = draftGoal > 0 ? Math.min(100, (summary.total_words / draftGoal) * 100) : 0;
+
+        $("draft-words-big").textContent = `${summary.total_words.toLocaleString()} / ${draftGoal.toLocaleString()} w`;
+        $("draft-pct-sub").textContent = `${pct.toFixed(1)}%`;
+        const draftFill = $("draft-prog-fill");
+        draftFill.style.width = `${pct}%`;
+        draftFill.className = `prog-fill ${summary.total_words >= draftGoal ? "complete" : ""}`;
+
+        const dailyPill = $("pacer-daily-pill");
+        if (summary.remaining_words === 0) {
+          dailyPill.textContent = "Goal Met ✓";
+          dailyPill.className = "stat-pill emerald";
+          $("pacer-breakdown").textContent = `Draft target reached (${summary.total_words.toLocaleString()} words across ${docs.length} scenes).`;
+        } else if (summary.writing_days_left <= 0) {
+          dailyPill.textContent = `${summary.remaining_words.toLocaleString()} words due`;
+          dailyPill.className = "stat-pill warn";
+          $("pacer-breakdown").textContent = `Deadline has passed or 0 writing days selected — ${summary.remaining_words.toLocaleString()} words remaining.`;
+        } else {
+          dailyPill.textContent = `${summary.daily_pace_needed.toLocaleString()} words/day`;
+          dailyPill.className = "stat-pill emerald";
+          $("pacer-breakdown").textContent = `${summary.remaining_words.toLocaleString()} words left across ${summary.writing_days_left} writing day(s) until ${deadlineIso}.`;
+        }
+
+        // Session Target & Overrun Trimming
+        const delta = summary.session_delta;
+        const deltaText = delta >= 0 ? `+${delta.toLocaleString()} w` : `${delta.toLocaleString()} w (trimming)`;
+        $("session-delta-big").textContent = deltaText;
+        $("session-state-pill").textContent = `Baseline: ${summary.session_baseline.toLocaleString()}w`;
+        const overrunBtn = $("btn-overrun-toggle");
+        overrunBtn.textContent = `✂ Overrun Trimming: ${overrunTrimmingMode ? "On" : "Off"}`;
+        overrunBtn.className = `btn btn-xs ${overrunTrimmingMode ? "btn-warn" : ""}`;
+
+        const sessFill = $("session-prog-fill");
+        const absPct = sessionGoal > 0 ? Math.min(100, (Math.max(0, Math.abs(delta)) / sessionGoal) * 100) : 0;
+        const isOverrun = overrunTrimmingMode && delta > sessionGoal;
+        sessFill.style.width = `${isOverrun ? 100 : absPct}%`;
+        if (isOverrun) {
+          sessFill.className = "prog-fill overrun";
+          $("session-note").textContent = `⚠️ Overrun ceiling exceeded by +${(delta - sessionGoal).toLocaleString()} words — trim prose back under ${sessionGoal.toLocaleString()}w!`;
+        } else if (overrunTrimmingMode && delta < 0) {
+          sessFill.className = "prog-fill complete";
+          $("session-note").textContent = `✂ Trimmed ${Math.abs(delta).toLocaleString()} words from session baseline.`;
+        } else if (delta >= sessionGoal) {
+          sessFill.className = "prog-fill complete";
+          $("session-note").textContent = `Session goal reached (+${delta.toLocaleString()} / ${sessionGoal.toLocaleString()}w).`;
+        } else {
+          sessFill.className = "prog-fill";
+          $("session-note").textContent = `${Math.max(0, sessionGoal - Math.max(0, delta)).toLocaleString()} words to reach session goal.`;
+        }
+
+        // Per-Scene Goals Table
+        $("scene-goals-pill").textContent = `${docs.length} scene${docs.length === 1 ? "" : "s"}`;
+        const tbody = $("scene-goals-tbody");
+        if (!docs.length) {
+          tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No Markdown scenes available.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = docs
+          .map((d) => {
+            const goal = sceneGoals.get(d.path) ?? 1000;
+            const ratio = goal > 0 ? (d.words / goal) * 100 : 0;
+            const over = d.words > goal;
+            const fillCls = over ? (overrunTrimmingMode ? "overrun" : "complete") : (ratio >= 100 ? "complete" : "");
+            const statusHtml = over
+              ? `<span class="stat-pill ${overrunTrimmingMode ? "warn" : "emerald"}">+${(d.words - goal).toLocaleString()} over</span>`
+              : `<span class="stat-pill">${Math.round(ratio)}%</span>`;
+            return `
+              <tr>
+                <td>
+                  <strong>${esc(d.title)}</strong>
+                  <div style="font-family:var(--font-mono);font-size:10px;color:var(--text-muted);">${esc(d.path)}</div>
+                </td>
+                <td class="td-num">${d.words.toLocaleString()}</td>
+                <td class="td-num">
+                  <input class="input input-num scene-goal-input" type="number" min="50" step="100" value="${goal}" data-path="${esc(d.path)}" />
+                </td>
+                <td>
+                  <div class="prog-track"><div class="prog-fill ${fillCls}" style="width:${Math.min(100, ratio)}%;"></div></div>
+                </td>
+                <td>${statusHtml}</td>
+                <td><button class="btn btn-xs scene-goal-open" data-path="${esc(d.path)}">Open</button></td>
+              </tr>
+            `;
+          })
+          .join("");
+
+        tbody.querySelectorAll(".scene-goal-input").forEach((inp) => {
+          inp.addEventListener("change", () => {
+            const val = Math.max(50, Math.floor(Number(inp.value) || 1000));
+            sceneGoals.set(inp.dataset.path, val);
+            renderTargetsView();
+          });
+        });
+        tbody.querySelectorAll(".scene-goal-open").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const p = btn.dataset.path;
+            selectedScenePath = p;
+            renderScenePicker();
+            try {
+              await rpc("ui.openFile", { path: p });
+            } catch {
+              // ignore
+            }
+          });
+        });
+      }
+
+      // ---------------------------------------------------------------------
+      // WebMCP Tool Registration (Strictly `craft.*`)
+      // ---------------------------------------------------------------------
+
+      async function registerCraftWebMCPTools() {
+        await rpc("webmcp.registerTool", {
+          tool: {
+            name: "craft.set_focus_mode",
+            description: "Switch the Chronicler Craft Linguistic Focus mode (normal, dialogue, adverbs, weak, long).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                mode: { type: "string", enum: ["normal", "dialogue", "adverbs", "weak", "long"] },
+                path: { type: "string" },
+              },
+              required: ["mode"],
+            },
+            risk: "read_ui",
+          },
+        });
+        await rpc("webmcp.registerTool", {
+          tool: {
+            name: "craft.get_targets_summary",
+            description: "Return live word count, draft target, deadline daily pace needed, and session delta from Chronicler Craft.",
+            inputSchema: { type: "object", properties: {} },
+            risk: "read_ui",
+          },
+        });
+      }
+
+      async function handleWebMCPInvoke(name, args) {
+        if (name === "craft.set_focus_mode") {
+          const valid = new Set(["normal", "dialogue", "adverbs", "weak", "long"]);
+          const m = String(args?.mode || "normal");
+          if (!valid.has(m)) throw new Error(`Invalid focus mode: ${m}`);
+          focusMode = m;
+          if (args?.path && docs.some((d) => d.path === args.path)) {
+            selectedScenePath = args.path;
+            renderScenePicker();
+          }
+          setActiveTab("focus");
+          return { ok: true, mode: focusMode, scene: selectedScenePath };
+        }
+        if (name === "craft.get_targets_summary") {
+          return { ok: true, ...computeTargetsSummary() };
+        }
+        throw new Error(`Unsupported craft tool: ${name}`);
+      }
+
+      // ---------------------------------------------------------------------
+      // MessageChannel Wiring & UI Listeners
+      // ---------------------------------------------------------------------
+
+      function wirePort(port) {
+        hostPort = port;
+        port.onmessage = async (ev) => {
+          const msg = ev.data || {};
+          if (msg.type === "rpc_response" && msg.id) {
+            const p = pendingRpc.get(msg.id);
+            if (p) {
+              clearTimeout(p.timer);
+              pendingRpc.delete(msg.id);
+              if (msg.ok) p.resolve(msg.result);
+              else p.reject(new Error(msg.error || "RPC failed"));
+            }
+            return;
+          }
+          if (msg.type === "theme_changed") {
+            applyTheme(msg.theme);
+            return;
+          }
+          if (msg.type === "tab_changed") {
+            setActiveTab(msg.tabId);
+            return;
+          }
+          if (msg.type === "open_file" && msg.path) {
+            preferredFilePath = msg.path;
+            if (docs.some((d) => d.path === msg.path)) {
+              selectedScenePath = msg.path;
+              renderScenePicker();
+              renderFocusView();
+              if (radarScope === "active") renderRadarView();
+            }
+            return;
+          }
+          if (msg.type === "state_changed") {
+            const prevRev = studioState?.busRevision;
+            studioState = msg.state || studioState;
+            if (prevRev !== undefined && studioState?.busRevision !== prevRev) {
+              rescanWorkspace();
+            }
+            return;
+          }
+          if (msg.type === "webmcp_invoke") {
+            try {
+              const result = await handleWebMCPInvoke(msg.name, msg.arguments || {});
+              port.postMessage({ type: "webmcp_result", reqId: msg.reqId, ok: true, result });
+            } catch (err) {
+              port.postMessage({ type: "webmcp_result", reqId: msg.reqId, ok: false, error: String(err?.message || err) });
+            }
+          }
+        };
+        port.start();
+      }
+
+      $("btn-rescan").addEventListener("click", () => rescanWorkspace());
+      $("scene-picker").addEventListener("change", (ev) => {
+        selectedScenePath = ev.target.value || "";
+        renderFocusView();
+        if (radarScope === "active") renderRadarView();
+      });
+
+      document.querySelectorAll("[data-focus-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          focusMode = btn.dataset.focusMode || "normal";
+          renderFocusView();
+        });
+      });
+      $("focus-fade").addEventListener("input", (ev) => {
+        focusFade = Math.min(0.75, Math.max(0.15, Number(ev.target.value) || 0.30));
+        renderFocusView();
+      });
+
+      $("radar-scope").addEventListener("change", (ev) => {
+        radarScope = ev.target.value === "active" ? "active" : "all";
+        renderRadarView();
+      });
+      $("radar-stopwords").addEventListener("input", (ev) => {
+        customStopwordsRaw = ev.target.value || "";
+      });
+      $("radar-recompute").addEventListener("click", () => renderRadarView());
+      $("radar-stopwords").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") renderRadarView();
+      });
+
+      $("draft-deadline-input").value = deadlineIso;
+      $("draft-goal-input").addEventListener("input", (ev) => {
+        draftGoal = Math.max(100, Math.floor(Number(ev.target.value) || 50000));
+        renderTargetsView();
+      });
+      $("draft-deadline-input").addEventListener("change", (ev) => {
+        deadlineIso = ev.target.value || defaultDeadlineIso(30);
+        renderTargetsView();
+      });
+      $("session-goal-input").addEventListener("input", (ev) => {
+        sessionGoal = Math.max(50, Math.floor(Number(ev.target.value) || 750));
+        renderTargetsView();
+      });
+      $("btn-reset-baseline").addEventListener("click", () => {
+        sessionBaselineWords = docs.reduce((acc, d) => acc + d.words, 0);
+        renderTargetsView();
+      });
+      $("btn-overrun-toggle").addEventListener("click", () => {
+        overrunTrimmingMode = !overrunTrimmingMode;
+        renderTargetsView();
+      });
+
+      // Host MessageChannel handshake (`kvlink:studio:init` + `kvlink_skin_init` compat)
+      window.addEventListener("message", async (ev) => {
+        const msg = ev.data || {};
+        if ((msg.type !== "kvlink:studio:init" && msg.type !== "kvlink_skin_init") || !ev.ports || !ev.ports[0]) {
+          return;
+        }
+        wirePort(ev.ports[0]);
+        applyTheme(msg.theme || "sage-light");
+        studioState = msg.state || null;
+        preferredFilePath = msg.activeFilePath || null;
+        setActiveTab(msg.activeTabId || "focus");
+        await rescanWorkspace();
+        registerCraftWebMCPTools().catch(() => {});
+      });
+
+      setActiveTab("focus");
+    })();
+  </script>
+</body>
+</html>

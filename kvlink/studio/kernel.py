@@ -763,6 +763,74 @@ class StudioKernel:
                 except Exception:
                     pass
             self._try_sync_kv_nonfatal()
+        elif kind == "file_split":
+            p1_rel = str(rev["part1_path"])
+            p1_prev = str(rev["part1_previous_content"])
+            p2_rel = str(rev["part2_path"])
+            p2_eid = str(rev.get("part2_entity_id") or "")
+            res1, rel1, _ = self.guardrails.check_file_access(p1_rel, op="write", actor="human")
+            res2, rel2, _ = self.guardrails.check_file_access(p2_rel, op="write", actor="human")
+
+            # Restore Part 1 exact bytes
+            res1.parent.mkdir(parents=True, exist_ok=True)
+            tmp1 = res1.with_name(res1.name + ".kvstudio.tmp")
+            tmp1.write_text(p1_prev, encoding="utf-8")
+            os.replace(tmp1, res1)
+
+            # Remove Part 2 from disk
+            if res2.exists():
+                try:
+                    res2.unlink()
+                except OSError:
+                    pass
+
+            # Remove Part 2 from graph & KV bricks
+            if p2_eid:
+                self.graph.remove_entity(p2_eid)
+            evict_ids: list[str] = []
+            with self._lock:
+                kept_active: list[dict[str, Any]] = []
+                for b in self.active_bricks:
+                    if b.get("file") == rel2 or (p2_eid and b.get("id") == p2_eid):
+                        evict_ids.append(b["id"])
+                        self._active_helios_ids.pop(b["id"], None)
+                        self.brick_page_map.pop(b["id"], None)
+                        continue
+                    kept_active.append(b)
+                self.active_bricks = kept_active
+                for vid in list(self.vault_bricks.keys()):
+                    vb = self.vault_bricks[vid]
+                    if vb.get("file") == rel2 or (p2_eid and vid == p2_eid):
+                        self.vault_bricks.pop(vid, None)
+                self._file_revisions.pop(rel2, None)
+                self._file_revisions[rel1] = self._file_revisions.get(rel1, 1) + 1
+
+            # Re-index Part 1 and refresh mounted brick if active
+            ent1 = self.graph.ensure_file_entity(rel1, content=p1_prev)
+            brick1 = self._refresh_mounted_file_brick(rel1, p1_prev, promote_hot=False, entity_id=ent1["id"])
+            if brick1:
+                evict_ids.append(brick1["id"])
+
+            # Restore exact prior contains(order) edges for every parent
+            for p_item in rev.get("previous_parent_edges") or []:
+                self.graph.restore_contains_edges(
+                    str(p_item["parent_id"]),
+                    p_item.get("previous_edges") or [],
+                    rel=str(p_item.get("rel") or "contains"),
+                )
+
+            with self._lock:
+                for bid in evict_ids:
+                    self._pending_patch_ids.add(bid)
+                self._update_active_lens_membership()
+                self.bus_revision += 1
+            for bid in evict_ids:
+                try:
+                    self.adapter.evict_brick(bid)
+                except Exception:
+                    pass
+            self._save_persisted_vault()
+            self._try_sync_kv_nonfatal()
         elif kind == "comment_update":
             sidecar_path = Path(str(rev["sidecar_path"]))
             prev_payload = rev.get("previous_payload")
@@ -1482,6 +1550,272 @@ class StudioKernel:
             "committed": committed,
             "skipped_noop": skipped_noop,
             "undo_event_id": undo_ev["id"] if undo_ev else None,
+            "bus_revision": self.bus_revision,
+            "sync": sync_res,
+        }
+
+    @staticmethod
+    def _split_raw_frontmatter(text: str) -> tuple[dict[str, Any], str, str, int]:
+        """Return `(fm_dict, fm_prefix_raw, body_raw, body_start_offset)` preserving exact source bytes."""
+        if not text.startswith("---"):
+            return {}, "", text, 0
+        raw_lines = text.splitlines(keepends=True)
+        if not raw_lines or raw_lines[0].strip() != "---":
+            return {}, "", text, 0
+        end_idx: Optional[int] = None
+        for i in range(1, len(raw_lines)):
+            if raw_lines[i].strip() in ("---", "..."):
+                end_idx = i
+                break
+        if end_idx is None:
+            return {}, "", text, 0
+        fm, _ = MarkdownProseIndexer.parse_frontmatter(text)
+        fm_prefix = "".join(raw_lines[: end_idx + 1])
+        body_start = len(fm_prefix)
+        return fm, fm_prefix, text[body_start:], body_start
+
+    @staticmethod
+    def _format_yaml_frontmatter(meta: Mapping[str, Any]) -> str:
+        """Serialize a flat dict of YAML frontmatter values compatible with MarkdownProseIndexer."""
+        if not meta:
+            return ""
+        key_order = (
+            "chapter",
+            "order_rank",
+            "story_time",
+            "act",
+            "pov",
+            "status",
+            "location",
+            "characters",
+            "depends_on",
+            "tags",
+            "synopsis",
+        )
+        ordered_keys = [k for k in key_order if k in meta] + [k for k in meta if k not in key_order]
+        lines = ["---"]
+        for k in ordered_keys:
+            val = meta[k]
+            if val is None or val == "" or (isinstance(val, list) and not val):
+                continue
+            if isinstance(val, list):
+                items = [str(x).strip() for x in val if str(x).strip()]
+                if items:
+                    lines.append(f"{k}: [{', '.join(items)}]")
+            elif isinstance(val, bool):
+                lines.append(f"{k}: {'true' if val else 'false'}")
+            elif isinstance(val, int):
+                lines.append(f"{k}: {val}")
+            else:
+                s = str(val).replace("\r", " ").replace("\n", " ").strip()
+                if any(ch in s for ch in (":", "#", "[", "]", "{", "}")):
+                    lines.append(f"{k}: {json.dumps(s, ensure_ascii=False)}")
+                else:
+                    lines.append(f"{k}: {s}")
+        if len(lines) == 1:
+            return ""
+        lines.append("---")
+        return "\n".join(lines) + "\n\n"
+
+    def split_file(
+        self,
+        rel_path: str,
+        split_offset: int,
+        new_path: Optional[str] = None,
+        new_title: Optional[str] = None,
+        expected_hash: Optional[str] = None,
+        actor: str = "human",
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        """Atomically split a file at `split_offset` with asymmetric YAML frontmatter inheritance & ONE undo entry."""
+        eff_view = self.resolve_view(view, actor=actor)
+        resolved1, rel_posix1, _ = self.guardrails.check_file_access(
+            rel_path, op="write", actor=eff_view.principal
+        )
+        if eff_view.principal == "agent" or eff_view.horizon_rank is not None:
+            if not self.is_path_visible_in_view(rel_posix1, eff_view):
+                raise AccessDeniedByGuardrail(
+                    rel_posix1, "Path hidden in caller view", actor=eff_view.principal, mode="deny"
+                )
+        if not resolved1.exists() or not resolved1.is_file():
+            raise FileNotFoundError(rel_posix1)
+
+        # Resolve target Part 2 path (auto-deriving `_part2`, `_part3`, ... if omitted)
+        cand_new = str(new_path or "").strip()
+        if not cand_new:
+            p1 = Path(rel_posix1)
+            parent = "" if p1.parent.as_posix() in ("", ".") else p1.parent.as_posix()
+            stem = p1.stem
+            ext = p1.suffix
+            n = 2
+            while True:
+                fname = f"{stem}_part{n}{ext}"
+                cand_rel = f"{parent}/{fname}" if parent else fname
+                if not (self.workspace_root / cand_rel).exists():
+                    cand_new = cand_rel
+                    break
+                n += 1
+
+        resolved2, rel_posix2, _ = self.guardrails.check_file_access(
+            cand_new, op="write", actor=eff_view.principal
+        )
+        if rel_posix2 == rel_posix1:
+            raise ValueError("Target split path cannot equal source path")
+        if resolved2.exists():
+            raise ValueError(f"Target split path already exists: {rel_posix2}")
+
+        with self._lock:
+            orig_text = resolved1.read_text(encoding="utf-8", errors="replace")
+            cur_hash = _content_hash(orig_text)
+            if expected_hash is not None and str(expected_hash) != cur_hash:
+                raise RevisionConflictError(
+                    rel_posix1,
+                    str(expected_hash),
+                    cur_hash,
+                    expected_hash=str(expected_hash),
+                    current_hash=cur_hash,
+                    conflicts=[{"path": rel_posix1, "expected_hash": str(expected_hash), "current_hash": cur_hash}],
+                )
+
+            fm, fm_prefix, body, body_start = self._split_raw_frontmatter(orig_text)
+            if len(body) < 2:
+                raise ValueError("File body is too short to split")
+
+            raw_off = int(split_offset)
+            # Clamp strictly inside body [1, len(body) - 1] after frontmatter
+            if raw_off <= body_start:
+                body_split = 1
+            else:
+                body_split = min(max(1, raw_off - body_start), len(body) - 1)
+
+            part1_body = body[:body_split]
+            part2_body = body[body_split:]
+
+            part1_text = fm_prefix + part1_body
+            if part1_text and not part1_text.endswith("\n"):
+                part1_text += "\n"
+
+            part2_body_clean = part2_body.lstrip("\r\n") or part2_body
+            clean_title = str(new_title or "").strip()
+            if clean_title:
+                heading_re = re.compile(rf"^#{{1,6}}\s+{re.escape(clean_title)}\s*(\r?\n|$)")
+                if not heading_re.match(part2_body_clean):
+                    part2_body_clean = f"# {clean_title}\n\n{part2_body_clean}"
+
+            # Asymmetric inheritance: Part 1 keeps full frontmatter (including synopsis);
+            # Part 2 clones ONLY taxonomy keys, drops synopsis, and increments order_rank!
+            if fm_prefix and fm:
+                fm2: dict[str, Any] = {}
+                for key in ("pov", "characters", "location", "story_time", "status", "tags", "depends_on"):
+                    if key in fm and fm[key] not in (None, "", []):
+                        fm2[key] = copy.deepcopy(fm[key])
+                base_rank = _coerce_int_rank(fm.get("order_rank"))
+                if base_rank is None:
+                    base_rank = _coerce_int_rank(fm.get("chapter"))
+                if base_rank is not None:
+                    fm2["order_rank"] = base_rank + 1
+                part2_text = self._format_yaml_frontmatter(fm2) + part2_body_clean
+            else:
+                part2_text = part2_body_clean
+
+            if part2_text and not part2_text.endswith("\n"):
+                part2_text += "\n"
+
+            # Atomically write Part 1 and Part 2
+            resolved1.parent.mkdir(parents=True, exist_ok=True)
+            tmp1 = resolved1.with_name(resolved1.name + ".kvstudio.tmp")
+            tmp1.write_text(part1_text, encoding="utf-8")
+            os.replace(tmp1, resolved1)
+
+            resolved2.parent.mkdir(parents=True, exist_ok=True)
+            tmp2 = resolved2.with_name(resolved2.name + ".kvstudio.tmp")
+            tmp2.write_text(part2_text, encoding="utf-8")
+            os.replace(tmp2, resolved2)
+
+            ent1 = self.graph.ensure_file_entity(rel_posix1, content=part1_text)
+            ent2 = self.graph.ensure_file_entity(rel_posix2, content=part2_text)
+
+            # Splice Part 2 immediately after Part 1 in every `contains(order)` parent containing Part 1
+            saved_parent_edges: list[dict[str, Any]] = []
+            with self.graph._lock:
+                parent_ids = sorted({
+                    e.from_id
+                    for e in self.graph.edges
+                    if e.rel == "contains" and e.to_id == ent1["id"]
+                })
+            for pid in parent_ids:
+                with self.graph._lock:
+                    prev_edges = [
+                        e.to_dict() for e in self.graph.edges if e.from_id == pid and e.rel == "contains"
+                    ]
+                cur_order = self.graph.get_ordered_children(pid, rel="contains")
+                filtered_order = [cid for cid in cur_order if cid != ent2["id"]]
+                if ent1["id"] in filtered_order:
+                    ins_idx = filtered_order.index(ent1["id"]) + 1
+                    filtered_order.insert(ins_idx, ent2["id"])
+                    saved_parent_edges.append({
+                        "parent_id": pid,
+                        "rel": "contains",
+                        "previous_edges": prev_edges,
+                    })
+                    self.graph.reorder_contains(pid, filtered_order, rel="contains")
+
+            new_rev1 = self._file_revisions.get(rel_posix1, 1) + 1
+            self._file_revisions[rel_posix1] = new_rev1
+            new_rev2 = 1
+            self._file_revisions[rel_posix2] = new_rev2
+
+            brick1 = self._refresh_mounted_file_brick(
+                rel_posix1, part1_text, promote_hot=False, entity_id=ent1["id"]
+            )
+            evict_id = brick1["id"] if brick1 else None
+            if evict_id:
+                self._pending_patch_ids.add(evict_id)
+            self.bus_revision += 1
+
+            undo_ev = self._push_undo(
+                "file_split",
+                f"Split {rel_posix1} -> {rel_posix2}",
+                {
+                    "part1_path": rel_posix1,
+                    "part1_previous_content": orig_text,
+                    "part2_path": rel_posix2,
+                    "part2_entity_id": ent2["id"],
+                    "previous_parent_edges": saved_parent_edges,
+                },
+            )
+
+        if evict_id:
+            try:
+                self.adapter.evict_brick(evict_id)
+            except Exception:
+                pass
+        sync_res = self._try_sync_kv_nonfatal()
+        h1 = _content_hash(part1_text)
+        h2 = _content_hash(part2_text)
+        self.emit("file_saved", {
+            "paths": [rel_posix1, rel_posix2],
+            "split": True,
+            "bus_revision": self.bus_revision,
+            "sync": sync_res,
+        })
+        return {
+            "ok": True,
+            "part1": {
+                "path": rel_posix1,
+                "entity_id": ent1["id"],
+                "content_hash": h1,
+                "revision": new_rev1,
+                "chars": len(part1_text),
+            },
+            "part2": {
+                "path": rel_posix2,
+                "entity_id": ent2["id"],
+                "content_hash": h2,
+                "revision": new_rev2,
+                "chars": len(part2_text),
+            },
+            "undo_event_id": undo_ev["id"],
             "bus_revision": self.bus_revision,
             "sync": sync_res,
         }

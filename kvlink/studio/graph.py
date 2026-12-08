@@ -184,6 +184,15 @@ class MarkdownProseIndexer:
         ):
             if k in fm:
                 meta[k] = fm[k]
+        if "depends_on" in fm:
+            raw_deps = fm.get("depends_on")
+            if isinstance(raw_deps, list):
+                deps = [str(x).strip() for x in raw_deps if str(x).strip()]
+            elif isinstance(raw_deps, str):
+                deps = [x.strip() for x in raw_deps.split(",") if x.strip()]
+            else:
+                deps = []
+            meta["depends_on"] = deps
         return {
             "indexer": self.name,
             "headings": headings,
@@ -642,25 +651,39 @@ class StudioGraph:
         return targets
 
     def _sync_derived_file_edges_locked(self, changed_eid: Optional[str] = None) -> bool:
-        """Synchronize `imports` edges for indexed code files and `appears_in` edges for prose lore."""
+        """Synchronize `imports` edges for code, `appears_in` edges for lore, and `depends_on` edges."""
         path_to_eid: dict[str, str] = {}
+        path_low_to_eid: dict[str, str] = {}
+        name_dir_to_eid: dict[tuple[str, str], str] = {}
+        name_counts: dict[str, list[str]] = {}
         stem_dir_to_eid: dict[tuple[str, str], str] = {}
         stem_counts: dict[str, list[str]] = {}
+        file_eids: set[str] = set()
         lore_name_to_eid: dict[str, str] = {}
 
         for eid, ent in self.entities.items():
             if not ent.uri.startswith("file://"):
                 continue
+            file_eids.add(eid)
             rel = ent.uri[7:].lstrip("/")
             p = Path(rel)
             no_ext = p.with_suffix("").as_posix()
             path_to_eid[rel] = eid
             path_to_eid[no_ext] = eid
+            path_low_to_eid[rel.lower()] = eid
+            path_low_to_eid[no_ext.lower()] = eid
             if p.name == "__init__.py" and p.parent.as_posix() not in ("", "."):
                 path_to_eid[p.parent.as_posix()] = eid
+                path_low_to_eid[p.parent.as_posix().lower()] = eid
             parent_str = "" if p.parent.as_posix() in ("", ".") else p.parent.as_posix()
+            name_dir_to_eid[(parent_str, p.name)] = eid
+            name_dir_to_eid[(parent_str.lower(), p.name.lower())] = eid
+            name_counts.setdefault(p.name, []).append(eid)
+            name_counts.setdefault(p.name.lower(), []).append(eid)
             stem_dir_to_eid[(parent_str, p.stem)] = eid
+            stem_dir_to_eid[(parent_str.lower(), p.stem.lower())] = eid
             stem_counts.setdefault(p.stem, []).append(eid)
+            stem_counts.setdefault(p.stem.lower(), []).append(eid)
 
             # Index lore/character/location markdown files for prose `appears_in` links
             low_rel = rel.lower()
@@ -676,8 +699,63 @@ class StudioGraph:
                         lore_name_to_eid.setdefault(first_tok, eid)
 
         unique_stem_to_eid: dict[str, Optional[str]] = {
-            st: (eids[0] if len(eids) == 1 else None) for st, eids in stem_counts.items()
+            st: (eids[0] if len(set(eids)) == 1 else None) for st, eids in stem_counts.items()
         }
+        unique_name_to_eid: dict[str, Optional[str]] = {
+            nm: (eids[0] if len(set(eids)) == 1 else None) for nm, eids in name_counts.items()
+        }
+
+        def _resolve_dep_target(src_rel: str, raw_ref: str) -> Optional[str]:
+            ref = str(raw_ref or "").strip()
+            if not ref:
+                return None
+            if ref.startswith("file://"):
+                ref = ref[7:]
+            ref = ref.lstrip("./").strip("/").replace("\\", "/")
+            if not ref:
+                return None
+            # Direct entity ID match (file:// entities only)
+            if ref in file_eids:
+                return ref
+            src_parent = Path(src_rel).parent.as_posix()
+            if src_parent == ".":
+                src_parent = ""
+            # Exact relative path or path without extension
+            if ref in path_to_eid:
+                return path_to_eid[ref]
+            ref_low = ref.lower()
+            if ref_low in path_low_to_eid:
+                return path_low_to_eid[ref_low]
+            rp = Path(ref)
+            ref_no_ext = rp.with_suffix("").as_posix() if rp.suffix else ref
+            if ref_no_ext in path_to_eid:
+                return path_to_eid[ref_no_ext]
+            if ref_no_ext.lower() in path_low_to_eid:
+                return path_low_to_eid[ref_no_ext.lower()]
+            # Relative to source parent directory
+            if src_parent:
+                joined = f"{src_parent}/{ref}"
+                if joined in path_to_eid:
+                    return path_to_eid[joined]
+                if joined.lower() in path_low_to_eid:
+                    return path_low_to_eid[joined.lower()]
+            # Filename match (same directory preferred, then unique filename)
+            tid = (
+                name_dir_to_eid.get((src_parent, rp.name))
+                or name_dir_to_eid.get((src_parent.lower(), rp.name.lower()))
+                or unique_name_to_eid.get(rp.name)
+                or unique_name_to_eid.get(rp.name.lower())
+            )
+            if tid:
+                return tid
+            # Filename stem match (same directory preferred, then unique stem)
+            tid = (
+                stem_dir_to_eid.get((src_parent, rp.stem))
+                or stem_dir_to_eid.get((src_parent.lower(), rp.stem.lower()))
+                or unique_stem_to_eid.get(rp.stem)
+                or unique_stem_to_eid.get(rp.stem.lower())
+            )
+            return tid
 
         mutated = False
         existing_set = {(e.from_id, e.to_id, e.rel) for e in self.edges}
@@ -737,6 +815,39 @@ class StudioGraph:
                             existing_set.add(key)
                             mutated = True
 
+            # 3. Structural `depends_on` edges (frontmatter `depends_on` -> target file:// entity)
+            raw_deps = ent.meta.get("depends_on")
+            dep_entries: list[str] = []
+            if isinstance(raw_deps, list):
+                dep_entries = [str(x).strip() for x in raw_deps if str(x).strip()]
+            elif isinstance(raw_deps, str) and raw_deps.strip():
+                dep_entries = [x.strip() for x in raw_deps.split(",") if x.strip()]
+
+            if dep_entries or changed_eid == eid:
+                resolved_deps: list[str] = []
+                seen_deps: set[str] = set()
+                for ref in dep_entries:
+                    tid = _resolve_dep_target(rel, ref)
+                    if tid and tid != eid and tid not in seen_deps:
+                        seen_deps.add(tid)
+                        resolved_deps.append(tid)
+                if changed_eid == eid:
+                    desired_deps = set(resolved_deps)
+                    kept_deps: list[Edge] = []
+                    for e in self.edges:
+                        if e.from_id == eid and e.rel == "depends_on" and e.to_id not in desired_deps:
+                            existing_set.discard((e.from_id, e.to_id, e.rel))
+                            mutated = True
+                            continue
+                        kept_deps.append(e)
+                    self.edges = kept_deps
+                for tid in resolved_deps:
+                    key = (eid, tid, "depends_on")
+                    if key not in existing_set:
+                        self.edges.append(Edge(from_id=eid, to_id=tid, rel="depends_on"))
+                        existing_set.add(key)
+                        mutated = True
+
         return mutated
 
     def ensure_file_entity(
@@ -752,7 +863,10 @@ class StudioGraph:
                 if ent.uri == uri:
                     changed = False
                     if indexed:
-                        ent.meta.update(indexed.get("meta") or {})
+                        idx_meta = indexed.get("meta") or {}
+                        ent.meta.update(idx_meta)
+                        if indexed.get("indexer") == "markdown_prose" and "depends_on" not in idx_meta:
+                            ent.meta.pop("depends_on", None)
                         indexed_tags = list(indexed.get("tags") or [])
                         for tg in indexed_tags:
                             if tg not in ent.tags:

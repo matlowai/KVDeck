@@ -192,6 +192,7 @@ function applyFrontmatterPatch(fullText, patch) {
     "status",
     "location",
     "characters",
+    "depends_on",
     "synopsis",
     "tags",
     "spoiler_locked",
@@ -682,6 +683,7 @@ export async function mount(sdk, container, ctx) {
             <button id="scriv-btn-font" class="btn btn-xs" title="Toggle Serif / Sans prose font">Aa Serif</button>
             <button id="scriv-btn-mount-lore" class="btn btn-xs" title="Mount linked character & location lore as T1">🧭 Mount Linked Lore</button>
             <button id="scriv-btn-hot-t2" class="btn btn-xs btn-emerald" title="Promote active scene to Hot T2">🔥 Hot T2</button>
+            <button id="scriv-btn-split" class="btn btn-xs" title="Split scene at cursor (Ctrl+Alt+K) — select text to use as Part 2 title">✂ Split</button>
             <button id="scriv-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV">✂ Excise Selection</button>
             <button id="scriv-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)">💾 Save</button>
           </div>
@@ -800,6 +802,10 @@ export async function mount(sdk, container, ctx) {
                     <input id="scriv-fm-characters" class="scriv-fm-input" placeholder="Elena, Marcus" />
                   </div>
                   <div class="scriv-fm-field">
+                    <label for="scriv-fm-depends-on">Depends On</label>
+                    <input id="scriv-fm-depends-on" class="scriv-fm-input" placeholder="e.g. chapters/ch02_foundry.md" />
+                  </div>
+                  <div class="scriv-fm-field">
                     <label for="scriv-fm-spoiler">Spoiler Shield</label>
                     <select id="scriv-fm-spoiler" class="scriv-fm-input">
                       <option value="false">Visible to Agent</option>
@@ -854,6 +860,7 @@ export async function mount(sdk, container, ctx) {
               <button class="scriv-seg-btn" data-cork-order="story_time">🕒 Story Time</button>
             </div>
             <span id="scriv-cork-stats" class="scriv-pill">0 scenes</span>
+            <span id="scriv-cork-lint" class="scriv-pill scriv-pill-warn scriv-hidden"></span>
           </div>
           <div class="scriv-toolbar-right">
             <span id="scriv-cork-hint" class="scriv-doc-path">Drag cards or use ← / → to reorder</span>
@@ -884,6 +891,7 @@ export async function mount(sdk, container, ctx) {
             <button id="scriv-outliner-group-toggle" class="btn btn-xs btn-accent" title="Group rows by folder with rollups">📁 Grouped</button>
           </div>
           <div class="scriv-toolbar-right">
+            <span id="scriv-outliner-lint" class="scriv-pill scriv-pill-warn scriv-hidden"></span>
             <span id="scriv-outliner-stats" class="scriv-pill">0 scenes</span>
             <button id="scriv-outliner-refresh" class="btn btn-xs">↻ Refresh</button>
           </div>
@@ -1166,7 +1174,7 @@ export async function mount(sdk, container, ctx) {
       btn.classList.toggle("active", btn.dataset.proseMode === proseMode);
     });
 
-    const singleOnlyRight = ["#scriv-btn-font", "#scriv-btn-mount-lore", "#scriv-btn-hot-t2", "#scriv-btn-excise", "#scriv-btn-save"];
+    const singleOnlyRight = ["#scriv-btn-font", "#scriv-btn-mount-lore", "#scriv-btn-hot-t2", "#scriv-btn-split", "#scriv-btn-excise", "#scriv-btn-save"];
     const showSingleActions = proseMode === "single";
     for (const sel of singleOnlyRight) {
       container.querySelector(sel)?.classList.toggle("scriv-hidden", !showSingleActions);
@@ -1703,6 +1711,10 @@ export async function mount(sdk, container, ctx) {
       "#scriv-fm-characters",
       Array.isArray(meta.characters) ? meta.characters.join(", ") : (meta.characters ?? "")
     );
+    setVal(
+      "#scriv-fm-depends-on",
+      Array.isArray(meta.depends_on) ? meta.depends_on.join(", ") : (meta.depends_on ?? "")
+    );
     setVal("#scriv-fm-synopsis", meta.synopsis ?? "");
     const spEl = container.querySelector("#scriv-fm-spoiler");
     if (spEl) spEl.value = isSpoilerLockedMeta(meta) ? "true" : "false";
@@ -2160,7 +2172,95 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     if (activeTab === "outliner") renderOutliner();
   }
 
-  function renderSceneCardHtml(d, idx, totalCount, st, { allowReorder }) {
+  function computeDependencyLint(ordered) {
+    const posByPath = new Map();
+    const posByName = new Map();
+    const posByStem = new Map();
+    const posById = new Map();
+
+    ordered.forEach((d, idx) => {
+      const p = String(d.path || "");
+      const pNoExt = p.replace(/\.[^/.]+$/, "");
+      const nm = String(d.name || p.split("/").pop() || "");
+      const stem = nm.replace(/\.[^.]+$/, "");
+      posByPath.set(p, idx);
+      posByPath.set(p.toLowerCase(), idx);
+      if (pNoExt) {
+        posByPath.set(pNoExt, idx);
+        posByPath.set(pNoExt.toLowerCase(), idx);
+      }
+      if (nm) {
+        if (!posByName.has(nm)) posByName.set(nm, idx);
+        if (!posByName.has(nm.toLowerCase())) posByName.set(nm.toLowerCase(), idx);
+      }
+      if (stem) {
+        if (!posByStem.has(stem)) posByStem.set(stem, idx);
+        if (!posByStem.has(stem.toLowerCase())) posByStem.set(stem.toLowerCase(), idx);
+      }
+      if (d.entityId) {
+        posById.set(String(d.entityId), idx);
+      }
+    });
+
+    const resolveDepIndex = (rawRef) => {
+      let ref = String(rawRef || "").trim();
+      if (!ref) return -1;
+      if (ref.startsWith("file://")) ref = ref.slice(7);
+      ref = ref.replace(/^\.\/+/, "").replace(/^\/+/, "").replace(/\\/g, "/");
+      if (!ref) return -1;
+      const refLow = ref.toLowerCase();
+      const refNoExt = ref.replace(/\.[^/.]+$/, "");
+      const leaf = ref.split("/").pop() || ref;
+      const leafStem = leaf.replace(/\.[^.]+$/, "");
+      if (posById.has(ref)) return posById.get(ref);
+      if (posByPath.has(ref)) return posByPath.get(ref);
+      if (posByPath.has(refLow)) return posByPath.get(refLow);
+      if (posByPath.has(refNoExt)) return posByPath.get(refNoExt);
+      if (posByPath.has(refNoExt.toLowerCase())) return posByPath.get(refNoExt.toLowerCase());
+      if (posByName.has(leaf)) return posByName.get(leaf);
+      if (posByName.has(leaf.toLowerCase())) return posByName.get(leaf.toLowerCase());
+      if (posByStem.has(leafStem)) return posByStem.get(leafStem);
+      if (posByStem.has(leafStem.toLowerCase())) return posByStem.get(leafStem.toLowerCase());
+      return -1;
+    };
+
+    const byPath = new Map();
+    let totalViolations = 0;
+
+    ordered.forEach((d, i) => {
+      const rawDeps = d.meta?.depends_on;
+      const deps = Array.isArray(rawDeps)
+        ? rawDeps
+        : typeof rawDeps === "string" && rawDeps.trim()
+          ? rawDeps.split(",").map((x) => x.trim()).filter(Boolean)
+          : [];
+      if (!deps.length) return;
+      const seenPrereq = new Set();
+      const violations = [];
+      for (const dep of deps) {
+        const j = resolveDepIndex(dep);
+        if (j < 0 || j === i) continue;
+        if (j > i) {
+          const p = ordered[j];
+          if (seenPrereq.has(p.path)) continue;
+          seenPrereq.add(p.path);
+          violations.push({
+            prereqTitle: p.title || p.name,
+            prereqPath: p.path,
+            prereqIdx: j + 1,
+          });
+        }
+      }
+      if (violations.length) {
+        byPath.set(d.path, violations);
+        totalViolations += violations.length;
+      }
+    });
+
+    return { byPath, totalViolations };
+  }
+
+  function renderSceneCardHtml(d, idx, totalCount, st, { allowReorder, violations = [] }) {
     const brick = findBrickForPath(st, d.path);
     const tier = brick ? brick.tier : "";
     const mounted = Boolean(brick && brick.tier !== "T4");
@@ -2173,14 +2273,25 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     const cInfo = commentCountsByPath.get(d.path);
     const openNotes = cInfo?.open || 0;
     const hasStoryTime = d.meta?.story_time !== undefined && String(d.meta.story_time).trim() !== "";
+    const hasDepViolation = Array.isArray(violations) && violations.length > 0;
     const cardCls = [
       "scriv-index-card",
       !allowReorder ? "no-drag" : "",
       tier ? `tier-${tier}` : "",
       d.spoilerLocked ? "spoiler-card" : "",
+      hasDepViolation ? "dep-violation" : "",
     ]
       .filter(Boolean)
       .join(" ");
+
+    const depWarnHtml = hasDepViolation
+      ? `<div class="scriv-dep-warn-list">${violations
+          .map(
+            (v) =>
+              `<span class="scriv-dep-warn-pill" title="Requires ${escHtml(v.prereqPath)} before this scene">⚠️ Setup Order: needs #${v.prereqIdx} ${escHtml(v.prereqTitle)} first</span>`
+          )
+          .join("")}</div>`
+      : "";
 
     return `
       <div class="${cardCls}" ${allowReorder ? 'draggable="true"' : ""} data-card-idx="${idx}" data-card-id="${escHtml(d.entityId)}" data-card-path="${escHtml(d.path)}">
@@ -2198,6 +2309,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
           ${openNotes ? `<button class="scriv-pill scriv-pill-notes scriv-card-notes" data-path="${escHtml(d.path)}" title="Open Margin Comments">💬 ${openNotes}</button>` : ""}
           ${d.spoilerLocked ? `<span class="scriv-pill scriv-pill-spoiler">🛡️ Spoiler</span>` : ""}
         </div>
+        ${depWarnHtml}
         <div class="scriv-card-synopsis">${escHtml(d.excerpt)}</div>
         ${
           chars.length
@@ -2262,9 +2374,20 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         ? manuscriptDocs
         : manuscriptDocs.filter((d) => d.folder === corkboardGroup);
     const ordered = sortDocsByOrderMode(groupDocs, st, parentId, corkboardOrder);
+    const depLint = computeDependencyLint(ordered);
     const totalWords = ordered.reduce((acc, d) => acc + (d.wordCount || 0), 0);
     if (statsEl) {
       statsEl.textContent = `${ordered.length} scenes · ${totalWords.toLocaleString()} words`;
+    }
+    const lintEl = container.querySelector("#scriv-cork-lint");
+    if (lintEl) {
+      if (depLint.totalViolations > 0) {
+        lintEl.textContent = `⚠️ ${depLint.totalViolations} setup order warning${depLint.totalViolations === 1 ? "" : "s"}`;
+        lintEl.classList.remove("scriv-hidden");
+      } else {
+        lintEl.textContent = "";
+        lintEl.classList.add("scriv-hidden");
+      }
     }
 
     const allowReorder = corkboardMode === "grid" && corkboardOrder === "telling";
@@ -2318,7 +2441,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
               </button>
             </div>
             <div class="scriv-pov-rail-track">
-              ${items.map((d, idx) => renderSceneCardHtml(d, idx, items.length, st, { allowReorder: false })).join("")}
+              ${items.map((d, idx) => renderSceneCardHtml(d, idx, items.length, st, { allowReorder: false, violations: depLint.byPath.get(d.path) || [] })).join("")}
             </div>
           </section>
         `);
@@ -2337,7 +2460,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
               </button>
             </div>
             <div class="scriv-pov-rail-track">
-              ${unassigned.map((d, idx) => renderSceneCardHtml(d, idx, unassigned.length, st, { allowReorder: false })).join("")}
+              ${unassigned.map((d, idx) => renderSceneCardHtml(d, idx, unassigned.length, st, { allowReorder: false, violations: depLint.byPath.get(d.path) || [] })).join("")}
             </div>
           </section>
         `);
@@ -2366,7 +2489,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     } else {
       host.innerHTML = `
         <div class="scriv-corkboard-grid">
-          ${ordered.map((d, idx) => renderSceneCardHtml(d, idx, ordered.length, st, { allowReorder })).join("")}
+          ${ordered.map((d, idx) => renderSceneCardHtml(d, idx, ordered.length, st, { allowReorder, violations: depLint.byPath.get(d.path) || [] })).join("")}
         </div>
       `;
 
@@ -2535,7 +2658,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       return;
     }
 
-    const renderRow = (d) => {
+    const renderRow = (d, depViolations = []) => {
       const brick = findBrickForPath(st, d.path);
       const tier = brick ? brick.tier : "";
       const mounted = Boolean(brick && brick.tier !== "T4");
@@ -2545,12 +2668,16 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       const cInfo = commentCountsByPath.get(d.path);
       const openNotes = cInfo?.open || 0;
       const totalNotes = cInfo?.total || 0;
+      const depTitle = depViolations.length
+        ? depViolations.map((v) => `Setup Order: needs #${v.prereqIdx} ${v.prereqTitle} first (${v.prereqPath})`).join("; ")
+        : "";
 
       return `
         <tr class="scriv-outliner-row" data-row-path="${escHtml(d.path)}">
           <td class="scriv-outliner-title-cell">
             <div class="scriv-outliner-title">
               ${d.spoilerLocked ? "🛡️" : ""}
+              ${depViolations.length ? `<span class="scriv-pill scriv-pill-warn" title="${escHtml(depTitle)}">⚠️</span>` : ""}
               <span>${escHtml(d.title || d.name)}</span>
               ${d.meta?.chapter ? `<span class="scriv-pill">Ch.${escHtml(d.meta.chapter)}</span>` : ""}
             </div>
@@ -2583,6 +2710,8 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     };
 
     const bodyRows = [];
+    const displayedDocs = [];
+    const groupedEntries = [];
     if (outlinerGroupByFolder) {
       const groups = new Map();
       for (const d of filtered) {
@@ -2591,17 +2720,37 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       }
       for (const [folder, items] of groups.entries()) {
         const sortedItems = [...items].sort((a, b) => compareOutlinerDocs(a, b, st, tellingIdxMap));
+        groupedEntries.push([folder, sortedItems]);
+        displayedDocs.push(...sortedItems);
+      }
+    } else {
+      displayedDocs.push(...[...filtered].sort((a, b) => compareOutlinerDocs(a, b, st, tellingIdxMap)));
+    }
+
+    const outlinerLint = computeDependencyLint(displayedDocs);
+    const outLintEl = container.querySelector("#scriv-outliner-lint");
+    if (outLintEl) {
+      if (outlinerLint.totalViolations > 0) {
+        outLintEl.textContent = `⚠️ ${outlinerLint.totalViolations} setup order warning${outlinerLint.totalViolations === 1 ? "" : "s"}`;
+        outLintEl.classList.remove("scriv-hidden");
+      } else {
+        outLintEl.textContent = "";
+        outLintEl.classList.add("scriv-hidden");
+      }
+    }
+
+    if (outlinerGroupByFolder) {
+      for (const [folder, sortedItems] of groupedEntries) {
         const grpWords = sortedItems.reduce((acc, x) => acc + (x.wordCount || 0), 0);
         bodyRows.push(`
           <tr class="scriv-outliner-group-row">
             <td colspan="8">📁 ${escHtml(folder)} · ${sortedItems.length} scene${sortedItems.length === 1 ? "" : "s"} · ${grpWords.toLocaleString()} words</td>
           </tr>
         `);
-        for (const d of sortedItems) bodyRows.push(renderRow(d));
+        for (const d of sortedItems) bodyRows.push(renderRow(d, outlinerLint.byPath.get(d.path) || []));
       }
     } else {
-      const sortedAll = [...filtered].sort((a, b) => compareOutlinerDocs(a, b, st, tellingIdxMap));
-      for (const d of sortedAll) bodyRows.push(renderRow(d));
+      for (const d of displayedDocs) bodyRows.push(renderRow(d, outlinerLint.byPath.get(d.path) || []));
     }
 
     const thSort = (key, label) => {
@@ -3194,6 +3343,55 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     }
   });
 
+  async function splitCurrentScene() {
+    if (proseMode !== "single" || !currentScene) {
+      setStatus("Open a single scene first to split at cursor.");
+      return { ok: false, error: "No scene open" };
+    }
+    const selStart = textarea.selectionStart ?? 0;
+    const selEnd = textarea.selectionEnd ?? selStart;
+    let newTitle = null;
+    if (selEnd > selStart) {
+      const selected = (textarea.value || "").slice(selStart, selEnd).replace(/\s+/g, " ").trim();
+      if (selected) {
+        newTitle = selected.slice(0, 80);
+      }
+    }
+    if (textarea.value !== currentScene.originalContent) {
+      const saved = await saveCurrentScene();
+      if (!saved?.ok) return saved;
+    }
+    setStatus(`Splitting ${currentScene.path} at offset ${selStart}…`);
+    try {
+      const res = await sdk.files.split({
+        path: currentScene.path,
+        splitOffset: selStart,
+        newTitle,
+        expectedHash: currentScene.contentHash || null,
+      });
+      docMetaCache.delete(currentScene.path);
+      if (res?.part2?.path) docMetaCache.delete(res.part2.path);
+      await sdk.refreshState();
+      await scanManuscriptWorkspace(true);
+      await openScene(res.part1?.path || currentScene.path);
+      renderBinderList();
+      if (activeTab === "corkboard") renderCorkboard();
+      if (activeTab === "outliner") renderOutliner();
+      const msg = `Split into ${res.part1?.path} + ${res.part2?.path} (↶ Undo)`;
+      setStatus(msg);
+      sdk.ui.emitLocal("toast", { message: msg });
+      return res;
+    } catch (err) {
+      const errMsg = err.status === 409 ? `409 Split Conflict: ${err.message}` : `Split error: ${err.message}`;
+      setStatus(errMsg);
+      return { ok: false, error: err.message };
+    }
+  }
+
+  container.querySelector("#scriv-btn-split")?.addEventListener("click", () => {
+    splitCurrentScene();
+  });
+
   container.querySelector("#scriv-btn-excise")?.addEventListener("click", async () => {
     if (!currentScene) return;
     const s = textarea.selectionStart;
@@ -3244,6 +3442,10 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       .split(",")
       .map((x) => x.trim())
       .filter(Boolean);
+    const rawDeps = (container.querySelector("#scriv-fm-depends-on")?.value || "")
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
     const spoilerVal = container.querySelector("#scriv-fm-spoiler")?.value === "true";
     const rankRaw = (container.querySelector("#scriv-fm-order-rank")?.value || "").trim();
     const patch = {
@@ -3254,6 +3456,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       status: (container.querySelector("#scriv-fm-status")?.value || "").trim(),
       location: (container.querySelector("#scriv-fm-location")?.value || "").trim(),
       characters: rawChars,
+      depends_on: rawDeps,
       synopsis: (container.querySelector("#scriv-fm-synopsis")?.value || "").trim(),
       spoiler_locked: spoilerVal ? true : null,
     };
@@ -3319,6 +3522,9 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
       saveCurrentScene();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.altKey && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      splitCurrentScene();
     }
   });
 
@@ -3564,6 +3770,25 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     }
   });
   const unsubSseSync = sdk.onEvent("state_sync", (ev) => {
+    if (ev?.reason === "undo" || ev?.reason === "file_split" || ev?.reason === "files_commit") {
+      docMetaCache.clear();
+      scanManuscriptWorkspace(true)
+        .then(async () => {
+          if (currentScene) {
+            const stillExists = manuscriptDocs.some((d) => d.path === currentScene.path);
+            if (!stillExists) {
+              currentScene = null;
+              textarea.value = "";
+              updateProseStageVisibility();
+              updateHeader(sdk.getState());
+            } else if (proseMode === "single") {
+              await openScene(currentScene.path);
+            }
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     if (ev?.reason === "comment_added" || ev?.reason === "comment_resolved") {
       refreshAllCommentCounts()
         .then(() => {

@@ -574,6 +574,48 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(500, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/files/split":
+            rel = str(body.get("path") or "").strip()
+            raw_offset = body.get("split_offset")
+            if not rel or raw_offset is None:
+                self.send_json(400, {"ok": False, "error": "'path' and 'split_offset' are required"})
+                return
+            try:
+                split_off = int(raw_offset)
+            except (TypeError, ValueError):
+                self.send_json(400, {"ok": False, "error": "'split_offset' must be an integer"})
+                return
+            try:
+                res = self.kernel.split_file(
+                    rel_path=rel,
+                    split_offset=split_off,
+                    new_path=body.get("new_path"),
+                    new_title=body.get("new_title"),
+                    expected_hash=str(body["expected_hash"]) if body.get("expected_hash") is not None else None,
+                    actor=view.principal,
+                    view=view,
+                )
+                self.send_json(200, res)
+            except RevisionConflictError as e:
+                self.send_json(409, {
+                    "ok": False,
+                    "error": str(e),
+                    "path": e.path,
+                    "expected_hash": e.expected_hash,
+                    "current_hash": e.current_hash,
+                    "conflicts": e.conflicts,
+                    "code": "REVISION_CONFLICT",
+                })
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "GUARDRAIL_DENIED"})
+            except FileNotFoundError:
+                self.send_json(404, {"ok": False, "error": "File not found"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/comments":
             try:
                 cmt = self.kernel.add_comment(

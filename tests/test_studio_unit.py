@@ -3935,5 +3935,299 @@ class TestMythosChroniclerSecurityAndGates(unittest.TestCase):
             srv.server_close()
 
 
+class TestChroniclerSliceC3(unittest.TestCase):
+    """Zero-GPU Slice C3 tests: depends_on edges, atomic asymmetric file split + undo, & chronicler_craft iframe skin."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kvlink_c3_test_")
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _http(port: int, method: str, path: str, body: dict | None = None, headers: dict | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=raw, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        parsed = json.loads(data.decode("utf-8")) if data else {}
+        return resp.status, parsed
+
+    def test_depends_on_auto_derivation_stale_cleanup_and_guardrail_filter(self) -> None:
+        """depends_on frontmatter derives directed edges, cleans stale entries on re-index, and filters denied targets from agent view."""
+        ws = self.base / "ws_deps"
+        st_dir = self.base / "state_deps"
+        (ws / "chapters").mkdir(parents=True)
+        (ws / "notes").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+
+        ch1_txt = "---\nchapter: 1\norder_rank: 1\npov: Elena\n---\n\n# Chapter 1: The Pier\nSetup clue.\n"
+        ch2_txt = "---\nchapter: 2\norder_rank: 2\npov: Marcus\ndepends_on: ch01_pier.md\n---\n\n# Chapter 2: Foundry\nFollows pier.\n"
+        secret_txt = "---\nchapter: 9\n---\n\n# Secret Ending\nClassified twist.\n"
+        ch3_txt = (
+            "---\n"
+            "chapter: 3\n"
+            "order_rank: 3\n"
+            "depends_on: [chapters/ch01_pier.md, ch02_foundry, notes/secret_twist.md, ch03_reveal.md]\n"
+            "---\n\n"
+            "# Chapter 3: Reveal\nPayoff scene.\n"
+        )
+        (ws / "chapters" / "ch01_pier.md").write_text(ch1_txt, encoding="utf-8")
+        (ws / "chapters" / "ch02_foundry.md").write_text(ch2_txt, encoding="utf-8")
+        (ws / "chapters" / "ch03_reveal.md").write_text(ch3_txt, encoding="utf-8")
+        (ws / "notes" / "secret_twist.md").write_text(secret_txt, encoding="utf-8")
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        pol = guard.get_policy()
+        pol["locked_paths"] = ["notes/secret_twist.md"]
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        kernel = StudioKernel(ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, studio_ui_dir=REPO_ROOT / "studio", state_dir=st_dir)
+        e1 = kernel.graph.ensure_file_entity("chapters/ch01_pier.md", content=ch1_txt)
+        e2 = kernel.graph.ensure_file_entity("chapters/ch02_foundry.md", content=ch2_txt)
+        esec = kernel.graph.ensure_file_entity("notes/secret_twist.md", content=secret_txt)
+        e3 = kernel.graph.ensure_file_entity("chapters/ch03_reveal.md", content=ch3_txt)
+
+        # Single-string depends_on normalized to list & creates directed edge e2 -> e1
+        self.assertEqual(e2["meta"]["depends_on"], ["ch01_pier.md"])
+        dep_edges = [(e.from_id, e.to_id) for e in kernel.graph.edges if e.rel == "depends_on"]
+        self.assertIn((e2["id"], e1["id"]), dep_edges)
+        # Multi-entry depends_on resolves relative path, stem, denied file, and ignores self-loop!
+        self.assertIn((e3["id"], e1["id"]), dep_edges)
+        self.assertIn((e3["id"], e2["id"]), dep_edges)
+        self.assertIn((e3["id"], esec["id"]), dep_edges)
+        self.assertNotIn((e3["id"], e3["id"]), dep_edges)
+
+        # Guardrail filter: human sees secret edge; agent NEVER sees denied target or its depends_on edge!
+        vis_human = kernel.get_visible_graph(actor="human")
+        vis_agent = kernel.get_visible_graph(actor="agent")
+        human_deps = {(e["from"], e["to"]) for e in vis_human["edges"] if e["rel"] == "depends_on"}
+        agent_deps = {(e["from"], e["to"]) for e in vis_agent["edges"] if e["rel"] == "depends_on"}
+        self.assertIn((e3["id"], esec["id"]), human_deps)
+        self.assertNotIn((e3["id"], esec["id"]), agent_deps)
+        self.assertIn((e3["id"], e1["id"]), agent_deps)
+        self.assertIn((e3["id"], e2["id"]), agent_deps)
+
+        # Stale edge cleanup: edit ch03 to remove ch02_foundry & secret_twist -> stale depends_on edges purged!
+        ch3_updated = "---\nchapter: 3\norder_rank: 3\ndepends_on: [chapters/ch01_pier.md]\n---\n\n# Chapter 3: Reveal\nTrimmed.\n"
+        kernel.graph.ensure_file_entity("chapters/ch03_reveal.md", content=ch3_updated)
+        dep_edges_after = {(e.from_id, e.to_id) for e in kernel.graph.edges if e.rel == "depends_on"}
+        self.assertIn((e3["id"], e1["id"]), dep_edges_after)
+        self.assertNotIn((e3["id"], e2["id"]), dep_edges_after)
+        self.assertNotIn((e3["id"], esec["id"]), dep_edges_after)
+
+        # Removing depends_on completely clears remaining depends_on edges from ch03!
+        ch3_none = "---\nchapter: 3\norder_rank: 3\n---\n\n# Chapter 3: Reveal\nStandalone.\n"
+        kernel.graph.ensure_file_entity("chapters/ch03_reveal.md", content=ch3_none)
+        dep_edges_final = {(e.from_id, e.to_id) for e in kernel.graph.edges if e.rel == "depends_on"}
+        self.assertFalse(any(src == e3["id"] for src, _ in dep_edges_final))
+
+    def test_atomic_asymmetric_file_split_conflict_and_single_undo(self) -> None:
+        """POST /api/studio/files/split enforces 403/409, applies asymmetric frontmatter inheritance, splices contains(order), and reverts in ONE undo."""
+        ws = self.base / "ws_split"
+        st_dir = self.base / "state_split"
+        (ws / "chapters").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+
+        orig_ch1 = (
+            "---\n"
+            "chapter: 1\n"
+            "order_rank: 1\n"
+            "story_time: Day 1 · 21:00\n"
+            "pov: Elena Vance\n"
+            "status: draft\n"
+            "location: Old Harbor\n"
+            "characters: [Elena, Marcus]\n"
+            "tags: [noir, dockside]\n"
+            "depends_on: [chapters/ch00_prologue.md]\n"
+            "synopsis: Part 1 exclusive synopsis that must NOT leak to Part 2.\n"
+            "---\n\n"
+            "# Chapter 1: Harbor Fog\n\n"
+            "The foghorn sounded twice across the black water.\n\n"
+            "Marcus stepped from behind the iron crane holding a brass ledger.\n"
+        )
+        orig_ch0 = "---\nchapter: 0\norder_rank: 0\n---\n\n# Prologue\nBefore the fog.\n"
+        orig_ch2 = "---\nchapter: 2\norder_rank: 5\n---\n\n# Chapter 2: Foundry\nNext scene.\n"
+        (ws / "chapters" / "ch00_prologue.md").write_text(orig_ch0, encoding="utf-8")
+        (ws / "chapters" / "ch01_harbor.md").write_text(orig_ch1, encoding="utf-8")
+        (ws / "chapters" / "ch02_foundry.md").write_text(orig_ch2, encoding="utf-8")
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        hdrs_noauth = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}
+        hdrs_get = {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token}
+        hdrs_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+
+        try:
+            k = srv.kernel
+            e0 = k.graph.ensure_file_entity("chapters/ch00_prologue.md", content=orig_ch0)
+            e1 = k.graph.ensure_file_entity("chapters/ch01_harbor.md", content=orig_ch1)
+            e2 = k.graph.ensure_file_entity("chapters/ch02_foundry.md", content=orig_ch2)
+            k.graph.reorder_contains("manuscript_root", [e0["id"], e1["id"], e2["id"]])
+            k.graph.reorder_contains("folder:chapters", [e0["id"], e1["id"], e2["id"]])
+            k.mount_file("chapters/ch01_harbor.md", tier="T2", actor="human")
+
+            _, r1 = self._http(port, "GET", "/api/studio/file?path=chapters/ch01_harbor.md", None, hdrs_get)
+            h1 = r1["content_hash"]
+            split_idx = orig_ch1.index("Marcus stepped")
+
+            # 1. Unauthenticated call MUST return 403
+            st_403, _ = self._http(
+                port,
+                "POST",
+                "/api/studio/files/split",
+                {"path": "chapters/ch01_harbor.md", "split_offset": split_idx},
+                hdrs_noauth,
+            )
+            self.assertEqual(st_403, 403)
+
+            # 2. Stale expected_hash MUST return 409 and leave disk completely untouched!
+            st_409, res_409 = self._http(
+                port,
+                "POST",
+                "/api/studio/files/split",
+                {"path": "chapters/ch01_harbor.md", "split_offset": split_idx, "expected_hash": "deadbeef00000000"},
+                hdrs_post,
+            )
+            self.assertEqual(st_409, 409)
+            self.assertFalse(res_409["ok"])
+            self.assertEqual((ws / "chapters" / "ch01_harbor.md").read_text(encoding="utf-8"), orig_ch1)
+            self.assertFalse((ws / "chapters" / "ch01_harbor_part2.md").exists())
+
+            # 3. Clean atomic asymmetric split with new_title
+            undo_len_before = len(k.undo_stack)
+            st_200, res = self._http(
+                port,
+                "POST",
+                "/api/studio/files/split",
+                {
+                    "path": "chapters/ch01_harbor.md",
+                    "split_offset": split_idx,
+                    "new_title": "The Brass Ledger",
+                    "expected_hash": h1,
+                },
+                hdrs_post,
+            )
+            self.assertEqual(st_200, 200)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["part1"]["path"], "chapters/ch01_harbor.md")
+            self.assertEqual(res["part2"]["path"], "chapters/ch01_harbor_part2.md")
+            self.assertEqual(len(k.undo_stack), undo_len_before + 1)
+            self.assertEqual(k.undo_stack[-1]["kind"], "file_split")
+
+            p1_disk = (ws / "chapters" / "ch01_harbor.md").read_text(encoding="utf-8")
+            p2_disk = (ws / "chapters" / "ch01_harbor_part2.md").read_text(encoding="utf-8")
+            fm1, body1 = MarkdownProseIndexer.parse_frontmatter(p1_disk)
+            fm2, body2 = MarkdownProseIndexer.parse_frontmatter(p2_disk)
+
+            # Part 1 keeps full frontmatter including synopsis & pre-split body
+            self.assertEqual(fm1.get("synopsis"), "Part 1 exclusive synopsis that must NOT leak to Part 2.")
+            self.assertEqual(str(fm1.get("order_rank")), "1")
+            self.assertIn("foghorn sounded twice", body1)
+            self.assertNotIn("Marcus stepped", body1)
+
+            # Part 2 clones ONLY taxonomy keys, drops synopsis, increments order_rank -> 2, prepends heading!
+            self.assertNotIn("synopsis", fm2)
+            self.assertEqual(fm2.get("pov"), "Elena Vance")
+            self.assertEqual(fm2.get("characters"), ["Elena", "Marcus"])
+            self.assertEqual(fm2.get("location"), "Old Harbor")
+            self.assertEqual(fm2.get("story_time"), "Day 1 · 21:00")
+            self.assertEqual(fm2.get("status"), "draft")
+            self.assertEqual(fm2.get("tags"), ["noir", "dockside"])
+            self.assertEqual(fm2.get("depends_on"), ["chapters/ch00_prologue.md"])
+            self.assertEqual(str(fm2.get("order_rank")), "2")
+            self.assertIn("# The Brass Ledger", body2)
+            self.assertIn("Marcus stepped from behind the iron crane", body2)
+
+            # Part 2 spliced immediately after Part 1 in contains(order)!
+            p2_eid = res["part2"]["entity_id"]
+            self.assertEqual(k.graph.get_ordered_children("manuscript_root"), [e0["id"], e1["id"], p2_eid, e2["id"]])
+            self.assertEqual(k.graph.get_ordered_children("folder:chapters"), [e0["id"], e1["id"], p2_eid, e2["id"]])
+
+            # Mount Part 2 briefly so undo also tests brick removal!
+            k.mount_file("chapters/ch01_harbor_part2.md", tier="T1", actor="human")
+            self.assertTrue(any(b.get("file") == "chapters/ch01_harbor_part2.md" for b in k.active_bricks))
+
+            # 4. Single atomic undo restores Part 1 exact bytes, deletes Part 2 from disk+graph+bricks, & restores order!
+            st_u, ures = self._http(port, "POST", "/api/studio/undo", {"event_id": res["undo_event_id"]}, hdrs_post)
+            self.assertEqual(st_u, 200)
+            self.assertTrue(ures["ok"])
+            self.assertEqual((ws / "chapters" / "ch01_harbor.md").read_text(encoding="utf-8"), orig_ch1)
+            self.assertFalse((ws / "chapters" / "ch01_harbor_part2.md").exists())
+            self.assertIsNone(k.graph.get_entity(p2_eid))
+            self.assertFalse(any(b.get("file") == "chapters/ch01_harbor_part2.md" for b in k.active_bricks))
+            self.assertEqual(k.graph.get_ordered_children("manuscript_root"), [e0["id"], e1["id"], e2["id"]])
+            self.assertEqual(k.graph.get_ordered_children("folder:chapters"), [e0["id"], e1["id"], e2["id"]])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_chronicler_craft_sandboxed_iframe_skin_contract(self) -> None:
+        """All 5 skins pass validate_skin.py (0 errors, 0 warnings); chronicler_craft has strict CSP + 4 themes; chronicler CSS has 0 hardcoded colors."""
+        import importlib.util
+        import re
+
+        val_path = REPO_ROOT / "studio" / "validate_skin.py"
+        spec = importlib.util.spec_from_file_location("validate_skin", val_path)
+        assert spec and spec.loader
+        val_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(val_mod)
+
+        for name in ("code_ide", "chronicler", "graph_explorer", "chronicler_craft", "_template"):
+            ok, errs, warns = val_mod.validate_skin_dir(REPO_ROOT / "studio" / "skins" / name)
+            self.assertTrue(ok, f"validate_skin failed on {name}: errs={errs}, warns={warns}")
+            self.assertEqual(errs, [], f"Unexpected errors on {name}: {errs}")
+            self.assertEqual(warns, [], f"Unexpected warnings on {name}: {warns}")
+
+        ws = self.base / "ws_craft"
+        st_dir = self.base / "state_craft"
+        ws.mkdir()
+        st_dir.mkdir()
+        kernel = StudioKernel(
+            ws,
+            adapter=OpenAIFallbackAdapter(),
+            guardrails=GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl"),
+            studio_ui_dir=REPO_ROOT / "studio",
+            state_dir=st_dir,
+        )
+        skins = {s["id"]: s for s in kernel.discover_skins()}
+        self.assertIn("chronicler_craft", skins)
+        craft = skins["chronicler_craft"]
+        self.assertEqual(craft["trust_mode"], "iframe")
+        self.assertEqual(craft["webmcp_namespace"], "craft")
+        self.assertEqual(craft["recommended_lens"], "book_manuscript")
+        self.assertEqual([t["id"] for t in craft["tabs"]], ["focus", "radar", "targets"])
+
+        craft_html = (REPO_ROOT / "studio" / "skins" / "chronicler_craft" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("connect-src 'none'", craft_html)
+        for theme in ("sage-light", "evergreen-dark", "midnight", "manila"):
+            self.assertIn(f'[data-theme="{theme}"]', craft_html)
+
+        # Strict CSS Theme Parity: ZERO hardcoded colors in studio/skins/chronicler/styles.css!
+        chron_css = (REPO_ROOT / "studio" / "skins" / "chronicler" / "styles.css").read_text(encoding="utf-8")
+        hardcoded = re.findall(r"(?:#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\()", chron_css)
+        self.assertEqual(hardcoded, [], f"Hardcoded colors found in chronicler/styles.css: {hardcoded}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
