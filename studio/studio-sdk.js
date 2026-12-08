@@ -390,6 +390,41 @@ export function createStudioSDK() {
       coverage: () => apiFetch("/api/studio/catalog/coverage"),
     },
 
+    mem: {
+      search: ({ query = "", scope = "all", hops = 1, topK = 10, seedEntities = null } = {}) =>
+        apiFetch("/api/studio/mem/search", {
+          method: "POST",
+          body: {
+            query,
+            scope,
+            hops,
+            top_k: topK,
+            seed_entities: seedEntities,
+          },
+        }),
+      staged: () => apiFetch("/api/studio/mem/staged"),
+      stage: ({ path, reason = "", score = null, symbols = null, scope = "workspace" } = {}) =>
+        apiFetch("/api/studio/mem/stage", {
+          method: "POST",
+          body: {
+            path,
+            reason,
+            score,
+            symbols,
+            scope,
+          },
+        }),
+      promote: ({ path, tier = "T1" } = {}) =>
+        apiFetch("/api/studio/mem/promote", {
+          method: "POST",
+          body: { path, tier },
+        }),
+      dismiss: (path) =>
+        apiFetch(`/api/studio/mem/staged/${encodeURIComponent(path)}`, {
+          method: "DELETE",
+        }),
+    },
+
     runtime: {
       updateParams: (params = {}) => {
         const body = {};

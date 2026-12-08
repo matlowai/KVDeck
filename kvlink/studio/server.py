@@ -319,6 +319,36 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "primers": self.kernel.list_canonical_primers()})
             return
 
+        if path == "/api/studio/mem/staged":
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.list_headroom_staged(view=view))
+            return
+
+        if path == "/api/studio/mem/search":
+            view = self._resolve_caller_view(qs)
+            q = str((qs.get("q") or qs.get("query") or [""])[0])
+            scope = str((qs.get("scope") or ["all"])[0])
+            try:
+                hops = int((qs.get("hops") or ["1"])[0])
+                top_k = int((qs.get("top_k") or ["10"])[0])
+            except (TypeError, ValueError):
+                self.send_json(400, {"ok": False, "error": "hops and top_k must be integers"})
+                return
+            raw_seeds = qs.get("seed") or []
+            try:
+                res = self.kernel.mem_search_query(
+                    q,
+                    scope=scope,
+                    hops=hops,
+                    top_k=top_k,
+                    seed_entities=raw_seeds or None,
+                    view=view,
+                )
+                self.send_json(200, res)
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/perf":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_perf_snapshot(view=view))
@@ -858,6 +888,65 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(500, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/mem/search":
+            try:
+                res = self.kernel.mem_search_query(
+                    query=str(body.get("query") or body.get("q") or ""),
+                    scope=str(body.get("scope") or "all"),
+                    hops=int(body.get("hops") if body.get("hops") is not None else 1),
+                    top_k=int(body.get("top_k") if body.get("top_k") is not None else 10),
+                    seed_entities=body.get("seed_entities"),
+                    view=view,
+                )
+                self.send_json(200, res)
+            except (TypeError, ValueError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mem/stage":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.stage_to_headroom(
+                    str(body.get("path") or ""),
+                    reason=str(body.get("reason") or ""),
+                    score=body.get("score"),
+                    symbols=body.get("symbols") or body.get("matched_symbols"),
+                    scope=str(body.get("scope") or "workspace"),
+                    actor="human",
+                )
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "GUARDRAIL_DENIED"})
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except RuntimeError as e:
+                self.send_json(507, {"ok": False, "error": str(e), "code": "HOST_RAM_FLOOR"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mem/promote":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.promote_headroom_staged(
+                    str(body.get("path") or ""),
+                    tier=str(body.get("tier") or "T1"),
+                )
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "GUARDRAIL_DENIED"})
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/kv/apply_ids":
             try:
                 res = self.kernel.apply_ids(
@@ -1141,6 +1230,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 res = self.kernel.delete_pinned_library(pid)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        if path.startswith("/api/studio/mem/staged/"):
+            rel = urllib.parse.unquote(path[len("/api/studio/mem/staged/") :]).lstrip("/")
+            if not rel:
+                self.send_json(400, {"ok": False, "error": "Staged path is required"})
+                return
+            try:
+                res = self.kernel.dismiss_headroom_staged(rel)
                 self.send_json(200, res)
             except KeyError as e:
                 self.send_json(404, {"ok": False, "error": str(e)})

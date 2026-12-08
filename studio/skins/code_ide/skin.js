@@ -253,6 +253,13 @@ export async function mount(sdk, container, ctx) {
   let pinnedLibsState = null;
   let pinnedLibsLoading = false;
   let pinnedLibsError = null;
+  let memSearchQuery = "";
+  let memSearchScope = "all";
+  let memSearchResult = null;
+  let memSearchLoading = false;
+  let memSearchError = null;
+  let headroomState = null;
+  let headroomError = null;
   let swarmPreset = "full_plus_trim";
   let swarmPlan = null;
   let swarmRun = null;
@@ -366,6 +373,35 @@ export async function mount(sdk, container, ctx) {
             </div>
             <div id="kv-pinned-libs-body">
               <div class="muted-label">Loading pinned read-only libraries…</div>
+            </div>
+          </div>
+
+          <div class="vram-card" id="kv-mem-search-card">
+            <div class="section-hdr">
+              <span>Hybrid GraphRAG Search (<code>mem.search</code> · Exact + 5-arg FTS5 + 1-hop PPR)</span>
+              <span id="kv-mem-search-badge" class="badge badge-T1">Ready · Guardrailed</span>
+            </div>
+            <div class="mem-search-form">
+              <select id="mem-search-scope" class="select-compact" title="Search scope">
+                <option value="all">Scope: All</option>
+                <option value="workspace">Scope: Workspace</option>
+                <option value="libraries">Scope: Pinned RO Libs</option>
+              </select>
+              <input id="mem-search-input" class="input-compact" placeholder="Search symbols, paths, or 1-hop graph neighbors (e.g. read_kvb3, GuardrailsEngine)…" />
+              <button id="mem-search-run-btn" class="btn btn-xs btn-accent">▶ Search</button>
+            </div>
+            <div id="kv-mem-search-body">
+              <div class="muted-label" style="font-size:11px;">Run a query (or press <code>⌘K</code> → <code>mem:&lt;query&gt;</code>) to rank exact symbols, 5-arg FTS5 BM25 hits, and 1-hop graph bridge files. Stage candidates into RAM Headroom with <strong>0 active GPU attention tokens</strong>.</div>
+            </div>
+          </div>
+
+          <div class="vram-card" id="kv-headroom-drawer">
+            <div class="section-hdr">
+              <span>Staged in RAM Headroom (0 Attention Cost)</span>
+              <span id="kv-headroom-badge" class="badge badge-emerald">0 Active GPU Tokens · Does Not Distract &lt;think&gt;</span>
+            </div>
+            <div id="kv-headroom-body">
+              <div class="muted-label" style="font-size:11px;">No candidates staged in RAM headroom yet.</div>
             </div>
           </div>
 
@@ -1052,6 +1088,11 @@ export async function mount(sdk, container, ctx) {
     if (!pinnedLibsState && !pinnedLibsLoading) {
       loadPinnedLibraries();
     }
+    if (st?.headroomStaged) {
+      headroomState = st.headroomStaged;
+    }
+    renderMemSearchCard();
+    renderHeadroomDrawer(st);
 
     if (lastKqlResult || kqlMode === "coverage") {
       renderKqlResults(st);
@@ -1847,7 +1888,7 @@ export async function mount(sdk, container, ctx) {
         </div>
       </div>
       <div class="muted-label" style="font-size:10.5px;margin-top:4px;">
-        KVB3 Contract: <code>${escHtml(idTxt)}</code> · Supported I/O tiers: <code>vram-cow</code> · <code>pcie-pinned</code> · <code>pread-odirect</code> · <code>io_uring</code> · <code>cufile-*</code>
+        KVB3 Contract: <code>${escHtml(idTxt)}</code> · Shipped I/O: <code>vram-cow</code> · <code>pcie-pinned</code> · <code>pread-odirect</code> (<code>io_uring</code> · <code>cufile-*</code> gated)
       </div>
     `;
 
@@ -1909,8 +1950,8 @@ export async function mount(sdk, container, ctx) {
       const hotCount = layout?.mutable_hot?.length || 0;
       const primersStr = (layout?.canonical_primers || []).join(", ") || "B0_canon";
       return `
-        <div class="v7-prefix-strip" title="V7 Shared-Prefix Bus Order: immutable libraries precede mutable __repo_map__ so concurrent views share physical VRAM pages (0 copies)">
-          <span class="v7-zone v7-zone-shared">🔒 Shared Prefix: <strong>${escHtml(primersStr)}</strong> | ${escHtml(roCount)} RO Lib</span>
+        <div class="v7-prefix-strip" title="Planned V7 Shared-Prefix Bus Order preview: immutable libraries precede mutable __repo_map__ once Helios P0-3 / Exp F3 lands">
+          <span class="v7-zone v7-zone-shared">🔒 Planned V7 Preview — Shared Prefix: <strong>${escHtml(primersStr)}</strong> | ${escHtml(roCount)} RO Lib</span>
           <span class="v7-arrow">→</span>
           <span class="v7-zone v7-zone-mutable">✎ Mutable Suffix: <strong>T0_repo_map</strong> | ${escHtml(wsCount)} WS | ${escHtml(hotCount)} Hot</span>
         </div>
@@ -1929,9 +1970,13 @@ export async function mount(sdk, container, ctx) {
             : lib.drift_status === "stale_source_changed"
               ? `<span class="badge badge-warn" title="Source files changed since pinning">⚠ source changed</span>`
               : `<span class="badge badge-warn">⚠ source missing</span>`;
+        const isStrippedActive = Boolean(lib.kvb3_verified || lib.last_mount_mode === "kvb3_odirect_stripped");
+        const modeBadge = isStrippedActive
+          ? `<span class="badge badge-emerald" title="Verified KVB3 Stripped artifact (0 DeltaNet snapshot slots)">STRIPPED · 0 slots</span>`
+          : `<span class="badge" title="Manifest pinned; mounts via T1 source fallback until a verified .kvb3 artifact + Helios P0-3 is active">manifest · T1 source</span>`;
         const kvbBadge = lib.kvb3_verified
           ? `<span class="badge badge-emerald" title="CRC32C verified on disk${lib.kvb3_idx_k_contiguous ? " · IDX_K-first contiguous" : ""}">✓ KVB3 Disk</span>`
-          : `<span class="badge" title="Manifest pinned; mounts via T1 fallback until Helios P0-3 /v1/kv/register_kvb3">manifest</span>`;
+          : "";
         const filePreview = (lib.files || []).slice(0, 3).join(", ") + ((lib.files || []).length > 3 ? ` +${lib.files.length - 3}` : "");
         const pHashShort = String(lib.primer_hash_hex || "").slice(0, 8);
         return `
@@ -1940,7 +1985,7 @@ export async function mount(sdk, container, ctx) {
               <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
                 <strong>${escHtml(lib.name)}</strong>
                 <span class="badge">${escHtml(lib.primer_id || "canon:code_py:v1")}${pHashShort ? ` · ${escHtml(pHashShort)}` : ""}</span>
-                <span class="badge">STRIPPED · 0 slots</span>
+                ${modeBadge}
                 ${kvbBadge}
                 ${driftBadge}
               </div>
@@ -2034,9 +2079,292 @@ export async function mount(sdk, container, ctx) {
     }
   });
 
+  async function loadHeadroomStaged() {
+    headroomError = null;
+    try {
+      headroomState = await sdk.mem.staged();
+    } catch (err) {
+      headroomError = err?.message || "Failed to load RAM headroom queue";
+    } finally {
+      renderHeadroomDrawer(sdk.getState());
+    }
+  }
+
+  async function runMemSearch(rawQuery = null, rawScope = null) {
+    const inp = container.querySelector("#mem-search-input");
+    const sel = container.querySelector("#mem-search-scope");
+    if (rawQuery !== null && inp) inp.value = String(rawQuery);
+    if (rawScope !== null && sel) sel.value = String(rawScope);
+    memSearchQuery = String(inp?.value || "").trim();
+    memSearchScope = String(sel?.value || "all");
+    if (!memSearchQuery) {
+      memSearchResult = null;
+      memSearchError = null;
+      renderMemSearchCard();
+      return;
+    }
+    memSearchLoading = true;
+    memSearchError = null;
+    renderMemSearchCard();
+    try {
+      memSearchResult = await sdk.mem.search({
+        query: memSearchQuery,
+        scope: memSearchScope,
+        hops: 1,
+        topK: 10,
+      });
+    } catch (err) {
+      memSearchError = err?.message || "Hybrid mem.search failed";
+      memSearchResult = null;
+    } finally {
+      memSearchLoading = false;
+      renderMemSearchCard();
+    }
+  }
+
+  function renderMemSearchCard() {
+    const host = container.querySelector("#kv-mem-search-body");
+    const badge = container.querySelector("#kv-mem-search-badge");
+    if (!host) return;
+    if (memSearchLoading) {
+      if (badge) badge.textContent = "Searching…";
+      host.innerHTML = `<div class="muted-label" style="font-size:11px;">Running Exact + 5-arg FTS5 BM25 + 1-hop PPR over guardrailed index…</div>`;
+      return;
+    }
+    if (memSearchError) {
+      if (badge) badge.textContent = "Error";
+      host.innerHTML = `<div class="muted-label" style="color:var(--danger);font-size:11px;">${escHtml(memSearchError)}</div>`;
+      return;
+    }
+    if (!memSearchResult) {
+      if (badge) badge.textContent = "Ready · Guardrailed";
+      host.innerHTML = `<div class="muted-label" style="font-size:11px;">Run a query (or press <code>⌘K</code> → <code>mem:&lt;query&gt;</code>) to rank exact symbols, 5-arg FTS5 BM25 hits, and 1-hop graph bridge files. Stage candidates into RAM Headroom with <strong>0 active GPU attention tokens</strong>.</div>`;
+      return;
+    }
+    const hits = Array.isArray(memSearchResult.hits) ? memSearchResult.hits : [];
+    const stagedSet = new Set((headroomState?.items || []).map((i) => i.path));
+    const mountedSet = new Set((sdk.getState()?.activeBricks || []).map((b) => b.file).filter(Boolean));
+    if (badge) {
+      badge.textContent = `${hits.length} hit(s) · ${memSearchResult.elapsed_ms ?? 0} ms · ${memSearchResult.total_candidates ?? 0} indexed`;
+    }
+    if (!hits.length) {
+      host.innerHTML = `<div class="muted-label" style="font-size:11px;">No guardrailed matches for <code>${escHtml(memSearchResult.query || "")}</code> in scope <code>${escHtml(memSearchResult.scope || "all")}</code>.</div>`;
+      return;
+    }
+    host.innerHTML = `<div class="mem-hit-list">${hits
+      .map((h) => {
+        const parts = h.rrf_breakdown || {};
+        const isPurePpr = Boolean(parts.ppr_graph && !parts.exact && !parts.fts5);
+        const chanPills = [
+          parts.exact ? `<span class="mem-chan-pill">Exact</span>` : "",
+          parts.fts5 ? `<span class="mem-chan-pill">FTS5</span>` : "",
+          parts.ppr_graph ? `<span class="mem-chan-pill ${isPurePpr ? "ppr-bridge" : ""}">${isPurePpr ? "1-hop PPR bridge" : "1-hop PPR"}</span>` : "",
+        ].join("");
+        const isStaged = headroomState ? stagedSet.has(h.path) : Boolean(h.already_staged);
+        const isMounted = mountedSet.has(h.path);
+        const syms = (h.matched_symbols || []).slice(0, 3).join(", ");
+        const scopeTag = h.scope === "libraries" ? `<span class="badge badge-emerald">RO Lib</span>` : `<span class="badge">ws</span>`;
+        return `
+          <div class="mem-hit-row">
+            <div class="mem-hit-top">
+              <div class="mem-hit-left">
+                <strong>${escHtml(h.path)}</strong>
+                <span class="badge">L${escHtml(h.line_start)}–${escHtml(h.line_end)}</span>
+                ${scopeTag}
+                ${chanPills}
+              </div>
+              <div class="mem-hit-actions">
+                <button class="btn btn-xs" data-mem-stage="${escHtml(h.path)}" data-mem-score="${escHtml(h.score)}" data-mem-scope="${escHtml(h.scope || "workspace")}" data-mem-syms="${escHtml(syms)}" ${isStaged ? "disabled" : ""} title="Stage into calm RAM Headroom (0 active GPU attention tokens)">${isStaged ? "✓ In RAM" : "📥 Stage RAM (0 Attn)"}</button>
+                <button class="btn btn-xs btn-accent" data-mem-mount="${escHtml(h.path)}" ${isMounted ? "disabled" : ""} title="Mount directly onto active KV bus (T1)">${isMounted ? "✓ Mounted" : "⚡ Mount T1"}</button>
+                <button class="btn btn-xs" data-mem-jump="${escHtml(h.path)}" data-mem-l0="${escHtml(h.line_start)}" data-mem-l1="${escHtml(h.line_end)}" title="Open in Code Editor">Jump</button>
+              </div>
+            </div>
+            <div class="mem-hit-meta">
+              <span>RRF: <strong>${Number(h.score || 0).toFixed(4)}</strong></span>
+              <span>~${Number(h.est_tokens || 0).toLocaleString()} tok</span>
+              <span>Est KV RAM: <strong>${escHtml(h.est_kv_ram_mib ?? "—")} MiB</strong></span>
+              ${syms ? `<span>Symbols: <code>${escHtml(syms)}</code></span>` : ""}
+            </div>
+            <div class="mem-hit-snippet" title="${escHtml(h.snippet || "")}">${escHtml(h.snippet || "")}</div>
+          </div>
+        `;
+      })
+      .join("")}</div>`;
+
+    host.querySelectorAll("[data-mem-stage]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.memStage;
+        if (!p) return;
+        try {
+          const syms = (btn.dataset.memSyms || "").split(",").map((s) => s.trim()).filter(Boolean);
+          const res = await sdk.mem.stage({
+            path: p,
+            reason: `mem.search("${memSearchQuery}")`,
+            score: btn.dataset.memScore ? Number(btn.dataset.memScore) : null,
+            symbols: syms,
+            scope: btn.dataset.memScope || "workspace",
+          });
+          if (res?.headroom) headroomState = res.headroom;
+          await sdk.refreshState();
+          renderMemSearchCard();
+          renderHeadroomDrawer(sdk.getState());
+          sdk.ui.emitLocal("toast", { message: `Staged ${p} in RAM Headroom (0 active GPU attention tokens)` });
+        } catch (err) {
+          memSearchError = err?.message || "Failed to stage candidate";
+          renderMemSearchCard();
+        }
+      });
+    });
+
+    host.querySelectorAll("[data-mem-mount]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.memMount;
+        if (!p) return;
+        try {
+          await sdk.kv.mountFile(p, "T1");
+          await sdk.refreshState();
+          renderMemSearchCard();
+        } catch (err) {
+          memSearchError = err?.message || "Mount failed";
+          renderMemSearchCard();
+        }
+      });
+    });
+
+    host.querySelectorAll("[data-mem-jump]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.memJump;
+        const l0 = Number(btn.dataset.memL0 || 1);
+        const l1 = Number(btn.dataset.memL1 || l0);
+        if (!p) return;
+        sdk.ui.openTab("editor");
+        await openFile(p);
+        highlightRange = { startLine: l0, endLine: l1, label: `mem.search hit` };
+        renderGutter();
+        textarea.scrollTop = Math.max(0, (l0 - 4) * 18.6);
+        gutter.scrollTop = textarea.scrollTop;
+      });
+    });
+  }
+
+  function renderHeadroomDrawer(st) {
+    const host = container.querySelector("#kv-headroom-body");
+    const badge = container.querySelector("#kv-headroom-badge");
+    if (!host) return;
+    if (st?.headroomStaged) {
+      headroomState = st.headroomStaged;
+    }
+    const hr = headroomState || {
+      items: [],
+      count: 0,
+      total_est_tokens: 0,
+      total_est_kv_ram_mib: 0,
+      attention_tokens_cost: 0,
+      mem_available_gib: null,
+      headroom_floor_gib: 14.0,
+      headroom_ok: true,
+    };
+    const items = Array.isArray(hr.items) ? hr.items : [];
+    const memTxt = hr.mem_available_gib !== null && hr.mem_available_gib !== undefined
+      ? `Host MemAvailable: ${hr.mem_available_gib} GiB (floor ≥ ${hr.headroom_floor_gib} GiB)`
+      : `Host RAM Floor: ≥ ${hr.headroom_floor_gib} GiB`;
+    if (badge) {
+      badge.textContent = items.length
+        ? `${items.length} Staged · 0 Active GPU Tokens · Does Not Distract <think>`
+        : "0 Active GPU Tokens · Does Not Distract <think>";
+    }
+    const errHtml = headroomError ? `<div class="muted-label" style="color:var(--danger);font-size:11px;margin-bottom:5px;">${escHtml(headroomError)}</div>` : "";
+    const bannerHtml = `
+      <div class="headroom-banner">
+        <span>Speculative candidates stay in calm host DDR5 headroom (<strong>0 GPU attention cost</strong>) until promoted.</span>
+        <span><strong>${escHtml(memTxt)}</strong> · Est Queue: <strong>${escHtml(hr.total_est_kv_ram_mib ?? 0)} MiB</strong></span>
+      </div>
+    `;
+    if (!items.length) {
+      host.innerHTML = `${errHtml}${bannerHtml}<div class="muted-label" style="font-size:11px;">Queue empty. Click <code>📥 Stage RAM (0 Attn)</code> on any <code>mem.search</code> hit above to stage it without cluttering the active KV bus.</div>`;
+      return;
+    }
+    host.innerHTML = `${errHtml}${bannerHtml}<div class="headroom-list">${items
+      .map((item) => {
+        const syms = (item.matched_symbols || []).slice(0, 3).join(", ");
+        return `
+          <div class="headroom-row">
+            <div class="headroom-top">
+              <div class="headroom-left">
+                <strong>${escHtml(item.path)}</strong>
+                <span class="badge badge-emerald">0 Attn Tokens</span>
+                ${item.already_mounted ? `<span class="badge badge-T1">on bus</span>` : ""}
+              </div>
+              <div class="headroom-actions">
+                <button class="btn btn-xs btn-accent" data-hr-promote="${escHtml(item.path)}" title="Promote from RAM Headroom onto active KV bus (T1 · Undoable)">⚡ Promote to Bus</button>
+                <button class="btn btn-xs btn-danger" data-hr-dismiss="${escHtml(item.path)}" title="Dismiss from RAM Headroom queue">✕ Dismiss</button>
+              </div>
+            </div>
+            <div class="headroom-meta">
+              <span>~${Number(item.est_tokens || 0).toLocaleString()} tok</span>
+              <span>Est KV RAM: <strong>${escHtml(item.est_kv_ram_mib ?? 0)} MiB</strong></span>
+              <span>${escHtml(item.reason || "Staged")}</span>
+              ${syms ? `<span>Symbols: <code>${escHtml(syms)}</code></span>` : ""}
+            </div>
+          </div>
+        `;
+      })
+      .join("")}</div>`;
+
+    host.querySelectorAll("[data-hr-promote]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.hrPromote;
+        if (!p) return;
+        try {
+          headroomError = null;
+          const res = await sdk.mem.promote({ path: p, tier: "T1" });
+          if (res?.headroom) headroomState = res.headroom;
+          await sdk.refreshState();
+          renderHeadroomDrawer(sdk.getState());
+          renderMemSearchCard();
+          sdk.ui.emitLocal("toast", { message: `Promoted ${p} from RAM Headroom → active T1 KV bus (Undo ready)` });
+        } catch (err) {
+          headroomError = err?.message || "Promote failed";
+          renderHeadroomDrawer(sdk.getState());
+        }
+      });
+    });
+
+    host.querySelectorAll("[data-hr-dismiss]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.hrDismiss;
+        if (!p) return;
+        try {
+          headroomError = null;
+          const res = await sdk.mem.dismiss(p);
+          if (res?.headroom) headroomState = res.headroom;
+          await sdk.refreshState();
+          renderHeadroomDrawer(sdk.getState());
+          renderMemSearchCard();
+        } catch (err) {
+          headroomError = err?.message || "Dismiss failed";
+          renderHeadroomDrawer(sdk.getState());
+        }
+      });
+    });
+  }
+
+  container.querySelector("#mem-search-run-btn")?.addEventListener("click", () => runMemSearch());
+  container.querySelector("#mem-search-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      runMemSearch();
+    }
+  });
+  container.querySelector("#mem-search-scope")?.addEventListener("change", () => {
+    if ((container.querySelector("#mem-search-input")?.value || "").trim()) {
+      runMemSearch();
+    }
+  });
+
   container.querySelector("#kv-btn-refresh-vram").addEventListener("click", async () => {
     await sdk.refreshState();
-    await Promise.all([loadKvWaterfallTelemetry(), loadPinnedLibraries()]);
+    await Promise.all([loadKvWaterfallTelemetry(), loadPinnedLibraries(), loadHeadroomStaged()]);
   });
 
   container.querySelectorAll(".kql-preset-btn").forEach((btn) => {
@@ -2191,6 +2519,18 @@ export async function mount(sdk, container, ctx) {
     sdk.ui.openTab("editor");
     openFile(path);
   });
+  const unsubMemOpen = sdk.ui.onLocal("mem_search_open", ({ query = "", scope = "all" } = {}) => {
+    sdk.ui.openTab("kv_inspector");
+    const inp = container.querySelector("#mem-search-input");
+    if (inp) {
+      inp.value = String(query || "");
+      inp.focus();
+      inp.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    if (String(query || "").trim()) {
+      runMemSearch(query, scope);
+    }
+  });
   const unsubPerf = sdk.onEvent("perf_sample", (ev) => {
     if (activeTab === "kv_inspector" && (ev?.category === "kvlink" || ev?.category === "dma" || ev?.cleared)) {
       loadKvWaterfallTelemetry();
@@ -2219,6 +2559,7 @@ export async function mount(sdk, container, ctx) {
       unsubTab();
       unsubTheme();
       unsubOpen();
+      unsubMemOpen();
       unsubPerf();
       unsubState();
     },

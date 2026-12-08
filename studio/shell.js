@@ -2458,6 +2458,28 @@ function buildCommandPaletteItems(rawQuery) {
   const mountedByPath = new Map((st.activeBricks || []).filter((b) => b.file).map((b) => [b.file, b]));
 
   const groups = [];
+  const memPrefixMatch = q.match(/^(?:mem|search):\s*(.*)$/i);
+  if (memPrefixMatch) {
+    const mq = memPrefixMatch[1].trim();
+    groups.push({
+      category: "Hybrid GraphRAG Search (mem.search)",
+      items: [
+        {
+          id: "mem_search_run",
+          icon: "🔍",
+          title: mq ? `Hybrid mem.search: "${mq}"` : "Open Hybrid mem.search (FTS5 + 1-hop PPR)",
+          sub: "Exact + 5-arg FTS5 bm25 + Hub-Normalized 1-hop PPR · Stage to RAM Headroom (0 Attn)",
+          badge: "mem.search",
+          badgeCls: "badge-T1",
+          run: () => {
+            ensureCodeIdeTab("kv_inspector");
+            setTimeout(() => sdk.ui.emitLocal("mem_search_open", { query: mq }), 30);
+          },
+        },
+      ],
+    });
+  }
+
   const pushScored = (category, candidates, limit) => {
     const scored = [];
     for (const c of candidates) {
@@ -2658,6 +2680,26 @@ function buildCommandPaletteItems(rawQuery) {
     };
   });
   pushScored("Workspace Files", fileCandidates, q ? 12 : 8);
+
+  if (q.length >= 2 && !memPrefixMatch) {
+    groups.push({
+      category: "Hybrid GraphRAG Search (mem.search)",
+      items: [
+        {
+          id: `mem_search_fallback_${q}`,
+          icon: "🔍",
+          title: `Hybrid mem.search for "${q}"`,
+          sub: "Search symbols, content & 1-hop graph neighbors · Stage hits to RAM Headroom (0 Attn)",
+          badge: "FTS5 + PPR",
+          badgeCls: "badge-T1",
+          run: () => {
+            ensureCodeIdeTab("kv_inspector");
+            setTimeout(() => sdk.ui.emitLocal("mem_search_open", { query: q }), 30);
+          },
+        },
+      ],
+    });
+  }
 
   return groups;
 }

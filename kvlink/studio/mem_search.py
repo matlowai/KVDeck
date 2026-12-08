@@ -1,0 +1,730 @@
+"""Hardened Hybrid GraphRAG Search Index (`mem.search`) for KVLink Studio.
+
+Ports the Mythos 5.2–audited `v1.1` retrieval engine from `kv_graphrag_os/hybrid_index.py`
+using strictly Python stdlib (`sqlite3` FTS5 + hub-normalized 1-hop PPR + RRF):
+  - External SQLite DB strictly outside the workspace (`<state_dir>/mem_search_<ws_sha>.db`).
+  - Exact 5-arg FTS5 `bm25(chunks_fts, 0.0, 0.0, 1.0, 3.0, 1.0)` matching all 5 columns
+    (`chunk_id UNINDEXED`, `brick_entity_id UNINDEXED`, `path`, `symbol`, `text`).
+  - Pool-before-`LIMIT` across chunks + exact-symbol/path priority boost.
+  - Hub-normalized `1-hop` Personalized PageRank (`w / sqrt(deg(v))`) over allowed
+    `StudioGraph` & import edges (surfaces multi-hop bridge files with zero lexical overlap).
+  - Same-DB two-view guardrail noninterference: denied paths never enter SQLite, and
+    per-request `view_allow(path, tags)` filters bricks, chunks, AND PPR edges at query time.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+import threading
+import time
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+DEFAULT_RRF_K: int = 60
+
+EDGE_WEIGHTS: Dict[str, float] = {
+    "tests": 1.0,
+    "verifies": 1.0,
+    "imports": 0.85,
+    "calls": 0.85,
+    "co_activated": 0.80,
+    "depends_on": 0.75,
+    "appears_in": 0.70,
+    "mentions": 0.70,
+    "contains": 0.55,
+}
+
+_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{1,63}")
+_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}")
+_NOISE_EXTS: Set[str] = {"py", "rs", "js", "ts", "md", "json", "txt", "yaml", "yml", "toml", "css", "html", "cpp", "hpp", "cu"}
+
+_PY_SYM_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_RS_SYM_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+([A-Za-z_][A-Za-z0-9_]*)")
+_JS_SYM_RE = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)")
+_MD_HDR_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+_PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.]+))")
+
+GuardrailPredicate = Callable[[str, Sequence[str]], bool]
+
+
+def tokenize_code_and_prose(text: str) -> List[str]:
+    """Identifier-aware tokenizer splitting snake_case and camelCase cleanly."""
+    out: List[str] = []
+    for tok in _TOKEN_RE.findall(str(text or "")):
+        low = tok.lower()
+        if len(low) >= 2:
+            out.append(low)
+        for part in tok.split("_"):
+            if not part:
+                continue
+            p_low = part.lower()
+            if len(p_low) >= 2 and p_low != low:
+                out.append(p_low)
+            for sub in _CAMEL_RE.findall(part):
+                s_low = sub.lower()
+                if len(s_low) >= 2 and s_low != p_low and s_low != low:
+                    out.append(s_low)
+    return out
+
+
+def chunk_source_text(rel_path: str, text: str, *, max_chunks: int = 48, max_chunk_chars: int = 1600) -> List[Dict[str, Any]]:
+    """Extract fine-grained symbol / heading chunks from code or Markdown files."""
+    lines = text.splitlines()
+    if not lines:
+        return []
+    ext = Path(rel_path).suffix.lower()
+    anchors: List[Tuple[int, str, str]] = []  # (0-based line_idx, kind, symbol)
+
+    for idx, ln in enumerate(lines):
+        if ext in (".py", ".pyi"):
+            m = _PY_SYM_RE.match(ln)
+            if m:
+                anchors.append((idx, "symbol", m.group(1)))
+        elif ext in (".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".cu"):
+            m = _RS_SYM_RE.match(ln)
+            if m:
+                anchors.append((idx, "symbol", m.group(1)))
+        elif ext in (".js", ".mjs", ".ts", ".tsx", ".jsx"):
+            m = _JS_SYM_RE.match(ln)
+            if m:
+                anchors.append((idx, "symbol", m.group(1)))
+        elif ext in (".md", ".markdown"):
+            m = _MD_HDR_RE.match(ln)
+            if m:
+                anchors.append((idx, "heading", m.group(2).strip()[:80]))
+
+    if not anchors:
+        body = text[:max_chunk_chars]
+        return [{
+            "kind": "file",
+            "symbol": Path(rel_path).stem,
+            "text": body,
+            "line_start": 1,
+            "line_end": min(len(lines), 80),
+        }]
+
+    chunks: List[Dict[str, Any]] = []
+    # Include leading module header / imports if first anchor isn't line 0
+    if anchors[0][0] > 0:
+        lead = "\n".join(lines[: anchors[0][0]])[:max_chunk_chars]
+        if lead.strip():
+            chunks.append({
+                "kind": "header",
+                "symbol": Path(rel_path).stem,
+                "text": lead,
+                "line_start": 1,
+                "line_end": anchors[0][0],
+            })
+
+    for i, (start_idx, kind, sym) in enumerate(anchors[:max_chunks]):
+        end_idx = anchors[i + 1][0] if (i + 1) < len(anchors) else len(lines)
+        body = "\n".join(lines[start_idx:end_idx])[:max_chunk_chars]
+        chunks.append({
+            "kind": kind,
+            "symbol": sym,
+            "text": body,
+            "line_start": start_idx + 1,
+            "line_end": max(start_idx + 1, end_idx),
+        })
+    return chunks
+
+
+class StudioMemSearchIndex:
+    """Thread-safe external SQLite Hybrid GraphRAG index (`Exact + 5-arg FTS5 + 1-hop PPR`)."""
+
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        guardrail_allow: Optional[GuardrailPredicate] = None,
+    ) -> None:
+        self.db_path = str(db_path)
+        self._guardrail_allow: GuardrailPredicate = guardrail_allow or (lambda _p, _t: True)
+        self._lock = threading.RLock()
+        self._file_fingerprints: Dict[str, Tuple[int, int, str]] = {}  # rel_path -> (mtime_ns, size, scope)
+        self._py_imports_cache: Dict[str, List[str]] = {}  # entity_id -> list[module]
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            if self.db_path != ":memory:":
+                cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA synchronous=NORMAL")
+            cur.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS bricks (
+                    entity_id TEXT PRIMARY KEY,
+                    path TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    residency TEXT NOT NULL,
+                    est_tokens INTEGER NOT NULL,
+                    content_sha TEXT NOT NULL DEFAULT '',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chunks (
+                    chunk_id TEXT PRIMARY KEY,
+                    fts_rowid INTEGER NOT NULL UNIQUE,
+                    brick_entity_id TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    line_start INTEGER NOT NULL,
+                    line_end INTEGER NOT NULL,
+                    tags_json TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE INDEX IF NOT EXISTS idx_chunks_brick ON chunks(brick_entity_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_symbol_low ON chunks(lower(symbol));
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                    chunk_id UNINDEXED,
+                    brick_entity_id UNINDEXED,
+                    path,
+                    symbol,
+                    text,
+                    tokenize="unicode61 tokenchars '_'"
+                );
+                CREATE TABLE IF NOT EXISTS graph_edges (
+                    src TEXT NOT NULL,
+                    dst TEXT NOT NULL,
+                    rel TEXT NOT NULL,
+                    weight REAL NOT NULL,
+                    PRIMARY KEY (src, dst, rel)
+                );
+                CREATE INDEX IF NOT EXISTS idx_edges_src ON graph_edges(src);
+                CREATE INDEX IF NOT EXISTS idx_edges_dst ON graph_edges(dst);
+                """
+            )
+            self._conn.commit()
+
+    def set_guardrail_filter(self, guardrail_allow: GuardrailPredicate) -> int:
+        with self._lock:
+            self._guardrail_allow = guardrail_allow
+            return self.purge_denied()
+
+    def purge_denied(self) -> int:
+        """Purge any denied chunks/bricks/edges from SQLite immediately."""
+        with self._lock:
+            cur = self._conn.cursor()
+            purged = 0
+            affected: Set[str] = set()
+            for r in cur.execute("SELECT chunk_id, fts_rowid, brick_entity_id, path, tags_json FROM chunks").fetchall():
+                tags = json.loads(r["tags_json"] or "[]")
+                if not self._guardrail_allow(r["path"], tags):
+                    cur.execute("DELETE FROM chunks_fts WHERE rowid = ?", (r["fts_rowid"],))
+                    cur.execute("DELETE FROM chunks WHERE chunk_id = ?", (r["chunk_id"],))
+                    affected.add(r["brick_entity_id"])
+                    purged += 1
+
+            denied_bricks: List[str] = []
+            for b in cur.execute("SELECT entity_id, path, tags_json FROM bricks").fetchall():
+                eid = b["entity_id"]
+                btags = json.loads(b["tags_json"] or "[]")
+                if not self._guardrail_allow(b["path"], btags):
+                    denied_bricks.append(eid)
+                elif eid in affected:
+                    cnt = cur.execute("SELECT COUNT(*) AS c FROM chunks WHERE brick_entity_id = ?", (eid,)).fetchone()["c"]
+                    if cnt == 0:
+                        denied_bricks.append(eid)
+
+            for eid in denied_bricks:
+                for cr in cur.execute("SELECT fts_rowid FROM chunks WHERE brick_entity_id = ?", (eid,)).fetchall():
+                    cur.execute("DELETE FROM chunks_fts WHERE rowid = ?", (cr["fts_rowid"],))
+                cur.execute("DELETE FROM chunks WHERE brick_entity_id = ?", (eid,))
+                cur.execute("DELETE FROM bricks WHERE entity_id = ?", (eid,))
+                cur.execute("DELETE FROM graph_edges WHERE src = ? OR dst = ?", (eid, eid))
+                self._file_fingerprints.pop(eid.removeprefix("file:"), None)
+
+            self._conn.commit()
+            return max(purged, len(denied_bricks))
+
+    def replace_file_brick(
+        self,
+        *,
+        entity_id: str,
+        rel_path: str,
+        text: str,
+        scope: str = "workspace",
+        residency: str = "TEXT_ONLY",
+        tags: Sequence[str] = (),
+    ) -> int:
+        """Atomically replace all chunks for a workspace or pinned-library file."""
+        tag_list = list(tags)
+        if not self._guardrail_allow(rel_path, tag_list):
+            self.remove_brick(entity_id)
+            return 0
+        raw_chunks = chunk_source_text(rel_path, text)
+        est_tokens = max(1, len(text) // 4)
+        sha = hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+        now = time.time()
+
+        with self._lock:
+            cur = self._conn.cursor()
+            for cr in cur.execute("SELECT fts_rowid FROM chunks WHERE brick_entity_id = ?", (entity_id,)).fetchall():
+                cur.execute("DELETE FROM chunks_fts WHERE rowid = ?", (cr["fts_rowid"],))
+            cur.execute("DELETE FROM chunks WHERE brick_entity_id = ?", (entity_id,))
+            cur.execute(
+                """
+                INSERT OR REPLACE INTO bricks(
+                    entity_id, path, scope, residency, est_tokens, content_sha, tags_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (entity_id, rel_path, scope, residency, est_tokens, sha, json.dumps(tag_list), now),
+            )
+            inserted = 0
+            for idx, ch in enumerate(raw_chunks):
+                cid = f"{entity_id}#c{idx}:{ch['line_start']}"
+                sym = str(ch["symbol"])
+                expanded = " ".join(tokenize_code_and_prose(sym))
+                cur.execute(
+                    "INSERT INTO chunks_fts(chunk_id, brick_entity_id, path, symbol, text) VALUES (?, ?, ?, ?, ?)",
+                    (cid, entity_id, rel_path, f"{sym} {expanded}".strip(), ch["text"]),
+                )
+                fts_rowid = int(cur.lastrowid)
+                cur.execute(
+                    """
+                    INSERT INTO chunks(
+                        chunk_id, fts_rowid, brick_entity_id, path, scope, kind, symbol, text,
+                        line_start, line_end, tags_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        cid,
+                        fts_rowid,
+                        entity_id,
+                        rel_path,
+                        scope,
+                        ch["kind"],
+                        sym,
+                        ch["text"],
+                        int(ch["line_start"]),
+                        int(ch["line_end"]),
+                        json.dumps(tag_list),
+                    ),
+                )
+                inserted += 1
+            self._conn.commit()
+            return inserted
+
+    def remove_brick(self, entity_id: str) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            for cr in cur.execute("SELECT fts_rowid FROM chunks WHERE brick_entity_id = ?", (entity_id,)).fetchall():
+                cur.execute("DELETE FROM chunks_fts WHERE rowid = ?", (cr["fts_rowid"],))
+            cur.execute("DELETE FROM chunks WHERE brick_entity_id = ?", (entity_id,))
+            cur.execute("DELETE FROM bricks WHERE entity_id = ?", (entity_id,))
+            cur.execute("DELETE FROM graph_edges WHERE src = ? OR dst = ?", (entity_id, entity_id))
+            self._py_imports_cache.pop(entity_id, None)
+            self._conn.commit()
+
+    def replace_edges(self, edges: Sequence[Tuple[str, str, str, Optional[float]]]) -> int:
+        """Replace graph edges atomically, keeping only edges whose endpoints exist in `bricks`."""
+        with self._lock:
+            cur = self._conn.cursor()
+            present = {r["entity_id"] for r in cur.execute("SELECT entity_id FROM bricks").fetchall()}
+            cur.execute("DELETE FROM graph_edges")
+            count = 0
+            for src, dst, rel, weight in edges:
+                if src == dst or src not in present or dst not in present:
+                    continue
+                w = float(weight) if weight is not None else float(EDGE_WEIGHTS.get(rel, 0.65))
+                cur.execute(
+                    "INSERT OR REPLACE INTO graph_edges(src, dst, rel, weight) VALUES (?, ?, ?, ?)",
+                    (src, dst, rel, w),
+                )
+                count += 1
+            self._conn.commit()
+            return count
+
+    def sync_from_workspace(
+        self,
+        workspace_root: Path,
+        rel_files: Sequence[str],
+        *,
+        pinned_library_files: Optional[Set[str]] = None,
+        residency_by_file: Optional[Mapping[str, str]] = None,
+        tags_by_file: Optional[Mapping[str, Sequence[str]]] = None,
+        extra_edges: Optional[Sequence[Tuple[str, str, str, Optional[float]]]] = None,
+        max_file_bytes: int = 250_000,
+    ) -> Dict[str, int]:
+        """Incrementally sync workspace files, pinned read-only library scopes, and import/graph edges."""
+        lib_set = pinned_library_files or set()
+        res_map = residency_by_file or {}
+        tags_map = tags_by_file or {}
+        seen_eids: Set[str] = set()
+        reindexed = 0
+        py_module_to_eid: Dict[str, str] = {}
+
+        for rel in rel_files:
+            eid = f"file:{rel}"
+            scope = "libraries" if rel in lib_set else "workspace"
+            tags = list(tags_map.get(rel, ()))
+            if not self._guardrail_allow(rel, tags):
+                self.remove_brick(eid)
+                self._file_fingerprints.pop(rel, None)
+                continue
+            seen_eids.add(eid)
+
+            if rel.endswith(".py"):
+                mod = rel[:-3].replace("/", ".")
+                py_module_to_eid[mod] = eid
+                if mod.endswith(".__init__"):
+                    py_module_to_eid[mod[:-9]] = eid
+                py_module_to_eid[Path(rel).stem] = eid
+
+            fpath = (workspace_root / rel).resolve(strict=False)
+            if not fpath.is_file():
+                continue
+            try:
+                st = fpath.stat()
+            except OSError:
+                continue
+            if st.st_size > max_file_bytes:
+                continue
+
+            fp = (int(st.st_mtime_ns), int(st.st_size), scope)
+            res = str(res_map.get(rel) or ("GEN5_READONLY" if scope == "libraries" else "TEXT_ONLY"))
+            if self._file_fingerprints.get(rel) != fp:
+                try:
+                    txt = fpath.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                self.replace_file_brick(
+                    entity_id=eid,
+                    rel_path=rel,
+                    text=txt,
+                    scope=scope,
+                    residency=res,
+                    tags=tags,
+                )
+                self._file_fingerprints[rel] = fp
+                reindexed += 1
+                if rel.endswith(".py"):
+                    imps: List[str] = []
+                    for ln in txt.splitlines()[:120]:
+                        m = _PY_IMPORT_RE.match(ln)
+                        if m:
+                            imps.append((m.group(1) or m.group(2) or "").strip())
+                    if imps:
+                        self._py_imports_cache[eid] = imps
+                    else:
+                        self._py_imports_cache.pop(eid, None)
+            else:
+                with self._lock:
+                    self._conn.execute(
+                        "UPDATE bricks SET residency = ?, scope = ? WHERE entity_id = ?",
+                        (res, scope, eid),
+                    )
+                    self._conn.commit()
+
+        # Reap deleted files
+        with self._lock:
+            existing_eids = {r["entity_id"] for r in self._conn.execute("SELECT entity_id FROM bricks").fetchall()}
+        for stale in existing_eids - seen_eids:
+            self.remove_brick(stale)
+            self._file_fingerprints.pop(stale.removeprefix("file:"), None)
+
+        # Build edges from cached Python imports + caller-supplied StudioGraph edges
+        all_edges: List[Tuple[str, str, str, Optional[float]]] = list(extra_edges or ())
+        for src_eid, imps in list(self._py_imports_cache.items()):
+            if src_eid not in seen_eids:
+                continue
+            for imp in imps:
+                tgt = py_module_to_eid.get(imp) or py_module_to_eid.get(imp.split(".")[-1])
+                if tgt and tgt != src_eid:
+                    all_edges.append((src_eid, tgt, "imports", EDGE_WEIGHTS["imports"]))
+        edge_cnt = self.replace_edges(all_edges)
+
+        return {"indexed_bricks": len(seen_eids), "reindexed": reindexed, "edges": edge_cnt}
+
+    def _effective_allow(self, view_allow: Optional[GuardrailPredicate]) -> GuardrailPredicate:
+        if view_allow is None:
+            return self._guardrail_allow
+        return lambda path, tags: self._guardrail_allow(path, tags) and view_allow(path, tags)
+
+    def _allowed_bricks(self, scope: str, allow_fn: GuardrailPredicate) -> Dict[str, Dict[str, Any]]:
+        cur = self._conn.cursor()
+        if scope == "all":
+            rows = cur.execute("SELECT * FROM bricks").fetchall()
+        else:
+            rows = cur.execute("SELECT * FROM bricks WHERE scope = ?", (scope,)).fetchall()
+        allowed_chunk_bricks: Set[str] = set()
+        for cr in cur.execute("SELECT brick_entity_id, path, tags_json FROM chunks").fetchall():
+            tags = json.loads(cr["tags_json"] or "[]")
+            if allow_fn(cr["path"], tags):
+                allowed_chunk_bricks.add(cr["brick_entity_id"])
+        out: Dict[str, Dict[str, Any]] = {}
+        for r in rows:
+            eid = r["entity_id"]
+            btags = json.loads(r["tags_json"] or "[]")
+            if eid in allowed_chunk_bricks and allow_fn(r["path"], btags):
+                out[eid] = dict(r)
+        return out
+
+    def _exact_match_search(
+        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
+    ) -> Tuple[Dict[str, float], Dict[str, Dict[str, Any]]]:
+        raw_paths = {p.lower() for p in _PATH_TOKEN_RE.findall(query)}
+        raw_syms = {m.lower() for m in _TOKEN_RE.findall(query) if len(m) >= 3 and m.lower() not in _NOISE_EXTS}
+        if not raw_paths and not raw_syms:
+            return {}, {}
+        cur = self._conn.cursor()
+        scores: Dict[str, float] = {}
+        best_chunk: Dict[str, Dict[str, Any]] = {}
+        for r in cur.execute(
+            "SELECT chunk_id, brick_entity_id, path, symbol, text, line_start, line_end, tags_json FROM chunks"
+        ).fetchall():
+            eid = r["brick_entity_id"]
+            if eid not in allowed_ids:
+                continue
+            tags = json.loads(r["tags_json"] or "[]")
+            if not allow_fn(r["path"], tags):
+                continue
+            p_low = r["path"].lower()
+            s_low = (r["symbol"] or "").lower()
+            sc = 0.0
+            if any(p_low == rp or p_low.endswith("/" + rp) for rp in raw_paths):
+                sc = max(sc, 2.0)
+            if s_low and (s_low in raw_syms or (s_low.split(".")[-1] in raw_syms and "." in s_low)):
+                sc = max(sc, 1.5 if "." in s_low else 1.2)
+            if sc > scores.get(eid, 0.0):
+                scores[eid] = sc
+                best_chunk[eid] = dict(r)
+        return scores, best_chunk
+
+    def _fts_search(
+        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
+    ) -> Tuple[Dict[str, float], Dict[str, List[Dict[str, Any]]]]:
+        toks = list(dict.fromkeys(tokenize_code_and_prose(query)))[:24]
+        if not toks or not allowed_ids:
+            return {}, {}
+        fts_expr = " OR ".join(f'"{t}"' for t in toks)
+        cur = self._conn.cursor()
+        try:
+            rows = cur.execute(
+                """
+                SELECT c.chunk_id, c.brick_entity_id, c.path, c.symbol, c.text, c.line_start, c.line_end,
+                       c.tags_json,
+                       bm25(chunks_fts, 0.0, 0.0, 1.0, 3.0, 1.0) AS rank_score
+                FROM chunks_fts
+                JOIN chunks c ON c.fts_rowid = chunks_fts.rowid
+                WHERE chunks_fts MATCH ?
+                ORDER BY rank_score ASC
+                LIMIT 500
+                """,
+                (fts_expr,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}, {}
+
+        brick_scores: Dict[str, float] = {}
+        brick_chunks: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rows:
+            eid = r["brick_entity_id"]
+            if eid not in allowed_ids:
+                continue
+            tags = json.loads(r["tags_json"] or "[]")
+            if not allow_fn(r["path"], tags):
+                continue
+            pos_score = -float(r["rank_score"]) + 1e-6
+            brick_chunks.setdefault(eid, []).append(dict(r))
+            brick_scores[eid] = max(brick_scores.get(eid, 0.0), pos_score)
+        return brick_scores, brick_chunks
+
+    def _ppr_graph_search(
+        self,
+        seed_weights: Dict[str, float],
+        allowed_ids: Set[str],
+        *,
+        hops: int = 1,
+        alpha: float = 0.50,
+        iterations: int = 16,
+    ) -> Dict[str, float]:
+        """Hub-normalized Personalized PageRank over strictly allowed typed edges."""
+        if not seed_weights or hops <= 0 or not allowed_ids:
+            return {}
+        cur = self._conn.cursor()
+        edge_rows = cur.execute("SELECT src, dst, rel, weight FROM graph_edges").fetchall()
+        pair_w: Dict[Tuple[str, str], float] = {}
+        for r in edge_rows:
+            s, d, w = r["src"], r["dst"], float(r["weight"])
+            if s not in allowed_ids or d not in allowed_ids or s == d:
+                continue
+            pair_w[(s, d)] = max(pair_w.get((s, d), 0.0), w)
+            pair_w[(d, s)] = max(pair_w.get((d, s), 0.0), w * 0.85)
+
+        raw_adj: Dict[str, List[Tuple[str, float]]] = {}
+        deg: Dict[str, float] = {}
+        for (u, v), w in pair_w.items():
+            raw_adj.setdefault(u, []).append((v, w))
+            deg[u] = deg.get(u, 0.0) + w
+
+        frontier = {s for s in seed_weights if s in allowed_ids}
+        active_nodes = set(frontier)
+        for _ in range(hops):
+            nxt: Set[str] = set()
+            for u in frontier:
+                for v, _ in raw_adj.get(u, ()):
+                    if v not in active_nodes:
+                        nxt.add(v)
+            active_nodes |= nxt
+            frontier = nxt
+        if not any(raw_adj.get(u) for u in active_nodes):
+            return {}
+
+        adj: Dict[str, List[Tuple[str, float]]] = {}
+        for u in active_nodes:
+            nbrs = [
+                (v, w / math.sqrt(max(1.0, deg.get(v, 1.0))))
+                for v, w in raw_adj.get(u, ())
+                if v in active_nodes
+            ]
+            if nbrs:
+                adj[u] = nbrs
+
+        total_seed = sum(max(0.0, w) for u, w in seed_weights.items() if u in active_nodes)
+        if total_seed <= 1e-12:
+            return {}
+        teleport = {u: max(0.0, w) / total_seed for u, w in seed_weights.items() if u in active_nodes}
+        rank = dict(teleport)
+
+        for _ in range(iterations):
+            nxt_rank: Dict[str, float] = {u: alpha * teleport.get(u, 0.0) for u in active_nodes}
+            for u, ru in rank.items():
+                if ru <= 1e-12:
+                    continue
+                nbrs = adj.get(u)
+                if not nbrs:
+                    for t_node, tw in teleport.items():
+                        nxt_rank[t_node] = nxt_rank.get(t_node, 0.0) + (1.0 - alpha) * ru * tw
+                    continue
+                w_sum = sum(w for _, w in nbrs)
+                if w_sum <= 1e-12:
+                    continue
+                for v, w in nbrs:
+                    nxt_rank[v] = nxt_rank.get(v, 0.0) + (1.0 - alpha) * ru * (w / w_sum)
+            rank = nxt_rank
+        return {u: sc for u, sc in rank.items() if sc > 1e-6}
+
+    def search(
+        self,
+        query: str,
+        *,
+        scope: str = "all",
+        hops: int = 1,
+        top_k: int = 10,
+        seed_entities: Optional[Sequence[str]] = None,
+        exclude_entity_ids: Optional[Sequence[str]] = None,
+        view_allow: Optional[GuardrailPredicate] = None,
+    ) -> Dict[str, Any]:
+        """Run Hybrid GraphRAG RRF (`Exact + 5-arg FTS5 + Hub-Normalized 1-hop PPR`)."""
+        t0 = time.perf_counter()
+        eff_scope = scope if scope in ("all", "workspace", "libraries") else "all"
+        eff_hops = max(0, min(2, int(hops)))
+        eff_k = max(1, min(30, int(top_k)))
+        w = {"exact": 2.2, "fts5": 1.1, "ppr_graph": 1.0}
+        allow_fn = self._effective_allow(view_allow)
+        excl = set(exclude_entity_ids or ())
+
+        with self._lock:
+            bricks_map = self._allowed_bricks(eff_scope, allow_fn)
+            allowed_ids = set(bricks_map.keys())
+            if not allowed_ids:
+                return {
+                    "ok": True,
+                    "query": query,
+                    "scope": eff_scope,
+                    "hops": eff_hops,
+                    "total_candidates": 0,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "hits": [],
+                }
+
+            exact_scores, exact_chunks = self._exact_match_search(query, allowed_ids, allow_fn)
+            fts_scores, fts_chunks = self._fts_search(query, allowed_ids, allow_fn)
+
+            ppr_seeds: Dict[str, float] = {}
+            for sid in seed_entities or ():
+                if sid in allowed_ids:
+                    ppr_seeds[sid] = ppr_seeds.get(sid, 0.0) + 1.5
+            for eid, _ in sorted(exact_scores.items(), key=lambda x: x[1], reverse=True)[:4]:
+                ppr_seeds[eid] = ppr_seeds.get(eid, 0.0) + 1.4
+            for eid, _ in sorted(fts_scores.items(), key=lambda x: x[1], reverse=True)[:5]:
+                ppr_seeds[eid] = ppr_seeds.get(eid, 0.0) + 1.0
+
+            ppr_scores = self._ppr_graph_search(ppr_seeds, allowed_ids, hops=eff_hops)
+
+            channels = {"exact": exact_scores, "fts5": fts_scores, "ppr_graph": ppr_scores}
+            rrf_totals: Dict[str, float] = {}
+            rrf_parts: Dict[str, Dict[str, float]] = {}
+
+            for cname, cmap in channels.items():
+                if not cmap:
+                    continue
+                cw = w[cname]
+                ranked = sorted(cmap.items(), key=lambda kv: (-kv[1], kv[0]))
+                for rank_idx, (eid, _raw) in enumerate(ranked, start=1):
+                    if eid in excl:
+                        continue
+                    contrib = cw / float(DEFAULT_RRF_K + rank_idx)
+                    rrf_totals[eid] = rrf_totals.get(eid, 0.0) + contrib
+                    rrf_parts.setdefault(eid, {})[cname] = round(contrib, 5)
+
+            ranked_eids = sorted(rrf_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:eff_k]
+            hits: List[Dict[str, Any]] = []
+            for eid, total_score in ranked_eids:
+                b = bricks_map[eid]
+                matched_syms: List[str] = []
+                best_ch = exact_chunks.get(eid) or (fts_chunks.get(eid)[0] if fts_chunks.get(eid) else None)
+                for ch in fts_chunks.get(eid, [])[:3]:
+                    s = str(ch.get("symbol") or "").strip()
+                    if s and s not in matched_syms:
+                        matched_syms.append(s)
+                if best_ch:
+                    s = str(best_ch.get("symbol") or "").strip()
+                    if s and s not in matched_syms:
+                        matched_syms.insert(0, s)
+                    snippet = " ".join(str(best_ch.get("text") or "").split())[:180]
+                    l0 = int(best_ch.get("line_start") or 1)
+                    l1 = int(best_ch.get("line_end") or l0)
+                else:
+                    snippet = f"Graph-connected via {eff_hops}-hop PPR"
+                    l0, l1 = 1, 1
+
+                hits.append({
+                    "entity_id": eid,
+                    "path": b["path"],
+                    "scope": b["scope"],
+                    "residency": b["residency"],
+                    "est_tokens": int(b["est_tokens"]),
+                    "score": round(total_score, 5),
+                    "rrf_breakdown": rrf_parts.get(eid, {}),
+                    "matched_symbols": matched_syms[:4],
+                    "snippet": snippet,
+                    "line_start": l0,
+                    "line_end": l1,
+                })
+
+            return {
+                "ok": True,
+                "query": query,
+                "scope": eff_scope,
+                "hops": eff_hops,
+                "total_candidates": len(allowed_ids),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "hits": hits,
+            }

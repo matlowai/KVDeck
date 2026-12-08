@@ -4671,5 +4671,195 @@ class TestPinnedReadOnlyKvb3Libraries(unittest.TestCase):
             srv.server_close()
 
 
+class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
+    """Wave U2: Mythos-hardened `mem.search` (Exact + 5-arg FTS5 + 1-hop PPR), two-view isolation & RAM Headroom drawer."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kvlink_wave_u2_")
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_mem_search_symbol_boost_and_1hop_ppr_bridge(self) -> None:
+        """Exact + 5-arg FTS5 symbol boost beats body-only mention, and 1-hop PPR surfaces zero-overlap import bridge."""
+        ws = self.base / "ws_ppr"
+        st_dir = self.base / "st_ppr"
+        (ws / "pkg").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+
+        (ws / "pkg" / "bridge_target.py").write_text(
+            "def allocate_aligned_slab(n_bytes: int) -> int:\n"
+            "    return (n_bytes + 4095) & ~4095\n",
+            encoding="utf-8",
+        )
+        (ws / "pkg" / "exact_sym.py").write_text(
+            "from pkg.bridge_target import allocate_aligned_slab\n\n"
+            "def verify_kvb3_superblock(raw: bytes) -> bool:\n"
+            "    return len(raw) >= allocate_aligned_slab(64)\n",
+            encoding="utf-8",
+        )
+        (ws / "pkg" / "body_mention.py").write_text(
+            "def unrelated_helper() -> str:\n"
+            "    # Note: callers sometimes invoke verify_kvb3_superblock later in the pipeline.\n"
+            "    return 'verify_kvb3_superblock mentioned in prose only'\n",
+            encoding="utf-8",
+        )
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        k = StudioKernel(ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=st_dir)
+        human_view = CallerView(principal="human", view_id="human")
+
+        res1 = k.mem_search_query("verify_kvb3_superblock", scope="all", hops=1, top_k=10, view=human_view)
+        self.assertTrue(res1["ok"])
+        paths1 = [h["path"] for h in res1["hits"]]
+        self.assertGreaterEqual(len(paths1), 3)
+        # Exact symbol definition MUST outrank body-only mention
+        self.assertEqual(paths1[0], "pkg/exact_sym.py")
+        self.assertIn("pkg/body_mention.py", paths1)
+        # Zero-lexical-overlap imported bridge file MUST surface via 1-hop PPR
+        self.assertIn("pkg/bridge_target.py", paths1)
+        bridge_hit = next(h for h in res1["hits"] if h["path"] == "pkg/bridge_target.py")
+        self.assertIn("ppr_graph", bridge_hit["rrf_breakdown"])
+        self.assertNotIn("exact", bridge_hit["rrf_breakdown"])
+        self.assertNotIn("fts5", bridge_hit["rrf_breakdown"])
+
+        # Second search (unchanged mtimes) must preserve cached Python import edges
+        res2 = k.mem_search_query("verify_kvb3_superblock", scope="all", hops=1, top_k=10, view=human_view)
+        self.assertIn("pkg/bridge_target.py", [h["path"] for h in res2["hits"]])
+
+    def test_mem_search_two_view_guardrail_and_horizon_noninterference(self) -> None:
+        """Denied `.env` never enters SQLite, and horizon-capped/agent views never leak future chapters even via 1-hop PPR edges."""
+        ws = self.base / "ws_iso"
+        st_dir = self.base / "st_iso"
+        (ws / "chapters").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+
+        (ws / ".env").write_text("SECRET_API_CANARY=top_secret_canary_999\n", encoding="utf-8")
+        (ws / "chapters" / "ch01.md").write_text(
+            "---\nchapter: 1\norder_rank: 1\n---\n# Chapter 1\nHarbor lantern anchor_signal_alpha.\n",
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch03.md").write_text(
+            "---\nchapter: 3\norder_rank: 3\n---\n# Chapter 3\nHidden twist SPOILER_CANARY_XYZ.\n",
+            encoding="utf-8",
+        )
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        k = StudioKernel(ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=st_dir)
+        e1 = k.graph.ensure_file_entity("chapters/ch01.md", (ws / "chapters" / "ch01.md").read_text(encoding="utf-8"))
+        e3 = k.graph.ensure_file_entity("chapters/ch03.md", (ws / "chapters" / "ch03.md").read_text(encoding="utf-8"))
+        k.graph.add_edge(e1["id"], e3["id"], "mentions")
+
+        human_view = CallerView(principal="human", view_id="human")
+        capped_agent_view = CallerView(principal="agent", view_id="agent:h2", horizon_rank=2)
+
+        # .env never enters SQLite or returns for ANY view
+        res_env = k.mem_search_query("top_secret_canary_999", view=human_view)
+        self.assertEqual(res_env["hits"], [])
+
+        # Human (uncapped) finds ch03 #1 directly and via 1-hop edge from ch01
+        res_h_spoiler = k.mem_search_query("SPOILER_CANARY_XYZ", view=human_view)
+        self.assertGreaterEqual(len(res_h_spoiler["hits"]), 1)
+        self.assertEqual(res_h_spoiler["hits"][0]["path"], "chapters/ch03.md")
+        res_h_edge = k.mem_search_query("anchor_signal_alpha", hops=1, view=human_view)
+        self.assertIn("chapters/ch03.md", [h["path"] for h in res_h_edge["hits"]])
+
+        # Horizon-capped agent view gets ZERO direct or 1-hop PPR leakage of ch03
+        res_a_spoiler = k.mem_search_query("SPOILER_CANARY_XYZ", view=capped_agent_view)
+        self.assertEqual(res_a_spoiler["hits"], [])
+        res_a_edge = k.mem_search_query("anchor_signal_alpha", hops=1, view=capped_agent_view)
+        self.assertEqual([h["path"] for h in res_a_edge["hits"]], ["chapters/ch01.md"])
+
+    def test_ram_headroom_staging_promote_undo_and_dismiss_http(self) -> None:
+        """RAM Headroom staging costs 0 active GPU bricks, enforces human token, promotes with unified Undo, and dismisses cleanly."""
+        ws = self.base / "ws_hr"
+        st_dir = self.base / "st_hr"
+        (ws / "src").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        (ws / "src" / "alpha.py").write_text("def alpha_fn():\n    return 42\n", encoding="utf-8")
+        (ws / ".env").write_text("SECRET=123\n", encoding="utf-8")
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            def _req(method: str, path: str, body=None, with_tok: bool = True):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                hdrs = {"Host": f"127.0.0.1:{port}"}
+                raw = None
+                if body is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    raw = json.dumps(body).encode("utf-8")
+                if with_tok:
+                    hdrs["X-Studio-Human-Token"] = token
+                conn.request(method, path, body=raw, headers=hdrs)
+                resp = conn.getresponse()
+                data = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                return resp.status, data
+
+            # POST /api/studio/mem/stage without human token -> 403
+            st_noauth, _ = _req("POST", "/api/studio/mem/stage", {"path": "src/alpha.py"}, with_tok=False)
+            self.assertEqual(st_noauth, 403)
+
+            # Staging .env -> 403 GUARDRAIL_DENIED
+            st_env, _ = _req("POST", "/api/studio/mem/stage", {"path": ".env"})
+            self.assertEqual(st_env, 403)
+
+            # Stage src/alpha.py -> 0 active bricks added!
+            active_before = len(srv.kernel.active_bricks)
+            st_ok, stage_data = _req("POST", "/api/studio/mem/stage", {
+                "path": "src/alpha.py",
+                "reason": "mem.search(alpha_fn)",
+                "symbols": ["alpha_fn"],
+            })
+            self.assertEqual(st_ok, 200)
+            self.assertEqual(stage_data["attention_tokens_cost"], 0)
+            self.assertFalse(stage_data["active_bricks_changed"])
+            self.assertEqual(len(srv.kernel.active_bricks), active_before)
+
+            # GET /api/studio/mem/staged lists it
+            st_ls, ls_data = _req("GET", "/api/studio/mem/staged", with_tok=False)
+            self.assertEqual(st_ls, 200)
+            self.assertEqual([i["path"] for i in ls_data["items"]], ["src/alpha.py"])
+            self.assertEqual(ls_data["attention_tokens_cost"], 0)
+
+            # Promote to active T1 bus -> moves out of headroom into active_bricks
+            st_pr, pr_data = _req("POST", "/api/studio/mem/promote", {"path": "src/alpha.py", "tier": "T1"})
+            self.assertEqual(st_pr, 200)
+            self.assertTrue(pr_data["was_staged"])
+            self.assertEqual(pr_data["headroom"]["count"], 0)
+            self.assertTrue(any(b.get("file") == "src/alpha.py" for b in srv.kernel.active_bricks))
+
+            # Single Undo reverts BOTH active_bricks AND headroom_staged!
+            st_un, un_data = _req("POST", "/api/studio/undo", {"event_id": pr_data["undo_event_id"]})
+            self.assertEqual(st_un, 200)
+            self.assertTrue(un_data["ok"])
+            self.assertFalse(any(b.get("file") == "src/alpha.py" for b in srv.kernel.active_bricks))
+            self.assertIn("src/alpha.py", srv.kernel.headroom_staged)
+
+            # Dismiss without token -> 403; with token -> 200 & queue empty
+            st_del_no, _ = _req("DELETE", "/api/studio/mem/staged/src%2Falpha.py", with_tok=False)
+            self.assertEqual(st_del_no, 403)
+            st_del_ok, del_data = _req("DELETE", "/api/studio/mem/staged/src%2Falpha.py")
+            self.assertEqual(st_del_ok, 200)
+            self.assertEqual(del_data["headroom"]["count"], 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

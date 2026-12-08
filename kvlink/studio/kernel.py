@@ -51,6 +51,7 @@ from kvlink.studio.guardrails import (
     GuardrailsEngine,
     canonical_args_sha256,
 )
+from kvlink.studio.mem_search import StudioMemSearchIndex
 from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines
 from kvlink.studio.primers import (
     get_canonical_primer,
@@ -235,6 +236,7 @@ class StudioKernel:
         self.active_bricks: list[dict[str, Any]] = []
         self.vault_bricks: dict[str, dict[str, Any]] = {}
         self.pinned_libraries: list[dict[str, Any]] = []
+        self.headroom_staged: dict[str, dict[str, Any]] = {}
         self.snapshots: list[dict[str, Any]] = []
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
@@ -307,6 +309,13 @@ class StudioKernel:
             guardrails=self.guardrails,
             catalog_path=eff_catalog_path,
             extra_receipts_dirs=extra_receipts_dirs,
+        )
+
+        # External SQLite Hybrid GraphRAG search index (`Exact + 5-arg FTS5 + 1-hop PPR`)
+        self.mem_search_path = self.state_dir / f"mem_search_{ws_sha}.db"
+        self.mem_search = StudioMemSearchIndex(
+            self.mem_search_path,
+            guardrail_allow=self._mem_search_base_allow,
         )
 
         # Load persisted external Vault, runtime params & snapshots (outside workspace!)
@@ -861,6 +870,318 @@ class StudioKernel:
             "undo_event_id": undo_ev["id"],
         }
 
+    # ------------------------------------------------------------------
+    # Hybrid GraphRAG Search (`mem.search`) & RAM Headroom Staging (0 Attention Cost)
+    # ------------------------------------------------------------------
+
+    HOST_MEM_FLOOR_GIB: float = 14.0
+    MAX_HEADROOM_STAGED: int = 24
+
+    @staticmethod
+    def _read_host_mem_available_gib() -> Optional[float]:
+        """Read live host MemAvailable in GiB from `/proc/meminfo` (None if unavailable)."""
+        try:
+            for ln in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ln.startswith("MemAvailable:"):
+                    parts = ln.split()
+                    if len(parts) >= 2:
+                        kb = float(parts[1])
+                        return round(kb / (1024.0 * 1024.0), 2)
+        except OSError:
+            return None
+        return None
+
+    def _mem_search_base_allow(self, rel_path: str, tags: Sequence[str]) -> bool:
+        """Hard Layer-1 guardrail floor for SQLite ingestion (denied paths NEVER enter DB)."""
+        mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel_path)
+        if resolved is None or mode == "deny":
+            return False
+        return True
+
+    def _sync_mem_search_index(self) -> dict[str, int]:
+        """Incrementally sync visible workspace files, pinned RO libraries, and StudioGraph edges."""
+        file_entries = self.list_files(actor="human", limit=400)
+        rel_paths: list[str] = [str(f["path"]) for f in file_entries if f.get("path")]
+
+        with self._lock:
+            pinned_files: set[str] = set()
+            for p in self.pinned_libraries:
+                for rel in p.get("files") or []:
+                    pinned_files.add(str(rel))
+            mounted_map: dict[str, str] = {}
+            for b in self.active_bricks:
+                rel = b.get("file") or b.get("source_file")
+                if rel:
+                    mounted_map[str(rel)] = "VRAM_ACTIVE" if b["id"] in self.brick_page_map else "MOUNTED_T1"
+            staged_paths = set(self.headroom_staged.keys())
+
+        for rel in sorted(pinned_files):
+            if rel not in rel_paths:
+                mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel)
+                if resolved is not None and mode != "deny" and resolved.is_file():
+                    rel_paths.append(rel)
+
+        residency_by_file: dict[str, str] = {}
+        for rel in rel_paths:
+            if rel in mounted_map:
+                residency_by_file[rel] = mounted_map[rel]
+            elif rel in staged_paths:
+                residency_by_file[rel] = "RAM_HEADROOM"
+            elif rel in pinned_files:
+                residency_by_file[rel] = "GEN5_READONLY"
+            else:
+                residency_by_file[rel] = "TEXT_ONLY"
+
+        # Map StudioGraph file-backed entities & typed edges into `file:<rel>` IDs for 1-hop PPR
+        snap = self.graph.snapshot()
+        ent_to_file_eid: dict[str, str] = {}
+        for eid, ent in (snap.get("entities") or {}).items():
+            uri = str(ent.get("uri") or "")
+            rel: Optional[str] = None
+            if uri.startswith("file://"):
+                rel = uri[len("file://") :].lstrip("/")
+            elif ent.get("file"):
+                rel = str(ent["file"]).lstrip("/")
+            if rel:
+                ent_to_file_eid[eid] = f"file:{rel}"
+
+        extra_edges: list[tuple[str, str, str, Optional[float]]] = []
+        for edge in snap.get("edges") or []:
+            s_file = ent_to_file_eid.get(str(edge.get("from") or ""))
+            d_file = ent_to_file_eid.get(str(edge.get("to") or ""))
+            if s_file and d_file and s_file != d_file:
+                extra_edges.append((s_file, d_file, str(edge.get("rel") or "links"), None))
+
+        return self.mem_search.sync_from_workspace(
+            self.workspace_root,
+            rel_paths,
+            pinned_library_files=pinned_files,
+            residency_by_file=residency_by_file,
+            extra_edges=extra_edges,
+        )
+
+    def mem_search_query(
+        self,
+        query: str,
+        *,
+        scope: str = "all",
+        hops: int = 1,
+        top_k: int = 10,
+        seed_entities: Optional[Sequence[str]] = None,
+        view: Optional[CallerView] = None,
+    ) -> dict[str, Any]:
+        """Run Mythos-hardened Hybrid GraphRAG search (`Exact + 5-arg FTS5 + Hub-Normalized 1-hop PPR`) under `CallerView`."""
+        eff_view = self.resolve_view(view, actor="agent")
+        q = str(query or "").strip()
+        sync_stats = self._sync_mem_search_index()
+
+        # Per-request view visibility predicate (enforces Layer 1 guardrails + tags + Knowledge Horizon)
+        vis_cache: dict[str, bool] = {}
+
+        def _view_allow(rel_path: str, tags: Sequence[str]) -> bool:
+            key = f"{rel_path}|{','.join(tags)}"
+            if key in vis_cache:
+                return vis_cache[key]
+            ok = self.is_path_visible_in_view(rel_path, eff_view)
+            if ok and eff_view.principal == "agent" and tags:
+                deny_t = set(self.guardrails.deny_tags) | set(eff_view.extra_deny_tags or ())
+                if any(t in deny_t for t in tags):
+                    ok = False
+            vis_cache[key] = ok
+            return ok
+
+        mapped_seeds: list[str] = []
+        for raw_seed in seed_entities or ():
+            s = str(raw_seed or "").strip()
+            if not s:
+                continue
+            rel_s: Optional[str] = None
+            if s.startswith("file:"):
+                rel_s = s[len("file:") :].lstrip("/")
+            else:
+                ent = self.graph.get_entity(s)
+                if ent:
+                    uri = str(ent.get("uri") or "")
+                    if uri.startswith("file://"):
+                        rel_s = uri[len("file://") :].lstrip("/")
+                    elif ent.get("file"):
+                        rel_s = str(ent["file"]).lstrip("/")
+                else:
+                    rel_s = s.lstrip("/")
+            if rel_s and _view_allow(rel_s, ()):
+                mapped_seeds.append(f"file:{rel_s}")
+
+        res = self.mem_search.search(
+            q,
+            scope=scope,
+            hops=hops,
+            top_k=top_k,
+            seed_entities=mapped_seeds,
+            view_allow=_view_allow,
+        )
+
+        with self._lock:
+            staged_set = set(self.headroom_staged.keys())
+            staged_count = len(self.headroom_staged)
+
+        for h in res.get("hits") or []:
+            rel = str(h.get("path") or "")
+            brick = self._find_brick_by_path(rel)
+            h["already_mounted"] = brick is not None
+            h["mounted_tier"] = brick.get("tier") if brick else None
+            h["already_staged"] = rel in staged_set
+            est_tok = int(h.get("est_tokens") or 0)
+            # Honest Q8_0 KVB3 RAM footprint estimate (~22 KiB/token for 35B-A3B KV pages)
+            h["est_kv_ram_mib"] = round(max(0.05, est_tok * 0.022), 2)
+
+        mem_gib = self._read_host_mem_available_gib()
+        res["principal"] = eff_view.principal
+        res["horizon_rank"] = eff_view.horizon_rank
+        res["sync"] = sync_stats
+        res["mem_available_gib"] = mem_gib
+        res["headroom_floor_gib"] = self.HOST_MEM_FLOOR_GIB
+        res["staged_count"] = staged_count
+        return res
+
+    def list_headroom_staged(self, view: Optional[CallerView] = None) -> dict[str, Any]:
+        """List speculative RAM Headroom staged candidates (0 active GPU attention tokens)."""
+        eff_view = self.resolve_view(view, actor="agent")
+        with self._lock:
+            raw_items = [copy.deepcopy(v) for v in self.headroom_staged.values()]
+        items: list[dict[str, Any]] = []
+        for item in raw_items:
+            rel = str(item.get("path") or "")
+            if not self.is_path_visible_in_view(rel, eff_view):
+                continue
+            item["already_mounted"] = self._find_brick_by_path(rel) is not None
+            items.append(item)
+        mem_gib = self._read_host_mem_available_gib()
+        return {
+            "ok": True,
+            "items": items,
+            "count": len(items),
+            "max_items": self.MAX_HEADROOM_STAGED,
+            "total_est_tokens": sum(int(i.get("est_tokens") or 0) for i in items),
+            "total_est_kv_ram_mib": round(sum(float(i.get("est_kv_ram_mib") or 0.0) for i in items), 2),
+            "attention_tokens_cost": 0,
+            "mem_available_gib": mem_gib,
+            "headroom_floor_gib": self.HOST_MEM_FLOOR_GIB,
+            "headroom_ok": mem_gib is None or mem_gib >= self.HOST_MEM_FLOOR_GIB,
+        }
+
+    def stage_to_headroom(
+        self,
+        rel_path: str,
+        *,
+        reason: str = "",
+        score: Optional[float] = None,
+        symbols: Optional[Sequence[str]] = None,
+        scope: str = "workspace",
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Stage a search hit into calm RAM Headroom (0 active GPU attention tokens, never mutates active_bricks)."""
+        if actor != "human":
+            raise AccessDeniedByGuardrail("Human principal required to stage RAM headroom candidates")
+        resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="read", actor="human")
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"File not found: {rel_posix}")
+
+        mem_gib = self._read_host_mem_available_gib()
+        if mem_gib is not None and mem_gib < self.HOST_MEM_FLOOR_GIB:
+            raise RuntimeError(
+                f"Host MemAvailable ({mem_gib:.2f} GiB) is below {self.HOST_MEM_FLOOR_GIB:.1f} GiB safety floor; "
+                "refusing RAM headroom staging."
+            )
+
+        sz = int(resolved.stat().st_size)
+        est_tokens = max(64, int(sz / 3.8)) if sz else 0
+        est_kv_ram_mib = round(max(0.05, est_tokens * 0.022), 2)
+        clean_syms = [str(s).strip() for s in (symbols or ()) if str(s).strip()][:4]
+
+        item = {
+            "path": rel_posix,
+            "name": resolved.name,
+            "scope": scope if scope in ("workspace", "libraries") else "workspace",
+            "reason": str(reason or "Staged from Hybrid GraphRAG search").strip()[:160],
+            "score": round(float(score), 5) if score is not None else None,
+            "matched_symbols": clean_syms,
+            "size_bytes": sz,
+            "est_tokens": est_tokens,
+            "est_kv_ram_mib": est_kv_ram_mib,
+            "attention_tokens_cost": 0,
+            "staged_at": round(time.time(), 3),
+        }
+
+        with self._lock:
+            self.headroom_staged.pop(rel_posix, None)
+            self.headroom_staged[rel_posix] = item
+            while len(self.headroom_staged) > self.MAX_HEADROOM_STAGED:
+                oldest_key = next(iter(self.headroom_staged))
+                self.headroom_staged.pop(oldest_key, None)
+
+        self.emit("state_sync", {"reason": "headroom_staged", "path": rel_posix})
+        return {
+            "ok": True,
+            "staged": item,
+            "attention_tokens_cost": 0,
+            "active_bricks_changed": False,
+            "headroom": self.list_headroom_staged(view=CallerView(principal="human", view_id="human")),
+        }
+
+    def promote_headroom_staged(self, rel_path: str, *, tier: str = "T1") -> dict[str, Any]:
+        """Promote a RAM Headroom candidate onto the active KV bus (`T1`) with a single unified Undo."""
+        resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="read", actor="human")
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"File not found: {rel_posix}")
+
+        with self._lock:
+            prev_active = copy.deepcopy(self.active_bricks)
+            prev_vault = copy.deepcopy(self.vault_bricks)
+            prev_lens = self.active_lens_id
+            prev_staged = copy.deepcopy(self.headroom_staged)
+            staged_item = self.headroom_staged.pop(rel_posix, None)
+            prev_undo_len = len(self.undo_stack)
+
+        mount_res = self.mount_file(rel_posix, tier=tier, actor="human")
+
+        # Replace mount_file's inner kv_mount undo entry with a unified headroom_promote undo
+        with self._lock:
+            if len(self.undo_stack) > prev_undo_len and self.undo_stack[-1].get("kind") == "kv_mount":
+                self.undo_stack.pop()
+        undo_ev = self._push_undo(
+            "headroom_promote",
+            f"Promoted '{rel_posix}' from RAM Headroom → {tier} bus",
+            {
+                "active_bricks": prev_active,
+                "vault_bricks": prev_vault,
+                "active_lens_id": prev_lens,
+                "headroom_staged": prev_staged,
+            },
+        )
+        self.emit("state_sync", {"reason": "headroom_promoted", "path": rel_posix, "tier": tier})
+        return {
+            "ok": True,
+            "promoted_path": rel_posix,
+            "was_staged": staged_item is not None,
+            "mount": mount_res,
+            "undo_event_id": undo_ev["id"],
+            "headroom": self.list_headroom_staged(view=CallerView(principal="human", view_id="human")),
+        }
+
+    def dismiss_headroom_staged(self, rel_path: str) -> dict[str, Any]:
+        """Dismiss a candidate from the RAM Headroom queue (0 GPU impact)."""
+        rel_posix = str(rel_path or "").strip().lstrip("/")
+        with self._lock:
+            if rel_posix not in self.headroom_staged:
+                raise KeyError(f"Path not staged in RAM headroom: {rel_posix}")
+            self.headroom_staged.pop(rel_posix, None)
+        self.emit("state_sync", {"reason": "headroom_dismissed", "path": rel_posix})
+        return {
+            "ok": True,
+            "dismissed": rel_posix,
+            "headroom": self.list_headroom_staged(view=CallerView(principal="human", view_id="human")),
+        }
+
     @staticmethod
     def _ext_to_loop_profile(path_or_name: str) -> Optional[str]:
         ext = Path(str(path_or_name or "")).suffix.lower()
@@ -1003,8 +1324,19 @@ class StudioKernel:
                 pass
         self._save_persisted_vault()
         purged = self.catalog.purge_denied(extra_deny_tags=extra_deny)
-        self.emit("state_sync", {"reason": "guardrails_updated", "purged": purged})
-        return {"ok": True, "policy": updated, "summary": self.guardrails.get_summary(), "purged": purged}
+        mem_purged = self.mem_search.purge_denied()
+        with self._lock:
+            for sp in list(self.headroom_staged.keys()):
+                if not self._mem_search_base_allow(sp, ()):
+                    self.headroom_staged.pop(sp, None)
+        self.emit("state_sync", {"reason": "guardrails_updated", "purged": purged, "mem_search_purged": mem_purged})
+        return {
+            "ok": True,
+            "policy": updated,
+            "summary": self.guardrails.get_summary(),
+            "purged": purged,
+            "mem_search_purged": mem_purged,
+        }
 
     # ------------------------------------------------------------------
     # SSE Event Bus
@@ -1231,13 +1563,15 @@ class StudioKernel:
                 self._file_revisions[rel_posix] = self._file_revisions.get(rel_posix, 1) + 1
                 self.bus_revision += 1
             self._try_sync_kv_nonfatal()
-        elif kind in ("kv_mount", "kv_evict", "kv_excise", "lens_switch", "snapshot_restore"):
+        elif kind in ("kv_mount", "kv_evict", "kv_excise", "lens_switch", "snapshot_restore", "headroom_promote"):
             with self._lock:
                 prev_ids = {b["id"] for b in self.active_bricks}
                 self.active_bricks = copy.deepcopy(rev["active_bricks"])
                 self.vault_bricks = copy.deepcopy(rev["vault_bricks"])
                 if "active_lens_id" in rev:
                     self.active_lens_id = rev["active_lens_id"]
+                if "headroom_staged" in rev:
+                    self.headroom_staged = copy.deepcopy(rev["headroom_staged"])
                 restored_ids = {b["id"] for b in self.active_bricks}
                 orphan_ids = sorted(prev_ids - restored_ids)
                 for oid in orphan_ids:
@@ -6834,6 +7168,7 @@ class StudioKernel:
             "edges": vis_graph["edges"],
             "activeBricks": bricks_pub,
             "vaultBricks": vault_pub,
+            "headroomStaged": self.list_headroom_staged(view=eff_view),
             "brickPageMap": page_map_pub,
             "lastMount": last_mount_pub,
             "vramMap": self.adapter.vram_map(),

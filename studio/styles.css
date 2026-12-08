@@ -392,6 +392,9 @@ html, body {
 
 /* Buttons */
 .btn {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--bg-panel);
   background: var(--bg-panel);
   color: var(--text);
   border: 1px solid var(--border);
@@ -2260,5 +2263,131 @@ html, body {
 }
 
 .pinned-lib-meta strong {
+  color: var(--text);
+}
+
+/* Hybrid GraphRAG Search (`mem.search`) & Calm RAM Headroom Drawer (0 Attention Cost) */
+.mem-search-form {
+  display: grid;
+  grid-template-columns: auto minmax(160px, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.mem-hit-list,
+.headroom-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mem-hit-list {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.mem-hit-row,
+.headroom-row {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mem-hit-row:hover,
+.headroom-row:hover {
+  border-color: var(--border-strong);
+}
+
+.mem-hit-top,
+.headroom-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.mem-hit-left,
+.headroom-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mem-hit-actions,
+.headroom-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mem-hit-actions .btn,
+.headroom-actions .btn {
+  white-space: nowrap;
+}
+
+.mem-hit-meta,
+.headroom-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.mem-hit-snippet {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mem-chan-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.mem-chan-pill.ppr-bridge {
+  background: var(--accent-soft);
+  border-color: var(--btn-accent-border);
+  color: var(--btn-accent-ink);
+}
+
+.headroom-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  margin-bottom: 7px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.headroom-banner strong {
   color: var(--text);
 }
