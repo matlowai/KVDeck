@@ -552,4 +552,43 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 - **Key Scientific Findings & Honest Statistical Framing:**
   - **All-time lowest `MeanGen` (`11,408`, and `< 8k` passing mean `7,966`!)** on Stage 28B L1 Resident (`~31%` fewer tokens than Gold Native `16,476` at parity `9/12`, `0/12` cutoffs, `12/12` Gate-1 base-KV plumbing invariance by construction).
   - **Real Modular Sensitivity Divergence (Stage 28C vs. 28D):** `v4` (`38` DPO steps vs. `v3`'s `26` = `1.46×` stronger brevity nudge) worked cleanly at `s = 0.35` on contiguous L1 Resident KV, but over-compressed Tier-2 Modular `.kvb` seams (`5/12` strict T1, `MaxGen = 25,016`); scaling down proportionally to `s = 0.22` immediately recovered `9/12` (`75.0%`) with edit retry and `0/12` cutoffs (`100.8 ms` compose).
-  - **Small-`n` / Selection-Optimism Caveat:** `n = 12` at `temp = 1.0` proves efficiency parity, not a statistically powered accuracy gain, and scales (`0.35` / `0.22`) were tuned on `eval12`. Pre-registered, locked-scale validation (`v4 @ 0.35` + `5.25 KiB` MicroLoop, zero tuning) on **`28` unseen `ood28` tasks × 2 seeds** with paired bootstrap 95% CIs, Wilcoxon, and exact McNemar tests is running now in **Stages 29–32** (alongside a `Python`/`JS`/`Rust` multi-language `5.25 KiB` detector pack audit and `Qwen3.8-27B-Q8_0` Arch #2 validation).
+  - **Small-`n` / Selection-Optimism Caveat:** `n = 12` at `temp = 1.0` proves efficiency parity, not a statistically powered accuracy gain, and scales (`0.35` / `0.22`) were tuned on `eval12`. Pre-registered, locked-scale validation (`v4 @ 0.35`, zero tuning) on unseen `ood28` is recorded immediately below in **Stage 29**, with Seed 2 replication and the multi-language detector pack running in **Stages 30 & 32**.
+
+---
+
+## Stage 29 — Pre-Registered Locked-Scale `ood28` Paired A/B (`n = 28` 100% Unseen SWE-bench, `GPU 1`)
+**Receipt:** [stage29_ood28_paired_ab_receipt.json](../experiments/results/stage29_ood28_paired_ab_receipt.json) (`2026-12-07`, `Qwen4-35B-A3B UD-Q6_K_XL`, Tier-1 L1 Resident bit-exact KV, `0%` overlap with `v4` train & `eval12`, paired seeds `2026 + idx`, hard `>= 65,536` ceiling)
+
+| Paired Arm (`ood28`, `n = 28`, Identical Bit-Exact Base KV) | Pass@1 (`django` / `sympy`) | Wilson 95% CI | Cutoffs (`64k`) | **MeanGen** | **MedianGen** | Pass MeanGen | MaxGen | Gate-1 Bit-Exact |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Arm A (`Base s = 0.00` + `v1` monitor_only)** | `13/28` (`46.4%` · `7/16` / `6/12`) | `[29.5%, 64.2%]` | `1/28` | `19,117.0` | `15,714.0` | `10,452.7` | `65,536` | `28/28` |
+| **Arm B (`Locked v4 @ 0.35` + MicroLoop)** | **`13/28` (`46.4%` · `7/16` / `6/12`)** | `[29.5%, 64.2%]` | `1/28` | **`15,052.7` (`-21.3%`!)** | **`9,809.5` (`-37.6%`!)** | **`8,931.8` (`-14.6%`)** | `65,536` | **`28/28`** |
+
+- **Paired Statistics:** Exact Pass@1 parity (`10` both pass, `3` base-only, `3` v4-only, `12` both fail; exact McNemar `p = 1.00`, paired delta `+0.0%` 95% CI `[-17.9%, +17.9%]`). Paired token reduction `-4,064.3` tok (`-21.3%`, ratio `0.787`, 95% bootstrap CI `[0.598, 1.049]`, **Wilcoxon signed-rank `p = 0.0235`**, `19/28` tasks shorter).
+- **Zero-Shot `5.25 KiB` MLP Attribution & `verbatim_24x6` Guard Fix:** `9/9` (`100%`) trajectories reaching `p >= 0.90` were true failures (incl. `sympy-19040` `65k` cutoff at `p = 0.9236`), while `26/26` passing traces peaked at `<= 0.8722` (`0` false alarms from the MLP). The `consec_k = 12` gate fired `0` times on `llama.cpp`, cleanly isolating the `-21.3%` token cut to Layer 1 (`v4 @ 0.35`). The `3` false alarms on passing runs came solely from the legacy `verbatim_24x6` (`8,192`-token) heuristic, which was immediately raised to **`24,576` tokens** across `kvlink-daemon` and `MATLOWAI/kvlink-think-loop-detector-v1` (`v1.0.1`).
+
+---
+
+## Stage 31 — Pure-Attention Dense Architecture #2 & Cross-Model `5.25 KiB` Detector Transfer (`Qwen3.8-27B-Q8_0`, `GPU 1`)
+**Receipt:** [stage31_qwen38_27b_arch2_receipt.json](../experiments/results/stage31_qwen38_27b_arch2_receipt.json) (`2026-12-07`, `Qwen3.8-27B-Q8_0` pure-attention dense `33.0 tok/s`, `n = 24`: `12` `eval12` SWE-bench + `12` offline-graded `aider-polyglot` [`4 Rust`, `4 JS`, `4 Python`], hard `>= 65,536` floor)
+
+| Split (`Qwen3.8-27B-Q8_0` Dense, `n = 24`) | Pass@1 | Cutoffs (`64k`) | MeanGen | `v1` Zero-Shot False Alarms |
+| :--- | :---: | :---: | :---: | :---: |
+| **`eval12` SWE-bench Verified (`n = 12`)** | **`8/12` (`66.7%`, `12/12` apply)** | `0/12` | `3,611` (`115.7 s/task`) | **`0/8` spared** |
+| **`aider-polyglot` (`4 Rust` / `4 JS` / `4 Python`)** | **`6/12` (`50.0%` · `1/4` / `2/4` / `3/4`)** | `0/12` | `6,808` (`Rust 9,274` / `JS 5,422` / `Py 2,293`) | **`0/6` spared** |
+| **Combined Arch #2 Total (`n = 24`)** | **`14/24` (`58.3%`)** | **`0/24`** | **`5,209.4`** | **`0/14` spared (`185/185` cumulative!)** |
+
+- **Engine Portability Bugs Caught & Fixed:** Stage 31 surfaced that `llama-kv-bricks.cpp` cast `ctx->get_memory()` strictly to `llama_memory_hybrid_idx`, rejecting pure-attention `llama_kv_cache` models (`Qwen3.8-27B`, `Llama`, `Gemma`). Fixed via `resolve_memory()` supporting `llama_memory_hybrid_idx`, `llama_memory_hybrid`, and `llama_kv_cache` seamlessly.
+
+---
+
+## Phase 0 Storage-Tier Microbenchmark — `kvb_io_bench` (KVB1 vs. KVB3 on `/dev/md0` Dual Samsung 9100 PRO Gen5 RAID0)
+**Receipt:** [phase0_kvb_io_bench_receipt.json](../experiments/results/phase0_kvb_io_bench_receipt.json) (`2026-12-07`, `backends/llama_cpp/drivers/kvb_io_bench.cpp`, Qwen4-35B-A3B `Q8_0` geometry `13.6 KB/tok`, `64 MiB` / `512 MiB` / `2 GiB`, zero GPU)
+
+| Brick Set (`Q8_0` Geometry) | Baseline `kvb1` `ifstream` (Warm) | Baseline `kvb1` `ifstream` (Cold `fadvise`) | `kvb1` Fresh `pread` (Warm, no `resize`) | `kvb1` Reused Slab `pread` (Warm) | **`kvb3` `O_DIRECT` 4T (Cold, raw)** | **`kvb3` `O_DIRECT` 8T + SSE4.2 CRC32C (Cold, verified)** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`64 MiB` (`4,928` tok)** | `34.95 ms` (`1.92 GB/s`) | `16.37 ms` (`4.10 GB/s`) | `31.67 ms` (`2.12 GB/s`) | `4.99 ms` (`13.44 GB/s`) | **`3.52 ms` (`19.07 GB/s`)** | **`4.96 ms` (`13.53 GB/s`)** |
+| **`512 MiB` (`39,424` tok)** | `244.71 ms` (`2.19 GB/s`) | `308.85 ms` (`1.74 GB/s`) | `248.44 ms` (`2.16 GB/s`) | `39.50 ms` (`13.58 GB/s`) | **`24.57 ms` (`21.83 GB/s`)** | **`33.96 ms` (`15.79 GB/s`)** |
+| **`2 GiB` (`157,696` tok)** | `1,207.00 ms` (`1.78 GB/s`) | `1,311.73 ms` (`1.64 GB/s`) | `1,094.27 ms` (`1.96 GB/s`) | `153.96 ms` (`13.93 GB/s`) | **`94.31 ms` (`22.75 GB/s`, `13.9×`!)** | **`135.80 ms` (`15.80 GB/s`, `9.7×`!)** |
+
+- **Root Cause Solved (Storage Spec Open Question #7):** Fresh `pread` without `v.resize(n)` still ran at `1.96 GB/s` warm — proving the historic `~1.8 GB/s` bottleneck was **Linux kernel minor page-faulting on fresh per-load heap allocations**. Reusing a pre-faulted aligned staging slab immediately lifted warm loads **`7.8×`** (`1.78 → 13.93 GB/s`), and 4 KiB-aligned **KVB3** `O_DIRECT` parallel `pread` hit **`22.75 GB/s` cold** (`15.80 GB/s` with full per-section SSE4.2 CRC32C verification) directly from `/dev/md0` with zero external libraries.

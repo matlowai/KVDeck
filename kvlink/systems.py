@@ -153,6 +153,7 @@ class CompileSystem:
             "inline_tail_entities": [],
             "compile_total_ms": 0.0,
             "nvme_load_total_ms": 0.0,
+            "nvme_load_total_bytes": 0,
             "early_cutoffs": world.early_cutoffs,
         }
         if world.schema_dirty:
@@ -193,13 +194,26 @@ class CompileSystem:
                     ent.compiled_brick_id = new_id
                     ent.compiled_hash = ent.content_hash
                     ent.compiled_tokens = int(r["tokens"])
+                    brick_bytes = int(r.get("bytes", 0) or 0)
+                    if brick_bytes == 0 and cache_file.exists():
+                        try:
+                            brick_bytes = int(cache_file.stat().st_size)
+                        except OSError:
+                            brick_bytes = 0
                     stats["nvme_loaded_bricks"].append({
                         "entity": ent.id,
                         "brick_id": new_id,
                         "tokens": ent.compiled_tokens,
-                        "load_ms": r["load_ms"],
+                        "bytes": brick_bytes,
+                        "load_ms": float(r["load_ms"]),
+                        "read_ms": float(r.get("read_ms", r["load_ms"])),
+                        "verify_ms": float(r.get("verify_ms", 0.0)),
+                        "upload_ms": float(r.get("upload_ms", 0.0)),
+                        "io_mode": str(r.get("io_mode", "pread")),
+                        "brick_format": str(r.get("brick_format", "kvb1")),
                     })
                     stats["nvme_load_total_ms"] += float(r["load_ms"])
+                    stats["nvme_load_total_bytes"] += brick_bytes
                     continue
 
                 r = client.compile_brick(new_id, text)
