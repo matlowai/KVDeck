@@ -1745,7 +1745,9 @@ export async function mount(sdk, container, ctx) {
                   ? "Phase 4 FP16 (13.48 GB/s)"
                   : b.id === "phase0_kvb3_io"
                     ? "KVB3 O_DIRECT (22.75 GB/s)"
-                    : b.title;
+                    : b.id === "exp_f3_canon_primer"
+                      ? `Exp F3 Primer (${b.canon_passed}/${b.n_tasks} ${b.go ? "GO" : "NO-GO"})`
+                      : b.title;
           return `<button class="wf-pill-btn ${b.id === act.id ? "active" : ""}" data-kv-wf-base="${escHtml(b.id)}">${escHtml(shortLbl)}</button>`;
         })
         .join("");
@@ -1818,6 +1820,42 @@ export async function mount(sdk, container, ctx) {
             <span>Speedup: <strong>${escHtml(act.speedup_odirect_cold)}×</strong></span>
           </div>
         `;
+      } else if (act.kind === "exp_f3_gate") {
+        const arms = Array.isArray(act.arms) ? act.arms : [];
+        const armRows = arms
+          .map((a) => {
+            const pct = Math.max(a.passed > 0 ? 6 : 2, Number(a.pass_rate_pct || 0));
+            const segCls =
+              a.id === "arm2_canon_stripped_postmap"
+                ? "wf-seg-tail"
+                : a.id === "arm1_native_stripped"
+                  ? "wf-seg-upload"
+                  : a.id === "arm4_neg_wrong_lib"
+                    ? "wf-seg-prefill"
+                    : "wf-seg-read";
+            const hi = a.id === "arm2_canon_stripped_postmap" || a.id === "arm1_native_stripped";
+            return `
+              <div class="wf-compare-row">
+                <div class="wf-compare-lbl">
+                  <span>${escHtml(a.label)}</span>
+                  <span class="wf-compare-val ${hi ? "wf-highlight" : ""}">${escHtml(a.passed)}/${escHtml(a.n)} (${escHtml(a.pass_rate_pct)}%) · ${escHtml(Math.round(a.mean_gen || 0).toLocaleString())}t · ${escHtml(a.cutoffs)} cut · KL ${escHtml(a.mean_kl)}</span>
+                </div>
+                <div class="wf-bar-track">
+                  <div class="wf-seg ${segCls}" style="width:${pct.toFixed(1)}%" title="${escHtml(`${a.label}: ${a.passed}/${a.n} Pass@1, MeanGen=${a.mean_gen}, KL=${a.mean_kl}`)}"></div>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+        chartHtml = `
+          <div class="wf-compare-rows">${armRows}</div>
+          <div class="wf-meta-row">
+            <span>Verdict: <strong>${escHtml(act.verdict)}</strong></span>
+            <span>Canon+Stripped: <strong>${escHtml(act.canon_passed)}/${escHtml(act.n_tasks)}</strong></span>
+            <span>MeanGen Δ: <strong>${Number(act.meangen_delta_pct || 0).toFixed(1)}%</strong></span>
+            <span>Wrong-Lib: <strong>${escHtml(act.wrong_lib_passed)}/${escHtml(act.n_tasks)}</strong></span>
+          </div>
+        `;
       } else {
         const wf = act.waterfall || {};
         const segs = [
@@ -1857,7 +1895,11 @@ export async function mount(sdk, container, ctx) {
           ${chartHtml}
           <div class="wf-receipt-row">
             <span class="muted-label">I/O: <code>${escHtml(act.io_mode || "—")}</code> · Format: <code>${escHtml(act.brick_format || "—")}</code></span>
-            <button class="wf-receipt-link" data-kv-open-receipt="${escHtml(act.receipt_path)}" title="Open receipt JSON in Code Editor">📄 ${escHtml(act.receipt_path)}</button>
+            ${
+              String(act.receipt_path || "").startsWith("ext://")
+                ? `<span class="muted-label" title="Loaded from extra local receipts directory">📄 ${escHtml(act.receipt_path)}</span>`
+                : `<button class="wf-receipt-link" data-kv-open-receipt="${escHtml(act.receipt_path)}" title="Open receipt JSON in Code Editor">📄 ${escHtml(act.receipt_path)}</button>`
+            }
           </div>
         </div>
       `;
@@ -1951,9 +1993,17 @@ export async function mount(sdk, container, ctx) {
       const wsCount = layout?.mutable_workspace?.length || 0;
       const hotCount = layout?.mutable_hot?.length || 0;
       const primersStr = (layout?.canonical_primers || []).join(", ") || "B0_canon";
+      const f3 = pinnedLibsState.exp_f3_gate || null;
+      const f3Verified = Boolean(f3 && f3.go === true);
+      const prefixTitle = f3Verified
+        ? `Exp F3 VERIFIED GO (${f3.canon_passed}/${f3.n_tasks} vs ${f3.control_passed}/${f3.n_tasks} control, ${f3.wrong_lib_passed}/${f3.n_tasks} wrong-lib, MeanGen ${Number(f3.meangen_delta_pct || 0).toFixed(1)}%, 0 cutoffs, 0 DeltaNet snapshot slots)`
+        : "Planned V7 Shared-Prefix Bus Order preview: immutable libraries precede mutable __repo_map__ once Exp F3 receipt is present";
+      const prefixLbl = f3Verified
+        ? `🔒 V7 Shared Prefix · Exp F3 GO (${escHtml(f3.canon_passed)}/${escHtml(f3.n_tasks)} vs ${escHtml(f3.wrong_lib_passed)}/${escHtml(f3.n_tasks)} wrong-lib):`
+        : "🔒 Planned V7 Preview — Shared Prefix:";
       return `
-        <div class="v7-prefix-strip" title="Planned V7 Shared-Prefix Bus Order preview: immutable libraries precede mutable __repo_map__ once Helios P0-3 / Exp F3 lands">
-          <span class="v7-zone v7-zone-shared">🔒 Planned V7 Preview — Shared Prefix: <strong>${escHtml(primersStr)}</strong> | ${escHtml(roCount)} RO Lib</span>
+        <div class="v7-prefix-strip" title="${escHtml(prefixTitle)}">
+          <span class="v7-zone v7-zone-shared">${prefixLbl} <strong>${escHtml(primersStr)}</strong> | ${escHtml(roCount)} RO Lib</span>
           <span class="v7-arrow">→</span>
           <span class="v7-zone v7-zone-mutable">✎ Mutable Suffix: <strong>T0_repo_map</strong> | ${escHtml(wsCount)} WS | ${escHtml(hotCount)} Hot</span>
         </div>

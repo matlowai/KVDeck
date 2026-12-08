@@ -479,7 +479,9 @@ function renderPerfWaterfallPanel(snap) {
                 ? "PCIe FP16 (878 MiB)"
                 : b.id === "phase0_kvb3_io"
                   ? "KVB3 O_DIRECT (22.75 GB/s)"
-                  : b.title;
+                  : b.id === "exp_f3_canon_primer"
+                    ? `Exp F3 Primer (${b.canon_passed}/${b.n_tasks} ${b.go ? "GO" : "NO-GO"})`
+                    : b.title;
         return `<button class="wf-pill-btn ${b.id === active.id ? "active" : ""}" data-wf-baseline="${esc(b.id)}">${esc(shortLbl)}</button>`;
       })
       .join("");
@@ -588,6 +590,42 @@ function renderPerfWaterfallPanel(snap) {
           <span>Cold Speedup: <strong>${esc(active.speedup_odirect_cold)}×</strong></span>
         </div>
       `;
+    } else if (active.kind === "exp_f3_gate") {
+      const arms = Array.isArray(active.arms) ? active.arms : [];
+      const armRows = arms
+        .map((a) => {
+          const pct = Math.max(a.passed > 0 ? 6 : 2, Number(a.pass_rate_pct || 0));
+          const segCls =
+            a.id === "arm2_canon_stripped_postmap"
+              ? "wf-seg-tail"
+              : a.id === "arm1_native_stripped"
+                ? "wf-seg-upload"
+                : a.id === "arm4_neg_wrong_lib"
+                  ? "wf-seg-prefill"
+                  : "wf-seg-read";
+          const hi = a.id === "arm2_canon_stripped_postmap" || a.id === "arm1_native_stripped";
+          return `
+            <div class="wf-compare-row">
+              <div class="wf-compare-lbl">
+                <span>${esc(a.label)}</span>
+                <span class="wf-compare-val ${hi ? "wf-highlight" : ""}">${esc(a.passed)}/${esc(a.n)} (${esc(a.pass_rate_pct)}%) · ${esc(Math.round(a.mean_gen || 0).toLocaleString())}t · ${esc(a.cutoffs)} cut</span>
+              </div>
+              <div class="wf-bar-track">
+                <div class="wf-seg ${segCls}" style="width:${pct.toFixed(1)}%" title="${esc(`${a.label}: ${a.passed}/${a.n} Pass@1, MeanGen=${a.mean_gen}, KL=${a.mean_kl}`)}"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+      bodyHtml = `
+        <div class="wf-compare-rows">${armRows}</div>
+        <div class="wf-meta-row">
+          <span>Verdict: <strong>${esc(active.verdict)}</strong></span>
+          <span>Canon+Stripped: <strong>${esc(active.canon_passed)}/${esc(active.n_tasks)}</strong></span>
+          <span>MeanGen Δ: <strong>${Number(active.meangen_delta_pct || 0).toFixed(1)}%</strong></span>
+          <span>Wrong-Lib: <strong>${esc(active.wrong_lib_passed)}/${esc(active.n_tasks)}</strong></span>
+        </div>
+      `;
     } else {
       const wf = active.waterfall || {};
       const segs = [
@@ -632,7 +670,11 @@ function renderPerfWaterfallPanel(snap) {
         ${bodyHtml}
         <div class="wf-receipt-row">
           <span class="muted-label">I/O: <code>${esc(active.io_mode || "—")}</code> · Format: <code>${esc(active.brick_format || "—")}</code></span>
-          <button class="wf-receipt-link" data-open-receipt="${esc(active.receipt_path)}" title="Open committed JSON receipt in Studio Editor">📄 ${esc(active.receipt_path)}</button>
+          ${
+            String(active.receipt_path || "").startsWith("ext://")
+              ? `<span class="muted-label" title="Loaded from extra local receipts directory">📄 ${esc(active.receipt_path)}</span>`
+              : `<button class="wf-receipt-link" data-open-receipt="${esc(active.receipt_path)}" title="Open committed JSON receipt in Studio Editor">📄 ${esc(active.receipt_path)}</button>`
+          }
         </div>
       </div>
     `;

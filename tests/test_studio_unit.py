@@ -5027,6 +5027,55 @@ class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
         self.assertAlmostEqual(arm2["gold_pass_rate"], 0.6, places=4)
         self.assertEqual(arm2["beats_gold"], 1)
 
+    def test_exp_f3_gate_receipt_baseline_and_v7_go_badge(self) -> None:
+        """Wave U3A: Exp F3 GO badge & baseline stay absent without receipt, and appear with real numbers when receipt exists."""
+        ws = self.base / "ws_u3a"
+        st_dir = self.base / "st_u3a"
+        ext_dir = self.base / "ext_u3a"
+        ws.mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        ext_dir.mkdir(parents=True)
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        k = StudioKernel(ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=st_dir, extra_receipts_dirs=[ext_dir])
+
+        # Without receipt -> ZERO fake GO badges or synthetic baselines
+        self.assertIsNone(k.list_pinned_libraries()["exp_f3_gate"])
+        self.assertFalse(any(b["id"] == "exp_f3_canon_primer" for b in k.get_perf_snapshot()["baselines"]))
+
+        # Write real 5-arm graded Exp F3 receipt in extra_receipts_dirs
+        (ext_dir / "swebench_exp_f3_full5_s42_graded.json").write_text(
+            json.dumps({
+                "summary": {
+                    "arm0_native_present": {"n": 10, "passed": 6, "applied": 9, "cutoffs": 1, "mean_gen": 20574.1, "max_gen": 49712, "mean_kl": 0.00015, "ttft_ms": 74.9, "asm_ms": 0.0},
+                    "arm1_native_stripped": {"n": 10, "passed": 7, "applied": 10, "cutoffs": 0, "mean_gen": 18495.6, "max_gen": 45053, "mean_kl": 0.00088, "ttft_ms": 59.9, "asm_ms": 230.8},
+                    "arm2_canon_stripped_postmap": {"n": 10, "passed": 7, "applied": 8, "cutoffs": 0, "mean_gen": 16163.9, "max_gen": 38965, "mean_kl": 0.18621, "ttft_ms": 65.2, "asm_ms": 217.4},
+                    "arm3_all_canon_homogeneous": {"n": 10, "passed": 6, "applied": 8, "cutoffs": 0, "mean_gen": 19637.1, "max_gen": 52719, "mean_kl": 0.38683, "ttft_ms": 60.2, "asm_ms": 218.2},
+                    "arm4_neg_wrong_lib": {"n": 10, "passed": 0, "applied": 0, "cutoffs": 0, "mean_gen": 17616.4, "max_gen": 41901, "mean_kl": 0.63249, "ttft_ms": 56.0, "asm_ms": 188.6},
+                }
+            }),
+            encoding="utf-8",
+        )
+
+        # Human view sees verified GO baseline & V7 gate (never leaks absolute host path)
+        human_libs = k.list_pinned_libraries(view=CallerView(principal="human", view_id="human"))
+        f3 = human_libs["exp_f3_gate"]
+        self.assertIsNotNone(f3)
+        self.assertTrue(f3["go"])
+        self.assertEqual(f3["verdict"], "GO_CANONICAL_PRIMER")
+        self.assertEqual(f3["canon_passed"], 7)
+        self.assertEqual(f3["wrong_lib_passed"], 0)
+        self.assertAlmostEqual(f3["meangen_delta_pct"], -21.4, places=1)
+        self.assertTrue(f3["receipt_path"].startswith("ext://"))
+
+        perf_b = [b for b in k.get_perf_snapshot(view=CallerView(principal="human", view_id="human"))["baselines"] if b["id"] == "exp_f3_canon_primer"]
+        self.assertEqual(len(perf_b), 1)
+        self.assertEqual(len(perf_b[0]["arms"]), 5)
+
+        # Agent view does NOT receive private extra_receipts_dirs sidecar
+        agent_libs = k.list_pinned_libraries(view=CallerView(principal="agent", view_id="agent"))
+        self.assertIsNone(agent_libs["exp_f3_gate"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

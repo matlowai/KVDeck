@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 MAX_PERF_SAMPLES: int = 120
 DECODE_AVG_WINDOW: int = 20
@@ -327,7 +327,115 @@ def _parse_phase0_kvb3_io_receipt(path: Path, rel_path: str) -> Optional[dict[st
     }
 
 
-def load_committed_waterfall_baselines(workspace: Optional[Path]) -> list[dict[str, Any]]:
+def _parse_exp_f3_canon_primer_receipt(path: Path, rel_path: str) -> Optional[dict[str, Any]]:
+    """Parse real execution-graded `Exp F3` 5-arm Canonical Domain Primer gate receipt."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    summ = data.get("summary")
+    if not isinstance(summ, dict):
+        return None
+
+    arm_specs = (
+        ("arm0_native_present", "Arm 0 · Native Full-State (Control)"),
+        ("arm1_native_stripped", "Arm 1 · Native + Stripped (0 slots)"),
+        ("arm2_canon_stripped_postmap", "Arm 2 · Canon Primer + Stripped + V7"),
+        ("arm3_all_canon_homogeneous", "Arm 3 · All-Canon Homogeneous"),
+        ("arm4_neg_wrong_lib", "Arm 4 · Wrong-Library Negative Control"),
+    )
+    arms_out: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    for aid, label in arm_specs:
+        raw = summ.get(aid)
+        if not isinstance(raw, dict):
+            return None
+        n = int(raw.get("n") or 0)
+        passed = int(raw.get("passed") or 0)
+        if n <= 0:
+            return None
+        rec = {
+            "id": aid,
+            "label": label,
+            "n": n,
+            "passed": passed,
+            "pass_rate_pct": round((passed / n) * 100.0, 1),
+            "applied": int(raw.get("applied") or 0),
+            "cutoffs": int(raw.get("cutoffs") or 0),
+            "mean_gen": round(float(raw.get("mean_gen") or 0.0), 1),
+            "max_gen": int(raw.get("max_gen") or 0),
+            "mean_kl": round(float(raw.get("mean_kl") or 0.0), 5),
+            "ttft_ms": round(float(raw.get("ttft_ms") or 0.0), 1),
+            "asm_ms": round(float(raw.get("asm_ms") or 0.0), 1),
+        }
+        arms_out.append(rec)
+        by_id[aid] = rec
+
+    arm0 = by_id["arm0_native_present"]
+    arm1 = by_id["arm1_native_stripped"]
+    arm2 = by_id["arm2_canon_stripped_postmap"]
+    arm4 = by_id["arm4_neg_wrong_lib"]
+    go_ok = bool(
+        arm2["passed"] >= arm0["passed"]
+        and arm2["cutoffs"] == 0
+        and arm4["passed"] == 0
+    )
+    meangen_delta_pct = (
+        round(((arm2["mean_gen"] - arm0["mean_gen"]) / arm0["mean_gen"]) * 100.0, 1)
+        if arm0["mean_gen"] > 0.0
+        else 0.0
+    )
+    verdict = "GO_CANONICAL_PRIMER" if go_ok else "NO_GO"
+
+    return {
+        "id": "exp_f3_canon_primer",
+        "kind": "exp_f3_gate",
+        "title": "Exp F3 Canonical Domain Primer & Stripped KVB3 Gate (SWE-bench 10)",
+        "subtitle": (
+            f"{verdict} · Arm 2 {arm2['passed']}/{arm2['n']} vs Control {arm0['passed']}/{arm0['n']} "
+            f"· Wrong-Lib {arm4['passed']}/{arm4['n']} · MeanGen {meangen_delta_pct:+.1f}%"
+        ),
+        "provenance": "receipt_baseline",
+        "receipt_path": rel_path,
+        "io_mode": "vram-cow",
+        "brick_format": "kvb3-stripped",
+        "go": go_ok,
+        "verdict": verdict,
+        "n_tasks": arm2["n"],
+        "control_passed": arm0["passed"],
+        "stripped_passed": arm1["passed"],
+        "canon_passed": arm2["passed"],
+        "wrong_lib_passed": arm4["passed"],
+        "canon_cutoffs": arm2["cutoffs"],
+        "meangen_delta_pct": meangen_delta_pct,
+        "arms": arms_out,
+    }
+
+
+def load_exp_f3_gate_summary(
+    workspace: Optional[Path],
+    extra_receipts_dirs: Optional[Sequence[Path | str]] = None,
+) -> Optional[dict[str, Any]]:
+    """Load verified `Exp F3` Canonical Primer gate receipt from workspace or extra receipts dir (None if absent)."""
+    fname = "swebench_exp_f3_full5_s42_graded.json"
+    if workspace is not None:
+        ws_path = Path(workspace) / "experiments" / "results" / fname
+        if ws_path.is_file():
+            return _parse_exp_f3_canon_primer_receipt(ws_path, f"experiments/results/{fname}")
+    for d in extra_receipts_dirs or ():
+        dp = Path(d)
+        cand = dp / fname
+        if cand.is_file():
+            return _parse_exp_f3_canon_primer_receipt(cand, f"ext://{dp.name}/{fname}")
+    return None
+
+
+def load_committed_waterfall_baselines(
+    workspace: Optional[Path],
+    extra_receipts_dirs: Optional[Sequence[Path | str]] = None,
+) -> list[dict[str, Any]]:
     """Read real committed receipt baselines from `experiments/results/*.json`.
 
     Returns an empty list when receipts are absent (zero synthetic fallbacks).
@@ -335,47 +443,49 @@ def load_committed_waterfall_baselines(workspace: Optional[Path]) -> list[dict[s
     if workspace is None:
         return []
     results_dir = Path(workspace) / "experiments" / "results"
-    if not results_dir.is_dir():
-        return []
-
     out: list[dict[str, Any]] = []
 
-    swe_path = results_dir / "swebench_v2_k4_law7_graded.json"
-    if swe_path.is_file():
-        parsed = _parse_swebench_ttft_receipt(swe_path, "experiments/results/swebench_v2_k4_law7_graded.json")
-        if parsed is not None:
-            out.append(parsed)
+    if results_dir.is_dir():
+        swe_path = results_dir / "swebench_v2_k4_law7_graded.json"
+        if swe_path.is_file():
+            parsed = _parse_swebench_ttft_receipt(swe_path, "experiments/results/swebench_v2_k4_law7_graded.json")
+            if parsed is not None:
+                out.append(parsed)
 
-    q8_path = results_dir / "phase4_q8_results.json"
-    if q8_path.is_file():
-        parsed = _parse_phase4_receipt(
-            q8_path,
-            "experiments/results/phase4_q8_results.json",
-            "phase4_q8",
-            "Phase 4 Open-Daemon PCIe Link (Q8_0)",
-        )
-        if parsed is not None:
-            out.append(parsed)
+        q8_path = results_dir / "phase4_q8_results.json"
+        if q8_path.is_file():
+            parsed = _parse_phase4_receipt(
+                q8_path,
+                "experiments/results/phase4_q8_results.json",
+                "phase4_q8",
+                "Phase 4 Open-Daemon PCIe Link (Q8_0)",
+            )
+            if parsed is not None:
+                out.append(parsed)
 
-    f16_path = results_dir / "phase4_f16_results.json"
-    if f16_path.is_file():
-        parsed = _parse_phase4_receipt(
-            f16_path,
-            "experiments/results/phase4_f16_results.json",
-            "phase4_f16",
-            "Phase 4 Open-Daemon PCIe Link (FP16)",
-        )
-        if parsed is not None:
-            out.append(parsed)
+        f16_path = results_dir / "phase4_f16_results.json"
+        if f16_path.is_file():
+            parsed = _parse_phase4_receipt(
+                f16_path,
+                "experiments/results/phase4_f16_results.json",
+                "phase4_f16",
+                "Phase 4 Open-Daemon PCIe Link (FP16)",
+            )
+            if parsed is not None:
+                out.append(parsed)
 
-    kvb3_io_path = results_dir / "phase0_kvb_io_bench_receipt.json"
-    if kvb3_io_path.is_file():
-        parsed = _parse_phase0_kvb3_io_receipt(
-            kvb3_io_path,
-            "experiments/results/phase0_kvb_io_bench_receipt.json",
-        )
-        if parsed is not None:
-            out.append(parsed)
+        kvb3_io_path = results_dir / "phase0_kvb_io_bench_receipt.json"
+        if kvb3_io_path.is_file():
+            parsed = _parse_phase0_kvb3_io_receipt(
+                kvb3_io_path,
+                "experiments/results/phase0_kvb_io_bench_receipt.json",
+            )
+            if parsed is not None:
+                out.append(parsed)
+
+    exp_f3 = load_exp_f3_gate_summary(workspace, extra_receipts_dirs=extra_receipts_dirs)
+    if exp_f3 is not None:
+        out.append(exp_f3)
 
     return out
 

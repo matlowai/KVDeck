@@ -52,7 +52,7 @@ from kvlink.studio.guardrails import (
     canonical_args_sha256,
 )
 from kvlink.studio.mem_search import StudioMemSearchIndex
-from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines
+from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines, load_exp_f3_gate_summary
 from kvlink.studio.primers import (
     get_canonical_primer,
     list_canonical_primers,
@@ -665,6 +665,10 @@ class StudioKernel:
             },
             "primers": list_canonical_primers(),
             "bus_layout": self.get_v7_bus_layout(),
+            "exp_f3_gate": load_exp_f3_gate_summary(
+                self.workspace_root,
+                extra_receipts_dirs=None if is_agent else self.catalog.extra_receipts_dirs,
+            ),
             "libraries": out_libs,
             "total_pinned_packs": len(out_libs),
             "total_est_kvb3_mib": round(total_mib, 2),
@@ -1495,8 +1499,11 @@ class StudioKernel:
             except Exception:
                 gm = {}
 
-        baselines = load_committed_waterfall_baselines(self.workspace_root)
         is_agent = view is not None and view.principal != "human"
+        baselines = load_committed_waterfall_baselines(
+            self.workspace_root,
+            extra_receipts_dirs=None if is_agent else self.catalog.extra_receipts_dirs,
+        )
 
         # Guardrail check for agent callers: never leak denied receipt paths or file labels
         def _is_denied_ref(raw_val: str) -> bool:
