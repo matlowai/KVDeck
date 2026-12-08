@@ -524,6 +524,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             auto_hot = bool(body.get("auto_mount_hot", True))
             exp_rev = body.get("expected_revision")
             exp_hash = body.get("expected_hash")
+            raw_preserve = body.get("preserve_slot")
+            preserve_slot = None if raw_preserve is None else bool(raw_preserve)
             try:
                 res = self.kernel.write_file(
                     rel,
@@ -532,6 +534,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     auto_mount_hot=auto_hot,
                     expected_revision=int(exp_rev) if exp_rev is not None else None,
                     expected_hash=str(exp_hash) if exp_hash is not None else None,
+                    preserve_slot=preserve_slot,
                 )
                 self.send_json(200, res)
             except RevisionConflictError as e:

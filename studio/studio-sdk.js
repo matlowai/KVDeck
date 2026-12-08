@@ -242,6 +242,7 @@ export function createStudioSDK() {
             auto_mount_hot: opts.autoMountHot !== false,
             expected_revision: opts.expectedRevision ?? null,
             expected_hash: opts.expectedHash ?? null,
+            preserve_slot: opts.preserveSlot !== undefined ? opts.preserveSlot : null,
           },
         }),
       commit: (edits, opts = {}) =>

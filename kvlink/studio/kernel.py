@@ -256,6 +256,7 @@ class StudioKernel:
             "loop_detector_profile": DEFAULT_LOOP_DETECTOR_PROFILE,
         }
         self.last_swarm_run: Optional[dict[str, Any]] = None
+        self.last_bus_mutation: Optional[dict[str, Any]] = None
 
         # Live SSE event subscribers (initialized before PerfMonitor so callbacks can emit)
         self._sse_lock = threading.Lock()
@@ -2249,6 +2250,7 @@ class StudioKernel:
         auto_mount_hot: bool = True,
         expected_revision: Optional[int] = None,
         expected_hash: Optional[str] = None,
+        preserve_slot: Optional[bool] = None,
     ) -> dict[str, Any]:
         resolved, rel_posix, mode = self.guardrails.check_file_access(
             rel_path,
@@ -2292,7 +2294,13 @@ class StudioKernel:
 
         new_hash = _content_hash(content)
         ent = self.graph.ensure_file_entity(rel_posix, content=content)
-        brick = self._refresh_mounted_file_brick(rel_posix, content, promote_hot=auto_mount_hot, entity_id=ent["id"])
+        brick = self._refresh_mounted_file_brick(
+            rel_posix,
+            content,
+            promote_hot=auto_mount_hot,
+            entity_id=ent["id"],
+            preserve_slot=preserve_slot,
+        )
         # Evict old brick revision from GPU if currently active (safe even if an in-flight decode holds a pinned checkpoint!)
         if brick:
             with self._lock:
@@ -2302,6 +2310,49 @@ class StudioKernel:
             except Exception:
                 pass
         sync_res = self._try_sync_kv_nonfatal()
+        mid_bus_receipt: Optional[dict[str, Any]] = None
+        if brick:
+            ordered_meta = list(sync_res.get("brick_meta") or []) if isinstance(sync_res, dict) else []
+            if not ordered_meta:
+                with self._lock:
+                    ordered_meta = self._order_bricks_by_laws(list(self.active_bricks))
+            slot_idx = next((i for i, m in enumerate(ordered_meta) if m.get("id") == brick["id"]), -1)
+            if slot_idx >= 0:
+                front_items = ordered_meta[:slot_idx]
+                back_items = ordered_meta[slot_idx + 1 :]
+                target_item = ordered_meta[slot_idx]
+                front_tokens = sum(int(m.get("tokens") or 0) for m in front_items)
+                back_tokens = sum(int(m.get("tokens") or 0) for m in back_items)
+                target_tokens = int(target_item.get("tokens") or brick.get("tokens") or 0)
+                patch_ms = round(float(target_item.get("extract_ms") or sync_res.get("extract_total_ms") or 0.0), 2)
+                compose_ms = round(float(sync_res.get("compose_ms") or 0.0), 2)
+                mid_bus_receipt = {
+                    "action": "mid_bus_patch" if len(back_items) > 0 else "patch",
+                    "brick_id": brick["id"],
+                    "title": str(brick.get("title") or Path(rel_posix).name),
+                    "file": rel_posix,
+                    "rev": int(brick.get("rev", new_rev)),
+                    "slot_index": slot_idx,
+                    "slot_num": slot_idx + 1,
+                    "total_bricks": len(ordered_meta),
+                    "front_ids": [m.get("id") for m in front_items],
+                    "back_ids": [m.get("id") for m in back_items],
+                    "front_count": len(front_items),
+                    "front_tokens": front_tokens,
+                    "back_count": len(back_items),
+                    "back_tokens": back_tokens,
+                    "target_tokens": target_tokens,
+                    "untouched_count": len(front_items) + len(back_items),
+                    "untouched_tokens": front_tokens + back_tokens,
+                    "recompiled_count": 1,
+                    "patch_extract_ms": patch_ms,
+                    "compose_ms": compose_ms,
+                    "is_mid_bus": len(front_items) > 0 and len(back_items) > 0,
+                    "bus_revision": self.bus_revision,
+                    "ts": round(time.time(), 3),
+                }
+                with self._lock:
+                    self.last_bus_mutation = copy.deepcopy(mid_bus_receipt)
         self.emit("file_saved", {
             "path": rel_posix,
             "revision": new_rev,
@@ -2309,6 +2360,7 @@ class StudioKernel:
             "bus_revision": self.bus_revision,
             "brick_id": brick["id"] if brick else None,
             "sync": sync_res,
+            "mid_bus_receipt": mid_bus_receipt,
         })
         return {
             "ok": True,
@@ -2321,6 +2373,7 @@ class StudioKernel:
             "est_tokens": estimate_tokens(content),
             "brick": brick,
             "sync": sync_res,
+            "mid_bus_receipt": mid_bus_receipt,
         }
 
     def commit_files(
@@ -2754,17 +2807,25 @@ class StudioKernel:
         content: str,
         promote_hot: bool = True,
         entity_id: Optional[str] = None,
+        preserve_slot: Optional[bool] = None,
     ) -> Optional[dict[str, Any]]:
         with self._lock:
             existing = next((b for b in self.active_bricks if b.get("file") == rel_posix), None)
             if existing:
                 old_id = existing["id"]
+                ordered_before = self._order_bricks_by_laws(list(self.active_bricks))
+                ord_idx = next((i for i, b in enumerate(ordered_before) if b["id"] == old_id), -1)
+                has_back_bricks = ord_idx >= 0 and ord_idx < (len(ordered_before) - 1)
+                keep_in_place = (
+                    preserve_slot is True
+                    or (preserve_slot is None and existing.get("tier") == "T1" and has_back_bricks)
+                )
                 existing["content"] = content
                 existing["content_hash"] = _content_hash(content)
                 existing["rev"] = int(existing.get("rev", 1)) + 1
                 existing["tokens"] = max(64, estimate_tokens(content))
                 existing["excised_ranges"] = []
-                if promote_hot:
+                if promote_hot and not keep_in_place:
                     for other in self.active_bricks:
                         if other["id"] != old_id and other.get("tier") == "T2":
                             other["tier"] = "T1"
@@ -3516,6 +3577,12 @@ class StudioKernel:
                 self.guardrails.record_audit("kv_evict", actor, target["id"], "deny", "Pinned brick cannot be evicted by agent")
                 raise AccessDeniedByGuardrail(target["id"], "Pinned brick requires human approval to evict", actor=actor, mode="confirm")
 
+            ordered_before = self._order_bricks_by_laws(list(self.active_bricks))
+            ev_slot_idx = next((i for i, b in enumerate(ordered_before) if b["id"] == target["id"]), -1)
+            ev_front_items = ordered_before[:ev_slot_idx] if ev_slot_idx >= 0 else []
+            ev_back_items = ordered_before[ev_slot_idx + 1 :] if ev_slot_idx >= 0 else []
+            ev_total_before = len(ordered_before)
+
             self._push_undo(
                 "kv_evict",
                 f"Evicted {target.get('title', target['id'])}",
@@ -3537,8 +3604,36 @@ class StudioKernel:
         self._save_persisted_vault()
         gpu_evict = self.adapter.evict_brick(target["id"])
         sync_res = self._try_sync_kv_nonfatal()
-        self.emit("kv_evict", {"brick_id": target["id"], "gpu_evict": gpu_evict, "bus_revision": self.bus_revision})
-        return {"ok": True, "evicted_id": target["id"], "gpu_evict": gpu_evict, "sync": sync_res}
+        ev_front_tokens = sum(int(b.get("tokens") or 0) for b in ev_front_items)
+        ev_back_tokens = sum(int(b.get("tokens") or 0) for b in ev_back_items)
+        ev_receipt: dict[str, Any] = {
+            "action": "mid_bus_evict" if len(ev_back_items) > 0 else "evict",
+            "brick_id": target["id"],
+            "title": str(target.get("title") or target["id"]),
+            "file": target.get("file"),
+            "slot_index": ev_slot_idx,
+            "slot_num": ev_slot_idx + 1 if ev_slot_idx >= 0 else 0,
+            "total_bricks": ev_total_before,
+            "front_ids": [b.get("id") for b in ev_front_items],
+            "back_ids": [b.get("id") for b in ev_back_items],
+            "front_count": len(ev_front_items),
+            "front_tokens": ev_front_tokens,
+            "back_count": len(ev_back_items),
+            "back_tokens": ev_back_tokens,
+            "target_tokens": int(target.get("tokens") or 0),
+            "untouched_count": len(ev_front_items) + len(ev_back_items),
+            "untouched_tokens": ev_front_tokens + ev_back_tokens,
+            "recompiled_count": 0,
+            "patch_extract_ms": 0.0,
+            "compose_ms": round(float(sync_res.get("compose_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+            "is_mid_bus": len(ev_front_items) > 0 and len(ev_back_items) > 0,
+            "bus_revision": self.bus_revision,
+            "ts": round(time.time(), 3),
+        }
+        with self._lock:
+            self.last_bus_mutation = copy.deepcopy(ev_receipt)
+        self.emit("kv_evict", {"brick_id": target["id"], "gpu_evict": gpu_evict, "bus_revision": self.bus_revision, "mid_bus_receipt": ev_receipt})
+        return {"ok": True, "evicted_id": target["id"], "gpu_evict": gpu_evict, "sync": sync_res, "mid_bus_receipt": ev_receipt}
 
     def excise_brick_range(
         self,
@@ -7585,6 +7680,7 @@ class StudioKernel:
             page_map_pub = {k: v for k, v in self.brick_page_map.items() if k in pub_brick_ids}
             tombstones_pub = [] if is_agent else list(self.t3_tombstones[-10:])
             swarm_pub = None if is_agent else (copy.deepcopy(self.last_swarm_run) if self.last_swarm_run else None)
+            bus_mut_pub = None if is_agent else (copy.deepcopy(self.last_bus_mutation) if self.last_bus_mutation else None)
 
         adapter_health = self.adapter.health()
         gm = adapter_health.get("gpu_metrics") if isinstance(adapter_health.get("gpu_metrics"), dict) else None
@@ -7619,6 +7715,7 @@ class StudioKernel:
             "undoStack": undo_pub,
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,
+            "lastBusMutation": bus_mut_pub,
         }
         if not is_agent:
             state["guardrailsSummary"] = self.guardrails.get_summary()

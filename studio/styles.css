@@ -3071,3 +3071,96 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
 .arena-intro-col p { margin: 3px 0 0; color: var(--text-dim); }
 .arena-intro-col.sprawl { border-left: 3px solid var(--danger); }
 .arena-intro-col.kvos { border-left: 3px solid var(--t2); }
+
+/* Wave U6: Real Studio Mid-Bus Mutability Proof Banner & Slot Badges */
+.bus-mutation-banner {
+  border: 1px solid var(--t2);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--t2) 10%, var(--bg-elev));
+  padding: 6px 8px;
+  margin-bottom: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bus-mutation-banner.is-evict {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-elev));
+}
+.bus-mutation-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.bus-mutation-detail {
+  font-size: 10.5px;
+  line-height: 1.38;
+  color: var(--text-dim);
+}
+.bus-slot-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent);
+  margin-right: 3px;
+}
+.brick-card[data-open-brick-file] {
+  cursor: pointer;
+}
+.brick-card.is-patched {
+  border-color: var(--warn);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--warn) 35%, transparent);
+}
+.brick-card.is-front {
+  border-left: 3px solid var(--t2);
+}
+.brick-card.is-back {
+  border-left: 3px solid var(--t1);
+}
+
+/* Wave U6: Context-Fair Agentic Tool Call Chips inside Real Studio Arena */
+.arena-agentic-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  max-height: 120px;
+  overflow-y: auto;
+}
+.arena-tool-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+.arena-tool-left {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.arena-tool-right {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.arena-tool-row strong {
+  color: var(--text);
+}
+.arena-tool-tok {
+  color: var(--danger);
+  font-weight: 600;
+  white-space: nowrap;
+}

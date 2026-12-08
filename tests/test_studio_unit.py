@@ -5715,6 +5715,71 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
         self.assertFalse(cres["ok"])
         self.assertTrue(cres["conflict"])
 
+    def test_wave_u6_mid_bus_in_place_patch_and_evict_preserves_front_and_back(self):
+        """Wave U6 (#214/#215): editing or evicting a mid-bus T1 brick preserves its exact slot & leaves front/back untouched."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            files = [
+                ("pkg/front_a.py", "FRONT_A = 'alpha_anchor'\n" + ("# pad front a\n" * 80)),
+                ("pkg/front_b.py", "FRONT_B = 'beta_anchor'\n" + ("# pad front b\n" * 80)),
+                ("pkg/middle_cfg.py", "MIDDLE_KEY = 'V1_ORIGINAL'\n" + ("# pad middle\n" * 80)),
+                ("pkg/back_a.py", "BACK_A = 'gamma_anchor'\n" + ("# pad back a\n" * 80)),
+                ("pkg/back_b.py", "BACK_B = 'delta_anchor'\n" + ("# pad back b\n" * 80)),
+            ]
+            for rel, body in files:
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+
+            st_dir = Path(td) / "_state"
+            k = StudioKernel(root, adapter=OpenAIFallbackAdapter(), state_dir=st_dir)
+            for rel, _ in files:
+                k.mount_file(rel, tier="T1", actor="human")
+
+            before_files = [b.get("file") for b in k.get_state()["activeBricks"] if b.get("file")]
+            self.assertEqual(
+                before_files,
+                ["pkg/front_a.py", "pkg/front_b.py", "pkg/middle_cfg.py", "pkg/back_a.py", "pkg/back_b.py"],
+            )
+
+            # Edit the MIDDLE file with auto_mount_hot=True — it MUST stay in-place between front & back!
+            wres = k.write_file(
+                "pkg/middle_cfg.py",
+                "MIDDLE_KEY = 'V2_MID_BUS_EDITED'\n" + ("# pad middle v2\n" * 80),
+                actor="human",
+                auto_mount_hot=True,
+            )
+            self.assertTrue(wres["ok"])
+            mbr = wres.get("mid_bus_receipt")
+            self.assertIsNotNone(mbr)
+            self.assertEqual(mbr["action"], "mid_bus_patch")
+            self.assertTrue(mbr["is_mid_bus"])
+            self.assertGreaterEqual(mbr["front_count"], 2)
+            self.assertEqual(mbr["back_count"], 2)
+            self.assertGreater(mbr["front_tokens"], 0)
+            self.assertGreater(mbr["back_tokens"], 0)
+
+            after_patch_files = [b.get("file") for b in k.get_state()["activeBricks"] if b.get("file")]
+            self.assertEqual(after_patch_files, before_files)
+            self.assertEqual(k.get_state()["lastBusMutation"]["action"], "mid_bus_patch")
+
+            # Now evict the MIDDLE file — front & back MUST remain intact in order!
+            eres = k.evict_brick("pkg/middle_cfg.py", actor="human")
+            self.assertTrue(eres["ok"])
+            emr = eres.get("mid_bus_receipt")
+            self.assertIsNotNone(emr)
+            self.assertEqual(emr["action"], "mid_bus_evict")
+            self.assertTrue(emr["is_mid_bus"])
+            self.assertGreaterEqual(emr["front_count"], 2)
+            self.assertEqual(emr["back_count"], 2)
+
+            after_evict_files = [b.get("file") for b in k.get_state()["activeBricks"] if b.get("file")]
+            self.assertEqual(
+                after_evict_files,
+                ["pkg/front_a.py", "pkg/front_b.py", "pkg/back_a.py", "pkg/back_b.py"],
+            )
+            self.assertEqual(k.get_state()["lastBusMutation"]["action"], "mid_bus_evict")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

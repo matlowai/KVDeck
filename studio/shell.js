@@ -1166,46 +1166,112 @@ function renderFilesList() {
   });
 }
 
+let dismissedBusMutationRev = null;
+
 function renderLensesAndBricks(st) {
   $("#bus-rev-badge").textContent = `rev ${st.busRevision || 1}`;
   const activeHost = $("#active-bricks-list");
   const bricks = st.activeBricks || [];
-  if (!bricks.length) {
-    activeHost.innerHTML = `<div class="muted-label">No active bricks mounted.</div>`;
-  } else {
-    activeHost.innerHTML = bricks
-      .map((b) => {
-        const ttlBadge =
-          b.tier === "T3" && b.ttl_turns
-            ? `<span class="badge badge-warn">TTL ${Math.max(0, b.ttl_turns - (b.age_turns || 0))}t</span>`
-            : "";
-        return `
-          <div class="brick-card">
-            <div class="brick-card-top">
-              <span class="brick-title" title="${esc(b.file || b.title)}">${esc(b.title)}</span>
-              <span class="badge badge-${esc(b.tier)}">${esc(b.tier)}</span>
-            </div>
-            <div class="brick-card-meta">
-              <span>${fmtTokens(b.tokens)} tok · rev v${b.rev || 1} · <span class="badge badge-res">${esc(b.residency || "VRAM_ACTIVE")}</span> ${ttlBadge}</span>
-              <span style="display:flex;gap:3px;">
-                ${b.tier === "T3" ? `<button class="btn btn-xs" data-pin="${esc(b.id)}">📌</button>` : ""}
-                ${b.tier !== "T0" ? `<button class="btn btn-xs" data-evict="${esc(b.id)}" title="Evict to T4 Vault">✕</button>` : ""}
-              </span>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+  const mut = st.lastBusMutation && st.lastBusMutation.bus_revision !== dismissedBusMutationRev ? st.lastBusMutation : null;
+  const frontSet = new Set(mut?.front_ids || []);
+  const backSet = new Set(mut?.back_ids || []);
+
+  let mutBannerHtml = "";
+  if (mut) {
+    const isEvict = String(mut.action || "").includes("evict");
+    const isMid = Boolean(mut.back_count > 0);
+    const titleStr = isEvict
+      ? isMid
+        ? `✂ MID-BUS EVICT · Slot #${mut.slot_num}/${mut.total_bricks} GONE`
+        : `✂ EVICTED · ${mut.title}`
+      : isMid
+        ? `⚡ MID-BUS PATCH · Slot #${mut.slot_num}/${mut.total_bricks} IN PLACE`
+        : `⚡ HOT-PATCHED · ${mut.title}`;
+    const detailStr = isEvict
+      ? `${esc(mut.title)} removed (0 ghosts) · ${mut.front_count} FRONT (${fmtTokens(mut.front_tokens)}t) + ${mut.back_count} BACK (${fmtTokens(mut.back_tokens)}t) UNTOUCHED · RoPE link ${Number(mut.compose_ms || 0).toFixed(1)}ms`
+      : `${esc(mut.title)} rev v${mut.rev || 2} (${Number(mut.patch_extract_ms || 0).toFixed(1)}ms) · ${mut.front_count} FRONT (${fmtTokens(mut.front_tokens)}t) + ${mut.back_count} BACK (${fmtTokens(mut.back_tokens)}t) UNTOUCHED (0ms · RoPE ${Number(mut.compose_ms || 0).toFixed(1)}ms)`;
+    mutBannerHtml = `
+      <div class="bus-mutation-banner ${isEvict ? "is-evict" : "is-patch"}" data-director="mid-bus-banner">
+        <div class="bus-mutation-hdr">
+          <span>${esc(titleStr)}</span>
+          <button class="btn btn-xs" id="bus-mut-dismiss" title="Dismiss banner">✕</button>
+        </div>
+        <div class="bus-mutation-detail">${detailStr}</div>
+      </div>
+    `;
   }
 
+  if (!bricks.length) {
+    activeHost.innerHTML = `${mutBannerHtml}<div class="muted-label">No active bricks mounted.</div>`;
+  } else {
+    let tokCursor = 0;
+    activeHost.innerHTML =
+      mutBannerHtml +
+      bricks
+        .map((b, idx) => {
+          const toks = Number(b.tokens || 0);
+          const spanStart = tokCursor;
+          const spanEnd = tokCursor + toks;
+          tokCursor = spanEnd;
+          const ttlBadge =
+            b.tier === "T3" && b.ttl_turns
+              ? `<span class="badge badge-warn">TTL ${Math.max(0, b.ttl_turns - (b.age_turns || 0))}t</span>`
+              : "";
+          const isPatched = mut && !String(mut.action || "").includes("evict") && mut.brick_id === b.id;
+          const isFront = mut && frontSet.has(b.id);
+          const isBack = mut && backSet.has(b.id);
+          const cardCls = isPatched ? "is-patched" : isFront ? "is-front" : isBack ? "is-back" : "";
+          const mutBadge = isPatched
+            ? `<span class="badge badge-warn">⚡ PATCHED · ${Number(mut.patch_extract_ms || 0).toFixed(0)}ms</span>`
+            : isFront
+              ? `<span class="badge badge-emerald">FRONT · 0ms</span>`
+              : isBack
+                ? `<span class="badge badge-T1">BACK · 0ms RoPE</span>`
+                : "";
+          const openAttr = b.file ? `data-open-brick-file="${esc(b.file)}"` : "";
+          return `
+            <div class="brick-card ${cardCls}" data-brick-id="${esc(b.id)}" data-bus-slot="${idx + 1}" ${openAttr}>
+              <div class="brick-card-top">
+                <span class="brick-title" title="${esc(b.file || b.title)}"><span class="bus-slot-tag">#${idx + 1}</span> ${esc(b.title)}</span>
+                <span style="display:flex;gap:3px;align-items:center;">${mutBadge}<span class="badge badge-${esc(b.tier)}">${esc(b.tier)}</span></span>
+              </div>
+              <div class="brick-card-meta">
+                <span>${fmtTokens(spanStart)}–${fmtTokens(spanEnd)}t (${fmtTokens(toks)}t) · v${b.rev || 1} · <span class="badge badge-res">${esc(b.residency || "VRAM_ACTIVE")}</span> ${ttlBadge}</span>
+                <span style="display:flex;gap:3px;">
+                  ${b.tier === "T3" ? `<button class="btn btn-xs" data-pin="${esc(b.id)}">📌</button>` : ""}
+                  ${b.tier !== "T0" ? `<button class="btn btn-xs" data-evict="${esc(b.id)}" title="Evict to T4 Vault">✕</button>` : ""}
+                </span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+  }
+
+  activeHost.querySelector("#bus-mut-dismiss")?.addEventListener("click", () => {
+    dismissedBusMutationRev = mut?.bus_revision ?? null;
+    renderLensesAndBricks(sdk.getState());
+  });
+  activeHost.querySelectorAll("[data-open-brick-file]").forEach((card) => {
+    card.addEventListener("click", (ev) => {
+      if (ev.target.closest("button")) return;
+      const fp = card.dataset.openBrickFile;
+      if (fp) {
+        activeFilePath = fp;
+        sdk.ui.emitLocal("open_file", { path: fp });
+      }
+    });
+  });
   activeHost.querySelectorAll("[data-evict]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
       await sdk.kv.evict(btn.dataset.evict);
       await sdk.refreshState();
     });
   });
   activeHost.querySelectorAll("[data-pin]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
       await sdk.kv.pin(btn.dataset.pin, true);
       await sdk.refreshState();
     });
@@ -2896,6 +2962,38 @@ function toggleCommandPalette() {
   if (cmdPaletteOpen) closeCommandPalette();
   else openCommandPalette();
 }
+
+// Expose real Studio automation & director handle for live mid-bus edit/evict recordings
+window.KVLinkStudioDirector = {
+  openLeftTab(tabName) {
+    const btn = document.querySelector(`.left-tab[data-left-tab="${tabName}"]`);
+    if (btn) btn.click();
+    return Boolean(btn);
+  },
+  openFile(relPath) {
+    activeFilePath = relPath;
+    sdk.ui.emitLocal("open_file", { path: relPath });
+    return true;
+  },
+  async mountFile(relPath, tier = "T1") {
+    const res = await sdk.kv.mountFile(relPath, tier);
+    await sdk.refreshState();
+    return res;
+  },
+  async evictBrick(brickIdOrPath) {
+    const res = await sdk.kv.evict(brickIdOrPath);
+    await sdk.refreshState();
+    return res;
+  },
+  async syncKv() {
+    const res = await sdk.kv.sync();
+    await sdk.refreshState();
+    return res;
+  },
+  getState() {
+    return sdk.getState();
+  },
+};
 
 async function boot() {
   wireEvents();

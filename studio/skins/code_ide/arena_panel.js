@@ -43,6 +43,7 @@ export function extractArenaMarkers(events) {
   const markers = [];
   let seenIdx = false;
   let seenGraph = false;
+  const seenSprawlToolsByTurn = new Set();
   (events || []).forEach((ev, idx) => {
     const type = String(ev?.type || "");
     const t_ms = Number(ev?.t_ms || 0);
@@ -56,6 +57,9 @@ export function extractArenaMarkers(events) {
       markers.push({ id: `m_${idx}_graph`, t_ms, kind: "graph", label: `🕸 Graph (${(ev.nodes || []).length})`, turn_index, target_selector: MARKER_SELECTORS.graph });
     } else if (type === "tool_call" && ev.name === "mem.search") {
       markers.push({ id: `m_${idx}_ms`, t_ms, kind: "mem_search", label: "🔍 mem.search", turn_index, target_selector: MARKER_SELECTORS.mem_search });
+    } else if (type === "tool_result" && lane === "sprawl" && !seenSprawlToolsByTurn.has(turn_index)) {
+      seenSprawlToolsByTurn.add(turn_index);
+      markers.push({ id: `m_${idx}_sptool`, t_ms, kind: "sprawl", label: `🔧 Agentic ${ev.name || "tool"} T${turn_index}`, turn_index, target_selector: MARKER_SELECTORS.sprawl });
     } else if (type === "kv_reload") {
       markers.push({ id: `m_${idx}_rel`, t_ms, kind: "reload", label: `⚡ Reload ${ev.elapsed_ms ?? 0}ms`, turn_index, target_selector: MARKER_SELECTORS.reload });
     } else if (type === "kv_offload") {
@@ -65,7 +69,7 @@ export function extractArenaMarkers(events) {
     } else if (type === "done" && lane === "sprawl") {
       markers.push({ id: `m_${idx}_sp`, t_ms, kind: "sprawl", label: `💥 Sprawl ${fmtTok(ev.prompt_tokens)}t`, turn_index, target_selector: MARKER_SELECTORS.sprawl });
     } else if (type === "grade_result") {
-      markers.push({ id: `m_${idx}_gr`, t_ms, kind: "pytest", label: ev.kvos?.passed ? "✅ pytest PASS" : "🧪 pytest", turn_index, target_selector: MARKER_SELECTORS.pytest });
+      markers.push({ id: `m_${idx}_gr`, t_ms, kind: "pytest", label: ev.kvos?.passed || ev.passed ? "✅ pytest PASS" : "🧪 pytest", turn_index, target_selector: MARKER_SELECTORS.pytest });
     }
   });
   return markers;
@@ -100,13 +104,16 @@ export function reduceArenaState(events, targetMs = Infinity) {
     },
     raceFinish: { order: [], sprawl: null, kvos: null },
     raceStartMs: null,
+    isAgenticMode: false,
     turns: [], // [{ turn_index, t_ms, message }]
     sprawl: {
-      turns: [], // [{ turn_index, user, think, content, prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff }]
+      turns: [], // [{ turn_index, user, tools: [], think, content, prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff }]
       promptTokens: 0,
       ttftMs: 0,
       decodeTps: 0,
       cutoffs: 0,
+      toolCalls: 0,
+      filesRead: new Set(),
     },
     kvos: {
       turns: [], // [{ turn_index, user, tools: [], think, content, prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff }]
@@ -243,17 +250,42 @@ export function reduceArenaState(events, targetMs = Infinity) {
         };
       }
     } else if (type === "tool_call") {
-      const kt = ensureLaneTurn(st.kvos, turnIdx);
-      kt.tools.push({ name: ev.name, args: ev.arguments || {}, ok: null });
+      const target = lane === "sprawl" ? st.sprawl : st.kvos;
+      const lt = ensureLaneTurn(target, turnIdx);
+      lt.tools.push({ name: ev.name, args: ev.arguments || ev.args || {}, ok: null });
     } else if (type === "tool_result") {
-      const kt = ensureLaneTurn(st.kvos, turnIdx);
-      const lastT = [...kt.tools].reverse().find((x) => x.name === (ev.tool_name || ev.name));
-      if (lastT) lastT.ok = ev.ok !== undefined ? Boolean(ev.ok) : !ev.error;
-      if ((ev.tool_name || ev.name) === "mem.search") {
-        if (Array.isArray(ev.result?.hits)) {
-          st.pulsingPaths = new Set(ev.result.hits.map((h) => h.path));
-        } else if (Array.isArray(ev.selected)) {
-          st.pulsingPaths = new Set(ev.selected);
+      if (lane === "sprawl") {
+        st.isAgenticMode = true;
+        const lt = ensureLaneTurn(st.sprawl, turnIdx);
+        lt.tools.push({
+          name: ev.name || ev.tool_name || "tool",
+          step_index: Number(ev.step_index || lt.tools.length + 1),
+          args: ev.args || {},
+          summary: String(ev.summary || ""),
+          tool_note: String(ev.tool_note || ""),
+          elapsed_ms: Number(ev.elapsed_ms || 0),
+          est_prompt_tokens: Number(ev.est_prompt_tokens || 0),
+          ok: ev.ok !== undefined ? Boolean(ev.ok) : !ev.error,
+        });
+        if (ev.est_prompt_tokens) {
+          const est = Number(ev.est_prompt_tokens);
+          lt.prompt_tokens = Math.max(lt.prompt_tokens, est);
+          st.sprawl.promptTokens = Math.max(st.sprawl.promptTokens, est);
+        }
+        st.sprawl.toolCalls += 1;
+        if (Array.isArray(ev.files_read)) {
+          ev.files_read.forEach((f) => st.sprawl.filesRead.add(String(f)));
+        }
+      } else {
+        const kt = ensureLaneTurn(st.kvos, turnIdx);
+        const lastT = [...kt.tools].reverse().find((x) => x.name === (ev.tool_name || ev.name));
+        if (lastT) lastT.ok = ev.ok !== undefined ? Boolean(ev.ok) : !ev.error;
+        if ((ev.tool_name || ev.name) === "mem.search") {
+          if (Array.isArray(ev.result?.hits)) {
+            st.pulsingPaths = new Set(ev.result.hits.map((h) => h.path));
+          } else if (Array.isArray(ev.selected)) {
+            st.pulsingPaths = new Set(ev.selected);
+          }
         }
       }
     } else if (type === "ttft") {
@@ -399,6 +431,8 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           <select id="arena-trace-select" class="select-compact" title="Load a real recorded Flight Recorder trace for instant replay/scrubbing">
             <option value="">● Live Session</option>
           </select>
+          <button id="arena-btn-load-json" class="btn btn-xs" title="Load any Flight Recorder JSON trace directly into Studio Replay">📂 JSON</button>
+          <input id="arena-file-input" type="file" accept=".json,application/json" style="display:none" />
           <select id="arena-scenario-select" class="select-compact" title="Load a verified benchmark preset prompt">
             <option value="">Preset Scenario…</option>
           </select>
@@ -684,10 +718,12 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           : `<span class="badge badge-danger">✗ pytest FAIL</span>`
       : `<span class="badge">64k floor · ${st.kvos.cutoffs} cut</span>`;
 
+    const isAgentic = Boolean(st.isAgenticMode || traceMeta.demo_mode === "agentic_vs_kvos");
+    const spLabelShort = isAgentic ? "Agentic" : "Sprawl";
     const raceBanner =
       st.raceFinish.order.length > 0
         ? st.raceFinish.order
-            .map((f) => `${f.rank === 1 ? "🏁 1ST" : "#2"} ${f.lane === "kvos" ? "KV-OS" : "Sprawl"} ${f.total_wall_s.toFixed(1)}s`)
+            .map((f) => `${f.rank === 1 ? "🏁 1ST" : "#2"} ${f.lane === "kvos" ? "KV-OS" : spLabelShort} ${f.total_wall_s.toFixed(1)}s`)
             .join(" · ")
         : `${esc(traceMeta.model_id || "Helios")} · ${events.length} trace events`;
 
@@ -695,18 +731,18 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
       <div class="arena-hud-tile">
         <div class="arena-hud-lbl">Active Attention Context</div>
         <div class="arena-hud-bars">
-          <div class="arena-hud-bar-row"><span>Sprawl</span><div class="arena-mini-track"><div class="arena-mini-fill fill-sprawl" style="width:${Math.min(100, (spTok / maxTok) * 100).toFixed(1)}%"></div></div><strong>${fmtTok(spTok)}t</strong></div>
+          <div class="arena-hud-bar-row"><span>${spLabelShort}</span><div class="arena-mini-track"><div class="arena-mini-fill fill-sprawl" style="width:${Math.min(100, (spTok / maxTok) * 100).toFixed(1)}%"></div></div><strong>${fmtTok(spTok)}t</strong></div>
           <div class="arena-hud-bar-row"><span>KV-OS</span><div class="arena-mini-track"><div class="arena-mini-fill fill-kvos" style="width:${Math.min(100, (kvTok / maxTok) * 100).toFixed(1)}%"></div></div><strong>${fmtTok(kvTok)}t${savePct > 0 ? ` (-${savePct}%)` : ""}</strong></div>
         </div>
       </div>
       <div class="arena-hud-tile">
-        <div class="arena-hud-lbl">Reclaimed Dead Context</div>
+        <div class="arena-hud-lbl">${isAgentic ? "Reclaimed &amp; Agentic Overhead" : "Reclaimed Dead Context"}</div>
         <div class="arena-hud-val">${fmtTok(st.evictedTokensCumulative)} tok</div>
-        <div class="muted-label" style="font-size:10.5px;">${st.pagedTurns} paged turn(s) · Durable Audit DB (0 VRAM)</div>
+        <div class="muted-label" style="font-size:10.5px;">${isAgentic ? `${st.sprawl.toolCalls} tool calls · ${st.sprawl.filesRead.size} files read vs 0 tool loops` : `${st.pagedTurns} paged turn(s) · Durable Audit DB (0 VRAM)`}</div>
       </div>
       <div class="arena-hud-tile">
         <div class="arena-hud-lbl">Real Latency Breakdown</div>
-        <div class="arena-hud-val">Sprawl ${Math.round(st.sprawl.ttftMs || 0)}ms vs KV-OS ${Math.round(st.kvos.ttftMs || 0)}ms</div>
+        <div class="arena-hud-val">${spLabelShort} ${Math.round(st.sprawl.ttftMs || 0)}ms vs KV-OS ${Math.round(st.kvos.ttftMs || 0)}ms</div>
         <div class="muted-label" style="font-size:10.5px;">Compose ${Number(st.composeMs || 0).toFixed(1)}ms · W0 ${Number(st.w0.extract_ms || 0).toFixed(1)}ms${st.lastReloadMs !== null ? ` · Reload ${st.lastReloadMs}ms` : ""}</div>
       </div>
       <div class="arena-hud-tile">
@@ -717,6 +753,27 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
     `;
 
     if (activeSubTab === "arena") {
+      const renderSprawlToolsHtml = (tools) => {
+        if (!Array.isArray(tools) || !tools.length) return "";
+        const iconFor = (n) => (n === "grep_code" ? "🔍" : n === "read_file" ? "📄" : n === "list_files" ? "📁" : "🔧");
+        return `
+          <div class="arena-agentic-tools" data-director="agentic-tools">
+            ${tools
+              .map((tl) => {
+                const argStr = String(tl.args?.path || tl.args?.pattern || tl.args?.subdir || "");
+                let sumClean = String(tl.summary || "").trim();
+                if (argStr && sumClean.startsWith(argStr)) {
+                  sumClean = sumClean.slice(argStr.length).replace(/^[\s(]+/, "").replace(/\)$/, "").trim();
+                }
+                const label = `${iconFor(tl.name)} <strong>${esc(tl.name)}</strong>${argStr ? `(${esc(argStr)})` : ""}`;
+                const right = `${sumClean ? `${esc(sumClean)} · ` : ""}${tl.est_prompt_tokens ? `<span class="arena-tool-tok">~${fmtTok(tl.est_prompt_tokens)}t</span>` : ""}`;
+                return `<div class="arena-tool-row"><span class="arena-tool-left" title="${esc(`${tl.name}(${argStr})`)}">${label}</span><span class="arena-tool-right">${right}</span></div>`;
+              })
+              .join("")}
+          </div>
+        `;
+      };
+
       const renderTurns = (laneTurns, isKvos) => {
         if (!laneTurns.length) {
           return `<div class="muted-label" style="font-size:11px;padding:10px;">Send a prompt below, click <strong>🏁 Race</strong>, or load a real Flight Recorder trace.</div>`;
@@ -734,7 +791,9 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
                 ? mc
                   ? `<span class="badge badge-emerald">${fmtTok(mc.raw_turn_tokens)} raw → ${mc.tokens}t (${mc.compression_x}× in W0)</span><span class="badge">☁ Audit DB · 0 VRAM</span>`
                   : `<span class="badge badge-emerald">☁ Archived to Audit DB · 0 VRAM</span>`
-                : `<span class="badge badge-danger">⚠ STILL FULL IN PROMPT (+${fmtTok(t.prompt_tokens || 0)}t)</span>`;
+                : isAgentic && t.tools?.length
+                  ? `<span class="badge badge-warn">🔧 ${t.tools.length} tool(s)</span><span class="badge badge-danger">⚠ STILL IN PROMPT (+${fmtTok(t.prompt_tokens || 0)}t)</span>`
+                  : `<span class="badge badge-danger">⚠ STILL FULL IN PROMPT (+${fmtTok(t.prompt_tokens || 0)}t)</span>`;
               const previewText = isKvos && mc?.turn_summary ? mc.turn_summary : t.user;
               return `
                 <div class="arena-turn-bubble prior-turn ${isExp ? "expanded" : "collapsed"}">
@@ -752,6 +811,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
                       ? `
                         <div class="arena-prior-expanded-body">
                           <div class="arena-turn-user">${esc(t.user)}</div>
+                          ${!isKvos ? renderSprawlToolsHtml(t.tools) : ""}
                           ${t.think ? `<details class="think-details"><summary>Thinking (${t.think.length} chars)</summary><div class="think-body">${esc(t.think)}</div></details>` : ""}
                           <div class="arena-turn-ans">${esc(t.content || "")}</div>
                         </div>
@@ -776,7 +836,9 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
                 ${
                   isKvos && t.tools?.length
                     ? `<div class="arena-tool-pills">${t.tools.map((tl) => `<span class="badge ${tl.ok === false ? "badge-danger" : "badge-T1"}">${esc(tl.name)}</span>`).join("")}</div>`
-                    : ""
+                    : !isKvos
+                      ? renderSprawlToolsHtml(t.tools)
+                      : ""
                 }
                 ${activeMcBadge}
                 <div class="arena-turn-active-scroll">
@@ -805,7 +867,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
 
       const kvWaitingBanner =
         kvFin && kvFin.rank === 1 && !spFin
-          ? `<div class="arena-lead-banner">🏆 ALL ${st.kvos.turns.length} ISSUES DONE IN ${kvFin.total_wall_s.toFixed(1)}s — WAITING FOR NORMAL CHAT (+${Math.max(0, liveElapsedS - kvFin.total_wall_s).toFixed(1)}s AHEAD…)</div>`
+          ? `<div class="arena-lead-banner">🏆 ALL ${st.kvos.turns.length} ISSUES DONE IN ${kvFin.total_wall_s.toFixed(1)}s — WAITING FOR ${isAgentic ? "NORMAL AGENTIC CHAT" : "NORMAL CHAT"} (+${Math.max(0, liveElapsedS - kvFin.total_wall_s).toFixed(1)}s AHEAD…)</div>`
           : "";
       const spWaitingBanner =
         spFin && spFin.rank === 1 && !kvFin
@@ -816,22 +878,29 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
         ? `
           <div class="arena-intro-card" data-director="story-intro-card">
             <div class="arena-intro-hdr">
-              <span>🎬 <strong>Why KV-GraphRAG OS Matters:</strong> Append-Only Tape vs. Virtual-Memory KV OS</span>
+              <span>🎬 <strong>Why KV-GraphRAG OS Matters:</strong> ${isAgentic ? "Context-Fair Agentic Tool Loop vs. Virtual-Memory KV OS" : "Append-Only Tape vs. Virtual-Memory KV OS"}</span>
               <button class="btn btn-xs" id="arena-btn-close-intro">✕ Dismiss</button>
             </div>
             <div class="arena-intro-grid">
               <div class="arena-intro-col sprawl">
-                <strong>Left · Standard Append-Only Chat</strong>
-                <p>Re-prefills every pasted file and every prior turn on every request (<code>41k → 82k → 115k</code> prompt tokens), driving TTFT up to <code>2–8 seconds</code> per turn.</p>
+                <strong>${isAgentic ? "Left · Normal Agentic Chat (0 Pre-Dumped Distractors)" : "Left · Standard Append-Only Chat"}</strong>
+                <p>${isAgentic ? "Starts cold with only the GitHub issue and <code>list_files</code>/<code>grep_code</code>/<code>read_file</code> tools — organically accumulating <code>20+</code> steps, <code>11</code> read files, and <code>53k+</code> prompt tokens." : "Re-prefills every pasted file and every prior turn on every request (<code>41k → 82k → 115k</code> prompt tokens), driving TTFT up to <code>2–8 seconds</code> per turn."}</p>
               </div>
               <div class="arena-intro-col kvos">
                 <strong>Right · KV-GraphRAG OS (Live Blackwell GPU 0)</strong>
-                <p>Keeps pre-indexed files as stripped <strong>RAM Warm KV blocks</strong> (<code>0</code> attention tokens), hot-swaps modules via <code>~90–200 ms</code> DMA reload, and replaces verbose history with model-authored <strong><code>W0</code> Micro-Compact</strong> capsules.</p>
+                <p>Keeps pre-indexed files as stripped <strong>RAM Warm KV blocks</strong> (<code>0</code> attention tokens), hot-swaps modules via <code>~35–100 ms</code> DMA reload, and replaces verbose history with model-authored <strong><code>W0</code> Micro-Compact</strong> capsules.</p>
               </div>
             </div>
           </div>
         `
         : "";
+
+      const spLaneTitle = isAgentic
+        ? `<strong>Normal Agentic Chat</strong> (grep + read_file)`
+        : `<strong>Standard Append-Only Chat</strong> (Turn Sprawl)`;
+      const spLanePill = isAgentic
+        ? `${fmtTok(spTok)}t · ${st.sprawl.toolCalls} tools · ${st.sprawl.filesRead.size} files`
+        : `${fmtTok(spTok)}t · ${st.sprawl.turns.length} stacked turn(s)`;
 
       bodyEl.innerHTML = `
         ${introCardHtml}
@@ -849,10 +918,10 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
         <div class="arena-split-lanes">
           <div class="arena-lane arena-lane-sprawl" data-director="lane-sprawl">
             <div class="arena-lane-hdr">
-              <span><strong>Standard Append-Only Chat</strong> (Turn Sprawl)</span>
+              <span>${spLaneTitle}</span>
               <span class="arena-lane-hdr-badges">
                 <span class="${spClockCls}" data-director="clock-sprawl">${esc(spClockText)}</span>
-                <span class="badge badge-danger">${fmtTok(spTok)}t · ${st.sprawl.turns.length} stacked turn(s)</span>
+                <span class="badge badge-danger">${esc(spLanePill)}</span>
               </span>
             </div>
             ${spWaitingBanner}
@@ -996,24 +1065,22 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
     } catch (_) {}
   }
 
-  async function loadTraceById(targetRunId) {
+  function loadTraceObject(tr, fallbackId = "uploaded_trace") {
     stopPlayback();
-    if (!targetRunId) {
-      mode = "live";
-      render();
-      return { ok: true, mode: "live" };
-    }
+    if (!tr || !Array.isArray(tr.events)) throw new Error("Invalid trace JSON (missing events array)");
     if (typeof onActivateArenaTab === "function") onActivateArenaTab();
-    const res = await sdk.arena.loadTrace(targetRunId);
-    const tr = res?.trace;
-    if (!tr) throw new Error(`Trace not found: ${targetRunId}`);
     mode = "replay";
-    runId = tr.run_id || targetRunId;
-    traceMeta = { model_id: tr.model_id || "Helios", helios_commit: tr.helios_commit || "", scenario: tr.scenario || "custom" };
-    events = Array.isArray(tr.events) ? tr.events : [];
+    runId = tr.run_id || fallbackId;
+    traceMeta = {
+      model_id: tr.model_id || tr.summary?.model_id || "Helios",
+      helios_commit: tr.helios_commit || tr.summary?.helios_commit || "",
+      scenario: tr.scenario || "custom",
+      demo_mode: tr.demo_mode || tr.summary?.demo_mode || "",
+    };
+    events = tr.events;
     markers = Array.isArray(tr.markers) && tr.markers.length ? tr.markers : extractArenaMarkers(events);
     totalMs = Number(tr.total_ms || events.reduce((m, e) => Math.max(m, Number(e.t_ms || 0)), 0));
-    currentMs = 0;
+    currentMs = totalMs;
     if (traceSel) {
       if (![...traceSel.options].some((o) => o.value === runId)) {
         const opt = document.createElement("option");
@@ -1025,7 +1092,21 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
     }
     statusMsg = `Loaded real trace ${runId} (${events.length} events · ${markers.length} markers)`;
     render();
-    return { ok: true, runId, totalMs, markers };
+    return { ok: true, runId, totalMs, markers, demo_mode: traceMeta.demo_mode };
+  }
+
+  async function loadTraceById(targetRunId) {
+    stopPlayback();
+    if (!targetRunId) {
+      mode = "live";
+      render();
+      return { ok: true, mode: "live" };
+    }
+    if (typeof onActivateArenaTab === "function") onActivateArenaTab();
+    const res = await sdk.arena.loadTrace(targetRunId);
+    const tr = res?.trace;
+    if (!tr) throw new Error(`Trace not found: ${targetRunId}`);
+    return loadTraceObject(tr, targetRunId);
   }
 
   async function runDualLaneTurn() {
@@ -1130,6 +1211,24 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
       statusMsg = `Load trace error: ${err.message}`;
       render();
     });
+  });
+  const fileInputEl = hostEl.querySelector("#arena-file-input");
+  hostEl.querySelector("#arena-btn-load-json")?.addEventListener("click", () => {
+    fileInputEl?.click();
+  });
+  fileInputEl?.addEventListener("change", async (ev) => {
+    const f = ev.target.files?.[0];
+    if (!f) return;
+    try {
+      const txt = await f.text();
+      const parsed = JSON.parse(txt);
+      loadTraceObject(parsed, f.name.replace(/\.json$/i, ""));
+    } catch (err) {
+      statusMsg = `JSON load error: ${err.message}`;
+      render();
+    } finally {
+      ev.target.value = "";
+    }
   });
   scenarioSel?.addEventListener("change", (ev) => {
     const sc = scenarios.find((s) => s.id === ev.target.value);
@@ -1241,6 +1340,9 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
   const directorApi = {
     async loadTrace(targetRunId) {
       return loadTraceById(targetRunId);
+    },
+    loadTraceObject(traceObj, fallbackId) {
+      return loadTraceObject(traceObj, fallbackId);
     },
     getInfo() {
       return {

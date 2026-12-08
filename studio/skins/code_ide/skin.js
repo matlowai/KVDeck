@@ -584,17 +584,23 @@ export async function mount(sdk, container, ctx) {
 
   async function saveCurrentFile() {
     if (!currentFile) return;
-    statusLeft.textContent = "Saving + patching Hot T2 on GPU…";
+    statusLeft.textContent = "Saving + patching KV brick on GPU…";
     try {
       const res = await sdk.files.write(currentFile.path, textarea.value, {
         autoMountHot: true,
+        preserveSlot: true,
         expectedRevision: currentFile.revision,
       });
       currentFile.originalContent = textarea.value;
       currentFile.revision = res.revision || currentFile.revision + 1;
       currentFile.brick_id = res.brick?.id || currentFile.brick_id;
-      const ms = res.sync?.compose_ms !== undefined ? `${res.sync.compose_ms}ms` : "synced";
-      statusLeft.textContent = `✓ Saved ${currentFile.path} · Hot T2 patched (${ms})`;
+      const mbr = res.mid_bus_receipt;
+      if (mbr && mbr.back_count > 0) {
+        statusLeft.textContent = `✓ MID-BUS PATCHED ${currentFile.path} (slot #${mbr.slot_num}/${mbr.total_bricks} · ${mbr.patch_extract_ms}ms) · ${mbr.front_count} front + ${mbr.back_count} back UNTOUCHED (0ms · RoPE ${mbr.compose_ms}ms)`;
+      } else {
+        const ms = res.sync?.compose_ms !== undefined ? `${res.sync.compose_ms}ms` : "synced";
+        statusLeft.textContent = `✓ Saved ${currentFile.path} · Hot T2 patched (${ms})`;
+      }
       await sdk.refreshState();
       if (activeTab === "preview") refreshPreview();
     } catch (err) {
