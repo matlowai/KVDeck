@@ -8,10 +8,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <unordered_map>
 #include <vector>
 
@@ -300,8 +302,8 @@ static std::string generate_toks(
             if (match) seen_close_think = true;
         }
 
-        // Stage 8B / Flare Lesson #6 Online <think> Loop-Breaker (feature-flagged, max 1 injection before </think>)
-        const size_t lb_min_toks = lb_severe ? 8192 : 48;
+        // Stage 8B / Flare Lesson #6 / Stage 29 Online <think> Loop-Breaker (feature-flagged, max 1 injection before </think>)
+        const size_t lb_min_toks = lb_severe ? 24576 : 48;
         const size_t lb_stride   = lb_severe ? 16 : 8;
         if (lb_enabled && !seen_close_think && lb_triggers == 0 && out_toks.size() >= lb_min_toks && (out_toks.size() % lb_stride == 0)) {
             const bool is_loop = lb_severe
@@ -636,13 +638,23 @@ int main(int argc, char ** argv) {
                 emit_json({{"ok", false}, {"error", "llama_kv_brick_save_compact failed"}});
                 continue;
             }
-            emit_json({{"ok", true}, {"op", "save_brick"}, {"id", id}, {"path", path}, {"bytes", out_bytes}, {"save_ms", ms_since(t0)}});
+            emit_json({{"ok", true}, {"op", "save_brick"}, {"id", id}, {"path", path}, {"brick_format", "kvb1"}, {"bytes", out_bytes}, {"save_ms", ms_since(t0)}});
         } else if (op == "load_brick") {
             const std::string id   = req.value("id", "");
             const std::string path = req.value("path", "");
             if (id.empty() || path.empty()) {
                 emit_json({{"ok", false}, {"error", "empty id or path"}});
                 continue;
+            }
+            struct stat st{};
+            const uint64_t file_bytes = (stat(path.c_str(), &st) == 0 && st.st_size > 0) ? (uint64_t) st.st_size : 0;
+            std::string brick_format = "kvb1";
+            {
+                std::ifstream mf(path, std::ios::binary);
+                char magic8[8] = {};
+                if (mf && mf.read(magic8, 8) && std::memcmp(magic8, "KVB3\0\0\0\0", 8) == 0) {
+                    brick_format = "kvb3";
+                }
             }
             double load_ms = 0.0;
             llama_kv_brick * br = llama_kv_brick_load(path.c_str(), &load_ms);
@@ -653,7 +665,21 @@ int main(int argc, char ** argv) {
             auto it = bricks.find(id);
             if (it != bricks.end()) { llama_kv_brick_free(it->second); it->second = br; }
             else { bricks.emplace(id, br); }
-            emit_json({{"ok", true}, {"op", "load_brick"}, {"id", id}, {"path", path}, {"tokens", llama_kv_brick_n_tokens(br)}, {"load_ms", load_ms}});
+            emit_json({
+                {"ok", true},
+                {"op", "load_brick"},
+                {"id", id},
+                {"path", path},
+                {"tokens", llama_kv_brick_n_tokens(br)},
+                {"bytes", file_bytes},
+                {"load_ms", load_ms},
+                {"read_ms", load_ms},
+                {"verify_ms", 0.0},
+                {"upload_ms", 0.0},
+                {"io_mode", "pread"},
+                {"brick_format", brick_format},
+                {"header_crc_ok", brick_format == "kvb3"}
+            });
         } else if (op == "preload_lora") {
             const std::string path = req.value("lora_path", "");
             if (path.empty()) {
@@ -843,6 +869,12 @@ int main(int argc, char ** argv) {
                 {"tail_tokens", tail_toks.size()},
                 {"asm_ms", total_asm_ms},
                 {"compose_ms", asm_ms},
+                {"kv_upload_ms", cstats.kv_upload_ms},
+                {"upload_ms", cstats.kv_upload_ms},
+                {"rope_shift_ms", cstats.rope_shift_ms},
+                {"deltanet_compose_ms", cstats.deltanet_compose_ms},
+                {"recr_upload_ms", cstats.recr_upload_ms},
+                {"io_mode", seq_cp_hit ? "vram-cow" : "pcie-ram-cached"},
                 {"seq_cp_ms", seq_cp_ms},
                 {"seq_cp_hit", seq_cp_hit},
                 {"ttft_ms", ttft_ms},

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import struct
 import sys
 import tempfile
 import threading
@@ -34,6 +35,20 @@ from kvlink import (
     pack_cohesive_files,
     rank_files_by_prompt_overlap,
     verify_referential_integrity,
+    ENCODING_LLAMA_CPP_GGML,
+    KVB3_ALIGN,
+    Kvb3SectionSpec,
+    KvbFormatError,
+    KvbIdentity,
+    KvbIdentityError,
+    KvbSectionKind,
+    SECTION_FLAG_OPTIONAL,
+    crc32c,
+    detect_kvb_format,
+    hash_identity_tag,
+    kvb1_to_kvb3,
+    read_kvb3,
+    write_kvb3,
 )
 from kvlink.server import KVLinkServerState, make_handler
 
@@ -66,6 +81,25 @@ class FakeDaemonClient:
         self.freed.append(brick_id)
         self.compiled.pop(brick_id, None)
         return {"ok": True}
+
+    def save_brick(self, brick_id: str, path: str) -> Dict[str, Any]:
+        Path(path).write_bytes(b"mock-kvb-bytes" * 8)
+        return {"ok": True, "bytes": 112, "save_ms": 0.4, "brick_format": "kvb1"}
+
+    def load_brick(self, brick_id: str, path: str) -> Dict[str, Any]:
+        sz = Path(path).stat().st_size if Path(path).exists() else 0
+        self.compiled[brick_id] = f"<loaded:{path}>"
+        return {
+            "ok": True,
+            "tokens": 320,
+            "bytes": sz,
+            "load_ms": 1.25,
+            "read_ms": 1.1,
+            "verify_ms": 0.15,
+            "upload_ms": 0.0,
+            "io_mode": "pread",
+            "brick_format": "kvb3",
+        }
 
     def resident_open(self, system_text: str, files: List[Dict[str, str]], slack_tokens: int = 256) -> Dict[str, Any]:
         self.resident_opens.append(files)
@@ -367,6 +401,152 @@ def test_law9_balanced_brick0_integrity_and_curator_policy() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_kvb3_format_roundtrip_crc_and_fail_closed_checks() -> None:
+    # Verify Castagnoli CRC32C against standard RFC 3720 check vector ("123456789" -> 0xE3069283)
+    assert crc32c(b"123456789") == 0xE3069283
+
+    tmp = Path(tempfile.mkdtemp(prefix="kvlink_unit_kvb3_"))
+    try:
+        model_id = hash_identity_tag("Qwen4-35B-A3B-UD-Q6_K_XL")
+        primer_h = hash_identity_tag("primer:v1")
+        params_h = hash_identity_tag("q8_0:lora=none")
+        content_h = hash_identity_tag("alpha.py:v1")
+
+        tok_payload = struct.pack("<4i", 101, 102, 103, 104)
+        k_payload = bytes((i * 19 + 3) & 0xFF for i in range(4 * 544))
+        v_payload = bytes((i * 29 + 7) & 0xFF for i in range(4 * 544))
+        opt_payload = b"extra-future-meta"
+
+        p3 = tmp / "sample.kvb3"
+        meta = write_kvb3(
+            p3,
+            [
+                Kvb3SectionSpec(KvbSectionKind.TOKENS, 0xFFFF, 0, 4, 1, 4, tok_payload),
+                Kvb3SectionSpec(KvbSectionKind.ATTN_K, 3, 8, 544, 1, 4, k_payload),
+                Kvb3SectionSpec(KvbSectionKind.ATTN_V, 3, 8, 544, 1, 4, v_payload),
+                Kvb3SectionSpec(999, 0xFFFF, 0, len(opt_payload), 1, 1, opt_payload, flags=SECTION_FLAG_OPTIONAL),
+            ],
+            n_tokens=4,
+            encoding_id=ENCODING_LLAMA_CPP_GGML,
+            align_tokens=4,
+            orig_pos_offset=512,
+            model_arch_id=model_id,
+            primer_hash=primer_h,
+            params_hash=params_h,
+            content_hash=content_h,
+        )
+        assert meta["bytes"] % KVB3_ALIGN == 0
+        assert detect_kvb_format(p3) == "kvb3"
+
+        good_id = KvbIdentity(model_arch_id=model_id, primer_hash=primer_h, params_hash=params_h, encoding_id=ENCODING_LLAMA_CPP_GGML)
+        br = read_kvb3(p3, expected_identity=good_id, verify_sections=True)
+        assert br.superblock.n_tokens == 4
+        assert br.superblock.orig_pos_offset == 512
+        assert len(br.sections) == 3  # unknown optional section cleanly skipped!
+        assert br.telemetry["skipped_optional_sections"] == 1
+        assert br.telemetry["header_crc_ok"] is True
+        assert br.telemetry["identity_ok"] is True
+        assert br.sections[1].payload == k_payload
+
+        # Fail-closed identity mismatches MUST raise KvbIdentityError
+        for bad_id in (
+            KvbIdentity(model_arch_id=hash_identity_tag("wrong-model")),
+            KvbIdentity(primer_hash=hash_identity_tag("wrong-primer")),
+            KvbIdentity(params_hash=hash_identity_tag("wrong-params")),
+            KvbIdentity(encoding_id=2),
+        ):
+            try:
+                read_kvb3(p3, expected_identity=bad_id)
+                raise AssertionError(f"Expected KvbIdentityError for {bad_id}")
+            except KvbIdentityError:
+                pass
+
+        # Flipped payload byte MUST fail CRC32C verification
+        p_flip = tmp / "flipped.kvb3"
+        raw = bytearray(p3.read_bytes())
+        raw[br.sections[1].offset + 10] ^= 0x01
+        p_flip.write_bytes(raw)
+        try:
+            read_kvb3(p_flip, expected_identity=good_id, verify_sections=True)
+            raise AssertionError("Expected KvbFormatError on flipped payload byte")
+        except KvbFormatError:
+            pass
+
+        # Truncated file MUST fail closed
+        p_trunc = tmp / "trunc.kvb3"
+        p_trunc.write_bytes(p3.read_bytes()[:-4096])
+        try:
+            read_kvb3(p_trunc, expected_identity=good_id)
+            raise AssertionError("Expected KvbFormatError on truncated KVB3")
+        except KvbFormatError:
+            pass
+
+        # Unknown major version MUST fail closed
+        p_ver = tmp / "badver.kvb3"
+        raw_v = bytearray(p3.read_bytes())
+        struct.pack_into("<H", raw_v, 8, 99)
+        p_ver.write_bytes(raw_v)
+        try:
+            read_kvb3(p_ver)
+            raise AssertionError("Expected KvbFormatError on unknown major version")
+        except KvbFormatError:
+            pass
+
+        # KVB1 -> KVB3 conversion round-trip check
+        p1 = tmp / "legacy.kvb"
+        b1 = bytearray()
+        b1.extend(struct.pack("<IIIIIIB", 0x4B564231, 1, 4, 128, 32, 16, 4))
+        b1.extend(struct.pack("<Q", 4) + tok_payload)
+        b1.extend(struct.pack("<QI", 1, 3))    # attn_layer_ids
+        b1.extend(struct.pack("<Qi", 1, 8))    # attn_k_type
+        b1.extend(struct.pack("<Qi", 1, 8))    # attn_v_type
+        b1.extend(struct.pack("<QQ", 1, 544))  # attn_k_row_bytes
+        b1.extend(struct.pack("<QQ", 1, 544))  # attn_v_row_bytes
+        b1.extend(struct.pack("<Q", len(k_payload)) + k_payload)
+        b1.extend(struct.pack("<Q", len(v_payload)) + v_payload)
+        b1.extend(struct.pack("<Q", 0) * 3)    # idx vectors empty
+        b1.extend(struct.pack("<Q", 0))        # recr_layer_ids empty
+        b1.extend(struct.pack("<Q", 0))        # ple_layer_ids empty
+        p1.write_bytes(b1)
+        assert detect_kvb_format(p1) == "kvb1"
+
+        p1_conv = tmp / "converted.kvb3"
+        kvb1_to_kvb3(p1, p1_conv, model_arch_id=model_id, primer_hash=primer_h, params_hash=params_h, orig_pos_offset=512)
+        br_conv = read_kvb3(p1_conv, expected_identity=good_id, verify_sections=True)
+        assert br_conv.superblock.n_tokens == 4
+        assert br_conv.superblock.orig_pos_offset == 512
+        assert br_conv.sections[1].payload == k_payload
+        assert br_conv.sections[2].payload == v_payload
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_phase0_nvme_load_telemetry_in_compile_system() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="kvlink_unit_nvme_"))
+    try:
+        big_code = "\n".join(f"def helper_{i}(x: int) -> int:\n    return x + {i}" for i in range(60))
+        w = WorldKernel()
+        w.upsert("code:big.py", TableKind.T2_LIVE_CODE, "big.py", big_code)
+        fake = FakeDaemonClient()
+        comp = CompileSystem(nvme_cache_dir=str(tmp))
+        # Cold sync writes cache file
+        s1 = comp.sync(w, fake, BinderSystem(), "sys", use_nvme_kvb_cache=True, min_brick_tokens=256)
+        assert len(s1["compiled_bricks"]) == 1 and s1["nvme_load_total_bytes"] == 0
+
+        # Fresh world with same content hits NVMe cache and records full Phase 0 telemetry!
+        w2 = WorldKernel()
+        w2.upsert("code:big.py", TableKind.T2_LIVE_CODE, "big.py", big_code)
+        s2 = comp.sync(w2, fake, BinderSystem(), "sys", use_nvme_kvb_cache=True, min_brick_tokens=256)
+        assert len(s2["nvme_loaded_bricks"]) == 1
+        rec = s2["nvme_loaded_bricks"][0]
+        assert rec["bytes"] == 112 and s2["nvme_load_total_bytes"] == 112
+        assert rec["load_ms"] == 1.25 and s2["nvme_load_total_ms"] == 1.25
+        assert rec["read_ms"] == 1.1 and rec["verify_ms"] == 0.15
+        assert rec["io_mode"] == "pread" and rec["brick_format"] == "kvb3"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
     tests = [
         test_salsa_early_cutoff_and_stale_propagation,
@@ -377,6 +557,8 @@ def main() -> None:
         test_resident_directory_sync_and_http_endpoints,
         test_h2_rich_join_table_and_h6_cohesive_packer,
         test_law9_balanced_brick0_integrity_and_curator_policy,
+        test_kvb3_format_roundtrip_crc_and_fail_closed_checks,
+        test_phase0_nvme_load_telemetry_in_compile_system,
     ]
     for fn in tests:
         fn()
