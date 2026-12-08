@@ -3112,6 +3112,16 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
 .brick-card[data-open-brick-file] {
   cursor: pointer;
 }
+.brick-card .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.brick-card .brick-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .brick-card.is-patched {
   border-color: var(--warn);
   box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--warn) 35%, transparent);

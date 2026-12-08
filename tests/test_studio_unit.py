@@ -5780,6 +5780,27 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             )
             self.assertEqual(k.get_state()["lastBusMutation"]["action"], "mid_bus_evict")
 
+    def test_wave_u6_1_stable_calibration_primer_clears_law1_warm_manifold_floor(self):
+        """Wave U6.1: StudioKernel._stable_calibration_primer MUST clear Engine Law #1 (>=512t) and stay immutable."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.py").write_text("X = 1\n" * 60, encoding="utf-8")
+            st_dir = Path(td) / "_state"
+            k = StudioKernel(root, adapter=OpenAIFallbackAdapter(), state_dir=st_dir)
+            p1 = k._stable_calibration_primer()
+            self.assertIn("canon:code_py:v1", p1)
+            self.assertGreaterEqual((len(p1) + 3) // 4, 512)
+            # Immutability across file mount/edit/evict (zero cascading re-extraction)
+            k.mount_file("a.py", tier="T1", actor="human")
+            self.assertEqual(k._stable_calibration_primer(), p1)
+            k.evict_brick("a.py", actor="human")
+            self.assertEqual(k._stable_calibration_primer(), p1)
+            # Chronicler prose skin switches cleanly to canon:docs_md:v1 (>=512t)
+            k.active_skin_id = "chronicler"
+            p_doc = k._stable_calibration_primer()
+            self.assertIn("canon:docs_md:v1", p_doc)
+            self.assertGreaterEqual((len(p_doc) + 3) // 4, 512)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

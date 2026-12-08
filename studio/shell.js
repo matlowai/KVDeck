@@ -1222,11 +1222,11 @@ function renderLensesAndBricks(st) {
           const isBack = mut && backSet.has(b.id);
           const cardCls = isPatched ? "is-patched" : isFront ? "is-front" : isBack ? "is-back" : "";
           const mutBadge = isPatched
-            ? `<span class="badge badge-warn">⚡ PATCHED · ${Number(mut.patch_extract_ms || 0).toFixed(0)}ms</span>`
+            ? `<span class="badge badge-warn" title="Recompiled only this brick (${Number(mut.patch_extract_ms || 0).toFixed(1)}ms)">⚡ PATCHED ${Number(mut.patch_extract_ms || 0).toFixed(0)}ms</span>`
             : isFront
-              ? `<span class="badge badge-emerald">FRONT · 0ms</span>`
+              ? `<span class="badge badge-emerald" title="Untouched leading brick (0ms re-prefill)">FRONT · 0ms</span>`
               : isBack
-                ? `<span class="badge badge-T1">BACK · 0ms RoPE</span>`
+                ? `<span class="badge badge-T1" title="Untouched trailing brick (0ms re-prefill, <1ms RoPE shift)">BACK · 0ms</span>`
                 : "";
           const openAttr = b.file ? `data-open-brick-file="${esc(b.file)}"` : "";
           return `

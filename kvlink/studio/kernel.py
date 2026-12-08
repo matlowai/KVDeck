@@ -2964,18 +2964,17 @@ class StudioKernel:
             self.active_bricks = [t0_brick] + rest
 
     def _stable_calibration_primer(self) -> str:
-        """Stable workspace calibration primer decoupled from the dynamic Slot-0 repo map.
+        """Stable Engine Law #1 (>=512-token) canonical warm-manifold primer decoupled from Slot-0 repo map.
 
-        Mythos 5.2 fix: because this primer does NOT mutate when individual files are mounted
-        or evicted, every existing brick preserves its `(brick_id, content_sha, model_id, primer_sha)`
-        cache key with zero cascading re-extraction. The dynamic Slot-0 `t0_repo_anchor` (Law #6)
-        is still mounted in Slot 0 as its own patchable brick.
+        Wave U6.1 critical fix: the earlier ~40-token stub violated Engine Law #1 (`WARM_MANIFOLD_MIN_TOKENS = 512`),
+        leaving the first ~512-850 tokens of every extracted brick (and entire small/medium mid-bus bricks like
+        `kvlink/config.py` at 832t) in the cold-start attention-sink blind zone after RoPE shift. Using the immutable
+        Exp-F3-verified Canonical Domain Primer (`canon:code_py:v1` / `canon:docs_md:v1`, >=512t) clears the
+        warm-manifold cliff on every brick while preserving `(brick_id, content_sha, model_id, primer_sha)` cache
+        stability with zero cascading re-extraction across mounts, edits, or evictions.
         """
-        return (
-            f"### KVLINK CALIBRATION PRIMER ({self.workspace_root.name})\n"
-            "Modular KVB2-FP8 workspace context bricks follow in virtual-memory tier order "
-            "(T0 Anchor, T1 Reference, T3 Ephemeral, T2 Hot Dock).\n"
-        )
+        pid = "canon:docs_md:v1" if str(self.active_skin_id or "").startswith("chronicler") else "canon:code_py:v1"
+        return get_canonical_primer(pid).text
 
     def _build_live_os_memory_table(self, eff_view: CallerView) -> str:
         """Compact live OS residency table prepended to T0 so the agent knows VRAM, RAM Warm & Graph state."""
