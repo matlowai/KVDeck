@@ -843,10 +843,39 @@ class StudioKernel:
                     p["last_mount_mode"] = mount_mode
                     if mount_mode == "kvb3_odirect_stripped":
                         p["index_state"] = "kvb3_registered"
+                        reg_res = (kvb3_reg or {}).get("result") if isinstance((kvb3_reg or {}).get("result"), dict) else {}
+                        p["last_kvb3_telemetry"] = {
+                            "read_ms": reg_res.get("read_ms"),
+                            "ram_bytes": reg_res.get("ram_bytes"),
+                            "idx_k_contiguous": reg_res.get("idx_k_contiguous", p.get("kvb3_idx_k_contiguous")),
+                            "idx_k_layers": reg_res.get("idx_k_layers"),
+                            "snapshot_slots": reg_res.get("snapshot_slots", 0),
+                            "elapsed_ms": (kvb3_reg or {}).get("elapsed_ms"),
+                        }
                     updated_pack = copy.deepcopy(p)
                     break
             else:
                 updated_pack = {}
+        if mount_mode == "kvb3_odirect_stripped":
+            telem = updated_pack.get("last_kvb3_telemetry") or {}
+            try:
+                est_toks = int(updated_pack.get("kvb3_tokens") or updated_pack.get("est_tokens") or 0)
+                self.perf.record_kvlink(
+                    rev=self.bus_revision,
+                    n_bricks=max(1, len(mounted)),
+                    total_tokens=est_toks,
+                    total_pages=max(1, (est_toks + 63) // 64) if est_toks else 0,
+                    compose_ms=float(telem.get("elapsed_ms") or telem.get("read_ms") or 0.0),
+                    bytes_moved=int(telem["ram_bytes"]) if telem.get("ram_bytes") is not None else None,
+                    read_ms=float(telem["read_ms"]) if telem.get("read_ms") is not None else None,
+                    io_mode="pread-odirect",
+                    brick_format="kvb3",
+                    crc_verified=True,
+                    identity_verified=True,
+                    provenance="measured",
+                )
+            except Exception:
+                pass
         self._save_persisted_pinned_libraries()
         undo_ev = self._push_undo(
             "kv_mount",
@@ -5336,6 +5365,7 @@ class StudioKernel:
         # Kernel core tools execute directly in Python (NEVER round-trip through WebMCP skin JS!)
         if tool_name in (
             "catalog.query",
+            "mem.search",
             "kv.apply_ids",
             "kv.mount_subdoc",
             "book.add_margin_comment",
@@ -5409,6 +5439,23 @@ class StudioKernel:
                 return {
                     "ok": True,
                     "status": "completed",
+                    "tool_name": tool_name,
+                    "result": res,
+                }
+            if tool_name == "mem.search":
+                res = self.mem_search_query(
+                    query=str(args.get("query") or args.get("q") or ""),
+                    scope=str(args.get("scope") or "all"),
+                    hops=int(args.get("hops") if args.get("hops") is not None else 1),
+                    top_k=int(args.get("top_k") if args.get("top_k") is not None else 10),
+                    seed_entities=args.get("seed_entities"),
+                    view=eff_view,
+                )
+                return {
+                    "ok": True,
+                    "status": "completed",
+                    "tier": tier,
+                    "call_id": call_id,
                     "tool_name": tool_name,
                     "result": res,
                 }
@@ -5685,6 +5732,7 @@ class StudioKernel:
             "\n### AVAILABLE STUDIO TOOLS (Emit `<tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>` when useful)",
             "Core KV, Catalog & Workspace tools:",
             "- `catalog.query(plan)` — read-only typed JSON query over `bricks`, `benchmarks`, `residency`, `edges`, `facts`",
+            "- `mem.search(query, scope, hops, top_k)` — read-only Hybrid GraphRAG search (`Exact + 5-arg FTS5 + 1-hop PPR`, guardrail & horizon safe)",
             "- `kv.apply_ids(action, ids, tier, slice_key, target)` — explicit ID-list mutation (`mount`, `evict`, `pin`, `offload`, `reload`, max 12 IDs, confirm-gated)",
             "- `kv.mount_subdoc(path, slice_key, tier)` — mount a specific task/slice from a large JSON/text file without truncation",
             "- `list_workspace_files(prefix)` — list allowed workspace files",
@@ -5732,6 +5780,33 @@ class StudioKernel:
                 })
             except Exception as e:
                 actions.append({"cmd": "kql", "target": kql_str, "ok": False, "error": str(e)})
+            return "", actions
+
+        m_mem = re.match(r"^/mem\s+(.+)$", raw, re.S)
+        if m_mem:
+            mq = m_mem.group(1).strip()
+            try:
+                mres = self.mem_search_query(mq, scope="all", hops=1, top_k=10, view=eff_view)
+                actions.append({
+                    "cmd": "mem",
+                    "target": mq,
+                    "ok": True,
+                    "elapsed_ms": mres.get("elapsed_ms"),
+                    "total_candidates": mres.get("total_candidates"),
+                    "hits": [
+                        {
+                            "path": h["path"],
+                            "score": h["score"],
+                            "line_start": h["line_start"],
+                            "line_end": h["line_end"],
+                            "matched_symbols": h.get("matched_symbols") or [],
+                            "channels": list((h.get("rrf_breakdown") or {}).keys()),
+                        }
+                        for h in (mres.get("hits") or [])[:10]
+                    ],
+                })
+            except Exception as e:
+                actions.append({"cmd": "mem", "target": mq, "ok": False, "error": str(e)})
             return "", actions
 
         m_unmount = re.match(r"^/unmount\s+(\S+)(?:\s+(.*))?$", raw, re.S)
@@ -6028,6 +6103,25 @@ class StudioKernel:
                                 "total": raw_payload.get("total"),
                                 "rows": (raw_payload.get("rows") or [])[:40],
                                 "mapped_receipts": (raw_payload.get("coverage") or {}).get("mapped_count"),
+                            }
+                            t_summary = json.dumps(concise, ensure_ascii=False)
+                        elif tname == "mem.search" and isinstance(raw_payload, dict) and "hits" in raw_payload:
+                            concise = {
+                                "query": raw_payload.get("query"),
+                                "scope": raw_payload.get("scope"),
+                                "hops": raw_payload.get("hops"),
+                                "elapsed_ms": raw_payload.get("elapsed_ms"),
+                                "hits": [
+                                    {
+                                        "path": h.get("path"),
+                                        "score": h.get("score"),
+                                        "lines": f"{h.get('line_start')}-{h.get('line_end')}",
+                                        "symbols": h.get("matched_symbols") or [],
+                                        "channels": list((h.get("rrf_breakdown") or {}).keys()),
+                                        "snippet": h.get("snippet"),
+                                    }
+                                    for h in (raw_payload.get("hits") or [])[:12]
+                                ],
                             }
                             t_summary = json.dumps(concise, ensure_ascii=False)
                         else:

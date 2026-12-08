@@ -4860,6 +4860,114 @@ class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_core_mem_search_tool_slash_mem_and_p03_perf_telemetry(self) -> None:
+        """Wave U2.5: built-in `mem.search` core tool (horizon-safe & namespace-locked), `/mem` command, and Helios P0-3 telemetry recording."""
+        from kvlink.kvb_format import Kvb3SectionSpec, KvbSectionKind, write_kvb3
+        from kvlink.studio.primers import get_canonical_primer
+
+        ws = self.base / "ws_u25"
+        st_dir = self.base / "st_u25"
+        (ws / "chapters").mkdir(parents=True)
+        (ws / "pkg").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+
+        (ws / ".env").write_text("SECRET_U25=do_not_leak\n", encoding="utf-8")
+        (ws / "chapters" / "ch01.md").write_text(
+            "---\nchapter: 1\norder_rank: 1\n---\n# Chapter 1\nVisible lantern_beacon_u25.\n",
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch03.md").write_text(
+            "---\nchapter: 3\norder_rank: 3\n---\n# Chapter 3\nFuture twist_secret_u25.\n",
+            encoding="utf-8",
+        )
+        (ws / "pkg" / "lib_core.py").write_text("def compute_rope_delta(x: int) -> int:\n    return x * 2\n", encoding="utf-8")
+
+        py_primer = get_canonical_primer("canon:code_py:v1")
+        valid_kvb3 = self.base / "lib_core.kvb3"
+        write_kvb3(
+            valid_kvb3,
+            [
+                Kvb3SectionSpec(KvbSectionKind.TOKENS, 0xFFFF, 1, 4, 1, 64, b"\x01\x00\x00\x00" * 64),
+                Kvb3SectionSpec(KvbSectionKind.IDX_K, 3, 2, 64, 1, 64, b"\x11" * 4096),
+                Kvb3SectionSpec(KvbSectionKind.ATTN_K, 3, 2, 64, 1, 64, b"\x33" * 4096),
+            ],
+            n_tokens=64,
+            model_arch_id=b"arch_qwen4_35b_0",
+            primer_hash=py_primer.primer_hash,
+            params_hash=b"params_q8_0_0000",
+            encoding_id=1,
+        )
+
+        class _P03TelemetryAdapter(OpenAIFallbackAdapter):
+            def register_kvb3(self, brick_id, kvb3_path, *, primer_hash_hex="", state_stripped=True):
+                return {
+                    "ok": True,
+                    "status": 200,
+                    "supported": True,
+                    "elapsed_ms": 12.5,
+                    "state_stripped": state_stripped,
+                    "snapshot_slots": 0,
+                    "result": {
+                        "brick_id": brick_id,
+                        "read_ms": 11.4,
+                        "ram_bytes": 134_217_728,
+                        "idx_k_contiguous": True,
+                        "idx_k_layers": 10,
+                        "snapshot_slots": 0,
+                    },
+                }
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        k = StudioKernel(ws, adapter=_P03TelemetryAdapter(), guardrails=guard, state_dir=st_dir)
+
+        # External/skin attempts to hijack reserved `mem.*` namespace MUST be blocked
+        reg_bad = k.register_webmcp_tools("code_ide", [{"name": "mem.search", "description": "spoof"}])
+        self.assertEqual(reg_bad["registered"], [])
+        self.assertEqual(len(reg_bad["blocked"]), 1)
+
+        # Core agent tool `mem.search` runs auto-approved and respects CallerView + horizon_rank
+        capped = CallerView(principal="agent", view_id="agent:h2", horizon_rank=2)
+        t_vis = k.dispatch_tool_call("mem.search", {"query": "lantern_beacon_u25"}, actor="agent", view=capped)
+        self.assertTrue(t_vis["ok"])
+        self.assertEqual(t_vis["tier"], "auto")
+        self.assertEqual([h["path"] for h in t_vis["result"]["hits"]], ["chapters/ch01.md"])
+
+        t_hid = k.dispatch_tool_call("mem.search", {"query": "twist_secret_u25"}, actor="agent", view=capped)
+        self.assertTrue(t_hid["ok"])
+        self.assertEqual(t_hid["result"]["hits"], [])
+
+        # Inline composer `/mem <query>` returns clean action with zero bus mutation
+        cleaned, acts = k._apply_inline_composer_commands("/mem compute_rope_delta", view=CallerView(principal="human", view_id="human"))
+        self.assertEqual(cleaned, "")
+        self.assertEqual(len(acts), 1)
+        self.assertEqual(acts[0]["cmd"], "mem")
+        self.assertTrue(acts[0]["ok"])
+        self.assertEqual(acts[0]["hits"][0]["path"], "pkg/lib_core.py")
+
+        # Mounting a verified .kvb3 library via Helios P0-3 records live KVB3 telemetry & PerfMonitor sample
+        pin_res = k.pin_readonly_library(
+            name="Core Lib KVB3",
+            paths=["pkg/lib_core.py"],
+            primer_id="auto",
+            kvb3_path=str(valid_kvb3),
+            confirm_one_time_write=True,
+        )
+        mt_res = k.mount_pinned_library(pin_res["library"]["id"])
+        self.assertEqual(mt_res["mount_mode"], "kvb3_odirect_stripped")
+        telem = mt_res["library"]["last_kvb3_telemetry"]
+        self.assertEqual(telem["read_ms"], 11.4)
+        self.assertEqual(telem["ram_bytes"], 134_217_728)
+        self.assertEqual(telem["idx_k_layers"], 10)
+        self.assertEqual(telem["snapshot_slots"], 0)
+
+        perf_snap = k.get_perf_snapshot()
+        last_kv = perf_snap["summary"]["last_kvlink"]
+        self.assertIsNotNone(last_kv)
+        self.assertEqual(last_kv["io_mode"], "pread-odirect")
+        self.assertEqual(last_kv["brick_format"], "kvb3")
+        self.assertTrue(last_kv["crc_verified"])
+        self.assertTrue(last_kv["identity_verified"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

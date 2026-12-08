@@ -652,6 +652,11 @@ export async function mount(sdk, container, ctx) {
 
   // Lore & Comments state
   let loreFilter = "all"; // "all" | "character" | "location" | "scene"
+  let loreMemQuery = "";
+  let loreMemHorizonSafe = true;
+  let loreMemResult = null;
+  let loreMemLoading = false;
+  let loreMemError = null;
   let currentScene = null; // { path, content, originalContent, contentHash, revision, mode, brick_id, kv_tier }
   let currentSceneComments = [];
   let commentCountsByPath = new Map(); // path -> { total, open }
@@ -913,6 +918,7 @@ export async function mount(sdk, container, ctx) {
         </div>
         <div class="scriv-scroll-pane">
           <div id="scriv-shield-host"></div>
+          <div id="scriv-lore-mem-host"></div>
           <div class="scriv-lore-filter-bar">
             <div class="scriv-card-actions-group">
               <button class="btn btn-xs btn-accent scriv-lore-filter" data-lore-filter="all">All Entities</button>
@@ -2979,6 +2985,200 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     return Array.from(entries.values());
   }
 
+  async function runLoreMemSearch(rawQuery, currentHorizon) {
+    loreMemQuery = String(rawQuery || "").trim();
+    if (!loreMemQuery) {
+      loreMemResult = null;
+      loreMemError = null;
+      renderLoreMemSearchCard(sdk.getState(), currentHorizon);
+      return;
+    }
+    loreMemLoading = true;
+    loreMemError = null;
+    renderLoreMemSearchCard(sdk.getState(), currentHorizon);
+    try {
+      const opts = { query: loreMemQuery, scope: "all", hops: 1, topK: 8 };
+      if (loreMemHorizonSafe && currentHorizon !== null && currentHorizon !== undefined) {
+        opts.actor = "agent";
+        opts.horizonRank = Number(currentHorizon);
+      }
+      loreMemResult = await sdk.mem.search(opts);
+    } catch (err) {
+      loreMemError = err?.message || "Hybrid mem.search failed";
+      loreMemResult = null;
+    } finally {
+      loreMemLoading = false;
+      renderLoreMemSearchCard(sdk.getState(), currentHorizon);
+    }
+  }
+
+  function renderLoreMemSearchCard(st, currentHorizon) {
+    const host = container.querySelector("#scriv-lore-mem-host");
+    if (!host) return;
+    const hr = st?.headroomStaged || { items: [], count: 0, total_est_kv_ram_mib: 0, mem_available_gib: null, headroom_floor_gib: 14.0 };
+    const stagedItems = Array.isArray(hr.items) ? hr.items : [];
+    const stagedSet = new Set(stagedItems.map((i) => i.path));
+    const horizonActive = loreMemHorizonSafe && currentHorizon !== null && currentHorizon !== undefined;
+    const horizonBadge = horizonActive
+      ? `<span class="scriv-pill scriv-pill-horizon">🛡️ Horizon-Safe ≤ Rank ${escHtml(currentHorizon)}</span>`
+      : `<span class="scriv-pill">Author Full View</span>`;
+
+    let resultsHtml = `<div class="scriv-doc-path">Search scenes, characters, and 1-hop linked lore sheets via <code>mem.search</code>. Stage reference files in RAM Headroom with <strong>0 active GPU attention tokens</strong>.</div>`;
+    if (loreMemLoading) {
+      resultsHtml = `<div class="scriv-doc-path">Running Exact + 5-arg FTS5 BM25 + 1-hop PPR search…</div>`;
+    } else if (loreMemError) {
+      resultsHtml = `<div class="scriv-doc-path scriv-mem-err">${escHtml(loreMemError)}</div>`;
+    } else if (loreMemResult) {
+      const hits = Array.isArray(loreMemResult.hits) ? loreMemResult.hits : [];
+      if (!hits.length) {
+        resultsHtml = `<div class="scriv-doc-path">No visible matches for <code>${escHtml(loreMemResult.query || "")}</code>${horizonActive ? ` within ≤ Rank ${escHtml(currentHorizon)}` : ""}.</div>`;
+      } else {
+        resultsHtml = `<div class="scriv-mem-hits">${hits
+          .map((h) => {
+            const parts = h.rrf_breakdown || {};
+            const isStaged = stagedSet.has(h.path);
+            const chans = [
+              parts.exact ? "Exact" : "",
+              parts.fts5 ? "FTS5" : "",
+              parts.ppr_graph ? "1-hop PPR" : "",
+            ].filter(Boolean).join(" · ");
+            return `
+              <div class="scriv-mem-row">
+                <div class="scriv-mem-row-top">
+                  <div class="scriv-card-actions-group">
+                    <strong>${escHtml(h.path)}</strong>
+                    <span class="scriv-pill">L${escHtml(h.line_start)}–${escHtml(h.line_end)}</span>
+                    ${chans ? `<span class="scriv-pill">${escHtml(chans)}</span>` : ""}
+                  </div>
+                  <div class="scriv-card-actions-group">
+                    <button class="btn btn-xs" data-chr-mem-stage="${escHtml(h.path)}" data-chr-mem-score="${escHtml(h.score)}" ${isStaged ? "disabled" : ""} title="Stage into calm RAM Headroom (0 active GPU attention tokens)">${isStaged ? "✓ In RAM" : "📥 Stage RAM (0 Attn)"}</button>
+                    <button class="btn btn-xs btn-accent" data-chr-mem-open="${escHtml(h.path)}" title="Open in Manuscript Binder">Open</button>
+                  </div>
+                </div>
+                <div class="scriv-mem-snippet">${escHtml(h.snippet || "")}</div>
+              </div>
+            `;
+          })
+          .join("")}</div>`;
+      }
+    }
+
+    const headroomHtml = stagedItems.length
+      ? `<div class="scriv-mem-headroom">
+          <div class="scriv-mem-headroom-hdr">
+            <span><strong>Staged in RAM Headroom</strong> (${stagedItems.length} · 0 Active GPU Tokens · Est ${escHtml(hr.total_est_kv_ram_mib ?? 0)} MiB)</span>
+            <span class="scriv-doc-path">${hr.mem_available_gib != null ? `MemAvailable: ${escHtml(hr.mem_available_gib)} GiB` : "Floor ≥ 14 GiB"}</span>
+          </div>
+          <div class="scriv-mem-hits">${stagedItems
+            .map((it) => `
+              <div class="scriv-mem-row">
+                <div class="scriv-mem-row-top">
+                  <div class="scriv-card-actions-group">
+                    <strong>${escHtml(it.path)}</strong>
+                    <span class="scriv-pill">0 Attn Tokens · ~${Number(it.est_tokens || 0).toLocaleString()} tok</span>
+                  </div>
+                  <div class="scriv-card-actions-group">
+                    <button class="btn btn-xs btn-accent" data-chr-hr-promote="${escHtml(it.path)}" title="Promote from RAM Headroom onto active T1 KV bus (Undoable)">⚡ Promote T1</button>
+                    <button class="btn btn-xs btn-danger" data-chr-hr-dismiss="${escHtml(it.path)}" title="Dismiss from RAM Headroom">✕</button>
+                  </div>
+                </div>
+              </div>
+            `)
+            .join("")}</div>
+        </div>`
+      : `<div class="scriv-doc-path">RAM Headroom Queue: <strong>0 staged</strong> (0 active GPU attention tokens · does not distract &lt;think&gt;).</div>`;
+
+    host.innerHTML = `
+      <div class="scriv-mem-card">
+        <div class="scriv-shield-hdr">
+          <span class="scriv-shield-title">🔍 Horizon-Safe Manuscript &amp; Lore Search (<code>mem.search</code>)</span>
+          <div class="scriv-card-actions-group">
+            ${horizonBadge}
+            <label class="scriv-mem-toggle" title="When checked, mem.search runs through the agent Knowledge Horizon filter so future chapters &amp; spoilers cannot appear">
+              <input id="scriv-mem-horizon-chk" type="checkbox" ${loreMemHorizonSafe ? "checked" : ""} />
+              <span>Respect Horizon</span>
+            </label>
+          </div>
+        </div>
+        <div class="scriv-shield-form">
+          <input id="scriv-mem-input" class="scriv-fm-input scriv-mem-input" value="${escHtml(loreMemQuery)}" placeholder="Search scenes, characters, clues, or 1-hop lore links…" />
+          <button id="scriv-mem-run" class="btn btn-xs btn-accent">▶ Search</button>
+        </div>
+        ${resultsHtml}
+        ${headroomHtml}
+      </div>
+    `;
+
+    host.querySelector("#scriv-mem-horizon-chk")?.addEventListener("change", (ev) => {
+      loreMemHorizonSafe = Boolean(ev.target.checked);
+      if (loreMemQuery) runLoreMemSearch(loreMemQuery, currentHorizon);
+      else renderLoreMemSearchCard(sdk.getState(), currentHorizon);
+    });
+    host.querySelector("#scriv-mem-run")?.addEventListener("click", () => {
+      const q = host.querySelector("#scriv-mem-input")?.value || "";
+      runLoreMemSearch(q, currentHorizon);
+    });
+    host.querySelector("#scriv-mem-input")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        runLoreMemSearch(ev.target.value, currentHorizon);
+      }
+    });
+    host.querySelectorAll("[data-chr-mem-open]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = btn.dataset.chrMemOpen;
+        if (!p) return;
+        sdk.ui.openTab("binder");
+        openScene(p);
+      });
+    });
+    host.querySelectorAll("[data-chr-mem-stage]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.chrMemStage;
+        if (!p) return;
+        try {
+          await sdk.mem.stage({
+            path: p,
+            reason: `Chronicler mem.search("${loreMemQuery}")`,
+            score: btn.dataset.chrMemScore ? Number(btn.dataset.chrMemScore) : null,
+          });
+          await sdk.refreshState();
+          renderLoreMemSearchCard(sdk.getState(), currentHorizon);
+          sdk.ui.emitLocal("toast", { message: `Staged ${p} in RAM Headroom (0 active GPU tokens)` });
+        } catch (err) {
+          setStatus(`Stage failed: ${err.message}`);
+        }
+      });
+    });
+    host.querySelectorAll("[data-chr-hr-promote]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.chrHrPromote;
+        if (!p) return;
+        try {
+          await sdk.mem.promote({ path: p, tier: "T1" });
+          await sdk.refreshState();
+          renderLoreMemSearchCard(sdk.getState(), currentHorizon);
+          sdk.ui.emitLocal("toast", { message: `Promoted ${p} → active T1 KV bus (Undo ready)` });
+        } catch (err) {
+          setStatus(`Promote failed: ${err.message}`);
+        }
+      });
+    });
+    host.querySelectorAll("[data-chr-hr-dismiss]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.dataset.chrHrDismiss;
+        if (!p) return;
+        try {
+          await sdk.mem.dismiss(p);
+          await sdk.refreshState();
+          renderLoreMemSearchCard(sdk.getState(), currentHorizon);
+        } catch (err) {
+          setStatus(`Dismiss failed: ${err.message}`);
+        }
+      });
+    });
+  }
+
   async function renderLoreTab() {
     const shieldHost = container.querySelector("#scriv-shield-host");
     const grid = container.querySelector("#scriv-lore-grid");
@@ -3154,6 +3354,8 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     shieldHost.querySelector("#scriv-shield-lock-cur")?.addEventListener("click", () => {
       if (currentScene) lockPattern(currentScene.path).catch((err) => setStatus(err.message));
     });
+
+    renderLoreMemSearchCard(st, currentHorizon);
 
     const allLore = buildLoreDirectory(st);
     const filtered = loreFilter === "all" ? allLore : allLore.filter((x) => x.kind === loreFilter);

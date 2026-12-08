@@ -391,17 +391,21 @@ export function createStudioSDK() {
     },
 
     mem: {
-      search: ({ query = "", scope = "all", hops = 1, topK = 10, seedEntities = null } = {}) =>
-        apiFetch("/api/studio/mem/search", {
+      search: ({ query = "", scope = "all", hops = 1, topK = 10, seedEntities = null, actor = null, horizonRank = null } = {}) => {
+        const body = {
+          query,
+          scope,
+          hops,
+          top_k: topK,
+          seed_entities: seedEntities,
+        };
+        if (actor !== null && actor !== undefined) body.actor = actor;
+        if (horizonRank !== null && horizonRank !== undefined) body.horizon_rank = horizonRank;
+        return apiFetch("/api/studio/mem/search", {
           method: "POST",
-          body: {
-            query,
-            scope,
-            hops,
-            top_k: topK,
-            seed_entities: seedEntities,
-          },
-        }),
+          body,
+        });
+      },
       staged: () => apiFetch("/api/studio/mem/staged"),
       stage: ({ path, reason = "", score = null, symbols = null, scope = "workspace" } = {}) =>
         apiFetch("/api/studio/mem/stage", {

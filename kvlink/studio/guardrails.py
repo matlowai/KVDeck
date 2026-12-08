@@ -88,6 +88,7 @@ RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
     "guardrails",
     "kv",
     "catalog",
+    "mem",
 )
 
 # Sandboxed iframe skins (built-in or external) are additionally blocked from claiming `ui.*`
@@ -100,6 +101,7 @@ IFRAME_RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
     "kernel",
     "guardrails",
     "catalog",
+    "mem",
 )
 
 # Only trusted built-in module skins (`trust_mode == "module"` & `source == "builtin"`)
@@ -196,6 +198,7 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "ui.scroll_to_entity",
             "kv.highlight_pages",
             "catalog.query",
+            "mem.search",
             "book.open_scene",
             "book.highlight_passage",
             "book.toggle_corkboard",

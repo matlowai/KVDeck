@@ -366,7 +366,8 @@ export async function mount(sdk, container, ctx) {
                 <option value="canon:code_systems:v1">canon:code_systems:v1</option>
                 <option value="canon:docs_md:v1">canon:docs_md:v1</option>
               </select>
-              <div class="pinned-lib-actions">
+              <input id="pinned-lib-kvb3-path" class="input-compact" placeholder="Optional .kvb3 artifact path (CRC32C verified on disk → Helios P0-3)" title="Optional precompiled .kvb3 file path for Helios P0-3 /v1/kv/register_kvb3 zero-re-prefill Stripped import" />
+              <div class="pinned-lib-actions" style="grid-column: 1 / -1;">
                 <button id="pinned-lib-fill-btn" class="btn btn-xs" title="Fill with currently open file or mounted T1 files">+ Fill Open/T1</button>
                 <button id="pinned-lib-add-btn" class="btn btn-xs btn-accent" title="Explicit one-time write opt-in (human token gated)">📌 Pin Read-Only</button>
               </div>
@@ -1979,6 +1980,10 @@ export async function mount(sdk, container, ctx) {
           : "";
         const filePreview = (lib.files || []).slice(0, 3).join(", ") + ((lib.files || []).length > 3 ? ` +${lib.files.length - 3}` : "");
         const pHashShort = String(lib.primer_hash_hex || "").slice(0, 8);
+        const kvbTelem = lib.last_kvb3_telemetry && typeof lib.last_kvb3_telemetry === "object" ? lib.last_kvb3_telemetry : null;
+        const kvbTelemHtml = kvbTelem && lib.last_mount_mode === "kvb3_odirect_stripped"
+          ? `<span>Helios P0-3: <strong>${escHtml(kvbTelem.read_ms ?? kvbTelem.elapsed_ms ?? "—")} ms</strong>${kvbTelem.ram_bytes ? ` · ${(Number(kvbTelem.ram_bytes) / (1024 * 1024)).toFixed(1)} MiB` : ""}${kvbTelem.idx_k_layers ? ` · ${escHtml(kvbTelem.idx_k_layers)}L IDX_K` : ""}</span>`
+          : "";
         return `
           <div class="pinned-lib-row">
             <div class="pinned-lib-top">
@@ -1998,6 +2003,7 @@ export async function mount(sdk, container, ctx) {
               <span>${escHtml(lib.file_count)} file(s) · ~${escHtml(Number(lib.est_tokens || 0).toLocaleString())} tok</span>
               <span>Est KVB3: <strong>${escHtml(lib.est_kvb3_mib)} MiB</strong> (${escHtml(lib.tbw_pct_of_24h_cap)}% of 24h cap)</span>
               <span>Reads: <strong>${escHtml(lib.read_hits || 0)}</strong> (0 B wear)</span>
+              ${kvbTelemHtml}
             </div>
             <div class="muted-label" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escHtml((lib.files || []).join(", "))}">${escHtml(filePreview)}</div>
           </div>
@@ -2050,12 +2056,14 @@ export async function mount(sdk, container, ctx) {
     const nameEl = container.querySelector("#pinned-lib-name");
     const pathsEl = container.querySelector("#pinned-lib-paths");
     const primerEl = container.querySelector("#pinned-lib-primer");
+    const kvb3El = container.querySelector("#pinned-lib-kvb3-path");
     const name = (nameEl?.value || "").trim();
     const rawPaths = (pathsEl?.value || "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
     const primerId = (primerEl?.value || "auto").trim();
+    const kvb3Path = (kvb3El?.value || "").trim() || null;
     if (!name || !rawPaths.length) {
       pinnedLibsError = "Enter a pack name and at least one workspace file or folder path.";
       renderPinnedLibrariesCard();
@@ -2068,10 +2076,12 @@ export async function mount(sdk, container, ctx) {
         paths: rawPaths,
         kvType: "q8_0",
         primerId,
+        kvb3Path,
         confirmOneTimeWrite: true,
       });
       if (nameEl) nameEl.value = "";
       if (pathsEl) pathsEl.value = "";
+      if (kvb3El) kvb3El.value = "";
       await loadPinnedLibraries();
     } catch (err) {
       pinnedLibsError = err?.message || "Failed to pin read-only library";

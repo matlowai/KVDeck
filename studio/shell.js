@@ -1826,6 +1826,18 @@ async function sendChatMessage() {
               contentEl.textContent = `KQL Error: ${kqlAct.error}`;
             }
           }
+          const memAct = acts.find((a) => a.cmd === "mem");
+          if (memAct) {
+            if (memAct.ok) {
+              const hits = Array.isArray(memAct.hits) ? memAct.hits : [];
+              const rows = hits
+                .map((h) => `<li><code>${esc(h.path)}</code> (L${esc(h.line_start)}–${esc(h.line_end)} · RRF ${Number(h.score || 0).toFixed(4)} · ${(h.channels || []).map(esc).join("+")})${h.matched_symbols?.length ? ` — <code>${esc(h.matched_symbols.slice(0, 3).join(", "))}</code>` : ""}</li>`)
+                .join("");
+              contentEl.innerHTML = `<div class="assistant-md"><p><strong>Hybrid mem.search</strong> <code>${esc(memAct.target)}</code> (${hits.length} hit(s) · ${esc(memAct.elapsed_ms ?? 0)} ms · ${esc(memAct.total_candidates ?? 0)} indexed)</p>${rows ? `<ul>${rows}</ul>` : `<p>No guardrailed matches.</p>`}</div>`;
+            } else {
+              contentEl.textContent = `mem.search Error: ${memAct.error}`;
+            }
+          }
         },
         mount(d) {
           metaEl.textContent = `Mounted ${fmtTokens(d.total_tokens)}t (${d.total_pages}p) in ${Number(d.compose_ms || 0).toFixed(1)}ms`;
