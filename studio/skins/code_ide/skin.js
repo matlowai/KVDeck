@@ -1666,7 +1666,9 @@ export async function mount(sdk, container, ctx) {
                 ? "Phase 4 Q8_0 (10.03 GB/s)"
                 : b.id === "phase4_f16"
                   ? "Phase 4 FP16 (13.48 GB/s)"
-                  : b.title;
+                  : b.id === "phase0_kvb3_io"
+                    ? "KVB3 O_DIRECT (22.75 GB/s)"
+                    : b.title;
           return `<button class="wf-pill-btn ${b.id === act.id ? "active" : ""}" data-kv-wf-base="${escHtml(b.id)}">${escHtml(shortLbl)}</button>`;
         })
         .join("");
@@ -1701,6 +1703,42 @@ export async function mount(sdk, container, ctx) {
             <span>Parity: <strong>${escHtml(act.passed)}/${escHtml(act.n_tasks)}</strong></span>
             <span>Cutoffs: <strong>${escHtml(act.cutoffs)}</strong></span>
             <span>MaxGen: <strong>${escHtml(Number(act.max_gen || 0).toLocaleString())}</strong></span>
+          </div>
+        `;
+      } else if (act.kind === "kvb3_io_comparison") {
+        const wf = act.waterfall || {};
+        const maxMs = Math.max(Number(wf.baseline_cold_ms || 1), 1);
+        const slabPct = Math.max(2.5, (Number(wf.slab_warm_ms || 0) / maxMs) * 100);
+        const crcReadPct = Math.max(2.0, (Number(wf.odirect_crc_read_ms || 0) / maxMs) * 100);
+        const crcVerPct = Math.max(1.5, (Number(wf.odirect_crc_verify_ms || 0) / maxMs) * 100);
+        const rawPct = Math.max(2.2, (Number(wf.odirect_raw_total_ms || 0) / maxMs) * 100);
+        chartHtml = `
+          <div class="wf-compare-rows">
+            <div class="wf-compare-row">
+              <div class="wf-compare-lbl"><span>KVB1 Buffered Cold (2 GiB)</span><span class="wf-compare-val">${escHtml(fmtMsLocal(wf.baseline_cold_ms))} · ${escHtml(fmtGbLocal(act.cold_baseline_gb_per_s))}</span></div>
+              <div class="wf-bar-track"><div class="wf-seg wf-seg-prefill" style="width:100%" title="KVB1 Cold: ${escHtml(fmtMsLocal(wf.baseline_cold_ms))}"></div></div>
+            </div>
+            <div class="wf-compare-row">
+              <div class="wf-compare-lbl"><span>KVB1 Reused Slab Warm</span><span class="wf-compare-val">${escHtml(fmtMsLocal(wf.slab_warm_ms))} · ${escHtml(fmtGbLocal(act.slab_warm_gb_per_s))}</span></div>
+              <div class="wf-bar-track"><div class="wf-seg wf-seg-read" style="width:${slabPct.toFixed(2)}%" title="Reused Slab Warm: ${escHtml(fmtMsLocal(wf.slab_warm_ms))}"></div></div>
+            </div>
+            <div class="wf-compare-row">
+              <div class="wf-compare-lbl"><span>KVB3 O_DIRECT + CRC32C Cold</span><span class="wf-compare-val wf-highlight">${escHtml(fmtMsLocal(wf.odirect_crc_total_ms))} · ${escHtml(fmtGbLocal(act.odirect_crc_gb_per_s))} (${escHtml(act.speedup_crc_cold)}×)</span></div>
+              <div class="wf-bar-track">
+                <div class="wf-seg wf-seg-upload" style="width:${crcReadPct.toFixed(2)}%" title="NVMe Read: ${escHtml(fmtMsLocal(wf.odirect_crc_read_ms))}"></div>
+                <div class="wf-seg wf-seg-verify" style="width:${crcVerPct.toFixed(2)}%" title="CRC32C Verify: ${escHtml(fmtMsLocal(wf.odirect_crc_verify_ms))}"></div>
+              </div>
+            </div>
+            <div class="wf-compare-row">
+              <div class="wf-compare-lbl"><span>KVB3 O_DIRECT Parallel Cold</span><span class="wf-compare-val wf-highlight">${escHtml(fmtMsLocal(wf.odirect_raw_total_ms))} · ${escHtml(fmtGbLocal(act.odirect_raw_gb_per_s))} (${escHtml(act.speedup_odirect_cold)}×)</span></div>
+              <div class="wf-bar-track"><div class="wf-seg wf-seg-tail" style="width:${rawPct.toFixed(2)}%" title="O_DIRECT Cold: ${escHtml(fmtMsLocal(wf.odirect_raw_total_ms))}"></div></div>
+            </div>
+          </div>
+          <div class="wf-meta-row">
+            <span>Size: <strong>${escHtml(fmtMiBLocal(act.bytes_moved))}</strong></span>
+            <span>O_DIRECT: <strong>${escHtml(fmtGbLocal(act.odirect_raw_gb_per_s))}</strong></span>
+            <span>+CRC32C: <strong>${escHtml(fmtGbLocal(act.odirect_crc_gb_per_s))}</strong></span>
+            <span>Speedup: <strong>${escHtml(act.speedup_odirect_cold)}×</strong></span>
           </div>
         `;
       } else {
@@ -1775,7 +1813,7 @@ export async function mount(sdk, container, ctx) {
         </div>
       </div>
       <div class="muted-label" style="font-size:10.5px;margin-top:4px;">
-        KVB3 Contract: <code>${escHtml(idTxt)}</code> · Supported I/O tiers: <code>vram-cow</code> · <code>pcie-pinned</code> · <code>io_uring</code> · <code>pread</code> · <code>cufile-*</code>
+        KVB3 Contract: <code>${escHtml(idTxt)}</code> · Supported I/O tiers: <code>vram-cow</code> · <code>pcie-pinned</code> · <code>pread-odirect</code> · <code>io_uring</code> · <code>cufile-*</code>
       </div>
     `;
 

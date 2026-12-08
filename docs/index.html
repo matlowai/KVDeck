@@ -1496,6 +1496,7 @@
                   <button type="button" class="ov-wf-tab active" role="tab" aria-selected="true" data-ov-wf-tab="swe12">SWE-bench 12 TTFT (22.8&times;)</button>
                   <button type="button" class="ov-wf-tab" role="tab" aria-selected="false" data-ov-wf-tab="q8">PCIe Q8_0 (10.03 GB/s)</button>
                   <button type="button" class="ov-wf-tab" role="tab" aria-selected="false" data-ov-wf-tab="f16">PCIe FP16 (13.48 GB/s)</button>
+                  <button type="button" class="ov-wf-tab" role="tab" aria-selected="false" data-ov-wf-tab="kvb3">KVB3 O_DIRECT (22.75 GB/s)</button>
                 </div>
               </div>
 
@@ -1602,6 +1603,64 @@
                     <span>Placed: <strong>427.8k tok/s</strong></span>
                   </div>
                   <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase4_f16_results.json" target="_blank" rel="noopener">phase4_f16_results.json &nearr;</a>
+                </div>
+              </div>
+
+              <!-- Panel 4: Phase 0 KVB3 Direct NVMe Loader (2 GiB / 157.7k tok) -->
+              <div class="ov-wf-panel" id="ov-wf-panel-kvb3" role="tabpanel">
+                <div class="ov-wf-rows">
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>KVB1 Buffered Cold</strong> &mdash; 2 GiB (157.7k tok) <code>ifstream+resize</code> (minor page-fault bound)</span>
+                      <span class="ov-wf-row-val">1,311.7 ms &middot; 1.64 GB/s</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg prefill" style="width: 100%;" title="KVB1 Buffered Cold: 1,311.7 ms (1.64 GB/s)"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>KVB1 Reused Slab Warm</strong> &mdash; Pre-faulted aligned staging buffer (<code>pread</code>)</span>
+                      <span class="ov-wf-row-val">154.0 ms &middot; 13.93 GB/s (7.8&times; warm)</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg sync" style="width: 11.74%;" title="Reused Slab Warm: 154.0 ms (13.93 GB/s)"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>KVB3 O_DIRECT + SSE4.2 CRC32C Cold</strong> &mdash; 4 KiB-aligned parallel <code>pread</code> + hardware integrity</span>
+                      <span class="ov-wf-row-val good">135.8 ms &middot; 15.80 GB/s (9.7&times; cold)</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg upload" style="width: 7.39%;" title="O_DIRECT NVMe Read: 96.9 ms"></div>
+                      <div class="ov-wf-seg delta" style="width: 2.97%;" title="SSE4.2 CRC32C Verify: 38.9 ms"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>KVB3 O_DIRECT Parallel Cold (4T)</strong> &mdash; Direct 2&times; Gen5 NVMe RAID0 (zero page-cache pollution)</span>
+                      <span class="ov-wf-row-val good">94.3 ms &middot; 22.75 GB/s (13.9&times; cold)</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg tail" style="width: 7.19%;" title="O_DIRECT Parallel Read: 94.3 ms (22.75 GB/s)"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ov-wf-legend">
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch prefill"></span>KVB1 Cold 1,311.7 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch upload"></span>O_DIRECT Read 96.9 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch delta"></span>SSE4.2 CRC32C 38.9 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch tail"></span>O_DIRECT 4T 94.3 ms</span>
+                </div>
+                <div class="ov-wf-meta">
+                  <div class="ov-wf-meta-pills">
+                    <span>Payload: <strong>2.00 GiB</strong> (157.7k tok)</span>
+                    <span>O_DIRECT Cold: <strong>22.75 GB/s</strong></span>
+                    <span>+CRC32C Cold: <strong>15.80 GB/s</strong></span>
+                    <span>Speedup: <strong>13.9&times;</strong></span>
+                  </div>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json" target="_blank" rel="noopener">phase0_kvb_io_bench_receipt.json &nearr;</a>
                 </div>
               </div>
             </div>

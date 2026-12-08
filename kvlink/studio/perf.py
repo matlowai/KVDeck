@@ -34,6 +34,7 @@ KNOWN_IO_MODES: frozenset[str] = frozenset({
     "pcie-ram-cached",
     "io_uring",
     "pread",
+    "pread-odirect",
     "buffered",
     "nvme-buffered",
     "cufile-p2p",
@@ -250,6 +251,82 @@ def _parse_swebench_ttft_receipt(path: Path, rel_path: str) -> Optional[dict[str
     }
 
 
+def _parse_phase0_kvb3_io_receipt(path: Path, rel_path: str) -> Optional[dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    rows = data.get("results")
+    if not isinstance(rows, list):
+        return None
+
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in rows:
+        if isinstance(r, dict) and r.get("ok") is True:
+            by_key[(str(r.get("size") or ""), str(r.get("arm") or ""), str(r.get("cache_state") or ""))] = r
+
+    kvb1_cold = by_key.get(("2GiB", "kvb1_ifstream_resize", "cold_fadvise"))
+    kvb1_warm = by_key.get(("2GiB", "kvb1_ifstream_resize", "warm_pagecache"))
+    slab_warm = by_key.get(("2GiB", "kvb1_pread_reused_slab", "warm_pagecache"))
+    odirect_crc = by_key.get(("2GiB", "kvb3_odirect_t8_crc", "cold_odirect"))
+    odirect_raw = by_key.get(("2GiB", "kvb3_odirect_t4_nocrc", "cold_odirect"))
+    if not (kvb1_cold and slab_warm and odirect_crc and odirect_raw):
+        return None
+
+    cold_base_ms = _opt_nonneg_float(kvb1_cold.get("total_ms"))
+    warm_base_ms = _opt_nonneg_float(kvb1_warm.get("total_ms")) if kvb1_warm else None
+    slab_ms = _opt_nonneg_float(slab_warm.get("total_ms"))
+    crc_read_ms = _opt_nonneg_float(odirect_crc.get("read_ms"))
+    crc_verify_ms = _opt_nonneg_float(odirect_crc.get("verify_ms"))
+    crc_total_ms = _opt_nonneg_float(odirect_crc.get("total_ms"))
+    raw_read_ms = _opt_nonneg_float(odirect_raw.get("read_ms"))
+    raw_total_ms = _opt_nonneg_float(odirect_raw.get("total_ms"))
+    n_bytes = _opt_nonneg_int(odirect_raw.get("bytes"))
+    if not cold_base_ms or not slab_ms or not crc_total_ms or not raw_total_ms or not n_bytes:
+        return None
+
+    cold_gb_s = round(float(kvb1_cold.get("gb_per_s") or 0.0), 2)
+    slab_gb_s = round(float(slab_warm.get("gb_per_s") or 0.0), 2)
+    crc_gb_s = round(float(odirect_crc.get("gb_per_s") or 0.0), 2)
+    raw_gb_s = round(float(odirect_raw.get("gb_per_s") or 0.0), 2)
+    speedup_raw = round(cold_base_ms / raw_total_ms, 1)
+    speedup_crc = round(cold_base_ms / crc_total_ms, 1)
+    speedup_slab = round(warm_base_ms / slab_ms, 1) if warm_base_ms and warm_base_ms > 0.0 else None
+
+    return {
+        "id": "phase0_kvb3_io",
+        "kind": "kvb3_io_comparison",
+        "title": "Phase 0 KVB3 Direct NVMe Loader (2 GiB · 157.7k tok)",
+        "subtitle": f"2 GiB RAID0 · {raw_gb_s:.2f} GB/s O_DIRECT ({speedup_raw}×) · {crc_gb_s:.2f} GB/s w/ CRC32C ({speedup_crc}×)",
+        "provenance": "receipt_baseline",
+        "receipt_path": rel_path,
+        "io_mode": "pread-odirect",
+        "brick_format": "kvb3",
+        "bytes_moved": n_bytes,
+        "mib_moved": round(n_bytes / (1024.0 * 1024.0), 1),
+        "storage": str(data.get("storage") or ""),
+        "cold_baseline_gb_per_s": cold_gb_s,
+        "slab_warm_gb_per_s": slab_gb_s,
+        "odirect_crc_gb_per_s": crc_gb_s,
+        "odirect_raw_gb_per_s": raw_gb_s,
+        "speedup_odirect_cold": speedup_raw,
+        "speedup_crc_cold": speedup_crc,
+        "speedup_slab_warm": speedup_slab,
+        "waterfall": {
+            "baseline_cold_ms": round(cold_base_ms, 1),
+            "baseline_warm_ms": round(warm_base_ms, 1) if warm_base_ms is not None else None,
+            "slab_warm_ms": round(slab_ms, 1),
+            "odirect_crc_read_ms": round(crc_read_ms or 0.0, 1),
+            "odirect_crc_verify_ms": round(crc_verify_ms or 0.0, 1),
+            "odirect_crc_total_ms": round(crc_total_ms, 1),
+            "odirect_raw_read_ms": round(raw_read_ms or 0.0, 1),
+            "odirect_raw_total_ms": round(raw_total_ms, 1),
+        },
+    }
+
+
 def load_committed_waterfall_baselines(workspace: Optional[Path]) -> list[dict[str, Any]]:
     """Read real committed receipt baselines from `experiments/results/*.json`.
 
@@ -287,6 +364,15 @@ def load_committed_waterfall_baselines(workspace: Optional[Path]) -> list[dict[s
             "experiments/results/phase4_f16_results.json",
             "phase4_f16",
             "Phase 4 Open-Daemon PCIe Link (FP16)",
+        )
+        if parsed is not None:
+            out.append(parsed)
+
+    kvb3_io_path = results_dir / "phase0_kvb_io_bench_receipt.json"
+    if kvb3_io_path.is_file():
+        parsed = _parse_phase0_kvb3_io_receipt(
+            kvb3_io_path,
+            "experiments/results/phase0_kvb_io_bench_receipt.json",
         )
         if parsed is not None:
             out.append(parsed)

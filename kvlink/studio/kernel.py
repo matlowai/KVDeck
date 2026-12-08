@@ -674,6 +674,7 @@ class StudioKernel:
                 "pcie-pinned",
                 "io_uring",
                 "pread",
+                "pread-odirect",
                 "buffered",
                 "cufile-p2p",
                 "cufile-nvfs",

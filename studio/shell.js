@@ -477,7 +477,9 @@ function renderPerfWaterfallPanel(snap) {
               ? "PCIe Q8_0 (479 MiB)"
               : b.id === "phase4_f16"
                 ? "PCIe FP16 (878 MiB)"
-                : b.title;
+                : b.id === "phase0_kvb3_io"
+                  ? "KVB3 O_DIRECT (22.75 GB/s)"
+                  : b.title;
         return `<button class="wf-pill-btn ${b.id === active.id ? "active" : ""}" data-wf-baseline="${esc(b.id)}">${esc(shortLbl)}</button>`;
       })
       .join("");
@@ -524,6 +526,66 @@ function renderPerfWaterfallPanel(snap) {
           <span>Parity: <strong>${esc(active.passed)}/${esc(active.n_tasks)}</strong></span>
           <span>Cutoffs: <strong>${esc(active.cutoffs)}</strong></span>
           <span>MaxGen: <strong>${esc(Number(active.max_gen || 0).toLocaleString())}</strong></span>
+        </div>
+      `;
+    } else if (active.kind === "kvb3_io_comparison") {
+      const wf = active.waterfall || {};
+      const maxMs = Math.max(Number(wf.baseline_cold_ms || 1), 1);
+      const slabPct = Math.max(2.5, (Number(wf.slab_warm_ms || 0) / maxMs) * 100);
+      const crcReadPct = Math.max(2.0, (Number(wf.odirect_crc_read_ms || 0) / maxMs) * 100);
+      const crcVerPct = Math.max(1.5, (Number(wf.odirect_crc_verify_ms || 0) / maxMs) * 100);
+      const rawPct = Math.max(2.2, (Number(wf.odirect_raw_total_ms || 0) / maxMs) * 100);
+      bodyHtml = `
+        <div class="wf-compare-rows">
+          <div class="wf-compare-row">
+            <div class="wf-compare-lbl">
+              <span>KVB1 Buffered Cold (2 GiB)</span>
+              <span class="wf-compare-val">${esc(fmtMs(wf.baseline_cold_ms))} · ${esc(fmtGbRate(active.cold_baseline_gb_per_s))}</span>
+            </div>
+            <div class="wf-bar-track">
+              <div class="wf-seg wf-seg-prefill" style="width:100%" title="KVB1 ifstream+resize cold: ${esc(fmtMs(wf.baseline_cold_ms))}"></div>
+            </div>
+          </div>
+          <div class="wf-compare-row">
+            <div class="wf-compare-lbl">
+              <span>KVB1 Reused Slab Warm</span>
+              <span class="wf-compare-val">${esc(fmtMs(wf.slab_warm_ms))} · ${esc(fmtGbRate(active.slab_warm_gb_per_s))} (${esc(active.speedup_slab_warm)}× warm)</span>
+            </div>
+            <div class="wf-bar-track">
+              <div class="wf-seg wf-seg-read" style="width:${slabPct.toFixed(2)}%" title="Reused aligned slab warm: ${esc(fmtMs(wf.slab_warm_ms))}"></div>
+            </div>
+          </div>
+          <div class="wf-compare-row">
+            <div class="wf-compare-lbl">
+              <span>KVB3 O_DIRECT + SSE4.2 CRC32C Cold</span>
+              <span class="wf-compare-val wf-highlight">${esc(fmtMs(wf.odirect_crc_total_ms))} · ${esc(fmtGbRate(active.odirect_crc_gb_per_s))} (${esc(active.speedup_crc_cold)}×)</span>
+            </div>
+            <div class="wf-bar-track">
+              <div class="wf-seg wf-seg-upload" style="width:${crcReadPct.toFixed(2)}%" title="O_DIRECT NVMe Read: ${esc(fmtMs(wf.odirect_crc_read_ms))}"></div>
+              <div class="wf-seg wf-seg-verify" style="width:${crcVerPct.toFixed(2)}%" title="SSE4.2 CRC32C Verify: ${esc(fmtMs(wf.odirect_crc_verify_ms))}"></div>
+            </div>
+          </div>
+          <div class="wf-compare-row">
+            <div class="wf-compare-lbl">
+              <span>KVB3 O_DIRECT Parallel Cold (4T)</span>
+              <span class="wf-compare-val wf-highlight">${esc(fmtMs(wf.odirect_raw_total_ms))} · ${esc(fmtGbRate(active.odirect_raw_gb_per_s))} (${esc(active.speedup_odirect_cold)}×)</span>
+            </div>
+            <div class="wf-bar-track">
+              <div class="wf-seg wf-seg-tail" style="width:${rawPct.toFixed(2)}%" title="O_DIRECT parallel pread: ${esc(fmtMs(wf.odirect_raw_total_ms))}"></div>
+            </div>
+          </div>
+        </div>
+        <div class="wf-legend">
+          <span class="wf-leg-item"><span class="wf-swatch wf-seg-prefill"></span>KVB1 Cold ${esc(fmtMs(wf.baseline_cold_ms))}</span>
+          <span class="wf-leg-item"><span class="wf-swatch wf-seg-upload"></span>O_DIRECT Read ${esc(fmtMs(wf.odirect_crc_read_ms))}</span>
+          <span class="wf-leg-item"><span class="wf-swatch wf-seg-verify"></span>CRC32C Verify ${esc(fmtMs(wf.odirect_crc_verify_ms))}</span>
+          <span class="wf-leg-item"><span class="wf-swatch wf-seg-tail"></span>O_DIRECT 4T ${esc(fmtMs(wf.odirect_raw_total_ms))}</span>
+        </div>
+        <div class="wf-meta-row">
+          <span>Size: <strong>${esc(fmtBytesMiB(active.bytes_moved))}</strong> (157.7k tok)</span>
+          <span>O_DIRECT: <strong>${esc(fmtGbRate(active.odirect_raw_gb_per_s))}</strong></span>
+          <span>+CRC32C: <strong>${esc(fmtGbRate(active.odirect_crc_gb_per_s))}</strong></span>
+          <span>Cold Speedup: <strong>${esc(active.speedup_odirect_cold)}×</strong></span>
         </div>
       `;
     } else {

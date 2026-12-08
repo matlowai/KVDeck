@@ -4336,6 +4336,18 @@ class TestBandwidthWaterfallAndKvb3Telemetry(unittest.TestCase):
         f16 = by_id["phase4_f16"]
         self.assertAlmostEqual(f16["upload_gb_per_s"], 13.483, places=2)
 
+        self.assertIn("phase0_kvb3_io", by_id)
+        kvb3_io = by_id["phase0_kvb3_io"]
+        self.assertEqual(kvb3_io["kind"], "kvb3_io_comparison")
+        self.assertEqual(kvb3_io["provenance"], "receipt_baseline")
+        self.assertEqual(kvb3_io["io_mode"], "pread-odirect")
+        self.assertEqual(kvb3_io["brick_format"], "kvb3")
+        self.assertAlmostEqual(kvb3_io["odirect_raw_gb_per_s"], 22.75, places=2)
+        self.assertAlmostEqual(kvb3_io["odirect_crc_gb_per_s"], 15.80, places=2)
+        self.assertAlmostEqual(kvb3_io["speedup_odirect_cold"], 13.9, places=1)
+        self.assertAlmostEqual(kvb3_io["waterfall"]["odirect_crc_read_ms"], 96.9, places=1)
+        self.assertAlmostEqual(kvb3_io["waterfall"]["odirect_crc_verify_ms"], 38.9, places=1)
+
     def test_perf_http_endpoint_kvb3_contract_and_agent_guardrail_redaction(self) -> None:
         """GET /api/studio/perf returns honest kvb3_contract, redacts denied paths for agents, and flips to kvb3_active only on live kvb3 samples."""
         ws = self.base / "ws_perf_sec"
