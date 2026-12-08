@@ -1,0 +1,2996 @@
+{
+  "summary": {
+    "h20_s101": {
+      "n": 54,
+      "passed": 34,
+      "applied": 50,
+      "closed": 49,
+      "cutoffs": 5,
+      "mean_gen": 17320.222222222223,
+      "max_gen": 65536,
+      "mean_tokens": 29581.037037037036,
+      "mean_nll": 0.0,
+      "mean_kl": 0.0,
+      "asm_ms": 7.853104925925927,
+      "ttft_ms": 374.16798474059317,
+      "asm_eff_tps": 3766795.085008909,
+      "e2e_eff_tps": 77432.99476701525
+    },
+    "h20_s202": {
+      "n": 54,
+      "passed": 30,
+      "applied": 50,
+      "closed": 51,
+      "cutoffs": 3,
+      "mean_gen": 15574.296296296296,
+      "max_gen": 65536,
+      "mean_tokens": 29581.037037037036,
+      "mean_nll": 0.0,
+      "mean_kl": 0.0,
+      "asm_ms": 4.1399755185185185,
+      "ttft_ms": 363.0805938157456,
+      "asm_eff_tps": 7145220.280824885,
+      "e2e_eff_tps": 80553.86736822678
+    },
+    "h20_s303": {
+      "n": 44,
+      "passed": 20,
+      "applied": 41,
+      "closed": 41,
+      "cutoffs": 3,
+      "mean_gen": 19701.090909090908,
+      "max_gen": 65536,
+      "mean_tokens": 30264.727272727272,
+      "mean_nll": 0.0,
+      "mean_kl": 0.0,
+      "asm_ms": 1.7865889772727273,
+      "ttft_ms": 182.77936097726476,
+      "asm_eff_tps": 16939949.623403102,
+      "e2e_eff_tps": 163977.84791930535
+    },
+    "h20_s404": {
+      "n": 44,
+      "passed": 25,
+      "applied": 39,
+      "closed": 39,
+      "cutoffs": 5,
+      "mean_gen": 23149.68181818182,
+      "max_gen": 65536,
+      "mean_tokens": 30264.727272727272,
+      "mean_nll": 0.0,
+      "mean_kl": 0.0,
+      "asm_ms": 1.2627602272727272,
+      "ttft_ms": 743.5482773863644,
+      "asm_eff_tps": 23967121.088452514,
+      "e2e_eff_tps": 40634.10146242594
+    }
+  },
+  "details": [
+    {
+      "task_id": "django__django-16082",
+      "repo": "django/django",
+      "tokens": 25216,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 476,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 3.31599,
+          "ttft_ms": 157.34722000001966,
+          "test_tail": "...........x.........................................................\n----------------------------------------------------------------------\nRan 175 tests in 0.179s\n\nOK (skipped=1, expected failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1055,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.7177239999999998,
+          "ttft_ms": 41.0287629999857,
+          "test_tail": "...........x.........................................................\n----------------------------------------------------------------------\nRan 175 tests in 0.179s\n\nOK (skipped=1, expected failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3438,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.48726,
+          "ttft_ms": 86.12321400005385,
+          "test_tail": "...........x.........................................................\n----------------------------------------------------------------------\nRan 175 tests in 0.178s\n\nOK (skipped=1, expected failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3730,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.41368,
+          "ttft_ms": 39.83470999992278,
+          "test_tail": "...........x.........................................................\n----------------------------------------------------------------------\nRan 175 tests in 0.176s\n\nOK (skipped=1, expected failures=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16100",
+      "repo": "django/django",
+      "tokens": 28608,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4756,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 4.635109,
+          "ttft_ms": 117.89091400009966,
+          "test_tail": "\"])\nAssertionError: 'WHERE' not found in 'SAVEPOINT \"s133616097023808_x7\"'\n\n----------------------------------------------------------------------\nRan 71 tests in 0.865s\n\nFAILED (failures=1, skipped=7)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 987,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.676232,
+          "ttft_ms": 32.984636000037426,
+          "test_tail": " alias 'default'...\n................................................................sssssss\n----------------------------------------------------------------------\nRan 71 tests in 0.799s\n\nOK (skipped=7)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 621,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.2645500000000003,
+          "ttft_ms": 110.58765200004927,
+          "test_tail": "ot found in 'SELECT COUNT(*) AS \"__count\" FROM \"admin_changelist_swallow\"'\n\n----------------------------------------------------------------------\nRan 71 tests in 0.869s\n\nFAILED (failures=1, skipped=7)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1016,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.042879,
+          "ttft_ms": 49.826444999780506,
+          "test_tail": " alias 'default'...\n................................................................sssssss\n----------------------------------------------------------------------\nRan 71 tests in 0.798s\n\nOK (skipped=7)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16116",
+      "repo": "django/django",
+      "tokens": 25920,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4010,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.884141,
+          "ttft_ms": 190.7124819999808,
+          "test_tail": "........................................................\n----------------------------------------------------------------------\nRan 140 tests in 1.850s\n\nOK\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5819,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8087679999999999,
+          "ttft_ms": 44.54607099989971,
+          "test_tail": "........................................................\n----------------------------------------------------------------------\nRan 140 tests in 1.570s\n\nOK\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16136",
+      "repo": "django/django",
+      "tokens": 26816,
+      "arms": {
+        "h20_s101": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 1489,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.782829,
+          "ttft_ms": 61.41282500004763,
+          "test_tail": ""
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1112,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8560679999999999,
+          "ttft_ms": 70.28303300000971,
+          "test_tail": "nt/weights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 9 test(s).\nSystem check identified no issues (0 silenced).\n\n.........\n----------------------------------------------------------------------\nRan 9 tests in 0.009s\n\nOK\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1279,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.925697,
+          "ttft_ms": 58.929062000061094,
+          "test_tail": "sts/async/tests.py\", line 132, in test_http_method_not_allowed_responds_correctly\n    self.assertIs(\nAssertionError: False is not True\n\n----------------------------------------------------------------------\nRan 9 tests in 0.019s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 8650,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.280352,
+          "ttft_ms": 91.6309569997793,
+          "test_tail": "nt/weights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 9 test(s).\nSystem check identified no issues (0 silenced).\n\n.........\n----------------------------------------------------------------------\nRan 9 tests in 0.008s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16139",
+      "repo": "django/django",
+      "tokens": 27328,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10910,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.82872,
+          "ttft_ms": 74.36701100004939,
+          "test_tail": "as 'default'...\n.......................................................................................\n----------------------------------------------------------------------\nRan 87 tests in 0.191s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 6897,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.110039,
+          "ttft_ms": 72.28730700001051,
+          "test_tail": "as 'default'...\n.......................................................................................\n----------------------------------------------------------------------\nRan 87 tests in 0.167s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23083,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 4.261621,
+          "ttft_ms": 161.33719300023586,
+          "test_tail": "testclient/1/password/\n?                  -----------\n+ /admin/auth/user/1/password/\n\n\n----------------------------------------------------------------------\nRan 87 tests in 0.193s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2724,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.7501929999999999,
+          "ttft_ms": 57.05838099993343,
+          "test_tail": "as 'default'...\n.......................................................................................\n----------------------------------------------------------------------\nRan 87 tests in 0.168s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16145",
+      "repo": "django/django",
+      "tokens": 27648,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 7176,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.4126539999999999,
+          "ttft_ms": 86.21991900002968,
+          "test_tail": ".....................................................................................................\n----------------------------------------------------------------------\nRan 209 tests in 71.976s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 7826,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.856511,
+          "ttft_ms": 49.06579999999394,
+          "test_tail": ".....................................................................................................\n----------------------------------------------------------------------\nRan 209 tests in 71.600s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16255",
+      "repo": "django/django",
+      "tokens": 4032,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 218,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 10.060898,
+          "ttft_ms": 67.50124201062135,
+          "test_tail": "s (0 silenced).\n\nCreating test database for alias 'default'...\n........................................\n----------------------------------------------------------------------\nRan 40 tests in 0.123s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 252,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.390685,
+          "ttft_ms": 55.42708300004051,
+          "test_tail": "s (0 silenced).\n\nCreating test database for alias 'default'...\n........................................\n----------------------------------------------------------------------\nRan 40 tests in 0.102s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16256",
+      "repo": "django/django",
+      "tokens": 28096,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2590,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 10.784358000000001,
+          "ttft_ms": 553.5296739981277,
+          "test_tail": "ntegrityError: NOT NULL constraint failed: generic_relations_taggeditem.content_type_id\n\n----------------------------------------------------------------------\nRan 64 tests in 0.144s\n\nFAILED (errors=3)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3493,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.921157,
+          "ttft_ms": 268.5027429999991,
+          "test_tail": "elf.assertEqual(await self.mtm1.simples.acount(), 1)\nAssertionError: 0 != 1\n\n----------------------------------------------------------------------\nRan 64 tests in 0.142s\n\nFAILED (failures=1, errors=3)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3173,
+          "applied": true,
+          "apply_reason": "applied_sr:4",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.61453,
+          "ttft_ms": 58.91795500019725,
+          "test_tail": "ntegrityError: NOT NULL constraint failed: generic_relations_taggeditem.content_type_id\n\n----------------------------------------------------------------------\nRan 64 tests in 0.154s\n\nFAILED (errors=3)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2106,
+          "applied": true,
+          "apply_reason": "applied_sr:7",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.715711,
+          "ttft_ms": 357.6689000001352,
+          "test_tail": "ntegrityError: NOT NULL constraint failed: generic_relations_taggeditem.content_type_id\n\n----------------------------------------------------------------------\nRan 64 tests in 0.145s\n\nFAILED (errors=3)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16315",
+      "repo": "django/django",
+      "tokens": 41088,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 25869,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9783529999999999,
+          "ttft_ms": 437.14686800001346,
+          "test_tail": "ng test database for alias 'default'...\n.........s.......................s...s...s......sss\n----------------------------------------------------------------------\nRan 51 tests in 0.126s\n\nOK (skipped=7)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 49836,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.090932,
+          "ttft_ms": 212.39545299999918,
+          "test_tail": "swith('\"'):\nAttributeError: 'CharField' object has no attribute 'startswith'\n\n----------------------------------------------------------------------\nRan 51 tests in 0.126s\n\nFAILED (errors=8, skipped=7)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 42728,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.074056,
+          "ttft_ms": 485.5349039999055,
+          "test_tail": "swith('\"'):\nAttributeError: 'CharField' object has no attribute 'startswith'\n\n----------------------------------------------------------------------\nRan 51 tests in 0.124s\n\nFAILED (errors=8, skipped=7)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 33021,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.7974729999999999,
+          "ttft_ms": 176.72139099977358,
+          "test_tail": "ng test database for alias 'default'...\n.........s.......................s...s...s......sss\n----------------------------------------------------------------------\nRan 51 tests in 0.125s\n\nOK (skipped=7)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16333",
+      "repo": "django/django",
+      "tokens": 27392,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 487,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 11.171496,
+          "ttft_ms": 57.40481099928729,
+          "test_tail": "s 'default'...\n........................................................................................\n----------------------------------------------------------------------\nRan 88 tests in 0.171s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 205,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.789771,
+          "ttft_ms": 55.296797999972114,
+          "test_tail": "s 'default'...\n........................................................................................\n----------------------------------------------------------------------\nRan 88 tests in 0.170s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10624,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.863502,
+          "ttft_ms": 59.48334899994734,
+          "test_tail": "s 'default'...\n........................................................................................\n----------------------------------------------------------------------\nRan 88 tests in 0.173s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1269,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.6176439999999999,
+          "ttft_ms": 69.30986799989114,
+          "test_tail": "s 'default'...\n........................................................................................\n----------------------------------------------------------------------\nRan 88 tests in 0.172s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16429",
+      "repo": "django/django",
+      "tokens": 29568,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 438,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 11.347329,
+          "ttft_ms": 61.351101991022006,
+          "test_tail": " issues (0 silenced).\n\nCreating test database for alias 'default'...\n..................................\n----------------------------------------------------------------------\nRan 34 tests in 0.015s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 596,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.896211,
+          "ttft_ms": 72.25327699995887,
+          "test_tail": " issues (0 silenced).\n\nCreating test database for alias 'default'...\n..................................\n----------------------------------------------------------------------\nRan 34 tests in 0.014s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16454",
+      "repo": "django/django",
+      "tokens": 26880,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 11524,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 11.378305,
+          "ttft_ms": 396.5942069917219,
+          "test_tail": "pos_gpu0_train/django__django/django'\nFound 46 test(s).\nSystem check identified no issues (0 silenced).\n\n..............................................\n----------------------------------------------------------------------\nRan 46 tests in 1.930s\n\nOK\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10100,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.862941,
+          "ttft_ms": 433.85978000003433,
+          "test_tail": "pos_gpu0_train/django__django/django'\nFound 46 test(s).\nSystem check identified no issues (0 silenced).\n\n..............................................\n----------------------------------------------------------------------\nRan 46 tests in 2.049s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16485",
+      "repo": "django/django",
+      "tokens": 28800,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 54475,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.738084,
+          "ttft_ms": 250.06791999999223,
+          "test_tail": "weights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 10 test(s).\nSystem check identified no issues (0 silenced).\n\n..........\n----------------------------------------------------------------------\nRan 10 tests in 0.011s\n\nOK\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 42629,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.845174,
+          "ttft_ms": 179.06157200002326,
+          "test_tail": "weights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 10 test(s).\nSystem check identified no issues (0 silenced).\n\n..........\n----------------------------------------------------------------------\nRan 10 tests in 0.013s\n\nOK\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 15926,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.1451119999999997,
+          "ttft_ms": 254.04680900010135,
+          "test_tail": "weights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 10 test(s).\nSystem check identified no issues (0 silenced).\n\n..........\n----------------------------------------------------------------------\nRan 10 tests in 0.014s\n\nOK\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 49509,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.5567440000000001,
+          "ttft_ms": 256.61991400011175,
+          "test_tail": "weights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 10 test(s).\nSystem check identified no issues (0 silenced).\n\n..........\n----------------------------------------------------------------------\nRan 10 tests in 0.010s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16493",
+      "repo": "django/django",
+      "tokens": 25472,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2578,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 34.527331000000004,
+          "ttft_ms": 130.69221100886352,
+          "test_tail": "......................................................................................................\n----------------------------------------------------------------------\nRan 149 tests in 1.717s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1723,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.861778,
+          "ttft_ms": 75.94693600003666,
+          "test_tail": "......................................................................................................\n----------------------------------------------------------------------\nRan 149 tests in 1.713s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16502",
+      "repo": "django/django",
+      "tokens": 13952,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 56025,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.5425220000000001,
+          "ttft_ms": 52.91826400002719,
+          "test_tail": "s/servers/test_basehttp.py\", line 159, in test_no_body_returned_for_head_requests\n    self.assertIs(\nAssertionError: True is not False\n\n----------------------------------------------------------------------\nRan 5 tests in 0.006s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 25372,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.590973,
+          "ttft_ms": 64.72210699996594,
+          "test_tail": "s/servers/test_basehttp.py\", line 159, in test_no_body_returned_for_head_requests\n    self.assertIs(\nAssertionError: True is not False\n\n----------------------------------------------------------------------\nRan 5 tests in 0.007s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 48000,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.343426,
+          "ttft_ms": 60.51525000020774,
+          "test_tail": "y\", line 167, in __init__\n    self.wfile = HeadRequestFilter(self.wfile)\nAttributeError: 'ServerHandler' object has no attribute 'wfile'\n\n----------------------------------------------------------------------\nRan 5 tests in 0.021s\n\nFAILED (errors=1)\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 32478,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.271118,
+          "ttft_ms": 50.30616200019722,
+          "test_tail": "s/servers/test_basehttp.py\", line 159, in test_no_body_returned_for_head_requests\n    self.assertIs(\nAssertionError: True is not False\n\n----------------------------------------------------------------------\nRan 5 tests in 0.006s\n\nFAILED (failures=1)\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16527",
+      "repo": "django/django",
+      "tokens": 29696,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 184,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 23.244609,
+          "ttft_ms": 194.4400109932758,
+          "test_tail": ".\nSystem check identified no issues (1 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.630s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 962,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8936569999999999,
+          "ttft_ms": 68.59461699991698,
+          "test_tail": ".\nSystem check identified no issues (1 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.557s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 126,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.6968020000000001,
+          "ttft_ms": 55.38224700012506,
+          "test_tail": ".\nSystem check identified no issues (1 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.665s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 230,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.582672,
+          "ttft_ms": 71.40567699980238,
+          "test_tail": ".\nSystem check identified no issues (1 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.573s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16560",
+      "repo": "django/django",
+      "tokens": 27328,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5860,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.784771999999998,
+          "ttft_ms": 57.566602001315914,
+          "test_tail": " from django.db.models.constraints import *  # NOQA\n  File \"constraints.py\", line 107\n    raise TypeError(\n                   ^\nSyntaxError: '(' was never closed\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 12978,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 14.152797,
+          "ttft_ms": 57.34810700232629,
+          "test_tail": "rom django.db.models.constraints import *  # NOQA\n  File \"constraints.py\", line 108\n    super().__init__(\n                    ^\nSyntaxError: '(' was never closed\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5253,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.6428619999999998,
+          "ttft_ms": 55.76536999978998,
+          "test_tail": "rom django.db.models.constraints import *  # NOQA\n  File \"constraints.py\", line 115\n    super().__init__(\n                    ^\nSyntaxError: '(' was never closed\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 13919,
+          "applied": true,
+          "apply_reason": "applied_sr:18",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.5049460000000001,
+          "ttft_ms": 59.48651499966218,
+          "test_tail": "%s%s>\" % (\nTypeError: not all arguments converted during string formatting\n\n----------------------------------------------------------------------\nRan 128 tests in 0.050s\n\nFAILED (errors=3, skipped=54)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16569",
+      "repo": "django/django",
+      "tokens": 24896,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 140,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.919894000000001,
+          "ttft_ms": 61.08150001091417,
+          "test_tail": "......................................................................................................................................................\n----------------------------------------------------------------------\nRan 157 tests in 0.530s\n\nOK\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 258,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 14.224193,
+          "ttft_ms": 59.944913009530865,
+          "test_tail": "......................................................................................................................................................\n----------------------------------------------------------------------\nRan 157 tests in 0.522s\n\nOK\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 220,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.863822,
+          "ttft_ms": 69.42781299994749,
+          "test_tail": "......................................................................................................................................................\n----------------------------------------------------------------------\nRan 157 tests in 0.567s\n\nOK\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 271,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.314182,
+          "ttft_ms": 70.41267400018114,
+          "test_tail": "......................................................................................................................................................\n----------------------------------------------------------------------\nRan 157 tests in 0.523s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16595",
+      "repo": "django/django",
+      "tokens": 25728,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1057,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.963389000000001,
+          "ttft_ms": 54.364934010664,
+          "test_tail": "bench/repos_gpu0_train/django__django/django'\nFound 38 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................\n----------------------------------------------------------------------\nRan 38 tests in 0.014s\n\nOK\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 8002,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 14.433235000000002,
+          "ttft_ms": 75.78540898975916,
+          "test_tail": "bench/repos_gpu0_train/django__django/django'\nFound 38 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................\n----------------------------------------------------------------------\nRan 38 tests in 0.013s\n\nOK\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1003,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 4.87699,
+          "ttft_ms": 47.859430000244174,
+          "test_tail": "bench/repos_gpu0_train/django__django/django'\nFound 38 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................\n----------------------------------------------------------------------\nRan 38 tests in 0.031s\n\nOK\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 8438,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.823859,
+          "ttft_ms": 63.971149000281,
+          "test_tail": "bench/repos_gpu0_train/django__django/django'\nFound 38 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................\n----------------------------------------------------------------------\nRan 38 tests in 0.013s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16612",
+      "repo": "django/django",
+      "tokens": 27456,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5216,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 16.291459,
+          "ttft_ms": 69.4986550079193,
+          "test_tail": ".................................................................sssssssssssssssssssssss\n----------------------------------------------------------------------\nRan 364 tests in 24.931s\n\nOK (skipped=25)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 421,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 14.70454,
+          "ttft_ms": 58.28056900645606,
+          "test_tail": ".................................................................sssssssssssssssssssssss\n----------------------------------------------------------------------\nRan 364 tests in 24.942s\n\nOK (skipped=25)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4331,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.388032,
+          "ttft_ms": 172.42811199957941,
+          "test_tail": ".................................................................sssssssssssssssssssssss\n----------------------------------------------------------------------\nRan 364 tests in 25.007s\n\nOK (skipped=25)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 9646,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.4424730000000001,
+          "ttft_ms": 58.72067200016318,
+          "test_tail": ".................................................................sssssssssssssssssssssss\n----------------------------------------------------------------------\nRan 364 tests in 25.032s\n\nOK (skipped=25)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16631",
+      "repo": "django/django",
+      "tokens": 26944,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1291,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 16.34568,
+          "ttft_ms": 53.690766988438554,
+          "test_tail": "ct at 0x73cc79f3a740> is not an instance of <class 'django.contrib.auth.models.User'>\n\n----------------------------------------------------------------------\nRan 13 tests in 0.029s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 37885,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 14.625332,
+          "ttft_ms": 64.90666999889072,
+          "test_tail": "ct at 0x7603e6c8bac0> is not an instance of <class 'django.contrib.auth.models.User'>\n\n----------------------------------------------------------------------\nRan 13 tests in 0.029s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 34294,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 3.484531,
+          "ttft_ms": 116.24964499969792,
+          "test_tail": "ertionError: 'autczjs44303hb3wcbmwafbhzgkh8mff' == 'autczjs44303hb3wcbmwafbhzgkh8mff'\n\n----------------------------------------------------------------------\nRan 13 tests in 0.029s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 34639,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.881656,
+          "ttft_ms": 75.31565299996146,
+          "test_tail": "ertionError: 'lb1fxc5nzbr9d92xf82zaelfjxyu9j2z' == 'lb1fxc5nzbr9d92xf82zaelfjxyu9j2z'\n\n----------------------------------------------------------------------\nRan 13 tests in 0.029s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16642",
+      "repo": "django/django",
+      "tokens": 20544,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10813,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 16.273673,
+          "ttft_ms": 46.61503399256617,
+          "test_tail": "mimetype)\nAssertionError: 'application/octet-stream' != 'application/x-compress'\n- application/octet-stream\n+ application/x-compress\n\n\n----------------------------------------------------------------------\nRan 22 tests in 0.008s\n\nFAILED (failures=2)\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 33903,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 14.678652,
+          "ttft_ms": 47.506165006780066,
+          "test_tail": "mimetype)\nAssertionError: 'application/octet-stream' != 'application/x-compress'\n- application/octet-stream\n+ application/x-compress\n\n\n----------------------------------------------------------------------\nRan 22 tests in 0.009s\n\nFAILED (failures=2)\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 27666,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.070931,
+          "ttft_ms": 76.98020799989536,
+          "test_tail": " 'application/x-tar' != 'application/x-brotli'\n- application/x-tar\n?                ^^\n+ application/x-brotli\n?               +++ ^^\n\n\n----------------------------------------------------------------------\nRan 22 tests in 0.009s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 21652,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.3837949999999999,
+          "ttft_ms": 39.043799999944895,
+          "test_tail": " mimetype)\nAssertionError: 'application/br' != 'application/x-brotli'\n- application/br\n+ application/x-brotli\n?             ++  ++++\n\n\n----------------------------------------------------------------------\nRan 22 tests in 0.009s\n\nFAILED (failures=1)\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16661",
+      "repo": "django/django",
+      "tokens": 30336,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23650,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 65.48360100000001,
+          "ttft_ms": 44.96210800425615,
+          "test_tail": "sues (0 silenced).\n\nCreating test database for alias 'default'...\n.....................................\n----------------------------------------------------------------------\nRan 37 tests in 0.054s\n\nOK\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 19522,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.205928,
+          "ttft_ms": 55.6400269997539,
+          "test_tail": "t_lookup_allowed_foreign_primary\n    self.assertIs(\nAssertionError: False is not True\n\n----------------------------------------------------------------------\nRan 37 tests in 0.055s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 34228,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.617865,
+          "ttft_ms": 62.94585800014829,
+          "test_tail": "t_lookup_allowed_foreign_primary\n    self.assertIs(\nAssertionError: False is not True\n\n----------------------------------------------------------------------\nRan 37 tests in 0.057s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 21703,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.767739,
+          "ttft_ms": 62.9175059998488,
+          "test_tail": "field.parent_link\nAttributeError: 'OneToOneField' object has no attribute 'parent_link'\n\n----------------------------------------------------------------------\nRan 37 tests in 0.055s\n\nFAILED (errors=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16662",
+      "repo": "django/django",
+      "tokens": 31936,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 644,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 49.066364,
+          "ttft_ms": 398.791176994564,
+          "test_tail": "u0_train/django__django/django'\nFound 52 test(s).\nSystem check identified no issues (0 silenced).\n\n....................................................\n----------------------------------------------------------------------\nRan 52 tests in 0.018s\n\nOK\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1721,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.257946,
+          "ttft_ms": 217.4579210113734,
+          "test_tail": "u0_train/django__django/django'\nFound 52 test(s).\nSystem check identified no issues (0 silenced).\n\n....................................................\n----------------------------------------------------------------------\nRan 52 tests in 0.014s\n\nOK\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 948,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.663022,
+          "ttft_ms": 57.35447200004273,
+          "test_tail": "u0_train/django__django/django'\nFound 52 test(s).\nSystem check identified no issues (0 silenced).\n\n....................................................\n----------------------------------------------------------------------\nRan 52 tests in 0.032s\n\nOK\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5894,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.352068,
+          "ttft_ms": 308.1264480001664,
+          "test_tail": "u0_train/django__django/django'\nFound 52 test(s).\nSystem check identified no issues (0 silenced).\n\n....................................................\n----------------------------------------------------------------------\nRan 52 tests in 0.014s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16667",
+      "repo": "django/django",
+      "tokens": 24960,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1010,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.178001,
+          "ttft_ms": 204.63308499893174,
+          "test_tail": "t_value_from_datadict\n    self.assertEqual(\nAssertionError: '9223372036854775808-12-1' != '0-0-0'\n- 9223372036854775808-12-1\n+ 0-0-0\n\n\n----------------------------------------------------------------------\nRan 26 tests in 0.120s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 859,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.183436,
+          "ttft_ms": 76.93478500004858,
+          "test_tail": "t_value_from_datadict\n    self.assertEqual(\nAssertionError: '9223372036854775808-12-1' != '0-0-0'\n- 9223372036854775808-12-1\n+ 0-0-0\n\n\n----------------------------------------------------------------------\nRan 26 tests in 0.118s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 615,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.485768,
+          "ttft_ms": 70.61139200004618,
+          "test_tail": "t_value_from_datadict\n    self.assertEqual(\nAssertionError: '9223372036854775808-12-1' != '0-0-0'\n- 9223372036854775808-12-1\n+ 0-0-0\n\n\n----------------------------------------------------------------------\nRan 26 tests in 0.131s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4780,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.441632,
+          "ttft_ms": 57.695011000305385,
+          "test_tail": "t_value_from_datadict\n    self.assertEqual(\nAssertionError: '9223372036854775808-12-1' != '0-0-0'\n- 9223372036854775808-12-1\n+ 0-0-0\n\n\n----------------------------------------------------------------------\nRan 26 tests in 0.122s\n\nFAILED (failures=1)\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16819",
+      "repo": "django/django",
+      "tokens": 25728,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 8743,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 33.250485000000005,
+          "ttft_ms": 109.56420199363492,
+          "test_tail": "ench/repos_gpu0_train/django__django/django'\nFound 39 test(s).\nSystem check identified no issues (0 silenced).\n\n.......................................\n----------------------------------------------------------------------\nRan 39 tests in 0.015s\n\nOK\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 18450,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.28721,
+          "ttft_ms": 46.15937500784639,
+          "test_tail": "eight_pink'),\\n\"\n+  ')',\n+  'migrations.RemoveIndex(\\n'\n+  \"    model_name='Pony',\\n\"\n+  \"    name='idx_pony_weight_pink',\\n\"\n+  ')']\n\n----------------------------------------------------------------------\nRan 39 tests in 0.014s\n\nFAILED (failures=1)\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5354,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.555302,
+          "ttft_ms": 41.34052899962626,
+          "test_tail": "ench/repos_gpu0_train/django__django/django'\nFound 39 test(s).\nSystem check identified no issues (0 silenced).\n\n.......................................\n----------------------------------------------------------------------\nRan 39 tests in 0.015s\n\nOK\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 15645,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.2316479999999999,
+          "ttft_ms": 416.8579709998994,
+          "test_tail": "ench/repos_gpu0_train/django__django/django'\nFound 39 test(s).\nSystem check identified no issues (0 silenced).\n\n.......................................\n----------------------------------------------------------------------\nRan 39 tests in 0.013s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16877",
+      "repo": "django/django",
+      "tokens": 28864,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 956,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 17.043912000000002,
+          "ttft_ms": 341.22189099434763,
+          "test_tail": "tput, \"x&amp;y, &lt;p&gt; -- x&y, <p>\")\nAssertionError: 'x&amp;y, &lt;p&gt; -- x&amp;y, &lt;p&gt;' != 'x&amp;y, &lt;p&gt; -- x&y, <p>'\n\n----------------------------------------------------------------------\nRan 4 tests in 0.007s\n\nFAILED (failures=2)\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 499,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.510783,
+          "ttft_ms": 57.97050600813236,
+          "test_tail": "tput, \"x&amp;y, &lt;p&gt; -- x&y, <p>\")\nAssertionError: 'x&amp;y, &lt;p&gt; -- x&amp;y, &lt;p&gt;' != 'x&amp;y, &lt;p&gt; -- x&y, <p>'\n\n----------------------------------------------------------------------\nRan 4 tests in 0.005s\n\nFAILED (failures=2)\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1700,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.56058,
+          "ttft_ms": 183.7214590000258,
+          "test_tail": "tput, \"x&amp;y, &lt;p&gt; -- x&y, <p>\")\nAssertionError: 'x&amp;y, &lt;p&gt; -- x&amp;y, &lt;p&gt;' != 'x&amp;y, &lt;p&gt; -- x&y, <p>'\n\n----------------------------------------------------------------------\nRan 4 tests in 0.006s\n\nFAILED (failures=2)\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 788,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.369635,
+          "ttft_ms": 171.9379200003459,
+          "test_tail": "tput, \"x&amp;y, &lt;p&gt; -- x&y, <p>\")\nAssertionError: 'x&amp;y, &lt;p&gt; -- x&amp;y, &lt;p&gt;' != 'x&amp;y, &lt;p&gt; -- x&y, <p>'\n\n----------------------------------------------------------------------\nRan 4 tests in 0.004s\n\nFAILED (failures=2)\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16899",
+      "repo": "django/django",
+      "tokens": 25664,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1672,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.40001,
+          "ttft_ms": 256.33834800100885,
+          "test_tail": "ng. Set self.maxDiff to None to see it.\n\n----------------------------------------------------------------------\nRan 56 tests in 0.050s\n\nFAILED (failures=2)\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 722,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 15.575439999999999,
+          "ttft_ms": 62.42702800955158,
+          "test_tail": "ng. Set self.maxDiff to None to see it.\n\n----------------------------------------------------------------------\nRan 56 tests in 0.031s\n\nFAILED (failures=2)\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 7952,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.526328,
+          "ttft_ms": 166.12056699977984,
+          "test_tail": "ng. Set self.maxDiff to None to see it.\n\n----------------------------------------------------------------------\nRan 56 tests in 0.036s\n\nFAILED (failures=2)\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1428,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.4309859999999999,
+          "ttft_ms": 209.85254600009284,
+          "test_tail": "\n........................................................\n----------------------------------------------------------------------\nRan 56 tests in 0.029s\n\nOK\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "psf__requests-5414",
+      "repo": "psf/requests",
+      "tokens": 33792,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 21779,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.866128,
+          "ttft_ms": 53.2352230000015,
+          "test_tail": ".                                                                        [100%]\n1 passed in 0.05s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 8963,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.652627,
+          "ttft_ms": 62.82610900007057,
+          "test_tail": ".                                                                        [100%]\n1 passed in 0.05s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4689,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.8028110000000002,
+          "ttft_ms": 109.05155000000377,
+          "test_tail": ".                                                                        [100%]\n1 passed in 0.05s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4154,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.6851850000000002,
+          "ttft_ms": 57.16868499985139,
+          "test_tail": ".                                                                        [100%]\n1 passed in 0.05s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "psf__requests-6028",
+      "repo": "psf/requests",
+      "tokens": 35136,
+      "arms": {
+        "h20_s101": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.5836240000000001,
+          "ttft_ms": 95.93058399991605,
+          "test_tail": "nit__.py:133: in <module>\n    from . import utils\nE     File \"utils.py\", line 999\nE       return auth\nE       ^^^^^^\nE   SyntaxError: expected 'except' or 'finally' block\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 35655,
+          "applied": false,
+          "apply_reason": "search_mismatch:requests/utils.py",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.195687,
+          "ttft_ms": 76.6979560000891,
+          "test_tail": ""
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 45106,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.833918,
+          "ttft_ms": 57.47546300017348,
+          "test_tail": "end_scheme_if_needed[http://user:pass@example.com/path?query-http://user:pass@example.com/path?query]\nFAILED tests/test_utils.py::test_prepend_scheme_if_needed[http://user@example.com/path?query-http://user@example.com/path?query]\n2 failed in 0.08s\n\n"
+        },
+        "h20_s404": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.439309,
+          "ttft_ms": 59.97563500022807,
+          "test_tail": ""
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-19495",
+      "repo": "sympy/sympy",
+      "tokens": 30592,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 12661,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.669703,
+          "ttft_ms": 2352.932620000047,
+          "test_tail": "h/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 8 deselected, 18 warnings in 0.14s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 6417,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.6652850000000001,
+          "ttft_ms": 5356.369933999986,
+          "test_tail": "h/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 8 deselected, 17 warnings in 0.14s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3827,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.527325,
+          "ttft_ms": 431.18533000000525,
+          "test_tail": "h/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 8 deselected, 17 warnings in 0.21s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3378,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8703730000000001,
+          "ttft_ms": 71.91510599994899,
+          "test_tail": "h/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 8 deselected, 16 warnings in 0.14s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-19637",
+      "repo": "sympy/sympy",
+      "tokens": 32128,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1677,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.7119049999999998,
+          "ttft_ms": 51.24125699990145,
+          "test_tail": "/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 49 deselected, 12 warnings in 0.24s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 352,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.805575,
+          "ttft_ms": 1546.9871889999922,
+          "test_tail": "/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 49 deselected, 11 warnings in 0.21s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3410,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 5.512949,
+          "ttft_ms": 250.7682229997954,
+          "test_tail": "/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 49 deselected, 12 warnings in 0.22s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1814,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.955761,
+          "ttft_ms": 27888.88475800002,
+          "test_tail": "/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 49 deselected, 12 warnings in 0.21s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-19783",
+      "repo": "sympy/sympy",
+      "tokens": 32512,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 25471,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.0075539999999998,
+          "ttft_ms": 63.19376600004034,
+          "test_tail": "h/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 12 deselected, 7 warnings in 0.37s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 24623,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.023588,
+          "ttft_ms": 56.66504200007694,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 12 deselected, 6 warnings in 0.32s\n\n"
+        },
+        "h20_s303": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.563931,
+          "ttft_ms": 539.4981009999924,
+          "test_tail": ""
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 58649,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.950122,
+          "ttft_ms": 56.40622200002099,
+          "test_tail": "                               \n=========================== short test summary info ============================\nFAILED sympy/physics/quantum/tests/test_operator.py::test_identity - assert (...\n1 failed, 1 passed, 12 deselected, 6 warnings in 0.46s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-19954",
+      "repo": "sympy/sympy",
+      "tokens": 47808,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5180,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.263656,
+          "ttft_ms": 46.356103000107396,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 60 deselected, 6 warnings in 0.86s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1119,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.295704,
+          "ttft_ms": 42.28189199989174,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 60 deselected, 6 warnings in 0.91s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5938,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.8076189999999999,
+          "ttft_ms": 173.18417000001318,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 60 deselected, 6 warnings in 0.91s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3177,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.232712,
+          "ttft_ms": 41.604895999967084,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 60 deselected, 6 warnings in 0.82s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-20154",
+      "repo": "sympy/sympy",
+      "tokens": 35136,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 8296,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.046402,
+          "ttft_ms": 48.965597999995225,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 41 deselected, 6 warnings in 0.18s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5847,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.086422,
+          "ttft_ms": 46.24661000002561,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 41 deselected, 6 warnings in 0.15s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-20428",
+      "repo": "sympy/sympy",
+      "tokens": 33216,
+      "arms": {
+        "h20_s101": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.98484,
+          "ttft_ms": 317.52234800001133,
+          "test_tail": ""
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 50238,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.988996,
+          "ttft_ms": 114.74830899987865,
+          "test_tail": "OMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/polys/tests/test_polytools.py::test_issue_20427 - AssertionError...\n1 failed, 155 deselected, 142 warnings in 0.44s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 58445,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.492393,
+          "ttft_ms": 90.92003400002113,
+          "test_tail": "OMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/polys/tests/test_polytools.py::test_issue_20427 - AssertionError...\n1 failed, 155 deselected, 142 warnings in 0.46s\n\n"
+        },
+        "h20_s404": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.181576,
+          "ttft_ms": 113.13640600002373,
+          "test_tail": ""
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-20438",
+      "repo": "sympy/sympy",
+      "tokens": 30720,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 17503,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.887184,
+          "ttft_ms": 71.78070500003741,
+          "test_tail": "est summary info ============================\nFAILED sympy/sets/tests/test_sets.py::test_Eq - assert Eq(ProductSet(FiniteSe...\nFAILED sympy/sets/tests/test_sets.py::test_issue_19378 - assert None is True\n2 failed, 98 deselected, 6 warnings in 0.34s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 5111,
+          "applied": false,
+          "apply_reason": "search_mismatch:sympy/core/relational.py",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.91135,
+          "ttft_ms": 59.04519400019126,
+          "test_tail": ""
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 27952,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.88722,
+          "ttft_ms": 68.3407749999958,
+          "test_tail": "est summary info ============================\nFAILED sympy/sets/tests/test_sets.py::test_Eq - assert Eq(ProductSet(FiniteSe...\nFAILED sympy/sets/tests/test_sets.py::test_issue_19378 - assert None is True\n2 failed, 98 deselected, 6 warnings in 0.34s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 32249,
+          "applied": true,
+          "apply_reason": "applied_sr:5",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.921617,
+          "ttft_ms": 65.1448250000044,
+          "test_tail": "summary info ============================\nFAILED sympy/sets/tests/test_sets.py::test_Eq - assert Eq(ProductSet(FiniteSe...\nFAILED sympy/sets/tests/test_sets.py::test_issue_19378 - AttributeError: 'Com...\n2 failed, 98 deselected, 6 warnings in 0.38s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-20590",
+      "repo": "sympy/sympy",
+      "tokens": 30848,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 50809,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.889919,
+          "ttft_ms": 56.587577000073,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 22 deselected, 6 warnings in 0.14s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 30440,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9488059999999999,
+          "ttft_ms": 58.364156999914485,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 22 deselected, 6 warnings in 0.14s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 8859,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.889643,
+          "ttft_ms": 221.9535179999923,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 22 deselected, 6 warnings in 0.15s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 40906,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.956059,
+          "ttft_ms": 55.263535999984015,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 22 deselected, 6 warnings in 0.14s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-20801",
+      "repo": "sympy/sympy",
+      "tokens": 32256,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 11314,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9608140000000001,
+          "ttft_ms": 6773.374822000051,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 99 deselected, 8 warnings in 0.17s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 9957,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.942276,
+          "ttft_ms": 4759.404906999862,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 99 deselected, 8 warnings in 0.17s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-20916",
+      "repo": "sympy/sympy",
+      "tokens": 35264,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10525,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.0494670000000001,
+          "ttft_ms": 3209.272503000193,
+          "test_tail": "T* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/printing/tests/test_conventions.py::test_super_sub - AssertionEr...\n1 failed, 2 deselected, 6 warnings in 0.21s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23298,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.987073,
+          "ttft_ms": 1844.6276520000993,
+          "test_tail": "T* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/printing/tests/test_conventions.py::test_super_sub - AssertionEr...\n1 failed, 2 deselected, 6 warnings in 0.18s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 10484,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.957746,
+          "ttft_ms": 2045.9835940000062,
+          "test_tail": "T* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/printing/tests/test_conventions.py::test_super_sub - AssertionEr...\n1 failed, 2 deselected, 6 warnings in 0.20s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 24953,
+          "applied": true,
+          "apply_reason": "applied_sr:3",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.998112,
+          "ttft_ms": 260.179020999999,
+          "test_tail": "T* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/printing/tests/test_conventions.py::test_super_sub - AssertionEr...\n1 failed, 2 deselected, 6 warnings in 0.18s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-21379",
+      "repo": "sympy/sympy",
+      "tokens": 30208,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 60154,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.846366,
+          "ttft_ms": 87.00090399997862,
+          "test_tail": "                             \n=========================== short test summary info ============================\nFAILED sympy/core/tests/test_arit.py::test_Mod - sympy.polys.polyerrors.Polyn...\n1 failed, 4 passed, 90 deselected, 160 warnings in 1.48s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 18760,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.945951,
+          "ttft_ms": 63.060737000114386,
+          "test_tail": "                             \n=========================== short test summary info ============================\nFAILED sympy/core/tests/test_arit.py::test_Mod - sympy.polys.polyerrors.Polyn...\n1 failed, 4 passed, 90 deselected, 157 warnings in 1.47s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 37384,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.87246,
+          "ttft_ms": 144.35699300000238,
+          "test_tail": "                             \n=========================== short test summary info ============================\nFAILED sympy/core/tests/test_arit.py::test_Mod - sympy.polys.polyerrors.Polyn...\n1 failed, 4 passed, 90 deselected, 160 warnings in 1.49s\n\n"
+        },
+        "h20_s404": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8675269999999999,
+          "ttft_ms": 59.1501620000372,
+          "test_tail": ""
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-21596",
+      "repo": "sympy/sympy",
+      "tokens": 20736,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 50880,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.4435749999999998,
+          "ttft_ms": 130.16199000003326,
+          "test_tail": "* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/sets/tests/test_fancysets.py::test_imageset_intersect_real - ass...\n1 failed, 48 deselected, 6 warnings in 0.29s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23166,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.772874,
+          "ttft_ms": 63.051362999885896,
+          "test_tail": "* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/sets/tests/test_fancysets.py::test_imageset_intersect_real - ass...\n1 failed, 48 deselected, 6 warnings in 0.25s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 53442,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.715564,
+          "ttft_ms": 65.77070899999171,
+          "test_tail": "* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/sets/tests/test_fancysets.py::test_imageset_intersect_real - ass...\n1 failed, 48 deselected, 6 warnings in 0.30s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 61421,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.7072470000000001,
+          "ttft_ms": 64.00655099992036,
+          "test_tail": "* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/sets/tests/test_fancysets.py::test_imageset_intersect_real - ass...\n1 failed, 48 deselected, 6 warnings in 0.28s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-21612",
+      "repo": "sympy/sympy",
+      "tokens": 30592,
+      "arms": {
+        "h20_s101": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.683172,
+          "ttft_ms": 1283.765418999792,
+          "test_tail": ""
+        },
+        "h20_s202": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9627070000000001,
+          "ttft_ms": 593.0198799999289,
+          "test_tail": ""
+        },
+        "h20_s303": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9670380000000001,
+          "ttft_ms": 199.78607000001603,
+          "test_tail": ""
+        },
+        "h20_s404": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8832300000000001,
+          "ttft_ms": 313.2931269999517,
+          "test_tail": ""
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-21847",
+      "repo": "sympy/sympy",
+      "tokens": 46976,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 4197,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.1466619999999998,
+          "ttft_ms": 174.06958000015038,
+          "test_tail": "packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n11 passed, 7 warnings in 0.22s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1371,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.2955340000000002,
+          "ttft_ms": 56.46028599994679,
+          "test_tail": "*NOT* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/polys/tests/test_monomials.py::test_monomials - assert {k**2, j*...\n1 failed, 10 passed, 6 warnings in 0.26s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1985,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.208529,
+          "ttft_ms": 65.73036800000409,
+          "test_tail": "math/rational.py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n11 passed, 5 warnings in 0.22s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2271,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.2471349999999999,
+          "ttft_ms": 57.745971000031204,
+          "test_tail": "packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n11 passed, 7 warnings in 0.21s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-21930",
+      "repo": "sympy/sympy",
+      "tokens": 32448,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 954,
+          "applied": true,
+          "apply_reason": "applied_sr:4",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.966412,
+          "ttft_ms": 56.26703899997665,
+          "test_tail": "est_commutation - AssertionE...\nFAILED sympy/physics/tests/test_secondquant.py::test_Tensors - AssertionError...\nFAILED sympy/physics/tests/test_secondquant.py::test_issue_19661 - AssertionE...\n3 failed, 4 passed, 46 deselected, 5 warnings in 0.47s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1956,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9900180000000001,
+          "ttft_ms": 964.4818570000098,
+          "test_tail": "                               \n=========================== short test summary info ============================\nFAILED sympy/physics/tests/test_secondquant.py::test_Tensors - AssertionError...\n1 failed, 6 passed, 46 deselected, 6 warnings in 0.39s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 11159,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.845213,
+          "ttft_ms": 285.3591809999898,
+          "test_tail": "                               \n=========================== short test summary info ============================\nFAILED sympy/physics/tests/test_secondquant.py::test_Tensors - AssertionError...\n1 failed, 6 passed, 46 deselected, 7 warnings in 0.43s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3547,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.166833,
+          "ttft_ms": 145.09271300005366,
+          "test_tail": "                               \n=========================== short test summary info ============================\nFAILED sympy/physics/tests/test_secondquant.py::test_Tensors - AssertionError...\n1 failed, 6 passed, 46 deselected, 6 warnings in 0.40s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-22080",
+      "repo": "sympy/sympy",
+      "tokens": 35904,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 47745,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.06496,
+          "ttft_ms": 47.65382099992621,
+          "test_tail": "create_expand_pow_optimization\nFAILED sympy/printing/tests/test_pycode.py::test_PythonCodePrinter - Assertio...\nFAILED sympy/utilities/tests/test_lambdify.py::test_empty_modules - assert 4 ...\n3 failed, 1 passed, 147 deselected, 6 warnings in 0.47s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 42879,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.030218,
+          "ttft_ms": 313.8581350001459,
+          "test_tail": "create_expand_pow_optimization\nFAILED sympy/printing/tests/test_pycode.py::test_PythonCodePrinter - Assertio...\nFAILED sympy/utilities/tests/test_lambdify.py::test_empty_modules - assert 4 ...\n3 failed, 1 passed, 147 deselected, 6 warnings in 0.40s\n\n"
+        },
+        "h20_s303": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.648262,
+          "ttft_ms": 87.4325999999428,
+          "test_tail": ""
+        },
+        "h20_s404": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.397337,
+          "ttft_ms": 59.55845300002238,
+          "test_tail": ""
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-22456",
+      "repo": "sympy/sympy",
+      "tokens": 31040,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 36930,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.912001,
+          "ttft_ms": 57.04978000005667,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 30 deselected, 4 warnings in 0.20s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 28757,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9670030000000001,
+          "ttft_ms": 430.0525359999483,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 30 deselected, 4 warnings in 0.14s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 13658,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8259139999999999,
+          "ttft_ms": 127.83953699999984,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 30 deselected, 4 warnings in 0.20s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 43714,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.905682,
+          "ttft_ms": 61.717106999822136,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 30 deselected, 4 warnings in 0.14s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-22714",
+      "repo": "sympy/sympy",
+      "tokens": 36416,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 27754,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.092271,
+          "ttft_ms": 48.49210099996526,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 12 deselected, 4 warnings in 0.12s\n\n"
+        },
+        "h20_s202": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.015155,
+          "ttft_ms": 59.45209799983786,
+          "test_tail": ""
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 19941,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.058735,
+          "ttft_ms": 47.57916899995962,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 12 deselected, 4 warnings in 0.10s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 26000,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.422614,
+          "ttft_ms": 71.31482999989203,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 12 deselected, 4 warnings in 0.10s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-22914",
+      "repo": "sympy/sympy",
+      "tokens": 30528,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 675,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9342349999999999,
+          "ttft_ms": 69.73243899994941,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 19 deselected, 4 warnings in 0.32s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 966,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8974989999999999,
+          "ttft_ms": 56.095218000109526,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 19 deselected, 4 warnings in 0.18s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-23262",
+      "repo": "sympy/sympy",
+      "tokens": 38464,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1114,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.115666,
+          "ttft_ms": 65.33807599998909,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 116 deselected, 4 warnings in 0.31s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 524,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.1193,
+          "ttft_ms": 65.01589300000887,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 116 deselected, 4 warnings in 0.14s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1074,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.114735,
+          "ttft_ms": 61.018110000077286,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 116 deselected, 4 warnings in 0.15s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1620,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.1098670000000002,
+          "ttft_ms": 55.62707700005376,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 116 deselected, 4 warnings in 0.14s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-23413",
+      "repo": "sympy/sympy",
+      "tokens": 39744,
+      "arms": {
+        "h20_s101": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": false,
+          "apply_reason": "empty_output",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.102056,
+          "ttft_ms": 45.2271850000443,
+          "test_tail": ""
+        },
+        "h20_s202": {
+          "closed": false,
+          "cutoff": true,
+          "gen_tokens": 65536,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.5115370000000001,
+          "ttft_ms": 55.12154799998825,
+          "test_tail": "\"normalforms.py\", line 224\nE       for j in range(k - 1, -1, -1):\nE       ^^^\nE   IndentationError: expected an indented block after 'if' statement on line 219\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 57247,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.065211,
+          "ttft_ms": 70.31212000003961,
+          "test_tail": ".py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 4 deselected, 4 warnings in 0.18s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 58404,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.134814,
+          "ttft_ms": 68.37285799997517,
+          "test_tail": ".py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 4 deselected, 4 warnings in 0.16s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-23534",
+      "repo": "sympy/sympy",
+      "tokens": 32448,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 710,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9869029999999999,
+          "ttft_ms": 46.58515300002364,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 11 deselected, 4 warnings in 0.16s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1096,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.966933,
+          "ttft_ms": 54.59047599993028,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 11 deselected, 4 warnings in 0.15s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 298,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.932723,
+          "ttft_ms": 133.56382699998903,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 11 deselected, 4 warnings in 0.16s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 605,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.914656,
+          "ttft_ms": 84.30197200004841,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 11 deselected, 4 warnings in 0.15s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-23824",
+      "repo": "sympy/sympy",
+      "tokens": 28288,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 495,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.355434,
+          "ttft_ms": 140.40786500004288,
+          "test_tail": ".py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 3 deselected, 4 warnings in 0.36s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 411,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.905322,
+          "ttft_ms": 76.43310399998882,
+          "test_tail": ".py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 3 deselected, 4 warnings in 0.27s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-23950",
+      "repo": "sympy/sympy",
+      "tokens": 17280,
+      "arms": {
+        "h20_s101": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 32068,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.862789,
+          "ttft_ms": 225.00173399998857,
+          "test_tail": ".py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 5 deselected, 4 warnings in 0.12s\n\n"
+        },
+        "h20_s202": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 28414,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.667125,
+          "ttft_ms": 54.77653299999474,
+          "test_tail": "O *NOT* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/sets/tests/test_contains.py::test_as_set - NotImplementedError\n1 failed, 5 deselected, 4 warnings in 0.17s\n\n"
+        },
+        "h20_s303": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 32780,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.667387,
+          "ttft_ms": 253.5199509999302,
+          "test_tail": "O *NOT* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/sets/tests/test_contains.py::test_as_set - NotImplementedError\n1 failed, 5 deselected, 4 warnings in 0.24s\n\n"
+        },
+        "h20_s404": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 50508,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.640597,
+          "ttft_ms": 191.54402399999526,
+          "test_tail": "T* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/sets/tests/test_contains.py::test_as_set - NotImplementedError: ...\n1 failed, 5 deselected, 4 warnings in 0.17s\n\n"
+        }
+      }
+    }
+  ]
+}

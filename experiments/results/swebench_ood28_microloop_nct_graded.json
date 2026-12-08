@@ -1,0 +1,582 @@
+{
+  "summary": {
+    "ood28_microloop_nct": {
+      "n": 28,
+      "passed": 16,
+      "applied": 28,
+      "closed": 28,
+      "cutoffs": 0,
+      "mean_gen": 23632.535714285714,
+      "max_gen": 64870,
+      "mean_tokens": 30402.285714285714,
+      "mean_nll": 0.0,
+      "mean_kl": 0.0,
+      "asm_ms": 1.6610302857142858,
+      "ttft_ms": 105.73892992852052,
+      "asm_eff_tps": 18303269.949838363,
+      "e2e_eff_tps": 283075.39084410376
+    }
+  },
+  "details": [
+    {
+      "task_id": "django__django-16032",
+      "repo": "django/django",
+      "tokens": 27008,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 58008,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.921315,
+          "ttft_ms": 147.43989699945814,
+          "test_tail": "django.db.utils.OperationalError: sub-select returns 10 columns - expected 1\n\n----------------------------------------------------------------------\nRan 82 tests in 0.079s\n\nFAILED (errors=2, skipped=3)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15987",
+      "repo": "django/django",
+      "tokens": 25856,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 2555,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.7745300000000002,
+          "ttft_ms": 173.07177599923307,
+          "test_tail": "...................................s.........\n----------------------------------------------------------------------\nRan 58 tests in 0.186s\n\nOK (skipped=1)\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15973",
+      "repo": "django/django",
+      "tokens": 22464,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 44451,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.016147,
+          "ttft_ms": 73.02278299994214,
+          "test_tail": "......................................................................................................\n----------------------------------------------------------------------\nRan 165 tests in 0.086s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15957",
+      "repo": "django/django",
+      "tokens": 26752,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 19224,
+          "applied": true,
+          "apply_reason": "applied_sr:5",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.54535,
+          "ttft_ms": 107.69640099988464,
+          "test_tail": "lter a query once a slice has been taken.\n\n----------------------------------------------------------------------\nRan 93 tests in 0.244s\n\nFAILED (errors=4)\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15930",
+      "repo": "django/django",
+      "tokens": 25600,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 58254,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.816298,
+          "ttft_ms": 257.5977229998898,
+          "test_tail": ".\n.....................................................................s...................\n----------------------------------------------------------------------\nRan 89 tests in 0.099s\n\nOK (skipped=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15916",
+      "repo": "django/django",
+      "tokens": 26112,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1909,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.839784,
+          "ttft_ms": 70.47649100059061,
+          "test_tail": "ango.forms.widgets.TextInput'> != <class 'django.forms.widgets.Textarea'>\n\n----------------------------------------------------------------------\nRan 152 tests in 0.268s\n\nFAILED (failures=1, skipped=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15863",
+      "repo": "django/django",
+      "tokens": 28800,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 22072,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.8688279999999999,
+          "ttft_ms": 56.683738000174344,
+          "test_tail": "weights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 10 test(s).\nSystem check identified no issues (0 silenced).\n\n..........\n----------------------------------------------------------------------\nRan 10 tests in 0.008s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15851",
+      "repo": "django/django",
+      "tokens": 18752,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 228,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.6427400000000001,
+          "ttft_ms": 254.89594000009674,
+          "test_tail": "atasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 10 test(s).\nSystem check identified no issues (0 silenced).\n\n........s.\n----------------------------------------------------------------------\nRan 10 tests in 0.028s\n\nOK (skipped=1)\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15814",
+      "repo": "django/django",
+      "tokens": 25024,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 35791,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.836889,
+          "ttft_ms": 60.91664899940952,
+          "test_tail": "d no issues (0 silenced).\n\nCreating test database for alias 'default'...\n..............................\n----------------------------------------------------------------------\nRan 30 tests in 0.093s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15741",
+      "repo": "django/django",
+      "tokens": 29568,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 9734,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.860345,
+          "ttft_ms": 56.48881799970695,
+          "test_tail": "......................................................................................................\n----------------------------------------------------------------------\nRan 106 tests in 0.511s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15732",
+      "repo": "django/django",
+      "tokens": 25152,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 13700,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.7718119999999999,
+          "ttft_ms": 44.426739000300586,
+          "test_tail": "ts for test_rutouf_pony(name)\n\n----------------------------------------------------------------------\nRan 132 tests in 1.152s\n\nFAILED (errors=1, skipped=1)\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15731",
+      "repo": "django/django",
+      "tokens": 29440,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 867,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.867645,
+          "ttft_ms": 56.93566500031011,
+          "test_tail": "tabase for alias 'default'...\n....................................s....................s...\n----------------------------------------------------------------------\nRan 61 tests in 0.053s\n\nOK (skipped=2)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15695",
+      "repo": "django/django",
+      "tokens": 25536,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 34665,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.5644690000000003,
+          "ttft_ms": 53.94072400031291,
+          "test_tail": "w_pony_test_idx on model Pony\n\n----------------------------------------------------------------------\nRan 130 tests in 1.127s\n\nFAILED (errors=1, skipped=1)\nDestroying test database for alias 'default'...\nDestroying test database for alias 'other'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15572",
+      "repo": "django/django",
+      "tokens": 28736,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3055,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.952833,
+          "ttft_ms": 171.19286999968608,
+          "test_tail": "eights/ai/datasets/kv_code_bench/repos_gpu0_train/django__django/django'\nFound 11 test(s).\nSystem check identified no issues (0 silenced).\n\n...........\n----------------------------------------------------------------------\nRan 11 tests in 0.014s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15569",
+      "repo": "django/django",
+      "tokens": 31488,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 450,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.8126259999999998,
+          "ttft_ms": 90.6228399999236,
+          "test_tail": "...s.....................s..s....s...s.....................s.............s......s...s...s\n----------------------------------------------------------------------\nRan 290 tests in 1.383s\n\nOK (skipped=40)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-15563",
+      "repo": "django/django",
+      "tokens": 25472,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23582,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 3.0753820000000003,
+          "ttft_ms": 126.71497500014084,
+          "test_tail": "params)\ndjango.db.utils.OperationalError: no such column: headline\n\n----------------------------------------------------------------------\nRan 32 tests in 0.049s\n\nFAILED (errors=3, expected failures=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-19346",
+      "repo": "sympy/sympy",
+      "tokens": 32384,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 13770,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.946153,
+          "ttft_ms": 45.64489699987462,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 43 deselected, 6 warnings in 0.20s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-19040",
+      "repo": "sympy/sympy",
+      "tokens": 41920,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 60398,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.125911,
+          "ttft_ms": 61.51032500019937,
+          "test_tail": " COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/polys/tests/test_polytools.py::test_issue_5786 - assert x - I*y ...\n1 failed, 149 deselected, 6 warnings in 2.37s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-18763",
+      "repo": "sympy/sympy",
+      "tokens": 39872,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1953,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.745506,
+          "ttft_ms": 44.93114200067794,
+          "test_tail": " COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/printing/tests/test_latex.py::test_latex_subs - AssertionError: ...\n1 failed, 146 deselected, 6 warnings in 0.54s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-18698",
+      "repo": "sympy/sympy",
+      "tokens": 54464,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 64870,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.966419,
+          "ttft_ms": 39.774422999471426,
+          "test_tail": " COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/polys/tests/test_polytools.py::test_factor_terms - assert (1, [(...\n1 failed, 149 deselected, 6 warnings in 2.27s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-18211",
+      "repo": "sympy/sympy",
+      "tokens": 33856,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23011,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.977149,
+          "ttft_ms": 46.4414369998849,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 57 deselected, 6 warnings in 0.55s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-18199",
+      "repo": "sympy/sympy",
+      "tokens": 36224,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 19253,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.814649,
+          "ttft_ms": 56.04257199956919,
+          "test_tail": "                             \n=========================== short test summary info ============================\nFAILED sympy/solvers/tests/test_solveset.py::test_solve_modular - assert Cond...\n1 failed, 130 deselected, 1 xfailed, 7 warnings in 0.72s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-17655",
+      "repo": "sympy/sympy",
+      "tokens": 35584,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 60020,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.773938,
+          "ttft_ms": 50.8711909997146,
+          "test_tail": "ackages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n12 passed, 22 warnings in 1.26s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-17630",
+      "repo": "sympy/sympy",
+      "tokens": 30912,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 38017,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.5616320000000001,
+          "ttft_ms": 92.0643019999261,
+          "test_tail": "t test summary info ============================\nFAILED sympy/matrices/expressions/tests/test_blockmatrix.py::test_issue_17624\nFAILED sympy/matrices/expressions/tests/test_matadd.py::test_zero_matrix_add\n2 failed, 21 deselected, 6 warnings in 0.19s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-17318",
+      "repo": "sympy/sympy",
+      "tokens": 33280,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 9341,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.027164,
+          "ttft_ms": 181.19902000034926,
+          "test_tail": "* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/simplify/tests/test_sqrtdenest.py::test_issue_12420 - assert [4 ...\n1 failed, 12 deselected, 6 warnings in 0.14s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-17139",
+      "repo": "sympy/sympy",
+      "tokens": 36352,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 13147,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.283088,
+          "ttft_ms": 403.47541899973294,
+          "test_tail": "36: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 passed, 71 deselected, 6 warnings in 0.25s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-16886",
+      "repo": "sympy/sympy",
+      "tokens": 24704,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 221,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 3.8389409999999997,
+          "ttft_ms": 81.42886299992824,
+          "test_tail": "6: PytestConfigWarning: Unknown config option: doctestplus\n  \n    self._warn_or_fail_if_strict(f\"Unknown config option: {key}\\n\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 43 deselected, 10 warnings in 0.08s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-16792",
+      "repo": "sympy/sympy",
+      "tokens": 29952,
+      "arms": {
+        "ood28_microloop_nct": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 29165,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 5.281305,
+          "ttft_ms": 55.18241800018586,
+          "test_tail": "/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated\n    warnings.warn(\"bitcount function is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 55 deselected, 17 warnings in 0.12s\n\n"
+        }
+      }
+    }
+  ]
+}

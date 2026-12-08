@@ -1,0 +1,262 @@
+{
+  "summary": {
+    "flare_p3_fb22eb8_microloop_s42": {
+      "n": 12,
+      "passed": 8,
+      "applied": 12,
+      "closed": 12,
+      "cutoffs": 0,
+      "mean_gen": 18104.916666666668,
+      "max_gen": 46141,
+      "mean_tokens": 30298.666666666668,
+      "mean_nll": 0.0,
+      "mean_kl": 0.0,
+      "asm_ms": 1.16950325,
+      "ttft_ms": 141.84170683332317,
+      "asm_eff_tps": 25907295.825528204,
+      "e2e_eff_tps": 211862.1795383288
+    }
+  },
+  "details": [
+    {
+      "task_id": "sympy__sympy-24661",
+      "repo": "sympy/sympy",
+      "tokens": 33856,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 15562,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.566458,
+          "ttft_ms": 288.78162700038956,
+          "test_tail": "* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/parsing/tests/test_sympy_parser.py::test_issue_24288 - NameError...\n1 failed, 28 deselected, 4 warnings in 0.20s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24562",
+      "repo": "sympy/sympy",
+      "tokens": 37376,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 3301,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9307690000000001,
+          "ttft_ms": 379.8339639997721,
+          "test_tail": "y:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 108 deselected, 6 warnings in 0.18s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24539",
+      "repo": "sympy/sympy",
+      "tokens": 40576,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 415,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.046966,
+          "ttft_ms": 96.80274199945416,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 63 deselected, 4 warnings in 0.24s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24443",
+      "repo": "sympy/sympy",
+      "tokens": 31552,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 31230,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 2.7697659999999997,
+          "ttft_ms": 73.76053799998772,
+          "test_tail": "pmath/rational.py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n3 passed, 4 warnings in 0.57s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24213",
+      "repo": "sympy/sympy",
+      "tokens": 40192,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 27962,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.077869,
+          "ttft_ms": 57.547712000086904,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 33 deselected, 4 warnings in 0.42s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "sympy__sympy-24066",
+      "repo": "sympy/sympy",
+      "tokens": 40192,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 22405,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 1.021165,
+          "ttft_ms": 52.48586399920896,
+          "test_tail": "py:4: DeprecationWarning: the rational private module is deprecated\n    warnings.warn(\"the rational private module is deprecated\",\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 32 deselected, 4 warnings in 0.42s\n\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-17087",
+      "repo": "django/django",
+      "tokens": 29632,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 1076,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.9051410000000001,
+          "ttft_ms": 58.380325000143785,
+          "test_tail": "/repos/django__django/django'\nFound 54 test(s).\nSystem check identified no issues (0 silenced).\n\n......................................................\n----------------------------------------------------------------------\nRan 54 tests in 0.015s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-17084",
+      "repo": "django/django",
+      "tokens": 24768,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 46141,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.801146,
+          "ttft_ms": 134.31823500013707,
+          "test_tail": "ion.contains_window\nAttributeError: 'Count' object has no attribute 'contains_window'\n\n----------------------------------------------------------------------\nRan 108 tests in 0.150s\n\nFAILED (errors=14)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-17029",
+      "repo": "django/django",
+      "tokens": 8384,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 455,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.509901,
+          "ttft_ms": 333.76376800060825,
+          "test_tail": "code_bench/repos/django__django/django'\nFound 44 test(s).\nSystem check identified no issues (0 silenced).\n\n............................................\n----------------------------------------------------------------------\nRan 44 tests in 0.013s\n\nOK\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16950",
+      "repo": "django/django",
+      "tokens": 25408,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 16598,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.760144,
+          "ttft_ms": 56.01093699988269,
+          "test_tail": "nt\"].initial)\nAssertionError: UUID('ceccab1f-715d-4df1-8b06-822db7083287') is not None\n\n----------------------------------------------------------------------\nRan 7 tests in 0.009s\n\nFAILED (failures=1)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16938",
+      "repo": "django/django",
+      "tokens": 24256,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 28654,
+          "applied": true,
+          "apply_reason": "applied_sr:1",
+          "passed": false,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.849237,
+          "ttft_ms": 99.82562599998346,
+          "test_tail": ".\"article_id\" = 1 ORDER BY \"serializers_category\".\"name\" ASC'\n\n----------------------------------------------------------------------\nRan 135 tests in 0.244s\n\nFAILED (failures=4, errors=11, skipped=26)\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    },
+    {
+      "task_id": "django__django-16901",
+      "repo": "django/django",
+      "tokens": 27392,
+      "arms": {
+        "flare_p3_fb22eb8_microloop_s42": {
+          "closed": true,
+          "cutoff": false,
+          "gen_tokens": 23460,
+          "applied": true,
+          "apply_reason": "applied_sr:2",
+          "passed": true,
+          "nll": 0.0,
+          "kl": 0.0,
+          "asm_ms": 0.795477,
+          "ttft_ms": 70.58914400022331,
+          "test_tail": ".\nSystem check identified no issues (0 silenced).\n\nCreating test database for alias 'default'...\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.016s\n\nOK\nDestroying test database for alias 'default'...\n"
+        }
+      }
+    }
+  ]
+}
