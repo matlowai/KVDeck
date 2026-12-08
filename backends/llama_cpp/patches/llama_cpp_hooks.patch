@@ -1,5 +1,5 @@
---- /mnt/weights/ai/unsloth/llama.cpp/src/llama-kv-cells.h	2026-12-05 01:33:16.776754932 -0500
-+++ /mnt/weights/ai/kv_bricks/llama_exp/src/llama-kv-cells.h	2026-12-05 10:58:40.482392525 -0500
+--- a/src/llama-kv-cells.h
++++ b/src/llama-kv-cells.h
 @@ -568,7 +568,7 @@
      // pos[i] = pos[i] + d
      // sets "has_shift" to true
@@ -27,8 +27,8 @@
              shift[i] = 0;
  
              used.erase(i);
---- /mnt/weights/ai/unsloth/llama.cpp/src/llama-kv-cache.cpp	2026-12-05 01:33:16.776283579 -0500
-+++ /mnt/weights/ai/kv_bricks/llama_exp/src/llama-kv-cache.cpp	2026-12-05 11:09:01.050149940 -0500
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
 @@ -617,7 +617,9 @@
      }
  
@@ -49,12 +49,17 @@
                  if (new_head == cells.size()) {
                      new_head = i;
                  }
-@@ -1246,7 +1248,7 @@
+@@ -1246,7 +1248,12 @@
      if (model.arch == LLM_ARCH_STEP35) {
          return false;
      }
 -    if (hparams.n_pos_per_embd() > 1) {
-+    if (hparams.n_pos_per_embd() > 1 && model.arch != LLM_ARCH_QWEN4EXP) {
++    if (hparams.n_pos_per_embd() > 1 &&
++            model.arch != LLM_ARCH_QWEN4EXP &&
++            model.arch != LLM_ARCH_QWEN35 &&
++            model.arch != LLM_ARCH_QWEN35MOE &&
++            model.arch != LLM_ARCH_QWEN3VL &&
++            model.arch != LLM_ARCH_QWEN3VLMOE) {
          return false;
      }
      return true;

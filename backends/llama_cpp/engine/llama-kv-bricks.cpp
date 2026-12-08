@@ -83,11 +83,17 @@ static void parallel_for(int64_t n, int n_threads, Fn && fn) {
 }
 
 static int default_brick_threads() {
+    if (const char * env = std::getenv("OMP_NUM_THREADS")) {
+        int v = std::atoi(env);
+        if (v >= 1 && v <= 8) {
+            return v;
+        }
+    }
     unsigned hc = std::thread::hardware_concurrency();
     if (hc == 0) {
-        return 16;
+        return 8;
     }
-    return (int) std::min<unsigned>(hc, 32u);
+    return (int) std::min<unsigned>(hc, 8u);
 }
 
 } // namespace
@@ -680,8 +686,8 @@ struct llama_kv_brick_ops {
         const auto * blast = bricks[n_bricks - 1];
         const auto * state_src = state_override ? state_override : blast;
         const size_t n_recr = b0->recr_layer_ids.size();
-        const uint32_t S   = b0->s_dim;
-        const uint32_t H_v = b0->h_v;
+        const uint32_t S   = b0->s_dim ? b0->s_dim : hparams.ssm_d_state;
+        const uint32_t H_v = b0->h_v   ? b0->h_v   : hparams.ssm_dt_rank;
         const size_t mat_floats = (size_t) H_v * S * S;
 
         std::vector<std::vector<float>> S_cur;
@@ -806,11 +812,17 @@ struct llama_kv_brick_ops {
             ggml_tensor * r = mem_recr->r_l[il];
 
             if (upload_s_from_scur) {
-                ggml_backend_tensor_set(s, S_cur[m].data(), 0, S_cur[m].size() * sizeof(float));
+                if (m < S_cur.size() && !S_cur[m].empty()) {
+                    ggml_backend_tensor_set(s, S_cur[m].data(), 0, S_cur[m].size() * sizeof(float));
+                }
             } else if (upload_s_from_statesrc) {
-                ggml_backend_tensor_set(s, state_src->recr_b[m].data(), 0, state_src->recr_b[m].size() * sizeof(float));
+                if (m < state_src->recr_b.size() && !state_src->recr_b[m].empty()) {
+                    ggml_backend_tensor_set(s, state_src->recr_b[m].data(), 0, state_src->recr_b[m].size() * sizeof(float));
+                }
             }
-            ggml_backend_tensor_set(r, state_src->recr_r[m].data(), 0, state_src->recr_r[m].size());
+            if (m < state_src->recr_r.size() && !state_src->recr_r[m].empty()) {
+                ggml_backend_tensor_set(r, state_src->recr_r[m].data(), 0, state_src->recr_r[m].size());
+            }
         }
         for (size_t m = 0; m < state_src->ple_layer_ids.size(); ++m) {
             const uint32_t il = state_src->ple_layer_ids[m];

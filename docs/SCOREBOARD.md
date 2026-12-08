@@ -569,16 +569,37 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 ---
 
-## Stage 31 — Pure-Attention Dense Architecture #2 & Cross-Model `5.25 KiB` Detector Transfer (`Qwen3.8-27B-Q8_0`, `GPU 1`)
-**Receipt:** [stage31_qwen38_27b_arch2_receipt.json](../experiments/results/stage31_qwen38_27b_arch2_receipt.json) (`2026-12-07`, `Qwen3.8-27B-Q8_0` pure-attention dense `33.0 tok/s`, `n = 24`: `12` `eval12` SWE-bench + `12` offline-graded `aider-polyglot` [`4 Rust`, `4 JS`, `4 Python`], hard `>= 65,536` floor)
+## Stage 31 & Stage 31B — Architecture #2 Portability & Cross-Model Validation (`Qwen3.8-27B-Q8_0`, `qwen35` Dense Hybrid, `GPU 1`)
+**Receipts:** [stage31_qwen38_27b_arch2_receipt.json](../experiments/results/stage31_qwen38_27b_arch2_receipt.json) · [stage31b_qwen38_27b_arch2_modular_receipt.json](../experiments/results/stage31b_qwen38_27b_arch2_modular_receipt.json) (`2026-12-07..08`, `Qwen3.8-27B-Q8_0`, GGUF arch `qwen35` = Dense 27B GDN+Full-Attention hybrid on `llama_memory_hybrid`: `48` GDN + `16` full-attention layers, `0` MoE, `0` Lightning Indexer, IMRoPE `n_rot=64`, hard `>= 65,536` floor)
 
-| Split (`Qwen3.8-27B-Q8_0` Dense, `n = 24`) | Pass@1 | Cutoffs (`64k`) | MeanGen | `v1` Zero-Shot False Alarms |
-| :--- | :---: | :---: | :---: | :---: |
-| **`eval12` SWE-bench Verified (`n = 12`)** | **`8/12` (`66.7%`, `12/12` apply)** | `0/12` | `3,611` (`115.7 s/task`) | **`0/8` spared** |
-| **`aider-polyglot` (`4 Rust` / `4 JS` / `4 Python`)** | **`6/12` (`50.0%` · `1/4` / `2/4` / `3/4`)** | `0/12` | `6,808` (`Rust 9,274` / `JS 5,422` / `Py 2,293`) | **`0/6` spared** |
-| **Combined Arch #2 Total (`n = 24`)** | **`14/24` (`58.3%`)** | **`0/24`** | **`5,209.4`** | **`0/14` spared (`185/185` cumulative!)** |
+| Split (`Qwen3.8-27B-Q8_0` `qwen35` Dense Hybrid) | Pass@1 | Apply | Cutoffs (`64k`) | MeanGen | MedianGen | MaxGen | Mean Compose | `v1` Zero-Shot Spared |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stage 31 Native `eval12` SWE-bench (`n = 12`)** | **`8/12` (`66.7%`)** | `12/12` | `0/12` | `3,611` | — | — | Native PF | **`8/8` (`0` FP)** |
+| **Stage 31 Native `aider-polyglot` (`4 Rust` / `4 JS` / `4 Python`)** | **`6/12` (`50.0%` · `1/4` / `2/4` / `3/4`)** | — | `0/12` | `6,808` | — | — | Native PF | **`6/6` (`0` FP)** |
+| **Stage 31B Tier-2 Modular `.kvb` (`eval12`, paired seeds `3000+i`, `decay_blend`, no Qwen3.8 LoRA)** | `3/12` (`25.0%` · `3/6` sympy, `0/6` django) | `11/12` | **`0/12`** | `4,809` | `3,396` | `25,142` | **`169.4 ms`** (`70.8` up + `68.5` IMRoPE) | **`3/3` (`0` FP)** |
 
-- **Engine Portability Bugs Caught & Fixed:** Stage 31 surfaced that `llama-kv-bricks.cpp` cast `ctx->get_memory()` strictly to `llama_memory_hybrid_idx`, rejecting pure-attention `llama_kv_cache` models (`Qwen3.8-27B`, `Llama`, `Gemma`). Fixed via `resolve_memory()` supporting `llama_memory_hybrid_idx`, `llama_memory_hybrid`, and `llama_kv_cache` seamlessly.
+- **Two Real Engine Portability Bugs Caught & Fixed:**
+  1. `llama-kv-bricks.cpp` previously cast `ctx->get_memory()` strictly to `llama_memory_hybrid_idx`, rejecting both `llama_memory_hybrid` (`Qwen3.8-27B` `qwen35`, `0` Lightning Indexer) and pure-attention `llama_kv_cache` (`Llama`/`Gemma`). Fixed via `resolve_memory()`.
+  2. `llama-kv-cache.cpp:1251` (`get_can_shift()`) only whitelisted `LLM_ARCH_QWEN4EXP` for `n_pos_per_embd() > 1`, aborting IMRoPE K-shift on `LLM_ARCH_QWEN35`. Whitelisting `LLM_ARCH_QWEN35`/`QWEN35MOE`/`QWEN3VL`/`QWEN3VLMOE` immediately unblocked **Tier-1 Resident (`open=13.9s`, `patch=3.7s`), Tier-2 Modular (`2,612 tok/s` compile, `.kvb3` `335.4 MiB` `81`-section round-trip), `12/12` `writer_hash_exact`, and `169.4 ms` GPU IMRoPE K-shift assembly** on Arch #2!
+- **Honest Cross-Arch Quality Finding:** While engine portability, `.kvb3` round-trip, `11/12` valid unified diffs, and `0/12` cutoffs all passed cleanly on `Qwen3.8-27B-Q8_0`, zero-shot modular `decay_blend` without a `Qwen3.8`-calibrated LoRA dropped from `8/12` Native to **`3/12`** (`3/6` SymPy, `0/6` Django despite `6/6` valid applied diffs) — highlighting that `48`-layer dense GDN (`75%` recurrent, no Lightning Indexer) is more sensitive to modular GDN seam state than `Qwen4-35B-A3B` and motivates Tier-1 Resident / `Qwen3.8` GDN calibration as an explicit next step.
+
+---
+
+## Stage 30 — Multi-Language `aider-polyglot` Validation (`96/96` Graded Rust / JavaScript / Python) & Swappable `5.25 KiB` Detector Pack (`GPU 1`)
+**Receipt:** [stage30_multilang_polyglot_detector_receipt.json](../experiments/results/stage30_multilang_polyglot_detector_receipt.json) (`2026-12-08`, `Qwen4-35B-A3B UD-Q6_K_XL`, `16` tasks × `2` seeds × `3` languages = `96` offline-graded runs, hard `>= 65,536` floor, `VERBATIM_MIN_TOKENS = 24,576`)
+
+| Language Split (`n = 32` Runs Each) | Pass@1 | MeanGen | MedianGen | MaxGen | Cutoffs (`64k`) | Long Fails (`>=16k`) | `v1` Zero-Shot Spared | `v1` Cutoff Recall |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Rust (`32` runs / `16` tasks)** | `9/32` (`28.1%`) | `24,579` | `20,034` | `65,536` | `1` | `18` | `8/9` *(1 FP @ `47.6k` `book-store`)* | **`1/1`** |
+| **JavaScript (`32` runs / `16` tasks)** | `8/32` (`25.0%`) | `17,096` | `14,768` | `51,297` | `0` | `10` | **`8/8` (`0` FP)** | — |
+| **Python (`32` runs / `16` tasks)** | `5/32` (`15.6%`) | `15,935` | `14,199` | `50,516` | `0` | `10` | **`5/5` (`0` FP)** | — |
+| **Cumulative `v1` Zero-Shot (5 Setups incl. Stage 31/31B)** | — | — | — | — | — | — | **`209/210` (`99.5%` spared · `201/201` non-Rust!)** | — |
+
+| Trained `5.25 KiB` Head (LOTO CV, `0%` Pass FP Target) | Traces | **Pass FP** | **Cutoff Recall** | **Spiral Recall** | **Tokens Saved (LOTO CV)** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`specialist_python_combined`** (`ood28` + Polyglot Python) | `60` | **`0/18` (`0.00%`)** | **`1/1` (`100%`)** | **`4/8` (`50.0%`)** | **`85,542` tok** |
+| **`pooled_multilang`** (Rust + JS + Python + `ood28`) | `124` | **`0/35` (`0.00%` — eliminated Rust FP!)** | `1/2` (`50%`) | `2/16` (`12.5%`) | `12,404` tok |
+| **`specialist_rust` / `specialist_javascript` / `specialist_python`** | `32` ea | **`0/9` · `0/8` · `0/5` (`0.00%`)** | `0/1` / — / — | `1/6` / `0/5` / `0/5` | — |
 
 ---
 
