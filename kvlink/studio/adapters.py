@@ -1438,6 +1438,8 @@ class HeliosAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        brick_ids: Optional[list[str]] = None,
+        compose_mode: Optional[str] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         eff_dpo = validate_dpo_scale(dpo_scale) if dpo_scale is not None else self.dpo_scale
@@ -1464,7 +1466,13 @@ class HeliosAdapter:
         }
         if self._supports_live_dpo_scale and (self._dpo_scale_configured or dpo_scale is not None):
             payload["dpo_scale"] = eff_dpo
-        if checkpoint_id:
+        # Wave U6.3: prefer atomic pinned ephemeral inline view (`kvlink_brick_ids`) over unpinned
+        # `/v1/kv/mount` synthetic checkpoints (`kvlink_checkpoint_id`) to eliminate page leaks & races.
+        if brick_ids:
+            payload["kvlink_brick_ids"] = [str(bid) for bid in brick_ids]
+            payload["kvlink_compose_mode"] = str(compose_mode or "naive_last")
+            payload["kvlink_tail_only"] = bool(tail_only)
+        elif checkpoint_id:
             payload["kvlink_checkpoint_id"] = checkpoint_id
             payload["kvlink_tail_only"] = bool(tail_only)
         return payload
@@ -1478,6 +1486,8 @@ class HeliosAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        brick_ids: Optional[list[str]] = None,
+        compose_mode: Optional[str] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -1487,6 +1497,8 @@ class HeliosAdapter:
             max_tokens=max_tokens,
             dpo_scale=dpo_scale,
             loop_detector_profile=loop_detector_profile,
+            brick_ids=brick_ids,
+            compose_mode=compose_mode,
         )
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",

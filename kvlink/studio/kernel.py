@@ -246,6 +246,7 @@ class StudioKernel:
         self.snapshots: list[dict[str, Any]] = []
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
+        self._active_brick_keys: dict[str, tuple[str, str]] = {}
         self._pending_patch_ids: set[str] = set()
         self.t3_tombstones: list[str] = []
         self.bus_revision: int = 1
@@ -2305,6 +2306,8 @@ class StudioKernel:
         if brick:
             with self._lock:
                 self._pending_patch_ids.add(brick["id"])
+                self._active_helios_ids.pop(brick["id"], None)
+                self._active_brick_keys.pop(brick["id"], None)
             try:
                 self.adapter.evict_brick(brick["id"])
             except Exception:
@@ -3589,6 +3592,7 @@ class StudioKernel:
             )
             self.active_bricks = [b for b in self.active_bricks if b["id"] != target["id"]]
             self._active_helios_ids.pop(target["id"], None)
+            self._active_brick_keys.pop(target["id"], None)
             self.brick_page_map.pop(target["id"], None)
             if to_vault:
                 vcopy = copy.deepcopy(target)
@@ -3702,6 +3706,7 @@ class StudioKernel:
         override_bricks: Optional[list[dict[str, Any]]] = None,
         model_id: str = "",
         view: Optional[CallerView] = None,
+        skip_mount: bool = False,
     ) -> dict[str, Any]:
         """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans."""
         t0 = time.perf_counter()
@@ -3746,6 +3751,7 @@ class StudioKernel:
             with self._lock:
                 orphan_ids = list(self._active_helios_ids.keys())
                 self._active_helios_ids.clear()
+                self._active_brick_keys.clear()
                 self.brick_page_map = {}
                 for b in self.active_bricks:
                     if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
@@ -3817,35 +3823,34 @@ class StudioKernel:
                     }
                     ex_kind = "reload"
                 else:
+                    eff_primer = None if b.get("tier") == "T0" else stable_primer
+                    cur_key = (_content_hash(body), "root" if not eff_primer else _content_hash(eff_primer))
+                    with self._lock:
+                        prev_hid = self._active_helios_ids.get(b["id"])
+                        prev_key = self._active_brick_keys.get(b["id"])
+                    content_changed = bool(prev_hid) and prev_key != cur_key
+                    # Wave U6.3 fix: evict stale revision STRICTLY BEFORE extracting new revision (never after!)
+                    if content_changed and not is_patch_pending:
+                        try:
+                            self.adapter.evict_brick(b["id"])
+                        except Exception:
+                            pass
+                        with self._lock:
+                            self._active_helios_ids.pop(b["id"], None)
+                            self._active_brick_keys.pop(b["id"], None)
                     t_ex = time.perf_counter()
                     info = self.adapter.extract_brick(
                         brick_id=b["id"],
                         body_text=body,
                         system_prompt=STUDIO_SYS_PROMPT,
-                        primer_text=None if b.get("tier") == "T0" else stable_primer,
+                        primer_text=eff_primer,
                         model_id=model_id,
                     )
                     ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
                     new_hid = info["helios_brick_id"]
-                    prev_hid = self._active_helios_ids.get(b["id"])
-                    ex_kind = "patch" if (is_patch_pending or (prev_hid and prev_hid != new_hid)) else "extract"
-                    if prev_hid and prev_hid != new_hid:
-                        # Evict stale orphan revision for this brick before re-extracting or right after swap
-                        try:
-                            t_reex = time.perf_counter()
-                            self.adapter.evict_brick(b["id"])
-                            # Re-extract fresh revision cleanly if evicting prefix cleared it
-                            info = self.adapter.extract_brick(
-                                brick_id=b["id"],
-                                body_text=body,
-                                system_prompt=STUDIO_SYS_PROMPT,
-                                primer_text=None if b.get("tier") == "T0" else stable_primer,
-                                model_id=model_id,
-                            )
-                            ex_wall_ms = (time.perf_counter() - t_reex) * 1000.0
-                            new_hid = info["helios_brick_id"]
-                        except Exception:
-                            pass
+                    ex_kind = "patch" if (is_patch_pending or content_changed) else "extract"
+                    with self._lock:
+                        self._active_brick_keys[b["id"]] = cur_key
 
                 self.perf.record_indexing(
                     kind=ex_kind,
@@ -3888,30 +3893,42 @@ class StudioKernel:
                     for b in gpu_bricks
                 )
                 eff_compose_mode = "decay_blend" if has_stripped else "naive_last"
-                mount_res = self.adapter.mount_bus(helios_ids, compose_mode=eff_compose_mode, gamma=0.65)
-                mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
-                raw_compose_ms = float(mount_res.get("compose_ms") or 0.0)
-                eff_compose_ms = raw_compose_ms if raw_compose_ms > 0.0 else mb_wall_ms
-                self.perf.record_kvlink(
-                    rev=snap_rev,
-                    n_bricks=len(helios_ids),
-                    total_tokens=int(mount_res["total_tokens"]),
-                    total_pages=int(mount_res["total_pages"]),
-                    compose_ms=eff_compose_ms,
-                    bytes_moved=mount_res.get("bytes_moved"),
-                    read_ms=mount_res.get("read_ms"),
-                    verify_ms=mount_res.get("verify_ms"),
-                    upload_ms=mount_res.get("upload_ms"),
-                    rope_shift_ms=mount_res.get("rope_shift_ms"),
-                    deltanet_ms=mount_res.get("deltanet_ms"),
-                    query_tail_ms=mount_res.get("query_tail_ms"),
-                    ttft_ms=mount_res.get("ttft_ms"),
-                    io_mode=mount_res.get("io_mode"),
-                    brick_format=mount_res.get("brick_format"),
-                    crc_verified=mount_res.get("crc_verified"),
-                    identity_verified=mount_res.get("identity_verified"),
-                    provenance="measured" if raw_compose_ms > 0.0 else "derived",
-                )
+                if skip_mount:
+                    tot_toks = sum(int(m["tokens"]) for m in meta_list)
+                    tot_pages = sum(int(m["pages"]) for m in meta_list)
+                    mount_res = {
+                        "checkpoint_id": None,
+                        "compose_ms": 0.0,
+                        "compose_mode": eff_compose_mode,
+                        "total_tokens": tot_toks,
+                        "total_pages": tot_pages,
+                    }
+                else:
+                    mount_res = self.adapter.mount_bus(helios_ids, compose_mode=eff_compose_mode, gamma=0.65)
+                    mount_res["compose_mode"] = eff_compose_mode
+                    mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
+                    raw_compose_ms = float(mount_res.get("compose_ms") or 0.0)
+                    eff_compose_ms = raw_compose_ms if raw_compose_ms > 0.0 else mb_wall_ms
+                    self.perf.record_kvlink(
+                        rev=snap_rev,
+                        n_bricks=len(helios_ids),
+                        total_tokens=int(mount_res["total_tokens"]),
+                        total_pages=int(mount_res["total_pages"]),
+                        compose_ms=eff_compose_ms,
+                        bytes_moved=mount_res.get("bytes_moved"),
+                        read_ms=mount_res.get("read_ms"),
+                        verify_ms=mount_res.get("verify_ms"),
+                        upload_ms=mount_res.get("upload_ms"),
+                        rope_shift_ms=mount_res.get("rope_shift_ms"),
+                        deltanet_ms=mount_res.get("deltanet_ms"),
+                        query_tail_ms=mount_res.get("query_tail_ms"),
+                        ttft_ms=mount_res.get("ttft_ms"),
+                        io_mode=mount_res.get("io_mode"),
+                        brick_format=mount_res.get("brick_format"),
+                        crc_verified=mount_res.get("crc_verified"),
+                        identity_verified=mount_res.get("identity_verified"),
+                        provenance="measured" if raw_compose_ms > 0.0 else "derived",
+                    )
             except RuntimeError as e:
                 if "unknown brick_id" in str(e).lower() and hasattr(self.adapter, "invalidate_cache_ids"):
                     self.adapter.invalidate_cache_ids(helios_ids)  # type: ignore[attr-defined]
@@ -3928,6 +3945,7 @@ class StudioKernel:
             orphan_ids = [] if is_narrowed_view else [bid for bid in self._active_helios_ids if bid not in new_active_ids]
             for oid in orphan_ids:
                 self._active_helios_ids.pop(oid, None)
+                self._active_brick_keys.pop(oid, None)
             if not is_narrowed_view:
                 for m in brick_meta:
                     self._active_helios_ids[m["id"]] = m["helios_brick_id"]
@@ -3950,6 +3968,16 @@ class StudioKernel:
             mount_summary = {
                 "bus_revision": snap_rev,
                 "checkpoint_id": mount_res["checkpoint_id"],
+                "helios_brick_ids": [m["helios_brick_id"] for m in brick_meta],
+                "compose_mode": mount_res.get("compose_mode") or (
+                    "decay_blend"
+                    if any(
+                        str(b.get("state_kind") or "").upper() == "STRIPPED"
+                        or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
+                        for b in gpu_bricks
+                    )
+                    else "naive_last"
+                ),
                 "compose_ms": round(float(mount_res["compose_ms"]), 2),
                 "extract_total_ms": round(extract_total_ms, 2),
                 "total_tokens": int(mount_res["total_tokens"]),
@@ -6415,9 +6443,18 @@ class StudioKernel:
         last_stats: dict[str, Any] = {}
 
         try:
+            adapter_supports_brick_ids = False
+            try:
+                adapter_supports_brick_ids = "brick_ids" in inspect.signature(self.adapter.stream_completion).parameters
+            except Exception:
+                adapter_supports_brick_ids = False
             for round_idx in range(eff_max_rounds):
                 # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
-                mount_info = self.sync_kv(model_id=model_id, view=chat_view)
+                mount_info = self.sync_kv(
+                    model_id=model_id,
+                    view=chat_view,
+                    skip_mount=adapter_supports_brick_ids,
+                )
                 pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
                 pinned_ckpt = mount_info["checkpoint_id"]
                 with self._lock:
@@ -6477,6 +6514,13 @@ class StudioKernel:
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
                     ):
                         stream_kwargs["loop_detector_profile"] = active_loop_prof
+                    # Wave U6.3: use Helios atomic pinned ephemeral inline view (`kvlink_brick_ids`)
+                    # whenever supported, eliminating unpinned `/v1/kv/mount` checkpoint leaks & races.
+                    if "brick_ids" in sig_params and mount_info.get("helios_brick_ids"):
+                        stream_kwargs["brick_ids"] = list(mount_info["helios_brick_ids"])
+                        stream_kwargs["compose_mode"] = str(mount_info.get("compose_mode") or "naive_last")
+                        stream_kwargs["checkpoint_id"] = None
+                        stream_kwargs["tail_only"] = True
                 except Exception:
                     pass
                 try:

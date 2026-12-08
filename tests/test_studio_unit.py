@@ -5801,6 +5801,57 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             self.assertIn("canon:docs_md:v1", p_doc)
             self.assertGreaterEqual((len(p_doc) + 3) // 4, 512)
 
+    def test_wave_u6_3_no_double_evict_reextract_and_ephemeral_brick_ids_payload(self):
+        """Wave U6.3: write_file evicts stale brick strictly BEFORE single extract, and Helios uses atomic kvlink_brick_ids."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.py").write_text("A = 1\n" * 80, encoding="utf-8")
+            (root / "mid.py").write_text("TOKEN_BUDGET = 32768\n" * 80, encoding="utf-8")
+            (root / "z.py").write_text("Z = 9\n" * 80, encoding="utf-8")
+            st_dir = Path(td) / "_state"
+            ad = OpenAIFallbackAdapter()
+            events: list[tuple[str, str]] = []
+            orig_extract = ad.extract_brick
+            orig_evict = ad.evict_brick
+
+            def tracked_extract(brick_id, body_text, system_prompt, primer_text=None, model_id=""):
+                events.append(("extract", brick_id))
+                return orig_extract(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+
+            def tracked_evict(brick_id):
+                events.append(("evict", brick_id))
+                return orig_evict(brick_id)
+
+            ad.extract_brick = tracked_extract  # type: ignore[method-assign]
+            ad.evict_brick = tracked_evict  # type: ignore[method-assign]
+
+            k = StudioKernel(root, adapter=ad, state_dir=st_dir)
+            k.mount_file("a.py", tier="T1", actor="human")
+            k.mount_file("mid.py", tier="T1", actor="human")
+            k.mount_file("z.py", tier="T1", actor="human")
+            mid_id = next(b["id"] for b in k.active_bricks if b.get("file") == "mid.py")
+            events.clear()
+
+            # Edit mid.py in place — MUST evict once BEFORE extracting once (zero post-extract evict!)
+            k.write_file("mid.py", "TOKEN_BUDGET = 98304\n" * 80, actor="human", auto_mount_hot=True)
+            mid_ops = [op for op, bid in events if bid == mid_id]
+            self.assertEqual(mid_ops, ["evict", "extract"])
+
+            # Verify HeliosAdapter.build_completion_payload prefers atomic pinned kvlink_brick_ids over checkpoint_id
+            had = HeliosAdapter("http://127.0.0.1:9")
+            p_eph = had.build_completion_payload(
+                "WARMIND-Qwen4-35B-A3B-DUO",
+                [{"role": "user", "content": "check"}],
+                checkpoint_id="kvlink-cp-999",
+                brick_ids=["b0", "b1", "b2"],
+                compose_mode="naive_last",
+                tail_only=True,
+            )
+            self.assertEqual(p_eph["kvlink_brick_ids"], ["b0", "b1", "b2"])
+            self.assertEqual(p_eph["kvlink_compose_mode"], "naive_last")
+            self.assertTrue(p_eph["kvlink_tail_only"])
+            self.assertNotIn("kvlink_checkpoint_id", p_eph)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
