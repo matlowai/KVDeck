@@ -4542,6 +4542,134 @@ class TestPinnedReadOnlyKvb3Libraries(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_canonical_primers_kvb3_register_hook_and_v7_bus_layout(self) -> None:
+        """Wave U1: Canonical Domain Primers golden hashes, GET /api/studio/kv/primers, fail-closed .kvb3 verify, register_kvb3 hook & V7 shared-prefix layout."""
+        from kvlink.kvb_format import KvbSectionKind, Kvb3SectionSpec, write_kvb3
+        from kvlink.studio.primers import CANONICAL_DOMAIN_PRIMERS, GOLDEN_PRIMER_TEXT_HASHES, recommend_canonical_primer_for_files
+
+        # 1. Exact golden hashes matching KV-GraphRAG OS v1.1 (kvb3_ext.py)
+        self.assertEqual(set(CANONICAL_DOMAIN_PRIMERS.keys()), {"canon:code_py:v1", "canon:code_systems:v1", "canon:docs_md:v1"})
+        self.assertTrue(GOLDEN_PRIMER_TEXT_HASHES["canon:code_py:v1"].startswith("ffb97ceb5721"))
+        self.assertTrue(GOLDEN_PRIMER_TEXT_HASHES["canon:code_systems:v1"].startswith("e0f4a4b27b31"))
+        self.assertTrue(GOLDEN_PRIMER_TEXT_HASHES["canon:docs_md:v1"].startswith("4d8de8fa2ef7"))
+        self.assertEqual(recommend_canonical_primer_for_files(["a.py", "b.py"]).primer_id, "canon:code_py:v1")
+        self.assertEqual(recommend_canonical_primer_for_files(["kvlink.rs", "bench.cpp"]).primer_id, "canon:code_systems:v1")
+        self.assertEqual(recommend_canonical_primer_for_files(["RFC.md"]).primer_id, "canon:docs_md:v1")
+
+        ws = self.base / "ws_u1"
+        st_dir = self.base / "state_u1"
+        (ws / "pkg").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        (ws / "pkg" / "core.py").write_text("def add(a, b):\n    return a + b\n" * 40, encoding="utf-8")
+
+        # Write a valid contiguous IDX_K-first KVB3 v3.0 file and a corrupt one
+        py_primer = CANONICAL_DOMAIN_PRIMERS["canon:code_py:v1"]
+        valid_kvb3 = self.base / "core_pack.kvb3"
+        write_kvb3(
+            valid_kvb3,
+            [
+                Kvb3SectionSpec(KvbSectionKind.TOKENS, 0xFFFF, 1, 4, 1, 64, b"\x01\x00\x00\x00" * 64),
+                Kvb3SectionSpec(KvbSectionKind.IDX_K, 3, 2, 64, 1, 64, b"\x11" * 4096),
+                Kvb3SectionSpec(KvbSectionKind.IDX_K, 7, 2, 64, 1, 64, b"\x22" * 4096),
+                Kvb3SectionSpec(KvbSectionKind.ATTN_K, 3, 2, 64, 1, 64, b"\x33" * 4096),
+            ],
+            n_tokens=64,
+            model_arch_id=b"arch_qwen4_35b_0",
+            primer_hash=py_primer.primer_hash,
+            params_hash=b"params_q8_0_0000",
+            encoding_id=1,
+        )
+        corrupt_kvb3 = self.base / "corrupt.kvb3"
+        corrupt_kvb3.write_bytes(b"BAD_MAGIC_BYTES_0000")
+
+        reg_calls: list[dict] = []
+
+        class _RegisterCapableAdapter(OpenAIFallbackAdapter):
+            def register_kvb3(self, brick_id, kvb3_path, *, primer_hash_hex="", state_stripped=True):
+                reg_calls.append({"brick_id": brick_id, "path": kvb3_path, "primer_hash_hex": primer_hash_hex, "state_stripped": state_stripped})
+                return {"ok": True, "status": 200, "supported": True, "state_stripped": state_stripped, "snapshot_slots": 0}
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        srv.kernel.adapter = _RegisterCapableAdapter()
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            def _req(method: str, path: str, body=None, with_tok: bool = True):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                hdrs = {"Host": f"127.0.0.1:{port}"}
+                raw = None
+                if body is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    raw = json.dumps(body).encode("utf-8")
+                if with_tok:
+                    hdrs["X-Studio-Human-Token"] = token
+                conn.request(method, path, body=raw, headers=hdrs)
+                resp = conn.getresponse()
+                data = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                return resp.status, data
+
+            # GET /api/studio/kv/primers returns all 3 scrubbed primers
+            st_pr, pr_data = _req("GET", "/api/studio/kv/primers", with_tok=False)
+            self.assertEqual(st_pr, 200)
+            self.assertEqual(len(pr_data["primers"]), 3)
+
+            # Corrupt .kvb3 rejected fail-closed with 400
+            st_bad, _ = _req("POST", "/api/studio/kv/pinned_libraries", {
+                "name": "Bad KVB3",
+                "paths": ["pkg/core.py"],
+                "kvb3_path": str(corrupt_kvb3),
+                "confirm_one_time_write": True,
+            })
+            self.assertEqual(st_bad, 400)
+
+            # Valid .kvb3 verified on disk + auto-picks canon:code_py:v1 + IDX_K-first contiguous
+            st_ok, ok_data = _req("POST", "/api/studio/kv/pinned_libraries", {
+                "name": "Core Python KVB3",
+                "paths": ["pkg/core.py"],
+                "primer_id": "auto",
+                "kvb3_path": str(valid_kvb3),
+                "confirm_one_time_write": True,
+            })
+            self.assertEqual(st_ok, 200)
+            lib = ok_data["library"]
+            self.assertEqual(lib["primer_id"], "canon:code_py:v1")
+            self.assertEqual(lib["state_kind"], "STRIPPED")
+            self.assertEqual(lib["snapshot_slots_required"], 0)
+            self.assertTrue(lib["kvb3_verified"])
+            self.assertTrue(lib["kvb3_idx_k_contiguous"])
+            self.assertEqual(lib["index_state"], "kvb3_verified_on_disk")
+
+            # Mounting triggers Helios P0-3 register_kvb3 with state_stripped=True & populates V7 shared prefix!
+            st_mt, mt_data = _req("POST", f"/api/studio/kv/pinned_libraries/{lib['id']}/mount", {})
+            self.assertEqual(st_mt, 200)
+            self.assertEqual(mt_data["mount_mode"], "kvb3_odirect_stripped")
+            self.assertEqual(len(reg_calls), 1)
+            self.assertTrue(reg_calls[0]["state_stripped"])
+            self.assertEqual(reg_calls[0]["primer_hash_hex"], py_primer.primer_hash_hex)
+            self.assertTrue(mt_data["bus_layout"]["prefix_shareable"])
+            self.assertEqual(mt_data["bus_layout"]["canonical_primers"], ["canon:code_py:v1"])
+            self.assertEqual(len(mt_data["bus_layout"]["shared_prefix_immutable"]), 1)
+
+            # Agent GET never leaks absolute kvb3_path host directory
+            st_ag, ag_data = _req("GET", "/api/studio/kv/pinned_libraries", with_tok=False)
+            self.assertEqual(st_ag, 200)
+            self.assertEqual(ag_data["libraries"][0]["kvb3_path"], "core_pack.kvb3")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -353,9 +353,10 @@ export function createStudioSDK() {
           },
         }),
       vramMap: () => apiFetch("/api/studio/kv/vram_map"),
+      primers: () => apiFetch("/api/studio/kv/primers"),
       pinnedLibraries: {
         list: () => apiFetch("/api/studio/kv/pinned_libraries"),
-        pin: ({ name, paths, note = "", kvType = "q8_0", confirmOneTimeWrite = true }) =>
+        pin: ({ name, paths, note = "", kvType = "q8_0", primerId = "auto", kvb3Path = null, confirmOneTimeWrite = true }) =>
           apiFetch("/api/studio/kv/pinned_libraries", {
             method: "POST",
             body: {
@@ -363,6 +364,8 @@ export function createStudioSDK() {
               paths,
               note,
               kv_type: kvType,
+              primer_id: primerId,
+              kvb3_path: kvb3Path,
               confirm_one_time_write: Boolean(confirmOneTimeWrite),
             },
           }),

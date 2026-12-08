@@ -428,6 +428,14 @@ class KVBackendAdapter(Protocol):
     def list_engine_bricks(self) -> dict[str, Any]: ...
     def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True) -> dict[str, Any]: ...
     def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]: ...
+    def register_kvb3(
+        self,
+        brick_id: str,
+        kvb3_path: str,
+        *,
+        primer_hash_hex: str = "",
+        state_stripped: bool = True,
+    ) -> dict[str, Any]: ...
     def set_dpo_scale(self, scale: float) -> dict[str, Any]: ...
     def extract_brick(
         self,
@@ -807,6 +815,43 @@ class HeliosAdapter:
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
             return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
         return {"ok": st == 200, "status": st, "supported": True, "elapsed_ms": wall_ms, "result": res}
+
+    def register_kvb3(
+        self,
+        brick_id: str,
+        kvb3_path: str,
+        *,
+        primer_hash_hex: str = "",
+        state_stripped: bool = True,
+    ) -> dict[str, Any]:
+        """Call Helios P0-3 `POST /v1/kv/register_kvb3` for zero-re-prefill Stripped KVB3 library import."""
+        t0 = time.perf_counter()
+        payload = {
+            "brick_id": str(brick_id),
+            "path": str(kvb3_path),
+            "primer_hash_hex": str(primer_hash_hex or ""),
+            "state_stripped": bool(state_stripped),
+            "snapshot_slots": 0 if state_stripped else 1,
+        }
+        st, res = self._post("/v1/kv/register_kvb3", payload, timeout=30)
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        if st in (404, 405, 501):
+            return {
+                "ok": False,
+                "status": st,
+                "supported": False,
+                "elapsed_ms": wall_ms,
+                "error": "Helios /v1/kv/register_kvb3 awaits P0-3 build",
+            }
+        return {
+            "ok": st == 200,
+            "status": st,
+            "supported": True,
+            "elapsed_ms": wall_ms,
+            "state_stripped": bool(state_stripped),
+            "snapshot_slots": 0 if state_stripped else 1,
+            "result": res,
+        }
 
     def metrics(self) -> dict[str, Any]:
         wanted = {
@@ -1534,6 +1579,21 @@ class OpenAIFallbackAdapter:
             "status": 404,
             "supported": False,
             "error": "Reload requires native Helios M2 KV backend",
+        }
+
+    def register_kvb3(
+        self,
+        brick_id: str,
+        kvb3_path: str,
+        *,
+        primer_hash_hex: str = "",
+        state_stripped: bool = True,
+    ) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "status": 501,
+            "supported": False,
+            "error": "KVB3 binary registration requires Helios P0-3 or kvlink-daemon",
         }
 
     def health(self) -> dict[str, Any]:

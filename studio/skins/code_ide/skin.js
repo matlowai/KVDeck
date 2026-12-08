@@ -353,6 +353,12 @@ export async function mount(sdk, container, ctx) {
             <div class="pinned-lib-form">
               <input id="pinned-lib-name" class="input-compact" placeholder="Pack name (e.g. KVLink Core Docs)" />
               <input id="pinned-lib-paths" class="input-compact" placeholder="Static paths (comma-separated, e.g. docs/ARCHITECTURE.md, kvlink/kvb_format.py)" />
+              <select id="pinned-lib-primer" class="select-compact" title="Canonical Domain Primer (v1.1 golden-hash locked, >=512t Law #1)">
+                <option value="auto">Primer: Auto</option>
+                <option value="canon:code_py:v1">canon:code_py:v1</option>
+                <option value="canon:code_systems:v1">canon:code_systems:v1</option>
+                <option value="canon:docs_md:v1">canon:docs_md:v1</option>
+              </select>
               <div class="pinned-lib-actions">
                 <button id="pinned-lib-fill-btn" class="btn btn-xs" title="Fill with currently open file or mounted T1 files">+ Fill Open/T1</button>
                 <button id="pinned-lib-add-btn" class="btn btn-xs btn-accent" title="Explicit one-time write opt-in (human token gated)">📌 Pin Read-Only</button>
@@ -1832,8 +1838,8 @@ export async function mount(sdk, container, ctx) {
           <div class="vram-stat-val">${escHtml(kvb3.active_format || "Phase 1 ready")}</div>
         </div>
         <div class="vram-stat">
-          <div class="vram-stat-label">SSD Spill Policy</div>
-          <div class="vram-stat-val">${kvb3.ssd_spill_enabled ? "ON (immutable)" : "SSD = OFF"}</div>
+          <div class="vram-stat-label">3-Way SSD Policy</div>
+          <div class="vram-stat-val" title="Auto Active Spill: OFF (Optane-ready) · Manual Read-Only Libs: Gen5 RAID0 (0 B/read) · Index: External SQLite">${kvb3.ssd_spill_enabled ? "Optane Spill ON" : "OFF · RO OK"}</div>
         </div>
         <div class="vram-stat">
           <div class="vram-stat-label">KVB3 Integrity</div>
@@ -1890,16 +1896,32 @@ export async function mount(sdk, container, ctx) {
       return;
     }
     const libs = Array.isArray(pinnedLibsState.libraries) ? pinnedLibsState.libraries : [];
+    const layout = pinnedLibsState.bus_layout || null;
     if (badge) {
       badge.textContent = libs.length
         ? `${libs.length} Pinned · ${pinnedLibsState.total_est_kvb3_mib ?? 0} MiB est · 0 B/read`
         : "Auto Spill OFF · Manual Ready";
     }
+
+    const prefixStripHtml = (() => {
+      const roCount = layout?.shared_prefix_immutable?.length || 0;
+      const wsCount = layout?.mutable_workspace?.length || 0;
+      const hotCount = layout?.mutable_hot?.length || 0;
+      const primersStr = (layout?.canonical_primers || []).join(", ") || "B0_canon";
+      return `
+        <div class="v7-prefix-strip" title="V7 Shared-Prefix Bus Order: immutable libraries precede mutable __repo_map__ so concurrent views share physical VRAM pages (0 copies)">
+          <span class="v7-zone v7-zone-shared">🔒 Shared Prefix: <strong>${escHtml(primersStr)}</strong> | ${escHtml(roCount)} RO Lib</span>
+          <span class="v7-arrow">→</span>
+          <span class="v7-zone v7-zone-mutable">✎ Mutable Suffix: <strong>T0_repo_map</strong> | ${escHtml(wsCount)} WS | ${escHtml(hotCount)} Hot</span>
+        </div>
+      `;
+    })();
+
     if (!libs.length) {
-      host.innerHTML = `<div class="muted-label" style="font-size:11px;padding:4px 0;">No static library packs pinned yet. Enter a name + comma-separated workspace files or folders above to create a write-once read-only KVB3 library manifest (0 B SSD wear per read).</div>`;
+      host.innerHTML = `${prefixStripHtml}<div class="muted-label" style="font-size:11px;padding:4px 0;">No static library packs pinned yet. Choose a Canonical Primer + comma-separated workspace files or folders above to create a write-once read-only KVB3 library manifest (0 B SSD wear per read).</div>`;
       return;
     }
-    host.innerHTML = `<div class="pinned-lib-list">${libs
+    host.innerHTML = `${prefixStripHtml}<div class="pinned-lib-list">${libs
       .map((lib) => {
         const driftBadge =
           lib.drift_status === "sealed_readonly"
@@ -1907,17 +1929,23 @@ export async function mount(sdk, container, ctx) {
             : lib.drift_status === "stale_source_changed"
               ? `<span class="badge badge-warn" title="Source files changed since pinning">⚠ source changed</span>`
               : `<span class="badge badge-warn">⚠ source missing</span>`;
+        const kvbBadge = lib.kvb3_verified
+          ? `<span class="badge badge-emerald" title="CRC32C verified on disk${lib.kvb3_idx_k_contiguous ? " · IDX_K-first contiguous" : ""}">✓ KVB3 Disk</span>`
+          : `<span class="badge" title="Manifest pinned; mounts via T1 fallback until Helios P0-3 /v1/kv/register_kvb3">manifest</span>`;
         const filePreview = (lib.files || []).slice(0, 3).join(", ") + ((lib.files || []).length > 3 ? ` +${lib.files.length - 3}` : "");
+        const pHashShort = String(lib.primer_hash_hex || "").slice(0, 8);
         return `
           <div class="pinned-lib-row">
             <div class="pinned-lib-top">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
                 <strong>${escHtml(lib.name)}</strong>
-                <span class="badge">READ-ONLY · KVB3 ${escHtml((lib.kv_type || "q8_0").toUpperCase())}</span>
+                <span class="badge">${escHtml(lib.primer_id || "canon:code_py:v1")}${pHashShort ? ` · ${escHtml(pHashShort)}` : ""}</span>
+                <span class="badge">STRIPPED · 0 slots</span>
+                ${kvbBadge}
                 ${driftBadge}
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;">
-                <button class="btn btn-xs btn-accent" data-pinlib-mount="${escHtml(lib.id)}" title="Mount pack files onto active KV bus as T1 bricks (0 B SSD wear)">⚡ Mount T1</button>
+                <button class="btn btn-xs btn-accent" data-pinlib-mount="${escHtml(lib.id)}" title="Mount pack files onto active KV bus (Stripped KVB3 when available, else T1 fallback · 0 B SSD wear)">⚡ Mount RO</button>
                 <button class="btn btn-xs btn-danger" data-pinlib-del="${escHtml(lib.id)}" title="Unpin library pack from manifest">✕ Unpin</button>
               </div>
             </div>
@@ -1976,11 +2004,13 @@ export async function mount(sdk, container, ctx) {
   container.querySelector("#pinned-lib-add-btn")?.addEventListener("click", async () => {
     const nameEl = container.querySelector("#pinned-lib-name");
     const pathsEl = container.querySelector("#pinned-lib-paths");
+    const primerEl = container.querySelector("#pinned-lib-primer");
     const name = (nameEl?.value || "").trim();
     const rawPaths = (pathsEl?.value || "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    const primerId = (primerEl?.value || "auto").trim();
     if (!name || !rawPaths.length) {
       pinnedLibsError = "Enter a pack name and at least one workspace file or folder path.";
       renderPinnedLibrariesCard();
@@ -1992,6 +2022,7 @@ export async function mount(sdk, container, ctx) {
         name,
         paths: rawPaths,
         kvType: "q8_0",
+        primerId,
         confirmOneTimeWrite: true,
       });
       if (nameEl) nameEl.value = "";

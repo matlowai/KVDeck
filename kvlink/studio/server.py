@@ -315,6 +315,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.list_pinned_libraries(view=view))
             return
 
+        if path == "/api/studio/kv/primers":
+            self.send_json(200, {"ok": True, "primers": self.kernel.list_canonical_primers()})
+            return
+
         if path == "/api/studio/perf":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_perf_snapshot(view=view))
@@ -997,6 +1001,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     paths=paths,
                     note=str(body.get("note") or ""),
                     kv_type=str(body.get("kv_type") or "q8_0"),
+                    primer_id=body.get("primer_id"),
+                    kvb3_path=body.get("kvb3_path"),
                     confirm_one_time_write=bool(body.get("confirm_one_time_write", False)),
                 )
                 self.send_json(200, res)

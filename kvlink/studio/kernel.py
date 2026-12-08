@@ -52,6 +52,11 @@ from kvlink.studio.guardrails import (
     canonical_args_sha256,
 )
 from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines
+from kvlink.studio.primers import (
+    get_canonical_primer,
+    list_canonical_primers,
+    recommend_canonical_primer_for_files,
+)
 
 MAX_APPLY_IDS: int = 12
 MAX_SUBDOC_READ_BYTES: int = 8_000_000
@@ -549,6 +554,45 @@ class StudioKernel:
             "source_sha256": h.hexdigest()[:16],
         }
 
+    def list_canonical_primers(self) -> list[dict[str, Any]]:
+        """Return the leakage-scrubbed Canonical Domain Primer registry (`v1.1` golden-hash locked)."""
+        return list_canonical_primers()
+
+    def get_v7_bus_layout(self) -> dict[str, Any]:
+        """Compute the V7 Shared-Prefix Bus Order preview:
+        `[B0_canon | ordered immutable libs | T0_repo_map | workspace | hot | binder]`.
+        """
+        with self._lock:
+            bricks = list(self.active_bricks)
+        ro_libs: list[dict[str, Any]] = []
+        t0_map: list[dict[str, Any]] = []
+        workspace: list[dict[str, Any]] = []
+        hot: list[dict[str, Any]] = []
+        primer_ids: list[str] = []
+
+        for b in bricks:
+            tier = str(b.get("tier") or "T1")
+            if b.get("pinned_library_id") or b.get("prefix_zone") == "immutable_library":
+                ro_libs.append({"id": b["id"], "title": b.get("title", b["id"]), "primer_id": b.get("primer_id")})
+                if b.get("primer_id") and b["primer_id"] not in primer_ids:
+                    primer_ids.append(str(b["primer_id"]))
+            elif tier == "T0":
+                t0_map.append({"id": b["id"], "title": b.get("title", b["id"])})
+            elif tier == "T2":
+                hot.append({"id": b["id"], "title": b.get("title", b["id"])})
+            else:
+                workspace.append({"id": b["id"], "title": b.get("title", b["id"]), "tier": tier})
+
+        return {
+            "spec": "V7_SHARED_PREFIX",
+            "canonical_primers": primer_ids,
+            "shared_prefix_immutable": ro_libs,
+            "mutable_repo_map": t0_map,
+            "mutable_workspace": workspace,
+            "mutable_hot": hot,
+            "prefix_shareable": bool(ro_libs),
+        }
+
     def list_pinned_libraries(self, view: Optional[CallerView] = None) -> dict[str, Any]:
         """List manually pinned read-only KVB3 library packs with live source-drift detection."""
         is_agent = view is not None and view.principal != "human"
@@ -569,11 +613,31 @@ class StudioKernel:
                     drift_status = "stale_source_changed"
             except Exception:
                 drift_status = "missing_source"
+
+            # Backwards-compatible canonical primer enrichment for pre-Wave-U1 manifests
+            primer_id = lib.get("primer_id")
+            if primer_id:
+                try:
+                    primer = get_canonical_primer(str(primer_id))
+                except ValueError:
+                    primer = recommend_canonical_primer_for_files(files)
+            else:
+                primer = recommend_canonical_primer_for_files(files)
+
             item = {
                 **lib,
+                "primer_id": primer.primer_id,
+                "primer_label": primer.label,
+                "primer_hash_hex": lib.get("primer_hash_hex") or primer.primer_hash_hex,
+                "primer_text_sha256": lib.get("primer_text_sha256") or primer.text_sha256,
+                "state_kind": lib.get("state_kind") or "STRIPPED",
+                "snapshot_slots_required": int(lib.get("snapshot_slots_required", 0)),
+                "kvb3_verified": bool(lib.get("kvb3_verified", False)),
                 "drift_status": drift_status,
                 "ongoing_read_wear_bytes": 0,
             }
+            if is_agent and item.get("kvb3_path"):
+                item["kvb3_path"] = Path(str(item["kvb3_path"])).name
             out_libs.append(item)
             total_mib += float(item.get("est_kvb3_mib") or 0.0)
 
@@ -585,6 +649,13 @@ class StudioKernel:
                 "ongoing_read_wear_bytes": 0,
                 "tbw_24h_cap_gb": 20.0,
             },
+            "storage_topology": {
+                "mutable_spill_dir": "OFF (Optane-ready)",
+                "readonly_library_dirs": "Gen5 NVMe RAID0 (0 B/read)",
+                "index_dir": "External SQLite + L0",
+            },
+            "primers": list_canonical_primers(),
+            "bus_layout": self.get_v7_bus_layout(),
             "libraries": out_libs,
             "total_pinned_packs": len(out_libs),
             "total_est_kvb3_mib": round(total_mib, 2),
@@ -597,6 +668,8 @@ class StudioKernel:
         paths: Sequence[str],
         note: str = "",
         kv_type: str = "q8_0",
+        primer_id: Optional[str] = None,
+        kvb3_path: Optional[str] = None,
         confirm_one_time_write: bool = False,
     ) -> dict[str, Any]:
         """Manually pin a static read-only KVB3 library pack (write-once, 0 B/read SSD wear)."""
@@ -607,6 +680,39 @@ class StudioKernel:
             raise ValueError("Explicit confirm_one_time_write=True is required to pin a read-only library pack")
 
         stats = self._expand_and_hash_library_paths(paths, kv_type=kv_type)
+        raw_pid = str(primer_id or "").strip()
+        if raw_pid and raw_pid.lower() != "auto":
+            primer = get_canonical_primer(raw_pid)
+        else:
+            primer = recommend_canonical_primer_for_files(stats["files"])
+
+        # Optional fail-closed KVB3 v3.0 artifact verification when a compiled .kvb3 path is supplied
+        verified_kvb3_path: Optional[str] = None
+        kvb3_verified = False
+        kvb3_idx_k_contiguous: Optional[bool] = None
+        kvb3_n_tokens: Optional[int] = None
+        index_state = "manifest_pinned"
+        clean_kvb3 = str(kvb3_path or "").strip()
+        if clean_kvb3:
+            kp = Path(clean_kvb3)
+            if not kp.is_absolute():
+                kp = (self.workspace_root / kp).resolve(strict=False)
+            else:
+                kp = kp.resolve(strict=False)
+            if not kp.is_file():
+                raise ValueError(f"KVB3 artifact not found: {clean_kvb3!r}")
+            from kvlink.kvb_format import find_contiguous_idx_k_range, read_kvb3
+            try:
+                brick = read_kvb3(kp, verify_sections=True)
+            except Exception as exc:
+                raise ValueError(f"Fail-closed KVB3 verification failed: {exc}") from exc
+            idx_range = find_contiguous_idx_k_range(brick)
+            verified_kvb3_path = str(kp)
+            kvb3_verified = True
+            kvb3_idx_k_contiguous = idx_range is not None
+            kvb3_n_tokens = int(brick.superblock.n_tokens)
+            index_state = "kvb3_verified_on_disk"
+
         pack: dict[str, Any] = {
             "id": f"lib_{uuid.uuid4().hex[:8]}",
             "name": clean_name,
@@ -618,6 +724,16 @@ class StudioKernel:
             "est_tokens": stats["est_tokens"],
             "format": "kvb3",
             "kv_type": stats["kv_type"],
+            "primer_id": primer.primer_id,
+            "primer_label": primer.label,
+            "primer_hash_hex": primer.primer_hash_hex,
+            "primer_text_sha256": primer.text_sha256,
+            "state_kind": "STRIPPED",
+            "snapshot_slots_required": 0,
+            "kvb3_path": verified_kvb3_path,
+            "kvb3_verified": kvb3_verified,
+            "kvb3_idx_k_contiguous": kvb3_idx_k_contiguous,
+            "kvb3_n_tokens": kvb3_n_tokens,
             "est_kvb3_bytes": stats["est_kvb3_bytes"],
             "est_kvb3_mib": stats["est_kvb3_mib"],
             "est_provenance": "derived",
@@ -625,7 +741,7 @@ class StudioKernel:
             "source_sha256": stats["source_sha256"],
             "readonly": True,
             "immutable": True,
-            "index_state": "manifest_pinned",
+            "index_state": index_state,
             "read_hits": 0,
             "ongoing_read_wear_bytes": 0,
             "created_at": round(time.time(), 3),
@@ -636,7 +752,7 @@ class StudioKernel:
         self._save_persisted_pinned_libraries()
         undo_ev = self._push_undo(
             "pinned_library_add",
-            f"Pinned read-only KVB3 library '{clean_name}' ({stats['file_count']} files)",
+            f"Pinned read-only KVB3 library '{clean_name}' ({stats['file_count']} files · {primer.primer_id})",
             {"pinned_libraries": prev_libs},
         )
         self.emit("state_sync", {"reason": "pinned_library_add", "pack_id": pack["id"]})
@@ -661,16 +777,36 @@ class StudioKernel:
         return {"ok": True, "deleted_id": pid, "undo_event_id": undo_ev["id"]}
 
     def mount_pinned_library(self, pack_id: str) -> dict[str, Any]:
-        """Mount a pinned read-only library pack onto the active KV bus as T1 reference bricks (0 B SSD wear)."""
+        """Mount a pinned read-only library pack onto the active KV bus (P0-3 KVB3 Stripped when available, else honest T1 fallback)."""
         pid = str(pack_id or "").strip()
         with self._lock:
             pack = next((p for p in self.pinned_libraries if p.get("id") == pid), None)
             if pack is None:
                 raise KeyError(f"Pinned library pack not found: {pid}")
             files = list(pack.get("files") or [])
+            pack_primer_id = str(pack.get("primer_id") or recommend_canonical_primer_for_files(files).primer_id)
+            pack_primer_hash = str(pack.get("primer_hash_hex") or "")
+            pack_kvb3_path = pack.get("kvb3_path")
+            pack_kvb3_verified = bool(pack.get("kvb3_verified", False))
             prev_active = copy.deepcopy(self.active_bricks)
             prev_vault = copy.deepcopy(self.vault_bricks)
             prev_lens = self.active_lens_id
+
+        # Try Helios P0-3 direct Stripped KVB3 registration when a verified .kvb3 artifact is attached
+        kvb3_reg: Optional[dict[str, Any]] = None
+        mount_mode = "source_t1_fallback"
+        if pack_kvb3_path and pack_kvb3_verified and hasattr(self.adapter, "register_kvb3"):
+            try:
+                kvb3_reg = self.adapter.register_kvb3(
+                    f"kvb3:{pid}",
+                    str(pack_kvb3_path),
+                    primer_hash_hex=pack_primer_hash,
+                    state_stripped=True,
+                )
+                if kvb3_reg.get("ok"):
+                    mount_mode = "kvb3_odirect_stripped"
+            except Exception as exc:
+                kvb3_reg = {"ok": False, "supported": False, "error": str(exc)}
 
         mounted: list[str] = []
         for rel in files[:24]:
@@ -680,11 +816,24 @@ class StudioKernel:
             except Exception:
                 continue
 
+        # Tag mounted bricks with V7 Shared-Prefix immutable library metadata
+        mounted_set = set(mounted)
         with self._lock:
+            for b in self.active_bricks:
+                if b.get("file") in mounted_set:
+                    b["readonly"] = True
+                    b["pinned_library_id"] = pid
+                    b["primer_id"] = pack_primer_id
+                    b["state_kind"] = "STRIPPED"
+                    b["prefix_zone"] = "immutable_library"
+                    b["mount_mode"] = mount_mode
             for p in self.pinned_libraries:
                 if p.get("id") == pid:
                     p["read_hits"] = int(p.get("read_hits") or 0) + 1
                     p["last_mounted_at"] = round(time.time(), 3)
+                    p["last_mount_mode"] = mount_mode
+                    if mount_mode == "kvb3_odirect_stripped":
+                        p["index_state"] = "kvb3_registered"
                     updated_pack = copy.deepcopy(p)
                     break
             else:
@@ -692,19 +841,22 @@ class StudioKernel:
         self._save_persisted_pinned_libraries()
         undo_ev = self._push_undo(
             "kv_mount",
-            f"Mounted read-only library '{updated_pack.get('name', pid)}' ({len(mounted)} files)",
+            f"Mounted read-only library '{updated_pack.get('name', pid)}' ({len(mounted)} files · {mount_mode})",
             {
                 "active_bricks": prev_active,
                 "vault_bricks": prev_vault,
                 "active_lens_id": prev_lens,
             },
         )
-        self.emit("state_sync", {"reason": "pinned_library_mount", "pack_id": pid, "mounted": len(mounted)})
+        self.emit("state_sync", {"reason": "pinned_library_mount", "pack_id": pid, "mounted": len(mounted), "mount_mode": mount_mode})
         return {
             "ok": True,
             "library": updated_pack,
             "mounted_files": mounted,
             "mounted_count": len(mounted),
+            "mount_mode": mount_mode,
+            "kvb3_registration": kvb3_reg,
+            "bus_layout": self.get_v7_bus_layout(),
             "ongoing_read_wear_bytes": 0,
             "undo_event_id": undo_ev["id"],
         }

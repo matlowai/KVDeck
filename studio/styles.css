@@ -2158,16 +2158,62 @@ html, body {
 /* Manual Pinned Read-Only KVB3 Libraries (Write-Once · 0-Endurance Reads) */
 .pinned-lib-form {
   display: grid;
-  grid-template-columns: minmax(140px, 1fr) minmax(180px, 2fr) auto;
+  grid-template-columns: minmax(140px, 1fr) minmax(180px, 1.8fr);
   gap: 6px;
   align-items: center;
   margin-bottom: 8px;
 }
 
-@media (max-width: 820px) {
-  .pinned-lib-form {
-    grid-template-columns: 1fr;
-  }
+.pinned-lib-actions {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+}
+
+.pinned-lib-actions .btn {
+  white-space: nowrap;
+}
+
+.v7-prefix-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px dashed var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.v7-zone {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.v7-zone-shared {
+  background: var(--accent-soft);
+  color: var(--btn-accent-ink);
+  border: 1px solid var(--btn-accent-border);
+}
+
+.v7-zone-mutable {
+  background: var(--bg);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+}
+
+.v7-arrow {
+  color: var(--text-muted);
+  font-weight: 700;
 }
 
 .pinned-lib-actions {
