@@ -1818,6 +1818,8 @@ static struct llama_kv_brick * parse_kvb3_buffer(const uint8_t * buf, size_t fsi
     brick->orig_pos_offset = sb.orig_pos_offset;
     brick->has_affine_a = false;
 
+    std::vector<uint32_t> attn_v_layer_ids;
+    std::vector<uint32_t> recr_r_layer_ids;
     const auto * secs = reinterpret_cast<const kvb3_section_wire *>(buf + 4096);
     for (uint32_t i = 0; i < sb.section_count; ++i) {
         const auto & s = secs[i];
@@ -1847,6 +1849,7 @@ static struct llama_kv_brick * parse_kvb3_buffer(const uint8_t * buf, size_t fsi
                 break;
             }
             case 3: { // ATTN_V
+                attn_v_layer_ids.push_back(s.layer);
                 brick->attn_v_type.push_back((int32_t) s.dtype);
                 brick->attn_v_row_bytes.push_back(s.row_bytes);
                 brick->attn_v.emplace_back(pay, pay + s.bytes);
@@ -1867,6 +1870,7 @@ static struct llama_kv_brick * parse_kvb3_buffer(const uint8_t * buf, size_t fsi
                 break;
             }
             case 8: { // RECR_R
+                recr_r_layer_ids.push_back(s.layer);
                 brick->recr_r.emplace_back(pay, pay + s.bytes);
                 break;
             }
@@ -1886,7 +1890,14 @@ static struct llama_kv_brick * parse_kvb3_buffer(const uint8_t * buf, size_t fsi
         }
     }
 
-    if (brick->attn_k.size() != brick->attn_v.size()) {
+    if (brick->attn_layer_ids != attn_v_layer_ids) {
+        LLAMA_LOG_ERROR("%s: KVB3 ATTN_K/ATTN_V layer mismatch (%zu vs %zu)\n",
+                __func__, brick->attn_layer_ids.size(), attn_v_layer_ids.size());
+        delete brick;
+        return nullptr;
+    }
+    if (!brick->recr_layer_ids.empty() && !recr_r_layer_ids.empty() && brick->recr_layer_ids != recr_r_layer_ids) {
+        LLAMA_LOG_ERROR("%s: KVB3 RECR_B/RECR_R layer mismatch\n", __func__);
         delete brick;
         return nullptr;
     }
