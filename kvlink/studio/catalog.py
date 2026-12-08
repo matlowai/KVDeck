@@ -32,7 +32,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from kvlink.studio.adapters import KV_BYTES_PER_PAGE
 from kvlink.studio.guardrails import GuardrailsEngine
 
-MAX_FACT_TEXT_LEN: int = 240
+MAX_FACT_TEXT_LEN: Optional[int] = None
 MAX_QUERY_LIMIT: int = 200
 DEFAULT_QUERY_LIMIT: int = 50
 QUERY_DEADLINE_S: float = 0.50
@@ -1496,14 +1496,14 @@ class StudioCatalog:
                                 ELSE NULL
                             END,
                             CASE
-                                WHEN type = 'text' THEN substr(CAST(value AS TEXT), 1, ?)
+                                WHEN type = 'text' THEN CASE WHEN ? IS NULL THEN CAST(value AS TEXT) ELSE substr(CAST(value AS TEXT), 1, ?) END
                                 WHEN type IN ('true', 'false') THEN type
                                 ELSE NULL
                             END
                         FROM json_tree(?)
                         WHERE type IN ('integer', 'real', 'text', 'true', 'false')
                         """,
-                        (source_id, source_key, MAX_FACT_TEXT_LEN, raw_text),
+                        (source_id, source_key, MAX_FACT_TEXT_LEN, MAX_FACT_TEXT_LEN, raw_text),
                     )
 
                     rows, variant = _extract_benchmark_rows_from_doc(source_key, doc)

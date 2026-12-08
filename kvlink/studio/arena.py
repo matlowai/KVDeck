@@ -456,7 +456,7 @@ class ArenaEngine:
         self.kernel.emit("state_sync", {"reason": "arena_reset", "run_id": self.run_id})
         return self.get_state()
 
-    def capture_index_snapshot(self, *, max_files: int = 36, paths: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
+    def capture_index_snapshot(self, *, max_files: Optional[int] = None, paths: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
         """Capture real file indexing & AST dependency graph build events (Turn 0 Flight Recorder)."""
         t_start = time.perf_counter()
         emitted: list[dict[str, Any]] = []
@@ -470,7 +470,8 @@ class ArenaEngine:
         py_mod_map: dict[str, str] = {}
         raw_imports: list[tuple[str, str]] = []
 
-        for rel in rel_list[:max_files]:
+        iter_files = rel_list[:max_files] if (max_files is not None and max_files > 0) else rel_list
+        for rel in iter_files:
             mode, _, resolved, rel_posix = self.kernel.guardrails.evaluate_path_mode(rel)
             if resolved is None or mode == "deny" or not resolved.is_file():
                 continue
@@ -981,7 +982,7 @@ class ArenaEngine:
                         if rel in pasted_files:
                             continue
                         try:
-                            txt, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rel, actor="human", max_bytes=80_000)
+                            txt, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rel, actor="human", max_bytes=None)
                             pasted_files.add(rel_posix)
                             blocks.append(f"### FILE: {rel_posix}\n{txt}\n")
                         except Exception:

@@ -889,8 +889,11 @@ class GuardrailsEngine:
 
         return resolved, rel_posix, mode
 
-    def safe_read_text(self, raw_path: str, actor: str = "agent", max_bytes: int = 120_000) -> tuple[str, str, str, bool]:
-        """Open and read a regular workspace file safely using `O_NOFOLLOW` to prevent TOCTOU symlink swaps."""
+    def safe_read_text(self, raw_path: str, actor: str = "agent", max_bytes: Optional[int] = None) -> tuple[str, str, str, bool]:
+        """Open and read a regular workspace file safely using `O_NOFOLLOW` to prevent TOCTOU symlink swaps.
+
+        Wave U5: `max_bytes` defaults to `None` (no silent truncation; skips binary files via null-byte check).
+        """
         resolved, rel_posix, mode = self.check_file_access(raw_path, op="read", actor=actor)
         # Verify the path is not a symlink pointing outside and open with O_NOFOLLOW
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -906,16 +909,21 @@ class GuardrailsEngine:
             if not stat.S_ISREG(st.st_mode):
                 raise AccessDeniedByGuardrail(rel_posix, "Target is not a regular file", actor=actor, mode="deny")
             with os.fdopen(fd, "rb") as fh:
-                raw_bytes = fh.read(max_bytes + 1)
+                if max_bytes is not None and int(max_bytes) > 0:
+                    raw_bytes = fh.read(int(max_bytes) + 1)
+                else:
+                    raw_bytes = fh.read()
         except Exception:
             try:
                 os.close(fd)
             except OSError:
                 pass
             raise
-        truncated = len(raw_bytes) > max_bytes
-        if truncated:
-            raw_bytes = raw_bytes[:max_bytes]
+        if b"\x00" in raw_bytes[:8192]:
+            raise AccessDeniedByGuardrail(rel_posix, "Binary file rejected by safe_read_text", actor=actor, mode="deny")
+        truncated = bool(max_bytes is not None and int(max_bytes) > 0 and len(raw_bytes) > int(max_bytes))
+        if truncated and max_bytes is not None:
+            raw_bytes = raw_bytes[: int(max_bytes)]
         text = raw_bytes.decode("utf-8", errors="replace")
         return text, rel_posix, mode, truncated
 

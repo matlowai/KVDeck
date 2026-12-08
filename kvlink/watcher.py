@@ -148,12 +148,12 @@ class ResidentDirectorySync:
         root_dir: Path | str,
         include_exts: Sequence[str] = (".py", ".md", ".json", ".toml", ".yaml", ".yml", ".ts", ".js", ".cpp", ".h", ".c", ".rs", ".go"),
         ignore_dirs: Sequence[str] = (".git", "__pycache__", ".venv", "node_modules", ".pytest_cache", "build", "dist"),
-        max_file_bytes: int = 256 * 1024,
+        max_file_bytes: Optional[int] = None,
     ) -> None:
         self.root_dir = Path(root_dir).resolve()
         self.include_exts: Set[str] = set(include_exts)
         self.ignore_dirs: Set[str] = set(ignore_dirs)
-        self.max_file_bytes = int(max_file_bytes)
+        self.max_file_bytes: Optional[int] = int(max_file_bytes) if max_file_bytes is not None else None
         self._hashes: Dict[str, str] = {}
 
     @staticmethod
@@ -172,7 +172,7 @@ class ResidentDirectorySync:
         out: Dict[str, tuple[str, str]] = {}
         for path in self._iter_files():
             try:
-                if path.stat().st_size > self.max_file_bytes:
+                if self.max_file_bytes is not None and self.max_file_bytes > 0 and path.stat().st_size > self.max_file_bytes:
                     continue
                 raw = path.read_text(encoding="utf-8", errors="replace")
             except OSError:

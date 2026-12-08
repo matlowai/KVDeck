@@ -1162,10 +1162,13 @@ class TestMilestone2AcceptanceGatesAndCQL(unittest.TestCase):
         helper_id = next(eid for eid, e in k.graph.snapshot()["entities"].items() if e.get("uri") == "file://src/helper.py")
         k.graph.add_edge(ecs_id, helper_id, "imports")
 
-        # 1. Anti-injection string clipping in facts table (<= 240 chars)
+        # 1. Wave U5: default fact text truncation is OFF (`MAX_FACT_TEXT_LEN is None`); preserve full text
         f_res = k.query_catalog(kql="from:facts | where json_path ~ raw_model_output")
         self.assertEqual(len(f_res["rows"]), 1)
-        self.assertLessEqual(len(f_res["rows"][0]["text_val"]), MAX_FACT_TEXT_LEN)
+        if MAX_FACT_TEXT_LEN is not None:
+            self.assertLessEqual(len(f_res["rows"][0]["text_val"]), MAX_FACT_TEXT_LEN)
+        else:
+            self.assertGreater(len(f_res["rows"][0]["text_val"]), 240)
 
         # 2. Benchmarks query includes `n` and `seed`
         b_res = k.query_catalog(kql="kind:benchmark suite:swebench | where pass_rate >= 0.75 | sort +max_gen")
@@ -5636,6 +5639,81 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
         self.assertGreaterEqual(len(q_s30["rows"]), 5)
         q_s31b = cat.query(kql="from:benchmarks | where suite == arch2_dense_transfer")
         self.assertEqual(len(q_s31b["rows"]), 2)
+
+    def test_wave_u5_zero_truncation_salsa_ecs_and_helios_live_lora(self) -> None:
+        """Wave U5 (#196/#202/#203): default truncation OFF, Salsa ecs.py method>12 fix, and Helios live /v1/lora/{status,scale}."""
+        from kvlink.ecs import extract_ast_signature
+        from kvlink.studio.adapters import HeliosAdapter
+        from kvlink.studio.mem_search import StudioMemSearchIndex
+        from kvlink.studio.working_memory import WorkingMemoryBoard
+
+        # 1. Salsa ecs.py fix: editing method #15 changes AST signature!
+        methods_a = "\n".join(f"    def m_{i}(self): return {i}" for i in range(1, 18))
+        methods_b = methods_a.replace("def m_15(", "def m_15_renamed(")
+        sig_a = extract_ast_signature("big.py", f"class Big:\n{methods_a}\n")
+        sig_b = extract_ast_signature("big.py", f"class Big:\n{methods_b}\n")
+        self.assertIn("m_15", sig_a)
+        self.assertNotEqual(sig_a, sig_b)
+
+        # 2. safe_read_text & read_workspace_file read >150KB with ZERO silent truncation, reject binary!
+        ws = self.base / "ws_u5"
+        st_dir = self.base / "st_u5"
+        ws.mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        big_txt = ("# line padding\n" * 10000) + "UNIQUE_TAIL_SENTINEL_U5 = 42\n"
+        self.assertGreater(len(big_txt), 150_000)
+        (ws / "big.py").write_text(big_txt, encoding="utf-8")
+        (ws / "bin.dat").write_bytes(b"ELF\x00\x01\x02binary")
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        txt_read, _, _, was_trunc = guard.safe_read_text("big.py", actor="agent")
+        self.assertFalse(was_trunc)
+        self.assertIn("UNIQUE_TAIL_SENTINEL_U5", txt_read)
+        with self.assertRaises(AccessDeniedByGuardrail):
+            guard.safe_read_text("bin.dat", actor="agent")
+
+        k = StudioKernel(ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=st_dir)
+        rwf = k.dispatch_tool_call("read_workspace_file", {"path": "big.py"}, actor="agent")
+        self.assertTrue(rwf["ok"])
+        self.assertIn("UNIQUE_TAIL_SENTINEL_U5", rwf["result"]["content"])
+
+        # 3. WorkingMemoryBoard default truncation OFF (preserves >12 items & >600 tok)
+        wb = WorkingMemoryBoard()
+        wb.apply_ops([{"op": "add", "section": "verified_facts", "text": f"Fact {i}: " + ("detail " * 25)} for i in range(16)])
+        snap = wb.snapshot()
+        self.assertEqual(len(snap["sections"]["verified_facts"]), 16)
+        self.assertNotIn("[W0 compacted]", snap["markdown"])
+
+        # 4. StudioMemSearchIndex indexes >260KB file & imports past line 120!
+        huge_py = ("\n" * 130) + "import helper_late_u5\n" + ("# filler\n" * 30000) + "def deep_tail_fn_u5():\n    return 99\n"
+        self.assertGreater(len(huge_py), 260_000)
+        (ws / "huge.py").write_text(huge_py, encoding="utf-8")
+        (ws / "helper_late_u5.py").write_text("def x(): return 1\n", encoding="utf-8")
+        ms = StudioMemSearchIndex(st_dir / "mem.db")
+        ms.sync_from_workspace(ws, ["huge.py", "helper_late_u5.py"])
+        res = ms.search("deep_tail_fn_u5")
+        self.assertEqual(res["hits"][0]["path"], "huge.py")
+
+        # 5. HeliosAdapter ed702869 live /v1/lora/status + /v1/lora/scale + 409 quiescence guard
+        ad = HeliosAdapter(base_url="http://127.0.0.1:8010")
+        post_calls: list[tuple[str, dict[str, Any]]] = []
+        ad._get_json = lambda path, timeout=2.5: (  # type: ignore[method-assign]
+            (200, {"data": [{"id": "WARMIND-Qwen4-35B-A3B-DUO"}]}) if path == "/v1/models"
+            else (200, {"loaded": True, "scale": 0.35, "lora_name": "peft_v4_nomoe"}) if path == "/v1/lora/status"
+            else (404, {})
+        )
+        ad._post = lambda path, payload, timeout=30: (post_calls.append((path, payload)) or (200, {"ok": True, "scale": payload["scale"], "elapsed_ms": 88.2}))  # type: ignore[method-assign]
+        ad.health()
+        self.assertTrue(ad.capabilities()["supports_live_dpo_scale"])
+        self.assertIn("peft_v4_nomoe", ad.capabilities()["dpo_scale_note"])
+        sres = ad.set_dpo_scale(0.0)
+        self.assertTrue(sres["ok"])
+        self.assertEqual(post_calls[-1], ("/v1/lora/scale", {"scale": 0.0}))
+
+        ad._post = lambda path, payload, timeout=30: (409, {"error": "inference active"})  # type: ignore[method-assign]
+        cres = ad.set_dpo_scale(0.35)
+        self.assertFalse(cres["ok"])
+        self.assertTrue(cres["conflict"])
 
 
 if __name__ == "__main__":

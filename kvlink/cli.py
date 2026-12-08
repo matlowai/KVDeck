@@ -77,7 +77,7 @@ def expand_and_hash_library_paths(
     raw_paths: Sequence[str],
     *,
     kv_type: str = "q8_0",
-    max_files: int = 200,
+    max_files: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Resolve & hash static workspace files/folders identically to `StudioKernel._expand_and_hash_library_paths`."""
     ws_root = Path(workspace).resolve(strict=False)
@@ -113,9 +113,9 @@ def expand_and_hash_library_paths(
                 if rel not in seen:
                     seen.add(rel)
                     resolved_files.append((rel, child))
-                    if len(resolved_files) >= max_files:
+                    if max_files is not None and len(resolved_files) >= max_files:
                         break
-        if len(resolved_files) >= max_files:
+        if max_files is not None and len(resolved_files) >= max_files:
             break
 
     if not resolved_files:

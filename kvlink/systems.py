@@ -118,11 +118,11 @@ class BinderSystem:
                 lines.append(f"  * [{e.src}] --{e.rel}--> [{e.dst}]{nt}{st}")
 
         if world.done_items:
-            lines.append("- [RECENTLY_DONE]: " + " | ".join(world.done_items[-6:]))
+            lines.append("- [RECENTLY_DONE]: " + " | ".join(world.done_items))
         if use_ledger_ruled_out and world.ruled_out:
-            lines.append("- [RULED_OUT_DEAD_ENDS]: " + " | ".join(world.ruled_out[-6:]))
+            lines.append("- [RULED_OUT_DEAD_ENDS]: " + " | ".join(world.ruled_out))
         if world.future_plans:
-            lines.append("- [FUTURE_PLANS]: " + " | ".join(world.future_plans[:6]))
+            lines.append("- [FUTURE_PLANS]: " + " | ".join(world.future_plans))
 
         lines.append("")
         return "\n".join(lines) + "\n"

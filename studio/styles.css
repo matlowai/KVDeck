@@ -2997,3 +2997,77 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
 .arena-marker-dot.kind-sprawl { background: var(--danger); }
 .arena-marker-dot.kind-offload { background: var(--warn); }
 .arena-marker-dot.kind-pytest { background: var(--t2); }
+
+.arena-clock {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  white-space: nowrap;
+}
+.arena-clock.frozen-win {
+  background: var(--btn-emerald-bg);
+  color: var(--btn-emerald-ink);
+  border-color: var(--t2);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--t2) 25%, transparent);
+}
+.arena-clock.frozen-second {
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  border-color: var(--warn);
+}
+
+.arena-lead-banner {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  background: var(--btn-emerald-bg);
+  color: var(--btn-emerald-ink);
+  border-bottom: 1px solid var(--t2);
+  text-align: center;
+}
+.arena-lead-banner.warn {
+  background: var(--bg-panel);
+  color: var(--warn);
+  border-bottom-color: var(--warn);
+}
+
+.arena-intro-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--t2);
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.arena-intro-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+}
+.arena-intro-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.arena-intro-col {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.arena-intro-col p { margin: 3px 0 0; color: var(--text-dim); }
+.arena-intro-col.sprawl { border-left: 3px solid var(--danger); }
+.arena-intro-col.kvos { border-left: 3px solid var(--t2); }

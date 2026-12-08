@@ -99,6 +99,7 @@ export function reduceArenaState(events, targetMs = Infinity) {
       history: [],
     },
     raceFinish: { order: [], sprawl: null, kvos: null },
+    raceStartMs: null,
     turns: [], // [{ turn_index, t_ms, message }]
     sprawl: {
       turns: [], // [{ turn_index, user, think, content, prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff }]
@@ -154,6 +155,7 @@ export function reduceArenaState(events, targetMs = Infinity) {
           }))
         : [];
     } else if (type === "user_turn" || type === "turn_start") {
+      if (st.raceStartMs === null) st.raceStartMs = tMs;
       const m = String(
         ev.message ||
           (ev.short_title ? `[${ev.task_id || ev.subsystem || `Turn ${turnIdx}`}] ${ev.short_title}` : ev.prompt_preview || "")
@@ -377,6 +379,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
   let scenarios = [];
   let savedTraces = [];
   let statusMsg = "Ready · 100% real telemetry (64k floor)";
+  let showIntro = false;
   const expandedTurns = new Set();
 
   hostEl.innerHTML = `
@@ -406,6 +409,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           </label>
           <button id="arena-btn-index" class="btn btn-xs" title="Capture live workspace file indexing & AST graph snapshot (0 GPU cost)">🗂 Index</button>
           <button id="arena-btn-grade" class="btn btn-xs btn-emerald" data-director="btn-grade" title="Run real pytest grader">🧪 Grade</button>
+          <button id="arena-btn-intro" class="btn btn-xs" data-director="btn-intro" title="Toggle 5-second Story Intro card">🎬 Intro</button>
           <button id="arena-btn-wide" class="btn btn-xs" data-director="btn-wide" title="Toggle full-width Cinema Mode (collapses left sidebar)">⤢ Wide</button>
           <button id="arena-btn-reset" class="btn btn-xs btn-danger" title="Reset both lanes & W0 working memory for a fresh take">↺ Reset Take</button>
         </div>
@@ -787,10 +791,50 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
 
       const spFin = st.raceFinish.sprawl;
       const kvFin = st.raceFinish.kvos;
-      const spFinPill = spFin ? `<span class="badge ${spFin.rank === 1 ? "badge-emerald" : "badge-warn"}">🏁 #${spFin.rank} · ${spFin.total_wall_s.toFixed(1)}s</span>` : "";
-      const kvFinPill = kvFin ? `<span class="badge ${kvFin.rank === 1 ? "badge-emerald" : "badge-warn"}">🏁 #${kvFin.rank} · ${kvFin.total_wall_s.toFixed(1)}s</span>` : "";
+      const nowMs = mode === "live" ? totalMs : currentMs;
+      const raceOriginMs = st.raceStartMs !== null ? st.raceStartMs : 0;
+      const liveElapsedS = st.raceStartMs !== null ? Math.max(0, (nowMs - raceOriginMs) / 1000) : 0;
+      const spClockText = spFin
+        ? `${spFin.rank === 1 ? "🏆 #1" : "🏁 #2"} · ${spFin.total_wall_s.toFixed(1)}s`
+        : `⏱ ${liveElapsedS.toFixed(1)}s`;
+      const kvClockText = kvFin
+        ? `${kvFin.rank === 1 ? "🏆 #1" : "🏁 #2"} · ${kvFin.total_wall_s.toFixed(1)}s`
+        : `⏱ ${liveElapsedS.toFixed(1)}s`;
+      const spClockCls = spFin ? (spFin.rank === 1 ? "arena-clock frozen-win" : "arena-clock frozen-second") : "arena-clock ticking";
+      const kvClockCls = kvFin ? (kvFin.rank === 1 ? "arena-clock frozen-win" : "arena-clock frozen-second") : "arena-clock ticking";
+
+      const kvWaitingBanner =
+        kvFin && kvFin.rank === 1 && !spFin
+          ? `<div class="arena-lead-banner">🏆 ALL ${st.kvos.turns.length} ISSUES DONE IN ${kvFin.total_wall_s.toFixed(1)}s — WAITING FOR NORMAL CHAT (+${Math.max(0, liveElapsedS - kvFin.total_wall_s).toFixed(1)}s AHEAD…)</div>`
+          : "";
+      const spWaitingBanner =
+        spFin && spFin.rank === 1 && !kvFin
+          ? `<div class="arena-lead-banner warn">🏁 ALL ${st.sprawl.turns.length} ISSUES DONE IN ${spFin.total_wall_s.toFixed(1)}s — WAITING FOR KV-OS (+${Math.max(0, liveElapsedS - spFin.total_wall_s).toFixed(1)}s)</div>`
+          : "";
+
+      const introCardHtml = showIntro
+        ? `
+          <div class="arena-intro-card" data-director="story-intro-card">
+            <div class="arena-intro-hdr">
+              <span>🎬 <strong>Why KV-GraphRAG OS Matters:</strong> Append-Only Tape vs. Virtual-Memory KV OS</span>
+              <button class="btn btn-xs" id="arena-btn-close-intro">✕ Dismiss</button>
+            </div>
+            <div class="arena-intro-grid">
+              <div class="arena-intro-col sprawl">
+                <strong>Left · Standard Append-Only Chat</strong>
+                <p>Re-prefills every pasted file and every prior turn on every request (<code>41k → 82k → 115k</code> prompt tokens), driving TTFT up to <code>2–8 seconds</code> per turn.</p>
+              </div>
+              <div class="arena-intro-col kvos">
+                <strong>Right · KV-GraphRAG OS (Live Blackwell GPU 0)</strong>
+                <p>Keeps pre-indexed files as stripped <strong>RAM Warm KV blocks</strong> (<code>0</code> attention tokens), hot-swaps modules via <code>~90–200 ms</code> DMA reload, and replaces verbose history with model-authored <strong><code>W0</code> Micro-Compact</strong> capsules.</p>
+              </div>
+            </div>
+          </div>
+        `
+        : "";
 
       bodyEl.innerHTML = `
+        ${introCardHtml}
         <div class="arena-os-strip">
           <div class="arena-card">
             <div class="arena-card-hdr">
@@ -806,19 +850,31 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           <div class="arena-lane arena-lane-sprawl" data-director="lane-sprawl">
             <div class="arena-lane-hdr">
               <span><strong>Standard Append-Only Chat</strong> (Turn Sprawl)</span>
-              <span class="arena-lane-hdr-badges">${spFinPill}<span class="badge badge-danger">${fmtTok(spTok)}t · ${st.sprawl.turns.length} stacked turn(s)</span></span>
+              <span class="arena-lane-hdr-badges">
+                <span class="${spClockCls}" data-director="clock-sprawl">${esc(spClockText)}</span>
+                <span class="badge badge-danger">${fmtTok(spTok)}t · ${st.sprawl.turns.length} stacked turn(s)</span>
+              </span>
             </div>
+            ${spWaitingBanner}
             <div class="arena-lane-scroll">${renderTurns(st.sprawl.turns, false)}</div>
           </div>
           <div class="arena-lane arena-lane-kvos" data-director="lane-kvos">
             <div class="arena-lane-hdr">
               <span><strong>KV-GraphRAG OS</strong> (Self-Editing KV + W0)</span>
-              <span class="arena-lane-hdr-badges">${kvFinPill}<span class="badge badge-emerald">${fmtTok(kvTok)}t · 0 dead turns</span></span>
+              <span class="arena-lane-hdr-badges">
+                <span class="${kvClockCls}" data-director="clock-kvos">${esc(kvClockText)}</span>
+                <span class="badge badge-emerald">${fmtTok(kvTok)}t · 0 dead turns</span>
+              </span>
             </div>
+            ${kvWaitingBanner}
             <div class="arena-lane-scroll">${renderTurns(st.kvos.turns, true)}</div>
           </div>
         </div>
       `;
+      bodyEl.querySelector("#arena-btn-close-intro")?.addEventListener("click", () => {
+        showIntro = false;
+        render();
+      });
       bodyEl.querySelectorAll("[data-toggle-turn]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const k = btn.dataset.toggleTurn;
@@ -1083,6 +1139,10 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
       render();
     }
   });
+  hostEl.querySelector("#arena-btn-intro")?.addEventListener("click", () => {
+    showIntro = !showIntro;
+    render();
+  });
   hostEl.querySelector("#arena-btn-wide")?.addEventListener("click", () => {
     const isFull = document.body.classList.toggle("arena-fullscreen-mode");
     const btn = hostEl.querySelector("#arena-btn-wide");
@@ -1234,6 +1294,11 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
       currentMs = m.t_ms;
       render();
       return true;
+    },
+    setIntro(visible) {
+      showIntro = Boolean(visible);
+      render();
+      return showIntro;
     },
   };
   window.KVLinkArenaDirector = directorApi;

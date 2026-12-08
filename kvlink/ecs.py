@@ -28,7 +28,7 @@ def extract_ast_signature(path: str, source: str) -> str:
     """
     if not path.endswith(".py"):
         lines = [ln.strip() for ln in source.splitlines() if ln.strip().startswith("#")]
-        return "; ".join(lines[:16]) or path
+        return "; ".join(lines) or path
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -40,7 +40,7 @@ def extract_ast_signature(path: str, source: str) -> str:
                 n.name for n in node.body
                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
             ]
-            items.append(f"class {node.name}({', '.join(methods[:12])})")
+            items.append(f"class {node.name}({', '.join(methods)})")
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = [a.arg for a in node.args.args]
             items.append(f"def {node.name}({', '.join(args)})")

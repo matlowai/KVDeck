@@ -690,6 +690,7 @@ class HeliosAdapter:
         self.dpo_scale: float = validate_dpo_scale(dpo_scale)
         self._dpo_scale_configured: bool = False
         self._supports_live_dpo_scale: bool = False
+        self._supports_helios_lora_endpoint: bool = False
         self._dpo_scale_mode: str = "baked_core"
         self._dpo_scale_note: str = "baked core · v4 pending"
         self._core_parameters_meta: Optional[dict[str, Any]] = None
@@ -712,17 +713,37 @@ class HeliosAdapter:
         return {"loop_detector_profile": self.loop_detector_profile}
 
     def set_dpo_scale(self, scale: float) -> dict[str, Any]:
-        """Update target `dpo_scale` (`0.00–0.60`). Zero KV brick invalidation."""
+        """Update target `dpo_scale` (`0.00–0.60`). Uses Helios `POST /v1/lora/scale` (`ed702869`) when live."""
         val = validate_dpo_scale(scale)
+        lora_resp: Optional[dict[str, Any]] = None
+        if self._supports_helios_lora_endpoint:
+            st, data = self._post("/v1/lora/scale", {"scale": val}, timeout=30)
+            if st == 200 and isinstance(data, dict):
+                lora_resp = data
+            elif st == 409:
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "status": 409,
+                    "error": (data.get("error") if isinstance(data, dict) else None) or "Helios busy (quiescence guard)",
+                    "dpo_scale": self.dpo_scale,
+                    "supports_live_dpo_scale": self._supports_live_dpo_scale,
+                    "mode": self._dpo_scale_mode,
+                    "note": self._dpo_scale_note,
+                }
         with self._cache_lock:
             self.dpo_scale = val
             self._dpo_scale_configured = True
-        return {
+        out: dict[str, Any] = {
+            "ok": True,
             "dpo_scale": self.dpo_scale,
             "supports_live_dpo_scale": self._supports_live_dpo_scale,
             "mode": self._dpo_scale_mode,
             "note": self._dpo_scale_note,
         }
+        if lora_resp is not None:
+            out["lora_patch"] = lora_resp
+        return out
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -968,6 +989,19 @@ class HeliosAdapter:
             mid = data["data"][0]["id"] if data.get("data") else "unknown"
             self._last_model_id = mid
             self._inspect_models_dpo_capability(data)
+            # Probe Helios ed702869 post-load VRAM LoRA patcher (`GET /v1/lora/status`)
+            st_lora, lora_data = self._get_json("/v1/lora/status", timeout=1.5)
+            if st_lora == 200 and isinstance(lora_data, dict) and (lora_data.get("loaded") or lora_data.get("enabled")):
+                self._supports_live_dpo_scale = True
+                self._supports_helios_lora_endpoint = True
+                self._dpo_scale_mode = "live"
+                lname = str(lora_data.get("lora_name") or lora_data.get("adapter") or "peft_v4")
+                self._dpo_scale_note = f"live VRAM LoRA ({lname})"
+                if lora_data.get("scale") is not None:
+                    try:
+                        self.dpo_scale = validate_dpo_scale(float(lora_data["scale"]))
+                    except Exception:
+                        pass
             # Probe M2 /v1/kv/bricks capability cleanly (non-fatal)
             bricks_probe = self.list_engine_bricks()
             return {

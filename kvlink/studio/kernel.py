@@ -62,8 +62,8 @@ from kvlink.studio.primers import (
 from kvlink.studio.working_memory import WorkingMemoryBoard
 
 MAX_APPLY_IDS: int = 12
-MAX_SUBDOC_READ_BYTES: int = 8_000_000
-MAX_SUBDOC_OUTPUT_CHARS: int = 100_000
+MAX_SUBDOC_READ_BYTES: Optional[int] = None
+MAX_SUBDOC_OUTPUT_CHARS: Optional[int] = None
 VALID_COMMENT_CATEGORIES: tuple[str, ...] = ("continuity", "voice", "pacing", "spoiler", "author")
 
 ALLOWED_TEXT_EXTS: set[str] = {
@@ -492,7 +492,7 @@ class StudioKernel:
         raw_paths: Sequence[str],
         *,
         kv_type: str = "q8_0",
-        max_files: int = 200,
+        max_files: Optional[int] = None,
     ) -> dict[str, Any]:
         """Resolve & hash static workspace files/folders for a read-only KVB3 library pack."""
         if not raw_paths:
@@ -527,9 +527,9 @@ class StudioKernel:
                     if rel not in seen:
                         seen.add(rel)
                         resolved_files.append((rel, child))
-                        if len(resolved_files) >= max_files:
+                        if max_files is not None and len(resolved_files) >= max_files:
                             break
-            if len(resolved_files) >= max_files:
+            if max_files is not None and len(resolved_files) >= max_files:
                 break
 
         if not resolved_files:
@@ -831,7 +831,7 @@ class StudioKernel:
                 kvb3_reg = {"ok": False, "supported": False, "error": str(exc)}
 
         mounted: list[str] = []
-        for rel in files[:24]:
+        for rel in files:
             try:
                 self.mount_file(rel, tier="T1", actor="human")
                 mounted.append(rel)
@@ -942,7 +942,7 @@ class StudioKernel:
 
     def _sync_mem_search_index(self) -> dict[str, int]:
         """Incrementally sync visible workspace files, pinned RO libraries, and StudioGraph edges."""
-        file_entries = self.list_files(actor="human", limit=400)
+        file_entries = self.list_files(actor="human", limit=None)
         rel_paths: list[str] = [str(f["path"]) for f in file_entries if f.get("path")]
 
         with self._lock:
@@ -2130,8 +2130,9 @@ class StudioKernel:
         self,
         prefix: str = "",
         actor: str = "agent",
-        limit: int = 300,
+        limit: Optional[int] = None,
         view: Optional[CallerView] = None,
+        max_file_bytes: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         eff_view = self.resolve_view(view, actor=actor)
         pref = prefix.strip().lstrip("/").lower()
@@ -2169,7 +2170,7 @@ class StudioKernel:
                     sz = p.stat().st_size
                 except OSError:
                     continue
-                if sz > 512_000:
+                if max_file_bytes is not None and max_file_bytes > 0 and sz > max_file_bytes:
                     continue
                 try:
                     raw_text = p.read_text(encoding="utf-8", errors="replace")
@@ -2190,7 +2191,7 @@ class StudioKernel:
                     "kv_tier": brick["tier"] if brick else None,
                     "brick_id": brick["id"] if brick else None,
                 })
-                if len(results) >= limit:
+                if limit is not None and limit > 0 and len(results) >= limit:
                     return results
         return results
 
@@ -2204,7 +2205,7 @@ class StudioKernel:
         eff_view = self.resolve_view(view, actor=actor)
         try:
             text, rel_posix, mode, truncated = self.guardrails.safe_read_text(
-                rel_path, actor=eff_view.principal, max_bytes=120_000
+                rel_path, actor=eff_view.principal, max_bytes=None
             )
         except AccessDeniedByGuardrail:
             if eff_view.principal == "agent":
@@ -2925,7 +2926,7 @@ class StudioKernel:
         if active:
             vram_items = [
                 f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('tier', 'T1')})"
-                for b in active[:12]
+                for b in active
             ]
             lines.append("VRAM_ACTIVE: " + "; ".join(vram_items))
         else:
@@ -2933,7 +2934,7 @@ class StudioKernel:
         if ram_warm:
             rw_items = [
                 f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
-                for b in ram_warm[:10]
+                for b in ram_warm
             ]
             lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_items))
         else:
@@ -3063,7 +3064,7 @@ class StudioKernel:
             if off_ids:
                 try:
                     applied_brick_ops["offload_ram"] = self.apply_ids(
-                        action="offload", ids=off_ids[:12], target="ram", actor=actor
+                        action="offload", ids=off_ids, target="ram", actor=actor
                     )
                 except Exception as exc:
                     applied_brick_ops["offload_ram"] = {"ok": False, "error": str(exc)}
@@ -3071,7 +3072,7 @@ class StudioKernel:
             if mt_ids:
                 try:
                     applied_brick_ops["mount"] = self.apply_ids(
-                        action="mount", ids=mt_ids[:12], tier="T1", actor=actor
+                        action="mount", ids=mt_ids, tier="T1", actor=actor
                     )
                 except Exception as exc:
                     applied_brick_ops["mount"] = {"ok": False, "error": str(exc)}
@@ -3079,7 +3080,7 @@ class StudioKernel:
             if ev_ids:
                 try:
                     applied_brick_ops["evict"] = self.apply_ids(
-                        action="evict", ids=ev_ids[:12], actor=actor
+                        action="evict", ids=ev_ids, actor=actor
                     )
                 except Exception as exc:
                     applied_brick_ops["evict"] = {"ok": False, "error": str(exc)}
@@ -3120,7 +3121,7 @@ class StudioKernel:
         if not resolved.exists() or not resolved.is_file():
             raise FileNotFoundError("File not found" if eff_view.principal == "agent" else f"File not found: {rel_posix}")
         try:
-            text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_posix, actor=eff_view.principal, max_bytes=80_000)
+            text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_posix, actor=eff_view.principal, max_bytes=None)
         except AccessDeniedByGuardrail:
             if eff_view.principal == "agent":
                 raise FileNotFoundError("File not found")
@@ -3285,8 +3286,8 @@ class StudioKernel:
             raise ValueError("mount_subdoc requires either slice_key or start_char/end_char")
 
         clipped = False
-        if len(slice_body) > MAX_SUBDOC_OUTPUT_CHARS:
-            slice_body = slice_body[:MAX_SUBDOC_OUTPUT_CHARS] + "\n... [subdoc slice clipped at 100,000 chars]\n"
+        if MAX_SUBDOC_OUTPUT_CHARS is not None and len(slice_body) > MAX_SUBDOC_OUTPUT_CHARS:
+            slice_body = slice_body[:MAX_SUBDOC_OUTPUT_CHARS] + f"\n... [subdoc slice clipped at {MAX_SUBDOC_OUTPUT_CHARS:,} chars]\n"
             clipped = True
 
         sub_id = slugify_id("subdoc", f"{rel_posix}_{slice_label}")
@@ -3959,7 +3960,7 @@ class StudioKernel:
             if uri.startswith("file://"):
                 rel_file = uri[7:]
                 try:
-                    content, rel_posix, _, _ = self.guardrails.safe_read_text(rel_file, actor=actor, max_bytes=80_000)
+                    content, rel_posix, _, _ = self.guardrails.safe_read_text(rel_file, actor=actor, max_bytes=None)
                     rel_file = rel_posix
                 except Exception:
                     return
@@ -4260,7 +4261,7 @@ class StudioKernel:
             hydrated: Optional[dict[str, Any]] = None
             if rel_file and d.get("kind") != "subdoc":
                 try:
-                    text, rel_posix, _, _ = self.guardrails.safe_read_text(str(rel_file), actor=actor, max_bytes=80_000)
+                    text, rel_posix, _, _ = self.guardrails.safe_read_text(str(rel_file), actor=actor, max_bytes=None)
                 except AccessDeniedByGuardrail:
                     skipped_denied.append(str(rel_file))
                     continue
@@ -5837,7 +5838,9 @@ class StudioKernel:
                     },
                 }
             if tool_name == "list_workspace_files":
-                files = self.list_files(prefix=str(args.get("prefix") or ""), actor=eff_view.principal, limit=60, view=eff_view)
+                lim_raw = args.get("limit")
+                lim = int(lim_raw) if lim_raw is not None else None
+                files = self.list_files(prefix=str(args.get("prefix") or ""), actor=eff_view.principal, limit=lim, view=eff_view)
                 return {
                     "ok": True,
                     "status": "completed",
@@ -5846,15 +5849,26 @@ class StudioKernel:
                 }
             if tool_name == "read_workspace_file":
                 data = self.read_file(str(args.get("path") or ""), actor=eff_view.principal, view=eff_view)
+                content = str(data["content"] or "")
+                start_line = args.get("start_line")
+                end_line = args.get("end_line")
+                if start_line is not None or end_line is not None:
+                    lines = content.splitlines()
+                    s0 = max(1, int(start_line or 1)) - 1
+                    e0 = int(end_line) if end_line is not None else len(lines)
+                    content = "\n".join(lines[s0:e0])
+                max_chars = args.get("max_chars")
+                if max_chars is not None and int(max_chars) > 0:
+                    content = content[: int(max_chars)]
                 return {
                     "ok": True,
                     "status": "completed",
                     "tool_name": tool_name,
                     "result": {
                         "path": data["path"],
-                        "chars": data["chars"],
+                        "chars": len(content),
                         "content_hash": data["content_hash"],
-                        "content": data["content"][:16000],
+                        "content": content,
                     },
                 }
             if tool_name == "kv_mount_file":
@@ -6218,8 +6232,8 @@ class StudioKernel:
             if self.auto_page_turns:
                 active_turns = []
             else:
-                active_turns = [t for t in (thr.get("turns") or []) if not t.get("paged_out")][-6:]
-            tombstones = list(self.t3_tombstones[-4:]) if eff_view.horizon_rank is None else []
+                active_turns = [t for t in (thr.get("turns") or []) if not t.get("paged_out")]
+            tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
 
         cur_bricks = self.filter_bricks_for_view(raw_bricks, eff_view, include_auto_t0=True)
         t0_brick = next((b for b in cur_bricks if b.get("tier") == "T0"), None)
@@ -6259,11 +6273,14 @@ class StudioKernel:
         message: str,
         thread_id: Optional[str] = None,
         enable_tools: bool = True,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: Optional[int] = None,
         view: Optional[CallerView] = None,
+        max_rounds: int = 8,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Streaming Studio chat with immutable per-generation `bus_revision` pinning and strict `CallerView` filtering."""
-        eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
+        eff_max_tokens = enforce_thinking_max_tokens(
+            max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", MIN_THINKING_MAX_TOKENS)
+        )
         tid = thread_id or self.active_thread_id
         if tid not in self.threads:
             self.threads[tid] = {
@@ -6299,12 +6316,12 @@ class StudioKernel:
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         tool_transcript = ""
         tool_calls_log: list[dict[str, Any]] = []
-        max_rounds = 4 if enable_tools else 1
+        eff_max_rounds = max(1, int(max_rounds)) if enable_tools else 1
         final_answer = ""
         last_stats: dict[str, Any] = {}
 
         try:
-            for round_idx in range(max_rounds):
+            for round_idx in range(eff_max_rounds):
                 # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
                 mount_info = self.sync_kv(model_id=model_id, view=chat_view)
                 pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
@@ -6408,7 +6425,7 @@ class StudioKernel:
                 final_answer = full_content
 
                 m_tool = _TOOL_CALL_RE.search(full_content) if enable_tools else None
-                if m_tool and round_idx + 1 < max_rounds:
+                if m_tool and round_idx + 1 < eff_max_rounds:
                     tc = None
                     try:
                         tc = json.loads(m_tool.group(1))
@@ -6429,7 +6446,7 @@ class StudioKernel:
                             concise = {
                                 "plan": raw_payload.get("plan"),
                                 "total": raw_payload.get("total"),
-                                "rows": (raw_payload.get("rows") or [])[:40],
+                                "rows": list(raw_payload.get("rows") or []),
                                 "mapped_receipts": (raw_payload.get("coverage") or {}).get("mapped_count"),
                             }
                             t_summary = json.dumps(concise, ensure_ascii=False)
@@ -6448,14 +6465,12 @@ class StudioKernel:
                                         "channels": list((h.get("rrf_breakdown") or {}).keys()),
                                         "snippet": h.get("snippet"),
                                     }
-                                    for h in (raw_payload.get("hits") or [])[:12]
+                                    for h in (raw_payload.get("hits") or [])
                                 ],
                             }
                             t_summary = json.dumps(concise, ensure_ascii=False)
                         else:
                             t_summary = json.dumps(raw_payload, ensure_ascii=False)
-                        if len(t_summary) > 24000:
-                            t_summary = t_summary[:24000] + "... [clipped]"
 
                         t3_ent, superseded = self.graph.register_tool_brick(
                             tool_name=tname,

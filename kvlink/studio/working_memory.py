@@ -40,9 +40,9 @@ _HEADER_BY_SECTION: dict[str, str] = {
     "ruled_out": "Ruled-Out (Compressed)",
 }
 
-MAX_ITEMS_PER_SECTION: int = 12
-MAX_ITEM_CHARS: int = 260
-MAX_W0_TOKENS: int = 600
+MAX_ITEMS_PER_SECTION: Optional[int] = None
+MAX_ITEM_CHARS: Optional[int] = None
+MAX_W0_TOKENS: Optional[int] = None
 
 _KV_COMMIT_RE = re.compile(r"<kv_commit>\s*(.*?)\s*</kv_commit>", re.S | re.I)
 
@@ -72,12 +72,27 @@ def parse_kv_commit_block(text: str) -> tuple[str, Optional[dict[str, Any]]]:
 class WorkingMemoryBoard:
     """Thread-safe structured `W0` working-memory board with atomic op diffs."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_items_per_section: Optional[int] = MAX_ITEMS_PER_SECTION,
+        max_item_chars: Optional[int] = MAX_ITEM_CHARS,
+        max_w0_tokens: Optional[int] = MAX_W0_TOKENS,
+    ) -> None:
         self._lock = threading.RLock()
         self._sections: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
         self._counters: dict[str, int] = {s: 0 for s in SECTIONS}
+        self.max_items_per_section: Optional[int] = max_items_per_section
+        self.max_item_chars: Optional[int] = max_item_chars
+        self.max_w0_tokens: Optional[int] = max_w0_tokens
         self.revision: int = 0
         self.updated_at: float = round(time.time(), 3)
+
+    def _clip_item_text(self, raw: Any) -> str:
+        txt = " ".join(str(raw or "").split())
+        if self.max_item_chars is not None and self.max_item_chars > 0:
+            return txt[: self.max_item_chars]
+        return txt
 
     def reset(self) -> dict[str, Any]:
         with self._lock:
@@ -131,7 +146,7 @@ class WorkingMemoryBoard:
                     sec = str(raw_op.get("section") or "verified_facts").strip().lower()
                     if sec not in _PREFIX_BY_SECTION:
                         sec = "verified_facts"
-                    txt = " ".join(str(raw_op.get("text") or "").split())[:MAX_ITEM_CHARS]
+                    txt = self._clip_item_text(raw_op.get("text"))
                     if not txt:
                         continue
                     item: dict[str, Any] = {
@@ -144,7 +159,7 @@ class WorkingMemoryBoard:
                     if sec == "active_hypotheses":
                         item["status"] = str(raw_op.get("status") or "open").strip()
                     self._sections[sec].append(item)
-                    if len(self._sections[sec]) > MAX_ITEMS_PER_SECTION:
+                    if self.max_items_per_section is not None and len(self._sections[sec]) > self.max_items_per_section:
                         ev = self._sections[sec].pop(0)
                         removed.append(ev)
                     added.append(copy.deepcopy(item))
@@ -157,7 +172,7 @@ class WorkingMemoryBoard:
                     it = self._sections[sec][idx]
                     prev = copy.deepcopy(it)
                     if raw_op.get("text") is not None:
-                        it["text"] = " ".join(str(raw_op.get("text") or "").split())[:MAX_ITEM_CHARS]
+                        it["text"] = self._clip_item_text(raw_op.get("text"))
                     if raw_op.get("source_file") is not None:
                         it["source_file"] = str(raw_op.get("source_file") or "").strip()
                     if raw_op.get("status") is not None:
@@ -174,7 +189,7 @@ class WorkingMemoryBoard:
                     outcome = str(raw_op.get("outcome") or raw_op.get("status") or "verified").strip().lower()
                     if dest not in ("verified_facts", "ruled_out"):
                         dest = "ruled_out" if outcome in ("ruled_out", "rejected", "false", "disproved") else "verified_facts"
-                    res_txt = " ".join(str(raw_op.get("resolution") or raw_op.get("text") or orig.get("text") or "").split())[:MAX_ITEM_CHARS]
+                    res_txt = self._clip_item_text(raw_op.get("resolution") or raw_op.get("text") or orig.get("text"))
                     new_item: dict[str, Any] = {
                         "id": self._next_id(dest),
                         "section": dest,
@@ -184,7 +199,7 @@ class WorkingMemoryBoard:
                     if raw_op.get("source_file") or orig.get("source_file"):
                         new_item["source_file"] = str(raw_op.get("source_file") or orig.get("source_file"))
                     self._sections[dest].append(new_item)
-                    if len(self._sections[dest]) > MAX_ITEMS_PER_SECTION:
+                    if self.max_items_per_section is not None and len(self._sections[dest]) > self.max_items_per_section:
                         removed.append(self._sections[dest].pop(0))
                     resolved.append({"from": orig, "to": copy.deepcopy(new_item)})
 
@@ -205,12 +220,13 @@ class WorkingMemoryBoard:
                     old_items = list(self._sections[sec])
                     removed.extend(old_items)
                     self._sections[sec] = []
-                    for entry in new_items_raw[:MAX_ITEMS_PER_SECTION]:
+                    cap_items = new_items_raw[: self.max_items_per_section] if self.max_items_per_section is not None else new_items_raw
+                    for entry in cap_items:
                         if isinstance(entry, Mapping):
-                            txt = " ".join(str(entry.get("text") or "").split())[:MAX_ITEM_CHARS]
+                            txt = self._clip_item_text(entry.get("text"))
                             sf = entry.get("source_file")
                         else:
-                            txt = " ".join(str(entry or "").split())[:MAX_ITEM_CHARS]
+                            txt = self._clip_item_text(entry)
                             sf = None
                         if not txt:
                             continue
@@ -250,7 +266,7 @@ class WorkingMemoryBoard:
     ) -> dict[str, Any]:
         """Atomically commit a model-authored Turn Micro-Compact capsule into `W0`."""
         ops: list[dict[str, Any]] = []
-        summary_clean = " ".join(str(turn_summary or "").split())[:MAX_ITEM_CHARS]
+        summary_clean = self._clip_item_text(turn_summary)
         t_idx = max(1, int(turn_index or 1))
         src_lbl = str(source or f"T{t_idx} {authored_by}").strip()
         if summary_clean:
@@ -332,8 +348,8 @@ class WorkingMemoryBoard:
                     st = f" ({it['status']})" if it.get("status") else ""
                     lines.append(f"- [{it['id']}]{st} {it['text']}{src}")
             text = "\n".join(lines) + "\n"
-            # Bound strictly to <= MAX_W0_TOKENS (~2400 chars) so W0 stays fast (~10-25ms extract)
-            max_chars = MAX_W0_TOKENS * 4
-            if len(text) > max_chars:
-                text = text[: max_chars - 24].rstrip() + "\n... [W0 compacted]\n"
+            if self.max_w0_tokens is not None and self.max_w0_tokens > 0:
+                max_chars = self.max_w0_tokens * 4
+                if len(text) > max_chars:
+                    text = text[: max_chars - 24].rstrip() + "\n... [W0 compacted]\n"
             return text

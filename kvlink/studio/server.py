@@ -1425,7 +1425,9 @@ def create_server(
     vault_path: Optional[str | Path] = None,
     extra_receipts_dirs: Optional[list[str | Path]] = None,
     arena_traces_dir: Optional[str | Path] = None,
+    default_max_tokens: int = 65536,
 ) -> StudioHTTPServer:
+    from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
 
     if adapter_type == "openai":
@@ -1444,6 +1446,7 @@ def create_server(
         extra_receipts_dirs=extra_receipts_dirs,
         arena_traces_dir=arena_traces_dir,
     )
+    kernel.default_max_tokens = enforce_thinking_max_tokens(default_max_tokens)
     return StudioHTTPServer((host, port), kernel)
 
 
@@ -1455,6 +1458,7 @@ def main() -> None:
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
     ap.add_argument("--adapter", choices=["helios", "openai"], default="helios")
     ap.add_argument("--weights-dir", default=None)
+    ap.add_argument("--max-tokens", type=int, default=65536, help="Default output token ceiling (enforced >= 65536)")
     ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
     args = ap.parse_args()
 
@@ -1466,6 +1470,7 @@ def main() -> None:
         adapter_type=args.adapter,
         weights_dir=args.weights_dir,
         extra_receipts_dirs=args.extra_receipts_dir,
+        default_max_tokens=args.max_tokens,
     )
     h = srv.kernel.adapter.health()
     print(

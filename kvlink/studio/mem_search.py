@@ -71,8 +71,14 @@ def tokenize_code_and_prose(text: str) -> List[str]:
     return out
 
 
-def chunk_source_text(rel_path: str, text: str, *, max_chunks: int = 48, max_chunk_chars: int = 1600) -> List[Dict[str, Any]]:
-    """Extract fine-grained symbol / heading chunks from code or Markdown files."""
+def chunk_source_text(
+    rel_path: str,
+    text: str,
+    *,
+    max_chunks: Optional[int] = None,
+    max_chunk_chars: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Extract fine-grained symbol / heading chunks from code or Markdown files (Wave U5: default truncation OFF)."""
     lines = text.splitlines()
     if not lines:
         return []
@@ -95,22 +101,27 @@ def chunk_source_text(rel_path: str, text: str, *, max_chunks: int = 48, max_chu
         elif ext in (".md", ".markdown"):
             m = _MD_HDR_RE.match(ln)
             if m:
-                anchors.append((idx, "heading", m.group(2).strip()[:80]))
+                anchors.append((idx, "heading", m.group(2).strip()))
+
+    def _maybe_clip(s: str) -> str:
+        if max_chunk_chars is not None and max_chunk_chars > 0:
+            return s[:max_chunk_chars]
+        return s
 
     if not anchors:
-        body = text[:max_chunk_chars]
+        body = _maybe_clip(text)
         return [{
             "kind": "file",
             "symbol": Path(rel_path).stem,
             "text": body,
             "line_start": 1,
-            "line_end": min(len(lines), 80),
+            "line_end": len(lines),
         }]
 
     chunks: List[Dict[str, Any]] = []
     # Include leading module header / imports if first anchor isn't line 0
     if anchors[0][0] > 0:
-        lead = "\n".join(lines[: anchors[0][0]])[:max_chunk_chars]
+        lead = _maybe_clip("\n".join(lines[: anchors[0][0]]))
         if lead.strip():
             chunks.append({
                 "kind": "header",
@@ -120,9 +131,10 @@ def chunk_source_text(rel_path: str, text: str, *, max_chunks: int = 48, max_chu
                 "line_end": anchors[0][0],
             })
 
-    for i, (start_idx, kind, sym) in enumerate(anchors[:max_chunks]):
+    iter_anchors = anchors[:max_chunks] if (max_chunks is not None and max_chunks > 0) else anchors
+    for i, (start_idx, kind, sym) in enumerate(iter_anchors):
         end_idx = anchors[i + 1][0] if (i + 1) < len(anchors) else len(lines)
-        body = "\n".join(lines[start_idx:end_idx])[:max_chunk_chars]
+        body = _maybe_clip("\n".join(lines[start_idx:end_idx]))
         chunks.append({
             "kind": kind,
             "symbol": sym,
@@ -359,7 +371,7 @@ class StudioMemSearchIndex:
         residency_by_file: Optional[Mapping[str, str]] = None,
         tags_by_file: Optional[Mapping[str, Sequence[str]]] = None,
         extra_edges: Optional[Sequence[Tuple[str, str, str, Optional[float]]]] = None,
-        max_file_bytes: int = 250_000,
+        max_file_bytes: Optional[int] = None,
     ) -> Dict[str, int]:
         """Incrementally sync workspace files, pinned read-only library scopes, and import/graph edges."""
         lib_set = pinned_library_files or set()
@@ -393,7 +405,7 @@ class StudioMemSearchIndex:
                 st = fpath.stat()
             except OSError:
                 continue
-            if st.st_size > max_file_bytes:
+            if max_file_bytes is not None and max_file_bytes > 0 and st.st_size > max_file_bytes:
                 continue
 
             fp = (int(st.st_mtime_ns), int(st.st_size), scope)
@@ -415,7 +427,7 @@ class StudioMemSearchIndex:
                 reindexed += 1
                 if rel.endswith(".py"):
                     imps: List[str] = []
-                    for ln in txt.splitlines()[:120]:
+                    for ln in txt.splitlines():
                         m = _PY_IMPORT_RE.match(ln)
                         if m:
                             imps.append((m.group(1) or m.group(2) or "").strip())
@@ -509,7 +521,7 @@ class StudioMemSearchIndex:
     def _fts_search(
         self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
     ) -> Tuple[Dict[str, float], Dict[str, List[Dict[str, Any]]]]:
-        toks = list(dict.fromkeys(tokenize_code_and_prose(query)))[:24]
+        toks = list(dict.fromkeys(tokenize_code_and_prose(query)))
         if not toks or not allowed_ids:
             return {}, {}
         fts_expr = " OR ".join(f'"{t}"' for t in toks)

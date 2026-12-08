@@ -707,9 +707,6 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
                 return
             text = fp.read_text(encoding="utf-8", errors="replace")
             truncated = False
-            if len(text) > 48_000:
-                text = text[:48_000] + "\n# ... [truncated at 48,000 chars]\n"
-                truncated = True
             self.send_json(200, {
                 "path": str(fp.relative_to(WORKSPACE_ROOT)),
                 "name": fp.name,
@@ -929,12 +926,13 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
 
                 binder = build_live_binder(active_bricks, inline_bricks)
                 hist_parts = []
-                for h in active_history[-6:]:
+                for h in active_history:
                     hist_parts.append(f"User: {h.get('user', '')}\nAssistant: {h.get('agent', '')}")
                 hist_block = ("\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n" + "\n\n".join(hist_parts) + "\n") if hist_parts else ""
                 tools_block = TOOL_CONTRACT if enable_tools else ""
                 user_tail = f"\n{binder}{tools_block}{hist_block}\n### USER REQUEST\n{user_msg}{tool_transcript}"
 
+                eff_max_tokens = max(65536, int(body.get("max_tokens") or os.environ.get("KVLINK_MAX_TOKENS") or 65536))
                 payload = {
                     "model": model_id,
                     "messages": [{"role": "user", "content": user_tail}],
@@ -944,7 +942,7 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
                     "monitor_entropy": True,
                     "logprobs": True,
                     "top_logprobs": 20,
-                    "max_tokens": 65536,
+                    "max_tokens": eff_max_tokens,
                     "temperature": 1.0,
                     "top_p": 0.95,
                     "top_k": 20,
@@ -1051,7 +1049,8 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
     def execute_tool(self, name: str, args: dict, active_bricks: list[dict]) -> dict:
         if name == "list_workspace_files":
             pref = str(args.get("prefix", ""))
-            files = list_workspace_files(pref, limit=25)
+            lim_raw = args.get("limit")
+            files = list_workspace_files(pref, limit=int(lim_raw) if lim_raw is not None else 100_000)
             return {"name": name, "ok": True, "summary": {"count": len(files), "files": [f["path"] for f in files]}}
 
         if name == "kv_mount_file":
@@ -1059,7 +1058,7 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
             fp = safe_resolve_workspace_file(rel)
             if not fp:
                 return {"name": name, "ok": False, "summary": f"File not found: {rel}"}
-            text = fp.read_text(encoding="utf-8", errors="replace")[:40_000]
+            text = fp.read_text(encoding="utf-8", errors="replace")
             bid = "file_" + re.sub(r"[^a-zA-Z0-9_]+", "_", fp.stem).lower()[:24] + "_" + sha12(rel)[:4]
             new_brick = {
                 "id": bid,
