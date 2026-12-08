@@ -5077,5 +5077,380 @@ class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
         self.assertIsNone(agent_libs["exp_f3_gate"])
 
 
+class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
+    """Wave U4 Parts A-E: Stripped Offload/Reload, W0 Self-Editing Memory, Live T0 Table, Dual-Lane Arena & Flight Recorder."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kvlink_u4_")
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _http(
+        self,
+        port: int,
+        method: str,
+        path: str,
+        body: Optional[dict[str, Any]] = None,
+        headers: Optional[dict[str, str]] = None,
+    ) -> tuple[int, Any]:
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        raw_body = json.dumps(body).encode("utf-8") if body is not None else None
+        hdrs = dict(headers or {})
+        if raw_body is not None and "Content-Type" not in hdrs:
+            hdrs["Content-Type"] = "application/json"
+        conn.request(method, path, body=raw_body, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        try:
+            return resp.status, json.loads(raw)
+        except Exception:
+            return resp.status, raw
+
+    def test_part_a_stripped_offload_and_ram_warm_reload_fast_path(self) -> None:
+        """Wave U4 Part A: offload passes strip_state=True, preserves helios_brick_id, mount_entity calls reload_bricks, sync_kv uses decay_blend."""
+        ws = self.base / "ws_u4a"
+        st_dir = self.base / "st_u4a"
+        (ws / "pkg").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        (ws / "pkg" / "solver.py").write_text("def solve_matrix(a, b):\n    return a + b\n" * 40, encoding="utf-8")
+
+        calls: dict[str, list[Any]] = {"offload": [], "reload": [], "mount": [], "compile": []}
+
+        class _MockHeliosFastPathAdapter(OpenAIFallbackAdapter):
+            def health(self) -> dict[str, Any]:
+                return {"live": True, "adapter": "helios", "model_id": "qwen4-test", "kv_bricks_supported": True}
+
+            def extract_brick(self, brick_id, body_text, *, system_prompt="", primer_text=None, model_id="qwen4"):
+                calls["compile"].append(brick_id)
+                toks = max(64, len(body_text) // 4)
+                return {
+                    "helios_brick_id": f"h_{brick_id}",
+                    "tokens": toks,
+                    "pages": max(1, toks // 16),
+                    "cached": False,
+                    "extract_ms": 14.2,
+                    "tokens_provenance": "measured",
+                }
+
+            def mount_bus(self, helios_brick_ids, *, compose_mode="naive_last", gamma=0.65):
+                calls["mount"].append({"brick_ids": list(helios_brick_ids), "compose_mode": compose_mode})
+                return {
+                    "ok": True,
+                    "mounted": list(helios_brick_ids),
+                    "total_tokens": 512,
+                    "total_pages": 32,
+                    "compose_ms": 8.5,
+                    "compose_mode": compose_mode,
+                }
+
+            def offload_bricks(self, brick_ids, target="ram", immutable=True, strip_state=False):
+                calls["offload"].append({"brick_ids": list(brick_ids), "target": target, "immutable": immutable, "strip_state": strip_state})
+                return {"ok": True, "supported": True, "elapsed_ms": 11.3, "offloaded": list(brick_ids), "strip_state": strip_state}
+
+            def reload_bricks(self, brick_ids):
+                calls["reload"].append({"brick_ids": list(brick_ids)})
+                return {"ok": True, "supported": True, "elapsed_ms": 14.8, "reloaded": list(brick_ids)}
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        k = StudioKernel(ws, adapter=_MockHeliosFastPathAdapter(), guardrails=guard, state_dir=st_dir)
+
+        mt = k.mount_file("pkg/solver.py", tier="T2", actor="human")
+        self.assertTrue(mt["ok"])
+        bid = mt["brick"]["id"]
+        self.assertGreaterEqual(len(calls["compile"]), 1)
+
+        # Offload to RAM via apply_ids -> MUST pass strip_state=True and preserve helios_brick_id in vault!
+        off = k.apply_ids(action="offload", ids=[bid], target="ram", actor="human")
+        self.assertTrue(off["ok"])
+        self.assertEqual(len(calls["offload"]), 1)
+        self.assertTrue(calls["offload"][0]["strip_state"])
+        self.assertEqual(calls["offload"][0]["target"], "ram")
+        self.assertIn(bid, k.vault_bricks)
+        self.assertEqual(k.vault_bricks[bid]["residency"], "RAM_WARM")
+        self.assertEqual(k.vault_bricks[bid]["state_kind"], "STRIPPED")
+        self.assertTrue(k.vault_bricks[bid].get("helios_brick_id"))
+
+        # Re-mount from RAM_WARM -> MUST trigger reload_bricks fast path (NOT extract_brick!) and record DMA reload!
+        calls["compile"].clear()
+        remt = k.mount_entity(bid, tier="T2", actor="human")
+        self.assertTrue(remt["ok"])
+        self.assertIsNotNone(remt.get("reload"))
+        self.assertEqual(len(calls["reload"]), 1)
+        self.assertEqual(remt["brick"]["residency"], "VRAM_ACTIVE")
+        self.assertEqual(remt["brick"]["last_mount_source"], "ram_reload")
+        self.assertEqual(calls["compile"], [])
+        self.assertEqual(calls["mount"][-1]["compose_mode"], "decay_blend")
+
+        dma = k.get_perf_snapshot()["series"]["dma"]
+        self.assertTrue(any(d.get("action") == "offload_ram" for d in dma))
+        self.assertTrue(any(d.get("action") == "reload" for d in dma))
+
+    def test_part_b_w0_working_memory_t0_table_autonomous_toggle_and_auto_page(self) -> None:
+        """Wave U4 Part B: W0 board ops, T0 live OS Memory Table, autonomous_kv_os RAM auto-approve (NVMe still gated), auto_page_turns."""
+        ws = self.base / "ws_u4b"
+        st_dir = self.base / "st_u4b"
+        (ws / "src").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        (ws / "src" / "core.py").write_text("def compute(x):\n    return x * 2\n" * 20, encoding="utf-8")
+        (ws / "src" / "util.py").write_text("def normalize(v):\n    return v + 1\n" * 20, encoding="utf-8")
+
+        class _MockRamAdapter(OpenAIFallbackAdapter):
+            def offload_bricks(self, brick_ids, target="ram", immutable=True, strip_state=False):
+                return {"ok": True, "supported": True, "elapsed_ms": 9.1, "offloaded": list(brick_ids), "strip_state": strip_state}
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        k = StudioKernel(ws, adapter=_MockRamAdapter(), guardrails=guard, state_dir=st_dir)
+        k.mount_file("src/core.py", tier="T1", actor="human")
+        k.mount_file("src/util.py", tier="T1", actor="human")
+
+        # 1. Core tool `kv.update_memory` is auto-approved and orders W0 immediately after T0
+        res1 = k.dispatch_tool_call(
+            "kv.update_memory",
+            {
+                "ops": [
+                    {"op": "add", "section": "verified_facts", "id": "F1", "text": "compute() doubles input in src/core.py:1"},
+                    {"op": "add", "section": "active_hypotheses", "id": "H1", "text": "Overflow occurs when x is None"},
+                    {"op": "add", "section": "call_graph_links", "id": "C1", "text": "runner -> src/core.py:compute"},
+                ]
+            },
+            actor="agent",
+        )
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["tier"], "auto")
+        self.assertGreater(len(res1["result"]["added"]), 0)
+
+        brick_ids = [b["id"] for b in k.active_bricks]
+        self.assertEqual(brick_ids[0], "t0_repo_anchor")
+        self.assertEqual(brick_ids[1], "w0_working_memory")
+
+        # Verify resolve & compact keep W0 cleanly bounded <= 600 tokens
+        res2 = k.dispatch_tool_call(
+            "kv.update_memory",
+            {
+                "ops": [
+                    {"op": "resolve", "id": "H1", "outcome": "Ruled out; x is typed int"},
+                    {"op": "compact", "max_tokens": 600},
+                ]
+            },
+            actor="agent",
+        )
+        self.assertTrue(res2["ok"])
+        self.assertLessEqual(res2["result"]["tokens"], 600)
+        self.assertIn("Ruled-Out", res2["result"]["snapshot"]["markdown"])
+
+        # 2. Live T0 OS Memory Table reflects VRAM_ACTIVE bricks & W0!
+        t0 = next(b for b in k.active_bricks if b["id"] == "t0_repo_anchor")
+        self.assertIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", t0["content"])
+        self.assertIn("w0_working_memory", t0["content"])
+        self.assertIn("src/core.py", t0["content"])
+
+        # 3. autonomous_kv_os=True auto-approves workspace-safe RAM offload, NEVER nvme!
+        core_bid = next(b["id"] for b in k.active_bricks if b.get("file") == "src/core.py")
+        k.autonomous_kv_os = True
+        seen_nvme_approval: list[str] = []
+
+        def _auto_deny_nvme() -> None:
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                with k._lock:
+                    pending = list(k.pending_approvals.items())
+                if pending:
+                    aid, req = pending[0]
+                    seen_nvme_approval.append(aid)
+                    k.resolve_approval(
+                        aid,
+                        approved=False,
+                        headers={"X-Studio-Human-Token": k.guardrails.human_token},
+                        call_id=req["call_id"],
+                        args_sha256=req["args_sha256"],
+                    )
+                    return
+                time.sleep(0.02)
+
+        t_deny = threading.Thread(target=_auto_deny_nvme, daemon=True)
+        t_deny.start()
+        nvme_attempt = k.dispatch_tool_call(
+            "kv.apply_ids",
+            {"action": "offload", "ids": [core_bid], "target": "nvme"},
+            actor="agent",
+        )
+        t_deny.join(timeout=5.0)
+        self.assertFalse(nvme_attempt["ok"])
+        self.assertEqual(len(seen_nvme_approval), 1)
+        self.assertEqual(nvme_attempt.get("tier"), "confirm")
+
+        ram_attempt = k.dispatch_tool_call(
+            "kv.apply_ids",
+            {"action": "offload", "ids": [core_bid], "target": "ram"},
+            actor="agent",
+        )
+        self.assertTrue(ram_attempt["ok"])
+        self.assertIn(core_bid, k.vault_bricks)
+        self.assertEqual(k.vault_bricks[core_bid]["residency"], "RAM_WARM")
+
+        # 4. auto_page_turns omits dead conversation turns from compose_chat_context()
+        tid = k.active_thread_id
+        k.threads[tid]["turns"].append({"id": "t1", "user": "old dead question", "assistant": "old dead answer", "paged_out": False})
+        k.auto_page_turns = False
+        ctx_with_turns = k.compose_chat_context("new question", thread_id=tid)
+        self.assertIn("old dead question", ctx_with_turns["user_tail"])
+
+        k.auto_page_turns = True
+        ctx_paged = k.compose_chat_context("new question", thread_id=tid)
+        self.assertNotIn("old dead question", ctx_paged["user_tail"])
+
+    def test_parts_c_d_e_arena_dual_lane_streaming_flight_recorder_and_grader(self) -> None:
+        """Wave U4 Parts C-E: /api/studio/arena/* SSE streaming, 64k floor enforcement, Flight Recorder traces, path traversal guard, grader."""
+        ws = self.base / "ws_u4e"
+        st_dir = self.base / "st_u4e"
+        traces_dir = self.base / "traces_u4e"
+        (ws / "pkg").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        traces_dir.mkdir(parents=True)
+        (ws / "pkg" / "alpha.py").write_text("from pkg.beta import helper\n\ndef entry():\n    return helper(7)\n", encoding="utf-8")
+        (ws / "pkg" / "beta.py").write_text("def helper(v):\n    return v * 6\n", encoding="utf-8")
+
+        seen_max_tokens: list[int] = []
+
+        class _MockStreamingArenaAdapter(OpenAIFallbackAdapter):
+            def health(self) -> dict[str, Any]:
+                return {"live": True, "adapter": "mock_arena", "model_id": "WARMIND-Qwen4-Test", "kv_bricks_supported": True}
+
+            def extract_brick(self, brick_id, body_text, *, system_prompt="", primer_text=None, model_id="qwen4"):
+                toks = max(64, len(body_text) // 4)
+                return {"helios_brick_id": f"h_{brick_id}", "tokens": toks, "pages": max(1, toks // 16), "cached": False, "extract_ms": 5.0}
+
+            def mount_bus(self, helios_brick_ids, *, compose_mode="naive_last", gamma=0.65):
+                return {"ok": True, "mounted": list(helios_brick_ids), "total_tokens": 512, "total_pages": 32, "compose_ms": 4.0}
+
+            def stream_completion(self, model_id, messages, checkpoint_id=None, tail_only=False, max_tokens=MIN_THINKING_MAX_TOKENS, **kwargs):
+                seen_max_tokens.append(int(max_tokens))
+                yield {"type": "ttft", "ttft_ms": 38.5}
+                yield {"type": "think", "delta": "Checking alpha and beta.", "tokens": 24}
+                yield {"type": "content", "delta": "entry() calls helper(7) and returns 42."}
+                yield {
+                    "type": "done",
+                    "ttft_ms": 38.5,
+                    "prompt_tokens": 1800,
+                    "completion_tokens": 64,
+                    "think_tokens": 24,
+                    "decode_tps": 92.0,
+                    "wall_s": 0.42,
+                    "cutoff": False,
+                    "max_tokens": int(max_tokens),
+                }
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8010",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+            arena_traces_dir=traces_dir,
+        )
+        srv.kernel.adapter = _MockStreamingArenaAdapter()
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        hdrs_get = {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token}
+        hdrs_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+        hdrs_noauth = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}
+
+        try:
+            # 1. Unauthenticated arena/turn MUST return 403
+            st_403, _ = self._http(port, "POST", "/api/studio/arena/turn", {"message": "Trace entry()"}, hdrs_noauth)
+            self.assertEqual(st_403, 403)
+
+            # 2. Index snapshot builds real file_indexed + graph_built events
+            st_idx, idx_res = self._http(port, "POST", "/api/studio/arena/index_snapshot", {"max_files": 20}, hdrs_post)
+            self.assertEqual(st_idx, 200)
+            self.assertTrue(idx_res["ok"])
+            file_evs = [e for e in idx_res["events"] if e.get("type") == "file_indexed"]
+            graph_ev = next(e for e in idx_res["events"] if e.get("type") == "graph_built")
+            self.assertGreaterEqual(len(file_evs), 2)
+            self.assertGreaterEqual(len(graph_ev["edges"]), 1)
+
+            # 3. Streaming dual-lane turn enforces >= 65536 max_tokens even if caller asks for 1024!
+            import http.client
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            conn.request(
+                "POST",
+                "/api/studio/arena/turn",
+                body=json.dumps({"message": "Trace entry()", "max_tokens": 1024, "sprawl_files": ["pkg/alpha.py", "pkg/beta.py"]}).encode("utf-8"),
+                headers=hdrs_post,
+            )
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            sse_raw = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+
+            self.assertIn("event: user_turn", sse_raw)
+            self.assertIn('"lane": "sprawl"', sse_raw)
+            self.assertIn('"lane": "kvos"', sse_raw)
+            self.assertIn("event: rack_diff", sse_raw)
+            self.assertIn("event: arena_turn_complete", sse_raw)
+            self.assertGreaterEqual(len(seen_max_tokens), 2)
+            self.assertTrue(all(mt >= MIN_THINKING_MAX_TOKENS for mt in seen_max_tokens))
+
+            # 4. Flight Recorder trace listing, replay load, and path traversal block
+            st_tr, tr_list = self._http(port, "GET", "/api/studio/arena/traces", None, hdrs_get)
+            self.assertEqual(st_tr, 200)
+            self.assertGreaterEqual(len(tr_list["traces"]), 1)
+            run_id = tr_list["traces"][0]["run_id"]
+
+            st_one, tr_doc = self._http(port, "GET", f"/api/studio/arena/traces/{run_id}", None, hdrs_get)
+            self.assertEqual(st_one, 200)
+            self.assertTrue(tr_doc["ok"])
+            self.assertEqual(tr_doc["trace"]["run_id"], run_id)
+            self.assertGreater(len(tr_doc["trace"]["events"]), 5)
+            self.assertGreater(len(tr_doc["trace"]["markers"]), 0)
+
+            st_bad, _ = self._http(port, "GET", "/api/studio/arena/traces/..%2Fetc%2Fpasswd", None, hdrs_get)
+            self.assertIn(st_bad, (400, 404))
+
+            # 5. Manual W0 update endpoint & Live Grader endpoint
+            st_mem, mem_res = self._http(
+                port,
+                "POST",
+                "/api/studio/memory/update",
+                {"ops": [{"op": "add", "section": "verified_facts", "id": "F9", "text": "entry() returns 42"}]},
+                hdrs_post,
+            )
+            self.assertEqual(st_mem, 200)
+            self.assertTrue(mem_res["ok"])
+
+            st_gr, gr_res = self._http(
+                port,
+                "POST",
+                "/api/studio/arena/grade",
+                {"cmd": ["python3", "-c", "print('ALL TESTS PASSED')"]},
+                hdrs_post,
+            )
+            self.assertEqual(st_gr, 200)
+            self.assertTrue(gr_res["ok"])
+            self.assertTrue(gr_res["grade"]["kvos"]["passed"])
+
+            # 6. Reset clears lanes cleanly
+            st_rst, rst_res = self._http(port, "POST", "/api/studio/arena/reset", {}, hdrs_post)
+            self.assertEqual(st_rst, 200)
+            self.assertTrue(rst_res["ok"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

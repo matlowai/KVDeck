@@ -1,0 +1,876 @@
+"""Dual-Lane Live KV-GraphRAG OS Arena & Deterministic Flight Recorder (`Wave U4`).
+
+Runs two real lanes concurrently against the live inference backend (`--max-concurrency 4`,
+hard `max_tokens >= 65536` ceiling, zero mockups):
+  - Left (`sprawl`): Standard Append-Only Chat (`messages[]` grows monotonically with prior
+    turns + pasted file text, `checkpoint_id=None`, `tail_only=False`).
+  - Right (`kvos`): KV-GraphRAG OS (`W0` self-editing working memory + live `T0` OS memory
+    table + `mem.search` + `kv.apply_ids` RAM Warm offload/reload + `kv.update_memory`,
+    `auto_page_turns=True`, `0` dead turn sprawl).
+
+Every live turn automatically records timestamped canonical Flight Recorder events (`t_ms`)
+into `/mnt/weights/ai/kvlink_arena_traces/<run_id>.json` (falling back to `<state_dir>/arena_traces`)
+so both LIVE streaming and deterministic REPLAY/SCRUB share a single event-sourced state model.
+"""
+from __future__ import annotations
+
+import ast
+import copy
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import threading
+import time
+from typing import Any, Iterator, Mapping, Optional, Sequence
+import uuid
+
+from kvlink.join_table import estimate_tokens
+from kvlink.studio.adapters import enforce_thinking_max_tokens
+from kvlink.studio.guardrails import CallerView
+
+DEFAULT_ARENA_TRACES_DIR = Path("/mnt/weights/ai/kvlink_arena_traces")
+
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
+
+ARENA_PRESET_SCENARIOS: list[dict[str, Any]] = [
+    {
+        "id": "sympy_3turn_hotswap",
+        "title": "SymPy 3-Turn Module Hot-Swap vs Turn Sprawl",
+        "subtitle": "polys/ (24539) → physics/units/ (24213) → matrices/expressions/ (17630) · live pytest",
+        "turns": [
+            {
+                "turn": 1,
+                "label": "Turn 1 · sympy/polys/ (sympy-24539)",
+                "prompt": "Fix the bug in PolyElement.as_expr(*symbols) in sympy/polys/rings.py where valid user-supplied symbols are discarded. Update W0 working memory with verified facts and provide a minimal unified diff.",
+                "mount_files": ["sympy/polys/__init__.py", "sympy/polys/densearith.py", "sympy/polys/rings.py", "sympy/polys/constructor.py"],
+                "offload_after": True,
+            },
+            {
+                "turn": 2,
+                "label": "Turn 2 · sympy/physics/units/ (sympy-24213)",
+                "prompt": "Fix collect_factor_and_dimension() in sympy/physics/units/unitsystem.py so equivalent dimensions in addition are recognized. Offload polys/ to RAM Warm first, update W0, and provide a minimal unified diff.",
+                "mount_files": ["sympy/physics/units/unitsystem.py", "sympy/physics/units/dimensions.py"],
+                "offload_after": True,
+            },
+            {
+                "turn": 3,
+                "label": "Turn 3 · sympy/matrices/expressions/ (sympy-17630 Climax)",
+                "prompt": "Fix BlockMatrix._blockmul so multiplying BlockMatrix([[a, z], [z, z]]) twice does not crash with AttributeError: 'Zero' object has no attribute 'cols'. Keep only the 4 surgical matrix bricks active, update W0, and output a minimal unified diff.",
+                "mount_files": [
+                    "sympy/matrices/expressions/matexpr.py",
+                    "sympy/matrices/expressions/blockmatrix.py",
+                    "sympy/matrices/expressions/funcmatrix.py",
+                    "sympy/matrices/expressions/inverse.py",
+                ],
+                "offload_after": False,
+            },
+        ],
+    },
+    {
+        "id": "django_16901_cutoff",
+        "title": "Django 16901 · 64k Cutoff vs Modular Pass",
+        "subtitle": "Q(a) ^ Q(b) ^ Q(c) fallback SQL XOR parity bug in django/db/models/sql/where.py",
+        "turns": [
+            {
+                "turn": 1,
+                "label": "Turn 1 · django/db/models/sql/where.py (django-16901)",
+                "prompt": "Diagnose and fix the SQL XOR fallback parity bug for Q(a) ^ Q(b) ^ Q(c) in django/db/models/sql/where.py. Update W0 with verified facts and produce a minimal unified diff.",
+                "mount_files": ["django/db/models/sql/__init__.py", "django/db/models/constraints.py", "django/db/models/sql/where.py", "django/db/models/lookups.py"],
+                "offload_after": False,
+            },
+        ],
+    },
+    {
+        "id": "kvlink_hq_multiturn",
+        "title": "KVLink Workspace · Live Indexing + Multi-Turn Hot-Swap",
+        "subtitle": "Interactive Q&A + W0 Working Memory + RAM Warm offload/reload on this repo",
+        "turns": [
+            {
+                "turn": 1,
+                "label": "Turn 1 · KVB3 Header & CRC32C Audit",
+                "prompt": "Inspect kvlink/kvb_format.py and kvlink/studio/primers.py. Record the KVB3 v3.0 section layout and canonical primer guarantees in W0 working memory, then summarize how fail-closed identity verification works.",
+                "mount_files": ["kvlink/kvb_format.py", "kvlink/studio/primers.py"],
+                "offload_after": True,
+            },
+            {
+                "turn": 2,
+                "label": "Turn 2 · Hybrid GraphRAG & RAM Headroom Audit",
+                "prompt": "Now inspect kvlink/studio/mem_search.py and kvlink/studio/working_memory.py. Offload the earlier bricks to RAM Warm (0 Attn), update W0 with how 5-arg FTS5 bm25 + 1-hop PPR enforces two-view guardrail isolation, and summarize concisely.",
+                "mount_files": ["kvlink/studio/mem_search.py", "kvlink/studio/working_memory.py"],
+                "offload_after": False,
+            },
+        ],
+    },
+]
+
+_MARKER_SELECTOR_MAP: dict[str, str] = {
+    "indexed": '[data-director="tab-indexing"]',
+    "graph": '[data-director="tab-graph"]',
+    "mem_search": '[data-director="tab-graph"]',
+    "reload": '[data-director="rack-vram"]',
+    "offload": '[data-director="rack-ram-warm"]',
+    "memory_edit": '[data-director="memory-w0-card"]',
+    "sprawl": '[data-director="lane-sprawl"]',
+    "pytest": '[data-director="tab-grader"]',
+    "grade": '[data-director="tab-grader"]',
+}
+
+
+def extract_trace_markers(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Deterministically extract clickable keyframe markers from canonical Flight Recorder events."""
+    markers: list[dict[str, Any]] = []
+    seen_index = False
+    seen_graph = False
+    for idx, ev in enumerate(events):
+        etype = str(ev.get("type") or "")
+        t_ms = float(ev.get("t_ms") or 0.0)
+        turn_idx = int(ev.get("turn_index") or 0)
+        lane = str(ev.get("lane") or "")
+
+        if etype == "file_indexed" and not seen_index:
+            seen_index = True
+            markers.append({
+                "id": f"m_{idx}_indexed",
+                "t_ms": round(t_ms, 1),
+                "kind": "indexed",
+                "label": "🗂 Files Indexed",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["indexed"],
+            })
+        elif etype == "graph_built" and not seen_graph:
+            seen_graph = True
+            n_nodes = len(ev.get("nodes") or [])
+            markers.append({
+                "id": f"m_{idx}_graph",
+                "t_ms": round(t_ms, 1),
+                "kind": "graph",
+                "label": f"🕸 AST Graph ({n_nodes} nodes)",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["graph"],
+            })
+        elif etype == "tool_call" and str(ev.get("name") or "") == "mem.search":
+            q = str((ev.get("arguments") or {}).get("query") or "")[:28]
+            markers.append({
+                "id": f"m_{idx}_memsearch",
+                "t_ms": round(t_ms, 1),
+                "kind": "mem_search",
+                "label": f"🔍 mem.search({q})" if q else "🔍 mem.search",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["mem_search"],
+            })
+        elif etype == "kv_reload":
+            markers.append({
+                "id": f"m_{idx}_reload",
+                "t_ms": round(t_ms, 1),
+                "kind": "reload",
+                "label": f"⚡ Reload {ev.get('elapsed_ms', 0)}ms",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["reload"],
+            })
+        elif etype == "kv_offload":
+            markers.append({
+                "id": f"m_{idx}_offload",
+                "t_ms": round(t_ms, 1),
+                "kind": "offload",
+                "label": f"↓ →RAM ({len(ev.get('ids') or [])}b)",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["offload"],
+            })
+        elif etype == "memory_diff":
+            rev = ev.get("revision", "")
+            markers.append({
+                "id": f"m_{idx}_w0",
+                "t_ms": round(t_ms, 1),
+                "kind": "memory_edit",
+                "label": f"🧠 W0 Edit (rev {rev})",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["memory_edit"],
+            })
+        elif etype == "done" and lane == "sprawl":
+            ptok = int(ev.get("prompt_tokens") or 0)
+            markers.append({
+                "id": f"m_{idx}_sprawl",
+                "t_ms": round(t_ms, 1),
+                "kind": "sprawl",
+                "label": f"💥 Sprawl T{turn_idx} ({ptok:,}t)",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["sprawl"],
+            })
+        elif etype == "grade_result":
+            k_ok = bool((ev.get("kvos") or {}).get("passed"))
+            markers.append({
+                "id": f"m_{idx}_grade",
+                "t_ms": round(t_ms, 1),
+                "kind": "pytest",
+                "label": "✅ pytest PASS" if k_ok else "🧪 pytest Graded",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["pytest"],
+            })
+    return markers
+
+
+class ArenaEngine:
+    """Manages Dual-Lane Live Streaming Arena runs and real Flight Recorder traces."""
+
+    def __init__(
+        self,
+        kernel: Any,
+        *,
+        traces_dir: Optional[Path | str] = None,
+    ) -> None:
+        self.kernel = kernel
+        self._lock = threading.RLock()
+        self.traces_dir = self._resolve_traces_dir(traces_dir)
+        self.run_id: str = self._new_run_id()
+        self.scenario_id: str = "custom"
+        self.started_at: float = round(time.time(), 3)
+        self._t0_perf: float = time.perf_counter()
+        self.turn_counter: int = 0
+        self.sprawl_messages: list[dict[str, str]] = []
+        self.sprawl_pasted_files: set[str] = set()
+        self.kvos_paged_turns: int = 0
+        self.evicted_tokens_cumulative: int = 0
+        self.last_sprawl_answer: str = ""
+        self.last_kvos_answer: str = ""
+        self.events: list[dict[str, Any]] = []
+        self.index_captured: bool = False
+
+    def _resolve_traces_dir(self, explicit: Optional[Path | str]) -> Path:
+        if explicit is not None:
+            p = Path(explicit).resolve(strict=False)
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        env_dir = os.environ.get("KVLINK_ARENA_TRACES_DIR")
+        if env_dir:
+            p = Path(env_dir).resolve(strict=False)
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+                return p
+            except OSError:
+                pass
+        if DEFAULT_ARENA_TRACES_DIR.parent.is_dir():
+            try:
+                DEFAULT_ARENA_TRACES_DIR.mkdir(parents=True, exist_ok=True)
+                return DEFAULT_ARENA_TRACES_DIR
+            except OSError:
+                pass
+        fallback = self.kernel.state_dir / "arena_traces"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+    @staticmethod
+    def _new_run_id() -> str:
+        return f"arena_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+
+    def _now_t_ms(self) -> float:
+        return round((time.perf_counter() - self._t0_perf) * 1000.0, 2)
+
+    def _record_event(self, ev_type: str, payload: Mapping[str, Any], *, lane: Optional[str] = None) -> dict[str, Any]:
+        with self._lock:
+            rec: dict[str, Any] = {
+                "type": ev_type,
+                "t_ms": self._now_t_ms(),
+                "turn_index": self.turn_counter,
+            }
+            if lane:
+                rec["lane"] = lane
+            for k, v in payload.items():
+                if k not in ("type", "t_ms"):
+                    rec[k] = v
+            self.events.append(rec)
+            return rec
+
+    def _candidate_trace_dirs(self) -> list[Path]:
+        dirs = [self.traces_dir]
+        if DEFAULT_ARENA_TRACES_DIR not in dirs and DEFAULT_ARENA_TRACES_DIR.is_dir():
+            dirs.append(DEFAULT_ARENA_TRACES_DIR)
+        fallback = self.kernel.state_dir / "arena_traces"
+        if fallback not in dirs and fallback.is_dir():
+            dirs.append(fallback)
+        return dirs
+
+    def _trace_payload(self) -> dict[str, Any]:
+        health = self.kernel.adapter.health()
+        with self._lock:
+            evs = copy.deepcopy(self.events)
+            total_ms = max((float(e.get("t_ms") or 0.0) for e in evs), default=0.0)
+            return {
+                "schema_version": "kvlink_arena_trace_v1",
+                "run_id": self.run_id,
+                "scenario": self.scenario_id,
+                "workspace": str(self.kernel.workspace_root),
+                "workspace_name": self.kernel.workspace_root.name,
+                "model_id": health.get("model_id") or "unknown",
+                "adapter": health.get("adapter") or self.kernel.adapter.name,
+                "helios_commit": health.get("commit") or health.get("version") or "live",
+                "started_at": self.started_at,
+                "total_ms": round(total_ms, 2),
+                "turn_count": self.turn_counter,
+                "max_tokens_floor": 65536,
+                "markers": extract_trace_markers(evs),
+                "events": evs,
+            }
+
+    def save_trace(self) -> Path:
+        payload = self._trace_payload()
+        self.traces_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self.traces_dir / f"{self.run_id}.json"
+        tmp = out_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, out_path)
+        return out_path
+
+    def list_traces(self, limit: int = 40) -> list[dict[str, Any]]:
+        seen: set[str] = set()
+        out: list[dict[str, Any]] = []
+        files: list[Path] = []
+        for d in self._candidate_trace_dirs():
+            try:
+                files.extend(d.glob("*.json"))
+            except OSError:
+                continue
+        files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+        for fp in files:
+            rid = fp.stem
+            if rid in seen or not _RUN_ID_RE.match(rid):
+                continue
+            seen.add(rid)
+            try:
+                raw = json.loads(fp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(raw, dict) or not isinstance(raw.get("events"), list):
+                continue
+            evs = raw["events"]
+            markers = raw.get("markers") if isinstance(raw.get("markers"), list) else extract_trace_markers(evs)
+            total_ms = float(raw.get("total_ms") or max((float(e.get("t_ms") or 0.0) for e in evs), default=0.0))
+            inferred_turns = int(
+                raw.get("turn_count")
+                or len((raw.get("summary") or {}).get("turns") or [])
+                or sum(1 for e in evs if e.get("type") in ("turn_start", "user_turn"))
+            )
+            out.append({
+                "run_id": str(raw.get("run_id") or rid),
+                "scenario": str(raw.get("scenario") or "sympy_3turn"),
+                "workspace_name": str(raw.get("workspace_name") or ""),
+                "model_id": str(raw.get("model_id") or ""),
+                "helios_commit": str(raw.get("helios_commit") or ""),
+                "started_at": raw.get("started_at"),
+                "total_ms": round(total_ms, 2),
+                "turn_count": inferred_turns,
+                "event_count": len(evs),
+                "marker_count": len(markers),
+                "max_tokens_floor": int(raw.get("max_tokens_floor") or 65536),
+            })
+            if len(out) >= limit:
+                break
+        return out
+
+    def load_trace(self, run_id: str) -> dict[str, Any]:
+        rid = str(run_id or "").strip()
+        if rid.endswith(".json"):
+            rid = rid[:-5]
+        if not rid or not _RUN_ID_RE.match(rid):
+            raise ValueError(f"Invalid trace run_id: {run_id!r}")
+        for d in self._candidate_trace_dirs():
+            cand = (d / f"{rid}.json").resolve(strict=False)
+            if cand.is_file() and cand.is_relative_to(d.resolve(strict=False)):
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("events"), list):
+                    if not data.get("markers"):
+                        data["markers"] = extract_trace_markers(data["events"])
+                    if "total_ms" not in data:
+                        data["total_ms"] = round(
+                            max((float(e.get("t_ms") or 0.0) for e in data["events"]), default=0.0),
+                            2,
+                        )
+                    return data
+        raise FileNotFoundError(f"Arena trace not found: {rid}")
+
+    def get_state(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "ok": True,
+                "run_id": self.run_id,
+                "scenario": self.scenario_id,
+                "turn_count": self.turn_counter,
+                "autonomous_kv_os": bool(self.kernel.autonomous_kv_os),
+                "auto_page_turns": bool(self.kernel.auto_page_turns),
+                "evicted_tokens_cumulative": self.evicted_tokens_cumulative,
+                "kvos_paged_turns": self.kvos_paged_turns,
+                "working_memory": self.kernel.working_memory.snapshot(),
+                "scenarios": ARENA_PRESET_SCENARIOS,
+                "traces": self.list_traces(limit=25),
+                "event_count": len(self.events),
+            }
+
+    def reset(
+        self,
+        *,
+        scenario: Optional[str] = None,
+        autonomous_kv_os: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self.run_id = self._new_run_id()
+            self.scenario_id = str(scenario or "custom").strip() or "custom"
+            self.started_at = round(time.time(), 3)
+            self._t0_perf = time.perf_counter()
+            self.turn_counter = 0
+            self.sprawl_messages = []
+            self.sprawl_pasted_files = set()
+            self.kvos_paged_turns = 0
+            self.evicted_tokens_cumulative = 0
+            self.last_sprawl_answer = ""
+            self.last_kvos_answer = ""
+            self.events = []
+            self.index_captured = False
+        self.kernel.working_memory.reset()
+        with self.kernel._lock:
+            self.kernel.active_bricks = [b for b in self.kernel.active_bricks if b.get("id") != "w0_working_memory"]
+            if autonomous_kv_os is not None:
+                self.kernel.autonomous_kv_os = bool(autonomous_kv_os)
+        self.kernel.emit("state_sync", {"reason": "arena_reset", "run_id": self.run_id})
+        return self.get_state()
+
+    def capture_index_snapshot(self, *, max_files: int = 36, paths: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
+        """Capture real file indexing & AST dependency graph build events (Turn 0 Flight Recorder)."""
+        t_start = time.perf_counter()
+        emitted: list[dict[str, Any]] = []
+        if paths:
+            rel_list = [str(p).strip().lstrip("/") for p in paths if str(p).strip()]
+        else:
+            rel_list = [f["path"] for f in self.kernel.list_files(actor="human", limit=max_files)]
+
+        nodes: list[dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
+        py_mod_map: dict[str, str] = {}
+        raw_imports: list[tuple[str, str]] = []
+
+        for rel in rel_list[:max_files]:
+            mode, _, resolved, rel_posix = self.kernel.guardrails.evaluate_path_mode(rel)
+            if resolved is None or mode == "deny" or not resolved.is_file():
+                continue
+            t_f = time.perf_counter()
+            try:
+                txt = resolved.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            classes: list[str] = []
+            funcs: list[str] = []
+            imps: list[str] = []
+            if rel_posix.endswith(".py"):
+                mod = rel_posix[:-3].replace("/", ".")
+                py_mod_map[mod] = rel_posix
+                py_mod_map[resolved.stem] = rel_posix
+                try:
+                    tree = ast.parse(txt)
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.ClassDef):
+                            classes.append(node.name)
+                        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            funcs.append(node.name)
+                        elif isinstance(node, ast.Import):
+                            for al in node.names:
+                                imps.append(al.name)
+                        elif isinstance(node, ast.ImportFrom) and node.module:
+                            imps.append(node.module)
+                except SyntaxError:
+                    pass
+                for imp in imps:
+                    raw_imports.append((rel_posix, imp))
+            parse_ms = round((time.perf_counter() - t_f) * 1000.0, 2)
+            toks = estimate_tokens(txt)
+            brick = self.kernel._find_brick_by_path(rel_posix)
+            residency = (
+                "VRAM_ACTIVE"
+                if brick is not None
+                else ("RAM_WARM" if any(v.get("file") == rel_posix and v.get("residency") == "RAM_WARM" for v in self.kernel.vault_bricks.values()) else "INDEXED")
+            )
+            nodes.append({
+                "id": f"file:{rel_posix}",
+                "path": rel_posix,
+                "label": resolved.name,
+                "tokens": toks,
+                "residency": residency,
+                "classes": classes[:8],
+                "functions": funcs[:12],
+            })
+            emitted.append(
+                self._record_event("file_indexed", {
+                    "path": rel_posix,
+                    "chars": len(txt),
+                    "tokens": toks,
+                    "classes": classes[:8],
+                    "functions": funcs[:12],
+                    "imports": sorted(set(imps))[:12],
+                    "parse_ms": parse_ms,
+                    "residency": residency,
+                })
+            )
+
+        seen_edges: set[tuple[str, str]] = set()
+        for src, imp in raw_imports:
+            dst = py_mod_map.get(imp) or py_mod_map.get(imp.split(".")[-1])
+            if dst and dst != src and (src, dst) not in seen_edges:
+                seen_edges.add((src, dst))
+                edges.append({"src": f"file:{src}", "dst": f"file:{dst}", "rel": "imports"})
+
+        emitted.append(
+            self._record_event("graph_built", {
+                "nodes": nodes,
+                "edges": edges,
+                "file_count": len(nodes),
+                "edge_count": len(edges),
+                "elapsed_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+            })
+        )
+        with self._lock:
+            self.index_captured = True
+        try:
+            self.save_trace()
+        except Exception:
+            pass
+        return emitted
+
+    def _build_rack_snapshot(self, *, compose_ms: float = 0.0, mounted_delta: Optional[list[dict[str, Any]]] = None, offloaded_delta: Optional[list[dict[str, Any]]] = None, evicted_delta: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
+        with self.kernel._lock:
+            active_list = [
+                {
+                    "id": b["id"],
+                    "title": b.get("title") or b["id"],
+                    "file": b.get("file"),
+                    "tier": b.get("tier", "T1"),
+                    "tokens": int(b.get("tokens") or 0),
+                    "residency": b.get("residency") or "VRAM_ACTIVE",
+                    "source": b.get("last_mount_source") or "vram_hit",
+                    "reload_ms": b.get("last_reload_ms"),
+                }
+                for b in self.kernel.active_bricks
+            ]
+            ram_warm_list = [
+                {
+                    "id": b["id"],
+                    "title": b.get("title") or b["id"],
+                    "file": b.get("file"),
+                    "tier": "RAM_WARM",
+                    "tokens": int(b.get("tokens") or 0),
+                    "residency": b.get("residency") or "RAM_WARM",
+                }
+                for b in self.kernel.vault_bricks.values()
+                if b.get("residency") in ("RAM_WARM", "NVME_COLD")
+            ]
+        active_tokens = sum(int(b["tokens"]) for b in active_list)
+        return {
+            "mounted": mounted_delta or [],
+            "kept": active_list,
+            "ram_warm": ram_warm_list,
+            "offloaded": offloaded_delta or [],
+            "evicted": evicted_delta or [],
+            "paged_turns": self.kvos_paged_turns,
+            "active_tokens": active_tokens,
+            "evicted_tokens_cumulative": self.evicted_tokens_cumulative,
+            "compose_ms": round(float(compose_ms), 2),
+        }
+
+    def stream_turn(
+        self,
+        message: str,
+        *,
+        mount_files: Optional[Sequence[str]] = None,
+        offload_ids: Optional[Sequence[str]] = None,
+        reload_ids: Optional[Sequence[str]] = None,
+        evict_ids: Optional[Sequence[str]] = None,
+        autonomous_kv_os: Optional[bool] = None,
+        max_tokens: int = 65536,
+        view: Optional[CallerView] = None,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Run both lanes (Left: Standard Append-Only Chat, Right: KV-GraphRAG OS) concurrently with real SSE."""
+        eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
+        msg = str(message or "").strip()
+        if not msg:
+            yield ("error", {"error": "Arena message is required"})
+            yield ("done", {"ok": False})
+            return
+
+        if autonomous_kv_os is not None:
+            self.kernel.autonomous_kv_os = bool(autonomous_kv_os)
+
+        if not self.index_captured:
+            for ev in self.capture_index_snapshot(paths=mount_files or None):
+                yield (ev["type"], ev)
+
+        with self._lock:
+            self.turn_counter += 1
+            turn_idx = self.turn_counter
+
+        user_ev = self._record_event("user_turn", {"turn_index": turn_idx, "message": msg})
+        yield ("user_turn", user_ev)
+
+        # Apply any explicit manual rack actions BEFORE spawning the concurrent lanes
+        mounted_delta: list[dict[str, Any]] = []
+        offloaded_delta: list[dict[str, Any]] = []
+        evicted_delta: list[dict[str, Any]] = []
+
+        if offload_ids:
+            try:
+                ores = self.kernel.apply_ids(action="offload", ids=list(offload_ids), target="ram", immutable=True, actor="human")
+                off_ms = float((ores.get("offload") or {}).get("elapsed_ms") or 0.0)
+                for oid in offload_ids:
+                    vb = self.kernel.vault_bricks.get(oid)
+                    toks = int((vb or {}).get("tokens") or 0)
+                    self.evicted_tokens_cumulative += toks
+                    offloaded_delta.append({"id": oid, "tokens": toks, "offload_ms": round(off_ms, 2)})
+                ev = self._record_event("kv_offload", {"ids": list(offload_ids), "target": "ram", "elapsed_ms": round(off_ms, 2)}, lane="kvos")
+                yield ("kv_offload", ev)
+            except Exception:
+                pass
+
+        if evict_ids:
+            for eid in evict_ids:
+                try:
+                    ab = next((b for b in self.kernel.active_bricks if b["id"] == eid), None)
+                    toks = int((ab or {}).get("tokens") or 0)
+                    self.kernel.evict_brick(eid, actor="human", exact_only=True)
+                    self.evicted_tokens_cumulative += toks
+                    evicted_delta.append({"id": eid, "tokens": toks})
+                except Exception:
+                    continue
+
+        if reload_ids:
+            for rid in reload_ids:
+                try:
+                    rres = self.kernel.mount_entity(rid, tier="T1", actor="human")
+                    rel_ms = float((rres.get("brick") or {}).get("last_reload_ms") or 0.0)
+                    mounted_delta.append({"id": rid, "source": "ram_reload", "ms": round(rel_ms, 2)})
+                    ev = self._record_event("kv_reload", {"brick_id": rid, "elapsed_ms": round(rel_ms, 2), "source": "ram_reload"}, lane="kvos")
+                    yield ("kv_reload", ev)
+                except Exception:
+                    continue
+
+        pasted_file_blocks: list[str] = []
+        for rel in mount_files or ():
+            try:
+                finfo = self.kernel.read_file(str(rel), actor="human")
+                if rel not in self.sprawl_pasted_files:
+                    self.sprawl_pasted_files.add(str(rel))
+                    pasted_file_blocks.append(f"### FILE: {finfo['path']}\n{finfo['content']}\n")
+                mres = self.kernel.mount_file(str(rel), tier="T1", actor="human")
+                mounted_delta.append({
+                    "id": mres["brick"]["id"],
+                    "path": finfo["path"],
+                    "tokens": int(mres["brick"].get("tokens") or 0),
+                    "source": "cold_extract",
+                    "ms": 0.0,
+                })
+            except Exception:
+                continue
+
+        rack_ev = self._record_event(
+            "rack_diff",
+            self._build_rack_snapshot(
+                mounted_delta=mounted_delta,
+                offloaded_delta=offloaded_delta,
+                evicted_delta=evicted_delta,
+            ),
+            lane="kvos",
+        )
+        yield ("rack_diff", rack_ev)
+
+        health = self.kernel.adapter.health()
+        if not health.get("live"):
+            err_ev = self._record_event("error", {"error": f"Backend ({self.kernel.adapter.name}) offline: {health.get('error', 'unreachable')}"})
+            yield ("error", err_ev)
+            yield ("done", {"ok": False})
+            return
+
+        model_id = str(health.get("model_id") or "qwen4")
+
+        # Build Left (Standard Append-Only Chat) monolithic messages[]
+        sprawl_user_text = ("\n".join(pasted_file_blocks) + "\n" + msg) if pasted_file_blocks else msg
+        with self._lock:
+            if not self.sprawl_messages:
+                self.sprawl_messages.append({
+                    "role": "system",
+                    "content": "You are a helpful software engineering assistant. Answer accurately based on the files and conversation history provided.",
+                })
+            self.sprawl_messages.append({"role": "user", "content": sprawl_user_text})
+            sprawl_msgs_snap = copy.deepcopy(self.sprawl_messages)
+
+        out_q: queue.Queue[Optional[tuple[str, dict[str, Any]]]] = queue.Queue()
+        sprawl_acc: list[str] = []
+        kvos_acc: list[str] = []
+
+        def _run_sprawl() -> None:
+            try:
+                est_ptok = sum(estimate_tokens(m.get("content", "")) for m in sprawl_msgs_snap)
+                sent_ttft = False
+                for ev in self.kernel.adapter.stream_completion(
+                    model_id=model_id,
+                    messages=sprawl_msgs_snap,
+                    checkpoint_id=None,
+                    tail_only=False,
+                    max_tokens=eff_max_tokens,
+                ):
+                    et = ev.get("type")
+                    if et == "think":
+                        if not sent_ttft:
+                            sent_ttft = True
+                            out_q.put(("ttft", self._record_event("ttft", {"ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                        out_q.put(("think", self._record_event("think", {"delta": ev.get("delta", "")}, lane="sprawl")))
+                    elif et == "content":
+                        if not sent_ttft:
+                            sent_ttft = True
+                            out_q.put(("ttft", self._record_event("ttft", {"ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                        delta = str(ev.get("delta") or "")
+                        sprawl_acc.append(delta)
+                        out_q.put(("content", self._record_event("content", {"delta": delta}, lane="sprawl")))
+                    elif et == "done":
+                        ans = "".join(sprawl_acc)
+                        with self._lock:
+                            self.sprawl_messages.append({"role": "assistant", "content": ans})
+                            self.last_sprawl_answer = ans
+                        done_rec = self._record_event("done", {
+                            "ok": True,
+                            "ttft_ms": ev.get("ttft_ms"),
+                            "wall_s": ev.get("wall_s"),
+                            "prompt_tokens": int(ev.get("prompt_tokens") or est_ptok),
+                            "completion_tokens": int(ev.get("completion_tokens") or 0),
+                            "decode_tps": float(ev.get("decode_tps") or 0.0),
+                            "cutoff": bool(ev.get("cutoff", False)),
+                            "max_tokens": eff_max_tokens,
+                        }, lane="sprawl")
+                        out_q.put(("done", done_rec))
+            except Exception as exc:
+                out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="sprawl")))
+            finally:
+                out_q.put(None)
+
+        def _run_kvos() -> None:
+            try:
+                prev_auto_page = self.kernel.auto_page_turns
+                self.kernel.auto_page_turns = True
+                try:
+                    for ev_name, payload in self.kernel.stream_chat(
+                        message=msg,
+                        thread_id="thr_arena_kvos",
+                        enable_tools=True,
+                        max_tokens=eff_max_tokens,
+                        view=view,
+                    ):
+                        if ev_name == "mount":
+                            r_ev = self._record_event(
+                                "rack_diff",
+                                self._build_rack_snapshot(compose_ms=float(payload.get("compose_ms") or 0.0)),
+                                lane="kvos",
+                            )
+                            out_q.put(("rack_diff", r_ev))
+                        elif ev_name in ("tool_call", "tool_result"):
+                            rec = self._record_event(ev_name, payload, lane="kvos")
+                            out_q.put((ev_name, rec))
+                            if ev_name == "tool_result" and payload.get("tool_name") == "kv.update_memory" and isinstance(payload.get("result"), dict):
+                                m_ev = self._record_event("memory_diff", payload["result"], lane="kvos")
+                                out_q.put(("memory_diff", m_ev))
+                        elif ev_name == "think":
+                            out_q.put(("think", self._record_event("think", {"delta": payload.get("delta", "")}, lane="kvos")))
+                        elif ev_name == "content":
+                            delta = str(payload.get("delta") or "")
+                            kvos_acc.append(delta)
+                            out_q.put(("content", self._record_event("content", {"delta": delta}, lane="kvos")))
+                        elif ev_name == "done":
+                            with self._lock:
+                                self.last_kvos_answer = "".join(kvos_acc)
+                                if turn_idx > 1:
+                                    self.kvos_paged_turns += 1
+                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else payload
+                            d_ev = self._record_event("done", {
+                                "ok": bool(payload.get("ok", True)),
+                                "ttft_ms": stats.get("ttft_ms"),
+                                "wall_s": stats.get("wall_s"),
+                                "prompt_tokens": int(stats.get("prompt_tokens") or 0),
+                                "completion_tokens": int(stats.get("completion_tokens") or 0),
+                                "decode_tps": float(stats.get("decode_tps") or 0.0),
+                                "cutoff": bool(stats.get("cutoff", False)),
+                                "max_tokens": eff_max_tokens,
+                            }, lane="kvos")
+                            out_q.put(("done", d_ev))
+                        elif ev_name == "error":
+                            out_q.put(("error", self._record_event("error", payload, lane="kvos")))
+                finally:
+                    self.kernel.auto_page_turns = prev_auto_page
+            except Exception as exc:
+                out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="kvos")))
+            finally:
+                out_q.put(None)
+
+        t_left = threading.Thread(target=_run_sprawl, daemon=True)
+        t_right = threading.Thread(target=_run_kvos, daemon=True)
+        t_left.start()
+        t_right.start()
+
+        finished = 0
+        while finished < 2:
+            item = out_q.get()
+            if item is None:
+                finished += 1
+                continue
+            yield item
+
+        try:
+            trace_path = self.save_trace()
+        except Exception:
+            trace_path = None
+
+        yield ("arena_turn_complete", {
+            "ok": True,
+            "run_id": self.run_id,
+            "turn_index": turn_idx,
+            "trace_saved": trace_path is not None,
+            "markers": extract_trace_markers(self.events),
+        })
+
+    def grade(
+        self,
+        *,
+        cmd: Optional[Sequence[str]] = None,
+        cwd: Optional[str] = None,
+        timeout_s: float = 45.0,
+    ) -> dict[str, Any]:
+        """Run a real deterministic grader command (e.g. pytest) and append `grade_result` to the trace."""
+        eff_cmd = [str(c) for c in (cmd or ["python3", "-m", "pytest", "-q"])]
+        eff_cwd = Path(cwd).resolve(strict=False) if cwd else self.kernel.workspace_root
+        t0 = time.perf_counter()
+        try:
+            proc = subprocess.run(
+                eff_cmd,
+                cwd=str(eff_cwd),
+                capture_output=True,
+                text=True,
+                timeout=max(1.0, min(120.0, float(timeout_s))),
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            out_tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-4000:]
+            passed = proc.returncode == 0
+            rec = self._record_event("grade_result", {
+                "cmd": eff_cmd,
+                "returncode": proc.returncode,
+                "elapsed_ms": elapsed_ms,
+                "kvos": {"passed": passed, "stdout_tail": out_tail},
+                "sprawl": {"passed": False, "stdout_tail": "Monolithic lane not applied to workspace"},
+            })
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            rec = self._record_event("grade_result", {
+                "cmd": eff_cmd,
+                "returncode": -1,
+                "elapsed_ms": elapsed_ms,
+                "kvos": {"passed": False, "stdout_tail": str(exc)},
+                "sprawl": {"passed": False, "stdout_tail": str(exc)},
+            })
+        try:
+            self.save_trace()
+        except Exception:
+            pass
+        return {"ok": True, "grade": rec, "run_id": self.run_id}

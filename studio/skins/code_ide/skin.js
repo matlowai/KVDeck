@@ -11,6 +11,8 @@
  *  - Registers WebMCP tools: ui.open_file, ui.highlight_lines, ui.set_preview, kv.highlight_pages
  */
 
+import { mountArenaPanel } from "./arena_panel.js";
+
 const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
 
@@ -467,6 +469,11 @@ export async function mount(sdk, container, ctx) {
           <div id="swarm-grid" class="swarm-grid"></div>
         </div>
       </div>
+
+      <!-- Tab 6: Live KV-GraphRAG OS Split-Screen Arena & Flight Recorder (Wave U4) -->
+      <div class="ide-panel ${activeTab === "arena" ? "active" : ""}" data-ide-panel="arena">
+        <div id="ide-arena-host" class="arena-host"></div>
+      </div>
     </div>
   `;
 
@@ -476,8 +483,16 @@ export async function mount(sdk, container, ctx) {
   const statusRight = container.querySelector("#ide-status-right");
   const previewFrame = container.querySelector("#preview-iframe");
 
+  const arenaCtrl = mountArenaPanel(sdk, container.querySelector("#ide-arena-host"), {
+    onActivateArenaTab: () => sdk.ui.openTab("arena"),
+  });
+
   function switchPanel(tabId) {
     activeTab = tabId;
+    document.body.classList.toggle("arena-cinema-mode", tabId === "arena");
+    if (tabId !== "arena") {
+      document.body.classList.remove("arena-fullscreen-mode");
+    }
     container.querySelectorAll(".ide-panel").forEach((p) => {
       p.classList.toggle("active", p.dataset.idePanel === tabId);
     });
@@ -487,6 +502,9 @@ export async function mount(sdk, container, ctx) {
     if (tabId === "swarm") {
       renderSwarmPanel(sdk.getState());
       refreshSwarmPlan({ silent: true });
+    }
+    if (tabId === "arena") {
+      arenaCtrl.refresh();
     }
   }
 
@@ -2615,6 +2633,8 @@ export async function mount(sdk, container, ctx) {
 
   return {
     unmount() {
+      document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
+      arenaCtrl?.unmount();
       closeCtxMenu();
       document.removeEventListener("click", onDocClick);
       unsubTab();

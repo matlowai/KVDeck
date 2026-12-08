@@ -2625,6 +2625,14 @@ function buildCommandPaletteItems(rawQuery) {
       keywords: "inspector vram pages kql memory",
       run: () => ensureCodeIdeTab("kv_inspector"),
     },
+    {
+      id: "act_open_arena",
+      icon: "⚡",
+      title: "Open KV-OS Arena & Flight Recorder",
+      sub: "Live side-by-side Standard Chat vs KV-GraphRAG OS, W0 memory & timeline scrubber",
+      keywords: "arena flight recorder scrubber w0 sprawl kvos demo",
+      run: () => ensureCodeIdeTab("arena"),
+    },
   ]);
 
   // 2. Skins

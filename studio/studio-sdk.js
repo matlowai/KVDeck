@@ -429,6 +429,99 @@ export function createStudioSDK() {
         }),
     },
 
+    memory: {
+      update: (ops = []) =>
+        apiFetch("/api/studio/memory/update", {
+          method: "POST",
+          body: { ops },
+        }),
+    },
+
+    arena: {
+      state: () => apiFetch("/api/studio/arena/state"),
+      traces: () => apiFetch("/api/studio/arena/traces"),
+      loadTrace: (runId) => apiFetch(`/api/studio/arena/traces/${encodeURIComponent(runId)}`),
+      reset: ({ scenario = null, autonomousKvOs = null } = {}) =>
+        apiFetch("/api/studio/arena/reset", {
+          method: "POST",
+          body: { scenario, autonomous_kv_os: autonomousKvOs },
+        }),
+      indexSnapshot: ({ maxFiles = 36, paths = null } = {}) =>
+        apiFetch("/api/studio/arena/index_snapshot", {
+          method: "POST",
+          body: { max_files: maxFiles, paths },
+        }),
+      grade: ({ cmd = null, cwd = null, timeoutS = 45 } = {}) =>
+        apiFetch("/api/studio/arena/grade", {
+          method: "POST",
+          body: { cmd, cwd, timeout_s: timeoutS },
+        }),
+      streamTurn: async (
+        {
+          message = "",
+          mountFiles = null,
+          offloadIds = null,
+          reloadIds = null,
+          evictIds = null,
+          autonomousKvOs = null,
+          maxTokens = 65536,
+        } = {},
+        handlers = {}
+      ) => {
+        const hdrs = { "Content-Type": "application/json" };
+        if (window.__STUDIO_HUMAN_TOKEN__) {
+          hdrs["X-Studio-Human-Token"] = window.__STUDIO_HUMAN_TOKEN__;
+        }
+        const resp = await fetch("/api/studio/arena/turn", {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({
+            message,
+            mount_files: mountFiles,
+            offload_ids: offloadIds,
+            reload_ids: reloadIds,
+            evict_ids: evictIds,
+            autonomous_kv_os: autonomousKvOs,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          let errTxt = `HTTP ${resp.status}`;
+          try {
+            const j = await resp.json();
+            if (j?.error) errTxt = j.error;
+          } catch (_) {}
+          throw new Error(errTxt);
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let buf = "";
+        let curEvent = "message";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              const payloadStr = line.slice(5).trim();
+              try {
+                const payload = JSON.parse(payloadStr);
+                if (typeof handlers.onEvent === "function") handlers.onEvent(curEvent, payload);
+                if (typeof handlers[curEvent] === "function") handlers[curEvent](payload);
+              } catch (_) {}
+            } else if (!line) {
+              curEvent = "message";
+            }
+          }
+        }
+      },
+    },
+
     runtime: {
       updateParams: (params = {}) => {
         const body = {};

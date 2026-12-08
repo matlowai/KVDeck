@@ -426,7 +426,7 @@ class KVBackendAdapter(Protocol):
     def health(self) -> dict[str, Any]: ...
     def vram_map(self) -> dict[str, Any]: ...
     def list_engine_bricks(self) -> dict[str, Any]: ...
-    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True) -> dict[str, Any]: ...
+    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True, strip_state: bool = False) -> dict[str, Any]: ...
     def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]: ...
     def register_kvb3(
         self,
@@ -770,7 +770,13 @@ class HeliosAdapter:
             return {"supported": False, "status": 404, "reason": self._offload_status_reason}
         return {"supported": False, "status": st, "error": data.get("error", f"HTTP {st}")}
 
-    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True) -> dict[str, Any]:
+    def offload_bricks(
+        self,
+        brick_ids: list[str],
+        target: str = "ram",
+        immutable: bool = True,
+        strip_state: bool = False,
+    ) -> dict[str, Any]:
         """Call Helios M2 `POST /v1/kv/offload` (`target='ram'|'nvme'`). NVMe enforces `immutable=True`."""
         tgt = str(target or "ram").strip().lower()
         if tgt not in ("ram", "nvme"):
@@ -778,10 +784,17 @@ class HeliosAdapter:
         if tgt == "nvme" and not immutable:
             raise ValueError("NVMe offload strictly requires immutable=True (TBW guardrail policy)")
         eff_immutable = True if tgt == "nvme" else bool(immutable)
+        payload: dict[str, Any] = {
+            "brick_ids": list(brick_ids),
+            "target": tgt,
+            "immutable": eff_immutable,
+        }
+        if strip_state:
+            payload["strip_state"] = True
         t0 = time.perf_counter()
         st, res = self._post(
             "/v1/kv/offload",
-            {"brick_ids": list(brick_ids), "target": tgt, "immutable": eff_immutable},
+            payload,
             timeout=60,
         )
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -1562,7 +1575,7 @@ class OpenAIFallbackAdapter:
             "reason": "OpenAI fallback adapter uses prompt assembly (no native KV arena)",
         }
 
-    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True) -> dict[str, Any]:
+    def offload_bricks(self, brick_ids: list[str], target: str = "ram", immutable: bool = True, strip_state: bool = False) -> dict[str, Any]:
         tgt = str(target or "ram").strip().lower()
         if tgt == "nvme" and not immutable:
             raise ValueError("NVMe offload strictly requires immutable=True")

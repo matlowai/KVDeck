@@ -358,6 +358,28 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"active": self.kernel.active_skin_id, "skins": self.kernel.discover_skins()})
             return
 
+        if path == "/api/studio/arena/state":
+            self.send_json(200, self.kernel.arena.get_state())
+            return
+
+        if path == "/api/studio/arena/traces":
+            self.send_json(200, {"ok": True, "traces": self.kernel.arena.list_traces()})
+            return
+
+        if path.startswith("/api/studio/arena/traces/"):
+            rid = urllib.parse.unquote(path[len("/api/studio/arena/traces/") :]).strip("/")
+            if not rid:
+                self.send_json(400, {"ok": False, "error": "Trace run_id is required"})
+                return
+            try:
+                tr = self.kernel.arena.load_trace(rid)
+                self.send_json(200, {"ok": True, "trace": tr})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
         self._serve_static(path)
 
     def _handle_sse_events(self, view: Optional[CallerView] = None) -> None:
@@ -1206,6 +1228,61 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(500, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/memory/update":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            ops = body.get("ops") if isinstance(body.get("ops"), list) else []
+            res = self.kernel.update_working_memory(ops, actor="human")
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/arena/reset":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.arena.reset(
+                scenario=body.get("scenario"),
+                autonomous_kv_os=body.get("autonomous_kv_os"),
+            )
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/arena/index_snapshot":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            evs = self.kernel.arena.capture_index_snapshot(
+                max_files=int(body.get("max_files") or 36),
+                paths=body.get("paths"),
+            )
+            self.send_json(200, {
+                "ok": True,
+                "run_id": self.kernel.arena.run_id,
+                "events": evs,
+                "state": self.kernel.arena.get_state(),
+            })
+            return
+
+        if path == "/api/studio/arena/grade":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.arena.grade(
+                cmd=body.get("cmd"),
+                cwd=body.get("cwd"),
+                timeout_s=float(body.get("timeout_s") or 45.0),
+            )
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/arena/turn":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self._handle_streaming_arena_turn(body, view=view)
+            return
+
         if path == "/api/studio/chat":
             self._handle_streaming_chat(body, view=view)
             return
@@ -1261,6 +1338,29 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         self.send_json(404, {"error": f"Unknown DELETE endpoint: {path}"})
 
+    def _handle_streaming_arena_turn(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            for ev_name, payload in self.kernel.arena.stream_turn(
+                message=str(body.get("message") or ""),
+                mount_files=body.get("mount_files"),
+                offload_ids=body.get("offload_ids"),
+                reload_ids=body.get("reload_ids"),
+                evict_ids=body.get("evict_ids"),
+                autonomous_kv_os=body.get("autonomous_kv_os"),
+                max_tokens=int(body.get("max_tokens") or 65536),
+                view=view,
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            self._send_sse("error", {"error": str(e)})
+            self._send_sse("done", {"ok": False})
+
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1296,6 +1396,7 @@ def create_server(
     catalog_path: Optional[str | Path] = None,
     vault_path: Optional[str | Path] = None,
     extra_receipts_dirs: Optional[list[str | Path]] = None,
+    arena_traces_dir: Optional[str | Path] = None,
 ) -> StudioHTTPServer:
     from kvlink.studio.guardrails import GuardrailsEngine
 
@@ -1313,6 +1414,7 @@ def create_server(
         catalog_path=catalog_path,
         vault_path=vault_path,
         extra_receipts_dirs=extra_receipts_dirs,
+        arena_traces_dir=arena_traces_dir,
     )
     return StudioHTTPServer((host, port), kernel)
 
