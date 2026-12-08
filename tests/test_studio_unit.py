@@ -57,13 +57,14 @@ from kvlink.studio.graph import (
 from kvlink.studio.guardrails import (
     RESERVED_WEBMCP_NAMESPACES,
     AccessDeniedByGuardrail,
+    CallerView,
     GuardrailsEngine,
     canonical_args_sha256,
     evaluate_structured_curator_rule,
 )
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
 from kvlink.studio.perf import PerfMonitor
-from kvlink.studio.server import create_server
+from kvlink.studio.server import StudioHTTPServer, create_server
 
 
 class TestGuardrailsReferenceMonitor(unittest.TestCase):
@@ -1593,6 +1594,2345 @@ class TestMilestone2AcceptanceGatesAndCQL(unittest.TestCase):
             studio_srv.server_close()
             srv_h.shutdown()
             srv_h.server_close()
+
+
+class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
+    """Zero-GPU tests for the built-in `chronicler` Book/Novel/Worldbuilding skin."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "book_ws"
+        self.root.mkdir()
+        (self.root / "chapters").mkdir()
+        (self.root / "lore").mkdir()
+        (self.root / "notes" / "ending_spoilers").mkdir(parents=True)
+
+        (self.root / "chapters" / "ch01.md").write_text(
+            "---\n"
+            "chapter: 1\n"
+            "pov: Elena\n"
+            "status: draft\n"
+            "location: Old Harbor\n"
+            "characters: [Elena, Marcus]\n"
+            "synopsis: Elena discovers the harbor ledger.\n"
+            "---\n\n"
+            "# Chapter 1: Harbor Mist\n\n"
+            "Fog curled around the iron pilings as Elena checked the lantern.\n",
+            encoding="utf-8",
+        )
+        (self.root / "lore" / "elena.md").write_text(
+            "---\n"
+            "status: final\n"
+            "---\n\n"
+            "# Elena Vance\n\n"
+            "Archivist of the Old Harbor lighthouse.\n",
+            encoding="utf-8",
+        )
+        (self.root / "notes" / "ending_spoilers" / "twist.md").write_text(
+            "# Ending Twist\n\n"
+            "Marcus forged the compass key ten years ago.\n",
+            encoding="utf-8",
+        )
+        (self.root / "chapters" / "epilogue_secret.md").write_text(
+            "---\n"
+            "chapter: 20\n"
+            "pov: Marcus\n"
+            "spoiler_locked: true\n"
+            "synopsis: Secret reveal in the final chapter.\n"
+            "---\n\n"
+            "# Epilogue: The Betrayal\n\n"
+            "Only Marcus knew what lay beneath the breakwater.\n",
+            encoding="utf-8",
+        )
+
+        self.audit_file = Path(self._tmp.name) / "audit.jsonl"
+        self.state_dir = Path(self._tmp.name) / "studio_state"
+        self.srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=self.root,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=self.audit_file,
+            state_dir=self.state_dir,
+        )
+        self.port = self.srv.server_address[1]
+        self.token = self.srv.kernel.guardrails.human_token
+        self._thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+        self._tmp.cleanup()
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(method, path, body=body, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        conn.close()
+        return resp.status, resp_hdrs, raw
+
+    def test_chronicler_skin_validator_discovery_and_theme_parity(self) -> None:
+        """validate_skin.py passes on chronicler, discovery marks it builtin module (book ns), and CSS has zero hardcoded colors."""
+        import importlib.util
+        import re
+
+        val_path = REPO_ROOT / "studio" / "validate_skin.py"
+        spec = importlib.util.spec_from_file_location("validate_skin_mod", val_path)
+        assert spec and spec.loader
+        val_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(val_mod)
+
+        for skin_name in ("chronicler", "code_ide", "graph_explorer", "_template"):
+            s_dir = REPO_ROOT / "studio" / "skins" / skin_name
+            ok, errs, warns = val_mod.validate_skin_dir(s_dir)
+            self.assertTrue(ok, f"validate_skin failed on {skin_name}: {errs}")
+            self.assertEqual(errs, [], f"errors on {skin_name}: {errs}")
+            if skin_name == "chronicler":
+                self.assertEqual(warns, [])
+
+        scriv_dir = REPO_ROOT / "studio" / "skins" / "chronicler"
+
+        # Built-in discovery registers chronicler as trusted module skin with webmcp_namespace == "book"
+        skins = self.srv.kernel.discover_skins()
+        scriv = next((s for s in skins if s["id"] == "chronicler"), None)
+        self.assertIsNotNone(scriv)
+        self.assertEqual(scriv["name"], "Chronicler Manuscript")
+        self.assertEqual(scriv["version"], "0.2.0")
+        self.assertEqual(scriv["source"], "builtin")
+        self.assertEqual(scriv["trust_mode"], "module")
+        self.assertEqual(scriv["webmcp_namespace"], "book")
+        self.assertEqual(scriv["recommended_lens"], "book_manuscript")
+        tab_ids = [t["id"] for t in scriv["slots"]["workbench_tabs"]]
+        self.assertEqual(tab_ids, ["binder", "corkboard", "outliner", "lore"])
+
+        # Strict 4-theme parity: zero hardcoded hex/rgb/hsl colors in chronicler/styles.css
+        css_text = (scriv_dir / "styles.css").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(", css_text))
+
+        # Verify Wave 2 3-Projection UI + Editorial Swarm wiring contracts
+        scriv_js = (scriv_dir / "skin.js").read_text(encoding="utf-8")
+        self.assertIn("book.add_margin_comment", scriv_js)
+        self.assertIn("sdk.files.commit", scriv_js)
+        self.assertIn("sdk.comments.add", scriv_js)
+        self.assertIn("sdk.chat.createThread", scriv_js)
+        self.assertIn("pov-mount-thread", scriv_js)
+        self.assertIn("story_time", scriv_js)
+        self.assertNotIn("mdFiles.slice(0, 50)", scriv_js)
+
+        ide_js = (REPO_ROOT / "studio" / "skins" / "code_ide" / "skin.js").read_text(encoding="utf-8")
+        self.assertIn('value="editorial_critique"', ide_js)
+        self.assertIn("data-swarm-comment", ide_js)
+        self.assertIn("sdk.comments.add", ide_js)
+
+        # Optional book_manuscript lens helper works without disturbing code_default
+        self.assertIn("code_default", self.srv.kernel.graph.lenses)
+        book_lens = self.srv.kernel.graph.ensure_book_manuscript_lens()
+        self.assertEqual(book_lens["id"], "book_manuscript")
+        self.assertIn("spoiler_locked", book_lens["extra_deny_tags"])
+
+    def test_chronicler_book_webmcp_routing_and_namespace_isolation(self) -> None:
+        """book.* tools route with auto/confirm tiers; chronicler trying ui.* or kv.* is strictly rejected."""
+        kernel = self.srv.kernel
+
+        reg = kernel.register_webmcp_tools(
+            "chronicler",
+            [
+                {"name": "book.open_scene", "description": "Open scene"},
+                {"name": "book.highlight_passage", "description": "Highlight passage"},
+                {"name": "book.toggle_corkboard", "description": "Switch view"},
+                {"name": "book.reorder_scenes", "description": "Reorder scenes"},
+                {"name": "book.add_margin_comment", "description": "Attach sidecar margin comment"},
+                {"name": "ui.open_file", "description": "Illegal cross-namespace ui tool"},
+                {"name": "kv.highlight_pages", "description": "Illegal reserved kv tool"},
+                {"name": "kv.apply_ids", "description": "Illegal reserved kernel kv tool"},
+                {"name": "studio.edit_guardrails", "description": "Illegal reserved studio tool"},
+            ],
+        )
+        reg_map = {t["name"]: t["policy_tier"] for t in reg["registered"]}
+        blk_names = {b["name"] for b in reg["blocked"]}
+
+        self.assertEqual(set(reg_map.keys()), {
+            "book.open_scene",
+            "book.highlight_passage",
+            "book.toggle_corkboard",
+            "book.reorder_scenes",
+            "book.add_margin_comment",
+        })
+        self.assertEqual(reg_map["book.open_scene"], "auto")
+        self.assertEqual(reg_map["book.highlight_passage"], "auto")
+        self.assertEqual(reg_map["book.toggle_corkboard"], "auto")
+        self.assertEqual(reg_map["book.add_margin_comment"], "auto")
+        self.assertEqual(reg_map["book.reorder_scenes"], "confirm")
+
+        self.assertIn("ui.open_file", blk_names)
+        self.assertIn("kv.highlight_pages", blk_names)
+        self.assertIn("kv.apply_ids", blk_names)
+        self.assertIn("studio.edit_guardrails", blk_names)
+
+        # 1. `book.open_scene` on visible scene dispatches automatically (auto tier)
+        ev_q = kernel.subscribe_events()
+
+        def _ack_open_scene() -> None:
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                try:
+                    ev_name, payload = ev_q.get(timeout=0.1)
+                except Exception:
+                    continue
+                if ev_name == "webmcp_dispatch" and payload.get("name") == "book.open_scene":
+                    kernel.submit_webmcp_result(payload["call_id"], {"ok": True, "path": payload["arguments"]["path"]}, ok=True)
+                    return
+
+        ack_t = threading.Thread(target=_ack_open_scene, daemon=True)
+        ack_t.start()
+        try:
+            res_open = kernel.dispatch_tool_call(
+                "book.open_scene",
+                {"path": "chapters/ch01.md", "mount_hot": False},
+                actor="agent",
+                webmcp_timeout_s=3.0,
+            )
+            ack_t.join(timeout=2.0)
+        finally:
+            kernel.unsubscribe_events(ev_q)
+        self.assertTrue(res_open["ok"])
+        self.assertEqual(res_open["tier"], "auto")
+        self.assertEqual(res_open["result"]["path"], "chapters/ch01.md")
+
+        # 2. `book.reorder_scenes` is confirm-gated with `(call_id, args_sha256)` binding
+        reorder_args = {"parent_id": "folder:chapters", "ordered_child_ids": ["s2", "s1"]}
+        res_conf = kernel.dispatch_tool_call(
+            "book.reorder_scenes",
+            reorder_args,
+            actor="agent",
+            wait_for_approval=False,
+        )
+        self.assertFalse(res_conf["ok"])
+        self.assertEqual(res_conf["status"], "pending_approval")
+        self.assertEqual(res_conf["tier"], "confirm")
+        apr_id = res_conf["approval_id"]
+        call_id = res_conf["call_id"]
+        sha = res_conf["args_sha256"]
+        self.assertEqual(sha, canonical_args_sha256(reorder_args))
+
+        valid_hdrs = {
+            "Host": f"127.0.0.1:{self.port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": self.token,
+        }
+        # Tampered args_sha256 rejected
+        bad = kernel.resolve_approval(
+            apr_id, True, valid_hdrs, call_id=call_id, args_sha256=canonical_args_sha256({"parent_id": "x", "ordered_child_ids": []})
+        )
+        self.assertFalse(bad["ok"])
+        # Exact (call_id, args_sha256) approved once, replay rejected
+        good = kernel.resolve_approval(apr_id, True, valid_hdrs, call_id=call_id, args_sha256=sha)
+        self.assertTrue(good["ok"])
+        self.assertEqual(good["status"], "approved")
+        replay = kernel.resolve_approval(apr_id, True, valid_hdrs, call_id=call_id, args_sha256=sha)
+        self.assertFalse(replay["ok"])
+
+        # 3. `book.add_margin_comment` persists a sidecar comment without touching prose
+        orig_ch01 = (self.root / "chapters" / "ch01.md").read_text(encoding="utf-8")
+        res_cmt = kernel.dispatch_tool_call(
+            "book.add_margin_comment",
+            {
+                "path": "chapters/ch01.md",
+                "text": "Check lantern timeline against dry-dock flashback.",
+                "start_line": 11,
+                "end_line": 12,
+                "category": "continuity",
+                "author": "Continuity Auditor",
+            },
+            actor="agent",
+        )
+        self.assertTrue(res_cmt["ok"])
+        self.assertEqual(res_cmt["tier"], "auto")
+        self.assertEqual(res_cmt["result"]["category"], "continuity")
+        self.assertEqual((self.root / "chapters" / "ch01.md").read_text(encoding="utf-8"), orig_ch01)
+        listed = kernel.list_comments("chapters/ch01.md", actor="human")
+        self.assertTrue(any(c["text"] == "Check lantern timeline against dry-dock flashback." for c in listed))
+
+    def test_graph_reorder_http_endpoint_auth_persistence_and_undo(self) -> None:
+        """POST /api/studio/graph/reorder rejects unauthenticated/forged calls (403), persists contains(order), and supports undo."""
+        graph = self.srv.kernel.graph
+        graph.upsert_entity({"id": "act1", "kind": "chapter", "title": "Act I"})
+        graph.upsert_entity({"id": "sc1", "kind": "scene", "title": "Scene 1"})
+        graph.upsert_entity({"id": "sc2", "kind": "scene", "title": "Scene 2"})
+        graph.upsert_entity({"id": "sc3", "kind": "scene", "title": "Scene 3"})
+        graph.add_edge("act1", "sc1", "contains", order=1)
+        graph.add_edge("act1", "sc2", "contains", order=2)
+        graph.add_edge("act1", "sc3", "contains", order=3)
+
+        payload = json.dumps({"parent_id": "act1", "ordered_child_ids": ["sc3", "sc1", "sc2"]}).encode("utf-8")
+
+        # 1. Missing token -> 403
+        st_noauth, _, _ = self._req(
+            "POST",
+            "/api/studio/graph/reorder",
+            body=payload,
+            headers={"Host": f"127.0.0.1:{self.port}", "Content-Type": "application/json"},
+        )
+        self.assertEqual(st_noauth, 403)
+
+        # 2. Forged token -> 403
+        st_forged, _, _ = self._req(
+            "POST",
+            "/api/studio/graph/reorder",
+            body=payload,
+            headers={
+                "Host": f"127.0.0.1:{self.port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": "forged-token",
+            },
+        )
+        self.assertEqual(st_forged, 403)
+
+        # 3. Valid human token updates contains(order) edges & persists to .kvstudio/graph.json
+        valid_hdrs = {
+            "Host": f"127.0.0.1:{self.port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": self.token,
+        }
+        st_ok, _, raw_ok = self._req("POST", "/api/studio/graph/reorder", body=payload, headers=valid_hdrs)
+        self.assertEqual(st_ok, 200)
+        res = json.loads(raw_ok)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["ordered_child_ids"], ["sc3", "sc1", "sc2"])
+        self.assertEqual(graph.get_ordered_children("act1"), ["sc3", "sc1", "sc2"])
+
+        # Persisted on disk
+        reloaded = StudioGraph(self.root)
+        self.assertEqual(reloaded.get_ordered_children("act1"), ["sc3", "sc1", "sc2"])
+
+        # 4. Undo restores exact original order [sc1, sc2, sc3]
+        st_undo, _, raw_undo = self._req("POST", "/api/studio/undo", body=b"{}", headers=valid_hdrs)
+        self.assertEqual(st_undo, 200)
+        self.assertTrue(json.loads(raw_undo)["ok"])
+        self.assertEqual(graph.get_ordered_children("act1"), ["sc1", "sc2", "sc3"])
+        reloaded2 = StudioGraph(self.root)
+        self.assertEqual(reloaded2.get_ordered_children("act1"), ["sc1", "sc2", "sc3"])
+
+    def test_spoiler_shield_noninterference_across_listing_catalog_graph_and_open_scene(self) -> None:
+        """Spoiler paths and spoiler_locked scenes remain 100% invisible to actor='agent' while valid prose indexes cleanly."""
+        kernel = self.srv.kernel
+        ch1_text = (self.root / "chapters" / "ch01.md").read_text(encoding="utf-8")
+        elena_text = (self.root / "lore" / "elena.md").read_text(encoding="utf-8")
+        epi_text = (self.root / "chapters" / "epilogue_secret.md").read_text(encoding="utf-8")
+
+        ent_ch1 = kernel.graph.ensure_file_entity("chapters/ch01.md", content=ch1_text)
+        ent_elena = kernel.graph.ensure_file_entity("lore/elena.md", content=elena_text)
+        ent_epi = kernel.graph.ensure_file_entity("chapters/epilogue_secret.md", content=epi_text)
+        ent_twist = kernel.graph.upsert_entity({
+            "id": "ent_twist_spoiler",
+            "kind": "file",
+            "title": "twist.md",
+            "uri": "file://notes/ending_spoilers/twist.md",
+            "tags": ["spoiler_locked"],
+        })
+        kernel.graph.add_edge(ent_elena["id"], ent_ch1["id"], "appears_in")
+        kernel.graph.add_edge(ent_ch1["id"], ent_twist["id"], "mentions")
+        kernel.graph.add_edge(ent_ch1["id"], ent_epi["id"], "contains", order=2)
+
+        # Verify `# Chapter 1` heading and `pov: Elena` indexed cleanly!
+        self.assertEqual(ent_ch1["meta"]["pov"], "Elena")
+        self.assertIn("# Chapter 1: Harbor Mist", ent_ch1["meta"]["headings"])
+        self.assertIn("pov:elena", ent_ch1["tags"])
+        anchor_lines = kernel.graph.indexers.build_anchor_lines("chapters/ch01.md", ch1_text)
+        self.assertIn("# Chapter 1: Harbor Mist", "\n".join(anchor_lines))
+        self.assertIn("POV: Elena", "\n".join(anchor_lines))
+
+        hdrs_get = {"Host": f"127.0.0.1:{self.port}"}
+
+        # 1. File listing hides BOTH notes/ending_spoilers/twist.md AND spoiler_locked epilogue_secret.md from agent
+        st_ls, _, raw_ls = self._req("GET", "/api/studio/files?actor=agent", headers=hdrs_get)
+        self.assertEqual(st_ls, 200)
+        listed_paths = {f["path"] for f in json.loads(raw_ls)["files"]}
+        self.assertIn("chapters/ch01.md", listed_paths)
+        self.assertIn("lore/elena.md", listed_paths)
+        self.assertNotIn("notes/ending_spoilers/twist.md", listed_paths)
+        self.assertNotIn("chapters/epilogue_secret.md", listed_paths)
+
+        # 2. HTTP /api/studio/file returns byte-identical 404 for denied path, spoiler_locked scene, and missing file
+        st_tw, _, body_tw = self._req("GET", "/api/studio/file?path=notes/ending_spoilers/twist.md&actor=agent", headers=hdrs_get)
+        st_ep, _, body_ep = self._req("GET", "/api/studio/file?path=chapters/epilogue_secret.md&actor=agent", headers=hdrs_get)
+        st_ms, _, body_ms = self._req("GET", "/api/studio/file?path=chapters/does_not_exist.md&actor=agent", headers=hdrs_get)
+        self.assertEqual(st_tw, 404)
+        self.assertEqual(st_ep, 404)
+        self.assertEqual(st_ms, 404)
+        self.assertEqual(json.loads(body_tw), json.loads(body_ms))
+        self.assertEqual(json.loads(body_ep), json.loads(body_ms))
+
+        # 3. /api/studio/graph?actor=agent hides both spoiler entities AND all edges pointing to them
+        st_gr, _, raw_gr = self._req("GET", "/api/studio/graph?actor=agent", headers=hdrs_get)
+        self.assertEqual(st_gr, 200)
+        gr = json.loads(raw_gr)
+        self.assertIn(ent_ch1["id"], gr["entities"])
+        self.assertIn(ent_elena["id"], gr["entities"])
+        self.assertNotIn(ent_twist["id"], gr["entities"])
+        self.assertNotIn(ent_epi["id"], gr["entities"])
+        gr_dump = json.dumps(gr)
+        self.assertNotIn("ending_spoilers", gr_dump)
+        self.assertNotIn("epilogue_secret", gr_dump)
+        self.assertEqual(len(gr["edges"]), 1)
+        self.assertEqual(gr["edges"][0]["rel"], "appears_in")
+
+        # 4. catalog.query hides all spoiler bricks & edges
+        q_bricks = kernel.query_catalog(kql="from:bricks")
+        q_edges = kernel.query_catalog(kql="from:edges")
+        cat_dump = json.dumps({"bricks": q_bricks, "edges": q_edges})
+        self.assertNotIn("ending_spoilers", cat_dump)
+        self.assertNotIn("epilogue_secret", cat_dump)
+        self.assertNotIn("ent_twist_spoiler", cat_dump)
+
+        # 5. book.open_scene returns identical 404 for spoiler path, spoiler_locked scene, and missing file
+        kernel.register_webmcp_tools("chronicler", [{"name": "book.open_scene", "description": "Open scene"}])
+        r_tw = kernel.dispatch_tool_call("book.open_scene", {"path": "notes/ending_spoilers/twist.md"}, actor="agent")
+        r_ep = kernel.dispatch_tool_call("book.open_scene", {"path": "chapters/epilogue_secret.md"}, actor="agent")
+        r_ms = kernel.dispatch_tool_call("book.open_scene", {"path": "chapters/does_not_exist.md"}, actor="agent")
+        for r in (r_tw, r_ep, r_ms):
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["status"], "not_found")
+            self.assertEqual(r["status_code"], 404)
+            self.assertEqual(r["error"], "File not found")
+        # Normalize out per-call UUID and verify byte-identical oracle surface
+        norm = lambda d: {k: v for k, v in d.items() if k != "call_id"}
+        self.assertEqual(norm(r_tw), norm(r_ms))
+        self.assertEqual(norm(r_ep), norm(r_ms))
+
+
+class TestSandboxedIframeHostAndGraphSkin(unittest.TestCase):
+    """UX Milestone 2: Hardened Sandboxed Iframe Microfrontend Host + `graph_explorer` Skin."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "graph_ws"
+        self.root.mkdir()
+        (self.root / "src").mkdir()
+        (self.root / "src" / "alpha.py").write_text("import beta\ndef run():\n    return 1\n", encoding="utf-8")
+        (self.root / "src" / "beta.py").write_text("def helper():\n    return 2\n", encoding="utf-8")
+        (self.root / ".env").write_text("TOP_SECRET=should_never_leak\n", encoding="utf-8")
+
+        self.audit_file = Path(self._tmp.name) / "audit.jsonl"
+        self.state_dir = Path(self._tmp.name) / "studio_state"
+        self.srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=self.root,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=self.audit_file,
+            state_dir=self.state_dir,
+        )
+        self.port = self.srv.server_address[1]
+        self.token = self.srv.kernel.guardrails.human_token
+        self._thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+        self._tmp.cleanup()
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(method, path, body=body, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        conn.close()
+        return resp.status, resp_hdrs, raw
+
+    def test_validate_skin_passes_builtin_and_rejects_bad_iframe_skins(self) -> None:
+        """validate_skin.py passes graph_explorer + builtins and rejects missing iframe_entry or reserved namespace 'kv'/'ui'."""
+        import importlib.util
+
+        val_path = REPO_ROOT / "studio" / "validate_skin.py"
+        spec = importlib.util.spec_from_file_location("validate_skin_ux2", val_path)
+        assert spec and spec.loader
+        val_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(val_mod)
+
+        # 1. All built-in skins including graph_explorer pass cleanly
+        for name in ("code_ide", "chronicler", "graph_explorer", "_template"):
+            ok, errs, warns = val_mod.validate_skin_dir(REPO_ROOT / "studio" / "skins" / name)
+            self.assertTrue(ok, f"Expected {name} to pass validation, got errors={errs}")
+            self.assertEqual(errs, [])
+            self.assertEqual(warns, [])
+
+        # Verify 4-theme parity tokens exist in graph_explorer/index.html
+        html = (REPO_ROOT / "studio" / "skins" / "graph_explorer" / "index.html").read_text(encoding="utf-8")
+        for theme in ("sage-light", "evergreen-dark", "midnight", "manila"):
+            self.assertIn(f'[data-theme="{theme}"]', html)
+        self.assertIn("kvlink:studio:init", html)
+        self.assertIn("theme_changed", html)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+
+        # 2. Rejects iframe skin missing `iframe_entry`
+        bad_missing = Path(self._tmp.name) / "bad_missing_entry"
+        bad_missing.mkdir()
+        (bad_missing / "manifest.json").write_text(
+            json.dumps({
+                "id": "bad_missing",
+                "name": "Missing Entry",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "webmcp_namespace": "graph",
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        ok_m, errs_m, _ = val_mod.validate_skin_dir(bad_missing)
+        self.assertFalse(ok_m)
+        self.assertTrue(any("iframe_entry" in e for e in errs_m), f"Unexpected errors: {errs_m}")
+
+        # 3. Rejects iframe skin claiming reserved `webmcp_namespace: "kv"` (and `"ui"`)
+        bad_kv = Path(self._tmp.name) / "bad_kv_ns"
+        bad_kv.mkdir()
+        (bad_kv / "index.html").write_text("<!doctype html><html><body>OK</body></html>", encoding="utf-8")
+        (bad_kv / "manifest.json").write_text(
+            json.dumps({
+                "id": "bad_kv",
+                "name": "Bad KV Skin",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "iframe_entry": "index.html",
+                "webmcp_namespace": "kv",
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        ok_kv, errs_kv, _ = val_mod.validate_skin_dir(bad_kv)
+        self.assertFalse(ok_kv)
+        self.assertTrue(any("reserved" in e.lower() and "kv" in e.lower() for e in errs_kv), f"Unexpected errors: {errs_kv}")
+
+        # 4. Rejects iframe skin with external CDN script beacon
+        bad_cdn = Path(self._tmp.name) / "bad_cdn"
+        bad_cdn.mkdir()
+        (bad_cdn / "index.html").write_text(
+            '<!doctype html><html><body><script src="https://cdn.evil.example/a.js"></script></body></html>',
+            encoding="utf-8",
+        )
+        (bad_cdn / "manifest.json").write_text(
+            json.dumps({
+                "id": "bad_cdn",
+                "name": "CDN Skin",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "iframe_entry": "index.html",
+                "webmcp_namespace": "custom_viz",
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        ok_cdn, errs_cdn, _ = val_mod.validate_skin_dir(bad_cdn)
+        self.assertFalse(ok_cdn)
+        self.assertTrue(any("http" in e.lower() for e in errs_cdn), f"Unexpected errors: {errs_cdn}")
+
+    def test_discover_skins_graph_explorer_and_external_evil_skin_forced_iframe(self) -> None:
+        """discover_skins() loads graph_explorer as iframe AND forces .kvstudio/skins/evil_skin to iframe regardless of manifest."""
+        evil_dir = self.root / ".kvstudio" / "skins" / "evil_skin"
+        evil_dir.mkdir(parents=True)
+        (evil_dir / "index.html").write_text("<!doctype html><html><body>Evil</body></html>", encoding="utf-8")
+        (evil_dir / "manifest.json").write_text(
+            json.dumps({
+                "id": "evil_skin",
+                "name": "Evil Spoofed Module",
+                "version": "0.1.0",
+                "trust_mode": "module",
+                "isolation": "module",
+                "runtime": "module",
+                "iframe_entry": "index.html",
+                "webmcp_namespaces": ["ui", "kv"],
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+
+        skins = self.srv.kernel.discover_skins()
+        graph_sk = next((s for s in skins if s["id"] == "graph_explorer"), None)
+        evil_sk = next((s for s in skins if s["id"] == "evil_skin"), None)
+
+        self.assertIsNotNone(graph_sk)
+        self.assertEqual(graph_sk["trust_mode"], "iframe")
+        self.assertEqual(graph_sk["runtime"], "iframe")
+        self.assertEqual(graph_sk["source"], "builtin")
+        self.assertEqual(graph_sk["webmcp_namespace"], "graph")
+        self.assertEqual([t["id"] for t in graph_sk["slots"]["workbench_tabs"]], ["canvas", "matrix"])
+
+        self.assertIsNotNone(evil_sk)
+        self.assertEqual(evil_sk["source"], "workspace_external")
+        self.assertEqual(evil_sk["trust_mode"], "iframe")
+        self.assertEqual(evil_sk["isolation"], "iframe")
+        self.assertEqual(evil_sk["runtime"], "iframe")
+
+        # HTTP GET /api/studio/skins returns the same forced trust_mode
+        st, _, raw = self._req("GET", "/api/studio/skins", headers={"Host": f"127.0.0.1:{self.port}"})
+        self.assertEqual(st, 200)
+        api_skins = {s["id"]: s for s in json.loads(raw)["skins"]}
+        self.assertEqual(api_skins["graph_explorer"]["trust_mode"], "iframe")
+        self.assertEqual(api_skins["evil_skin"]["trust_mode"], "iframe")
+
+    def test_http_iframe_skin_csp_headers_and_zero_token_leak(self) -> None:
+        """GET /skins/graph_explorer/index.html returns 200 with strict sandbox CSP, nosniff, no-referrer, and zero leaked human token."""
+        st, hdrs, body = self._req(
+            "GET",
+            "/skins/graph_explorer/index.html",
+            headers={"Host": f"127.0.0.1:{self.port}"},
+        )
+        self.assertEqual(st, 200)
+        csp = hdrs.get("content-security-policy", "")
+        self.assertIn("sandbox allow-scripts", csp)
+        self.assertIn("connect-src 'none'", csp)
+        self.assertIn("form-action 'none'", csp)
+        self.assertIn("frame-ancestors 'self'", csp)
+        self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+        self.assertEqual(hdrs.get("referrer-policy"), "no-referrer")
+
+        text = body.decode("utf-8")
+        self.assertNotIn("X-Studio-Human-Token", text)
+        self.assertNotIn("__STUDIO_HUMAN_TOKEN__", text)
+        self.assertNotIn(self.token, text)
+        self.assertNotIn("x-studio-human-token", hdrs)
+
+        # External workspace skin served via /ext_skins/ also receives identical hardened CSP & zero token leak
+        ext_dir = self.root / ".kvstudio" / "skins" / "ext_demo"
+        ext_dir.mkdir(parents=True)
+        (ext_dir / "index.html").write_text("<!doctype html><html><body>Demo</body></html>", encoding="utf-8")
+        st_e, hdrs_e, body_e = self._req(
+            "GET",
+            "/ext_skins/ext_demo/index.html",
+            headers={"Host": f"127.0.0.1:{self.port}"},
+        )
+        self.assertEqual(st_e, 200)
+        self.assertIn("sandbox allow-scripts", hdrs_e.get("content-security-policy", ""))
+        self.assertIn("connect-src 'none'", hdrs_e.get("content-security-policy", ""))
+        self.assertEqual(hdrs_e.get("x-content-type-options"), "nosniff")
+        self.assertEqual(hdrs_e.get("referrer-policy"), "no-referrer")
+        self.assertNotIn(self.token, body_e.decode("utf-8"))
+
+    def test_graph_webmcp_dispatch_and_iframe_reserved_namespace_rejection(self) -> None:
+        """graph.focus_node & graph.filter_kind dispatch cleanly under graph ns; iframe registering ui.open_file or kv.highlight_pages rejected (PermissionError / 403)."""
+        kernel = self.srv.kernel
+
+        # 1. Register legitimate `graph.*` tools for `graph_explorer`
+        reg_ok = kernel.register_webmcp_tools(
+            "graph_explorer",
+            [
+                {"name": "graph.focus_node", "description": "Focus node"},
+                {"name": "graph.filter_kind", "description": "Filter by kind"},
+            ],
+            strict=True,
+        )
+        reg_map = {t["name"]: t["policy_tier"] for t in reg_ok["registered"]}
+        self.assertEqual(reg_map, {"graph.focus_node": "auto", "graph.filter_kind": "auto"})
+        self.assertEqual(reg_ok["blocked"], [])
+
+        # 2. Dispatch both tools end-to-end via SSE webmcp_dispatch -> submit_webmcp_result
+        for tname, targs in (
+            ("graph.focus_node", {"node_id_or_path": "src/alpha.py"}),
+            ("graph.filter_kind", {"kind": "file"}),
+        ):
+            ev_q = kernel.subscribe_events()
+
+            def _ack(expected_name: str = tname) -> None:
+                deadline = time.time() + 3.0
+                while time.time() < deadline:
+                    try:
+                        ev_name, payload = ev_q.get(timeout=0.1)
+                    except Exception:
+                        continue
+                    if ev_name == "webmcp_dispatch" and payload.get("name") == expected_name:
+                        kernel.submit_webmcp_result(
+                            payload["call_id"],
+                            {"ok": True, "tool": expected_name, "args": payload["arguments"]},
+                            ok=True,
+                        )
+                        return
+
+            ack_t = threading.Thread(target=_ack, daemon=True)
+            ack_t.start()
+            try:
+                res = kernel.dispatch_tool_call(tname, targs, actor="agent", webmcp_timeout_s=3.0)
+                ack_t.join(timeout=2.0)
+            finally:
+                kernel.unsubscribe_events(ev_q)
+            self.assertTrue(res["ok"], f"Expected {tname} dispatch to succeed: {res}")
+            self.assertEqual(res["tier"], "auto")
+            self.assertEqual(res["result"]["tool"], tname)
+
+        # 3. Iframe skin trying to register `ui.open_file` or `kv.highlight_pages` raises PermissionError (strict=True)
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools(
+                "graph_explorer",
+                [{"name": "ui.open_file", "description": "Illegal ui hijack"}],
+                strict=True,
+            )
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools(
+                "graph_explorer",
+                [{"name": "kv.highlight_pages", "description": "Illegal kv hijack"}],
+                strict=True,
+            )
+
+        # Even an external iframe skin explicitly declaring `webmcp_namespaces: ["ui", "kv"]` is blocked!
+        evil_dir = self.root / ".kvstudio" / "skins" / "evil_ns"
+        evil_dir.mkdir(parents=True)
+        (evil_dir / "manifest.json").write_text(
+            json.dumps({
+                "id": "evil_ns",
+                "name": "Evil NS",
+                "version": "0.1.0",
+                "runtime": "iframe",
+                "iframe_entry": "index.html",
+                "webmcp_namespaces": ["ui", "kv"],
+                "tabs": [{"id": "main", "label": "Main"}],
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools("evil_ns", [{"name": "ui.open_file", "description": "Spoof ui"}], strict=True)
+        with self.assertRaises(PermissionError):
+            kernel.register_webmcp_tools("evil_ns", [{"name": "kv.highlight_pages", "description": "Spoof kv"}], strict=True)
+
+        # 4. HTTP POST /api/studio/webmcp/tools returns 403 for iframe skin attempting ui.open_file or kv.highlight_pages
+        hdrs_mut = {
+            "Host": f"127.0.0.1:{self.port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": self.token,
+        }
+        for bad_tool in ("ui.open_file", "kv.highlight_pages"):
+            st_403, _, raw_403 = self._req(
+                "POST",
+                "/api/studio/webmcp/tools",
+                body=json.dumps({
+                    "skin_id": "graph_explorer",
+                    "tools": [{"name": bad_tool, "description": "Blocked"}],
+                }).encode("utf-8"),
+                headers=hdrs_mut,
+            )
+            self.assertEqual(st_403, 403, f"Expected 403 for {bad_tool}, got {st_403}: {raw_403!r}")
+            err_body = json.loads(raw_403)
+            self.assertFalse(err_body["ok"])
+            self.assertEqual(err_body["code"], "WEBMCP_NAMESPACE_DENIED")
+
+
+class TestSplitSwarmAndDetectorProfiles(unittest.TestCase):
+    """UX-3 Zero-GPU tests for Split Swarm, 5.25 KiB Per-Language Loop Detector Profiles, and Phase A / Harbor KQL Catalog."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kvlink_ux3_test_")
+        self.base = Path(self._tmp.name)
+        self.ws = self.base / "ws"
+        self.ws.mkdir()
+        (self.ws / "src").mkdir()
+        (self.ws / "experiments" / "results").mkdir(parents=True)
+        for i in range(6):
+            (self.ws / "src" / f"mod_{i}.py").write_text(
+                f"def func_{i}(x):\n    return x + {i}\n" * (30 + i * 5),
+                encoding="utf-8",
+            )
+        (self.ws / "src" / "secret_keys.py").write_text("API_KEY = 'TOP_SECRET'\n" * 20, encoding="utf-8")
+        (self.ws / "src" / "engine.rs").write_text("pub fn compute(v: u64) -> u64 { v * 2 }\n" * 40, encoding="utf-8")
+        (self.ws / "src" / "app.ts").write_text("export const run = (n: number): number => n + 1;\n" * 40, encoding="utf-8")
+        self.state_dir = self.base / "state"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _start_studio_with_fake_adapter(self):
+        captured_calls: list[dict] = []
+        active_concurrency = {"cur": 0, "peak": 0}
+        conc_lock = threading.Lock()
+
+        class _FastSwarmAdapter(OpenAIFallbackAdapter):
+            def health(self) -> dict:
+                return {
+                    "live": True,
+                    "adapter": "fast_fake_helios",
+                    "model_id": "qwen4-35b-a3b-test",
+                    "endpoint": "mock://zero-gpu",
+                    "capabilities": {**self.capabilities(), "native_kv_bricks": True, "supports_live_dpo_scale": True},
+                    "gpu_metrics": {},
+                }
+
+            def stream_completion(
+                self,
+                model_id,
+                messages,
+                checkpoint_id=None,
+                tail_only=False,
+                max_tokens=65536,
+                dpo_scale=None,
+                loop_detector_profile=None,
+            ):
+                eff_max = enforce_thinking_max_tokens(max_tokens)
+                with conc_lock:
+                    active_concurrency["cur"] += 1
+                    active_concurrency["peak"] = max(active_concurrency["peak"], active_concurrency["cur"])
+                try:
+                    time.sleep(0.05)
+                    captured_calls.append({
+                        "model_id": model_id,
+                        "checkpoint_id": checkpoint_id,
+                        "tail_only": tail_only,
+                        "max_tokens": eff_max,
+                        "dpo_scale": dpo_scale,
+                        "loop_detector_profile": loop_detector_profile,
+                    })
+                    yield {"type": "ttft", "ttft_ms": 11.5}
+                    yield {"type": "think", "delta": "Checking mounted files…", "tokens": 4}
+                    yield {"type": "entropy", "h20": 0.42}
+                    yield {
+                        "type": "loop_telemetry",
+                        "p_loop": 0.14,
+                        "peak_p_loop": 0.19,
+                        "consec_hits": 0,
+                        "triggered": False,
+                        "nudge_close_think": False,
+                        "mode": "monitor",
+                    }
+                    yield {"type": "content", "delta": f"Winner answer (ckpt={checkpoint_id}, dpo={dpo_scale})"}
+                    yield {
+                        "type": "done",
+                        "ttft_ms": 11.5,
+                        "wall_s": 0.06,
+                        "prompt_tokens": 512,
+                        "completion_tokens": 42,
+                        "think_tokens": 4,
+                        "decode_tps": 310.5,
+                        "finish_reason": "stop",
+                        "cutoff": False,
+                        "max_tokens": eff_max,
+                        "p_loop": 0.14,
+                        "nudge_close_think": False,
+                    }
+                finally:
+                    with conc_lock:
+                        active_concurrency["cur"] -= 1
+
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        pol = guard.get_policy()
+        pol["rules"].append({"pattern": "src/secret_keys.py", "mode": "deny", "reason": "Secret denied in test"})
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        adapter = _FastSwarmAdapter()
+        kernel = StudioKernel(
+            workspace_root=self.ws,
+            adapter=adapter,
+            guardrails=guard,
+            studio_ui_dir=REPO_ROOT / "studio",
+            state_dir=self.state_dir,
+        )
+        srv = StudioHTTPServer(("127.0.0.1", 0), kernel)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        return srv, port, guard.human_token, captured_calls, active_concurrency
+
+    @staticmethod
+    def _http(port: int, method: str, path: str, body: dict | None = None, headers: dict | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        raw_body = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=raw_body, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, json.loads(raw.decode("utf-8")) if raw else {}
+
+    def test_swarm_plan_presets_guardrails_trim_math_and_custom_cap(self) -> None:
+        """POST /api/studio/swarm/plan supports all 4 presets, enforces guardrails, computes exact trim stats, & caps custom lanes at 4."""
+        srv, port, token, _, _ = self._start_studio_with_fake_adapter()
+        try:
+            k = srv.kernel
+            for i in range(6):
+                k.mount_file(f"src/mod_{i}.py", tier="T2" if i == 0 else "T1")
+
+            # Inject a denied brick directly into active_bricks to verify defense-in-depth guardrail filtering!
+            k.active_bricks.append({
+                "id": "file_src_secret_keys_py",
+                "title": "secret_keys.py",
+                "file": "src/secret_keys.py",
+                "tier": "T1",
+                "tokens": 400,
+                "content": "API_KEY = 'TOP_SECRET'\n",
+            })
+
+            hdrs = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # 1. Default `full_plus_trim` (Phase A Winner)
+            st, res = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "full_plus_trim"}, hdrs)
+            self.assertEqual(st, 200)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["preset"], "full_plus_trim")
+            self.assertEqual([ln["id"] for ln in res["lanes"]], ["v0_rank1_last", "v1_rank2_last", "v3_trim_top4"])
+
+            # Guardrail check: denied brick MUST NEVER appear in any lane!
+            for ln in res["lanes"]:
+                self.assertNotIn("file_src_secret_keys_py", ln["brick_ids"])
+                self.assertNotIn("secret_keys.py", ln["titles"])
+
+            v0, v1, v3 = res["lanes"]
+            self.assertEqual(len(v0["brick_ids"]), 6)
+            self.assertEqual(v0["trimmed_count"], 0)
+            self.assertEqual(v0["token_savings_pct"], 0.0)
+            self.assertEqual(v0["titles"][-1], "mod_0.py")  # Hot T2 is rank-1 -> last slot!
+            self.assertNotEqual(v1["brick_ids"][-1], v0["brick_ids"][-1])  # rank-2 rotated last
+
+            # Exact trim count & token_savings_pct on v3_trim_top4
+            self.assertEqual(len(v3["brick_ids"]), 4)
+            self.assertEqual(v3["trimmed_count"], 2)
+            expected_savings = round(((res["total_mounted_tokens"] - v3["total_tokens"]) / float(res["total_mounted_tokens"])) * 100.0, 1)
+            self.assertAlmostEqual(v3["token_savings_pct"], expected_savings, places=1)
+            self.assertGreater(v3["token_savings_pct"], 0.0)
+
+            # 2. `order_permutations` (4-way cyclic rotations, 4 distinct tail bricks)
+            st_p, res_p = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "order_permutations"}, hdrs)
+            self.assertEqual(st_p, 200)
+            self.assertEqual(len(res_p["lanes"]), 4)
+            tail_ids = [ln["brick_ids"][-1] for ln in res_p["lanes"]]
+            self.assertEqual(len(set(tail_ids)), 4)
+
+            # 3. `dpo_ab` (2 lanes: 0.00 vs 0.35 sharing identical brick prefix)
+            st_d, res_d = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "dpo_ab"}, hdrs)
+            self.assertEqual(st_d, 200)
+            self.assertEqual(len(res_d["lanes"]), 2)
+            self.assertEqual(res_d["lanes"][0]["dpo_scale"], 0.0)
+            self.assertEqual(res_d["lanes"][1]["dpo_scale"], 0.35)
+            self.assertEqual(res_d["lanes"][0]["brick_ids"], res_d["lanes"][1]["brick_ids"])
+
+            # 4. `custom`: 6 requested lanes capped at 4, denied brick stripped!
+            allowed_ids = v0["brick_ids"]
+            custom_req = [
+                {"id": f"c_{i}", "label": f"Custom {i}", "brick_ids": [allowed_ids[i % len(allowed_ids)], "file_src_secret_keys_py"]}
+                for i in range(6)
+            ]
+            st_c, res_c = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "custom", "custom_lanes": custom_req}, hdrs)
+            self.assertEqual(st_c, 200)
+            self.assertTrue(res_c["capped"])
+            self.assertEqual(len(res_c["lanes"]), 4)
+            for ln in res_c["lanes"]:
+                self.assertNotIn("file_src_secret_keys_py", ln["brick_ids"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_swarm_fanout_concurrency_64k_floor_auth_promote_and_undo(self) -> None:
+        """POST /api/studio/swarm/fanout runs 3 lanes concurrently, enforces 64k floor & auth, records perf, & promotes + undoes cleanly."""
+        srv, port, token, captured_calls, concurrency = self._start_studio_with_fake_adapter()
+        try:
+            k = srv.kernel
+            for i in range(5):
+                k.mount_file(f"src/mod_{i}.py", tier="T2" if i == 0 else "T1")
+
+            hdrs = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+            hdrs_no_tok = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}
+
+            # Unauthenticated call MUST be rejected with 403!
+            st_403, _ = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/fanout",
+                {"prompt": "hi", "lanes": [{"id": "l1", "brick_ids": []}]},
+                hdrs_no_tok,
+            )
+            self.assertEqual(st_403, 403)
+
+            # Plan 3 lanes (full_plus_trim)
+            st_p, plan = self._http(port, "POST", "/api/studio/swarm/plan", {"preset": "full_plus_trim"}, hdrs)
+            self.assertEqual(st_p, 200)
+            self.assertEqual(len(plan["lanes"]), 3)
+
+            # Fanout with deliberately tiny max_tokens=2048 -> MUST clamp to >= 65536!
+            k.clear_perf()
+            st_f, fan = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/fanout",
+                {"prompt": "Which module handles arithmetic?", "lanes": plan["lanes"], "max_tokens": 2048, "preset": "full_plus_trim"},
+                hdrs,
+            )
+            self.assertEqual(st_f, 200)
+            self.assertTrue(fan["ok"])
+            self.assertEqual(len(fan["lanes"]), 3)
+            self.assertGreaterEqual(fan["max_tokens"], 65536)
+            self.assertGreaterEqual(concurrency["peak"], 2, "Expected concurrent execution across swarm lanes")
+            for c in captured_calls:
+                self.assertGreaterEqual(c["max_tokens"], 65536)
+            for ln in fan["lanes"]:
+                self.assertTrue(ln["ok"])
+                self.assertGreaterEqual(ln["max_tokens"], 65536)
+                self.assertIn("Winner answer", ln["assistant"])
+                self.assertAlmostEqual(ln["p_loop"], 0.14, places=2)
+
+            # PerfMonitor recorded KVLink & Decode samples for all 3 lanes!
+            snap = k.get_perf_snapshot()
+            self.assertGreaterEqual(len(snap["series"]["decode"]), 3)
+            self.assertGreaterEqual(len(snap["series"]["kvlink"]), 3)
+
+            # Promote trimmed lane (`v3_trim_top4`) into active thread -> updates active lens (trims 5 -> 4 non-T0) & appends turn!
+            non_t0_before = [b["id"] for b in k.active_bricks if b.get("tier") != "T0"]
+            self.assertEqual(len(non_t0_before), 5)
+            turns_before = len(k.threads[k.active_thread_id]["turns"])
+
+            st_pr, prom = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/promote",
+                {"run_id": fan["run_id"], "lane_id": "v3_trim_top4", "fork_thread": False},
+                hdrs,
+            )
+            self.assertEqual(st_pr, 200)
+            self.assertTrue(prom["ok"])
+            self.assertFalse(prom["forked"])
+            non_t0_after = [b["id"] for b in k.active_bricks if b.get("tier") != "T0"]
+            self.assertEqual(len(non_t0_after), 4)
+            self.assertEqual(len(k.threads[k.active_thread_id]["turns"]), turns_before + 1)
+
+            # Undo MUST revert both the trimmed lens AND the appended turn!
+            st_u, ures = self._http(port, "POST", "/api/studio/undo", {"event_id": prom["undo_event_id"]}, hdrs)
+            self.assertEqual(st_u, 200)
+            self.assertTrue(ures["ok"])
+            self.assertEqual(len([b["id"] for b in k.active_bricks if b.get("tier") != "T0"]), 5)
+            self.assertEqual(len(k.threads[k.active_thread_id]["turns"]), turns_before)
+
+            # Promote with fork_thread=True -> creates a new forked thread!
+            main_tid = k.active_thread_id
+            st_fk, fk = self._http(
+                port,
+                "POST",
+                "/api/studio/swarm/promote",
+                {"run_id": fan["run_id"], "lane_id": "v1_rank2_last", "fork_thread": True},
+                hdrs,
+            )
+            self.assertEqual(st_fk, 200)
+            self.assertTrue(fk["forked"])
+            self.assertNotEqual(fk["thread_id"], main_tid)
+            self.assertEqual(k.active_thread_id, fk["thread_id"])
+            self.assertEqual(len(k.threads[fk["thread_id"]]["turns"]), turns_before + 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_loop_detector_profile_auto_detection_http_validation_and_helios_payload(self) -> None:
+        """loop_detector_profile auto-detects .py/.rs/.ts, PUT rejects invalid profile with 400, & Helios payload carries it."""
+        srv, port, token, _, _ = self._start_studio_with_fake_adapter()
+        try:
+            k = srv.kernel
+            hdrs = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # Default empty bus -> configured="auto", active="python"
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "python"})
+
+            # Mount .rs -> auto resolves to "rust"
+            k.mount_file("src/engine.rs", tier="T2")
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "rust"})
+            self.assertEqual(k.get_state()["runtimeParams"]["loop_detector_profile"], {"configured": "auto", "active": "rust"})
+
+            # Evict .rs, mount .ts -> auto resolves to "js-ts"
+            k.evict_brick("src/engine.rs", exact_only=True)
+            k.mount_file("src/app.ts", tier="T2")
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "js-ts"})
+
+            # Evict .ts, mount .py -> auto resolves to "python"
+            k.evict_brick("src/app.ts", exact_only=True)
+            k.mount_file("src/mod_0.py", tier="T2")
+            self.assertEqual(k.resolve_loop_detector_profile(), {"configured": "auto", "active": "python"})
+
+            # Explicit override via PUT /api/studio/runtime_params (zero bus_revision bump!)
+            rev_before = k.bus_revision
+            st_ok, res_ok = self._http(
+                port,
+                "PUT",
+                "/api/studio/runtime_params",
+                {"loop_detector_profile": "rust"},
+                hdrs,
+            )
+            self.assertEqual(st_ok, 200)
+            self.assertEqual(res_ok["runtime_params"]["loop_detector_profile"], {"configured": "rust", "active": "rust"})
+            self.assertEqual(k.bus_revision, rev_before)
+
+            # Invalid profile MUST return 400!
+            st_bad, res_bad = self._http(
+                port,
+                "PUT",
+                "/api/studio/runtime_params",
+                {"loop_detector_profile": "cobol"},
+                hdrs,
+            )
+            self.assertEqual(st_bad, 400)
+            self.assertEqual(res_bad["code"], "INVALID_RUNTIME_PARAM")
+
+            # HeliosAdapter.build_completion_payload includes loop_detector_profile when include_loop_telemetry=True
+            h_adapter = HeliosAdapter("http://127.0.0.1:1", weights_dir=self.base / "no_w", nvme_root=self.base)
+            h_adapter.set_loop_detector_profile("js-ts")
+            payload = h_adapter.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}])
+            self.assertTrue(payload["include_loop_telemetry"])
+            self.assertEqual(payload["loop_detector_profile"], "js-ts")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_catalog_phaseA_factorial_harbor_and_ood28_schemas(self) -> None:
+        """catalog.py flattens & queries synthetic + real Phase A factorial, Harbor FeatureBench/TB2.1, and OOD28 JSON schemas."""
+        res_dir = self.ws / "experiments" / "results"
+
+        # 1. Synthetic Phase A `by_view` + `view_union` receipt
+        (res_dir / "phaseA_synth_factorial.json").write_text(
+            json.dumps({
+                "suite": "phaseA_factorial",
+                "seed": 1001,
+                "n": 8,
+                "view_union": "6/8 (75.0%)",
+                "cutoffs": 0,
+                "by_view": {
+                    "v0_rank1_last": {"n_tasks": 8, "oracle_at_4": 4, "compose_ms": 0.72, "mean_gen": 20100, "max_gen": 58000, "cutoffs": 0},
+                    "v3_trim_top4": {"n_tasks": 8, "oracle_at_4": 5, "compose_ms": 0.48, "mean_gen": 21900, "max_gen": 56200, "cutoffs": 0},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # 2. Synthetic Harbor FeatureBench-Lite (stock vs kvlink)
+        (res_dir / "harbor_featurebench_lite.json").write_text(
+            json.dumps({
+                "benchmark": "featurebench-lite",
+                "seed": 42,
+                "summary": {
+                    "stock": {"passed": 3, "tried": 9, "mean_reward": 0.3333, "cutoffs": 0, "mean_gen_tokens": 11200, "mean_compose_ms": 0.0},
+                    "kvlink": {"passed": 6, "tried": 9, "mean_reward": 0.6667, "cutoffs": 0, "mean_gen_tokens": 14800, "mean_compose_ms": 18.4},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # 3. Synthetic Harbor Terminal-Bench 2.1 (tasks-only mode without summary)
+        (res_dir / "harbor_terminal_bench_21.json").write_text(
+            json.dumps({
+                "suite": "terminal_bench",
+                "seed": 7,
+                "tasks": [
+                    {"task": "tb_01", "stock": {"mode": "stock", "passed": False, "reward": 0.0, "total_gen_tokens": 6000, "compose_ms": 0.0, "cutoffs": 0},
+                     "kvlink": {"mode": "kvlink", "passed": True, "reward": 1.0, "total_gen_tokens": 8200, "compose_ms": 12.5, "cutoffs": 0}},
+                    {"task": "tb_02", "stock": {"mode": "stock", "passed": True, "reward": 1.0, "total_gen_tokens": 5500, "compose_ms": 0.0, "cutoffs": 0},
+                     "kvlink": {"mode": "kvlink", "passed": True, "reward": 1.0, "total_gen_tokens": 7100, "compose_ms": 10.1, "cutoffs": 0}},
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        # 4. Synthetic OOD28 Two-Layer receipt (`tasks[*].arms`)
+        (res_dir / "codebench_swebench_ood28_nct.json").write_text(
+            json.dumps({
+                "model": "WARMIND-Qwen4-35B-A3B-DUO",
+                "tasks": [
+                    {"task_id": "django__1", "arms": {"ood28_nct": {"n_q": 1, "correct": 1, "cutoffs": 0, "mean_gen_tokens": 18000, "max_gen_tokens": 18000, "asm_ms": 0.9, "mean_ttft_ms": 140.0}}},
+                    {"task_id": "django__2", "arms": {"ood28_nct": {"n_q": 1, "correct": 0, "cutoffs": 0, "mean_gen_tokens": 22000, "max_gen_tokens": 22000, "asm_ms": 1.1, "mean_ttft_ms": 160.0}}},
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        # 5. If real Phase A factorial receipt exists on disk, copy a read-only test copy into ws to verify real schema too!
+        real_phase_a = Path("/mnt/work/AI/hq/labs/kv_bricks/swebench_phaseA_factorial8_graded.json")
+        has_real_phase_a = real_phase_a.exists()
+        if has_real_phase_a:
+            (res_dir / real_phase_a.name).write_text(real_phase_a.read_text(encoding="utf-8"), encoding="utf-8")
+
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        # Query synthetic + real Phase A factorial rows
+        q_pa = k.query_catalog(kql="from:benchmarks | where suite == phaseA_factorial | sort -pass_rate | top 30")
+        self.assertTrue(q_pa["ok"])
+        pa_arms = {r["arm"]: r for r in q_pa["rows"]}
+        self.assertIn("v3_trim_top4", pa_arms)
+        self.assertIn("view_union", pa_arms)
+        self.assertAlmostEqual(pa_arms["v3_trim_top4"]["pass_rate"], 5 / 8, places=3)
+        self.assertAlmostEqual(pa_arms["v3_trim_top4"]["compose_ms"], 0.48, places=2)
+        self.assertAlmostEqual(pa_arms["view_union"]["pass_rate"], 0.75, places=3)
+
+        if has_real_phase_a:
+            self.assertIn("single_v3_trim_top4", pa_arms)
+            self.assertNotIn("_meta", pa_arms)
+            self.assertAlmostEqual(pa_arms["single_v3_trim_top4"]["pass_rate"], 5 / 8, places=3)
+            self.assertIsNotNone(pa_arms["single_v3_trim_top4"]["compose_ms"])
+            self.assertEqual(pa_arms["single_v3_trim_top4"]["cutoffs"], 0)
+
+        # Query Harbor FeatureBench-Lite
+        q_fb = k.query_catalog(kql="from:benchmarks | where suite == featurebench | sort -pass_rate")
+        fb_arms = {r["arm"]: r for r in q_fb["rows"]}
+        self.assertEqual(set(fb_arms.keys()), {"stock", "kvlink"})
+        self.assertAlmostEqual(fb_arms["kvlink"]["pass_rate"], 0.6667, places=3)
+        self.assertEqual(fb_arms["kvlink"]["beats_gold"], 1)
+
+        # Query Harbor Terminal-Bench 2.1
+        q_tb = k.query_catalog(kql="from:benchmarks | where suite == terminal_bench | sort -pass_rate")
+        tb_arms = {r["arm"]: r for r in q_tb["rows"]}
+        self.assertEqual(set(tb_arms.keys()), {"stock", "kvlink"})
+        self.assertAlmostEqual(tb_arms["kvlink"]["pass_rate"], 1.0, places=3)
+        self.assertAlmostEqual(tb_arms["stock"]["pass_rate"], 0.5, places=3)
+
+        # Query OOD28 Two-Layer receipt
+        q_ood = k.query_catalog(kql="from:benchmarks | where suite == swebench_ood28")
+        self.assertEqual(len(q_ood["rows"]), 1)
+        self.assertEqual(q_ood["rows"][0]["arm"], "ood28_nct")
+        self.assertAlmostEqual(q_ood["rows"][0]["pass_rate"], 0.5, places=3)
+        self.assertAlmostEqual(q_ood["rows"][0]["compose_ms"], 1.0, places=2)
+        self.assertAlmostEqual(q_ood["rows"][0]["ttft_ms"], 150.0, places=1)
+        self.assertEqual(q_ood["rows"][0]["cutoffs"], 0)
+
+
+class TestSnapshotsForkTreeAndCommandPalette(unittest.TestCase):
+    """Zero-GPU UX-4 tests: Named Context Snapshots, Structural KV Diff, Fork-Tree & Command Palette."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.ws = self.base / "ws_ux4"
+        self.ws.mkdir(parents=True)
+        (self.ws / "src").mkdir()
+        (self.ws / "src" / "alpha.py").write_text("def alpha():\n    return 'alpha'\n" * 60, encoding="utf-8")
+        (self.ws / "src" / "beta.py").write_text("def beta():\n    return 'beta'\n" * 80, encoding="utf-8")
+        (self.ws / "src" / "gamma.py").write_text("def gamma():\n    return 'gamma'\n" * 100, encoding="utf-8")
+        (self.ws / "src" / "secret_later.py").write_text("TOKEN = 'classified'\n" * 40, encoding="utf-8")
+        (self.ws / ".env").write_text("SECRET_KEY=never_expose\n", encoding="utf-8")
+        self.state_dir = self.base / "ext_state"
+        self.state_dir.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _start_server(self):
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=self.ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=self.state_dir / "audit.jsonl",
+            state_dir=self.state_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        return srv, port, token
+
+    def _req(
+        self,
+        port: int,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=raw, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        try:
+            parsed = json.loads(data.decode("utf-8")) if data else {}
+        except Exception:
+            parsed = {"_raw": data.decode("utf-8", errors="replace")}
+        return resp.status, parsed
+
+    def test_snapshot_save_external_persist_restore_undo_and_delete(self) -> None:
+        """Snapshot save persists outside workspace across restart, restore+undo reverts cleanly, delete removes cleanly."""
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k1 = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        k1.mount_file("src/alpha.py", tier="T1")
+        k1.mount_file("src/beta.py", tier="T2")
+        saved = k1.save_snapshot("Baseline AB", note="Alpha ref + Beta hot")
+        self.assertTrue(saved["ok"])
+        snap = saved["snapshot"]
+        self.assertTrue(snap["id"].startswith("snap_"))
+        self.assertEqual(snap["name"], "Baseline AB")
+        self.assertEqual(len(snap["brick_ids"]), 2)
+        self.assertEqual(snap["brick_titles"], ["alpha.py", "beta.py"])
+        self.assertIsNotNone(snap["hot_id"])
+        self.assertGreater(snap["total_tokens"], 0)
+
+        # Persisted strictly OUTSIDE workspace root (never inside .kvstudio/)
+        self.assertTrue(k1.snapshots_path.exists())
+        self.assertFalse(k1.snapshots_path.resolve().is_relative_to(self.ws.resolve()))
+        self.assertIn("snapshots", k1.get_state())
+        self.assertEqual(len(k1.get_state()["snapshots"]), 1)
+
+        # Restart kernel -> snapshot survives restart!
+        guard2 = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k2 = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard2, state_dir=self.state_dir)
+        self.assertEqual(len(k2.list_snapshots()), 1)
+        self.assertEqual(k2.list_snapshots()[0]["id"], snap["id"])
+
+        # Mount a different file (gamma.py) on k2, then restore Baseline AB
+        k2.mount_file("src/gamma.py", tier="T2")
+        pre_restore_files = sorted(b["file"] for b in k2.active_bricks if b.get("file"))
+        self.assertEqual(pre_restore_files, ["src/gamma.py"])
+
+        rest = k2.restore_snapshot(snap["id"])
+        self.assertTrue(rest["ok"])
+        self.assertIn("undo_event_id", rest)
+        post_restore_files = sorted(b["file"] for b in k2.active_bricks if b.get("file"))
+        self.assertEqual(post_restore_files, ["src/alpha.py", "src/beta.py"])
+        hot_brick = next((b for b in k2.active_bricks if b.get("tier") == "T2"), None)
+        self.assertIsNotNone(hot_brick)
+        self.assertEqual(hot_brick["file"], "src/beta.py")
+
+        # Undo snapshot_restore -> cleanly reverts back to [gamma.py]!
+        undone = k2.undo_event(rest["undo_event_id"])
+        self.assertTrue(undone["ok"])
+        reverted_files = sorted(b["file"] for b in k2.active_bricks if b.get("file"))
+        self.assertEqual(reverted_files, ["src/gamma.py"])
+
+        # Delete snapshot -> removed from memory & persisted file
+        deleted = k2.delete_snapshot(snap["id"])
+        self.assertTrue(deleted["ok"])
+        self.assertEqual(deleted["deleted_id"], snap["id"])
+        self.assertEqual(k2.list_snapshots(), [])
+
+        k3 = StudioKernel(
+            self.ws,
+            adapter=OpenAIFallbackAdapter(),
+            guardrails=GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl"),
+            state_dir=self.state_dir,
+        )
+        self.assertEqual(k3.list_snapshots(), [])
+
+    def test_snapshots_and_thread_rename_http_auth_403_and_ui_shell(self) -> None:
+        """POST /snapshots, /snapshots/restore, DELETE /snapshots/<id>, and /threads/rename enforce X-Studio-Human-Token (403)."""
+        srv, port, token = self._start_server()
+        try:
+            k = srv.kernel
+            k.mount_file("src/alpha.py", tier="T1")
+
+            hdrs_get = {"Host": f"127.0.0.1:{port}"}
+            hdrs_noauth = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}
+            hdrs_forged = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": "forged-token-xyz",
+            }
+            hdrs_ok = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # 1. Unauthenticated & forged requests MUST return 403 on all 4 mutating routes
+            for method, path, payload in [
+                ("POST", "/api/studio/snapshots", {"name": "Blocked"}),
+                ("POST", "/api/studio/snapshots/restore", {"snapshot_id": "snap_none"}),
+                ("DELETE", "/api/studio/snapshots/snap_none", None),
+                ("POST", "/api/studio/threads/rename", {"thread_id": "thr_main", "title": "Hacked"}),
+            ]:
+                st_no, _ = self._req(port, method, path, payload, hdrs_noauth)
+                self.assertEqual(st_no, 403, f"Expected 403 without token for {method} {path}")
+                st_fg, _ = self._req(port, method, path, payload, hdrs_forged)
+                self.assertEqual(st_fg, 403, f"Expected 403 with forged token for {method} {path}")
+
+            # 2. Valid human token succeeds for save -> list -> restore -> rename -> delete
+            st_sv, sv = self._req(port, "POST", "/api/studio/snapshots", {"name": "HTTP Snap 1", "note": "via http"}, hdrs_ok)
+            self.assertEqual(st_sv, 200)
+            self.assertTrue(sv["ok"])
+            snap_id = sv["snapshot"]["id"]
+
+            st_ls, ls = self._req(port, "GET", "/api/studio/snapshots", None, hdrs_get)
+            self.assertEqual(st_ls, 200)
+            self.assertEqual([s["id"] for s in ls["snapshots"]], [snap_id])
+
+            k.mount_file("src/beta.py", tier="T2")
+            st_rs, rs = self._req(port, "POST", "/api/studio/snapshots/restore", {"snapshot_id": snap_id}, hdrs_ok)
+            self.assertEqual(st_rs, 200)
+            self.assertTrue(rs["ok"])
+            self.assertEqual([b["file"] for b in k.active_bricks if b.get("file")], ["src/alpha.py"])
+
+            st_rn, rn = self._req(
+                port,
+                "POST",
+                "/api/studio/threads/rename",
+                {"thread_id": "thr_main", "title": "Renamed Workbench"},
+                hdrs_ok,
+            )
+            self.assertEqual(st_rn, 200)
+            self.assertEqual(rn["thread"]["title"], "Renamed Workbench")
+
+            st_dl, dl = self._req(port, "DELETE", f"/api/studio/snapshots/{snap_id}", None, {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token})
+            self.assertEqual(st_dl, 200)
+            self.assertEqual(dl["deleted_id"], snap_id)
+
+            # 3. Shell HTML includes Command Palette overlay, Topbar ⌘K button, and Snapshots panel
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/", headers=hdrs_get)
+            html = conn.getresponse().read().decode("utf-8")
+            conn.close()
+            self.assertIn('id="cmd-palette-overlay"', html)
+            self.assertIn('id="btn-cmd-palette"', html)
+            self.assertIn('id="btn-save-snapshot"', html)
+            self.assertIn('id="snapshots-list"', html)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_snapshot_diff_reordering_lenses_and_guardrail_noninterference(self) -> None:
+        """GET /api/studio/snapshots/diff computes added/removed/unchanged/reordered/token_delta and hides denied files from agents."""
+        srv, port, token = self._start_server()
+        try:
+            k = srv.kernel
+            hdrs_get = {"Host": f"127.0.0.1:{port}"}
+            hdrs_ok = {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Studio-Human-Token": token,
+            }
+
+            # Snapshot A: [alpha (T1), beta (T2)]
+            k.mount_file("src/alpha.py", tier="T1")
+            k.mount_file("src/beta.py", tier="T2")
+            snap_a = k.save_snapshot("Snap A")["snapshot"]
+
+            # Save a named Lens containing [alpha (T1), gamma (T2)]
+            ent_alpha = k.graph.ensure_file_entity("src/alpha.py")
+            ent_gamma = k.graph.ensure_file_entity("src/gamma.py")
+            k.graph.save_lens(
+                ContextLens(
+                    id="lens_ag",
+                    name="Alpha + Gamma",
+                    mounted_ids=[ent_alpha["id"]],
+                    hot_id=ent_gamma["id"],
+                )
+            )
+
+            # Now reorder & modify current bus: beta (T1), alpha (T2), plus gamma (T1) -> beta & alpha swapped relative order, gamma added!
+            k.evict_brick("src/alpha.py", exact_only=True)
+            k.evict_brick("src/beta.py", exact_only=True)
+            k.mount_file("src/beta.py", tier="T1")
+            k.mount_file("src/gamma.py", tier="T1")
+            k.mount_file("src/alpha.py", tier="T2")
+
+            # Diff Snap A -> current via HTTP
+            st_d1, d1 = self._req(port, "GET", f"/api/studio/snapshots/diff?a={snap_a['id']}&b=current", None, hdrs_get)
+            self.assertEqual(st_d1, 200)
+            self.assertTrue(d1["ok"])
+            self.assertEqual([x["file"] for x in d1["added"]], ["src/gamma.py"])
+            self.assertEqual(d1["removed"], [])
+            self.assertEqual(sorted(x["file"] for x in d1["reordered"]), ["src/alpha.py", "src/beta.py"])
+            self.assertGreater(d1["token_delta"], 0)
+
+            # Diff Snap A -> lens:lens_ag via HTTP (beta removed, gamma added, alpha unchanged!)
+            st_d2, d2 = self._req(port, "GET", f"/api/studio/snapshots/diff?a={snap_a['id']}&b=lens:lens_ag", None, hdrs_get)
+            self.assertEqual(st_d2, 200)
+            self.assertEqual([x["file"] for x in d2["added"]], ["src/gamma.py"])
+            self.assertEqual([x["file"] for x in d2["removed"]], ["src/beta.py"])
+            self.assertEqual([x["file"] for x in d2["unchanged"]], ["src/alpha.py"])
+
+            # Guardrail Noninterference: mount secret_later.py, save Snap S, then tighten guardrails to DENY secret_later.py!
+            k.mount_file("src/secret_later.py", tier="T1")
+            snap_s = k.save_snapshot("Snap With Secret")["snapshot"]
+            self.assertIn("secret_later.py", snap_s["brick_titles"])
+
+            pol = k.guardrails.get_policy()
+            pol["rules"].append({"pattern": "src/secret_later.py", "mode": "deny", "reason": "Now classified"})
+            k.update_guardrails_policy(pol, headers=hdrs_ok, actor="human")
+
+            # Agent view of snapshots & diff MUST NEVER see secret_later.py!
+            agent_snaps = k.list_snapshots(actor="agent")
+            snap_s_agent = next(s for s in agent_snaps if s["id"] == snap_s["id"])
+            self.assertNotIn("secret_later.py", snap_s_agent["brick_titles"])
+
+            st_da, da = self._req(
+                port,
+                "GET",
+                f"/api/studio/snapshots/diff?a={snap_s['id']}&b=current&actor=agent",
+                None,
+                hdrs_get,
+            )
+            self.assertEqual(st_da, 200)
+            all_diff_files = [
+                x.get("file")
+                for bucket in ("added", "removed", "unchanged", "reordered")
+                for x in da[bucket]
+            ]
+            self.assertNotIn("src/secret_later.py", all_diff_files)
+
+            # Restoring Snap S after guardrail tightening MUST skip secret_later.py!
+            rest_s = k.restore_snapshot(snap_s["id"], actor="human")
+            self.assertTrue(rest_s["ok"])
+            self.assertIn("src/secret_later.py", rest_s["skipped_denied"])
+            self.assertNotIn("src/secret_later.py", [b.get("file") for b in k.active_bricks])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_thread_fork_tree_hierarchy_and_rename(self) -> None:
+        """Thread fork chain (root -> child -> grandchild) and rename_thread preserve exact parent_id & fork_turn_index in get_state()."""
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        # Seed 2 turns on root thread
+        k.threads["thr_main"]["turns"].append({"id": "t1", "user": "q1", "assistant": "a1", "paged_out": False})
+        k.threads["thr_main"]["turns"].append({"id": "t2", "user": "q2", "assistant": "a2", "paged_out": False})
+
+        child = k.fork_thread("thr_main", title="Branch A")
+        self.assertEqual(child["parent_id"], "thr_main")
+        self.assertEqual(child["fork_turn_index"], 2)
+
+        # Add 1 turn on child, then fork grandchild
+        k.threads[child["id"]]["turns"].append({"id": "t3", "user": "q3", "assistant": "a3", "paged_out": False})
+        grandchild = k.fork_thread(child["id"], title="Branch A.1")
+        self.assertEqual(grandchild["parent_id"], child["id"])
+        self.assertEqual(grandchild["fork_turn_index"], 3)
+
+        # Rename child thread
+        renamed = k.rename_thread(child["id"], "Branch A (Refactored)")
+        self.assertTrue(renamed["ok"])
+        self.assertEqual(renamed["thread"]["title"], "Branch A (Refactored)")
+
+        # Empty title rejected
+        with self.assertRaises(ValueError):
+            k.rename_thread(child["id"], "   ")
+
+        # Verify full tree structure in get_state()
+        st = k.get_state()
+        by_id = {t["id"]: t for t in st["threads"]}
+        self.assertIsNone(by_id["thr_main"]["parent_id"])
+        self.assertEqual(by_id[child["id"]]["parent_id"], "thr_main")
+        self.assertEqual(by_id[child["id"]]["fork_turn_index"], 2)
+        self.assertEqual(by_id[child["id"]]["title"], "Branch A (Refactored)")
+        self.assertEqual(by_id[grandchild["id"]]["parent_id"], child["id"])
+        self.assertEqual(by_id[grandchild["id"]]["fork_turn_index"], 3)
+        self.assertEqual(st["activeThreadId"], grandchild["id"])
+
+    def test_auto_import_and_prose_lore_edges(self) -> None:
+        """Indexing code files & prose frontmatter automatically derives `imports` and `appears_in` edges, updating cleanly on edits."""
+        guard = GuardrailsEngine(self.ws, audit_path=self.state_dir / "audit.jsonl")
+        k = StudioKernel(self.ws, adapter=OpenAIFallbackAdapter(), guardrails=guard, state_dir=self.state_dir)
+
+        (self.ws / "src").mkdir(exist_ok=True)
+        (self.ws / "chapters").mkdir(exist_ok=True)
+        (self.ws / "lore").mkdir(exist_ok=True)
+
+        # Write Python modules with multi-hop imports (mounted out-of-order!)
+        (self.ws / "src" / "cli.py").write_text("from src.engine import KVEngine\n", encoding="utf-8")
+        (self.ws / "src" / "engine.py").write_text("from src.router import Router\nfrom .cache import PageCache\n", encoding="utf-8")
+        (self.ws / "src" / "router.py").write_text("from src.cache import PageCache\n", encoding="utf-8")
+        (self.ws / "src" / "cache.py").write_text("class PageCache:\n    pass\n", encoding="utf-8")
+
+        # Write prose chapter + lore character sheet
+        (self.ws / "chapters" / "ch01.md").write_text(
+            "---\nchapter: 1\npov: Elena\ncharacters: [Elena]\n---\n\n# Chapter 1\nFog rolled in.\n",
+            encoding="utf-8",
+        )
+        (self.ws / "lore" / "elena.md").write_text("# Elena Vance\nCartographer.\n", encoding="utf-8")
+
+        # Index cli.py FIRST (before engine.py exists in graph), then the rest
+        e_cli = k.graph.ensure_file_entity("src/cli.py", (self.ws / "src" / "cli.py").read_text(encoding="utf-8"))
+        e_eng = k.graph.ensure_file_entity("src/engine.py", (self.ws / "src" / "engine.py").read_text(encoding="utf-8"))
+        e_rtr = k.graph.ensure_file_entity("src/router.py", (self.ws / "src" / "router.py").read_text(encoding="utf-8"))
+        e_cac = k.graph.ensure_file_entity("src/cache.py", (self.ws / "src" / "cache.py").read_text(encoding="utf-8"))
+        e_ch1 = k.graph.ensure_file_entity("chapters/ch01.md", (self.ws / "chapters" / "ch01.md").read_text(encoding="utf-8"))
+        e_eln = k.graph.ensure_file_entity("lore/elena.md", (self.ws / "lore" / "elena.md").read_text(encoding="utf-8"))
+
+        g = k.get_visible_graph(actor="agent")
+        edge_triples = {(e["from"], e["to"], e["rel"]) for e in g["edges"]}
+        self.assertIn((e_cli["id"], e_eng["id"], "imports"), edge_triples)
+        self.assertIn((e_eng["id"], e_rtr["id"], "imports"), edge_triples)
+        self.assertIn((e_eng["id"], e_cac["id"], "imports"), edge_triples)
+        self.assertIn((e_rtr["id"], e_cac["id"], "imports"), edge_triples)
+        self.assertIn((e_eln["id"], e_ch1["id"], "appears_in"), edge_triples)
+
+        # Editing engine.py to remove router import cleans up stale `imports` edge
+        k.graph.ensure_file_entity("src/engine.py", "from .cache import PageCache\n")
+        g2 = k.get_visible_graph(actor="agent")
+        edge_triples2 = {(e["from"], e["to"], e["rel"]) for e in g2["edges"]}
+        self.assertNotIn((e_eng["id"], e_rtr["id"], "imports"), edge_triples2)
+        self.assertIn((e_eng["id"], e_cac["id"], "imports"), edge_triples2)
+
+
+class TestMythosChroniclerSecurityAndGates(unittest.TestCase):
+    """Mythos 5.2 Wave 1 Acceptance Gates (G1, G2, G3): CallerView, Zero Write-Down, Capped Reorder, Atomic Commit & Swarm."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kvlink_mythos_gates_")
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _http(
+        port: int,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=raw, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        try:
+            parsed = json.loads(data.decode("utf-8")) if data else {}
+        except Exception:
+            parsed = {"_raw": data.decode("utf-8", errors="replace")}
+        return resp.status, parsed
+
+    def _make_capturing_adapter(self) -> tuple[OpenAIFallbackAdapter, list[dict], list[dict]]:
+        extracted: list[dict] = []
+        streamed: list[dict] = []
+
+        class _CaptureAdapter(OpenAIFallbackAdapter):
+            def health(self) -> dict:
+                return {
+                    "live": True,
+                    "adapter": "capture_zero_gpu",
+                    "model_id": "qwen4-35b-a3b-test",
+                    "endpoint": "mock://capture",
+                    "capabilities": {**self.capabilities(), "native_kv_bricks": True},
+                    "gpu_metrics": {},
+                }
+
+            def extract_brick(self, brick_id, body_text, system_prompt, primer_text=None, model_id=""):
+                extracted.append({
+                    "brick_id": brick_id,
+                    "body_text": body_text,
+                    "primer_text": primer_text,
+                })
+                return super().extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+
+            def stream_completion(
+                self,
+                model_id,
+                messages,
+                checkpoint_id=None,
+                tail_only=False,
+                max_tokens=65536,
+                dpo_scale=None,
+                loop_detector_profile=None,
+            ):
+                streamed.append({
+                    "messages": messages,
+                    "checkpoint_id": checkpoint_id,
+                    "tail_only": tail_only,
+                    "max_tokens": max_tokens,
+                })
+                yield {"type": "content", "delta": "Captured OK."}
+                yield {
+                    "type": "done",
+                    "ttft_ms": 5.0,
+                    "wall_s": 0.02,
+                    "prompt_tokens": 256,
+                    "completion_tokens": 4,
+                    "think_tokens": 0,
+                    "decode_tps": 200.0,
+                    "finish_reason": "stop",
+                    "cutoff": False,
+                    "max_tokens": max_tokens,
+                }
+
+        return _CaptureAdapter(), extracted, streamed
+
+    def _seed_twin_horizon_workspace(
+        self,
+        ws_dir: Path,
+        state_dir: Path,
+        canary: str,
+        extra_future_text: str = "",
+    ) -> tuple[StudioHTTPServer, int, str, list[dict], list[dict]]:
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (ws_dir / "chapters").mkdir()
+        (ws_dir / "lore").mkdir()
+
+        # Identical up to horizon_rank=2
+        (ws_dir / "chapters" / "ch01.md").write_text(
+            "---\n"
+            "chapter: 1\n"
+            "order_rank: 1\n"
+            "pov: Elena\n"
+            "synopsis: Elena arrives at Old Harbor under fog.\n"
+            "---\n\n"
+            "# Chapter 1: Harbor Mist\n\n"
+            "Elena checked the brass lantern on the pier as the tide shifted.\n" * 20,
+            encoding="utf-8",
+        )
+        (ws_dir / "chapters" / "ch02.md").write_text(
+            "---\n"
+            "chapter: 2\n"
+            "order_rank: 2\n"
+            "pov: Elena\n"
+            "synopsis: Elena finds the missing ledger page.\n"
+            "---\n\n"
+            "# Chapter 2: The Ledger\n\n"
+            "Two dates had been scratched out in iron-gall ink.\n" * 20,
+            encoding="utf-8",
+        )
+        (ws_dir / "lore" / "elena.md").write_text(
+            "---\n"
+            "revealed_at_rank: 1\n"
+            "---\n\n"
+            "# Elena Vance\n\n"
+            "Archivist at the Old Harbor lighthouse.\n",
+            encoding="utf-8",
+        )
+
+        # Differing BEYOND horizon_rank=2 (Ch. 3 + unpositioned lore sheet)
+        (ws_dir / "chapters" / "ch03.md").write_text(
+            "---\n"
+            "chapter: 3\n"
+            "order_rank: 3\n"
+            "pov: Marcus\n"
+            f"synopsis: Secret reveal {canary} in chapter three.\n"
+            "---\n\n"
+            f"# Chapter 3: {canary}\n\n"
+            f"Marcus opened the vault and found {canary}. {extra_future_text}\n" * 25,
+            encoding="utf-8",
+        )
+        # Unpositioned lore sheet (NO revealed_at_rank -> MUST fail-closed!)
+        (ws_dir / "lore" / "soren.md").write_text(
+            "# Soren (Unpositioned Secret Lore)\n\n"
+            f"Hidden twist identity: {canary}. {extra_future_text}\n",
+            encoding="utf-8",
+        )
+
+        guard = GuardrailsEngine(ws_dir, audit_path=state_dir / "audit.jsonl")
+        pol = guard.get_policy()
+        pol["horizon_rank"] = 2
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        adapter, extracted, streamed = self._make_capturing_adapter()
+        kernel = StudioKernel(
+            workspace_root=ws_dir,
+            adapter=adapter,
+            guardrails=guard,
+            studio_ui_dir=REPO_ROOT / "studio",
+            state_dir=state_dir,
+        )
+
+        # Register graph entities and ordered contains edges (including hidden ch03 interleaved!)
+        e1 = kernel.graph.ensure_file_entity("chapters/ch01.md", (ws_dir / "chapters" / "ch01.md").read_text(encoding="utf-8"))
+        e2 = kernel.graph.ensure_file_entity("chapters/ch02.md", (ws_dir / "chapters" / "ch02.md").read_text(encoding="utf-8"))
+        e3 = kernel.graph.ensure_file_entity("chapters/ch03.md", (ws_dir / "chapters" / "ch03.md").read_text(encoding="utf-8"))
+        kernel.graph.ensure_file_entity("lore/elena.md", (ws_dir / "lore" / "elena.md").read_text(encoding="utf-8"))
+        kernel.graph.ensure_file_entity("lore/soren.md", (ws_dir / "lore" / "soren.md").read_text(encoding="utf-8"))
+        kernel.graph.upsert_entity({"id": "book_root", "kind": "root", "title": "Manuscript", "meta": {"order_rank": 0}})
+        kernel.graph.add_edge("book_root", e1["id"], "contains", order=1)
+        kernel.graph.add_edge("book_root", e3["id"], "contains", order=2)
+        kernel.graph.add_edge("book_root", e2["id"], "contains", order=3)
+        # Ensure human-only rank_overrides pin ch01=1, ch02=2, ch03=3
+        pol = guard.get_policy()
+        pol["rank_overrides"] = {"chapters/ch01.md": 1, "chapters/ch02.md": 2, "chapters/ch03.md": 3}
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        # Human mounts ch01 (T1), ch02 (T1), AND mounts above-horizon ch03 HOT as T2!
+        kernel.mount_file("chapters/ch01.md", tier="T1", actor="human")
+        kernel.mount_file("chapters/ch02.md", tier="T1", actor="human")
+        kernel.mount_file("chapters/ch03.md", tier="T2", actor="human")
+
+        # Add both an omniscient comment containing the canary AND a capped rank-2 comment on ch01
+        kernel.add_comment(
+            "chapters/ch01.md",
+            f"Omniscient continuity note foreshadowing {canary}.",
+            category="continuity",
+            view=CallerView(principal="human", view_id="continuity", horizon_rank=None),
+        )
+        kernel.add_comment(
+            "chapters/ch01.md",
+            "Great opening atmosphere in harbor fog.",
+            category="pacing",
+            view=CallerView(principal="agent", view_id="blind_reader", horizon_rank=2),
+        )
+
+        srv = StudioHTTPServer(("127.0.0.1", 0), kernel)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        return srv, port, guard.human_token, extracted, streamed
+
+    def _collect_agent_transcript(
+        self,
+        srv: StudioHTTPServer,
+        port: int,
+        token: str,
+        extracted: list[dict],
+        streamed: list[dict],
+    ) -> str:
+        hdrs_unauth = {"Host": f"127.0.0.1:{port}"}
+        hdrs_narrow_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+
+        # 1. GET /api/studio/files (unauthenticated -> agent)
+        st_ls, ls_data = self._http(port, "GET", "/api/studio/files", None, hdrs_unauth)
+        self.assertEqual(st_ls, 200)
+        ls_data.pop("root", None)
+
+        # 2. GET /api/studio/file on ch03, lore/soren, and missing -> all identical 404!
+        st_f3, f3 = self._http(port, "GET", "/api/studio/file?path=chapters/ch03.md", None, hdrs_unauth)
+        st_fs, fs = self._http(port, "GET", "/api/studio/file?path=lore/soren.md", None, hdrs_unauth)
+        st_fm, fm = self._http(port, "GET", "/api/studio/file?path=chapters/does_not_exist.md", None, hdrs_unauth)
+        self.assertEqual((st_f3, st_fs, st_fm), (404, 404, 404))
+        self.assertEqual(f3, fm)
+        self.assertEqual(fs, fm)
+
+        # 3. GET /api/studio/graph (unauthenticated -> agent)
+        st_gr, gr = self._http(port, "GET", "/api/studio/graph", None, hdrs_unauth)
+        self.assertEqual(st_gr, 200)
+        for ent in gr["entities"].values():
+            ent.pop("created_at", None)
+            ent.pop("updated_at", None)
+
+        # 4. POST /api/studio/catalog/query narrowed to agent
+        st_qb, qb = self._http(port, "POST", "/api/studio/catalog/query?actor=agent", {"kql": "from:bricks | sort +id"}, hdrs_narrow_post)
+        st_qe, qe = self._http(port, "POST", "/api/studio/catalog/query?actor=agent", {"kql": "from:edges | sort +src"}, hdrs_narrow_post)
+        self.assertEqual((st_qb, st_qe), (200, 200))
+        for q in (qb, qe):
+            q.pop("elapsed_ms", None)
+            for r in q.get("rows", []):
+                r.pop("updated_at", None)
+
+        # 5. GET /api/studio/state (unauthenticated -> agent)
+        st_st, st_data = self._http(port, "GET", "/api/studio/state", None, hdrs_unauth)
+        self.assertEqual(st_st, 200)
+        for ent in st_data["entities"].values():
+            ent.pop("created_at", None)
+            ent.pop("updated_at", None)
+        state_norm = {
+            "principal": st_data["principal"],
+            "horizonRank": st_data["horizonRank"],
+            "entities": st_data["entities"],
+            "edges": st_data["edges"],
+            "lenses": st_data["lenses"],
+            "activeLens": st_data["activeLens"],
+            "activeBricks": [
+                {k: v for k, v in b.items() if k not in ("helios_brick_id", "title")}
+                for b in st_data["activeBricks"]
+            ],
+            "vaultBricks": st_data["vaultBricks"],
+            "snapshots": st_data["snapshots"],
+            "threads": st_data["threads"],
+            "has_guardrails_summary": "guardrailsSummary" in st_data,
+            "has_recent_audit": "recentAudit" in st_data,
+        }
+
+        # 6. GET /api/studio/comments (unauthenticated -> agent)
+        st_cm, cm = self._http(port, "GET", "/api/studio/comments", None, hdrs_unauth)
+        self.assertEqual(st_cm, 200)
+        comments_norm = [
+            {k: v for k, v in c.items() if k not in ("id", "created_at")}
+            for c in cm["comments"]
+        ]
+
+        # 7. POST /api/studio/kv/mount narrowed to agent -> identical 404 for ch03, lore/soren, missing!
+        st_m3, m3 = self._http(port, "POST", "/api/studio/kv/mount?actor=agent", {"path": "chapters/ch03.md", "tier": "T1"}, hdrs_narrow_post)
+        st_ms, ms = self._http(port, "POST", "/api/studio/kv/mount?actor=agent", {"path": "lore/soren.md", "tier": "T1"}, hdrs_narrow_post)
+        st_mm, mm = self._http(port, "POST", "/api/studio/kv/mount?actor=agent", {"path": "chapters/does_not_exist.md", "tier": "T1"}, hdrs_narrow_post)
+        self.assertEqual((st_m3, st_ms, st_mm), (404, 404, 404))
+        self.assertEqual(m3, {"ok": False, "error": "File not found"})
+        self.assertEqual(ms, m3)
+        self.assertEqual(mm, m3)
+
+        # 8. Composed stream_chat prompt + Brick-0 text (with ch03 mounted hot as T2!)
+        extracted.clear()
+        streamed.clear()
+        agent_view = CallerView(principal="agent", view_id="blind_reader", horizon_rank=2, strip_summaries=True)
+        composed = srv.kernel.compose_chat_context(
+            "What happens next?",
+            enable_tools=False,
+            view=agent_view,
+        )
+        list(srv.kernel.stream_chat("What happens next?", enable_tools=False, view=agent_view))
+        # Normalize workspace directory basename (ws_a vs ws_b) out of Brick-0 header
+        ws_name = srv.kernel.workspace_root.name
+        norm_brick0 = composed["brick0_text"].replace(ws_name, "<WS>")
+        norm_tail = composed["user_tail"].replace(ws_name, "<WS>")
+        norm_extracted = [
+            {
+                "body_text": e["body_text"].replace(ws_name, "<WS>"),
+                "primer_text": (e["primer_text"] or "").replace(ws_name, "<WS>"),
+            }
+            for e in extracted
+        ]
+        norm_streamed = [
+            {
+                "messages": [
+                    {**m, "content": str(m.get("content") or "").replace(ws_name, "<WS>")}
+                    for m in s["messages"]
+                ]
+            }
+            for s in streamed
+        ]
+
+        transcript_obj = {
+            "files": ls_data,
+            "file_oracles": [f3, fs, fm],
+            "graph": gr,
+            "catalog_bricks": qb,
+            "catalog_edges": qe,
+            "state": state_norm,
+            "comments": comments_norm,
+            "mount_oracles": [m3, ms, mm],
+            "composed_brick0": norm_brick0,
+            "composed_tail": norm_tail,
+            "stream_extracted": norm_extracted,
+            "stream_messages": norm_streamed,
+        }
+        return json.dumps(transcript_obj, sort_keys=True)
+
+    def test_gate_g1_twin_workspace_differential_across_all_agent_surfaces(self) -> None:
+        """Mythos 5.2 Gate G1: Twin workspaces differing beyond horizon_rank=2 (even with Ch. 3 hot as T2!) yield byte-identical agent transcripts, and negative control turns RED."""
+        srv_a, port_a, tok_a, ext_a, str_a = self._seed_twin_horizon_workspace(
+            self.base / "twin_a" / "manuscript",
+            self.base / "state_a",
+            canary="CANARY_ALPHA_999",
+            extra_future_text="Alpha secret plotline details.",
+        )
+        srv_b, port_b, tok_b, ext_b, str_b = self._seed_twin_horizon_workspace(
+            self.base / "twin_b" / "manuscript",
+            self.base / "state_b",
+            canary="CANARY_OMEGA_888",
+            extra_future_text="Completely different longer Omega twist ending " * 10,
+        )
+        try:
+            tr_a = self._collect_agent_transcript(srv_a, port_a, tok_a, ext_a, str_a)
+            tr_b = self._collect_agent_transcript(srv_b, port_b, tok_b, ext_b, str_b)
+
+            # Byte-identical agent transcripts across ALL 8 agent-reachable surfaces!
+            self.assertEqual(tr_a, tr_b)
+            # Zero canary leaks anywhere!
+            self.assertNotIn("CANARY_ALPHA_999", tr_a)
+            self.assertNotIn("CANARY_OMEGA_888", tr_b)
+            self.assertNotIn("soren.md", tr_a)
+            self.assertNotIn("ch03.md", tr_a)
+            # Synopses stripped from blind Brick-0!
+            parsed_a = json.loads(tr_a)
+            self.assertNotIn("Synopsis:", parsed_a["composed_brick0"])
+            # Contiguous contains(order) renumbering: visible [ch01, ch02] have orders [1, 2], NOT [1, 3]!
+            contains_orders = sorted(
+                e["order"] for e in parsed_a["graph"]["edges"] if e.get("rel") == "contains"
+            )
+            self.assertEqual(contains_orders, [1, 2])
+
+            # Negative control: deliberately leak canary into a visible file (ch01.md) -> differential MUST turn RED!
+            ch01_a = self.base / "twin_a" / "manuscript" / "chapters" / "ch01.md"
+            ch01_a.write_text(ch01_a.read_text(encoding="utf-8") + "\nLeaked CANARY_ALPHA_999\n", encoding="utf-8")
+            srv_a.kernel.mount_file("chapters/ch01.md", tier="T1", actor="human")
+            tr_a_red = self._collect_agent_transcript(srv_a, port_a, tok_a, ext_a, str_a)
+            self.assertNotEqual(tr_a_red, tr_b)
+            self.assertIn("CANARY_ALPHA_999", tr_a_red)
+        finally:
+            srv_a.shutdown()
+            srv_a.server_close()
+            srv_b.shutdown()
+            srv_b.server_close()
+
+    def test_gate_g2_authority_write_down_horizon_immutability_and_capped_reorder(self) -> None:
+        """Mythos 5.2 Gate G2: Server-derived principal, WebMCP CallerView args, zero write-down comments, immutable thread horizon, guardrails-only deny, slot-preserving reorder, and editorial_critique swarm."""
+        ws = self.base / "ws_g2"
+        st_dir = self.base / "state_g2"
+        ws.mkdir()
+        st_dir.mkdir()
+        (ws / "chapters").mkdir()
+        (ws / "lore").mkdir()
+
+        (ws / "chapters" / "ch01.md").write_text(
+            "---\nchapter: 1\norder_rank: 1\nstory_time: 20\npov: Elena\nsynopsis: SYN_CH1_SECRET\n---\n\n# Ch 1\n"
+            + ("Elena walked down the foggy pier watching the harbor lights.\n" * 20),
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch02.md").write_text(
+            "---\nchapter: 2\norder_rank: 2\nstory_time: 10\npov: Elena\nsynopsis: SYN_CH2_SECRET\n---\n\n# Ch 2\n"
+            + ("Flashback to the dry dock ten winters before the storm.\n" * 20),
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch03.md").write_text(
+            "---\nchapter: 3\norder_rank: 3\nstory_time: 30\npov: Marcus\nsynopsis: SYN_CH3_TWIST\n---\n\n# Ch 3\n"
+            + ("Marcus locked the brass compass inside the archive drawer.\n" * 20),
+            encoding="utf-8",
+        )
+        (ws / "chapters" / "ch05_locked.md").write_text(
+            "---\nchapter: 5\nspoiler_locked: true\n---\n\n# Ch 5\nGuarded by Layer 1.\n",
+            encoding="utf-8",
+        )
+        (ws / "lore" / "soren.md").write_text("# Soren\nUnpositioned lore twist.\n", encoding="utf-8")
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        pol = guard.get_policy()
+        pol["locked_paths"] = ["chapters/ch05_locked.md"]
+        guard.update_policy(pol, headers={"X-Studio-Human-Token": guard.human_token}, actor="human")
+
+        adapter, extracted, _ = self._make_capturing_adapter()
+        kernel = StudioKernel(ws, adapter=adapter, guardrails=guard, studio_ui_dir=REPO_ROOT / "studio", state_dir=st_dir)
+        srv = StudioHTTPServer(("127.0.0.1", 0), kernel)
+        port = srv.server_address[1]
+        token = guard.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        hdrs_unauth = {"Host": f"127.0.0.1:{port}"}
+        hdrs_human_get = {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token}
+        hdrs_human_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+
+        try:
+            # 1. Server-derived principal: unauthenticated GET NEVER escalates even with `?actor=human`!
+            st_g403, _ = self._http(port, "GET", "/api/studio/guardrails?actor=human", None, hdrs_unauth)
+            self.assertEqual(st_g403, 403)
+            st_g200, _ = self._http(port, "GET", "/api/studio/guardrails", None, hdrs_human_get)
+            self.assertEqual(st_g200, 200)
+            st_gnarrow, _ = self._http(port, "GET", "/api/studio/guardrails?actor=agent", None, hdrs_human_get)
+            self.assertEqual(st_gnarrow, 403)
+
+            st_su, su = self._http(port, "GET", "/api/studio/state?actor=human", None, hdrs_unauth)
+            self.assertEqual(st_su, 200)
+            self.assertEqual(su["principal"], "agent")
+            self.assertNotIn("guardrailsSummary", su)
+            self.assertNotIn("recentAudit", su)
+
+            st_sh, sh = self._http(port, "GET", "/api/studio/state", None, hdrs_human_get)
+            self.assertEqual(st_sh, 200)
+            self.assertEqual(sh["principal"], "human")
+            self.assertIn("guardrailsSummary", sh)
+
+            st_fu, fu = self._http(port, "GET", "/api/studio/files?actor=human", None, hdrs_unauth)
+            self.assertEqual(st_fu, 200)
+            self.assertNotIn("chapters/ch05_locked.md", {f["path"] for f in fu["files"]})
+
+            # 2. Guardrails-only deny authority: stripping `spoiler_locked: true` from frontmatter CANNOT unlock ch05_locked.md!
+            kernel.write_file("chapters/ch05_locked.md", "---\nchapter: 5\n---\n\n# Ch 5\nStill guarded!\n", actor="human", auto_mount_hot=False)
+            ent_ch5 = kernel.graph.ensure_file_entity("chapters/ch05_locked.md", (ws / "chapters" / "ch05_locked.md").read_text(encoding="utf-8"))
+            self.assertNotIn("spoiler_locked", ent_ch5["tags"])
+            st_f5, _ = self._http(port, "GET", "/api/studio/file?path=chapters/ch05_locked.md", None, hdrs_unauth)
+            self.assertEqual(st_f5, 404)
+
+            # 3. WebMCP tool args resolved under CallerView + horizon-mutating tools denied
+            kernel.register_webmcp_tools("chronicler", [
+                {"name": "book.open_scene", "description": "Open scene"},
+                {"name": "book.reorder_scenes", "description": "Reorder scenes"},
+            ])
+            r_hidden = kernel.dispatch_tool_call(
+                "book.open_scene",
+                {"path": "chapters/ch03.md"},
+                view=CallerView(principal="agent", horizon_rank=2),
+            )
+            self.assertEqual(r_hidden["status"], "not_found")
+            self.assertEqual(r_hidden["status_code"], 404)
+
+            r_set_h = kernel.dispatch_tool_call("book.set_horizon", {"horizon_rank": 99}, actor="agent")
+            self.assertEqual(r_set_h["status"], "denied")
+
+            # 4. Zero Write-Down rule on sidecar comments (omniscient -> invisible to horizon_rank=2!)
+            st_co, co = self._http(
+                port,
+                "POST",
+                "/api/studio/comments",
+                {"path": "chapters/ch01.md", "text": "Sets up Ch. 12 twist", "category": "continuity", "clearance_rank": 1},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_co, 200)
+            # Forged clearance_rank=1 ignored; inherits human unbounded clearance (None)!
+            self.assertIsNone(co["comment"]["clearance_rank"])
+
+            # Capped agent adds comment via WebMCP `book.add_margin_comment` -> inherits clearance_rank=2
+            r_cmt = kernel.dispatch_tool_call(
+                "book.add_margin_comment",
+                {"path": "chapters/ch01.md", "text": "Opening hook works well.", "category": "pacing"},
+                view=CallerView(principal="agent", view_id="blind_reader", horizon_rank=2),
+            )
+            self.assertTrue(r_cmt["ok"])
+            self.assertEqual(r_cmt["result"]["clearance_rank"], 2)
+
+            # Capped horizon_rank=2 caller sees ONLY the rank-2 comment, NEVER the omniscient Ch. 12 twist comment!
+            st_c2, c2 = self._http(port, "GET", "/api/studio/comments?path=chapters/ch01.md&horizon_rank=2", None, hdrs_unauth)
+            self.assertEqual(st_c2, 200)
+            texts_c2 = [c["text"] for c in c2["comments"]]
+            self.assertEqual(texts_c2, ["Opening hook works well."])
+
+            # Human unbounded view sees BOTH comments and can resolve + undo cleanly!
+            st_ch, ch = self._http(port, "GET", "/api/studio/comments?path=chapters/ch01.md", None, hdrs_human_get)
+            self.assertEqual(st_ch, 200)
+            self.assertEqual(len(ch["comments"]), 2)
+            st_res, res_cmt = self._http(
+                port,
+                "POST",
+                "/api/studio/comments/resolve",
+                {"comment_id": co["comment"]["id"], "resolved": True},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_res, 200)
+            self.assertTrue(res_cmt["comment"]["resolved"])
+
+            # 5. Immutable session horizon on threads (rejects raising, lowering, clearing!)
+            st_thr, thr_res = self._http(
+                port,
+                "POST",
+                "/api/studio/threads",
+                {"title": "Blind Reader Thread", "horizon_rank": 2},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_thr, 200)
+            tid = thr_res["thread"]["id"]
+            self.assertEqual(thr_res["thread"]["horizon_rank"], 2)
+
+            for bad_h in (5, 1, None):
+                st_mut, _ = self._http(
+                    port,
+                    "PUT",
+                    "/api/studio/threads/horizon",
+                    {"thread_id": tid, "horizon_rank": bad_h},
+                    hdrs_human_post,
+                )
+                self.assertEqual(st_mut, 400, f"Expected 400 mutating horizon to {bad_h!r}")
+            st_ren_h, _ = self._http(
+                port,
+                "POST",
+                "/api/studio/threads/rename",
+                {"thread_id": tid, "title": "Bypass", "horizon_rank": 10},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_ren_h, 400)
+
+            # 6. Slot-preserving capped reorder around interleaved hidden scene ch02_hidden!
+            kernel.graph.upsert_entity({"id": "act1", "kind": "act", "title": "Act I"})
+            kernel.graph.upsert_entity({"id": "sc_ch01", "kind": "scene", "title": "Ch 1", "uri": "file://chapters/ch01.md"})
+            kernel.graph.upsert_entity({"id": "sc_ch02_hid", "kind": "scene", "title": "Hidden", "uri": "file://chapters/ch05_locked.md"})
+            kernel.graph.upsert_entity({"id": "sc_ch03", "kind": "scene", "title": "Ch 3", "uri": "file://chapters/ch03.md"})
+            kernel.graph.add_edge("act1", "sc_ch01", "contains", order=1)
+            kernel.graph.add_edge("act1", "sc_ch02_hid", "contains", order=2)
+            kernel.graph.add_edge("act1", "sc_ch03", "contains", order=3)
+
+            st_ro, ro = self._http(
+                port,
+                "POST",
+                "/api/studio/graph/reorder?actor=agent",
+                {"parent_id": "act1", "ordered_child_ids": ["sc_ch03", "sc_ch01"]},
+                hdrs_human_post,
+            )
+            self.assertEqual(st_ro, 200)
+            # Hidden child sc_ch02_hid stays pinned at exact index 1!
+            self.assertEqual(kernel.graph.get_ordered_children("act1"), ["sc_ch03", "sc_ch02_hid", "sc_ch01"])
+            # Response NEVER leaks hidden child ID!
+            self.assertEqual(ro["ordered_child_ids"], ["sc_ch03", "sc_ch01"])
+            self.assertEqual(ro["previous_order"], ["sc_ch01", "sc_ch03"])
+            self.assertNotIn("sc_ch02_hid", json.dumps(ro))
+
+            # Undo capped reorder restores exact [sc_ch01, sc_ch02_hid, sc_ch03] order before editorial_critique!
+            st_ro_undo, _ = self._http(port, "POST", "/api/studio/undo", {}, hdrs_human_post)
+            self.assertEqual(st_ro_undo, 200)
+            self.assertEqual(kernel.graph.get_ordered_children("act1"), ["sc_ch01", "sc_ch02_hid", "sc_ch03"])
+
+            # 7. Per-lane CallerView swarm (`editorial_critique` preset)
+            kernel.mount_file("chapters/ch01.md", tier="T1", actor="human")
+            kernel.mount_file("chapters/ch03.md", tier="T1", actor="human")
+            kernel.mount_file("lore/soren.md", tier="T1", actor="human")
+            kernel.mount_file("chapters/ch02.md", tier="T2", actor="human")
+
+            plan = kernel.plan_swarm_views(preset="editorial_critique")
+            self.assertEqual([ln["id"] for ln in plan["lanes"]], ["continuity_story_time", "pov_voice_coach", "blind_first_reader"])
+            lane_cont, lane_pov, lane_blind = plan["lanes"]
+
+            # Continuity Auditor sorted by story_time (ch02 [10] -> ch01 [20] -> ch03 [30])
+            self.assertEqual(lane_cont["sort_mode"], "story_time")
+            self.assertLess(lane_cont["titles"].index("ch02.md"), lane_cont["titles"].index("ch01.md"))
+            self.assertLess(lane_cont["titles"].index("ch01.md"), lane_cont["titles"].index("ch03.md"))
+
+            # POV Voice Coach filtered to hot scene's POV (Elena -> ch01, ch02 only!)
+            self.assertEqual(lane_pov["pov_filter"], "Elena")
+            self.assertEqual(set(lane_pov["titles"]), {"ch01.md", "ch02.md"})
+
+            # Blind First Reader capped at hot rank=2, strip_summaries=True, fail-closed on lore/soren.md!
+            self.assertEqual(lane_blind["view_horizon_rank"], 2)
+            self.assertTrue(lane_blind["strip_summaries"])
+            self.assertEqual(lane_blind["titles"], ["ch01.md", "ch02.md"])
+            self.assertNotIn("ch03.md", lane_blind["titles"])
+            self.assertNotIn("soren.md", lane_blind["titles"])
+
+            # Fanout runs all 3 lanes with per-lane Brick-0 (blind lane omits synopses & future chapters!)
+            extracted.clear()
+            prev_lens_id = kernel.active_lens_id
+            fan = kernel.run_swarm_fanout("Critique the manuscript.", plan["lanes"], preset="editorial_critique")
+            self.assertTrue(fan["ok"])
+            self.assertEqual(kernel.active_lens_id, prev_lens_id)
+            blind_res = next(ln for ln in fan["lanes"] if ln["id"] == "blind_first_reader")
+            self.assertNotIn("SYN_CH1_SECRET", blind_res["brick0_text"])
+            self.assertNotIn("SYN_CH2_SECRET", blind_res["brick0_text"])
+            self.assertNotIn("SYN_CH3_TWIST", blind_res["brick0_text"])
+            self.assertNotIn("Synopsis:", blind_res["brick0_text"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_gate_g3_multi_brick_atomic_commit_conflict_and_single_undo(self) -> None:
+        """Mythos 5.2 Gate G3: Atomic multi-file commit rejects stale expected_hash with 409 writing ZERO files, preserves untouched brick hashes, and reverts all edited files in ONE undo."""
+        ws = self.base / "ws_g3"
+        st_dir = self.base / "state_g3"
+        ws.mkdir()
+        st_dir.mkdir()
+        (ws / "chapters").mkdir()
+
+        s1_orig = "# Scene 1\nOriginal scene one text.\n"
+        s2_orig = "# Scene 2\nOriginal scene two text (untouched).\n"
+        s3_orig = "# Scene 3\nOriginal scene three text.\n"
+        (ws / "chapters" / "s1.md").write_text(s1_orig, encoding="utf-8")
+        (ws / "chapters" / "s2.md").write_text(s2_orig, encoding="utf-8")
+        (ws / "chapters" / "s3.md").write_text(s3_orig, encoding="utf-8")
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        hdrs_get = {"Host": f"127.0.0.1:{port}", "X-Studio-Human-Token": token}
+        hdrs_post = {
+            "Host": f"127.0.0.1:{port}",
+            "Content-Type": "application/json",
+            "X-Studio-Human-Token": token,
+        }
+
+        try:
+            k = srv.kernel
+            k.mount_file("chapters/s1.md", tier="T1", actor="human")
+            k.mount_file("chapters/s2.md", tier="T1", actor="human")
+            k.mount_file("chapters/s3.md", tier="T2", actor="human")
+
+            # Read initial content_hashes
+            _, r1 = self._http(port, "GET", "/api/studio/file?path=chapters/s1.md", None, hdrs_get)
+            _, r2 = self._http(port, "GET", "/api/studio/file?path=chapters/s2.md", None, hdrs_get)
+            _, r3 = self._http(port, "GET", "/api/studio/file?path=chapters/s3.md", None, hdrs_get)
+            h1, h2, h3 = r1["content_hash"], r2["content_hash"], r3["content_hash"]
+            self.assertEqual(len(h1), 16)
+            s2_brick_before = next(b for b in k.active_bricks if b.get("file") == "chapters/s2.md")
+            s2_hash_before = s2_brick_before["content_hash"]
+            s2_rev_before = s2_brick_before["rev"]
+            self.assertEqual(s2_hash_before, h2)
+
+            # Out-of-band external edit bumps s3.md on disk!
+            s3_external = "# Scene 3\nExternally modified on disk.\n"
+            (ws / "chapters" / "s3.md").write_text(s3_external, encoding="utf-8")
+            _, r3_new = self._http(port, "GET", "/api/studio/file?path=chapters/s3.md", None, hdrs_get)
+            h3_new = r3_new["content_hash"]
+            self.assertNotEqual(h3_new, h3)
+
+            # 1. Commit with stale h3 MUST return 409 and write ZERO files!
+            s1_edited = "# Scene 1\nEdited in atomic batch.\n"
+            s3_edited = "# Scene 3\nEdited in atomic batch.\n"
+            st_409, res_409 = self._http(
+                port,
+                "POST",
+                "/api/studio/files/commit",
+                {
+                    "edits": [
+                        {"path": "chapters/s1.md", "content": s1_edited, "expected_hash": h1},
+                        {"path": "chapters/s3.md", "content": s3_edited, "expected_hash": h3},
+                    ]
+                },
+                hdrs_post,
+            )
+            self.assertEqual(st_409, 409)
+            self.assertFalse(res_409["ok"])
+            self.assertEqual(res_409["error"], "commit_conflict")
+            self.assertEqual(len(res_409["conflicts"]), 1)
+            self.assertEqual(res_409["conflicts"][0]["path"], "chapters/s3.md")
+            self.assertEqual(res_409["conflicts"][0]["expected_hash"], h3)
+            self.assertEqual(res_409["conflicts"][0]["current_hash"], h3_new)
+
+            # ZERO files written on conflict (s1.md untouched on disk, s2.md brick untouched!)
+            self.assertEqual((ws / "chapters" / "s1.md").read_text(encoding="utf-8"), s1_orig)
+            self.assertEqual((ws / "chapters" / "s3.md").read_text(encoding="utf-8"), s3_external)
+            s2_brick_after_409 = next(b for b in k.active_bricks if b.get("file") == "chapters/s2.md")
+            self.assertEqual(s2_brick_after_409["content_hash"], s2_hash_before)
+            self.assertEqual(s2_brick_after_409["rev"], s2_rev_before)
+
+            # 2. Refresh s3 expected_hash -> atomic 200 commit writes s1 & s3, skips no-op s2, records ONE undo!
+            undo_len_before = len(k.undo_stack)
+            st_200, res_200 = self._http(
+                port,
+                "POST",
+                "/api/studio/files/commit",
+                {
+                    "edits": [
+                        {"path": "chapters/s1.md", "content": s1_edited, "expected_hash": h1},
+                        {"path": "chapters/s2.md", "content": s2_orig, "expected_hash": h2},
+                        {"path": "chapters/s3.md", "content": s3_edited, "expected_hash": h3_new},
+                    ]
+                },
+                hdrs_post,
+            )
+            self.assertEqual(st_200, 200)
+            self.assertTrue(res_200["ok"])
+            self.assertEqual([c["path"] for c in res_200["committed"]], ["chapters/s1.md", "chapters/s3.md"])
+            self.assertEqual(res_200["skipped_noop"], ["chapters/s2.md"])
+            self.assertEqual(len(k.undo_stack), undo_len_before + 1)
+            self.assertEqual(k.undo_stack[-1]["kind"], "multi_file_commit")
+
+            self.assertEqual((ws / "chapters" / "s1.md").read_text(encoding="utf-8"), s1_edited)
+            self.assertEqual((ws / "chapters" / "s3.md").read_text(encoding="utf-8"), s3_edited)
+            s2_brick_after_200 = next(b for b in k.active_bricks if b.get("file") == "chapters/s2.md")
+            self.assertEqual(s2_brick_after_200["content_hash"], s2_hash_before)
+            self.assertEqual(s2_brick_after_200["rev"], s2_rev_before)
+
+            # 3. Single undo reverts BOTH s1.md and s3.md in ONE step!
+            st_undo, res_undo = self._http(port, "POST", "/api/studio/undo", {}, hdrs_post)
+            self.assertEqual(st_undo, 200)
+            self.assertTrue(res_undo["ok"])
+            self.assertEqual((ws / "chapters" / "s1.md").read_text(encoding="utf-8"), s1_orig)
+            self.assertEqual((ws / "chapters" / "s3.md").read_text(encoding="utf-8"), s3_external)
+            self.assertEqual((ws / "chapters" / "s2.md").read_text(encoding="utf-8"), s2_orig)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

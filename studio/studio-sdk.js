@@ -20,11 +20,11 @@ if (typeof window !== "undefined" && "__STUDIO_HUMAN_TOKEN__" in window) {
 
 async function apiFetch(url, { method = "GET", body = undefined, privileged = false } = {}) {
   const headers = {};
+  if (_humanToken) {
+    headers["X-Studio-Human-Token"] = _humanToken;
+  }
   if (method !== "GET" || privileged) {
     headers["Content-Type"] = "application/json";
-    if (_humanToken) {
-      headers["X-Studio-Human-Token"] = _humanToken;
-    }
   }
   const resp = await fetch(url, {
     method,
@@ -40,6 +40,41 @@ async function apiFetch(url, { method = "GET", body = undefined, privileged = fa
     throw err;
   }
   return data;
+}
+
+const IFRAME_RESERVED_WEBMCP_NAMESPACES = new Set([
+  "ui",
+  "kv",
+  "studio",
+  "fs",
+  "kernel",
+  "guardrails",
+  "catalog",
+]);
+
+/**
+ * Strip host-only / sensitive fields (audit logs, guardrail internals, approvals, tokens)
+ * before sharing read-only workspace views across a sandboxed iframe MessageChannel.
+ */
+export function sanitizeStateForIframe(st) {
+  if (!st || typeof st !== "object") return null;
+  const adapter = st.adapter && typeof st.adapter === "object"
+    ? {
+        live: Boolean(st.adapter.live),
+        adapter: String(st.adapter.adapter || ""),
+        model_id: st.adapter.model_id ?? null,
+      }
+    : { live: false, adapter: "", model_id: null };
+  return {
+    activeBricks: Array.isArray(st.activeBricks) ? st.activeBricks : [],
+    vaultBricks: Array.isArray(st.vaultBricks) ? st.vaultBricks : [],
+    lenses: Array.isArray(st.lenses) ? st.lenses : [],
+    activeLens: st.activeLens || null,
+    busRevision: st.busRevision ?? 1,
+    skinId: String(st.skinId || ""),
+    perfSummary: st.perfSummary || null,
+    adapter,
+  };
 }
 
 export function createStudioSDK() {
@@ -121,7 +156,10 @@ export function createStudioSDK() {
 
   function connectEvents() {
     if (evtSource) return;
-    evtSource = new EventSource("/api/studio/events");
+    const sseUrl = _humanToken
+      ? `/api/studio/events?token=${encodeURIComponent(_humanToken)}`
+      : "/api/studio/events";
+    evtSource = new EventSource(sseUrl);
     const watched = [
       "connected",
       "state_sync",
@@ -203,6 +241,48 @@ export function createStudioSDK() {
             content,
             auto_mount_hot: opts.autoMountHot !== false,
             expected_revision: opts.expectedRevision ?? null,
+            expected_hash: opts.expectedHash ?? null,
+          },
+        }),
+      commit: (edits, opts = {}) =>
+        apiFetch("/api/studio/files/commit", {
+          method: "POST",
+          body: {
+            edits,
+            auto_mount_hot: Boolean(opts.autoMountHot),
+          },
+        }),
+    },
+
+    comments: {
+      list: (path = null, opts = {}) => {
+        const params = new URLSearchParams();
+        if (path) params.set("path", path);
+        if (opts.includeResolved === false) params.set("include_resolved", "0");
+        const q = params.toString();
+        return apiFetch(q ? `/api/studio/comments?${q}` : "/api/studio/comments");
+      },
+      add: ({ path, text, startLine = null, endLine = null, quote = "", category = "author", author = null } = {}) =>
+        apiFetch("/api/studio/comments", {
+          method: "POST",
+          body: {
+            path,
+            text,
+            start_line: startLine,
+            end_line: endLine,
+            quote,
+            category,
+            author,
+          },
+        }),
+      resolve: (commentId, { resolved = true, delete: del = false, path = null } = {}) =>
+        apiFetch("/api/studio/comments/resolve", {
+          method: "POST",
+          body: {
+            comment_id: commentId,
+            resolved: Boolean(resolved),
+            delete: Boolean(del),
+            path,
           },
         }),
     },
@@ -274,10 +354,43 @@ export function createStudioSDK() {
     },
 
     runtime: {
-      updateParams: ({ dpo_scale }) =>
-        apiFetch("/api/studio/runtime_params", {
+      updateParams: (params = {}) => {
+        const body = {};
+        if (params.dpo_scale !== undefined) body.dpo_scale = params.dpo_scale;
+        if (params.loop_detector_profile !== undefined) {
+          body.loop_detector_profile = params.loop_detector_profile;
+        }
+        return apiFetch("/api/studio/runtime_params", {
           method: "PUT",
-          body: { dpo_scale },
+          body,
+        });
+      },
+    },
+
+    swarm: {
+      plan: ({ preset = "full_plus_trim", customLanes = null } = {}) =>
+        apiFetch("/api/studio/swarm/plan", {
+          method: "POST",
+          body: { preset, custom_lanes: customLanes },
+        }),
+      fanout: ({ prompt, lanes, maxTokens = 65536, preset = "custom" }) =>
+        apiFetch("/api/studio/swarm/fanout", {
+          method: "POST",
+          body: {
+            prompt,
+            lanes,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+            preset,
+          },
+        }),
+      promote: ({ runId, laneId, forkThread = false }) =>
+        apiFetch("/api/studio/swarm/promote", {
+          method: "POST",
+          body: {
+            run_id: runId,
+            lane_id: laneId,
+            fork_thread: Boolean(forkThread),
+          },
         }),
     },
 
@@ -294,12 +407,29 @@ export function createStudioSDK() {
         apiFetch("/api/studio/lenses", { method: "POST", body: { action: "save", lens: lensSpec } }),
     },
 
+    snapshots: {
+      list: () => apiFetch("/api/studio/snapshots"),
+      save: (name = "", note = "") =>
+        apiFetch("/api/studio/snapshots", { method: "POST", body: { name, note } }),
+      restore: (snapshotId) =>
+        apiFetch("/api/studio/snapshots/restore", { method: "POST", body: { snapshot_id: snapshotId } }),
+      remove: (snapshotId) =>
+        apiFetch(`/api/studio/snapshots/${encodeURIComponent(snapshotId)}`, { method: "DELETE" }),
+      diff: (a, b = "current") =>
+        apiFetch(`/api/studio/snapshots/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
+    },
+
     graph: {
       get: () => apiFetch("/api/studio/graph"),
       upsertEntity: (entity) =>
         apiFetch("/api/studio/graph", { method: "POST", body: { action: "upsert_entity", entity } }),
       addEdge: (from, to, rel, order = null) =>
         apiFetch("/api/studio/graph", { method: "POST", body: { action: "add_edge", from, to, rel, order } }),
+      reorder: (parentId, orderedChildIds, rel = "contains") =>
+        apiFetch("/api/studio/graph/reorder", {
+          method: "POST",
+          body: { parent_id: parentId, ordered_child_ids: orderedChildIds, rel },
+        }),
     },
 
     guardrails: {
@@ -322,8 +452,20 @@ export function createStudioSDK() {
     },
 
     chat: {
+      createThread: ({ title = null, horizonRank = null, stripSummaries = null, select = true } = {}) =>
+        apiFetch("/api/studio/threads", {
+          method: "POST",
+          body: {
+            title,
+            horizon_rank: horizonRank,
+            strip_summaries: stripSummaries,
+            select: Boolean(select),
+          },
+        }),
       fork: (threadId = null, title = null) =>
         apiFetch("/api/studio/threads/fork", { method: "POST", body: { thread_id: threadId, title } }),
+      renameThread: (threadId, title) =>
+        apiFetch("/api/studio/threads/rename", { method: "POST", body: { thread_id: threadId, title } }),
       selectThread: (threadId) =>
         apiFetch("/api/studio/threads/select", { method: "POST", body: { thread_id: threadId } }),
       pageOut: (turnId, saveEpisode = false, threadId = null) =>
@@ -424,88 +566,259 @@ export function createStudioSDK() {
     },
 
     /**
-     * Sandboxed Microfrontend Host Bridge (`isolation: "iframe"` or untrusted external skin).
-     * Never exposes X-Studio-Human-Token or privileged guardrails/approval APIs to iframe skins.
+     * Sandboxed Microfrontend Host Bridge (`runtime: "iframe"` / `trust_mode: "iframe"` or external workspace skin).
+     * Never exposes X-Studio-Human-Token, raw guardrails/audit logs, or privileged approval APIs to iframe skins.
      */
     iframeHost: {
-      mountSandboxedSkin(containerEl, entryUrl, manifest) {
+      sanitizeStateForIframe,
+
+      mountSandboxedSkin(hostEl, entryUrl, skinManifest, opts = {}) {
+        const manifest = skinManifest || {};
+        const tabs = manifest.slots?.workbench_tabs || manifest.tabs || [];
+        let currentTabId = opts.activeTabId || tabs[0]?.id || "main";
+        const getCurrentTheme = () =>
+          (typeof document !== "undefined" && document.documentElement?.dataset?.theme) || "sage-light";
+
+        const rawNs = manifest.webmcp_namespaces || manifest.webmcp_namespace;
+        const allowedNamespaces = Array.isArray(rawNs)
+          ? rawNs.map((x) => String(x || "").trim()).filter(Boolean)
+          : typeof rawNs === "string" && rawNs.trim()
+            ? [rawNs.trim()]
+            : [];
+        const primaryNamespace =
+          typeof manifest.webmcp_namespace === "string" && manifest.webmcp_namespace.trim()
+            ? manifest.webmcp_namespace.trim()
+            : allowedNamespaces[0] || "";
+
+        const safeManifest = {
+          id: String(manifest.id || ""),
+          name: String(manifest.name || ""),
+          version: String(manifest.version || ""),
+          runtime: "iframe",
+          webmcp_namespace: primaryNamespace,
+          tabs,
+        };
+
         const iframe = document.createElement("iframe");
-        iframe.className = "iframe-skin-frame";
+        iframe.className = "skin-iframe iframe-skin-frame";
         iframe.setAttribute("sandbox", "allow-scripts");
+        iframe.setAttribute("referrerpolicy", "no-referrer");
+        iframe.style.width = "100%";
+        iframe.style.height = "100%";
+        iframe.style.border = "0";
+        iframe.style.display = "block";
         iframe.src = entryUrl;
 
         const channel = new MessageChannel();
         const port = channel.port1;
-        const iframeTools = new Set();
+        const pendingWebMCP = new Map(); // reqId -> { resolve, reject, timer }
+        let unmounted = false;
+        let portTransferred = false;
+
+        const postToIframe = (payload) => {
+          if (unmounted) return;
+          try {
+            port.postMessage(payload);
+          } catch {
+            // Port closed during teardown
+          }
+        };
 
         const SAFE_RPC = {
-          "state.get": async () => state,
-          "files.list": async ({ prefix }) => sdk.files.list(prefix || ""),
-          "files.read": async ({ path }) => sdk.files.read(path),
-          "files.write": async ({ path, content, opts }) => sdk.files.write(path, content, opts || {}),
-          "kv.mountFile": async ({ path, tier }) => sdk.kv.mountFile(path, tier || "T1"),
-          "kv.evict": async ({ brickId }) => sdk.kv.evict(brickId),
-          "kv.exciseRange": async ({ brickId, startChar, endChar }) => sdk.kv.exciseRange(brickId, startChar, endChar),
-          "kv.vramMap": async () => sdk.kv.vramMap(),
-          "webmcp.registerTool": async ({ tool }) => {
-            iframeTools.add(tool.name);
+          "files.list": async (params = {}) => {
+            const prefix = String(params.prefix || "");
+            return apiFetch(`/api/studio/files?prefix=${encodeURIComponent(prefix)}&actor=agent`);
+          },
+          "files.read": async (params = {}) => {
+            const path = String(params.path || "");
+            if (!path) throw new Error("files.read requires path");
+            return apiFetch(`/api/studio/file?path=${encodeURIComponent(path)}&actor=agent`);
+          },
+          "graph.get": async () => apiFetch("/api/studio/graph?actor=agent"),
+          "catalog.query": async (params = {}) =>
+            sdk.catalog.query({
+              plan: params.plan ?? null,
+              kql: params.kql ?? null,
+              refresh: params.refresh !== false,
+            }),
+          "kv.mountFile": async (params = {}) => {
+            const path = String(params.path || "").trim();
+            if (!path) throw new Error("kv.mountFile requires path");
+            const tier = params.tier === "T2" ? "T2" : "T1";
+            const res = await sdk.kv.mountFile(path, tier);
+            refreshState().catch(() => {});
+            return res;
+          },
+          "kv.evict": async (params = {}) => {
+            const brickId = String(params.brickId || params.brick_id || "").trim();
+            if (!brickId) throw new Error("kv.evict requires brickId");
+            const res = await sdk.kv.evict(brickId);
+            refreshState().catch(() => {});
+            return res;
+          },
+          "ui.openFile": async (params = {}) => {
+            const path = String(params.path || "").trim();
+            if (!path) throw new Error("ui.openFile requires path");
+            emitLocal("open_file", {
+              path,
+              switchToIde: Boolean(params.switchToIde),
+            });
+            return { ok: true, path };
+          },
+          "ui.toast": async (params = {}) => {
+            const message = String(params.message || "").trim();
+            if (message) emitLocal("toast", { message });
+            return { ok: true };
+          },
+          "webmcp.registerTool": async (params = {}) => {
+            const tool = params.tool && typeof params.tool === "object" ? params.tool : params;
+            const name = String(tool?.name || "").trim();
+            if (!name || !name.includes(".")) {
+              throw new Error(`Invalid WebMCP tool name '${name}' (must be namespaced)`);
+            }
+            const ns = name.split(".", 1)[0];
+            if (IFRAME_RESERVED_WEBMCP_NAMESPACES.has(ns)) {
+              throw new Error(`Reserved namespace '${ns}.*' cannot be registered by iframe skins`);
+            }
+            if (primaryNamespace && !name.startsWith(`${primaryNamespace}.`) && !allowedNamespaces.includes(ns)) {
+              throw new Error(
+                `Tool '${name}' must start with declared webmcp_namespace '${primaryNamespace}.'`
+              );
+            }
+            if (!allowedNamespaces.length || !allowedNamespaces.includes(ns)) {
+              throw new Error(
+                `Tool '${name}' outside skin's declared webmcp_namespace (${allowedNamespaces.join(", ") || "none"})`
+              );
+            }
+
             sdk.webmcp.registerTool(
               {
-                ...tool,
+                name,
+                description: String(tool.description || ""),
+                inputSchema: tool.inputSchema || { type: "object", properties: {} },
+                risk: String(tool.risk || "read_ui"),
                 handler: (args) =>
                   new Promise((resolve, reject) => {
+                    if (unmounted) {
+                      reject(new Error("Iframe skin unmounted"));
+                      return;
+                    }
                     const reqId = `if_${Math.random().toString(36).slice(2, 10)}`;
-                    const onReply = (ev) => {
-                      if (ev.data?.type === "webmcp_result" && ev.data.reqId === reqId) {
-                        port.removeEventListener("message", onReply);
-                        if (ev.data.ok) resolve(ev.data.result);
-                        else reject(new Error(ev.data.error || "iframe tool failed"));
-                      }
-                    };
-                    port.addEventListener("message", onReply);
-                    port.postMessage({ type: "webmcp_invoke", reqId, name: tool.name, arguments: args });
+                    const timer = setTimeout(() => {
+                      pendingWebMCP.delete(reqId);
+                      reject(new Error(`Iframe WebMCP tool '${name}' timed out`));
+                    }, 10000);
+                    pendingWebMCP.set(reqId, { resolve, reject, timer });
+                    postToIframe({ type: "webmcp_invoke", reqId, name, arguments: args || {} });
                   }),
               },
               manifest.id
             );
-            await sdk.webmcp.flushTools(manifest.id);
-            return { ok: true };
+            const flushed = await sdk.webmcp.flushTools(manifest.id);
+            return { ok: true, name, flushed };
           },
         };
 
         port.onmessage = async (ev) => {
+          if (unmounted) return;
           const msg = ev.data || {};
-          if (msg.type !== "rpc_request") return;
-          const fn = SAFE_RPC[msg.method];
+
+          if (msg.type === "webmcp_result" && msg.reqId) {
+            const pending = pendingWebMCP.get(msg.reqId);
+            if (pending) {
+              clearTimeout(pending.timer);
+              pendingWebMCP.delete(msg.reqId);
+              if (msg.ok) pending.resolve(msg.result);
+              else pending.reject(new Error(msg.error || "Iframe tool execution failed"));
+            }
+            return;
+          }
+
+          const isRpc =
+            msg.type === "rpc_request" ||
+            (typeof msg.method === "string" && msg.id !== undefined && msg.type !== "webmcp_result");
+          if (!isRpc) return;
+
+          const fn = Object.prototype.hasOwnProperty.call(SAFE_RPC, msg.method) ? SAFE_RPC[msg.method] : null;
           if (!fn) {
-            port.postMessage({ type: "rpc_response", id: msg.id, ok: false, error: `Denied RPC: ${msg.method}` });
+            postToIframe({
+              type: "rpc_response",
+              id: msg.id,
+              ok: false,
+              error: `Denied RPC method: ${String(msg.method || "")}`,
+            });
             return;
           }
           try {
-            const res = await fn(msg.params || {});
-            port.postMessage({ type: "rpc_response", id: msg.id, ok: true, result: res });
+            const result = await fn(msg.params || {});
+            postToIframe({ type: "rpc_response", id: msg.id, ok: true, result });
           } catch (err) {
-            port.postMessage({ type: "rpc_response", id: msg.id, ok: false, error: String(err?.message || err) });
+            postToIframe({
+              type: "rpc_response",
+              id: msg.id,
+              ok: false,
+              error: String(err?.message || err),
+            });
           }
         };
         port.start();
 
-        const unsub = sdk.subscribe((st) => {
-          port.postMessage({ type: "state_update", state: st });
+        const unsubState = sdk.subscribe((st) => {
+          if (!portTransferred) return;
+          postToIframe({ type: "state_changed", state: sanitizeStateForIframe(st) });
+        });
+        const unsubTheme = sdk.ui.onLocal("theme_changed", ({ theme }) => {
+          if (!portTransferred) return;
+          postToIframe({ type: "theme_changed", theme: theme || getCurrentTheme() });
+        });
+        const unsubTab = sdk.ui.onLocal("tab_changed", ({ tabId }) => {
+          currentTabId = tabId || currentTabId;
+          if (!portTransferred) return;
+          postToIframe({ type: "tab_changed", tabId: currentTabId });
         });
 
         iframe.addEventListener("load", () => {
-          iframe.contentWindow?.postMessage({ type: "kvstudio_init", skinId: manifest.id }, "*", [channel.port2]);
+          if (unmounted || portTransferred) return;
+          portTransferred = true;
+          try {
+            iframe.contentWindow?.postMessage(
+              {
+                type: "kvlink:studio:init",
+                manifest: safeManifest,
+                theme: getCurrentTheme(),
+                activeTabId: currentTabId,
+                state: sanitizeStateForIframe(state),
+              },
+              "*",
+              [channel.port2]
+            );
+          } catch (err) {
+            console.error("[KVStudio SDK] iframe init handshake failed:", err);
+          }
         });
 
-        containerEl.innerHTML = "";
-        containerEl.appendChild(iframe);
+        hostEl.innerHTML = "";
+        hostEl.appendChild(iframe);
 
         return {
           unmount() {
-            unsub();
+            if (unmounted) return;
+            unmounted = true;
+            for (const pending of pendingWebMCP.values()) {
+              clearTimeout(pending.timer);
+              pending.reject(new Error("Iframe skin unmounted"));
+            }
+            pendingWebMCP.clear();
+            unsubState();
+            unsubTheme();
+            unsubTab();
             sdk.webmcp.clearSkinTools(manifest.id);
-            port.close();
+            port.onmessage = null;
+            try {
+              port.close();
+            } catch {
+              // ignore
+            }
             iframe.remove();
           },
         };

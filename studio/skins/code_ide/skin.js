@@ -247,6 +247,12 @@ export async function mount(sdk, container, ctx) {
   let lastKqlResult = null;
   let lastCoverageReport = null;
   let kqlMode = "query"; // "query" | "coverage"
+  let swarmPreset = "full_plus_trim";
+  let swarmPlan = null;
+  let swarmRun = null;
+  let swarmRunning = false;
+  let swarmError = null;
+  let swarmLastPlanKey = "";
 
   container.innerHTML = `
     <div class="ide-root">
@@ -261,7 +267,7 @@ export async function mount(sdk, container, ctx) {
           <div class="ide-toolbar-right">
             <button id="ide-btn-mount-hot" class="btn btn-xs btn-emerald" title="Mount as Hot T2 on GPU">🔥 Hot T2</button>
             <button id="ide-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV">✂ Excise Selection</button>
-            <button id="ide-btn-preview" class="btn btn-xs" title="Preview HTML or Markdown">◉ Preview</button>
+            <button id="ide-btn-wrap" class="btn btn-xs" title="Toggle line soft-wrap">↩ Wrap</button>
             <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)">💾 Save (Ctrl+S)</button>
           </div>
         </div>
@@ -327,6 +333,7 @@ export async function mount(sdk, container, ctx) {
             </div>
             <div class="kql-presets">
               <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 15">Benchmarks (0 Cutoffs)</button>
+              <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | where suite in (phaseA_factorial, featurebench, terminal_bench, swebench_ood28) | sort -pass_rate | top 20">Phase A / Swarms</button>
               <button class="btn btn-xs kql-preset-btn" data-kql="residency:vram_active,vram_warm,ram_warm,nvme_cold | sort -tokens">Active &amp; Warm KV</button>
               <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | stats avg(mean_gen), max(max_gen), count() by arm">Stats by Arm</button>
               <button class="btn btn-xs kql-preset-btn" data-kql="__coverage__">Unmapped Receipts</button>
@@ -348,6 +355,37 @@ export async function mount(sdk, container, ctx) {
           </div>
         </div>
       </div>
+
+      <!-- Tab 5: Split Swarm Multi-View Compare Panel -->
+      <div class="ide-panel ${activeTab === "swarm" ? "active" : ""}" data-ide-panel="swarm">
+        <div class="swarm-control-strip">
+          <div class="swarm-control-row">
+            <label class="selector-group" title="Multi-View KV Swarm Preset">
+              <span class="selector-label">Preset</span>
+              <select id="swarm-preset-select" class="select-compact">
+                <option value="full_plus_trim">Full + Trim (Phase A Winner)</option>
+                <option value="order_permutations">4-Way Reorder</option>
+                <option value="dpo_ab">DPO Scale A/B</option>
+                <option value="editorial_critique">Editorial Critique (Story Time × POV × Blind Reader)</option>
+              </select>
+            </label>
+            <button id="swarm-btn-refresh" class="btn btn-xs" title="Recompute multi-view KV lanes from mounted bricks">↻ Refresh Plan</button>
+            <span id="swarm-status-badge" class="badge">Ready · 64k floor</span>
+          </div>
+          <div class="swarm-prompt-row">
+            <textarea
+              id="swarm-prompt-input"
+              class="swarm-prompt-input"
+              rows="2"
+              placeholder="Enter prompt to fan out across parallel KV Views (0.5–1ms compose per lane, ≥64k thinking floor)…"
+            ></textarea>
+            <button id="swarm-btn-run" class="btn btn-accent swarm-run-btn" title="Run parallel multi-view swarm across planned KV lanes">⚡ Run Parallel Swarm</button>
+          </div>
+        </div>
+        <div class="ide-scroll-pane swarm-body">
+          <div id="swarm-grid" class="swarm-grid"></div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -365,6 +403,10 @@ export async function mount(sdk, container, ctx) {
     if (tabId === "preview") refreshPreview();
     if (tabId === "diff_tools") renderDiffAndT3(sdk.getState());
     if (tabId === "kv_inspector") renderKVInspector(sdk.getState());
+    if (tabId === "swarm") {
+      renderSwarmPanel(sdk.getState());
+      refreshSwarmPlan({ silent: true });
+    }
   }
 
   function currentFileBrick(st) {
@@ -428,6 +470,9 @@ export async function mount(sdk, container, ctx) {
         await sdk.kv.promoteHot(data.path, true);
         await sdk.refreshState();
       }
+      const isProseFile = /\.(md|markdown|mdx|txt)$/i.test(data.path || "");
+      textarea.classList.toggle("soft-wrap", isProseFile);
+      container.querySelector("#ide-btn-wrap")?.classList.toggle("btn-accent", isProseFile);
       updateEditorHeader(sdk.getState());
       renderGutter();
       if (activeTab === "preview") refreshPreview();
@@ -648,7 +693,7 @@ export async function mount(sdk, container, ctx) {
     if (isAgg) {
       cols = Object.keys(rows[0]);
     } else if (fromTbl === "benchmarks") {
-      cols = ["suite", "arm", "n", "seed", "pass_rate", "mean_gen", "max_gen", "cutoffs", "ttft_ms", "source_path"];
+      cols = ["suite", "arm", "n", "seed", "pass_rate", "mean_gen", "max_gen", "cutoffs", "compose_ms", "ttft_ms", "source_path"];
     } else if (fromTbl === "bricks" || fromTbl === "residency") {
       cols = ["id", "title", "tier", "residency", "tokens", "pages", "path"];
     } else {
@@ -1049,6 +1094,373 @@ export async function mount(sdk, container, ctx) {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Tab 5: Split Swarm Multi-View Compare Panel
+  // ---------------------------------------------------------------------------
+
+  function formatSwarmResponseHtml(rawText) {
+    const lines = String(rawText || "").split("\n");
+    const out = [];
+    let inCode = false;
+    for (const ln of lines) {
+      if (ln.trim().startsWith("```")) {
+        out.push(inCode ? "</code></pre>" : "<pre><code>");
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) {
+        out.push(`${escHtml(ln)}\n`);
+        continue;
+      }
+      if (!ln.trim()) continue;
+      const fmt = escHtml(ln)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      out.push(`<p>${fmt}</p>`);
+    }
+    if (inCode) out.push("</code></pre>");
+    return out.join("") || `<span class="muted-label">(empty response)</span>`;
+  }
+
+  function mountedNonT0Bricks(st) {
+    return (st?.activeBricks || []).filter((b) => b.tier !== "T0" && b.id !== "t0_repo_anchor");
+  }
+
+  async function refreshSwarmPlan({ force = false, silent = false } = {}) {
+    const st = sdk.getState();
+    const nonT0 = mountedNonT0Bricks(st);
+    const planKey = `${swarmPreset}:${nonT0.map((b) => `${b.id}:${b.tier}:${b.tokens}`).join(",")}`;
+    if (!force && swarmPlan && swarmLastPlanKey === planKey) {
+      renderSwarmPanel(st);
+      return;
+    }
+    swarmLastPlanKey = planKey;
+    if (nonT0.length < 2) {
+      swarmPlan = { ok: true, preset: swarmPreset, mounted_count: nonT0.length, lanes: [] };
+      renderSwarmPanel(st);
+      return;
+    }
+    try {
+      swarmError = null;
+      swarmPlan = await sdk.swarm.plan({ preset: swarmPreset });
+    } catch (err) {
+      if (!silent) swarmError = err.message || String(err);
+    }
+    renderSwarmPanel(sdk.getState());
+  }
+
+  async function runParallelSwarm() {
+    if (swarmRunning) return;
+    const promptEl = container.querySelector("#swarm-prompt-input");
+    const prompt = String(promptEl?.value || "").trim();
+    if (!prompt) {
+      swarmError = "Enter a prompt before running Parallel Swarm.";
+      renderSwarmPanel(sdk.getState());
+      promptEl?.focus();
+      return;
+    }
+    await refreshSwarmPlan({ force: true, silent: false });
+    const lanes = swarmPlan?.lanes || [];
+    if (!lanes.length) {
+      swarmError = "Mount at least 2 files from the left tree before running Split Swarm.";
+      renderSwarmPanel(sdk.getState());
+      return;
+    }
+    swarmRunning = true;
+    swarmError = null;
+    renderSwarmPanel(sdk.getState());
+    try {
+      swarmRun = await sdk.swarm.fanout({
+        prompt,
+        lanes,
+        maxTokens: 65536,
+        preset: swarmPreset,
+      });
+      await sdk.refreshState();
+    } catch (err) {
+      swarmError = err.message || String(err);
+    } finally {
+      swarmRunning = false;
+      renderSwarmPanel(sdk.getState());
+    }
+  }
+
+  function renderSwarmPanel(st) {
+    const grid = container.querySelector("#swarm-grid");
+    const badge = container.querySelector("#swarm-status-badge");
+    const runBtn = container.querySelector("#swarm-btn-run");
+    const presetSel = container.querySelector("#swarm-preset-select");
+    if (!grid) return;
+
+    if (presetSel && presetSel.value !== swarmPreset) {
+      presetSel.value = swarmPreset;
+    }
+    if (!swarmRun && st?.lastSwarmRun) {
+      swarmRun = st.lastSwarmRun;
+    }
+
+    const nonT0 = mountedNonT0Bricks(st);
+    const hasResults = Boolean(swarmRun && Array.isArray(swarmRun.lanes) && swarmRun.lanes.length);
+
+    if (runBtn) {
+      runBtn.disabled = swarmRunning || nonT0.length < 2;
+      runBtn.textContent = swarmRunning ? "⏳ Running Swarm…" : "⚡ Run Parallel Swarm";
+    }
+    if (badge) {
+      if (swarmRunning) {
+        badge.textContent = "Running parallel lanes…";
+        badge.className = "badge badge-warn";
+      } else if (swarmError) {
+        badge.textContent = "Error";
+        badge.className = "badge badge-danger";
+      } else if (hasResults) {
+        badge.textContent = `${swarmRun.lanes.length} lanes · ${swarmRun.wall_ms ?? 0}ms wall · 64k floor`;
+        badge.className = "badge badge-emerald";
+      } else {
+        badge.textContent = `${nonT0.length} brick(s) mounted · 64k floor`;
+        badge.className = "badge";
+      }
+    }
+
+    if (nonT0.length < 2 && !hasResults) {
+      grid.className = "swarm-grid swarm-grid-single";
+      grid.innerHTML = `
+        <div class="swarm-empty-card">
+          <h4>⑂ Split Swarm Multi-View Compare</h4>
+          <p class="muted-label">
+            Mount <strong>2 or more files</strong> on the active GPU KV bus to fan out parallel KV views
+            (<code>Full · Rank-1 Last</code>, <code>Full · Rank-2 Last</code>, <code>Trim · Top-4 Signal</code>,
+            <code>4-Way Reorder</code>, or <code>DPO Scale A/B</code>) in &lt;1 ms per view.
+          </p>
+          <div class="swarm-empty-actions">
+            <span class="chip">Click <code>+</code> next to 2+ files in the left Files tree</span>
+            <button id="swarm-hint-focus-files" class="btn btn-xs btn-accent" type="button">📂 Focus Files Tree</button>
+          </div>
+        </div>
+      `;
+      grid.querySelector("#swarm-hint-focus-files")?.addEventListener("click", () => {
+        const filesTab = document.querySelector('.rail-tab[data-rail="files"]');
+        if (filesTab) filesTab.click();
+        const filterInput = document.querySelector("#file-filter");
+        if (filterInput) filterInput.focus();
+        sdk.ui.emitLocal("toast", { message: "Click + beside 2+ files in the left Files tree to populate Split Swarm lanes." });
+      });
+      return;
+    }
+
+    const errHtml = swarmError ? `<div class="swarm-error-banner">${escHtml(swarmError)}</div>` : "";
+    const showRun = hasResults && (!swarmPlan || swarmRun.preset === swarmPreset || swarmRun.lanes.length > 0);
+    const planLanes = swarmPlan?.lanes || [];
+    const cardsSource = showRun && swarmRun ? swarmRun.lanes : planLanes;
+
+    if (!cardsSource.length) {
+      grid.className = "swarm-grid swarm-grid-single";
+      grid.innerHTML = `${errHtml}<div class="muted-label">Click ↻ Refresh Plan to compute multi-view KV lanes.</div>`;
+      return;
+    }
+
+    grid.className = `swarm-grid swarm-cols-${Math.min(4, Math.max(2, cardsSource.length))}`;
+    const isResultMode = Boolean(showRun && swarmRun);
+
+    const cardsHtml = cardsSource
+      .map((lane) => {
+        const titles = lane.titles || lane.brick_ids || [];
+        const chipsHtml = titles
+          .map((t, idx) => {
+            const isTail = idx === titles.length - 1;
+            return `<span class="swarm-chip ${isTail ? "swarm-chip-hot" : ""}" title="${escHtml(isTail ? "Hot Tail Slot (Engine Law #8)" : "Mounted KV Brick")}">${isTail ? "🔥 " : ""}${escHtml(t)}</span>`;
+          })
+          .join("");
+
+        const trimmedBadge =
+          Number(lane.trimmed_count || 0) > 0
+            ? `<span class="badge badge-emerald" title="Instant non-compacting KV trim">-${Number(lane.token_savings_pct || 0).toFixed(1)}% trimmed (${lane.trimmed_count})</span>`
+            : "";
+        const dpoBadge = `<span class="badge" title="Gate-1 bit-exact DPO scale">DPO ${Number(lane.dpo_scale ?? 0.35).toFixed(2)}</span>`;
+        const storyTimeBadge =
+          lane.sort_mode === "story_time"
+            ? `<span class="badge badge-T1" title="Chronological story_time ordering">🕒 story_time</span>`
+            : "";
+        const povBadge = lane.pov_filter
+          ? `<span class="badge badge-T0" title="Filtered to single POV subset">👤 POV: ${escHtml(lane.pov_filter)}</span>`
+          : "";
+        const blindBadge =
+          lane.view_horizon_rank !== null && lane.view_horizon_rank !== undefined
+            ? `<span class="badge badge-danger" title="Fail-closed CallerView knowledge horizon${lane.strip_summaries ? " · synopses stripped" : ""}">🛡️ Blind ≤ Rank ${escHtml(lane.view_horizon_rank)}${lane.strip_summaries ? " · No Synopses" : ""}</span>`
+            : "";
+        const editorialBadges = `${storyTimeBadge}${povBadge}${blindBadge}`;
+
+        if (!isResultMode) {
+          return `
+            <article class="swarm-card" data-lane-id="${escHtml(lane.id)}">
+              <div class="swarm-card-hdr">
+                <div class="swarm-card-title">${escHtml(lane.label)}</div>
+                <div class="swarm-card-badges">
+                  ${editorialBadges}
+                  ${trimmedBadge}
+                  ${dpoBadge}
+                  <span class="badge badge-T1">~${Number(lane.est_compose_ms ?? 0).toFixed(2)}ms</span>
+                  <span class="badge">${Number(lane.total_tokens || 0).toLocaleString()}t</span>
+                </div>
+              </div>
+              <div class="swarm-chips-label muted-label">Ordered KV Bus (${titles.length} bricks · tail hot):</div>
+              <div class="swarm-chips">${chipsHtml || `<span class="muted-label">No bricks</span>`}</div>
+            </article>
+          `;
+        }
+
+        const isPromoted = swarmRun.promoted_lane_id === lane.id;
+        const loopStr = lane.p_loop !== null && lane.p_loop !== undefined ? `p_loop ${Number(lane.p_loop).toFixed(2)}` : "p_loop —";
+        const thinkHtml = lane.thinking
+          ? `<details class="think-details"><summary>Thinking trace (${lane.thinking.length} chars)</summary><div class="think-body">${escHtml(lane.thinking)}</div></details>`
+          : "";
+        const bodyHtml = lane.ok
+          ? `<div class="swarm-response-body assistant-md">${formatSwarmResponseHtml(lane.assistant)}</div>`
+          : `<div class="swarm-error-banner">Lane failed: ${escHtml(lane.error || "Unknown error")}</div>`;
+
+        return `
+          <article class="swarm-card ${isPromoted ? "swarm-card-promoted" : ""}" data-lane-id="${escHtml(lane.id)}">
+            <div class="swarm-card-hdr">
+              <div class="swarm-card-title">
+                ${isPromoted ? "★ " : ""}${escHtml(lane.label)}
+              </div>
+              <div class="swarm-card-badges">
+                ${editorialBadges}
+                ${trimmedBadge}
+                ${dpoBadge}
+                ${lane.cutoff ? `<span class="badge badge-danger">cutoff</span>` : ""}
+              </div>
+            </div>
+            <div class="swarm-chips">${chipsHtml}</div>
+            <div class="swarm-metrics-strip">
+              <span title="KVLink compose latency">⚡ ${Number(lane.compose_ms || 0).toFixed(2)}ms</span>
+              <span title="Time to first token">TTFT ${Number(lane.ttft_ms || 0).toFixed(1)}ms</span>
+              <span title="Decode throughput">${Number(lane.decode_tps || 0).toFixed(1)} tok/s</span>
+              <span title="Completion tokens / floor">${Number(lane.completion_tokens || 0).toLocaleString()}t</span>
+              <span class="${lane.nudge_close_think ? "swarm-metric-warn" : ""}" title="5.25 KiB loop sensor">${escHtml(loopStr)}</span>
+            </div>
+            ${thinkHtml}
+            ${bodyHtml}
+            <div class="swarm-card-footer">
+              ${
+                lane.ok && lane.assistant
+                  ? `<button
+                      class="btn btn-xs"
+                      type="button"
+                      data-swarm-comment="${escHtml(lane.id)}"
+                      title="Save this lane's critique into sidecar margin comments without altering prose"
+                    >💬 Save as Margin Comment</button>`
+                  : ""
+              }
+              <button
+                class="btn btn-xs btn-emerald"
+                type="button"
+                data-swarm-promote="${escHtml(lane.id)}"
+                ${!lane.ok ? "disabled" : ""}
+                title="Append answer to active thread &amp; apply this lane's KV view"
+              >★ Promote Winner</button>
+              <button
+                class="btn btn-xs btn-accent"
+                type="button"
+                data-swarm-fork="${escHtml(lane.id)}"
+                ${!lane.ok ? "disabled" : ""}
+                title="Fork a new shared-VRAM thread with this winner &amp; KV view"
+              >⑂ Fork Winner</button>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    grid.innerHTML = `${errHtml}${cardsHtml}`;
+
+    const handlePromote = async (laneId, forkThread) => {
+      if (!swarmRun?.run_id) return;
+      try {
+        const res = await sdk.swarm.promote({
+          runId: swarmRun.run_id,
+          laneId,
+          forkThread,
+        });
+        swarmRun.promoted_lane_id = laneId;
+        sdk.ui.emitLocal("toast", {
+          message: `${forkThread ? "Forked" : "Promoted"} Swarm winner (${laneId}) · active KV bus updated (Undo ready)`,
+        });
+        await sdk.refreshState();
+        await refreshSwarmPlan({ force: true, silent: true });
+        renderSwarmPanel(sdk.getState());
+        return res;
+      } catch (err) {
+        swarmError = `Promote failed: ${err.message}`;
+        renderSwarmPanel(sdk.getState());
+      }
+    };
+
+    const handleSaveMarginComment = async (laneId, btnEl) => {
+      const lane = (swarmRun?.lanes || []).find((l) => l.id === laneId);
+      if (!lane || !lane.assistant) return;
+      const curState = sdk.getState();
+      const activeBricks = curState?.activeBricks || [];
+      const hotBrick = activeBricks.find((b) => b.tier === "T2" && b.file);
+      const laneBrickIds = new Set(Array.isArray(lane.brick_ids) ? lane.brick_ids : []);
+      const laneBrick = [...activeBricks].reverse().find((b) => laneBrickIds.has(b.id) && b.file);
+      const fallbackBrick = activeBricks.find((b) => b.tier !== "T0" && b.file);
+      const targetPath = currentFile?.path || hotBrick?.file || laneBrick?.file || fallbackBrick?.file || "";
+      if (!targetPath) {
+        swarmError = "Open or mount a workspace file before saving a swarm critique as a margin comment.";
+        renderSwarmPanel(curState);
+        return;
+      }
+      let category = "continuity";
+      if (lane.id === "pov_voice_coach" || lane.pov_filter) {
+        category = "voice";
+      } else if (
+        lane.id === "blind_first_reader" ||
+        (lane.view_horizon_rank !== null && lane.view_horizon_rank !== undefined)
+      ) {
+        category = "spoiler";
+      } else if (lane.id === "continuity_story_time" || lane.sort_mode === "story_time") {
+        category = "continuity";
+      }
+      try {
+        if (btnEl) {
+          btnEl.disabled = true;
+          btnEl.textContent = "Saving…";
+        }
+        await sdk.comments.add({
+          path: targetPath,
+          text: String(lane.assistant || "").trim().slice(0, 4000),
+          category,
+          author: lane.label || lane.id,
+        });
+        if (btnEl) {
+          btnEl.textContent = "✓ Saved to Margin";
+          btnEl.classList.add("btn-emerald");
+        }
+        sdk.ui.emitLocal("toast", {
+          message: `Saved '${lane.label || lane.id}' critique as '${category}' margin comment on ${targetPath}`,
+        });
+      } catch (err) {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = "💬 Save as Margin Comment";
+        }
+        swarmError = `Save margin comment failed: ${err.message}`;
+        renderSwarmPanel(sdk.getState());
+      }
+    };
+
+    grid.querySelectorAll("[data-swarm-promote]").forEach((btn) => {
+      btn.addEventListener("click", () => handlePromote(btn.dataset.swarmPromote, false));
+    });
+    grid.querySelectorAll("[data-swarm-fork]").forEach((btn) => {
+      btn.addEventListener("click", () => handlePromote(btn.dataset.swarmFork, true));
+    });
+    grid.querySelectorAll("[data-swarm-comment]").forEach((btn) => {
+      btn.addEventListener("click", () => handleSaveMarginComment(btn.dataset.swarmComment, btn));
+    });
+  }
+
   // Right-click context menu inside editor
   function closeCtxMenu() {
     if (ctxMenuEl) {
@@ -1112,10 +1524,9 @@ export async function mount(sdk, container, ctx) {
     await sdk.kv.promoteHot(currentFile.path, true);
     await sdk.refreshState();
   });
-  container.querySelector("#ide-btn-preview").addEventListener("click", () => {
-    customPreviewHtml = null;
-    sdk.ui.openTab("preview");
-    refreshPreview();
+  container.querySelector("#ide-btn-wrap")?.addEventListener("click", (ev) => {
+    const wrapped = textarea.classList.toggle("soft-wrap");
+    ev.target.classList.toggle("btn-accent", wrapped);
   });
 
   container.querySelector("#preview-btn-file").addEventListener("click", () => {
@@ -1149,6 +1560,27 @@ export async function mount(sdk, container, ctx) {
     if (ev.key === "Enter") {
       ev.preventDefault();
       runKqlQuery(ev.target.value);
+    }
+  });
+
+  container.querySelector("#swarm-preset-select")?.addEventListener("change", (ev) => {
+    swarmPreset = ev.target.value || "full_plus_trim";
+    swarmRun = null;
+    swarmError = null;
+    refreshSwarmPlan({ force: true, silent: false });
+  });
+  container.querySelector("#swarm-btn-refresh")?.addEventListener("click", () => {
+    swarmRun = null;
+    swarmError = null;
+    refreshSwarmPlan({ force: true, silent: false });
+  });
+  container.querySelector("#swarm-btn-run")?.addEventListener("click", () => {
+    runParallelSwarm();
+  });
+  container.querySelector("#swarm-prompt-input")?.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      runParallelSwarm();
     }
   });
 
@@ -1274,9 +1706,16 @@ export async function mount(sdk, container, ctx) {
     renderGutter();
     if (activeTab === "diff_tools") renderDiffAndT3(st);
     if (activeTab === "kv_inspector") renderKVInspector(st);
+    if (activeTab === "swarm") {
+      renderSwarmPanel(st);
+      if (!swarmRunning) refreshSwarmPlan({ silent: true });
+    }
   });
 
   renderGutter();
+  if (ctx?.activeFilePath) {
+    openFile(ctx.activeFilePath);
+  }
 
   return {
     unmount() {

@@ -1,0 +1,1278 @@
+/* KVLink Studio Built-in Skin: Chronicler Manuscript (`chronicler`)
+ * Strict Theme Parity: 100% Studio CSS variables — zero hardcoded color literals.
+ * Crisp across sage-light, evergreen-dark, midnight, and manila.
+ */
+
+.scriv-root {
+  --scriv-serif: "Charter", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.scriv-panel {
+  display: none;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  flex-direction: column;
+}
+.scriv-panel.active {
+  display: flex;
+}
+
+/* Shared Toolbar */
+.scriv-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.scriv-toolbar-left,
+.scriv-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scriv-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.scriv-seg-group {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.scriv-seg-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.scriv-seg-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.scriv-seg-btn.active {
+  background: var(--btn-accent-bg);
+  border-color: var(--btn-accent-border);
+  color: var(--btn-accent-ink);
+}
+
+.scriv-doc-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scriv-doc-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Badges & Status Pills */
+.scriv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.scriv-pill-pov {
+  border-color: var(--btn-accent-border);
+  background: var(--accent-soft);
+  color: var(--btn-accent-ink);
+}
+
+.scriv-pill-time {
+  border-color: var(--t1);
+  background: var(--bg-elev);
+  color: var(--t1);
+  font-family: var(--font-mono);
+}
+
+.scriv-pill-draft {
+  border-color: var(--warn);
+  background: var(--bg-panel);
+  color: var(--warn);
+}
+
+.scriv-pill-revised {
+  border-color: var(--t1);
+  background: var(--bg-panel);
+  color: var(--t1);
+}
+
+.scriv-pill-final {
+  border-color: var(--btn-emerald-border);
+  background: var(--btn-emerald-bg);
+  color: var(--btn-emerald-ink);
+}
+
+.scriv-pill-spoiler {
+  border-color: var(--btn-danger-border);
+  background: var(--btn-danger-bg);
+  color: var(--btn-danger-ink);
+  font-weight: 600;
+}
+
+.scriv-pill-warn {
+  border-color: var(--warn);
+  background: var(--bg-elev);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.scriv-pill-horizon {
+  border-color: var(--t0);
+  background: var(--bg-elev);
+  color: var(--t0);
+  font-weight: 600;
+}
+
+.scriv-pill-notes {
+  border-color: var(--btn-accent-border);
+  background: var(--accent-soft);
+  color: var(--btn-accent-ink);
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.scriv-presence-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.scriv-presence-dot.empty {
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.scriv-dirty-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
+.scriv-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+}
+.scriv-tier-badge.T0 { border-color: var(--t0); color: var(--t0); }
+.scriv-tier-badge.T1 { border-color: var(--t1); color: var(--t1); }
+.scriv-tier-badge.T2 { border-color: var(--t2); color: var(--t2); background: var(--btn-emerald-bg); }
+.scriv-tier-badge.T3 { border-color: var(--t3); color: var(--t3); }
+.scriv-tier-badge.T4 { border-color: var(--t4); color: var(--t4); }
+
+/* Tab 1: Prose Split Workspace */
+.scriv-manuscript-grid {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.scriv-manuscript-grid.binder-collapsed {
+  grid-template-columns: 0px minmax(0, 1fr);
+}
+
+.scriv-binder-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.scriv-manuscript-grid.binder-collapsed .scriv-binder-rail {
+  border-right: none;
+}
+
+.scriv-binder-top {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.scriv-binder-top .btn {
+  flex-shrink: 0;
+}
+
+.scriv-binder-search {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: var(--font-sans);
+}
+.scriv-binder-search:focus {
+  outline: 1px solid var(--accent);
+  border-color: var(--accent);
+}
+
+.scriv-binder-list {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.scriv-binder-list > div {
+  min-width: 0;
+  width: 100%;
+}
+
+.scriv-binder-group-hdr {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 3px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.scriv-binder-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.scriv-binder-item:hover {
+  background: var(--bg-hover);
+}
+
+.scriv-binder-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.scriv-binder-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.scriv-binder-item-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scriv-binder-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Center Prose Editor Column */
+.scriv-editor-col {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--editor-bg);
+}
+
+.scriv-highlight-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--btn-accent-border);
+  color: var(--btn-accent-ink);
+  font-size: 12px;
+}
+.scriv-highlight-banner.hidden {
+  display: none;
+}
+
+.scriv-prose-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--editor-bg);
+}
+
+.scriv-prose-textarea {
+  width: 100%;
+  max-width: 780px;
+  height: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--scriv-serif);
+  font-size: 15.5px;
+  line-height: 1.75;
+  padding: 20px 28px;
+  overflow-y: auto;
+}
+
+.scriv-prose-textarea.font-sans {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.68;
+}
+
+/* Scrivenings Multi-Scene Scroll Stage */
+.scriv-scrivenings-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--editor-bg);
+}
+
+.scriv-scrivenings-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+}
+
+.scriv-scene-crop-divider {
+  width: 100%;
+  max-width: 780px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 8px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.scriv-scene-crop-divider:first-child {
+  margin-top: 2px;
+}
+.scriv-scene-crop-line {
+  flex: 1;
+  height: 0;
+  border-top: 1px dashed var(--border-strong);
+}
+.scriv-scene-crop-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.scriv-scriv-card {
+  width: 100%;
+  max-width: 780px;
+  flex-shrink: 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.scriv-scriv-card.dirty {
+  border-color: var(--warn);
+}
+.scriv-scriv-card.conflict {
+  border-color: var(--warn);
+  box-shadow: var(--shadow-elev);
+}
+
+.scriv-scriv-card-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.scriv-scriv-card-title {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scriv-scriv-conflict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--bg-panel);
+  border-bottom: 2px solid var(--warn);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+
+.scriv-scriv-textarea {
+  width: 100%;
+  min-height: 190px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--scriv-serif);
+  font-size: 15px;
+  line-height: 1.72;
+  padding: 14px 18px;
+}
+.scriv-scriv-textarea.font-sans {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+/* Inline Typeset Preview Stage inside Prose Tab */
+.scriv-typeset-stage {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.scriv-typeset-frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  background: var(--editor-bg);
+}
+
+/* Inspector Strip (Frontmatter | Margin Comments) */
+.scriv-inspector-strip {
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 265px;
+  overflow-y: auto;
+}
+
+.scriv-inspector-strip.collapsed {
+  max-height: 36px;
+  overflow: hidden;
+}
+
+.scriv-inspector-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.scriv-insp-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.scriv-insp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.scriv-insp-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.scriv-insp-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--btn-accent-border);
+  color: var(--btn-accent-ink);
+}
+
+.scriv-fm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+
+.scriv-fm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scriv-fm-field label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.scriv-fm-input {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 6px;
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: var(--font-sans);
+}
+.scriv-fm-input:focus {
+  outline: 1px solid var(--accent);
+  border-color: var(--accent);
+}
+
+.scriv-fm-synopsis-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.scriv-linked-lore-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+/* Margin Comments Panel */
+.scriv-comments-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scriv-comment-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scriv-comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scriv-comment-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scriv-comment-card.cat-continuity { border-left-color: var(--t1); }
+.scriv-comment-card.cat-voice { border-left-color: var(--t0); }
+.scriv-comment-card.cat-pacing { border-left-color: var(--warn); }
+.scriv-comment-card.cat-spoiler { border-left-color: var(--danger); }
+.scriv-comment-card.cat-author { border-left-color: var(--accent); }
+.scriv-comment-card.resolved {
+  opacity: 0.6;
+}
+
+.scriv-comment-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scriv-comment-quote {
+  font-family: var(--scriv-serif);
+  font-style: italic;
+  font-size: 11px;
+  color: var(--text-muted);
+  border-left: 2px solid var(--border-strong);
+  padding-left: 6px;
+}
+
+.scriv-comment-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+/* Status Bar */
+.scriv-statusbar {
+  padding: 4px 12px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+/* Empty State Onboarding Card */
+.scriv-empty-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 20px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: var(--editor-bg);
+}
+
+.scriv-empty-card {
+  width: 100%;
+  max-width: 640px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 20px 22px;
+  box-shadow: var(--shadow-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.scriv-empty-card h3 {
+  margin: 0;
+  font-family: var(--scriv-serif);
+  font-size: 19px;
+  color: var(--text);
+}
+
+.scriv-empty-card p {
+  margin: 0;
+  color: var(--text-dim);
+  line-height: 1.55;
+}
+
+.scriv-fm-sample {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-x: auto;
+}
+
+.scriv-quick-md-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Tab 2: Cards (Linear Grid & POV Swimlanes) */
+.scriv-scroll-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--bg);
+}
+
+.scriv-corkboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+  gap: 12px;
+}
+
+.scriv-swimlanes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.scriv-pov-rail {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.scriv-pov-rail.pov-rail-0 { border-left-color: var(--accent); }
+.scriv-pov-rail.pov-rail-1 { border-left-color: var(--t0); }
+.scriv-pov-rail.pov-rail-2 { border-left-color: var(--t1); }
+.scriv-pov-rail.pov-rail-3 { border-left-color: var(--t2); }
+.scriv-pov-rail.pov-rail-4 { border-left-color: var(--t3); }
+.scriv-pov-rail.pov-rail-unassigned { border-left-color: var(--border-strong); }
+
+.scriv-pov-rail-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scriv-pov-rail-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.scriv-pov-rail-track {
+  display: flex;
+  flex-direction: row;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.scriv-pov-rail-track .scriv-index-card {
+  flex: 0 0 250px;
+}
+
+.scriv-index-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: grab;
+  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.scriv-index-card.no-drag {
+  cursor: default;
+}
+
+.scriv-index-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-elev);
+}
+
+.scriv-index-card.dragging {
+  opacity: 0.55;
+  cursor: grabbing;
+}
+
+.scriv-index-card.drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+
+.scriv-index-card.tier-T2 { border-top-color: var(--t2); }
+.scriv-index-card.tier-T1 { border-top-color: var(--t1); }
+.scriv-index-card.tier-T0 { border-top-color: var(--t0); }
+.scriv-index-card.tier-T4 { border-top-color: var(--t4); }
+.scriv-index-card.spoiler-card { border-top-color: var(--danger); }
+
+.scriv-card-watermark {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  opacity: 0.11;
+  pointer-events: none;
+  user-select: none;
+  transform: rotate(-8deg);
+}
+.scriv-card-watermark.wm-draft { color: var(--warn); }
+.scriv-card-watermark.wm-revised { color: var(--t1); }
+.scriv-card-watermark.wm-final { color: var(--t2); }
+
+.scriv-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  position: relative;
+}
+
+.scriv-card-order {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.scriv-card-title {
+  font-family: var(--scriv-serif);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+  flex: 1;
+}
+
+.scriv-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  position: relative;
+}
+
+.scriv-card-synopsis {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 8px;
+  min-height: 54px;
+  overflow: hidden;
+  position: relative;
+}
+
+.scriv-card-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.scriv-card-meta-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scriv-card-meta-row > span:last-child {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.scriv-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.scriv-card-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Tab 3: Outliner Table */
+.scriv-outliner-wrap {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.scriv-outliner-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.scriv-outliner-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.scriv-outliner-table th.sortable {
+  cursor: pointer;
+}
+.scriv-outliner-table th.sortable:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.scriv-outliner-table th.active-sort {
+  color: var(--accent);
+}
+
+.scriv-outliner-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  color: var(--text);
+}
+
+.scriv-outliner-row:hover td {
+  background: var(--bg-hover);
+}
+
+.scriv-outliner-group-row td {
+  background: var(--bg-panel);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.scriv-outliner-title-cell {
+  max-width: 340px;
+}
+
+.scriv-outliner-title {
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scriv-outliner-syn {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 330px;
+  margin-top: 2px;
+}
+
+.scriv-num-cell {
+  font-family: var(--font-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Tab 4: Lore & Spoiler Shield + Human Knowledge Horizon */
+.scriv-shield-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--btn-danger-border);
+  border-left: 4px solid var(--danger);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.scriv-shield-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scriv-shield-title {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scriv-horizon-bar {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--t0);
+  border-radius: 6px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scriv-horizon-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scriv-horizon-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scriv-horizon-num {
+  width: 96px;
+  font-family: var(--font-mono);
+}
+
+.scriv-shield-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.scriv-shield-box {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.scriv-shield-box-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.scriv-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.scriv-shield-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.scriv-lore-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scriv-lore-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.scriv-lore-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 11px 12px;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.scriv-lore-card .scriv-chip-row {
+  min-width: 0;
+}
+.scriv-lore-card .scriv-pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.scriv-lore-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.scriv-lore-card-top .scriv-pill {
+  flex-shrink: 0;
+}
+
+.scriv-lore-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.scriv-lore-summary {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.scriv-lore-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.scriv-hidden {
+  display: none !important;
+}

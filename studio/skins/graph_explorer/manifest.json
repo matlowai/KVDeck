@@ -1,0 +1,22 @@
+{
+  "id": "graph_explorer",
+  "name": "Knowledge Graph [Sandbox]",
+  "version": "0.2.0",
+  "runtime": "iframe",
+  "isolation": "iframe",
+  "iframe_entry": "index.html",
+  "description": "Sandboxed iframe microfrontend visualizing the guardrail-filtered workspace Knowledge Graph, live GPU KV residency tiers, 1-hop neighbor inspection, and hub connectivity matrix.",
+  "webmcp_namespace": "graph",
+  "entity_kinds": ["file", "chapter", "scene", "character", "location", "note", "tool_output", "episode", "anchor"],
+  "tabs": [
+    { "id": "canvas", "label": "Graph Canvas", "icon": "🕸" },
+    { "id": "matrix", "label": "Edges & Hubs", "icon": "🔗" }
+  ],
+  "slots": {
+    "sidebar": "Knowledge Graph & KV Bus",
+    "workbench_tabs": [
+      { "id": "canvas", "label": "Graph Canvas", "icon": "🕸" },
+      { "id": "matrix", "label": "Edges & Hubs", "icon": "🔗" }
+    ]
+  }
+}

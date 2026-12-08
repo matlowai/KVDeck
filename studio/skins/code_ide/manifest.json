@@ -12,7 +12,8 @@
       { "id": "editor", "label": "Editor", "icon": "✎" },
       { "id": "preview", "label": "Live Preview", "icon": "◉" },
       { "id": "diff_tools", "label": "Diff & T3 Output", "icon": "⚡" },
-      { "id": "kv_inspector", "label": "KV Inspector", "icon": "🧬" }
+      { "id": "kv_inspector", "label": "KV Inspector", "icon": "🧬" },
+      { "id": "swarm", "label": "Split Swarm", "icon": "⑂" }
     ]
   }
 }

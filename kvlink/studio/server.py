@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.catalog import QueryPlanError
-from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
 
 SHELL_CSP = (
@@ -35,7 +35,14 @@ SHELL_CSP = (
     "frame-src 'self' blob:;"
 )
 
-IFRAME_SKIN_CSP = "sandbox allow-scripts; default-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data: blob:;"
+IFRAME_SKIN_CSP = (
+    "sandbox allow-scripts; "
+    "default-src 'self' 'unsafe-inline'; "
+    "connect-src 'none'; "
+    "img-src 'self' data: blob:; "
+    "form-action 'none'; "
+    "frame-ancestors 'self'"
+)
 
 
 class StudioHTTPServer(ThreadingHTTPServer):
@@ -85,18 +92,90 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _require_human_json_request(self) -> bool:
+    def _require_human_request(self, require_json: bool = False) -> bool:
         if not self._require_valid_host():
             return False
         ok, reason = self.kernel.guardrails.verify_human_request(
             dict(self.headers.items()),
-            require_json_content_type=True,
+            require_json_content_type=require_json,
         )
         if not ok:
             code = 415 if "Content-Type" in reason else 403
             self.send_json(code, {"error": reason, "code": "HUMAN_AUTH_OR_CSRF_FAILED"})
             return False
         return True
+
+    def _require_human_json_request(self) -> bool:
+        return self._require_human_request(require_json=True)
+
+    def _resolve_caller_view(
+        self,
+        qs: dict[str, list[str]],
+        body: Optional[dict[str, Any]] = None,
+        allow_query_token: bool = False,
+    ) -> CallerView:
+        """Derive immutable `CallerView` strictly server-side.
+
+        A request gets `principal="human"` ONLY when `X-Studio-Human-Token` matches
+        `self.kernel.guardrails.human_token` (or `?token=<human_token>` on SSE when
+        `allow_query_token=True`). `?actor=agent` (or body `actor="agent"`) may ALWAYS
+        narrow a human-authenticated request down to `"agent"` for preview/testing,
+        and NEVER escalate an unauthenticated request to `"human"`.
+        """
+        hdr_ok, _ = self.kernel.guardrails.verify_human_request(
+            dict(self.headers.items()),
+            require_json_content_type=False,
+        )
+        tok_ok = False
+        if not hdr_ok and allow_query_token:
+            q_tok = (qs.get("token") or [""])[0]
+            tok_ok = self.kernel.guardrails.verify_human_token(q_tok)
+        is_human = bool(hdr_ok or tok_ok)
+
+        raw_actor = (qs.get("actor") or [None])[0]
+        if raw_actor is None and isinstance(body, dict) and body.get("actor") is not None:
+            raw_actor = str(body.get("actor"))
+        req_actor = str(raw_actor or "").strip().lower()
+
+        if is_human and req_actor != "agent":
+            principal = "human"
+        else:
+            principal = "agent"
+
+        # Optional narrowing via horizon_rank (never raises above policy horizon for agent!)
+        raw_hr = (qs.get("horizon_rank") or [None])[0]
+        if raw_hr is None and isinstance(body, dict) and body.get("horizon_rank") is not None:
+            raw_hr = body.get("horizon_rank")
+        req_hr: Optional[int] = None
+        if raw_hr is not None and str(raw_hr).strip() != "":
+            try:
+                req_hr = int(raw_hr)
+            except (TypeError, ValueError):
+                req_hr = None
+
+        raw_strip = (qs.get("strip_summaries") or [None])[0]
+        if raw_strip is None and isinstance(body, dict) and body.get("strip_summaries") is not None:
+            raw_strip = body.get("strip_summaries")
+        if raw_strip is not None:
+            strip_sum = str(raw_strip).strip().lower() in ("1", "true", "yes")
+        else:
+            strip_sum = bool(principal == "agent" and req_hr is not None)
+
+        raw_vid = (qs.get("view_id") or [None])[0]
+        if raw_vid is None and isinstance(body, dict) and body.get("view_id"):
+            raw_vid = str(body.get("view_id"))
+        view_id = str(raw_vid or "").strip() or (
+            f"{principal}:h{req_hr}" if req_hr is not None else principal
+        )
+
+        return self.kernel.resolve_view(
+            CallerView(
+                principal=principal,
+                view_id=view_id,
+                horizon_rank=req_hr,
+                strip_summaries=strip_sum,
+            )
+        )
 
     def _send_sse(self, event_name: str, data: dict[str, Any]) -> None:
         msg = f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -116,56 +195,110 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/studio/state":
-            actor = (qs.get("actor") or ["human"])[0]
-            self.send_json(200, self.kernel.get_state(actor=actor))
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.get_state(actor=view.principal, view=view))
             return
 
         if path == "/api/studio/events":
-            self._handle_sse_events()
+            view = self._resolve_caller_view(qs, allow_query_token=True)
+            self._handle_sse_events(view=view)
             return
 
         if path == "/api/studio/files":
             prefix = (qs.get("prefix") or [""])[0]
-            actor = (qs.get("actor") or ["human"])[0]
+            view = self._resolve_caller_view(qs)
             self.send_json(200, {
                 "root": str(self.kernel.workspace_root),
-                "files": self.kernel.list_files(prefix=prefix, actor=actor),
+                "files": self.kernel.list_files(prefix=prefix, actor=view.principal, view=view),
             })
             return
 
         if path == "/api/studio/file":
             rel = (qs.get("path") or [""])[0]
-            actor = (qs.get("actor") or ["human"])[0]
+            view = self._resolve_caller_view(qs)
             try:
-                self.send_json(200, self.kernel.read_file(rel, actor=actor))
+                self.send_json(200, self.kernel.read_file(rel, actor=view.principal, view=view))
             except FileNotFoundError:
-                # Uniform 404 for both missing AND denied agent reads (zero existence oracle)
+                # Uniform 404 for both missing AND denied/out-of-horizon agent reads (zero existence oracle)
                 self.send_json(404, {"error": "File not found"})
             except AccessDeniedByGuardrail as e:
-                if actor == "agent":
+                if view.principal == "agent":
                     self.send_json(404, {"error": "File not found"})
                 else:
                     self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
             return
 
         if path == "/api/studio/lenses":
+            view = self._resolve_caller_view(qs)
             self.send_json(200, {
                 "active_lens_id": self.kernel.active_lens_id,
-                "lenses": self.kernel.graph.list_lenses(),
+                "lenses": self.kernel.list_lenses_for_view(view=view),
             })
             return
 
+        if path == "/api/studio/snapshots":
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, {
+                "ok": True,
+                "snapshots": self.kernel.list_snapshots(actor=view.principal, view=view),
+            })
+            return
+
+        if path == "/api/studio/snapshots/diff":
+            ref_a = (qs.get("a") or [""])[0]
+            ref_b = (qs.get("b") or ["current"])[0]
+            view = self._resolve_caller_view(qs)
+            if not ref_a:
+                self.send_json(400, {"ok": False, "error": "Query parameter 'a' is required"})
+                return
+            try:
+                res = self.kernel.diff_snapshots(ref_a, ref_b, actor=view.principal, view=view)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/graph":
-            actor = (qs.get("actor") or ["agent"])[0]
-            self.send_json(200, self.kernel.get_visible_graph(actor=actor))
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.get_visible_graph(actor=view.principal, view=view))
+            return
+
+        if path == "/api/studio/comments":
+            view = self._resolve_caller_view(qs)
+            path_filter = (qs.get("path") or [None])[0]
+            inc_res = str((qs.get("include_resolved") or ["1"])[0]).strip().lower() not in ("0", "false", "no")
+            self.send_json(200, {
+                "ok": True,
+                "comments": self.kernel.list_comments(path=path_filter, view=view, include_resolved=inc_res),
+            })
             return
 
         if path == "/api/studio/catalog/coverage":
+            view = self._resolve_caller_view(qs)
             self.kernel.refresh_catalog(include_engine_bricks=False)
-            self.send_json(200, self.kernel.catalog.coverage_report())
+            cov = self.kernel.catalog.coverage_report()
+            if view.principal == "agent" or view.horizon_rank is not None:
+                for key in ("mapped_files", "unmapped_files"):
+                    if isinstance(cov.get(key), list):
+                        cov[key] = [
+                            f for f in cov[key]
+                            if str(f.get("source_path") or "").startswith("ext://")
+                            or self.kernel.is_path_visible_in_view(str(f.get("source_path") or ""), view)
+                        ]
+                if isinstance(cov.get("mapped_files"), list):
+                    cov["mapped_count"] = len(cov["mapped_files"])
+                if isinstance(cov.get("unmapped_files"), list):
+                    cov["unmapped_count"] = len(cov["unmapped_files"])
+            self.send_json(200, cov)
             return
 
         if path == "/api/studio/guardrails":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
             self.send_json(200, {
                 "summary": self.kernel.guardrails.get_summary(),
                 "policy": self.kernel.guardrails.get_policy(),
@@ -187,7 +320,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         self._serve_static(path)
 
-    def _handle_sse_events(self) -> None:
+    def _handle_sse_events(self, view: Optional[CallerView] = None) -> None:
+        eff_view = view or CallerView(principal="agent", view_id="agent")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -196,10 +330,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         q = self.kernel.subscribe_events()
         try:
-            self._send_sse("connected", {"skinId": self.kernel.active_skin_id, "activeLensId": self.kernel.active_lens_id})
+            self._send_sse("connected", {
+                "skinId": self.kernel.active_skin_id,
+                "activeLensId": self.kernel.active_lens_id,
+                "principal": eff_view.principal,
+            })
             while True:
                 try:
                     ev_name, payload = q.get(timeout=15.0)
+                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event"):
+                        continue
                     self._send_sse(ev_name, payload)
                 except queue.Empty:
                     self.wfile.write(b": keepalive\n\n")
@@ -208,6 +348,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             pass
         finally:
             self.kernel.unsubscribe_events(q)
+
+    def _is_iframe_skin_rel_path(self, rel: str, target: Path) -> bool:
+        """Return True if a `/skins/<skin_id>/...` path is an HTML entry or belongs to an `iframe` trust-mode skin."""
+        if not rel.startswith("skins/"):
+            return False
+        parts = rel.split("/")
+        if len(parts) < 3:
+            return False
+        skin_dir_name = parts[1]
+        if target.suffix.lower() in (".html", ".htm"):
+            return True
+        expected_base = f"/skins/{skin_dir_name}"
+        for sk in self.kernel.discover_skins():
+            if sk.get("base_url") == expected_base or sk.get("id") == skin_dir_name:
+                return sk.get("trust_mode") == "iframe"
+        return False
 
     def _serve_static(self, path: str) -> None:
         # External workspace skins served strictly under sandboxed CSP (never receive human token!)
@@ -226,6 +382,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -240,7 +397,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
 
-        is_iframe_entry = rel.startswith("skins/") and target.suffix == ".html"
+        is_iframe_asset = self._is_iframe_skin_rel_path(rel, target)
         if rel == "index.html":
             html = target.read_text(encoding="utf-8")
             token_script = f'<script>window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};</script>'
@@ -261,8 +418,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if rel == "index.html":
             self.send_header("Content-Security-Policy", SHELL_CSP)
-        elif is_iframe_entry:
+        elif is_iframe_asset:
             self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
+            self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
@@ -303,6 +461,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             content = str(body.get("content") or "")
             auto_hot = bool(body.get("auto_mount_hot", True))
             exp_rev = body.get("expected_revision")
+            exp_hash = body.get("expected_hash")
             try:
                 res = self.kernel.write_file(
                     rel,
@@ -310,14 +469,38 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     actor="human",
                     auto_mount_hot=auto_hot,
                     expected_revision=int(exp_rev) if exp_rev is not None else None,
+                    expected_hash=str(exp_hash) if exp_hash is not None else None,
                 )
                 self.send_json(200, res)
             except RevisionConflictError as e:
-                self.send_json(409, {"error": str(e), "expected": e.expected, "actual": e.actual, "code": "REVISION_CONFLICT"})
+                self.send_json(409, {
+                    "ok": False,
+                    "error": str(e),
+                    "path": e.path,
+                    "expected": e.expected,
+                    "actual": e.actual,
+                    "expected_hash": e.expected_hash,
+                    "current_hash": e.current_hash,
+                    "conflicts": e.conflicts,
+                    "code": "REVISION_CONFLICT",
+                })
             except AccessDeniedByGuardrail as e:
                 self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
             except Exception as e:
                 self.send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/studio/threads/horizon":
+            try:
+                thr = self.kernel.update_thread_horizon(
+                    str(body.get("thread_id") or ""),
+                    body.get("horizon_rank"),
+                )
+                self.send_json(200, {"ok": True, "thread": thr})
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "IMMUTABLE_HORIZON"})
             return
 
         if path == "/api/studio/guardrails":
@@ -332,9 +515,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/runtime_params":
             try:
                 raw_dpo = body.get("dpo_scale")
-                res = self.kernel.set_runtime_params(dpo_scale=float(raw_dpo) if raw_dpo is not None else None)
+                raw_prof = body.get("loop_detector_profile")
+                res = self.kernel.set_runtime_params(
+                    dpo_scale=float(raw_dpo) if raw_dpo is not None else None,
+                    loop_detector_profile=str(raw_prof) if raw_prof is not None else None,
+                )
                 self.send_json(200, res)
-            except ValueError as e:
+            except (ValueError, TypeError) as e:
                 self.send_json(400, {"error": str(e), "code": "INVALID_RUNTIME_PARAM"})
             return
 
@@ -350,11 +537,111 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
 
         try:
             body = self.read_json_body()
         except Exception as e:
             self.send_json(400, {"error": f"Invalid JSON: {e}"})
+            return
+
+        view = self._resolve_caller_view(qs, body)
+
+        if path == "/api/studio/files/commit":
+            edits = body.get("edits")
+            if not isinstance(edits, list):
+                self.send_json(400, {"ok": False, "error": "'edits' list is required"})
+                return
+            try:
+                res = self.kernel.commit_files(
+                    edits,
+                    actor=view.principal,
+                    view=view,
+                    auto_mount_hot=bool(body.get("auto_mount_hot", False)),
+                )
+                self.send_json(200, res)
+            except RevisionConflictError as e:
+                self.send_json(409, {
+                    "ok": False,
+                    "error": "commit_conflict",
+                    "conflicts": e.conflicts,
+                })
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "GUARDRAIL_DENIED"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/comments":
+            try:
+                cmt = self.kernel.add_comment(
+                    path=str(body.get("path") or ""),
+                    text=str(body.get("text") or ""),
+                    start_line=body.get("start_line"),
+                    end_line=body.get("end_line"),
+                    quote=str(body.get("quote") or ""),
+                    category=str(body.get("category") or ("author" if view.principal == "human" else "continuity")),
+                    author=body.get("author"),
+                    view=view,
+                )
+                self.send_json(200, {"ok": True, "comment": cmt})
+            except FileNotFoundError:
+                self.send_json(404, {"ok": False, "error": "File not found"})
+            except AccessDeniedByGuardrail as e:
+                if view.principal == "agent":
+                    self.send_json(404, {"ok": False, "error": "File not found"})
+                else:
+                    self.send_json(403, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/comments/resolve":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.resolve_comment(
+                    comment_id=str(body.get("comment_id") or body.get("id") or ""),
+                    resolved=bool(body.get("resolved", True)),
+                    delete=bool(body.get("delete", False)),
+                    path=body.get("path"),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/threads":
+            try:
+                thr = self.kernel.create_thread(
+                    title=body.get("title"),
+                    horizon_rank=body.get("horizon_rank"),
+                    strip_summaries=body.get("strip_summaries"),
+                    select=bool(body.get("select", True)),
+                )
+                self.send_json(200, {"ok": True, "thread": thr})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/threads/horizon":
+            try:
+                thr = self.kernel.update_thread_horizon(
+                    str(body.get("thread_id") or ""),
+                    body.get("horizon_rank"),
+                )
+                self.send_json(200, {"ok": True, "thread": thr})
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "IMMUTABLE_HORIZON"})
             return
 
         if path == "/api/studio/lenses":
@@ -394,15 +681,47 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 elif action == "remove_edge":
                     n = self.kernel.graph.remove_edge(str(body["from"]), str(body["to"]), body.get("rel"))
                     self.send_json(200, {"ok": True, "removed": n})
+                elif action == "reorder_contains":
+                    pid = str(body.get("parent_id") or "")
+                    cids = body.get("ordered_child_ids")
+                    if not pid or not isinstance(cids, list):
+                        self.send_json(400, {"error": "parent_id and ordered_child_ids list are required"})
+                        return
+                    res = self.kernel.reorder_graph_contains(
+                        pid, cids, rel=str(body.get("rel") or "contains"), actor=view.principal, view=view
+                    )
+                    self.send_json(200, res)
                 else:
                     self.send_json(400, {"error": f"Unknown graph action: {action}"})
+            except FileNotFoundError:
+                self.send_json(404, {"ok": False, "error": "File not found"})
             except Exception as e:
                 self.send_json(400, {"error": str(e)})
             return
 
+        if path == "/api/studio/graph/reorder":
+            try:
+                parent_id = str(body.get("parent_id") or "")
+                ordered_child_ids = body.get("ordered_child_ids")
+                rel = str(body.get("rel") or "contains")
+                if not parent_id or not isinstance(ordered_child_ids, list):
+                    self.send_json(400, {"error": "parent_id (str) and ordered_child_ids (list) are required"})
+                    return
+                res = self.kernel.reorder_graph_contains(
+                    parent_id, ordered_child_ids, rel=rel, actor=view.principal, view=view
+                )
+                self.send_json(200, res)
+            except FileNotFoundError:
+                self.send_json(404, {"ok": False, "error": "File not found"})
+            except ValueError as e:
+                self.send_json(400, {"error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
+            return
+
         if path == "/api/studio/kv/sync":
             try:
-                res = self.kernel.sync_kv(override_bricks=body.get("active_bricks"))
+                res = self.kernel.sync_kv(override_bricks=body.get("active_bricks"), view=view)
                 self.send_json(200, res)
             except Exception as e:
                 self.send_json(503, {"error": str(e)})
@@ -414,20 +733,28 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     res = self.kernel.mount_file(
                         str(body["path"]),
                         tier=str(body.get("tier") or "T1"),
-                        actor="human",
+                        actor=view.principal,
                         insert_index=body.get("insert_index"),
+                        view=view,
                     )
                 else:
                     res = self.kernel.mount_entity(
                         str(body.get("entity_id") or body.get("brick_id") or ""),
                         tier=body.get("tier"),
-                        actor="human",
+                        actor=view.principal,
+                        view=view,
                     )
                 self.send_json(200, res)
             except AccessDeniedByGuardrail as e:
-                self.send_json(403, {"error": str(e)})
+                if view.principal == "agent":
+                    self.send_json(404, {"ok": False, "error": "File not found"})
+                else:
+                    self.send_json(403, {"error": str(e)})
             except (FileNotFoundError, KeyError) as e:
-                self.send_json(404, {"error": str(e)})
+                if view.principal == "agent":
+                    self.send_json(404, {"ok": False, "error": "File not found"})
+                else:
+                    self.send_json(404, {"error": str(e)})
             except Exception as e:
                 self.send_json(500, {"error": str(e)})
             return
@@ -470,6 +797,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     plan=body.get("plan"),
                     kql=body.get("kql"),
                     refresh=bool(body.get("refresh", True)),
+                    view=view,
                 )
                 self.send_json(200, res)
             except QueryPlanError as e:
@@ -522,7 +850,25 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/webmcp/tools":
             skin_id = str(body.get("skin_id") or self.kernel.active_skin_id)
             tools = list(body.get("tools") or [])
-            self.send_json(200, self.kernel.register_webmcp_tools(skin_id, tools))
+            strict = bool(body.get("strict", False))
+            try:
+                res = self.kernel.register_webmcp_tools(skin_id, tools, strict=strict)
+                if tools and not res.get("registered") and res.get("blocked"):
+                    first = res["blocked"][0]
+                    self.send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": first["reason"],
+                            "code": "WEBMCP_NAMESPACE_DENIED",
+                            "registered": res["registered"],
+                            "blocked": res["blocked"],
+                        },
+                    )
+                    return
+                self.send_json(200, res)
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "WEBMCP_NAMESPACE_DENIED"})
             return
 
         if path == "/api/studio/webmcp/result":
@@ -573,6 +919,46 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": str(e)})
             return
 
+        if path == "/api/studio/threads/rename":
+            if "horizon_rank" in body:
+                self.send_json(400, {"ok": False, "error": "horizon_rank is immutable and cannot be modified", "code": "IMMUTABLE_HORIZON"})
+                return
+            try:
+                res = self.kernel.rename_thread(
+                    str(body.get("thread_id") or ""),
+                    str(body.get("title") or ""),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/snapshots":
+            try:
+                res = self.kernel.save_snapshot(
+                    name=str(body.get("name") or ""),
+                    note=str(body.get("note") or ""),
+                )
+                self.send_json(200, res)
+            except Exception as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/snapshots/restore":
+            try:
+                sid = str(body.get("snapshot_id") or body.get("id") or "")
+                res = self.kernel.restore_snapshot(sid, actor="human")
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/threads/select":
             tid = str(body.get("thread_id") or "")
             if tid in self.kernel.threads:
@@ -592,13 +978,84 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, res)
             return
 
+        if path == "/api/studio/swarm/plan":
+            try:
+                res = self.kernel.plan_swarm_views(
+                    preset=str(body.get("preset") or "full_plus_trim"),
+                    custom_lanes=body.get("custom_lanes"),
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SWARM_PLAN"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/swarm/fanout":
+            try:
+                res = self.kernel.run_swarm_fanout(
+                    prompt=str(body.get("prompt") or ""),
+                    lanes=list(body.get("lanes") or []),
+                    max_tokens=int(body.get("max_tokens") or 65536),
+                    preset=str(body.get("preset") or "custom"),
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SWARM_FANOUT"})
+            except RuntimeError as e:
+                self.send_json(503, {"ok": False, "error": str(e), "code": "BACKEND_OFFLINE"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/swarm/promote":
+            try:
+                res = self.kernel.promote_swarm_lane(
+                    run_id=str(body.get("run_id") or ""),
+                    lane_id=str(body.get("lane_id") or ""),
+                    fork_thread=bool(body.get("fork_thread", False)),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "SWARM_NOT_FOUND"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SWARM_PROMOTE"})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/chat":
-            self._handle_streaming_chat(body)
+            self._handle_streaming_chat(body, view=view)
             return
 
         self.send_json(404, {"error": f"Unknown POST endpoint: {path}"})
 
-    def _handle_streaming_chat(self, body: dict[str, Any]) -> None:
+    # ------------------------------------------------------------------
+    # DELETE Routes (Host + Human Token guarded)
+    # ------------------------------------------------------------------
+
+    def do_DELETE(self) -> None:
+        if not self._require_human_request(require_json=False):
+            return
+
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path.startswith("/api/studio/snapshots/"):
+            sid = urllib.parse.unquote(path[len("/api/studio/snapshots/") :]).strip("/")
+            if not sid:
+                self.send_json(400, {"ok": False, "error": "Snapshot ID is required"})
+                return
+            try:
+                res = self.kernel.delete_snapshot(sid)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        self.send_json(404, {"error": f"Unknown DELETE endpoint: {path}"})
+
+    def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -611,6 +1068,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 thread_id=body.get("thread_id"),
                 enable_tools=bool(body.get("enable_tools", True)),
                 max_tokens=int(body.get("max_tokens") or 65536),
+                view=view,
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

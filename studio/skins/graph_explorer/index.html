@@ -1,0 +1,1634 @@
+<!doctype html>
+<html lang="en" data-theme="sage-light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Knowledge Graph [Sandbox] — KVLink Studio</title>
+  <style>
+    :root,
+    [data-theme="sage-light"] {
+      color-scheme: light;
+      --bg: #eef5f0;
+      --bg-elev: #ffffff;
+      --bg-panel: #e4efe8;
+      --bg-hover: #dae9df;
+      --border: #cfe0d6;
+      --border-strong: #a4c2b2;
+      --text: #0f231c;
+      --text-dim: #264037;
+      --text-muted: #4b685e;
+      --accent: #1d7a5c;
+      --accent-soft: rgba(29, 122, 92, 0.13);
+      --accent-contrast: #ffffff;
+      --t0: #6d4ec7;
+      --t1: #1d6f8a;
+      --t2: #157a55;
+      --t3: #b06c14;
+      --t4: #4f5fc7;
+      --danger: #b53d38;
+      --warn: #b06c14;
+      --tier-idle: #7b9689;
+      --cluster-fill: rgba(29, 122, 92, 0.06);
+      --cluster-stroke: rgba(29, 122, 92, 0.24);
+      --edge-default: #7fa092;
+      --edge-dim: rgba(127, 160, 146, 0.22);
+      --node-bg: #ffffff;
+      --btn-accent-bg: rgba(29, 122, 92, 0.14);
+      --btn-accent-border: rgba(29, 122, 92, 0.45);
+      --btn-accent-ink: #12543e;
+      --btn-emerald-bg: rgba(21, 122, 85, 0.14);
+      --btn-emerald-border: rgba(21, 122, 85, 0.45);
+      --btn-emerald-ink: #0f563c;
+      --btn-danger-bg: rgba(181, 61, 56, 0.12);
+      --btn-danger-border: rgba(181, 61, 56, 0.42);
+      --btn-danger-ink: #8f2622;
+      --shield-bg: rgba(29, 122, 92, 0.12);
+      --shield-border: rgba(29, 122, 92, 0.42);
+      --shield-ink: #12543e;
+      --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    [data-theme="evergreen-dark"] {
+      color-scheme: dark;
+      --bg: #0b1411;
+      --bg-elev: #111e19;
+      --bg-panel: #172822;
+      --bg-hover: #1d322a;
+      --border: #233a32;
+      --border-strong: #2f4d43;
+      --text: #ebf5f0;
+      --text-dim: #c5dad1;
+      --text-muted: #8aa89c;
+      --accent: #6ee0b4;
+      --accent-soft: rgba(110, 224, 180, 0.14);
+      --accent-contrast: #062118;
+      --t0: #c4b5fd;
+      --t1: #5eead4;
+      --t2: #6ee0b4;
+      --t3: #fbbf24;
+      --t4: #a5b4fc;
+      --danger: #f87171;
+      --warn: #f59e0b;
+      --tier-idle: #5a7d70;
+      --cluster-fill: rgba(110, 224, 180, 0.06);
+      --cluster-stroke: rgba(110, 224, 180, 0.22);
+      --edge-default: #5b8274;
+      --edge-dim: rgba(91, 130, 116, 0.22);
+      --node-bg: #13221c;
+      --btn-accent-bg: rgba(110, 224, 180, 0.16);
+      --btn-accent-border: rgba(110, 224, 180, 0.45);
+      --btn-accent-ink: #c7f9e5;
+      --btn-emerald-bg: rgba(52, 211, 153, 0.16);
+      --btn-emerald-border: rgba(52, 211, 153, 0.45);
+      --btn-emerald-ink: #a7f3d0;
+      --btn-danger-bg: rgba(248, 113, 113, 0.15);
+      --btn-danger-border: rgba(248, 113, 113, 0.45);
+      --btn-danger-ink: #fecaca;
+      --shield-bg: rgba(110, 224, 180, 0.14);
+      --shield-border: rgba(110, 224, 180, 0.45);
+      --shield-ink: #c7f9e5;
+    }
+
+    [data-theme="midnight"] {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --bg-elev: #111622;
+      --bg-panel: #151b28;
+      --bg-hover: #1c2436;
+      --border: #242e42;
+      --border-strong: #33415c;
+      --text: #e6edf7;
+      --text-dim: #a9b8cf;
+      --text-muted: #7b8da8;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --accent-contrast: #061826;
+      --t0: #a78bfa;
+      --t1: #38bdf8;
+      --t2: #34d399;
+      --t3: #fbbf24;
+      --t4: #818cf8;
+      --danger: #f87171;
+      --warn: #f59e0b;
+      --tier-idle: #5d6f8c;
+      --cluster-fill: rgba(56, 189, 248, 0.06);
+      --cluster-stroke: rgba(56, 189, 248, 0.24);
+      --edge-default: #5b6d8a;
+      --edge-dim: rgba(91, 109, 138, 0.22);
+      --node-bg: #131a29;
+      --btn-accent-bg: rgba(56, 189, 248, 0.18);
+      --btn-accent-border: rgba(56, 189, 248, 0.45);
+      --btn-accent-ink: #bae6fd;
+      --btn-emerald-bg: rgba(52, 211, 153, 0.16);
+      --btn-emerald-border: rgba(52, 211, 153, 0.45);
+      --btn-emerald-ink: #a7f3d0;
+      --btn-danger-bg: rgba(248, 113, 113, 0.15);
+      --btn-danger-border: rgba(248, 113, 113, 0.45);
+      --btn-danger-ink: #fecaca;
+      --shield-bg: rgba(56, 189, 248, 0.14);
+      --shield-border: rgba(56, 189, 248, 0.45);
+      --shield-ink: #bae6fd;
+    }
+
+    [data-theme="manila"] {
+      color-scheme: light;
+      --bg: #f5efe4;
+      --bg-elev: #fffdf7;
+      --bg-panel: #ede4d3;
+      --bg-hover: #e5dac5;
+      --border: #dfd2bc;
+      --border-strong: #c6b69a;
+      --text: #1c1712;
+      --text-dim: #3d3328;
+      --text-muted: #6e6153;
+      --accent: #b45309;
+      --accent-soft: rgba(180, 83, 9, 0.12);
+      --accent-contrast: #fffdf7;
+      --t0: #6d4ec7;
+      --t1: #1d6f8a;
+      --t2: #157a55;
+      --t3: #b45309;
+      --t4: #4f5fc7;
+      --danger: #b53d38;
+      --warn: #b45309;
+      --tier-idle: #8b7b66;
+      --cluster-fill: rgba(180, 83, 9, 0.06);
+      --cluster-stroke: rgba(180, 83, 9, 0.24);
+      --edge-default: #8f7e69;
+      --edge-dim: rgba(143, 126, 105, 0.24);
+      --node-bg: #fffdf7;
+      --btn-accent-bg: rgba(180, 83, 9, 0.13);
+      --btn-accent-border: rgba(180, 83, 9, 0.45);
+      --btn-accent-ink: #853b05;
+      --btn-emerald-bg: rgba(21, 122, 85, 0.13);
+      --btn-emerald-border: rgba(21, 122, 85, 0.42);
+      --btn-emerald-ink: #0f563c;
+      --btn-danger-bg: rgba(181, 61, 56, 0.12);
+      --btn-danger-border: rgba(181, 61, 56, 0.42);
+      --btn-danger-ink: #8f2622;
+      --shield-bg: rgba(180, 83, 9, 0.12);
+      --shield-border: rgba(180, 83, 9, 0.42);
+      --shield-ink: #853b05;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.45;
+      overflow: hidden;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      width: 100%;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 12px;
+      background: var(--bg-elev);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .shield-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--shield-bg);
+      border: 1px solid var(--shield-border);
+      color: var(--shield-ink);
+      white-space: nowrap;
+    }
+
+    .stat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-dim);
+      white-space: nowrap;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      background: var(--bg-panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-accent {
+      background: var(--btn-accent-bg);
+      border-color: var(--btn-accent-border);
+      color: var(--btn-accent-ink);
+      font-weight: 600;
+    }
+    .btn-emerald {
+      background: var(--btn-emerald-bg);
+      border-color: var(--btn-emerald-border);
+      color: var(--btn-emerald-ink);
+      font-weight: 600;
+    }
+    .btn-danger {
+      background: var(--btn-danger-bg);
+      border-color: var(--btn-danger-border);
+      color: var(--btn-danger-ink);
+      font-weight: 600;
+    }
+    .btn-xs { padding: 2px 6px; font-size: 10.5px; }
+    .btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .input, .select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .input:focus, .select:focus { border-color: var(--accent); }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 4px; }
+    .legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+    .view-panel {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .view-panel.active { display: flex; }
+
+    /* Canvas View */
+    .canvas-layout {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+    }
+
+    .svg-stage {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+      background: var(--bg);
+      overflow: hidden;
+      cursor: grab;
+      user-select: none;
+    }
+    .svg-stage.dragging { cursor: grabbing; }
+
+    .svg-stage svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .zoom-controls {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      display: flex;
+      gap: 4px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 3px;
+      z-index: 5;
+    }
+
+    .stage-note {
+      position: absolute;
+      top: 8px;
+      left: 10px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    .inspector {
+      width: 280px;
+      flex-shrink: 0;
+      background: var(--bg-elev);
+      border-left: 1px solid var(--border);
+      padding: 10px 12px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    @media (max-width: 720px) {
+      .canvas-layout { flex-direction: column; }
+      .inspector {
+        width: 100%;
+        height: 220px;
+        border-left: none;
+        border-top: 1px solid var(--border);
+      }
+    }
+
+    .insp-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .insp-path {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      word-break: break-all;
+    }
+
+    .badge-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .badge-T0 { color: var(--t0); border-color: var(--t0); }
+    .badge-T1 { color: var(--t1); border-color: var(--t1); }
+    .badge-T2 { color: var(--t2); border-color: var(--t2); background: var(--btn-emerald-bg); }
+    .badge-T3 { color: var(--t3); border-color: var(--t3); }
+    .badge-T4 { color: var(--t4); border-color: var(--t4); }
+
+    .insp-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .insp-section-title {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .neighbor-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .neighbor-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--text);
+      font-size: 11px;
+      cursor: pointer;
+      max-width: 100%;
+    }
+    .neighbor-pill:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .neighbor-rel {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--text-muted);
+    }
+
+    /* Matrix View */
+    .matrix-layout {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .card-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      font-weight: 600;
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+    th {
+      text-align: left;
+      padding: 6px 8px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      user-select: none;
+    }
+    th.sortable { cursor: pointer; }
+    th.sortable:hover { color: var(--text); }
+    td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-dim);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: var(--bg-hover); }
+    .td-title { color: var(--text); font-weight: 500; }
+    .td-num { font-family: var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; }
+    .th-num { text-align: right; }
+
+    .empty-state {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+
+    .graph-node { cursor: pointer; transition: opacity 0.14s ease; }
+    .graph-node.dimmed { opacity: 0.24; }
+    .graph-edge { transition: opacity 0.14s ease; }
+    .graph-edge.dimmed { opacity: 0.16; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="header">
+      <div class="header-left">
+        <span class="shield-badge" id="sandbox-badge">🛡️ Sandboxed Iframe · connect-src 'none'</span>
+        <span class="stat-pill" id="stat-nodes">0 nodes</span>
+        <span class="stat-pill" id="stat-edges">0 edges</span>
+        <span class="stat-pill" id="stat-mounted">0 mounted</span>
+      </div>
+      <div class="header-right">
+        <button class="btn btn-xs" id="btn-refresh" title="Reload guardrail-filtered graph">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <button class="btn btn-xs active" id="flt-all">All</button>
+        <button class="btn btn-xs" id="flt-mounted">Mounted Only</button>
+        <select class="select" id="flt-kind" aria-label="Filter by entity kind">
+          <option value="all">All Kinds</option>
+        </select>
+        <input class="input" id="flt-search" type="search" placeholder="Filter nodes, paths, tags…" style="width:170px;" />
+      </div>
+      <div class="legend" aria-label="KV tier legend">
+        <span class="legend-item"><span class="legend-dot" style="background:var(--t0);"></span>T0</span>
+        <span class="legend-item"><span class="legend-dot" style="background:var(--t1);"></span>T1</span>
+        <span class="legend-item"><span class="legend-dot" style="background:var(--t2);"></span>T2</span>
+        <span class="legend-item"><span class="legend-dot" style="background:var(--t3);"></span>T3</span>
+        <span class="legend-item"><span class="legend-dot" style="background:var(--t4);"></span>T4</span>
+        <span class="legend-item"><span class="legend-dot" style="background:var(--tier-idle);"></span>Idle</span>
+      </div>
+    </div>
+
+    <!-- Tab 1: Graph Canvas -->
+    <div class="view-panel active" id="panel-canvas">
+      <div class="canvas-layout">
+        <div class="svg-stage" id="svg-stage">
+          <div class="stage-note" id="stage-note">Connecting to Studio host…</div>
+          <svg id="graph-svg" viewBox="0 0 960 620" role="img" aria-label="Workspace Knowledge Graph"></svg>
+          <div class="zoom-controls">
+            <button class="btn btn-xs" id="btn-zoom-in" title="Zoom in">＋</button>
+            <button class="btn btn-xs" id="btn-zoom-out" title="Zoom out">－</button>
+            <button class="btn btn-xs" id="btn-zoom-fit" title="Fit graph to view">Fit</button>
+          </div>
+        </div>
+        <aside class="inspector" id="node-inspector">
+          <div class="empty-state">Select any node on the canvas to inspect its KV tier, 1-hop neighbors, and quick mount actions.</div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Tab 2: Edges & Hubs Matrix -->
+    <div class="view-panel" id="panel-matrix">
+      <div class="matrix-layout">
+        <div class="card">
+          <div class="card-hdr">
+            <span>🔗 Top Connected Hubs</span>
+            <span class="stat-pill" id="matrix-hub-count">0 nodes</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="title">Node</th>
+                  <th class="sortable" data-sort="kind">Kind</th>
+                  <th class="sortable" data-sort="tier">KV Tier</th>
+                  <th class="sortable th-num" data-sort="degree">Deg</th>
+                  <th class="sortable th-num" data-sort="inDeg">In</th>
+                  <th class="sortable th-num" data-sort="outDeg">Out</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="hubs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-hdr">
+            <span>→ Typed Graph Edges</span>
+            <div class="toolbar-group" id="edge-rel-filters"></div>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Source</th>
+                  <th>Relation</th>
+                  <th>Target</th>
+                  <th class="th-num">Order</th>
+                </tr>
+              </thead>
+              <tbody id="edges-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "manila"]);
+      let hostPort = null;
+      let rpcSeq = 1;
+      const pendingRpc = new Map();
+
+      let activeTab = "canvas";
+      let studioState = null;
+      let rawGraph = { entities: {}, edges: [] };
+      let fallbackFiles = [];
+      let usingFileFallback = false;
+
+      let filterMountedOnly = false;
+      let filterKind = "all";
+      let filterSearch = "";
+      let filterEdgeRel = "all";
+      let selectedNodeId = null;
+
+      let hubSortKey = "degree";
+      let hubSortAsc = false;
+
+      // SVG pan/zoom viewBox state
+      let viewBox = { x: 0, y: 0, w: 960, h: 620 };
+      let baseBounds = { x: 0, y: 0, w: 960, h: 620 };
+      let dragState = null;
+
+      const $ = (id) => document.getElementById(id);
+
+      function esc(s) {
+        return String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function applyTheme(theme) {
+        const t = VALID_THEMES.has(theme) ? theme : "sage-light";
+        document.documentElement.dataset.theme = t;
+      }
+
+      function setActiveTab(tabId) {
+        activeTab = tabId === "matrix" ? "matrix" : "canvas";
+        $("panel-canvas").classList.toggle("active", activeTab === "canvas");
+        $("panel-matrix").classList.toggle("active", activeTab === "matrix");
+        $("btn-tab-canvas")?.classList.toggle("active", activeTab === "canvas");
+        $("btn-tab-matrix")?.classList.toggle("active", activeTab === "matrix");
+      }
+
+      function rpc(method, params = {}) {
+        return new Promise((resolve, reject) => {
+          if (!hostPort) {
+            reject(new Error("Host MessageChannel not connected"));
+            return;
+          }
+          const id = `rpc_${rpcSeq++}`;
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error(`RPC '${method}' timed out`));
+          }, 12000);
+          pendingRpc.set(id, { resolve, reject, timer });
+          hostPort.postMessage({ type: "rpc_request", id, method, params });
+        });
+      }
+
+      function tierColorVar(tier) {
+        if (tier === "T0") return "var(--t0)";
+        if (tier === "T1") return "var(--t1)";
+        if (tier === "T2") return "var(--t2)";
+        if (tier === "T3") return "var(--t3)";
+        if (tier === "T4") return "var(--t4)";
+        return "var(--tier-idle)";
+      }
+
+      function extractPath(ent) {
+        const uri = String(ent?.uri || "");
+        if (uri.startsWith("file://")) return uri.slice(7);
+        if (ent?.meta && typeof ent.meta.path === "string") return ent.meta.path;
+        return null;
+      }
+
+      function buildBrickIndex() {
+        const byId = new Map();
+        const byPath = new Map();
+        const active = Array.isArray(studioState?.activeBricks) ? studioState.activeBricks : [];
+        const vault = Array.isArray(studioState?.vaultBricks) ? studioState.vaultBricks : [];
+        for (const v of vault) {
+          byId.set(v.id, { ...v, tier: "T4", mounted: false });
+          if (v.file) byPath.set(v.file, { ...v, tier: "T4", mounted: false });
+        }
+        for (const b of active) {
+          byId.set(b.id, { ...b, mounted: true });
+          if (b.file) byPath.set(b.file, { ...b, mounted: true });
+        }
+        return { byId, byPath };
+      }
+
+      function getNormalizedGraph() {
+        const { byId, byPath } = buildBrickIndex();
+        const entitiesMap = rawGraph?.entities && typeof rawGraph.entities === "object" ? rawGraph.entities : {};
+        const entList = Object.values(entitiesMap);
+        const nodes = [];
+        const nodeMap = new Map();
+
+        if (entList.length > 0) {
+          usingFileFallback = false;
+          for (const ent of entList) {
+            if (ent.id === "manuscript_root" || String(ent.id || "").startsWith("folder:") || ent.meta?.synthetic) {
+              continue;
+            }
+            const path = extractPath(ent);
+            const brick = byId.get(ent.id) || (path ? byPath.get(path) : null) || null;
+            const tier = brick ? String(brick.tier || "T1") : "";
+            const estTok =
+              brick?.tokens ||
+              ent?.meta?.est_tokens ||
+              (typeof ent?.meta?.word_count === "number" ? Math.max(64, Math.round(ent.meta.word_count * 1.35)) : null) ||
+              (typeof ent?.content === "string" ? Math.max(64, Math.round(ent.content.length / 3.8)) : 0);
+            const node = {
+              id: String(ent.id),
+              title: String(ent.title || ent.id),
+              kind: String(ent.kind || "file"),
+              uri: String(ent.uri || ""),
+              path,
+              tags: Array.isArray(ent.tags) ? ent.tags.map(String) : [],
+              tier,
+              mounted: Boolean(brick?.mounted),
+              brickId: brick?.id || null,
+              tokens: estTok,
+              inEdges: [],
+              outEdges: [],
+              inDeg: 0,
+              outDeg: 0,
+              degree: 0,
+            };
+            nodes.push(node);
+            nodeMap.set(node.id, node);
+          }
+        } else {
+          usingFileFallback = true;
+          for (const f of fallbackFiles.slice(0, 60)) {
+            const path = String(f.path || "");
+            const brick = byPath.get(path) || null;
+            const id = `file:${path}`;
+            const node = {
+              id,
+              title: String(f.name || path),
+              kind: "file",
+              uri: `file://${path}`,
+              path,
+              tags: f.mode ? [String(f.mode)] : [],
+              tier: brick ? String(brick.tier || "T1") : "",
+              mounted: Boolean(brick?.mounted),
+              brickId: brick?.id || null,
+              tokens: brick?.tokens || f.est_tokens || 0,
+              inEdges: [],
+              outEdges: [],
+              inDeg: 0,
+              outDeg: 0,
+              degree: 0,
+            };
+            nodes.push(node);
+            nodeMap.set(node.id, node);
+          }
+        }
+
+        const edges = [];
+        const rawEdges = Array.isArray(rawGraph?.edges) ? rawGraph.edges : [];
+        for (const e of rawEdges) {
+          const from = String(e.from || "");
+          const to = String(e.to || "");
+          if (!nodeMap.has(from) || !nodeMap.has(to)) continue;
+          const rel = String(e.rel || "links");
+          const edgeObj = { from, to, rel, order: e.order ?? null };
+          edges.push(edgeObj);
+          const nf = nodeMap.get(from);
+          const nt = nodeMap.get(to);
+          nf.outEdges.push(edgeObj);
+          nf.outDeg += 1;
+          nf.degree += 1;
+          nt.inEdges.push(edgeObj);
+          nt.inDeg += 1;
+          nt.degree += 1;
+        }
+
+        // Deterministic sort
+        nodes.sort((a, b) => a.id.localeCompare(b.id));
+        return { nodes, nodeMap, edges };
+      }
+
+      function filterGraph(norm) {
+        const q = filterSearch.trim().toLowerCase();
+        const visibleNodes = norm.nodes.filter((n) => {
+          if (filterMountedOnly && !n.mounted) return false;
+          if (filterKind !== "all" && n.kind !== filterKind) return false;
+          if (q) {
+            const hay = `${n.id} ${n.title} ${n.path || ""} ${n.kind} ${n.tags.join(" ")}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+        const visSet = new Set(visibleNodes.map((n) => n.id));
+        const visibleEdges = norm.edges.filter((e) => visSet.has(e.from) && visSet.has(e.to));
+        return { visibleNodes, visibleEdges, visSet };
+      }
+
+      function clusterKeyFor(node) {
+        if (node.path && node.path.includes("/")) {
+          return node.path.split("/")[0] + "/";
+        }
+        return node.kind || "other";
+      }
+
+      function computeDeterministicLayout(visibleNodes) {
+        const clusters = new Map();
+        for (const n of visibleNodes) {
+          const ck = clusterKeyFor(n);
+          if (!clusters.has(ck)) clusters.set(ck, []);
+          clusters.get(ck).push(n);
+        }
+
+        const clusterEntries = Array.from(clusters.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+        const positions = new Map();
+        const clusterPlates = [];
+        const nClusters = clusterEntries.length;
+
+        if (nClusters === 0) {
+          return { positions, clusterPlates, bounds: { x: 0, y: 0, w: 960, h: 620 } };
+        }
+
+        // Deterministic cluster centers on concentric ring or single center
+        const centerX = 480;
+        const centerY = 310;
+        const outerR = nClusters === 1 ? 0 : Math.max(195, Math.min(340, 145 + nClusters * 26));
+
+        clusterEntries.forEach(([cname, cnodes], cIdx) => {
+          // Sort nodes within cluster deterministically by degree desc then id
+          const sorted = [...cnodes].sort((a, b) => (b.degree - a.degree) || a.id.localeCompare(b.id));
+          const angle = nClusters === 1 ? 0 : (-Math.PI / 2) + (2 * Math.PI * cIdx) / nClusters;
+          const cx = centerX + Math.cos(angle) * outerR;
+          const cy = centerY + Math.sin(angle) * outerR;
+
+          const count = sorted.length;
+          let maxLocalR = 46;
+          if (count === 1) {
+            positions.set(sorted[0].id, { x: cx, y: cy });
+          } else {
+            // Place highest-degree hub in center if count >= 5, else clean ring
+            const hasCenter = count >= 5;
+            const ringNodes = hasCenter ? sorted.slice(1) : sorted;
+            if (hasCenter) {
+              positions.set(sorted[0].id, { x: cx, y: cy });
+            }
+            const ringR = Math.max(58, Math.min(138, 36 + ringNodes.length * 10));
+            maxLocalR = ringR + 38;
+            ringNodes.forEach((node, idx) => {
+              const a = (-Math.PI / 2) + (2 * Math.PI * idx) / ringNodes.length;
+              positions.set(node.id, {
+                x: cx + Math.cos(a) * ringR,
+                y: cy + Math.sin(a) * ringR,
+              });
+            });
+          }
+
+          clusterPlates.push({ name: cname, cx, cy, r: maxLocalR, count });
+        });
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const p of clusterPlates) {
+          minX = Math.min(minX, p.cx - p.r - 36);
+          minY = Math.min(minY, p.cy - p.r - 36);
+          maxX = Math.max(maxX, p.cx + p.r + 36);
+          maxY = Math.max(maxY, p.cy + p.r + 36);
+        }
+        const pad = 24;
+        const w = Math.max(640, (maxX - minX) + pad * 2);
+        const h = Math.max(420, (maxY - minY) + pad * 2);
+        return {
+          positions,
+          clusterPlates,
+          bounds: { x: minX - pad, y: minY - pad, w, h },
+        };
+      }
+
+      function applyViewBox() {
+        const svg = $("graph-svg");
+        svg.setAttribute(
+          "viewBox",
+          `${viewBox.x.toFixed(1)} ${viewBox.y.toFixed(1)} ${viewBox.w.toFixed(1)} ${viewBox.h.toFixed(1)}`
+        );
+      }
+
+      function fitViewToBounds() {
+        viewBox = { ...baseBounds };
+        applyViewBox();
+      }
+
+      function zoomAt(factor) {
+        const cx = viewBox.x + viewBox.w / 2;
+        const cy = viewBox.y + viewBox.h / 2;
+        const nw = Math.max(180, Math.min(4800, viewBox.w * factor));
+        const nh = Math.max(120, Math.min(3200, viewBox.h * factor));
+        viewBox = { x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
+        applyViewBox();
+      }
+
+      function updateKindOptions(norm) {
+        const sel = $("flt-kind");
+        const prev = filterKind;
+        const kinds = Array.from(new Set(norm.nodes.map((n) => n.kind))).sort();
+        sel.innerHTML =
+          `<option value="all">All Kinds (${norm.nodes.length})</option>` +
+          kinds.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
+        if (prev === "all" || kinds.includes(prev)) {
+          sel.value = prev;
+        } else {
+          filterKind = "all";
+          sel.value = "all";
+        }
+      }
+
+      function renderCanvas(norm, filtered, { resetView = false } = {}) {
+        const { visibleNodes, visibleEdges } = filtered;
+        const svg = $("graph-svg");
+        const note = $("stage-note");
+
+        if (!visibleNodes.length) {
+          svg.innerHTML = "";
+          note.textContent = "No visible nodes match the current filter.";
+          return;
+        }
+
+        note.textContent = usingFileFallback
+          ? `Workspace files (${visibleNodes.length}) · guardrail-filtered`
+          : `${visibleNodes.length} entities · ${visibleEdges.length} edges · click any node for 1-hop neighborhood`;
+
+        const layout = computeDeterministicLayout(visibleNodes);
+        baseBounds = layout.bounds;
+        if (resetView) {
+          fitViewToBounds();
+        } else {
+          applyViewBox();
+        }
+
+        // Compute 1-hop neighbor set for selection highlighting
+        const neighborIds = new Set();
+        const activeEdgeIdx = new Set();
+        if (selectedNodeId && filtered.visSet.has(selectedNodeId)) {
+          neighborIds.add(selectedNodeId);
+          visibleEdges.forEach((e, idx) => {
+            if (e.from === selectedNodeId || e.to === selectedNodeId) {
+              neighborIds.add(e.from);
+              neighborIds.add(e.to);
+              activeEdgeIdx.add(idx);
+            }
+          });
+        }
+        const hasSelection = neighborIds.size > 0;
+
+        const defs = `
+          <defs>
+            <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--edge-default)" />
+            </marker>
+            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--accent)" />
+            </marker>
+          </defs>
+        `;
+
+        const clusterSvg = layout.clusterPlates
+          .map(
+            (c) => `
+            <g class="cluster-plate">
+              <circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${c.r.toFixed(1)}"
+                fill="var(--cluster-fill)" stroke="var(--cluster-stroke)" stroke-width="1" stroke-dasharray="4 3" />
+              <text x="${c.cx.toFixed(1)}" y="${(c.cy - c.r - 6).toFixed(1)}" text-anchor="middle"
+                fill="var(--text-muted)" font-size="10.5" font-family="var(--font-mono)" font-weight="600">${esc(c.name)} (${c.count})</text>
+            </g>
+          `
+          )
+          .join("");
+
+        const edgesSvg = visibleEdges
+          .map((e, idx) => {
+            const p1 = layout.positions.get(e.from);
+            const p2 = layout.positions.get(e.to);
+            if (!p1 || !p2) return "";
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            const rStart = 18;
+            const rEnd = 20;
+            const x1 = p1.x + (dx / dist) * rStart;
+            const y1 = p1.y + (dy / dist) * rStart;
+            const x2 = p2.x - (dx / dist) * rEnd;
+            const y2 = p2.y - (dy / dist) * rEnd;
+            const isHi = activeEdgeIdx.has(idx);
+            const dim = hasSelection && !isHi;
+            const stroke = isHi ? "var(--accent)" : "var(--edge-default)";
+            const marker = isHi ? "url(#arrow-accent)" : "url(#arrow-muted)";
+            const dash = e.rel === "imports" || e.rel === "depends_on" ? "4 2.5" : "";
+            const mx = (x1 + x2) / 2;
+            const my = (y1 + y2) / 2;
+            return `
+              <g class="graph-edge ${dim ? "dimmed" : ""}">
+                <line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"
+                  stroke="${stroke}" stroke-width="${isHi ? "2.1" : "1.25"}" ${dash ? `stroke-dasharray="${dash}"` : ""}
+                  marker-end="${marker}" />
+                ${
+                  isHi
+                    ? `<rect x="${(mx - 28).toFixed(1)}" y="${(my - 8).toFixed(1)}" width="56" height="14" rx="4"
+                         fill="var(--bg-elev)" stroke="var(--accent)" stroke-width="0.9" />
+                       <text x="${mx.toFixed(1)}" y="${(my + 2.5).toFixed(1)}" text-anchor="middle"
+                         fill="var(--accent)" font-size="8.5" font-family="var(--font-mono)" font-weight="600">${esc(e.rel)}</text>`
+                    : ""
+                }
+              </g>
+            `;
+          })
+          .join("");
+
+        const nodesSvg = visibleNodes
+          .map((n) => {
+            const p = layout.positions.get(n.id);
+            if (!p) return "";
+            const isSelected = n.id === selectedNodeId;
+            const isNeighbor = neighborIds.has(n.id);
+            const dim = hasSelection && !isNeighbor;
+            const color = tierColorVar(n.tier);
+            const r = Math.min(20, 13 + Math.min(n.degree, 6) * 1.1);
+            const shortLabel = n.title.length > 20 ? `${n.title.slice(0, 9)}…${n.title.slice(-9)}` : n.title;
+            return `
+              <g class="graph-node ${dim ? "dimmed" : ""}" data-node-id="${esc(n.id)}" transform="translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})">
+                ${
+                  isSelected
+                    ? `<circle r="${(r + 6).toFixed(1)}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="3 2" />`
+                    : ""
+                }
+                <circle r="${r.toFixed(1)}" fill="var(--node-bg)" stroke="${color}" stroke-width="${n.mounted || isSelected ? "2.8" : "1.8"}" />
+                <circle r="${(r * 0.42).toFixed(1)}" fill="${color}" />
+                ${
+                  n.tier
+                    ? `<text x="0" y="${(-r - 4).toFixed(1)}" text-anchor="middle" fill="${color}"
+                         font-size="8.5" font-family="var(--font-mono)" font-weight="700">${esc(n.tier)}</text>`
+                    : ""
+                }
+                <text x="0" y="${(r + 13).toFixed(1)}" text-anchor="middle" fill="var(--text)"
+                  font-size="10.5" font-family="var(--font-sans)" font-weight="${isSelected ? "700" : "500"}">${esc(shortLabel)}</text>
+              </g>
+            `;
+          })
+          .join("");
+
+        svg.innerHTML = `${defs}<g id="graph-world">${clusterSvg}${edgesSvg}${nodesSvg}</g>`;
+
+        svg.querySelectorAll(".graph-node").forEach((g) => {
+          g.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            selectedNodeId = g.dataset.nodeId;
+            renderAll();
+          });
+        });
+      }
+
+      function renderInspector(norm) {
+        const host = $("node-inspector");
+        const node = selectedNodeId ? norm.nodeMap.get(selectedNodeId) : null;
+        if (!node) {
+          host.innerHTML = `<div class="empty-state">Click any node in the Knowledge Graph to inspect its KV residency, 1-hop neighbors, and quick actions.</div>`;
+          return;
+        }
+
+        const tierBadge = node.tier
+          ? `<span class="badge badge-${esc(node.tier)}">${esc(node.tier)}${node.mounted ? " · VRAM" : " · Vault"}</span>`
+          : `<span class="badge">Unmounted</span>`;
+
+        const canMountFile = Boolean(node.path);
+        const canEvict = Boolean(node.mounted && node.brickId && node.tier !== "T0");
+
+        const outPills = node.outEdges.length
+          ? node.outEdges
+              .map((e) => {
+                const target = norm.nodeMap.get(e.to);
+                const lbl = target ? target.title : e.to;
+                return `<button class="neighbor-pill" data-jump-node="${esc(e.to)}" title="${esc(e.to)}"><span>→</span><span class="neighbor-rel">${esc(e.rel)}</span><span>${esc(lbl)}</span></button>`;
+              })
+              .join("")
+          : `<span style="color:var(--text-muted);font-size:11px;">None</span>`;
+
+        const inPills = node.inEdges.length
+          ? node.inEdges
+              .map((e) => {
+                const src = norm.nodeMap.get(e.from);
+                const lbl = src ? src.title : e.from;
+                return `<button class="neighbor-pill" data-jump-node="${esc(e.from)}" title="${esc(e.from)}"><span>←</span><span class="neighbor-rel">${esc(e.rel)}</span><span>${esc(lbl)}</span></button>`;
+              })
+              .join("")
+          : `<span style="color:var(--text-muted);font-size:11px;">None</span>`;
+
+        host.innerHTML = `
+          <div>
+            <div class="insp-title">${esc(node.title)}</div>
+            <div class="insp-path">${esc(node.path || node.uri || node.id)}</div>
+          </div>
+
+          <div class="badge-row">
+            ${tierBadge}
+            <span class="badge">${esc(node.kind)}</span>
+            ${node.tokens ? `<span class="badge">${esc(node.tokens.toLocaleString())} tok</span>` : ""}
+            <span class="badge">in ${node.inDeg} · out ${node.outDeg}</span>
+          </div>
+
+          ${
+            node.tags.length
+              ? `<div class="badge-row">${node.tags.map((t) => `<span class="badge">#${esc(t)}</span>`).join("")}</div>`
+              : ""
+          }
+
+          <div class="insp-actions">
+            ${canMountFile ? `<button class="btn btn-xs btn-accent" id="insp-mount-t1">⚡ Mount to GPU KV</button>` : ""}
+            ${canMountFile ? `<button class="btn btn-xs btn-emerald" id="insp-mount-t2">🔥 Hot T2</button>` : ""}
+            ${canEvict ? `<button class="btn btn-xs btn-danger" id="insp-evict">✕ Evict</button>` : ""}
+            ${canMountFile ? `<button class="btn btn-xs" id="insp-open-ide">✎ Open in Code IDE</button>` : ""}
+          </div>
+
+          <div>
+            <div class="insp-section-title">Outgoing Neighbors (${node.outEdges.length})</div>
+            <div class="neighbor-list">${outPills}</div>
+          </div>
+
+          <div>
+            <div class="insp-section-title">Incoming Neighbors (${node.inEdges.length})</div>
+            <div class="neighbor-list">${inPills}</div>
+          </div>
+        `;
+
+        host.querySelectorAll("[data-jump-node]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            selectedNodeId = btn.dataset.jumpNode;
+            renderAll();
+          });
+        });
+
+        host.querySelector("#insp-mount-t1")?.addEventListener("click", async () => {
+          try {
+            await rpc("kv.mountFile", { path: node.path, tier: "T1" });
+            await rpc("ui.toast", { message: `Mounted ${node.path} (T1) from Knowledge Graph` });
+            await refreshGraph();
+          } catch (err) {
+            await rpc("ui.toast", { message: `Mount failed: ${err.message}` }).catch(() => {});
+          }
+        });
+
+        host.querySelector("#insp-mount-t2")?.addEventListener("click", async () => {
+          try {
+            await rpc("kv.mountFile", { path: node.path, tier: "T2" });
+            await rpc("ui.toast", { message: `Promoted ${node.path} to Hot T2` });
+            await refreshGraph();
+          } catch (err) {
+            await rpc("ui.toast", { message: `Promote failed: ${err.message}` }).catch(() => {});
+          }
+        });
+
+        host.querySelector("#insp-evict")?.addEventListener("click", async () => {
+          try {
+            await rpc("kv.evict", { brickId: node.brickId });
+            await rpc("ui.toast", { message: `Evicted ${node.title} to T4 Vault` });
+            await refreshGraph();
+          } catch (err) {
+            await rpc("ui.toast", { message: `Evict failed: ${err.message}` }).catch(() => {});
+          }
+        });
+
+        host.querySelector("#insp-open-ide")?.addEventListener("click", async () => {
+          try {
+            await rpc("ui.openFile", { path: node.path, switchToIde: true });
+          } catch (err) {
+            await rpc("ui.toast", { message: `Open failed: ${err.message}` }).catch(() => {});
+          }
+        });
+      }
+
+      function renderMatrix(norm, filtered) {
+        const hubs = [...filtered.visibleNodes].sort((a, b) => {
+          let cmp = 0;
+          if (hubSortKey === "title") cmp = a.title.localeCompare(b.title);
+          else if (hubSortKey === "kind") cmp = a.kind.localeCompare(b.kind);
+          else if (hubSortKey === "tier") cmp = (a.tier || "ZZ").localeCompare(b.tier || "ZZ");
+          else if (hubSortKey === "inDeg") cmp = a.inDeg - b.inDeg;
+          else if (hubSortKey === "outDeg") cmp = a.outDeg - b.outDeg;
+          else cmp = a.degree - b.degree;
+          if (cmp === 0) cmp = a.id.localeCompare(b.id);
+          return hubSortAsc ? cmp : -cmp;
+        });
+
+        $("matrix-hub-count").textContent = `${hubs.length} nodes`;
+        const hubsBody = $("hubs-tbody");
+        if (!hubs.length) {
+          hubsBody.innerHTML = `<tr><td colspan="7" class="empty-state">No nodes match current filter.</td></tr>`;
+        } else {
+          hubsBody.innerHTML = hubs
+            .map((n) => {
+              const tierHtml = n.tier
+                ? `<span class="badge badge-${esc(n.tier)}">${esc(n.tier)}</span>`
+                : `<span class="badge">Idle</span>`;
+              const actionBtn = n.mounted && n.brickId && n.tier !== "T0"
+                ? `<button class="btn btn-xs btn-danger" data-mx-evict="${esc(n.brickId)}">Evict</button>`
+                : n.path
+                  ? `<button class="btn btn-xs btn-accent" data-mx-mount="${esc(n.path)}">Mount</button>`
+                  : "";
+              return `
+                <tr>
+                  <td class="td-title" title="${esc(n.path || n.id)}">${esc(n.title)}</td>
+                  <td><span class="badge">${esc(n.kind)}</span></td>
+                  <td>${tierHtml}</td>
+                  <td class="td-num"><strong>${n.degree}</strong></td>
+                  <td class="td-num">${n.inDeg}</td>
+                  <td class="td-num">${n.outDeg}</td>
+                  <td>
+                    <span style="display:inline-flex;gap:4px;">
+                      <button class="btn btn-xs" data-mx-focus="${esc(n.id)}">Focus in Canvas</button>
+                      ${actionBtn}
+                    </span>
+                  </td>
+                </tr>
+              `;
+            })
+            .join("");
+
+          hubsBody.querySelectorAll("[data-mx-focus]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              selectedNodeId = btn.dataset.mxFocus;
+              setActiveTab("canvas");
+              renderAll({ resetView: true });
+            });
+          });
+          hubsBody.querySelectorAll("[data-mx-mount]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const path = btn.dataset.mxMount;
+              try {
+                await rpc("kv.mountFile", { path, tier: "T1" });
+                await rpc("ui.toast", { message: `Mounted ${path} (T1)` });
+                await refreshGraph();
+              } catch (err) {
+                await rpc("ui.toast", { message: `Mount failed: ${err.message}` }).catch(() => {});
+              }
+            });
+          });
+          hubsBody.querySelectorAll("[data-mx-evict]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const brickId = btn.dataset.mxEvict;
+              try {
+                await rpc("kv.evict", { brickId });
+                await rpc("ui.toast", { message: `Evicted ${brickId}` });
+                await refreshGraph();
+              } catch (err) {
+                await rpc("ui.toast", { message: `Evict failed: ${err.message}` }).catch(() => {});
+              }
+            });
+          });
+        }
+
+        // Typed edge list & relation filter chips
+        const relCounts = new Map();
+        for (const e of filtered.visibleEdges) {
+          relCounts.set(e.rel, (relCounts.get(e.rel) || 0) + 1);
+        }
+        const rels = Array.from(relCounts.keys()).sort();
+        if (filterEdgeRel !== "all" && !relCounts.has(filterEdgeRel)) {
+          filterEdgeRel = "all";
+        }
+        const relHost = $("edge-rel-filters");
+        relHost.innerHTML =
+          `<button class="btn btn-xs ${filterEdgeRel === "all" ? "active" : ""}" data-edge-rel="all">All (${filtered.visibleEdges.length})</button>` +
+          rels
+            .map(
+              (r) =>
+                `<button class="btn btn-xs ${filterEdgeRel === r ? "active" : ""}" data-edge-rel="${esc(r)}">${esc(r)} (${relCounts.get(r)})</button>`
+            )
+            .join("");
+        relHost.querySelectorAll("[data-edge-rel]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            filterEdgeRel = btn.dataset.edgeRel;
+            renderMatrix(norm, filtered);
+          });
+        });
+
+        const shownEdges = filtered.visibleEdges.filter((e) => filterEdgeRel === "all" || e.rel === filterEdgeRel);
+        const edgesBody = $("edges-tbody");
+        if (!shownEdges.length) {
+          edgesBody.innerHTML = `<tr><td colspan="4" class="empty-state">No edges match the selected relation filter.</td></tr>`;
+        } else {
+          edgesBody.innerHTML = shownEdges
+            .map((e) => {
+              const sNode = norm.nodeMap.get(e.from);
+              const tNode = norm.nodeMap.get(e.to);
+              return `
+                <tr>
+                  <td><button class="neighbor-pill" data-edge-jump="${esc(e.from)}">${esc(sNode ? sNode.title : e.from)}</button></td>
+                  <td><span class="badge">${esc(e.rel)}</span></td>
+                  <td><button class="neighbor-pill" data-edge-jump="${esc(e.to)}">${esc(tNode ? tNode.title : e.to)}</button></td>
+                  <td class="td-num">${e.order !== null && e.order !== undefined ? esc(e.order) : "—"}</td>
+                </tr>
+              `;
+            })
+            .join("");
+          edgesBody.querySelectorAll("[data-edge-jump]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              selectedNodeId = btn.dataset.edgeJump;
+              setActiveTab("canvas");
+              renderAll({ resetView: true });
+            });
+          });
+        }
+      }
+
+      function renderAll({ resetView = false } = {}) {
+        const norm = getNormalizedGraph();
+        updateKindOptions(norm);
+        const filtered = filterGraph(norm);
+
+        const mountedCount = norm.nodes.filter((n) => n.mounted).length;
+        $("stat-nodes").textContent = `${filtered.visibleNodes.length}/${norm.nodes.length} nodes`;
+        $("stat-edges").textContent = `${filtered.visibleEdges.length} edges`;
+        $("stat-mounted").textContent = `${mountedCount} mounted`;
+
+        renderCanvas(norm, filtered, { resetView });
+        renderInspector(norm);
+        renderMatrix(norm, filtered);
+      }
+
+      async function refreshGraph({ resetView = false } = {}) {
+        try {
+          const g = await rpc("graph.get");
+          rawGraph = g && typeof g === "object" ? g : { entities: {}, edges: [] };
+          if (!rawGraph.entities || Object.keys(rawGraph.entities).length === 0) {
+            const fl = await rpc("files.list", { prefix: "" }).catch(() => ({ files: [] }));
+            fallbackFiles = Array.isArray(fl?.files) ? fl.files : [];
+          }
+          renderAll({ resetView });
+        } catch (err) {
+          $("stage-note").textContent = `Graph load error: ${err.message}`;
+        }
+      }
+
+      async function registerGraphWebMCPTools() {
+        await rpc("webmcp.registerTool", {
+          tool: {
+            name: "graph.focus_node",
+            description: "Focus a Knowledge Graph node by entity ID or file path and highlight its 1-hop neighbors.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                node_id_or_path: { type: "string", description: "Entity ID, workspace path, or title substring" },
+              },
+              required: ["node_id_or_path"],
+            },
+            risk: "read_ui",
+          },
+        });
+        await rpc("webmcp.registerTool", {
+          tool: {
+            name: "graph.filter_kind",
+            description: "Filter the Knowledge Graph canvas and hub matrix by entity kind (or 'all').",
+            inputSchema: {
+              type: "object",
+              properties: {
+                kind: { type: "string", description: "Entity kind (e.g. file, chapter, scene, character, all)" },
+              },
+              required: ["kind"],
+            },
+            risk: "read_ui",
+          },
+        });
+      }
+
+      async function handleWebMCPInvoke(name, args) {
+        const norm = getNormalizedGraph();
+        if (name === "graph.focus_node") {
+          const q = String(args?.node_id_or_path || "").trim().toLowerCase();
+          if (!q) throw new Error("node_id_or_path is required");
+          const match =
+            norm.nodes.find((n) => n.id.toLowerCase() === q) ||
+            norm.nodes.find((n) => (n.path || "").toLowerCase() === q) ||
+            norm.nodes.find((n) => n.uri.toLowerCase() === q) ||
+            norm.nodes.find((n) => n.title.toLowerCase().includes(q) || (n.path || "").toLowerCase().includes(q));
+          if (!match) {
+            return { ok: false, error: `No visible node matching '${args?.node_id_or_path}'` };
+          }
+          selectedNodeId = match.id;
+          filterKind = "all";
+          filterMountedOnly = false;
+          filterSearch = "";
+          $("flt-search").value = "";
+          $("flt-all").classList.add("active");
+          $("flt-mounted").classList.remove("active");
+          setActiveTab("canvas");
+          renderAll({ resetView: true });
+          return {
+            ok: true,
+            node_id: match.id,
+            title: match.title,
+            path: match.path,
+            tier: match.tier || null,
+            neighbor_count: match.degree,
+          };
+        }
+        if (name === "graph.filter_kind") {
+          const kind = String(args?.kind || "all").trim() || "all";
+          filterKind = kind;
+          renderAll({ resetView: true });
+          const filtered = filterGraph(getNormalizedGraph());
+          return { ok: true, kind: filterKind, visible_nodes: filtered.visibleNodes.length };
+        }
+        throw new Error(`Unsupported graph tool: ${name}`);
+      }
+
+      function wirePort(port) {
+        hostPort = port;
+        port.onmessage = async (ev) => {
+          const msg = ev.data || {};
+          if (msg.type === "rpc_response" && msg.id) {
+            const p = pendingRpc.get(msg.id);
+            if (p) {
+              clearTimeout(p.timer);
+              pendingRpc.delete(msg.id);
+              if (msg.ok) p.resolve(msg.result);
+              else p.reject(new Error(msg.error || "RPC failed"));
+            }
+            return;
+          }
+          if (msg.type === "theme_changed") {
+            applyTheme(msg.theme);
+            return;
+          }
+          if (msg.type === "tab_changed") {
+            setActiveTab(msg.tabId);
+            return;
+          }
+          if (msg.type === "state_changed") {
+            studioState = msg.state || studioState;
+            renderAll({ resetView: false });
+            return;
+          }
+          if (msg.type === "webmcp_invoke") {
+            try {
+              const result = await handleWebMCPInvoke(msg.name, msg.arguments || {});
+              port.postMessage({ type: "webmcp_result", reqId: msg.reqId, ok: true, result });
+            } catch (err) {
+              port.postMessage({ type: "webmcp_result", reqId: msg.reqId, ok: false, error: String(err?.message || err) });
+            }
+          }
+        };
+        port.start();
+      }
+
+      // Wire UI controls
+      $("btn-tab-canvas")?.addEventListener("click", () => setActiveTab("canvas"));
+      $("btn-tab-matrix")?.addEventListener("click", () => setActiveTab("matrix"));
+      $("btn-refresh").addEventListener("click", () => refreshGraph({ resetView: true }));
+
+      $("flt-all").addEventListener("click", () => {
+        filterMountedOnly = false;
+        $("flt-all").classList.add("active");
+        $("flt-mounted").classList.remove("active");
+        renderAll({ resetView: true });
+      });
+      $("flt-mounted").addEventListener("click", () => {
+        filterMountedOnly = true;
+        $("flt-mounted").classList.add("active");
+        $("flt-all").classList.remove("active");
+        renderAll({ resetView: true });
+      });
+      $("flt-kind").addEventListener("change", (ev) => {
+        filterKind = ev.target.value || "all";
+        renderAll({ resetView: true });
+      });
+      $("flt-search").addEventListener("input", (ev) => {
+        filterSearch = ev.target.value || "";
+        renderAll({ resetView: false });
+      });
+
+      $("btn-zoom-in").addEventListener("click", () => zoomAt(0.8));
+      $("btn-zoom-out").addEventListener("click", () => zoomAt(1.25));
+      $("btn-zoom-fit").addEventListener("click", () => fitViewToBounds());
+
+      // Pan & wheel zoom on SVG stage
+      const stage = $("svg-stage");
+      stage.addEventListener("wheel", (ev) => {
+        ev.preventDefault();
+        zoomAt(ev.deltaY > 0 ? 1.12 : 0.89);
+      }, { passive: false });
+
+      stage.addEventListener("mousedown", (ev) => {
+        if (ev.target.closest(".graph-node") || ev.target.closest(".zoom-controls")) return;
+        dragState = { startX: ev.clientX, startY: ev.clientY, origX: viewBox.x, origY: viewBox.y, moved: false };
+        stage.classList.add("dragging");
+      });
+      window.addEventListener("mousemove", (ev) => {
+        if (!dragState) return;
+        const rect = stage.getBoundingClientRect();
+        const scaleX = viewBox.w / Math.max(1, rect.width);
+        const scaleY = viewBox.h / Math.max(1, rect.height);
+        const dx = ev.clientX - dragState.startX;
+        const dy = ev.clientY - dragState.startY;
+        if (Math.hypot(dx, dy) > 3) dragState.moved = true;
+        viewBox.x = dragState.origX - dx * scaleX;
+        viewBox.y = dragState.origY - dy * scaleY;
+        applyViewBox();
+      });
+      window.addEventListener("mouseup", () => {
+        if (!dragState) return;
+        const wasClick = !dragState.moved;
+        dragState = null;
+        stage.classList.remove("dragging");
+        if (wasClick && selectedNodeId) {
+          selectedNodeId = null;
+          renderAll({ resetView: false });
+        }
+      });
+
+      document.querySelectorAll("th.sortable").forEach((th) => {
+        th.addEventListener("click", () => {
+          const key = th.dataset.sort;
+          if (hubSortKey === key) hubSortAsc = !hubSortAsc;
+          else {
+            hubSortKey = key;
+            hubSortAsc = key === "title" || key === "kind";
+          }
+          const norm = getNormalizedGraph();
+          renderMatrix(norm, filterGraph(norm));
+        });
+      });
+
+      // Receive host handshake + MessageChannel port2
+      window.addEventListener("message", async (ev) => {
+        const msg = ev.data || {};
+        if (msg.type !== "kvlink:studio:init" || !ev.ports || !ev.ports[0]) return;
+        wirePort(ev.ports[0]);
+        applyTheme(msg.theme || "sage-light");
+        setActiveTab(msg.activeTabId || "canvas");
+        studioState = msg.state || null;
+        await refreshGraph({ resetView: true });
+        registerGraphWebMCPTools().catch(() => {});
+      });
+
+      setActiveTab("canvas");
+    })();
+  </script>
+</body>
+</html>

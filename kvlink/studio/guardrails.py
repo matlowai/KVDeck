@@ -30,8 +30,34 @@ import stat
 import threading
 import time
 import urllib.parse
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
+
+
+@dataclass(frozen=True)
+class CallerView:
+    """Immutable view-scoped security context for all kernel reads, graph queries, mounts, and prompts.
+
+    Principal is ALWAYS derived server-side (never self-declared over HTTP).
+    When `horizon_rank` is set (ordered-prefix cap), ONLY items with an explicit integer
+    rank <= `horizon_rank` are visible (strictly fail-closed for unpositioned items).
+    """
+
+    principal: str = "agent"            # "human" | "agent" (NEVER self-declared over HTTP!)
+    view_id: str = "agent"
+    horizon_rank: Optional[int] = None  # Ordered-prefix cap; None = unbounded
+    extra_deny_tags: tuple[str, ...] = ()
+    strip_summaries: bool = False       # True for blind / capped views so Brick-0 omits synopses
+
+
+DEFAULT_RANK_KEYS: tuple[str, ...] = (
+    "order_rank",
+    "revealed_at_rank",
+    "rank",
+    "sequence",
+    "chapter",
+)
 
 FILE_MODE_RANK: dict[str, int] = {
     "rw": 0,
@@ -64,6 +90,18 @@ RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
     "catalog",
 )
 
+# Sandboxed iframe skins (built-in or external) are additionally blocked from claiming `ui.*`
+# so they can never hijack host Code IDE / shell UI-piloting tools.
+IFRAME_RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
+    "ui",
+    "kv",
+    "studio",
+    "fs",
+    "kernel",
+    "guardrails",
+    "catalog",
+)
+
 # Only trusted built-in module skins (`trust_mode == "module"` & `source == "builtin"`)
 # may register UI-scoped KV visual tools; kernel core tools own `catalog.query` & `kv.apply_ids`.
 TRUSTED_BUILTIN_KV_UI_TOOLS: tuple[str, ...] = (
@@ -73,6 +111,9 @@ TRUSTED_BUILTIN_KV_UI_TOOLS: tuple[str, ...] = (
 MANDATORY_DENY_WEBMCP: tuple[str, ...] = (
     "studio.edit_guardrails",
     "studio.reveal_denied",
+    "studio.set_horizon",
+    "book.set_horizon",
+    "kv.set_horizon",
     "fs.delete_outside_workspace",
 )
 
@@ -102,6 +143,7 @@ DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
         "confirm": [
             "term.run_command",
             "ui.apply_edit",
+            "book.reorder_scenes",
             "kv.evict_pinned",
             "kv.switch_lens",
             "kv_switch_lens",
@@ -137,6 +179,10 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
         {"pattern": "migrations/**", "mode": "confirm_write", "reason": "Schema changes require approval"},
     ],
     "deny_tags": ["secret", "private", "spoiler_locked"],
+    "horizon_rank": None,
+    "locked_paths": [],
+    "rank_overrides": {},
+    "rank_keys": list(DEFAULT_RANK_KEYS),
     "lens_policy": {
         "agent_can_switch_lens": True,
         "locked_lenses": ["spoiler_free_beta"],
@@ -150,8 +196,14 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "ui.scroll_to_entity",
             "kv.highlight_pages",
             "catalog.query",
+            "book.open_scene",
+            "book.highlight_passage",
+            "book.toggle_corkboard",
             "book.focus_scene",
             "book.open_character_card",
+            "book.add_margin_comment",
+            "graph.focus_node",
+            "graph.filter_kind",
             "list_workspace_files",
             "read_workspace_file",
             "kv_mount_file",
@@ -159,6 +211,7 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
         ],
         "confirm": [
             "ui.apply_edit",
+            "book.reorder_scenes",
             "kv.evict_pinned",
             "kv.switch_lens",
             "kv_switch_lens",
@@ -427,6 +480,10 @@ class GuardrailsEngine:
             "default_file_mode",
             "rules",
             "deny_tags",
+            "horizon_rank",
+            "locked_paths",
+            "rank_overrides",
+            "rank_keys",
             "lens_policy",
             "webmcp_policy",
             "mcp_policy",
@@ -436,6 +493,53 @@ class GuardrailsEngine:
                     merged[key].update(raw[key])
                 else:
                     merged[key] = copy.deepcopy(raw[key])
+
+        # Sanitize human-only horizon_rank (Optional[int])
+        raw_h = merged.get("horizon_rank")
+        if raw_h is None or raw_h == "":
+            merged["horizon_rank"] = None
+        else:
+            try:
+                merged["horizon_rank"] = int(raw_h)
+            except (TypeError, ValueError):
+                merged["horizon_rank"] = None
+
+        # Sanitize human-only locked_paths (list of POSIX globs/paths)
+        raw_locked = merged.get("locked_paths")
+        if isinstance(raw_locked, list):
+            merged["locked_paths"] = [
+                str(p).strip().replace("\\", "/").lstrip("/")
+                for p in raw_locked
+                if str(p).strip()
+            ]
+        else:
+            merged["locked_paths"] = []
+
+        # Sanitize human-only rank_overrides (and optional entity_ranks alias)
+        clean_ranks: dict[str, int] = {}
+        for map_key in ("rank_overrides", "entity_ranks"):
+            rmap = raw.get(map_key) if isinstance(raw.get(map_key), Mapping) else (
+                merged.get(map_key) if isinstance(merged.get(map_key), Mapping) else {}
+            )
+            for k, v in rmap.items():
+                sk = str(k or "").strip()
+                if sk.startswith("file://"):
+                    sk = sk[len("file://") :]
+                sk = sk.replace("\\", "/").lstrip("/")
+                if not sk:
+                    continue
+                try:
+                    clean_ranks[sk] = int(v)
+                except (TypeError, ValueError):
+                    continue
+        merged["rank_overrides"] = clean_ranks
+
+        # Sanitize rank_keys
+        raw_rkeys = merged.get("rank_keys")
+        if isinstance(raw_rkeys, list) and raw_rkeys:
+            merged["rank_keys"] = [str(k).strip().lower() for k in raw_rkeys if str(k).strip()]
+        else:
+            merged["rank_keys"] = list(DEFAULT_RANK_KEYS)
 
         # Merge mandatory + floor immutable paths
         immut = list(raw.get("immutable_paths") or [])
@@ -464,6 +568,35 @@ class GuardrailsEngine:
         with self._lock:
             return copy.deepcopy(self._policy)
 
+    def get_policy_horizon_rank(self) -> Optional[int]:
+        with self._lock:
+            val = self._policy.get("horizon_rank")
+            return int(val) if val is not None else None
+
+    def get_rank_override(self, key: str) -> Optional[int]:
+        sk = str(key or "").strip()
+        if sk.startswith("file://"):
+            sk = sk[len("file://") :]
+        sk = sk.replace("\\", "/").lstrip("/")
+        if not sk:
+            return None
+        with self._lock:
+            rmap = self._policy.get("rank_overrides") or {}
+            if sk in rmap:
+                return int(rmap[sk])
+        return None
+
+    def get_rank_keys(self) -> tuple[str, ...]:
+        with self._lock:
+            rkeys = self._policy.get("rank_keys")
+            if isinstance(rkeys, list) and rkeys:
+                return tuple(str(k) for k in rkeys)
+        return DEFAULT_RANK_KEYS
+
+    def verify_human_token(self, token: Optional[str]) -> bool:
+        tok = (token or "").strip()
+        return bool(tok) and hmac.compare_digest(tok, self.human_token)
+
     def get_summary(self) -> dict[str, Any]:
         pol = self.get_policy()
         rules = pol.get("rules") or []
@@ -481,6 +614,10 @@ class GuardrailsEngine:
             "rw_patterns": [r["pattern"] for r in rules if r.get("mode") == "rw"],
             "ro_patterns": [r["pattern"] for r in rules if r.get("mode") == "ro"],
             "deny_tags": list(pol.get("deny_tags") or []),
+            "horizon_rank": pol.get("horizon_rank"),
+            "locked_paths": list(pol.get("locked_paths") or []),
+            "rank_overrides": dict(pol.get("rank_overrides") or {}),
+            "rank_keys": list(pol.get("rank_keys") or DEFAULT_RANK_KEYS),
             "lens_policy": dict(pol.get("lens_policy") or {}),
             "webmcp_policy": dict(pol.get("webmcp_policy") or {}),
             "mcp_policy": dict(pol.get("mcp_policy") or {}),
@@ -655,6 +792,13 @@ class GuardrailsEngine:
             patterns = list(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)
         return any(glob_match(rel_posix, pat) for pat in patterns)
 
+    def is_locked_path(self, rel_posix: str) -> bool:
+        """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
+        norm = rel_posix.replace("\\", "/").lstrip("/")
+        with self._lock:
+            locked_paths = list(self._policy.get("locked_paths") or [])
+        return any(norm == lp or glob_match(norm, lp) for lp in locked_paths)
+
     def evaluate_path_mode(self, raw_path: str) -> tuple[str, str, Optional[Path], str]:
         """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor."""
         try:
@@ -715,6 +859,12 @@ class GuardrailsEngine:
                 self.record_audit(f"file_{op}", actor, rel_posix, "deny", msg)
             raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="deny")
 
+        if actor == "agent" and self.is_locked_path(rel_posix):
+            msg = "Path is locked from agent access by Layer 1 Guardrails"
+            if audit:
+                self.record_audit(f"file_{op}", actor, rel_posix, "deny", msg)
+            raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="deny")
+
         if mode == "deny":
             if audit:
                 self.record_audit(f"file_{op}", actor, rel_posix, "deny", reason)
@@ -769,7 +919,7 @@ class GuardrailsEngine:
         mode, _, resolved, rel_posix = self.evaluate_path_mode(raw_path)
         if resolved is None or mode == "deny":
             return False
-        if self.is_immutable_path(rel_posix):
+        if self.is_immutable_path(rel_posix) or self.is_locked_path(rel_posix):
             return False
         return True
 
@@ -881,6 +1031,8 @@ class GuardrailsEngine:
             return False, f"WebMCP tool '{name}' must be namespaced (e.g. '<ns>.<action>')"
         ns = name.split(".", 1)[0]
         allowed = {str(n).strip() for n in allowed_namespaces if str(n).strip()}
+        if trust_mode == "iframe" and ns in IFRAME_RESERVED_WEBMCP_NAMESPACES:
+            return False, f"Reserved namespace '{ns}.*' cannot be registered by iframe skins"
         if ns in RESERVED_WEBMCP_NAMESPACES:
             if (
                 ns == "kv"

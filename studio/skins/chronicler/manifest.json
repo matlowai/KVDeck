@@ -1,0 +1,21 @@
+{
+  "id": "chronicler",
+  "name": "Chronicler Manuscript",
+  "version": "0.2.0",
+  "isolation": "module",
+  "entry": "skin.js",
+  "styles": "styles.css",
+  "description": "3-Projection Book, Novel & Worldbuilding workbench with Prose/Scrivenings/Typeset, Cards & POV Swimlanes, Sortable Outliner Table, Sidecar Margin Comments, Human Knowledge-Horizon Control, and Layer 1 Spoiler-Shield Guardrails.",
+  "webmcp_namespace": "book",
+  "recommended_lens": "book_manuscript",
+  "entity_kinds": ["file", "chapter", "scene", "character", "location", "arc", "note"],
+  "slots": {
+    "sidebar": "Manuscript Binder & KV Bus",
+    "workbench_tabs": [
+      { "id": "binder", "label": "Prose", "icon": "📖" },
+      { "id": "corkboard", "label": "Cards", "icon": "🗂" },
+      { "id": "outliner", "label": "Table", "icon": "📊" },
+      { "id": "lore", "label": "Lore & Shield", "icon": "🧭" }
+    ]
+  }
+}
