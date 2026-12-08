@@ -1,20 +1,22 @@
 # KVLink
 
-**Virtual-memory KV-cache linking, in-place patching, and modular context composition for long-context LLMs.**
+**Stop treating LLM context like a cassette tape — editable, relocatable KV-cache blocks for long-context LLMs.**
 
-[Technical Report](https://matlowai.github.io/KVLink/) · [KVLink Studio](studio/) · [Studio RFC v0.3](docs/KVLINK_STUDIO_RFC.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Cross-Backend Contract](docs/CROSS_BACKEND_CONTRACT.md) · [Scoreboard](docs/SCOREBOARD.md) · [Spatial Lens UI](tools/spatial_lens/)
+[Technical Report & Visual Overview](https://matlowai.github.io/KVLink/) · [KVLink Studio](studio/) · [Studio RFC v0.3](docs/KVLINK_STUDIO_RFC.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Cross-Backend Contract](docs/CROSS_BACKEND_CONTRACT.md) · [Scoreboard](docs/SCOREBOARD.md) · [Spatial Lens UI](tools/spatial_lens/)
 
 ---
 
 ## Why KVLink
 
-Standard LLM serving engines treat the KV cache as an immutable, append-only tape. For coding agents and multi-turn workspaces, that assumption creates three structural problems:
+Standard LLM serving engines treat the KV cache like an **append-only cassette tape**. For coding agents and multi-turn workspaces, that creates three structural problems:
 
-1. **Middle edits invalidate everything downstream.** Modifying one file in a `100k`-token workspace forces a full re-prefill of every file after it, or leaves stale old file versions sitting earlier in the transcript where the model still attends to them.
+1. **Middle edits invalidate everything downstream.** Modifying one file in a `30k–128k`-token workspace forces a full re-prefill of every file after it, or leaves stale old file versions sitting earlier in the transcript where the model still attends to them.
 2. **Off-topic turns cannot be removed.** Telling a linear chat *"forget that tangent"* appends more tokens while leaving the original tangent pinned in GPU KV memory until lossy compaction blurs the rest of the session.
-3. **Cross-turn file swaps waste compute.** Switching between modules across a repository repeatedly re-prefills unchanged code.
+3. **Prefix caching breaks when file order changes.** Two agents or branches looking at the same repo in different orders drop linear prefix-cache hit rate to `0%`.
 
-**KVLink** decouples human conversation history from active GPU KV memory. Source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked, patched, evicted, or spliced in the middle of GPU memory in milliseconds (`0.3–1.3 ms` GPU-to-GPU via SM120 RoPE on Flare/Helios; `100–168 ms` on the `llama.cpp` reference daemon) followed by a compact AST/import join-table right before generation.
+**KVLink** works like separate compilation and a build cache for model memory: source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked in any order, patched in place, or evicted cleanly (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the separate Flare/Helios preview engine) followed by a compact AST/import join-table right before generation.
+
+> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 9 empirical laws + `BpeValidPagePadder`. Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3), `kvlink-phase3`) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages). Non-Qwen architectures are an open track ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
 
 ```text
   [ T0: Warm Anchor (>=512t) ]  ──▶  [ T1: Mounted File / Episode Bricks ]  ──▶  [ T2: Hot Open-Tab ]  ──▶  [ AST Join-Table + Query Tail ]
@@ -76,11 +78,11 @@ All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers 
 
 | Benchmark | Engine / Configuration | Pass / Exact | Cutoffs | Mean Gen | Prefill / Link | Wall Clock |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **SWE-bench Verified** (12 tasks) | `llama.cpp` Native baseline | `9/12` (75%) | `0/12` | `16,476` | `3.84 s` (1.0×) | `111.9 s` mean · `91.1 s` med |
-| **SWE-bench Verified** (12 tasks) | KVLink L1 Resident v0.4.3 | `9/12` (75%) | `0/12` | `11,984` | `168 ms` (29.1×) | `103.6 s` mean · `64.0 s` med |
-| **SWE-bench Verified** (12 tasks) | KVLink Modular `.kvb` (`arm4d_v2`) | `9/12` (75%) | `0/12` | `15,715` | `169 ms` (23.3×) | `103.6 s` mean · `74.4 s` med |
+| **SWE-bench Verified** (12 tasks) | `llama.cpp` Native baseline | `9/12` (75%) | `0/12` | `16,476` | `3,838 ms` (1.0×) | `111.9 s` mean · `91.1 s` med |
+| **SWE-bench Verified** (12 tasks) | KVLink L1 Resident v0.4.3 | `9/12` (75%) | `0/12` | `11,984` | `167.5 ms` (22.9×) | `103.6 s` mean · `64.0 s` med |
+| **SWE-bench Verified** (12 tasks) | KVLink Modular `.kvb` (`arm4d_v2`) | `9/12` (75%) | `0/12` | `15,715` | `168.5 ms` (22.8×; `87 ms` link) | `103.6 s` mean · `74.4 s` med |
 | **SWE-bench Verified** (12 tasks) | KVLink Modular v0.4.3 daemon (strict T1) | `8/12` (67%) | `2/12` | `22,835` | `101 ms` compose | `6/6` sympy · `11/12` apply |
-| **SWE-bench Verified** (12 tasks) | Flare `WARMIND v2` + Laws #7–#9 | `9/12` (75%) | `1/12` | `16,735` | `1.1 s` cold PF | `38.0 s` mean · `27.3 s` med |
+| **SWE-bench Verified** (12 tasks) | Flare `WARMIND v2` + Laws #7–#9 *(preview)* | `9/12` (75%) | `1/12` | `16,735` | `1.1 s` cold PF | `38.0 s` mean · `27.3 s` med |
 | **RepoQA Python** (40Q, ≤117.5k) | KVLink Modular `.kvb` v0.4 | `40/40` exact | `0/40` | `1,027` | `22.4×` (168k t/s) | `473.7 s` (4 compiles + 40Q) |
 | **RepoQA Python** (40Q, ≤117.5k) | KVLink L1 Resident + Law #6 | `39/40` strict | `0/40` | `537` | `65.4×` (476k t/s) | `294.2 s` (4 repos + 40Q) |
 | **LongBench v2 Code** (12Q, ≤116.6k) | KVLink Modular `.kvb` v0.4.2 | `10/12` (83%) | `0/12` | `4,855` | `24.8×` (172k t/s) | `544.4 s` warm · `660.4 s` cold |
