@@ -1120,51 +1120,51 @@
       <p class="abstract">
         Today&rsquo;s LLMs store working memory (the KV cache) as an append-only tape: edit one file near the start
         and the GPU recomputes everything after it; go down a wrong tangent and you&rsquo;re trapped between attention
-        rot and lossy compaction. <strong>KVLink</strong> turns that tape into <strong>OS-style virtual memory</strong>
-        &mdash; addressable, editable, shareable blocks (<code>.kvb</code> / <code>KVB2-FP8</code>) that humans and
-        agents can patch in place, delete with zero ghosts, and reuse across multiple conversations and subagents at
-        VRAM speed.
+        rot and lossy compaction. <strong>KVLink</strong> turns that tape into <strong>editable, OS-style virtual
+        memory</strong> &mdash; compiling each file or episode once into reusable memory blocks (<code>.kvb</code> /
+        <code>KVB2-FP8</code>) that humans and agents can patch in place, delete with zero ghosts, and mount across
+        multiple conversations and subagents in any order without duplicate prefill.
       </p>
       <div class="meta-strip">
         <span><strong>Author:</strong> Dylan Matlow</span>
         <span><strong>Release:</strong> v0.4.3</span>
-        <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (included) &amp; Flare/Helios (Rust / SM120 CUDA)</span>
+        <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (in repo) &middot; Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a>)</span>
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
       </div>
       <div class="hero-actions">
         <a class="primary-link" href="#live-proof">See the 30-Second Live Proof &rarr;</a>
-        <a href="#shared-memory">Shared Subagent Memory &rarr;</a>
+        <a href="#shared-memory">Multi-Agent Block Reuse &rarr;</a>
         <a href="https://github.com/matlowai/KVLink">View Repository on GitHub &rarr;</a>
         <a href="#whats-the-catch">What&rsquo;s the Catch? &rarr;</a>
-        <a href="#architecture">Full Technical Report &amp; 94-Task Benchmarks &darr;</a>
+        <a href="#architecture">Full Technical Report &amp; Benchmarks &darr;</a>
       </div>
     </div>
 
     <div class="wide">
       <div class="metrics-band" role="region" aria-label="Headline capabilities and results">
         <div class="metric-cell">
-          <div class="metric-label">Compile Once &middot; Link at VRAM Speed</div>
-          <div class="metric-value accent">0.4–1.2 ms</div>
-          <span class="metric-pill">24M–40M tok/s link rate</span>
-          <div class="metric-sub"><strong>VRAM RoPE relinking &mdash; not transformer re-prefill.</strong> Mounts a 30k repo faster than one 120 Hz frame on SM120 (<strong>0.33 ms</strong> CoW edit), or <strong>100–168 ms</strong> (<code>170k–476k tok/s</code>) on open <code>llama.cpp</code> vs. <code>3,838 ms</code> full prefill.</div>
+          <div class="metric-label">Open llama.cpp &middot; First Token After Edit</div>
+          <div class="metric-value accent">3.84 s &rarr; 0.17 s</div>
+          <span class="metric-pill">22.8&times;&ndash;22.9&times; faster TTFT</span>
+          <div class="metric-sub">Across 12 SWE-bench repos (<code>~30k</code> tok each) on the open <code>llama.cpp</code> daemon you can build today: <strong>76–87 ms</strong> host&rarr;GPU link + RoPE shift, <strong>167.5–168.5 ms</strong> TTFT vs. <code>3,838 ms</code> full prefill (committed receipts).</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">Clean Edits &middot; Zero Compaction</div>
+          <div class="metric-label">Quality &middot; 12-Task SWE-bench Slice</div>
+          <div class="metric-value pine">9/12 &rarr; 9/12</div>
+          <span class="metric-pill pine">75% &middot; 12/12 apply &middot; 0 cutoffs</span>
+          <div class="metric-sub">Matches native prefill on the same 12 tasks, model, and sampling (plus <strong>40/40</strong> RepoQA, <strong>10/12</strong> LongBench v2, <code>64k</code> floor). Twelve tasks is a small sample &mdash; full tables below include arms that lose.</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">Clean Editing &middot; Zero Compaction</div>
           <div class="metric-value pine">0 Ghosts</div>
-          <span class="metric-pill pine">0.43 ms mid-bus swap</span>
-          <div class="metric-sub">Surgically evict a dead-end tangent from the middle of GPU memory or park it verbatim in Host RAM (<code>0</code> active tokens) instead of blurring your session with lossy <code>/compact</code>.</div>
+          <span class="metric-pill pine">Surgical mid-context delete</span>
+          <div class="metric-sub">Cut a dead-end tangent out of the middle or swap a file without re-reading unchanged context, or archive it verbatim to host RAM instead of blurring your session with lossy <code>/compact</code>.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">Shared Multi-Agent Blocks</div>
+          <div class="metric-label">Order-Independent Reuse</div>
           <div class="metric-value">1&times; Compile</div>
-          <span class="metric-pill teal">&lt; 5 ms parallel fan-out</span>
-          <div class="metric-sub">Distinct conversations, branches, and subagents reference the <strong>same physical VRAM blocks</strong> in <em>different orders or subsets</em> &mdash; where linear prefix caching drops to 0% hit rate.</div>
-        </div>
-        <div class="metric-cell">
-          <div class="metric-label">Empirical Parity (Not Lossy)</div>
-          <div class="metric-value pine">Ties / Beats</div>
-          <span class="metric-pill pine">94 disjoint SWE-bench tasks</span>
-          <div class="metric-sub"><strong>9/12</strong> SWE-bench (ties Gold, <code>1.71&times;</code> shorter median <code>&lt;think&gt;</code>), <strong>40/40</strong> RepoQA, <strong>10/12</strong> LongBench v2 (<code>83.3%</code> vs. <code>75%</code>), hard <code>64k</code> output floor.</div>
+          <span class="metric-pill teal">Any order &middot; any subset</span>
+          <div class="metric-sub">Linear prefix caching drops to <code>0%</code> hit rate the instant two agents mount files in a different order. KVLink compiles once and links arbitrary subsets or orderings with <strong>zero duplicate prefill</strong>.</div>
         </div>
       </div>
     </div>
@@ -1185,19 +1185,20 @@
           tape onto a fuzzier, lossy tape (<code>/compact</code>).
         </p>
         <p>
-          <strong>KVLink turns that cassette tape into RAM + OS page tables.</strong> Just as a compiler compiles
-          source files into object files (<code>.o</code>) once and a linker maps them into memory in milliseconds,
-          KVLink compiles each file or conversation episode once into an addressable <strong>KVBrick</strong>
-          (<code>.kvb</code> / <code>KVB2-FP8</code>). Your active context becomes a lightweight list of block pointers
-          relinked at VRAM bandwidth rather than re-computed through 40 transformer layers.
+          <strong>KVLink turns that cassette tape into separately compiled, relocatable memory blocks.</strong>
+          Just as a C or Rust toolchain compiles source files into <code>.o</code> objects once and links them without
+          recompiling the whole program, KVLink compiles each file or episode once into an addressable
+          <strong>KVBrick</strong> (<code>.kvb</code> / <code>KVB2-FP8</code>). Separate compilation loses whole-program
+          cross-file prefill attention; KVLink&rsquo;s linker relocates token positions (RoPE shift) and resolves
+          cross-file symbols via a compact AST join-table right before generation.
         </p>
       </div>
 
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Overview A. Cassette Tape (Append-Only KV) vs. OS Virtual Memory (KVLink)</span>
-            <span class="fig-subtitle">Edit one block in place &middot; Evict tangents cleanly &middot; Zero re-reading unchanged files</span>
+            <span class="fig-title">Overview A. Cassette Tape (Append-Only KV) vs. Editable Virtual Memory (KVLink)</span>
+            <span class="fig-subtitle">Edit one block in place &middot; Evict tangents cleanly &middot; Zero re-prefill of unchanged files</span>
           </div>
           <div class="fig-body">
             <div class="svg-scroll">
@@ -1243,7 +1244,7 @@
                 <line x1="16" y1="122" x2="984" y2="122" stroke="var(--border)" />
 
                 <!-- Row B: Virtual Memory -->
-                <text x="16" y="148" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--accent)" font-weight="600">KVLINK: ADDRESSABLE VIRTUAL MEMORY (PATCH ONE BLOCK IN PLACE &middot; EVICT TANGENTS CLEANLY)</text>
+                <text x="16" y="148" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--accent)" font-weight="600">KVLINK: EDITABLE VIRTUAL MEMORY (RECOMPILE ONE BLOCK &middot; RELOCATE &amp; LINK THE REST)</text>
 
                 <rect x="16" y="166" width="108" height="58" rx="7" fill="var(--surface-subtle)" stroke="var(--ink-muted)" />
                 <text x="70" y="191" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="var(--ink)">T0 Anchor</text>
@@ -1251,18 +1252,18 @@
                 <line x1="124" y1="195" x2="138" y2="195" stroke="var(--ink-muted)" stroke-width="1.5" marker-end="url(#ov-arrow)" />
 
                 <rect x="140" y="166" width="116" height="58" rx="7" fill="var(--surface)" stroke="var(--moss)" stroke-width="1.3" />
-                <text x="198" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Ptr: File A</text>
-                <text x="198" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">untouched</text>
+                <text x="198" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">File A</text>
+                <text x="198" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">cached block</text>
                 <line x1="256" y1="195" x2="270" y2="195" stroke="var(--ink-muted)" stroke-width="1.5" marker-end="url(#ov-arrow)" />
 
                 <rect x="272" y="166" width="156" height="58" rx="7" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.6" />
-                <text x="350" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--accent-deep)">Ptr: File B v2</text>
-                <text x="350" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--accent-deep)">0.33 ms CoW patch</text>
+                <text x="350" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--accent-deep)">File B v2</text>
+                <text x="350" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--accent-deep)">patched / replaced</text>
                 <line x1="428" y1="195" x2="442" y2="195" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ov-arrow-accent)" />
 
                 <rect x="444" y="166" width="156" height="58" rx="7" fill="var(--surface)" stroke="var(--moss)" stroke-width="1.3" />
-                <text x="522" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Ptr: Files C&hellip;Z</text>
-                <text x="522" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--moss)">RoPE shift (0 re-read)</text>
+                <text x="522" y="191" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Files C&hellip;Z</text>
+                <text x="522" y="210" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--moss)">RoPE shift (0 prefill)</text>
                 <line x1="600" y1="195" x2="614" y2="195" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ov-arrow-accent)" />
 
                 <rect x="616" y="166" width="164" height="58" rx="7" fill="var(--moss-soft)" stroke="var(--moss)" stroke-width="1.3" />
@@ -1285,37 +1286,47 @@
             </div>
 
             <div class="table-scroll compile-link-table">
-              <table class="booktabs" aria-label="Compile once vs link at VRAM speed comparison">
+              <table class="booktabs" aria-label="Compile once vs link speed across backends">
                 <thead>
                   <tr>
-                    <th>Stage</th>
+                    <th>Stage (SWE-bench ~30k-tok Repos)</th>
                     <th>What Physically Happens</th>
                     <th class="num">Open <code>llama.cpp</code> Daemon</th>
-                    <th class="num">Flare / Helios (SM120 GPU)</th>
+                    <th class="num"><a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3" style="color: inherit;">Flare / Helios</a> <em>(SM120 Fork)</em></th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
                     <td><strong>1. Cold Compile</strong> (once per file)</td>
                     <td>Full transformer prefill across all 40 layers (compute-bound)</td>
-                    <td class="num mono-num" style="white-space: nowrap;">~3,838 ms &middot; <code>~7.8k tok/s</code></td>
-                    <td class="num mono-num" style="white-space: nowrap;">~952–1,090 ms &middot; <code>~28k–31k tok/s</code></td>
+                    <td class="num mono-num" style="white-space: nowrap;">3,780 ms &middot; <code>7.8k tok/s</code></td>
+                    <td class="num mono-num" style="white-space: nowrap;">952–1,090 ms &middot; <code>~28k–31k tok/s</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>2. Warm Link</strong> (after any edit / reorder)</td>
+                    <td><strong>Open daemon:</strong> host&rarr;GPU PCIe copy (10–13.5 GB/s) + RoPE shift<br /><strong>Flare:</strong> GPU-to-GPU VRAM copy + fused FP8 MRoPE shift (not re-prefill)</td>
+                    <td class="num mono-num val-good" style="white-space: nowrap;">76–87 ms &middot; <code>346k–398k tok/s</code></td>
+                    <td class="num mono-num val-accent" style="white-space: nowrap;">1.17–1.22 ms mean (<code>24.7M–25.9M</code>)<br /><span style="font-size: 11px; color: var(--ink-muted);">peak: 0.931 ms / 37.4k tok = 407 MB (~938 GB/s HBM)</span></td>
                   </tr>
                   <tr class="row-highlight">
-                    <td><strong>2. Warm Link / Mount</strong> (edits, swaps, branches, subagents)</td>
-                    <td><strong>VRAM RoPE relocation + state blend</strong> (memory-bandwidth-bound, <em>not</em> re-prefill)</td>
-                    <td class="num mono-num val-good" style="white-space: nowrap;">100–168 ms &middot; <code>170k–476k tok/s</code></td>
-                    <td class="num mono-num val-accent" style="white-space: nowrap;">0.40–1.22 ms &middot; <code>24M–40M tok/s</code></td>
+                    <td><strong>3. First Token After Edit (TTFT)</strong></td>
+                    <td>Warm link + compact AST join-table + query tail (vs. <code>3,838 ms</code> native)</td>
+                    <td class="num mono-num val-good" style="white-space: nowrap;">167.5–168.5 ms (<strong>22.8&times;&ndash;22.9&times;</strong>)</td>
+                    <td class="num mono-num val-accent" style="white-space: nowrap;">46.2 ms (<code>C=1</code>) &middot; 112–142 ms (<code>C=4</code>)</td>
                   </tr>
                 </tbody>
               </table>
             </div>
           </div>
           <figcaption>
-            <strong>Why the name KVLink:</strong> Just as a C/Rust compiler compiles source into <code>.o</code> objects
-            once and a linker links them in milliseconds, KVLink pays transformer prefill once per file and then
-            relocates/links compiled KV blocks at memory-bus speed. That is why the effective mount rate reaches
-            <code>24M–40M tok/s</code> without claiming 40M tok/s of transformer compute.
+            <strong>Compile vs. link, with bytes checked against hardware bandwidth:</strong> On open <code>llama.cpp</code>,
+            a 34.8k-token link copies precompiled KV from host RAM over PCIe at <code>10–13.5 GB/s</code> (69–84% of
+            link time). On the Flare/Helios preview, the fastest single run (<code>sympy-24562</code>, 37,376 tokens =
+            584 &times; 696 KB pages = 407 MB copied, ~873 MB HBM R+W) completes in <code>0.931 ms</code> (~938 GB/s
+            effective HBM bandwidth, ~52% of Blackwell peak &mdash; a memory-move rate, not transformer compute).
+            <strong>End-to-end honesty:</strong> Prefill is not the whole task; on single-shot SWE-bench, generation
+            dominates (<code>111.9 s &rarr; 103.6 s</code> mean; <code>91.1 s &rarr; 64.0 s</code> median), while
+            multi-turn edit loops run <code>2.1&times;&ndash;2.7&times;</code> faster end to end.
           </figcaption>
         </figure>
       </div>
@@ -1376,40 +1387,43 @@
       </div>
     </section>
 
-    <!-- Shared Block Addresses Across Conversations & Subagents -->
+    <!-- Shared Block Pool Across Conversations & Subagents -->
     <section id="shared-memory">
       <div class="prose">
         <span class="section-num">Overview &middot; The Multi-Agent &amp; Agentic Memory Unlock</span>
-        <h2>One Physical Block Pool. Many Conversations &amp; Subagents.</h2>
+        <h2>Compile Once. Reuse Across Many Conversations &amp; Subagents.</h2>
         <p>
-          Speed isn&rsquo;t even the biggest unlock &mdash; <strong>addressable, shared memory is</strong>. Think of how
-          Linux processes share read-only <code>mmap</code>&rsquo;d pages (<code>.so</code> shared libraries) in physical
-          RAM while every process sees its own virtual address space.
+          Speed isn&rsquo;t even the biggest unlock &mdash; <strong>reusable, addressable memory is</strong>. Standard
+          prefix caching only shares work if two agents read the exact same files in the <em>exact same order from
+          token 0</em>. The moment Subagent 1 wants <code>[auth.py, test_auth.py]</code> and Subagent 2 wants
+          <code>[router.py, auth.py]</code>, linear prefix cache hit rate collapses to <strong>0%</strong>.
         </p>
         <p>
-          Standard prefix caching only shares memory if two agents read the exact same files in the
-          <em>exact same order from token 0</em>. The second Subagent 1 wants <code>[auth.py, test_auth.py]</code> and
-          Subagent 2 wants <code>[router.py, auth.py]</code>, prefix cache hit rate collapses to <strong>0%</strong>.
-          Because KVLink blocks live at distinct physical addresses and relocate via RoPE in under a millisecond,
-          <strong>multiple conversations, branches, and subagents can compose different subsets and different orderings
-          out of the exact same physical blocks in VRAM</strong> &mdash; with zero duplicate prefill.
+          KVLink acts like a <strong>build cache for model memory</strong>: compile each file once into an addressable
+          block, then link arbitrary subsets and orderings for each conversation, branch, or subagent with <strong>zero
+          duplicate prefill</strong>. On the open <code>llama.cpp</code> daemon, compiled bricks are shared in host RAM
+          and copied into VRAM per view (<code>76–87 ms</code>). On the Flare/Helios preview, <code>/v1/kv/patch</code>
+          and identical-prefix forks share physical VRAM <code>PageId</code>s copy-on-write, while reordered multi-brick
+          views copy + MRoPE-shift into ephemeral VRAM pages in <code>~1.2 ms</code> (auto-reclaimed via RAII when the
+          request ends with <code>0</code> leaked pages; full zero-copy reordered VRAM sharing via dynamic RoPE is
+          long-term research).
         </p>
       </div>
 
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Overview B. Shared Physical KV Block Addresses Referenced Across Distinct Conversations &amp; Subagents</span>
-            <span class="fig-subtitle">Order-independent sharing &middot; Copy-on-Write branching &middot; &lt; 5 ms parallel fan-out</span>
+            <span class="fig-title">Overview B. Shared Compiled KV Block Pool Reused Across Distinct Conversations &amp; Subagents</span>
+            <span class="fig-subtitle">Order-independent block reuse (0 duplicate prefill) &middot; CoW VRAM sharing on Flare patch</span>
           </div>
           <div class="fig-body">
             <div class="svg-scroll">
-              <svg class="arch-svg" viewBox="0 0 1000 404" role="img" aria-label="Diagram showing a shared physical KV block pool in VRAM referenced by four distinct conversations and subagents in different orders">
-                <!-- Physical Pool Container -->
+              <svg class="arch-svg" viewBox="0 0 1000 404" role="img" aria-label="Diagram showing a shared compiled KV block pool reused by four distinct conversations and subagents in different orders without duplicate prefill">
+                <!-- Compiled Pool Container -->
                 <rect x="16" y="14" width="968" height="118" rx="10" fill="var(--teal-soft)" stroke="var(--teal)" stroke-width="1.3" />
-                <text x="32" y="36" font-family="JetBrains Mono, monospace" font-size="11.2" font-weight="600" fill="var(--teal)">SHARED PHYSICAL KV BLOCK POOL &mdash; COMPILED ONCE IN VRAM / HOST RAM (DISTINCT BLOCK ADDRESSES)</text>
+                <text x="32" y="36" font-family="JetBrains Mono, monospace" font-size="11.2" font-weight="600" fill="var(--teal)">SHARED COMPILED KV BLOCK POOL &mdash; COMPILED ONCE (HOST RAM ON LLAMA.CPP &middot; VRAM ON FLARE)</text>
 
-                <!-- 6 Physical Blocks (w=144, gap=14) -->
+                <!-- 6 Addressed Compiled Blocks (w=144, gap=14) -->
                 <rect x="32" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--ink-muted)" />
                 <text x="104" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x01</text>
                 <text x="104" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">Repo Anchor</text>
@@ -1418,12 +1432,12 @@
                 <rect x="190" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--teal)" />
                 <text x="262" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x02</text>
                 <text x="262" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">auth.py</text>
-                <text x="262" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">shared &times;3 agents</text>
+                <text x="262" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">reused &times;3 agents</text>
 
                 <rect x="348" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--teal)" />
                 <text x="420" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x03</text>
                 <text x="420" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--ink)">db.py</text>
-                <text x="420" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">shared &times;2 agents</text>
+                <text x="420" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--ink-muted)">reused &times;2 agents</text>
 
                 <rect x="506" y="50" width="144" height="66" rx="7" fill="var(--surface)" stroke="var(--teal)" />
                 <text x="578" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--teal)">0x04</text>
@@ -1438,7 +1452,7 @@
                 <rect x="822" y="50" width="144" height="66" rx="7" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5" />
                 <text x="894" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" font-weight="600" fill="var(--accent-deep)">0x06</text>
                 <text x="894" y="88" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.6" font-weight="600" fill="var(--accent-deep)">auth.py v2</text>
-                <text x="894" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--accent-deep)">CoW branch block</text>
+                <text x="894" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.2" fill="var(--accent-deep)">updated branch block</text>
 
                 <!-- Routing Pill -->
                 <line x1="250" y1="132" x2="250" y2="148" stroke="var(--teal)" stroke-width="1.3" stroke-dasharray="3 3" />
@@ -1446,7 +1460,7 @@
                 <line x1="750" y1="132" x2="750" y2="148" stroke="var(--teal)" stroke-width="1.3" stroke-dasharray="3 3" />
 
                 <rect x="28" y="148" width="944" height="30" rx="15" fill="var(--surface)" stroke="var(--accent-border)" stroke-width="1.3" />
-                <text x="500" y="167" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.6" font-weight="600" fill="var(--accent-deep)">Relocatable block pointers &mdash; different orders &amp; subsets share the SAME physical pages (0% prefix-cache hit &rarr; 100% block reuse)</text>
+                <text x="500" y="167" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.6" font-weight="600" fill="var(--accent-deep)">Relocatable compiled blocks &mdash; arbitrary orders &amp; subsets reuse the same bricks (0% prefix-cache hit &rarr; 0 duplicate prefill)</text>
 
                 <line x1="253" y1="178" x2="253" y2="201" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#ov-arrow-accent)" />
                 <line x1="747" y1="178" x2="747" y2="201" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#ov-arrow-accent)" />
@@ -1454,7 +1468,7 @@
                 <!-- Card 1: Conversation A (x=16, y=204, w=474, h=86) -->
                 <rect x="16" y="204" width="474" height="86" rx="9" fill="var(--surface)" stroke="var(--border-strong)" />
                 <text x="30" y="226" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Conversation A &middot; Main Debugging Thread</text>
-                <text x="476" y="226" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">page table</text>
+                <text x="476" y="226" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--moss)">block view</text>
                 <rect x="30" y="240" width="56" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
                 <text x="58" y="261" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink)">0x01</text>
                 <rect x="96" y="240" width="98" height="34" rx="5" fill="var(--teal-soft)" stroke="var(--teal-border)" />
@@ -1493,7 +1507,7 @@
                 <!-- Card 4: Branch B CoW Fork (x=510, y=304, w=474, h=86) -->
                 <rect x="510" y="304" width="474" height="86" rx="9" fill="var(--surface)" stroke="var(--accent-border)" stroke-width="1.3" />
                 <text x="524" y="326" font-family="Inter, sans-serif" font-size="12.8" font-weight="600" fill="var(--ink)">Branch B &middot; Speculative Refactor Fork</text>
-                <text x="970" y="326" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--accent-deep)">CoW fork</text>
+                <text x="970" y="326" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="var(--accent-deep)">CoW patch / fork</text>
                 <rect x="524" y="340" width="56" height="34" rx="5" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
                 <text x="552" y="361" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink)">0x01</text>
                 <rect x="590" y="340" width="98" height="34" rx="5" fill="var(--teal-soft)" stroke="var(--teal-border)" />
@@ -1507,9 +1521,12 @@
           </div>
           <figcaption>
             <strong>Programmable AI memory, not just cheaper tokens:</strong> Because <code>0x02 (auth.py)</code> and
-            <code>0x03 (db.py)</code> are distinct physical blocks, four independent conversations/subagents assemble
-            tailored working sets &mdash; and even mount their hottest file last (Law #8) &mdash; without duplicating
-            prefill compute or VRAM.
+            <code>0x03 (db.py)</code> are compiled once as distinct bricks, four conversations/subagents assemble
+            tailored working sets &mdash; and mount their hottest file last (Law #8) &mdash; with zero duplicate
+            prefill. <em>Honest hardware boundary:</em> identical-prefix forks and Flare <code>/v1/kv/patch</code> share
+            physical VRAM pages copy-on-write today; reordered multi-brick views link via a fast copy + RoPE shift per
+            view (host&rarr;GPU on <code>llama.cpp</code>; GPU&rarr;GPU ephemeral pages on Flare), with zero-copy
+            reordered VRAM sharing on the roadmap.
           </figcaption>
         </figure>
 
@@ -1527,7 +1544,7 @@
           <div class="stack-card">
             <div class="stack-kicker">Layer 1 &middot; Memory Mechanics</div>
             <h3>KVLink Runtime</h3>
-            <p>How precomputed context is compiled, relocated, patched in place, evicted, and shared across views without breaking reasoning (<code>llama.cpp</code> &amp; Flare/Helios).</p>
+            <p>How precomputed context is compiled, relocated, patched in place, evicted, and reused across views without breaking reasoning (open <code>llama.cpp</code> &amp; Flare/Helios preview).</p>
           </div>
           <div class="stack-card layer-2">
             <div class="stack-kicker">Layer 2 &middot; Memory Architecture</div>
@@ -1543,24 +1560,24 @@
 
         <div class="syscall-grid" aria-label="Agentic Memory OS Syscalls">
           <div class="syscall-card">
-            <div class="syscall-fn">mount(block_id)</div>
-            <p>Link any precompiled file or episode block onto the active GPU bus in milliseconds.</p>
-          </div>
-          <div class="syscall-card">
-            <div class="syscall-fn">evict(block_id)</div>
-            <p>Excise a tangent or stale file cleanly from the middle of GPU memory (<code>0</code> ghosts).</p>
+            <div class="syscall-fn">mount(bricks)</div>
+            <p>Link precompiled blocks in any order (<code>llama.cpp</code> daemon &amp; Flare preview).</p>
           </div>
           <div class="syscall-card">
             <div class="syscall-fn">patch(file_id)</div>
-            <p>Rewrite only the edited file on <code>Ctrl+S</code> without touching unchanged repo blocks.</p>
+            <p>Rewrite an edited file in place (<code>/kvlink/resident/patch</code> &amp; Flare CoW <code>/v1/kv/patch</code>).</p>
+          </div>
+          <div class="syscall-card">
+            <div class="syscall-fn">evict(block_id)</div>
+            <p>Drop a tangent cleanly with <code>0</code> ghosts (re-link subset on <code>llama.cpp</code>; <code>/v1/kv/evict</code> on Flare).</p>
           </div>
           <div class="syscall-card">
             <div class="syscall-fn">fork(lens)</div>
-            <p>Fan out parallel views or branches over shared physical blocks in <code>&lt; 5 ms</code>.</p>
+            <p>Branch or fan out views over compiled bricks with zero duplicate prefill (<code>stage5b</code> &amp; Studio Split Swarm).</p>
           </div>
           <div class="syscall-card">
             <div class="syscall-fn">offload(id, "ram")</div>
-            <p>Park inactive context verbatim in Host DDR5 (<code>0</code> active tokens) and recall cleanly later.</p>
+            <p>Park inactive bricks verbatim in Host DDR5 (host brick map on <code>llama.cpp</code>; <code>/v1/kv/offload</code> on Flare).</p>
           </div>
         </div>
 
@@ -1568,17 +1585,17 @@
           <div class="status-box shipped">
             <div class="tier-tag pine" style="margin-bottom: 4px;">Working &amp; Verified Today (v0.4.3)</div>
             <ul>
-              <li>Addressable <code>.kvb</code> / <code>KVB2-FP8</code> compile, RoPE relocation, in-place patch, and <code>0</code>-ghost mid-bus eviction across <code>llama.cpp</code> &amp; Flare/Helios.</li>
-              <li>Multi-branch forks (<code>0</code> shared re-prefills) &amp; parallel Split-Swarm fan-out (<code>C=4</code> views over shared repo bricks in <code>&lt; 5 ms</code>).</li>
-              <li><strong>KVLink Studio</strong> workspace OS with <code>T0–T4</code> roles, VRAM&harr;RAM DMA offload, KQL catalog, live watcher, and deny-wins Reference Monitor.</li>
+              <li><strong>Open <code>llama.cpp</code> daemon (in repo):</strong> <code>.kvb</code> compile, host-RAM reuse across arbitrary orders/subsets, <code>76–87 ms</code> link (<code>168 ms</code> TTFT), in-place L1 resident patch, live watcher, and multi-branch forks (<code>stage5b</code>: <code>0</code> shared re-prefills).</li>
+              <li><strong>Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a>):</strong> <code>1.17–1.22 ms</code> GPU-to-GPU link, CoW physical VRAM sharing on <code>/v1/kv/patch</code>, RAII ephemeral view auto-cull (<code>0</code> leaked pages), <code>/v1/kv/evict</code>, and bit-exact VRAM&harr;RAM DMA offload.</li>
+              <li><strong>KVLink Studio (in repo):</strong> <code>T0–T4</code> context lenses, KQL catalog, live watcher, and deny-wins Reference Monitor guardrails.</li>
             </ul>
           </div>
           <div class="status-box next">
             <div class="tier-tag slate" style="margin-bottom: 4px;">Building Next (Open Roadmap)</div>
             <ul>
-              <li><strong>Cross-agent <code>KVDelivery</code> IPC:</strong> Subagent A hands verified finding/file block handles directly into Coordinator B&rsquo;s VRAM instead of passing lossy prose summaries.</li>
-              <li><strong>Mid-<code>&lt;think&gt;</code> self-editing:</strong> Inline <code>&lt;kv_fetch&gt;</code> mounts and dead-branch rewind without ending a generation turn.</li>
-              <li><strong>More models &amp; engines:</strong> Non-Qwen validation (DeepSeek MLA+DSA, Llama, Gemma) and <code>vLLM</code> / <code>SGLang</code> / <code>MLX</code> adapters.</li>
+              <li><strong>Zero-copy reordered VRAM sharing (long-term research):</strong> Explore dual K/V page tables and on-the-fly dynamic RoPE inside sparse attention so even reordered multi-brick views share 100% of physical VRAM pages zero-copy.</li>
+              <li><strong>KVB3 direct-load format &amp; pinned RAM slabs:</strong> Profile <code>llama_kv_brick_load</code> (<code>~1.8 GB/s</code> warm), add embedded identity/CRC32C headers, <code>io_uring</code>, and pinned host RAM slabs.</li>
+              <li><strong>Cross-agent <code>KVDelivery</code> IPC &amp; mid-<code>&lt;think&gt;</code> <code>&lt;kv_fetch&gt;</code>:</strong> Pass verified block handles between subagents, plus non-Qwen validation (DeepSeek MLA+DSA, Llama, Gemma) and <code>vLLM</code>/<code>SGLang</code>/<code>MLX</code> adapters.</li>
             </ul>
           </div>
         </div>
@@ -1606,31 +1623,35 @@
               (especially on recurrent layers). KVLink earns empirical task parity through <strong>9 hard-won laws</strong>
               &mdash; including a warm <code>&ge;512t</code> primer, cohesive file packing, an AST/import join-table right
               before <code>&lt;think&gt;</code>, and fixing an unmerged <code>[198, 198]</code> BPE newline-padding shock.
+              Some strict configurations still trail native (e.g., strict T1 modular daemon <code>8/12</code>, multi-branch <code>5/6</code>).
             </p>
           </div>
           <div class="catch-card">
-            <h3>2. Link speed (&lt; 1 ms) &ne; total task speedup</h3>
+            <h3>2. Link speed &ne; total end-to-end task speedup</h3>
             <p>
-              On a single cold reasoning query, <code>&lt;think&gt;</code> generation still dominates wall clock.
-              End-to-end wall speedups show up on multi-turn edit loops (<code>2.65&times;</code> faster total wall on a
-              <code>124k</code> monorepo), parallel swarms, and because clean memory cuts thinking bloat
-              (<code>1.71&times;</code> shorter median <code>&lt;think&gt;</code> on SWE-bench).
+              On a single cold reasoning query, <code>&lt;think&gt;</code> generation still dominates wall clock
+              (SWE-bench mean wall moves <code>111.9 s &rarr; 103.6 s</code>; median <code>91.1 s &rarr; 64.0 s</code>).
+              Larger end-to-end gains hit on multi-turn edit loops (<code>2.1&times;&ndash;2.7&times;</code> total wall on
+              <code>124k</code> monorepo &amp; 8-turn chat) and parallel fan-out.
             </p>
           </div>
           <div class="catch-card">
             <h3>3. First-time compile still pays ~1&times; normal prefill</h3>
             <p>
-              Indexing a file for the very first time still runs full transformer prefill (<code>~1.1 s</code> on Flare,
-              <code>~3.8 s</code> on <code>llama.cpp</code> for 30k tokens). Every single edit, eviction, branch switch,
-              and subagent share after that runs on the warm link path.
+              Indexing a file for the very first time still runs full transformer prefill (<code>~3.8 s</code> on open
+              <code>llama.cpp</code>, <code>~1.0–1.1 s</code> on Flare preview for 30k tokens). Every edit, eviction,
+              branch switch, and reordered subagent view after that runs on the warm link path.
             </p>
           </div>
           <div class="catch-card">
-            <h3>4. Validated on one model family so far (help break it!)</h3>
+            <h3>4. One model family so far; not yet independently reproduced</h3>
             <p>
-              All headline benchmarks run on <code>Qwen4-35B-A3B</code> across two independent engines (C++
-              <code>llama.cpp</code> + Rust SM120 Flare/Helios) and have not yet been independently reproduced by third
-              parties. Pure-attention models (Llama/Gemma) and DeepSeek MLA+DSA (zero recurrent state) are open in
+              All headline benchmarks run on <code>Qwen4-35B-A3B</code> and have not yet been independently reproduced
+              by third parties. Both the <code>llama.cpp</code> daemon (with full JSON receipts in
+              <code>experiments/results/</code>) and the SM120 Flare/Helios fork
+              (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a>)
+              are public; Flare&rsquo;s <code>fb22eb8</code>/<code>94</code>-task receipts are staged for sync into
+              <code>experiments/results/</code>. Non-Qwen models (Llama/Gemma/DeepSeek MLA+DSA) are open in
               <a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>.
             </p>
           </div>
@@ -1872,10 +1893,10 @@
                   <!-- 167.5 ms -> 8.4px -->
                   <text x="186" y="152" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--moss)" font-weight="600">KVLink L1 Resident v0.4.3</text>
                   <rect x="194" y="137" width="8.4" height="22" rx="3" fill="var(--moss)" />
-                  <text x="211" y="152" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--moss)" font-weight="600">167.5 ms (29.1&times;)</text>
+                  <text x="211" y="152" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--moss)" font-weight="600">167.5 ms (22.9&times;)</text>
 
                   <!-- 46.2 ms -> 4px min visible -->
-                  <text x="186" y="190" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--accent)" font-weight="600">KVLink &times; Flare Phase 3</text>
+                  <text x="186" y="190" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--accent)" font-weight="600">Flare Phase 3 (preview)</text>
                   <rect x="194" y="175" width="4" height="22" rx="2" fill="var(--accent)" />
                   <text x="206" y="190" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--accent)" font-weight="600">46.2 ms (83.1&times;)</text>
                 </svg>
@@ -2204,11 +2225,11 @@
           <!-- TAB 4b: 94-Task Disjoint & Unseen OOD Scale -->
           <div class="fig-body tab-panel" id="panel-ood94">
             <div class="editorial-callout pine" style="margin-top: 0;">
-              <strong>Beyond 12 Tasks — 94 Distinct Zero-Overlap SWE-bench Verified Tasks (276 Live Modular Runs).</strong>
+              <strong>Beyond 12 Tasks — 94 Distinct Zero-Overlap SWE-bench Verified Tasks (276 Live Modular Runs · Flare/Helios Preview).</strong>
               To verify that KVLink modular <code>KVB2-FP8</code> linking and the 5.25 KiB over-thinking micro-detector
               generalize far beyond our primary 12-task benchmark, we evaluated three strictly disjoint SWE-bench Verified
               packs (<code>0%</code> task overlap between any two splits) on live Blackwell SM120 Helios (<code>C=4</code>,
-              <code>max_tokens &ge; 65,536</code>, official Qwen4 Thinking sampling).
+              <code>max_tokens &ge; 65,536</code>, official Qwen4 Thinking sampling). <em>Note: Flare/Helios source is published at <a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a> (<code>kvlink-phase3</code>); <code>llama.cpp</code> receipts live in <code>experiments/results/</code>.</em>
             </div>
             <div class="table-scroll">
               <table class="booktabs">
@@ -2301,7 +2322,7 @@
                     <td class="num mono-num val-good">9/12 (12/12 apply)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">11,984 / 38,959</td>
-                    <td class="num mono-num">167.5 ms (29.1&times;)</td>
+                    <td class="num mono-num">167.5 ms (22.9&times;)</td>
                     <td class="num mono-num val-good">103.6 s / 64.0 s med</td>
                   </tr>
                   <tr>
@@ -3046,9 +3067,9 @@
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/2">Issues #2, #3, #4 &rarr;</a>
           </div>
           <div class="road-card">
-            <div class="road-kicker">Tier-3 Storage &middot; Hard SSD = OFF Default</div>
-            <h3>1M+ QSA Paging &amp; Optane Code-Graph Library</h3>
-            <p>Keep <code>64 B/tok</code> pooled QSA indexer keys in VRAM (<code>64 MB</code>/1M tok), page live bricks strictly VRAM &harr; Host DDR5 by default (<code>0 B/day</code> consumer SSD wear), and unlock persistent immutable Code-Graph libraries on Intel Optane.</p>
+            <div class="road-kicker">Tier-3 Storage &middot; KVB3 Format &middot; Hard SSD = OFF Default</div>
+            <h3>KVB3 Identity/CRC32C, Loader Profiling &amp; Gated Tier-3 Paging</h3>
+            <p>Profile <code>llama_kv_brick_load</code> (<code>~1.8 GB/s</code> warm), add <code>4 KiB</code>-aligned KVB3 identity &amp; CRC32C headers (gating <code>io_uring</code>/<code>cuFile</code> on cold benchmarks), and keep <code>64 B/tok/layer</code> pooled QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 QSA layers) with Tier-3 decode paging gated behind QSA selection trace replay.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/5">Issue #5 &rarr;</a>
           </div>
           <div class="road-card">
