@@ -1459,8 +1459,8 @@
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
       </div>
       <div class="hero-actions">
-        <a class="primary-link" href="#hero-race-video">&#9654; Watch 56.2s Live Blackwell Race &darr;</a>
-        <a class="primary-link" href="demo/kv_os_arena_replay.html">&#9889; Open Interactive Flight Recorder &rarr;</a>
+        <a class="primary-link" href="#hero-race-video">&#9654; Watch Real KVLink Studio Race &darr;</a>
+        <a class="primary-link" href="demo/kv_os_agentic_arena_replay.html">&#9889; Open Interactive Flight Recorder &rarr;</a>
         <a href="#live-proof">30-Second Live Proof &rarr;</a>
         <a href="#shared-memory">Multi-Agent Block Reuse &rarr;</a>
         <a href="https://github.com/matlowai/KVLink">GitHub &rarr;</a>
@@ -1469,34 +1469,65 @@
     </div>
 
     <div class="wide">
-      <section class="hero-video-showcase" id="hero-race-video" aria-label="Live Blackwell telemetry race video and interactive flight recorder">
+      <section class="hero-video-showcase" id="hero-race-video" aria-label="Live Blackwell telemetry race videos recorded in KVLink Studio and interactive flight recorders">
         <div class="hero-video-head">
           <div>
-            <div class="hero-video-eyebrow">Real Blackwell Telemetry &middot; Unsynchronized Full-Speed 3-Issue SymPy Race</div>
-            <h2 class="hero-video-title">KV-GraphRAG OS vs. Normal Chat &mdash; 3/3 Real <code>pytest</code> PASS, #1 in 56.2s vs. 68.7s</h2>
+            <div class="hero-video-eyebrow">Real KVLink Studio &middot; Blackwell SM120 Telemetry &middot; Zero-GPU Interactive Replays</div>
+            <h2 class="hero-video-title">KV-GraphRAG OS vs. Normal Agentic Chat &mdash; 6/6 Real <code>pytest</code> PASS, #1 in 80.5s vs. 101.2s</h2>
           </div>
-          <span class="hero-video-badge">&#127942; #1 · 56.2s (&minus;81% VRAM · 39.8&times; TTFT)</span>
+          <span class="hero-video-badge">&#127942; #1 · 80.5s (&minus;60% VRAM · 0 Distractors)</span>
         </div>
-        <div class="hero-video-stage">
-          <video controls playsinline preload="metadata" poster="assets/kv_os_arena_showmanship_poster.jpg" aria-label="1080p KV-GraphRAG OS vs Cold Normal Chat full-speed Blackwell race recording">
-            <source src="assets/kv_os_arena_showmanship_1080p.mp4" type="video/mp4" />
-            Your browser does not support HTML5 video. Open the <a href="demo/kv_os_arena_replay.html">Interactive Flight Recorder Replay</a> instead.
-          </video>
+        <div class="tab-bar" role="tablist" aria-label="Live Blackwell race demos">
+          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="hero-agentic">1. Real Studio &middot; Context-Fair Agentic Race (0 Distractors · 80.5s vs 101.2s)</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-take5">2. Full-History Cold-Prompt Race (Take 5 · 56.2s vs 68.7s · &minus;81% VRAM)</button>
         </div>
-        <div class="hero-video-footer">
-          <div class="hero-video-kpis">
-            <span class="hero-kpi-chip win">&#127942; #1 in 56.2s vs. 68.7s</span>
-            <span class="hero-kpi-chip win">3/3 Real pytest PASS</span>
-            <span class="hero-kpi-chip teal">&minus;81% Active Context (21.4k vs. 115.0k)</span>
-            <span class="hero-kpi-chip teal">59.8&times; T2 / 39.8&times; T3 TTFT</span>
-            <span class="hero-kpi-chip">&minus;31.5% MeanGen (5,452 vs. 7,961 &middot; 0/3 cutoffs)</span>
+
+        <div class="tab-panel active" id="panel-hero-agentic">
+          <div class="hero-video-stage">
+            <video controls playsinline preload="metadata" poster="assets/kv_os_agentic_studio_poster.jpg" aria-label="1080p Real KVLink Studio recording of Context-Fair Agentic Chat vs KV-GraphRAG OS on Blackwell">
+              <source src="assets/kv_os_agentic_studio_1080p.mp4" type="video/mp4" />
+              Your browser does not support HTML5 video. Open the <a href="demo/kv_os_agentic_arena_replay.html">Interactive Agentic Flight Recorder</a> instead.
+            </video>
           </div>
-          <div class="hero-video-cta-wrap">
-            <a class="hero-replay-cta" href="demo/kv_os_arena_replay.html">&#9889; Open Interactive Flight Recorder (Explore &amp; Rewind Live Trace) &rarr;</a>
+          <div class="hero-video-footer">
+            <div class="hero-video-kpis">
+              <span class="hero-kpi-chip win">&#127942; #1 in 80.5s vs. 101.2s (+20.8s)</span>
+              <span class="hero-kpi-chip win">6/6 Real pytest PASS (3/3 vs. 3/3)</span>
+              <span class="hero-kpi-chip teal">0 Pre-Dumped Distractors (17 tools &middot; 11 files)</span>
+              <span class="hero-kpi-chip teal">&minus;60% Active VRAM (21.4k vs. 53.4k)</span>
+              <span class="hero-kpi-chip">30.0 ms T2 / 36.9 ms T3 TTFT (vs. 21.0s T2)</span>
+            </div>
+            <div class="hero-video-cta-wrap">
+              <a class="hero-replay-cta" href="demo/kv_os_agentic_arena_replay.html">&#9889; Open Interactive Agentic Flight Recorder (Explore &amp; Rewind) &rarr;</a>
+            </div>
+            <p class="hero-replay-note">
+              Captured directly inside <strong>KVLink Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> floor, <code>0/6</code> cutoffs). Left lane starts completely cold with only the GitHub issue and real <code>list_files</code>/<code>grep_code</code>/<code>read_file</code> tools (<code>20</code> steps, <code>17</code> tool calls, <code>11</code> files read); right lane hot-swaps pre-indexed <code>RAM_WARM</code> KV bricks in <code>35&ndash;100 ms</code> and micro-compacts turns into <code>W0</code>. Zero GPU required to scrub the interactive trace.
+            </p>
           </div>
-          <p class="hero-replay-note">
-            Recorded live on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>ed702869</code> + <code>DPOv4</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> token floor, <code>0</code> false alarms). Click the button above to scrub every turn, inspect the live AST dependency graph, expand <code>W0</code> micro-compact capsules, and audit all <code>3/3</code> real <code>pytest</code> verdicts right in your browser &mdash; zero GPU required.
-          </p>
+        </div>
+
+        <div class="tab-panel" id="panel-hero-take5">
+          <div class="hero-video-stage">
+            <video controls playsinline preload="metadata" poster="assets/kv_os_arena_showmanship_poster.jpg" aria-label="1080p KV-GraphRAG OS vs Cold Normal Chat full-speed Blackwell race recording">
+              <source src="assets/kv_os_arena_showmanship_1080p.mp4" type="video/mp4" />
+              Your browser does not support HTML5 video. Open the <a href="demo/kv_os_arena_replay.html">Take 5 Interactive Flight Recorder</a> instead.
+            </video>
+          </div>
+          <div class="hero-video-footer">
+            <div class="hero-video-kpis">
+              <span class="hero-kpi-chip win">&#127942; #1 in 56.2s vs. 68.7s</span>
+              <span class="hero-kpi-chip win">3/3 Real pytest PASS</span>
+              <span class="hero-kpi-chip teal">&minus;81% Active Context (21.4k vs. 115.0k)</span>
+              <span class="hero-kpi-chip teal">59.8&times; T2 / 39.8&times; T3 TTFT</span>
+              <span class="hero-kpi-chip">&minus;31.5% MeanGen (5,452 vs. 7,961 &middot; 0/3 cutoffs)</span>
+            </div>
+            <div class="hero-video-cta-wrap">
+              <a class="hero-replay-cta" href="demo/kv_os_arena_replay.html">&#9889; Open Take 5 Interactive Flight Recorder (Explore &amp; Rewind) &rarr;</a>
+            </div>
+            <p class="hero-replay-note">
+              Full-history cold-prompt comparison on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>ed702869</code> + <code>DPOv4</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> token floor, <code>0</code> false alarms). Scrub every turn, inspect the live AST dependency graph, expand <code>W0</code> micro-compact capsules, and audit all <code>3/3</code> real <code>pytest</code> verdicts right in your browser &mdash; zero GPU required.
+            </p>
+          </div>
         </div>
       </section>
 
@@ -3849,7 +3880,8 @@ res = stream_with_loop_guard(
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const target = btn.getAttribute('data-tab');
-        const scope = btn.closest('figure.pub-fig') || document;
+        const scope = btn.closest('figure.pub-fig, section.hero-video-showcase') || document;
+        scope.querySelectorAll('video').forEach(v => { try { v.pause(); } catch (e) {} });
         scope.querySelectorAll('.tab-btn').forEach(b => {
           b.classList.remove('active');
           b.setAttribute('aria-selected', 'false');
