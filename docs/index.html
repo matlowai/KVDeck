@@ -859,6 +859,177 @@
     .compile-link-table {
       margin: 22px 0 8px;
     }
+    /* Interactive Compile -> Upload -> RoPE -> TTFT Bandwidth Waterfall (Overview A) */
+    .ov-waterfall {
+      margin: 18px 0 6px;
+      padding: 16px 18px;
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .ov-wf-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .ov-wf-title {
+      font-family: var(--mono);
+      font-size: 11.8px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink);
+    }
+    .ov-wf-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .ov-wf-tab {
+      font-family: var(--mono);
+      font-size: 11.4px;
+      font-weight: 500;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .ov-wf-tab:hover {
+      background: var(--surface-subtle);
+      color: var(--ink);
+    }
+    .ov-wf-tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-deep);
+      font-weight: 600;
+    }
+    .ov-wf-panel {
+      display: none;
+    }
+    .ov-wf-panel.active {
+      display: block;
+    }
+    .ov-wf-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .ov-wf-row-hdr {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 5px;
+      font-size: 13px;
+      color: var(--ink-body);
+    }
+    .ov-wf-row-val {
+      font-family: var(--mono);
+      font-size: 12.2px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+    .ov-wf-row-val.good {
+      color: var(--accent-deep);
+    }
+    .ov-wf-track {
+      width: 100%;
+      height: 15px;
+      border-radius: 7px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      display: flex;
+      align-items: stretch;
+    }
+    .ov-wf-seg {
+      height: 100%;
+      min-width: 3px;
+      transition: filter 0.12s ease;
+    }
+    .ov-wf-seg:hover {
+      filter: brightness(1.12);
+    }
+    .ov-wf-seg.prefill, .ov-wf-swatch.prefill { background: var(--danger); opacity: 0.80; }
+    .ov-wf-seg.upload, .ov-wf-swatch.upload { background: var(--teal); }
+    .ov-wf-seg.rope, .ov-wf-swatch.rope { background: #b57614; }
+    [data-theme="dark"] .ov-wf-seg.rope, [data-theme="dark"] .ov-wf-swatch.rope { background: #e5a94c; }
+    .ov-wf-seg.delta, .ov-wf-swatch.delta { background: #6d4ec7; }
+    [data-theme="dark"] .ov-wf-seg.delta, [data-theme="dark"] .ov-wf-swatch.delta { background: #b8a3f8; }
+    .ov-wf-seg.sync, .ov-wf-swatch.sync { background: var(--neutral-bar); }
+    .ov-wf-seg.tail, .ov-wf-swatch.tail { background: var(--accent); }
+    .ov-wf-legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 11.3px;
+      color: var(--ink-muted);
+    }
+    .ov-wf-leg-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ov-wf-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .ov-wf-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 11px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-family: var(--mono);
+      font-size: 11.4px;
+      color: var(--ink-muted);
+    }
+    .ov-wf-meta-pills {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .ov-wf-meta strong {
+      color: var(--ink);
+    }
+    .ov-wf-receipt {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--accent-deep);
+      font-family: var(--mono);
+      font-size: 11px;
+      text-decoration: none;
+    }
+    .ov-wf-receipt:hover {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      text-decoration: none;
+    }
     .proof-grid {
       display: grid;
       grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
@@ -1316,6 +1487,123 @@
                   </tr>
                 </tbody>
               </table>
+            </div>
+
+            <div class="ov-waterfall" id="ov-bandwidth-waterfall" aria-label="Interactive Compile, Upload, RoPE, and TTFT Bandwidth Waterfall">
+              <div class="ov-wf-head">
+                <span class="ov-wf-title">Interactive Bandwidth &amp; TTFT Waterfall &middot; Committed Open-Daemon Receipts</span>
+                <div class="ov-wf-tabs" role="tablist" aria-label="Waterfall receipt views">
+                  <button type="button" class="ov-wf-tab active" role="tab" aria-selected="true" data-ov-wf-tab="swe12">SWE-bench 12 TTFT (22.8&times;)</button>
+                  <button type="button" class="ov-wf-tab" role="tab" aria-selected="false" data-ov-wf-tab="q8">PCIe Q8_0 (10.03 GB/s)</button>
+                  <button type="button" class="ov-wf-tab" role="tab" aria-selected="false" data-ov-wf-tab="f16">PCIe FP16 (13.48 GB/s)</button>
+                </div>
+              </div>
+
+              <!-- Panel 1: SWE-bench 12 TTFT Comparison -->
+              <div class="ov-wf-panel active" id="ov-wf-panel-swe12" role="tabpanel">
+                <div class="ov-wf-rows">
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>Native Prefill</strong> &mdash; Full 40-layer recompute (~29.6k mean tok)</span>
+                      <span class="ov-wf-row-val">3,838.3 ms TTFT</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg prefill" style="width: 98.48%;" title="Native Prefill: 3,780.2 ms"></div>
+                      <div class="ov-wf-seg tail" style="width: 1.52%;" title="Query Tail: 58.2 ms"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>KVLink Open Daemon</strong> &mdash; Warm host-RAM link + RoPE + query tail (~30.2k mean tok)</span>
+                      <span class="ov-wf-row-val good">168.5 ms TTFT &middot; 22.8&times; faster</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg upload" style="width: 2.27%;" title="Warm Link (PCIe Upload + RoPE Shift): 87.3 ms"></div>
+                      <div class="ov-wf-seg tail" style="width: 2.12%;" title="Query Tail (AST Binder + Prompt): 81.2 ms"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ov-wf-legend">
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch prefill"></span>Native Prefill 3,780.2 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch upload"></span>Warm Link + RoPE 87.3 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch tail"></span>Query Tail 81.2 ms (vs. 58.2 ms)</span>
+                </div>
+                <div class="ov-wf-meta">
+                  <div class="ov-wf-meta-pills">
+                    <span>Context Placed: <strong>345.8k tok/s</strong></span>
+                    <span>Pass Parity: <strong>9/12 vs 9/12</strong></span>
+                    <span>Cutoffs: <strong>0</strong></span>
+                    <span>MaxGen: <strong>51,791 tok</strong></span>
+                  </div>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/swebench_v2_k4_law7_graded.json" target="_blank" rel="noopener">swebench_v2_k4_law7_graded.json &nearr;</a>
+                </div>
+              </div>
+
+              <!-- Panel 2: Phase 4 PCIe Q8_0 Breakdown -->
+              <div class="ov-wf-panel" id="ov-wf-panel-q8" role="tabpanel">
+                <div class="ov-wf-rows">
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>Warm RAM&rarr;VRAM Link (Q8_0)</strong> &mdash; 34,801 tok &middot; 8 files &middot; 479.4 MiB (14.10 KB/tok)</span>
+                      <span class="ov-wf-row-val good">72.3 ms &middot; 59.3&times; vs 4,288 ms prefill</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg upload" style="width: 69.34%;" title="PCIe Upload: 50.13 ms (10.03 GB/s)"></div>
+                      <div class="ov-wf-seg rope" style="width: 22.65%;" title="RoPE Shift: 16.38 ms"></div>
+                      <div class="ov-wf-seg delta" style="width: 0.62%;" title="DeltaNet State Compose: 0.45 ms"></div>
+                      <div class="ov-wf-seg sync" style="width: 7.39%;" title="Host/Device Sync &amp; Framing: 5.34 ms"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ov-wf-legend">
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch upload"></span>PCIe Upload 50.1 ms (10.03 GB/s)</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch rope"></span>RoPE Shift 16.4 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch delta"></span>DeltaNet 0.45 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch sync"></span>Sync 5.34 ms</span>
+                </div>
+                <div class="ov-wf-meta">
+                  <div class="ov-wf-meta-pills">
+                    <span>Bytes Moved: <strong>479.4 MiB</strong></span>
+                    <span>PCIe BW: <strong>10.03 GB/s</strong></span>
+                    <span>Cold NVMe (buffered): <strong>270.5 ms</strong> (1.86 GB/s)</span>
+                    <span>Placed: <strong>481.3k tok/s</strong></span>
+                  </div>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase4_q8_results.json" target="_blank" rel="noopener">phase4_q8_results.json &nearr;</a>
+                </div>
+              </div>
+
+              <!-- Panel 3: Phase 4 PCIe FP16 Breakdown -->
+              <div class="ov-wf-panel" id="ov-wf-panel-f16" role="tabpanel">
+                <div class="ov-wf-rows">
+                  <div>
+                    <div class="ov-wf-row-hdr">
+                      <span><strong>Warm RAM&rarr;VRAM Link (FP16)</strong> &mdash; 34,801 tok &middot; 8 files &middot; 877.6 MiB (25.82 KB/tok)</span>
+                      <span class="ov-wf-row-val good">81.4 ms &middot; 55.8&times; vs 4,538 ms prefill</span>
+                    </div>
+                    <div class="ov-wf-track">
+                      <div class="ov-wf-seg upload" style="width: 83.90%;" title="PCIe Upload: 68.25 ms (13.48 GB/s)"></div>
+                      <div class="ov-wf-seg rope" style="width: 7.18%;" title="RoPE Shift: 5.84 ms"></div>
+                      <div class="ov-wf-seg delta" style="width: 0.56%;" title="DeltaNet State Compose: 0.46 ms"></div>
+                      <div class="ov-wf-seg sync" style="width: 8.36%;" title="Host/Device Sync &amp; Framing: 6.80 ms"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ov-wf-legend">
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch upload"></span>PCIe Upload 68.3 ms (13.48 GB/s)</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch rope"></span>RoPE Shift 5.84 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch delta"></span>DeltaNet 0.46 ms</span>
+                  <span class="ov-wf-leg-item"><span class="ov-wf-swatch sync"></span>Sync 6.80 ms</span>
+                </div>
+                <div class="ov-wf-meta">
+                  <div class="ov-wf-meta-pills">
+                    <span>Bytes Moved: <strong>877.6 MiB</strong></span>
+                    <span>PCIe BW: <strong>13.48 GB/s</strong></span>
+                    <span>Cold NVMe (buffered): <strong>524.8 ms</strong> (1.75 GB/s)</span>
+                    <span>Placed: <strong>427.8k tok/s</strong></span>
+                  </div>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase4_f16_results.json" target="_blank" rel="noopener">phase4_f16_results.json &nearr;</a>
+                </div>
+              </div>
             </div>
           </div>
           <figcaption>
@@ -3217,6 +3505,23 @@ res = stream_with_loop_guard(
         btn.setAttribute('aria-selected', 'true');
         const panel = scope.querySelector('#panel-' + target);
         if (panel) panel.classList.add('active');
+      });
+    });
+
+    document.querySelectorAll('[data-ov-wf-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-ov-wf-tab');
+        const box = btn.closest('.ov-waterfall');
+        if (!box || !key) return;
+        box.querySelectorAll('[data-ov-wf-tab]').forEach(b => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
+        box.querySelectorAll('.ov-wf-panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+        const target = box.querySelector('#ov-wf-panel-' + key);
+        if (target) target.classList.add('active');
       });
     });
 
