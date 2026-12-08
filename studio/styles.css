@@ -1377,7 +1377,7 @@ html, body {
 }
 
 .perf-chart-empty {
-  height: 110px;
+  height: 54px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1930,4 +1930,227 @@ html, body {
   background: var(--bg);
   border: 1px solid var(--border-strong);
   color: var(--text-dim);
+}
+
+/* ==========================================================================
+   Compile -> Upload -> RoPE -> TTFT Bandwidth Waterfall & KVB3 Telemetry
+   ========================================================================== */
+
+.wf-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wf-block {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wf-block-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.wf-block-hdr strong {
+  color: var(--text);
+}
+
+.wf-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.wf-pill-btn {
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.wf-pill-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.wf-pill-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--btn-accent-border);
+  color: var(--btn-accent-ink);
+  font-weight: 600;
+}
+
+.wf-compare-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wf-compare-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wf-compare-lbl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.wf-compare-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wf-compare-val.wf-highlight {
+  color: var(--accent);
+}
+
+.wf-bar-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--bar-track);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  display: flex;
+  align-items: stretch;
+}
+
+.wf-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: filter 0.12s ease;
+}
+
+.wf-seg:hover {
+  filter: brightness(1.15);
+}
+
+.wf-seg-read { background: var(--chart-dma); }
+.wf-seg-verify { background: var(--chart-idx); }
+.wf-seg-upload { background: var(--chart-kv); }
+.wf-seg-rope { background: var(--chart-patch); }
+.wf-seg-delta { background: var(--t0); }
+.wf-seg-other { background: var(--tier-idle); }
+.wf-seg-tail { background: var(--chart-dec); }
+.wf-seg-prefill { background: var(--danger); opacity: 0.78; }
+
+.wf-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+}
+
+.wf-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wf-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.wf-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.wf-meta-row strong {
+  color: var(--text);
+}
+
+.wf-receipt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 10px;
+}
+
+.wf-receipt-link {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent);
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-receipt-link:hover {
+  background: var(--accent-soft);
+  border-color: var(--btn-accent-border);
+}
+
+.wf-contract-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+
+.kvb3-contract-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+@media (max-width: 720px) {
+  .kvb3-contract-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

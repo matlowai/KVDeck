@@ -26,6 +26,7 @@ let perfSummary = null;
 let perfSnapshot = null;
 let perfPopoverOpen = false;
 let perfActiveTab = "kvlink"; // "kvlink" | "indexing" | "decode" | "dma"
+let perfActiveBaselineId = null;
 let perfLoading = false;
 
 // UX-4: Snapshots Diff, Fork-Tree Inline Rename & Command Palette State
@@ -76,6 +77,19 @@ function fmtMbRate(mbs) {
   if (mbs === null || mbs === undefined || Number.isNaN(Number(mbs)) || Number(mbs) <= 0) return "—";
   const v = Number(mbs);
   return v >= 1000 ? `${(v / 1000).toFixed(2)} GB/s` : `${Math.round(v).toLocaleString()} MB/s`;
+}
+
+function fmtGbRate(gbs) {
+  if (gbs === null || gbs === undefined || Number.isNaN(Number(gbs)) || Number(gbs) <= 0) return "—";
+  const v = Number(gbs);
+  return v >= 10 ? `${v.toFixed(2)} GB/s` : `${v.toFixed(2)} GB/s`;
+}
+
+function fmtBytesMiB(bytes) {
+  if (bytes === null || bytes === undefined || Number.isNaN(Number(bytes)) || Number(bytes) <= 0) return "—";
+  const mib = Number(bytes) / (1024 * 1024);
+  if (mib >= 1024) return `${(mib / 1024).toFixed(2)} GiB`;
+  return `${mib.toFixed(1)} MiB`;
 }
 
 // ---------------------------------------------------------------------------
@@ -165,9 +179,12 @@ function formatPerfHoverHtml(tab, item) {
   }
   const prov = `<span class="badge">[${esc(item.provenance || "measured")}]</span>`;
   if (tab === "kvlink") {
+    const bwPart = item.effective_gb_per_s ? ` · ${fmtGbRate(item.effective_gb_per_s)}` : "";
+    const mibPart = item.bytes_moved ? ` · ${fmtBytesMiB(item.bytes_moved)}` : "";
+    const ioPart = item.io_mode ? ` <span class="badge">${esc(item.io_mode)}</span>` : "";
     return `
-      <span><strong>Bus rev ${esc(item.rev)}</strong> · ${esc(item.n_bricks)} brick(s) · ${esc(Number(item.total_tokens || 0).toLocaleString())} tok</span>
-      <span><strong>${esc(fmtTokRate(item.link_tok_per_sec))}</strong> · ${esc(fmtMs(item.compose_ms))} ${prov}</span>
+      <span><strong>Bus rev ${esc(item.rev)}</strong> · ${esc(item.n_bricks)} brick(s) · ${esc(Number(item.total_tokens || 0).toLocaleString())} tok${esc(mibPart)}${ioPart}</span>
+      <span><strong>${esc(fmtTokRate(item.link_tok_per_sec))} placed</strong> · ${esc(fmtMs(item.compose_ms))}${esc(bwPart)} ${prov}</span>
     `;
   }
   if (tab === "indexing") {
@@ -183,9 +200,11 @@ function formatPerfHoverHtml(tab, item) {
       <span><strong>${esc(fmtTokRate(item.decode_tps))}</strong> · TTFT ${esc(fmtMs(item.ttft_ms))} · peak ${esc(item.inflight_peak || 1)} req</span>
     `;
   }
+  const dmaIo = item.io_mode ? ` <span class="badge">${esc(item.io_mode)}</span>` : "";
+  const dmaRate = item.gb_per_sec ? fmtGbRate(item.gb_per_sec) : fmtMbRate(item.mb_per_sec);
   return `
-    <span><strong>${esc(item.action)}</strong> · ${esc(item.label)} (${esc(item.n_bricks)}b)</span>
-    <span><strong>${esc(fmtMbRate(item.mb_per_sec))}</strong> · ${esc(Number(item.mb || 0).toFixed(2))} MB in ${esc(fmtMs(item.elapsed_ms))} ${prov}</span>
+    <span><strong>${esc(item.action)}</strong> · ${esc(item.label)} (${esc(item.n_bricks)}b)${dmaIo}</span>
+    <span><strong>${esc(dmaRate)}</strong> · ${esc(Number(item.mb || 0).toFixed(2))} MiB in ${esc(fmtMs(item.elapsed_ms))} ${prov}</span>
   `;
 }
 
@@ -388,6 +407,190 @@ function renderPerfRecentRows(recent) {
   `;
 }
 
+function renderPerfWaterfallPanel(snap) {
+  const s = snap?.summary || {};
+  const lk = s.last_kvlink || null;
+  const baselines = Array.isArray(snap?.baselines) ? snap.baselines : [];
+  const kvb3 = snap?.kvb3_contract || null;
+
+  // Live session waterfall block (shown if at least one live bus mount happened)
+  let liveHtml = "";
+  if (lk) {
+    const wf = lk.waterfall || {};
+    const liveSegs = [];
+    if (wf.read_ms > 0) liveSegs.push({ cls: "wf-seg-read", label: "Read", ms: wf.read_ms });
+    if (wf.verify_ms > 0) liveSegs.push({ cls: "wf-seg-verify", label: "Verify CRC", ms: wf.verify_ms });
+    if (wf.upload_ms > 0) liveSegs.push({ cls: "wf-seg-upload", label: "PCIe Upload", ms: wf.upload_ms });
+    if (wf.rope_shift_ms > 0) liveSegs.push({ cls: "wf-seg-rope", label: "RoPE Shift", ms: wf.rope_shift_ms });
+    if (wf.deltanet_ms > 0) liveSegs.push({ cls: "wf-seg-delta", label: "DeltaNet", ms: wf.deltanet_ms });
+    if (wf.overhead_ms > 0) liveSegs.push({ cls: "wf-seg-other", label: "Compose", ms: wf.overhead_ms });
+    if (wf.query_tail_ms > 0) liveSegs.push({ cls: "wf-seg-tail", label: "Query Tail", ms: wf.query_tail_ms });
+    if (!liveSegs.length) {
+      liveSegs.push({ cls: "wf-seg-upload", label: "Link / Compose", ms: Number(lk.compose_ms || 0) });
+    }
+    const totMs = Math.max(liveSegs.reduce((acc, x) => acc + Number(x.ms || 0), 0), 0.001);
+    const barSegs = liveSegs
+      .map((seg) => {
+        const pct = Math.max(2, (Number(seg.ms) / totMs) * 100);
+        return `<div class="wf-seg ${seg.cls}" style="width:${pct.toFixed(2)}%" title="${esc(`${seg.label}: ${fmtMs(seg.ms)}`)}"></div>`;
+      })
+      .join("");
+    const legHtml = liveSegs
+      .map((seg) => `<span class="wf-leg-item"><span class="wf-swatch ${seg.cls}"></span>${esc(seg.label)} ${esc(fmtMs(seg.ms))}</span>`)
+      .join("");
+
+    liveHtml = `
+      <div class="wf-block">
+        <div class="wf-block-hdr">
+          <span><strong>Live Session Mount</strong> · rev ${esc(lk.rev)} (${esc(lk.n_bricks)}b · ${esc(fmtTokens(lk.total_tokens))} tok)</span>
+          <span style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+            ${lk.io_mode ? `<span class="badge">${esc(lk.io_mode)}</span>` : ""}
+            ${lk.brick_format ? `<span class="badge">${esc(lk.brick_format)}</span>` : ""}
+            <span class="badge badge-emerald">[live ${esc(lk.provenance || "measured")}]</span>
+          </span>
+        </div>
+        <div class="wf-bar-track">${barSegs}</div>
+        <div class="wf-legend">${legHtml}</div>
+        <div class="wf-meta-row">
+          <span>Placed: <strong>${esc(fmtTokRate(lk.link_tok_per_sec))}</strong></span>
+          <span>Bytes: <strong>${esc(fmtBytesMiB(lk.bytes_moved))}</strong></span>
+          <span>BW: <strong>${esc(fmtGbRate(lk.effective_gb_per_s))}</strong></span>
+          <span>Compose: <strong>${esc(fmtMs(lk.compose_ms))}</strong></span>
+        </div>
+      </div>
+    `;
+  }
+
+  // Committed receipt baselines (parsed directly from experiments/results/*.json; zero fake fallbacks)
+  let baseHtml = "";
+  if (baselines.length) {
+    if (!perfActiveBaselineId || !baselines.some((b) => b.id === perfActiveBaselineId)) {
+      perfActiveBaselineId = baselines[0].id;
+    }
+    const active = baselines.find((b) => b.id === perfActiveBaselineId) || baselines[0];
+    const tabs = baselines
+      .map((b) => {
+        const shortLbl =
+          b.id === "swebench_v2_ttft"
+            ? "SWE-bench 12 TTFT"
+            : b.id === "phase4_q8"
+              ? "PCIe Q8_0 (479 MiB)"
+              : b.id === "phase4_f16"
+                ? "PCIe FP16 (878 MiB)"
+                : b.title;
+        return `<button class="wf-pill-btn ${b.id === active.id ? "active" : ""}" data-wf-baseline="${esc(b.id)}">${esc(shortLbl)}</button>`;
+      })
+      .join("");
+
+    let bodyHtml = "";
+    if (active.kind === "ttft_comparison") {
+      const wf = active.waterfall || {};
+      const baseTot = Math.max(Number(wf.baseline_ttft_ms || 1), 1);
+      const basePrePct = (Number(wf.baseline_prefill_ms || 0) / baseTot) * 100;
+      const baseTailPct = Math.max(1.5, (Number(wf.baseline_tail_ms || 0) / baseTot) * 100);
+      const kvlLinkPct = Math.max(2.2, (Number(wf.compose_ms || 0) / baseTot) * 100);
+      const kvlTailPct = Math.max(2.2, (Number(wf.query_tail_ms || 0) / baseTot) * 100);
+
+      bodyHtml = `
+        <div class="wf-compare-rows">
+          <div class="wf-compare-row">
+            <div class="wf-compare-lbl">
+              <span>Native Prefill</span>
+              <span class="wf-compare-val">${esc(fmtMs(wf.baseline_ttft_ms))} TTFT</span>
+            </div>
+            <div class="wf-bar-track">
+              <div class="wf-seg wf-seg-prefill" style="width:${basePrePct.toFixed(2)}%" title="Full Prefill: ${esc(fmtMs(wf.baseline_prefill_ms))}"></div>
+              <div class="wf-seg wf-seg-tail" style="width:${baseTailPct.toFixed(2)}%" title="Query Tail: ${esc(fmtMs(wf.baseline_tail_ms))}"></div>
+            </div>
+          </div>
+          <div class="wf-compare-row">
+            <div class="wf-compare-lbl">
+              <span>KVLink Open Daemon</span>
+              <span class="wf-compare-val wf-highlight">${esc(fmtMs(wf.ttft_ms))} TTFT · ${esc(active.ttft_speedup)}×</span>
+            </div>
+            <div class="wf-bar-track">
+              <div class="wf-seg wf-seg-upload" style="width:${kvlLinkPct.toFixed(2)}%" title="Link (Upload + RoPE): ${esc(fmtMs(wf.compose_ms))}"></div>
+              <div class="wf-seg wf-seg-tail" style="width:${kvlTailPct.toFixed(2)}%" title="Query Tail: ${esc(fmtMs(wf.query_tail_ms))}"></div>
+            </div>
+          </div>
+        </div>
+        <div class="wf-legend">
+          <span class="wf-leg-item"><span class="wf-swatch wf-seg-prefill"></span>Native Prefill ${esc(fmtMs(wf.baseline_prefill_ms))}</span>
+          <span class="wf-leg-item"><span class="wf-swatch wf-seg-upload"></span>Link + RoPE ${esc(fmtMs(wf.compose_ms))}</span>
+          <span class="wf-leg-item"><span class="wf-swatch wf-seg-tail"></span>Query Tail ${esc(fmtMs(wf.query_tail_ms))}</span>
+        </div>
+        <div class="wf-meta-row">
+          <span>Placed: <strong>${esc(fmtTokRate(active.context_placed_per_s))}</strong></span>
+          <span>Parity: <strong>${esc(active.passed)}/${esc(active.n_tasks)}</strong></span>
+          <span>Cutoffs: <strong>${esc(active.cutoffs)}</strong></span>
+          <span>MaxGen: <strong>${esc(Number(active.max_gen || 0).toLocaleString())}</strong></span>
+        </div>
+      `;
+    } else {
+      const wf = active.waterfall || {};
+      const segs = [
+        { cls: "wf-seg-upload", label: "PCIe Upload", ms: wf.upload_ms || 0 },
+        { cls: "wf-seg-rope", label: "RoPE Shift", ms: wf.rope_shift_ms || 0 },
+        { cls: "wf-seg-delta", label: "DeltaNet", ms: wf.deltanet_ms || 0 },
+        { cls: "wf-seg-other", label: "Sync", ms: wf.overhead_ms || 0 },
+      ].filter((x) => x.ms > 0);
+      const tot = Math.max(segs.reduce((acc, x) => acc + x.ms, 0), 0.001);
+      const barSegs = segs
+        .map((seg) => {
+          const pct = Math.max(2, (seg.ms / tot) * 100);
+          return `<div class="wf-seg ${seg.cls}" style="width:${pct.toFixed(2)}%" title="${esc(`${seg.label}: ${fmtMs(seg.ms)}`)}"></div>`;
+        })
+        .join("");
+      const legHtml = segs
+        .map((seg) => `<span class="wf-leg-item"><span class="wf-swatch ${seg.cls}"></span>${esc(seg.label)} ${esc(fmtMs(seg.ms))}</span>`)
+        .join("");
+      bodyHtml = `
+        <div class="wf-compare-lbl" style="margin-bottom:4px;">
+          <span>Warm RAM→VRAM Link (${esc(active.io_mode)})</span>
+          <span class="wf-compare-val wf-highlight">${esc(fmtMs(wf.compose_ms))} · ${esc(active.speedup_vs_prefill)}× vs ${esc(fmtMs(active.gold_prefix_ms))} prefill</span>
+        </div>
+        <div class="wf-bar-track">${barSegs}</div>
+        <div class="wf-legend">${legHtml}</div>
+        <div class="wf-meta-row">
+          <span>Bytes: <strong>${esc(fmtBytesMiB(active.bytes_moved))}</strong> (${esc(active.kb_per_token)} KB/t)</span>
+          <span>PCIe: <strong>${esc(fmtGbRate(active.upload_gb_per_s))}</strong></span>
+          <span>Cold NVMe: <strong>${esc(fmtMs(wf.read_ms))}</strong> (${esc(fmtGbRate(active.nvme_read_gb_per_s))})</span>
+          <span>Placed: <strong>${esc(fmtTokRate(active.context_placed_per_s))}</strong></span>
+        </div>
+      `;
+    }
+
+    baseHtml = `
+      <div class="wf-block">
+        <div class="wf-block-hdr">
+          <span><strong>Bandwidth &amp; TTFT Waterfall</strong> · ${esc(active.subtitle)}</span>
+          <span class="badge">[receipt baseline]</span>
+        </div>
+        <div class="wf-pill-row">${tabs}</div>
+        ${bodyHtml}
+        <div class="wf-receipt-row">
+          <span class="muted-label">I/O: <code>${esc(active.io_mode || "—")}</code> · Format: <code>${esc(active.brick_format || "—")}</code></span>
+          <button class="wf-receipt-link" data-open-receipt="${esc(active.receipt_path)}" title="Open committed JSON receipt in Studio Editor">📄 ${esc(active.receipt_path)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const ssdLabel = kvb3 ? (kvb3.ssd_spill_enabled ? "SSD Spill ON" : "SSD = OFF") : "";
+  const kvb3Strip = kvb3
+    ? `
+      <div class="wf-contract-bar">
+        <span class="badge ${kvb3.kvb3_live ? "badge-emerald" : ""}">${kvb3.kvb3_live ? "✓ KVB3 Active" : "⏳ KVB3 Phase 1 Schema Ready"}</span>
+        <span class="badge">${esc(ssdLabel)} · TBW ${esc(kvb3.tbw_24h_gb ?? 0)}/${esc(kvb3.tbw_24h_cap_gb ?? 20)} GB</span>
+        <span class="muted-label" style="font-size:10px;">Verify: CRC32C · model_arch_id · primer_hash · params_hash</span>
+      </div>
+    `
+    : "";
+
+  if (!liveHtml && !baseHtml && !kvb3Strip) return "";
+  return `<div class="wf-panel">${liveHtml}${baseHtml}${kvb3Strip}</div>`;
+}
+
 function renderPerfPopover() {
   const pop = $("#perf-popover");
   if (!pop) return;
@@ -445,10 +648,10 @@ function renderPerfPopover() {
 
     <div class="perf-kpi-grid">
       <div class="perf-kpi-card">
-        <div class="perf-kpi-label"><span>KVLink Speed</span><span>⚡</span></div>
+        <div class="perf-kpi-label"><span>Context Placed</span><span>⚡</span></div>
         <div class="perf-kpi-val kv">${esc(fmtTokRate(lk?.link_tok_per_sec))}</div>
-        <div class="perf-kpi-sub" title="${lk ? `${fmtMs(lk.compose_ms)} · ${lk.total_tokens} tok · ${lk.n_bricks} bricks` : "No mount yet"}">
-          ${lk ? `${esc(fmtMs(lk.compose_ms))} · ${esc(fmtTokens(lk.total_tokens))} tok` : "No bus mount yet"}
+        <div class="perf-kpi-sub" title="${lk ? `${fmtMs(lk.compose_ms)} · ${lk.total_tokens} tok · ${lk.n_bricks} bricks${lk.effective_gb_per_s ? ` · ${fmtGbRate(lk.effective_gb_per_s)}` : ""}${lk.io_mode ? ` · ${lk.io_mode}` : ""}` : "No bus mount yet"}">
+          ${lk ? `${esc(fmtMs(lk.compose_ms))}${lk.effective_gb_per_s ? ` · ${esc(fmtGbRate(lk.effective_gb_per_s))}` : ` · ${esc(fmtTokens(lk.total_tokens))} tok`}${lk.io_mode ? ` · ${esc(lk.io_mode)}` : ""}` : "No bus mount yet"}
         </div>
       </div>
 
@@ -481,11 +684,13 @@ function renderPerfPopover() {
     </div>
 
     <div class="perf-tabs" role="tablist">
-      <button class="perf-tab ${perfActiveTab === "kvlink" ? "active" : ""}" data-perf-tab="kvlink">⚡ KVLink (M t/s) <span class="perf-tab-count">${kvItems.length}</span></button>
+      <button class="perf-tab ${perfActiveTab === "kvlink" ? "active" : ""}" data-perf-tab="kvlink">⚡ Link &amp; Waterfall <span class="perf-tab-count">${kvItems.length}</span></button>
       <button class="perf-tab ${perfActiveTab === "indexing" ? "active" : ""}" data-perf-tab="indexing">🧱 Indexing / Prefill (t/s) <span class="perf-tab-count">${idxItems.length}</span></button>
       <button class="perf-tab ${perfActiveTab === "decode" ? "active" : ""}" data-perf-tab="decode">💬 Decode &amp; TTFT (t/s) <span class="perf-tab-count">${decItems.length}</span></button>
       <button class="perf-tab ${perfActiveTab === "dma" ? "active" : ""}" data-perf-tab="dma">⇄ DMA Offload (MB/s) <span class="perf-tab-count">${dmaItems.length}</span></button>
     </div>
+
+    ${perfActiveTab === "kvlink" ? renderPerfWaterfallPanel(snap) : ""}
 
     <div class="perf-chart-card">
       <div id="perf-hover-readout" class="perf-hover-card">${formatPerfHoverHtml(perfActiveTab, defaultHover)}</div>
@@ -530,6 +735,29 @@ function renderPerfPopover() {
     });
   });
 
+  pop.querySelectorAll("[data-wf-baseline]").forEach((bBtn) => {
+    bBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      perfActiveBaselineId = bBtn.dataset.wfBaseline;
+      renderPerfPopover();
+    });
+  });
+
+  pop.querySelectorAll("[data-open-receipt]").forEach((rBtn) => {
+    rBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const rp = rBtn.dataset.openReceipt;
+      if (!rp) return;
+      perfPopoverOpen = false;
+      renderPerfPill();
+      renderPerfPopover();
+      activeFilePath = rp;
+      expandAncestors(rp);
+      renderFilesList();
+      sdk.ui.emitLocal("open_file", { path: rp });
+    });
+  });
+
   const readoutEl = pop.querySelector("#perf-hover-readout");
   pop.querySelectorAll("[data-perf-idx]").forEach((gEl) => {
     const idx = Number(gEl.dataset.perfIdx);
@@ -570,6 +798,8 @@ function handlePerfSampleEvent(d) {
       summary: d.summary || perfSummary || {},
       series: { kvlink: [], indexing: [], decode: [], dma: [] },
       recent: [],
+      baselines: perfSnapshot?.baselines || [],
+      kvb3_contract: perfSnapshot?.kvb3_contract || null,
     };
     if (perfPopoverOpen) renderPerfPopover();
     return;

@@ -247,6 +247,9 @@ export async function mount(sdk, container, ctx) {
   let lastKqlResult = null;
   let lastCoverageReport = null;
   let kqlMode = "query"; // "query" | "coverage"
+  let kvPerfSnap = null;
+  let kvPerfLoading = false;
+  let kvWaterfallBaselineId = null;
   let swarmPreset = "full_plus_trim";
   let swarmPlan = null;
   let swarmRun = null;
@@ -324,6 +327,16 @@ export async function mount(sdk, container, ctx) {
             </div>
             <div id="vram-hover-readout" class="hover-readout muted-label">Hover any memory bar segment for exact GiB, %, pages, tokens &amp; provenance.</div>
             <div id="vram-graph-body"></div>
+          </div>
+
+          <div class="vram-card" id="kv-waterfall-card">
+            <div class="section-hdr">
+              <span>Link Bandwidth Waterfall &amp; KVB3 Storage Contract</span>
+              <span id="kv-waterfall-status-badge" class="badge">[measured / receipt]</span>
+            </div>
+            <div id="kv-waterfall-body">
+              <div class="muted-label">Loading bandwidth waterfall &amp; KVB3 storage contract…</div>
+            </div>
           </div>
 
           <div class="vram-card">
@@ -1001,6 +1014,11 @@ export async function mount(sdk, container, ctx) {
       });
     });
 
+    renderKvWaterfallCard();
+    if (!kvPerfSnap && !kvPerfLoading) {
+      loadKvWaterfallTelemetry();
+    }
+
     if (lastKqlResult || kqlMode === "coverage") {
       renderKqlResults(st);
     }
@@ -1545,8 +1563,242 @@ export async function mount(sdk, container, ctx) {
     refreshPreview();
   });
 
+  async function loadKvWaterfallTelemetry() {
+    kvPerfLoading = true;
+    try {
+      kvPerfSnap = await sdk.perf.get();
+    } catch (_) {
+      // Leave kvPerfSnap as-is; honest unavailable message shown below
+    } finally {
+      kvPerfLoading = false;
+      renderKvWaterfallCard();
+    }
+  }
+
+  function renderKvWaterfallCard() {
+    const bodyEl = container.querySelector("#kv-waterfall-body");
+    const badgeEl = container.querySelector("#kv-waterfall-status-badge");
+    if (!bodyEl) return;
+
+    const fmtMsLocal = (ms) => {
+      if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return "—";
+      const v = Number(ms);
+      if (v < 10) return `${v.toFixed(2)}ms`;
+      if (v < 1000) return `${v.toFixed(1)}ms`;
+      return `${(v / 1000).toFixed(2)}s`;
+    };
+    const fmtGbLocal = (gbs) => {
+      if (gbs === null || gbs === undefined || Number.isNaN(Number(gbs)) || Number(gbs) <= 0) return "—";
+      return `${Number(gbs).toFixed(2)} GB/s`;
+    };
+    const fmtMiBLocal = (bytes) => {
+      if (bytes === null || bytes === undefined || Number.isNaN(Number(bytes)) || Number(bytes) <= 0) return "—";
+      const mib = Number(bytes) / (1024 * 1024);
+      return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GiB` : `${mib.toFixed(1)} MiB`;
+    };
+    const fmtPlacedLocal = (tps) => {
+      if (!tps || Number(tps) <= 0) return "—";
+      const v = Number(tps);
+      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M tok/s`;
+      if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k tok/s`;
+      return `${Math.round(v)} tok/s`;
+    };
+
+    if (!kvPerfSnap) {
+      bodyEl.innerHTML = kvPerfLoading
+        ? `<div class="muted-label">Loading bandwidth waterfall &amp; KVB3 storage contract…</div>`
+        : `<div class="muted-label">Telemetry unavailable — click ↻ Refresh.</div>`;
+      return;
+    }
+
+    const lk = kvPerfSnap.summary?.last_kvlink || null;
+    const baselines = Array.isArray(kvPerfSnap.baselines) ? kvPerfSnap.baselines : [];
+    const kvb3 = kvPerfSnap.kvb3_contract || {};
+
+    if (badgeEl) {
+      badgeEl.textContent = kvb3.kvb3_live ? "✓ KVB3 Live" : (lk ? "[live + receipt]" : "[receipt baseline]");
+    }
+
+    let liveSection = "";
+    if (lk) {
+      const wf = lk.waterfall || {};
+      const segs = [];
+      if (wf.read_ms > 0) segs.push({ cls: "wf-seg-read", label: "Read", ms: wf.read_ms });
+      if (wf.verify_ms > 0) segs.push({ cls: "wf-seg-verify", label: "Verify CRC", ms: wf.verify_ms });
+      if (wf.upload_ms > 0) segs.push({ cls: "wf-seg-upload", label: "PCIe Upload", ms: wf.upload_ms });
+      if (wf.rope_shift_ms > 0) segs.push({ cls: "wf-seg-rope", label: "RoPE Shift", ms: wf.rope_shift_ms });
+      if (wf.deltanet_ms > 0) segs.push({ cls: "wf-seg-delta", label: "DeltaNet", ms: wf.deltanet_ms });
+      if (wf.overhead_ms > 0) segs.push({ cls: "wf-seg-other", label: "Compose", ms: wf.overhead_ms });
+      if (wf.query_tail_ms > 0) segs.push({ cls: "wf-seg-tail", label: "Query Tail", ms: wf.query_tail_ms });
+      if (!segs.length) segs.push({ cls: "wf-seg-upload", label: "Link / Compose", ms: Number(lk.compose_ms || 0) });
+      const tot = Math.max(segs.reduce((a, x) => a + Number(x.ms || 0), 0), 0.001);
+      liveSection = `
+        <div class="wf-block">
+          <div class="wf-block-hdr">
+            <span><strong>Live Session Link</strong> · rev ${escHtml(lk.rev)} (${escHtml(lk.n_bricks)}b · ${escHtml(Number(lk.total_tokens || 0).toLocaleString())} tok)</span>
+            <span class="badge badge-emerald">[live ${escHtml(lk.provenance || "measured")}]</span>
+          </div>
+          <div class="wf-bar-track">
+            ${segs.map((s) => `<div class="wf-seg ${s.cls}" style="width:${Math.max(2, (s.ms / tot) * 100).toFixed(2)}%" title="${escHtml(`${s.label}: ${fmtMsLocal(s.ms)}`)}"></div>`).join("")}
+          </div>
+          <div class="wf-meta-row">
+            <span>Context Placed: <strong>${escHtml(fmtPlacedLocal(lk.link_tok_per_sec))}</strong></span>
+            <span>Bytes: <strong>${escHtml(fmtMiBLocal(lk.bytes_moved))}</strong></span>
+            <span>BW: <strong>${escHtml(fmtGbLocal(lk.effective_gb_per_s))}</strong></span>
+            <span>I/O: <strong>${escHtml(lk.io_mode || "—")}</strong></span>
+          </div>
+        </div>
+      `;
+    }
+
+    let baselineSection = "";
+    if (baselines.length) {
+      if (!kvWaterfallBaselineId || !baselines.some((b) => b.id === kvWaterfallBaselineId)) {
+        kvWaterfallBaselineId = baselines[0].id;
+      }
+      const act = baselines.find((b) => b.id === kvWaterfallBaselineId) || baselines[0];
+      const pills = baselines
+        .map((b) => {
+          const shortLbl =
+            b.id === "swebench_v2_ttft"
+              ? "SWE-bench 12 TTFT (22.8×)"
+              : b.id === "phase4_q8"
+                ? "Phase 4 Q8_0 (10.03 GB/s)"
+                : b.id === "phase4_f16"
+                  ? "Phase 4 FP16 (13.48 GB/s)"
+                  : b.title;
+          return `<button class="wf-pill-btn ${b.id === act.id ? "active" : ""}" data-kv-wf-base="${escHtml(b.id)}">${escHtml(shortLbl)}</button>`;
+        })
+        .join("");
+
+      let chartHtml = "";
+      if (act.kind === "ttft_comparison") {
+        const wf = act.waterfall || {};
+        const baseTot = Math.max(Number(wf.baseline_ttft_ms || 1), 1);
+        const bPre = (Number(wf.baseline_prefill_ms || 0) / baseTot) * 100;
+        const bTail = Math.max(1.5, (Number(wf.baseline_tail_ms || 0) / baseTot) * 100);
+        const kLink = Math.max(2.2, (Number(wf.compose_ms || 0) / baseTot) * 100);
+        const kTail = Math.max(2.2, (Number(wf.query_tail_ms || 0) / baseTot) * 100);
+        chartHtml = `
+          <div class="wf-compare-rows">
+            <div class="wf-compare-row">
+              <div class="wf-compare-lbl"><span>Native Prefill</span><span class="wf-compare-val">${escHtml(fmtMsLocal(wf.baseline_ttft_ms))} TTFT</span></div>
+              <div class="wf-bar-track">
+                <div class="wf-seg wf-seg-prefill" style="width:${bPre.toFixed(2)}%" title="Prefill: ${escHtml(fmtMsLocal(wf.baseline_prefill_ms))}"></div>
+                <div class="wf-seg wf-seg-tail" style="width:${bTail.toFixed(2)}%" title="Query Tail: ${escHtml(fmtMsLocal(wf.baseline_tail_ms))}"></div>
+              </div>
+            </div>
+            <div class="wf-compare-row">
+              <div class="wf-compare-lbl"><span>KVLink Open Daemon</span><span class="wf-compare-val wf-highlight">${escHtml(fmtMsLocal(wf.ttft_ms))} TTFT · ${escHtml(act.ttft_speedup)}×</span></div>
+              <div class="wf-bar-track">
+                <div class="wf-seg wf-seg-upload" style="width:${kLink.toFixed(2)}%" title="Link + RoPE: ${escHtml(fmtMsLocal(wf.compose_ms))}"></div>
+                <div class="wf-seg wf-seg-tail" style="width:${kTail.toFixed(2)}%" title="Query Tail: ${escHtml(fmtMsLocal(wf.query_tail_ms))}"></div>
+              </div>
+            </div>
+          </div>
+          <div class="wf-meta-row">
+            <span>Placed: <strong>${escHtml(fmtPlacedLocal(act.context_placed_per_s))}</strong></span>
+            <span>Parity: <strong>${escHtml(act.passed)}/${escHtml(act.n_tasks)}</strong></span>
+            <span>Cutoffs: <strong>${escHtml(act.cutoffs)}</strong></span>
+            <span>MaxGen: <strong>${escHtml(Number(act.max_gen || 0).toLocaleString())}</strong></span>
+          </div>
+        `;
+      } else {
+        const wf = act.waterfall || {};
+        const segs = [
+          { cls: "wf-seg-upload", label: "PCIe Upload", ms: wf.upload_ms || 0 },
+          { cls: "wf-seg-rope", label: "RoPE Shift", ms: wf.rope_shift_ms || 0 },
+          { cls: "wf-seg-delta", label: "DeltaNet", ms: wf.deltanet_ms || 0 },
+          { cls: "wf-seg-other", label: "Sync", ms: wf.overhead_ms || 0 },
+        ].filter((x) => x.ms > 0);
+        const tot = Math.max(segs.reduce((a, x) => a + x.ms, 0), 0.001);
+        chartHtml = `
+          <div class="wf-compare-lbl" style="margin-bottom:4px;">
+            <span>Warm RAM→VRAM (${escHtml(act.io_mode)})</span>
+            <span class="wf-compare-val wf-highlight">${escHtml(fmtMsLocal(wf.compose_ms))} · ${escHtml(act.speedup_vs_prefill)}× vs ${escHtml(fmtMsLocal(act.gold_prefix_ms))} prefill</span>
+          </div>
+          <div class="wf-bar-track">
+            ${segs.map((s) => `<div class="wf-seg ${s.cls}" style="width:${Math.max(2, (s.ms / tot) * 100).toFixed(2)}%" title="${escHtml(`${s.label}: ${fmtMsLocal(s.ms)}`)}"></div>`).join("")}
+          </div>
+          <div class="wf-legend">
+            ${segs.map((s) => `<span class="wf-leg-item"><span class="wf-swatch ${s.cls}"></span>${escHtml(s.label)} ${escHtml(fmtMsLocal(s.ms))}</span>`).join("")}
+          </div>
+          <div class="wf-meta-row">
+            <span>Bytes: <strong>${escHtml(fmtMiBLocal(act.bytes_moved))}</strong></span>
+            <span>PCIe BW: <strong>${escHtml(fmtGbLocal(act.upload_gb_per_s))}</strong></span>
+            <span>Cold NVMe: <strong>${escHtml(fmtMsLocal(wf.read_ms))}</strong> (${escHtml(fmtGbLocal(act.nvme_read_gb_per_s))})</span>
+            <span>Placed: <strong>${escHtml(fmtPlacedLocal(act.context_placed_per_s))}</strong></span>
+          </div>
+        `;
+      }
+
+      baselineSection = `
+        <div class="wf-block">
+          <div class="wf-block-hdr">
+            <span><strong>Committed Receipt Baseline</strong> · ${escHtml(act.subtitle)}</span>
+            <span class="badge">[receipt baseline]</span>
+          </div>
+          <div class="wf-pill-row">${pills}</div>
+          ${chartHtml}
+          <div class="wf-receipt-row">
+            <span class="muted-label">I/O: <code>${escHtml(act.io_mode || "—")}</code> · Format: <code>${escHtml(act.brick_format || "—")}</code></span>
+            <button class="wf-receipt-link" data-kv-open-receipt="${escHtml(act.receipt_path)}" title="Open receipt JSON in Code Editor">📄 ${escHtml(act.receipt_path)}</button>
+          </div>
+        </div>
+      `;
+    } else {
+      baselineSection = `<div class="muted-label" style="font-size:11px;">No committed receipt baselines found in <code>experiments/results/</code>.</div>`;
+    }
+
+    const crcTxt = kvb3.crc_verified === true ? "✓ CRC32C OK" : kvb3.crc_verified === false ? "✗ CRC Mismatch" : "⏳ Phase 1";
+    const idTxt = kvb3.identity_verified === true ? "✓ Identity Verified" : kvb3.identity_verified === false ? "✗ Identity Mismatch" : "⏳ arch/primer/params (Phase 1)";
+
+    bodyEl.innerHTML = `
+      ${liveSection}
+      ${baselineSection}
+      <div class="kvb3-contract-grid">
+        <div class="vram-stat">
+          <div class="vram-stat-label">Active I/O Path</div>
+          <div class="vram-stat-val">${escHtml(kvb3.active_io_mode || "— (idle)")}</div>
+        </div>
+        <div class="vram-stat">
+          <div class="vram-stat-label">Brick Container</div>
+          <div class="vram-stat-val">${escHtml(kvb3.active_format || "Phase 1 ready")}</div>
+        </div>
+        <div class="vram-stat">
+          <div class="vram-stat-label">SSD Spill Policy</div>
+          <div class="vram-stat-val">${kvb3.ssd_spill_enabled ? "ON (immutable)" : "SSD = OFF"}</div>
+        </div>
+        <div class="vram-stat">
+          <div class="vram-stat-label">KVB3 Integrity</div>
+          <div class="vram-stat-val" title="model_arch_id · primer_hash · params_hash · crc32c">${escHtml(crcTxt)}</div>
+        </div>
+      </div>
+      <div class="muted-label" style="font-size:10.5px;margin-top:4px;">
+        KVB3 Contract: <code>${escHtml(idTxt)}</code> · Supported I/O tiers: <code>vram-cow</code> · <code>pcie-pinned</code> · <code>io_uring</code> · <code>pread</code> · <code>cufile-*</code>
+      </div>
+    `;
+
+    bodyEl.querySelectorAll("[data-kv-wf-base]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        kvWaterfallBaselineId = btn.dataset.kvWfBase;
+        renderKvWaterfallCard();
+      });
+    });
+
+    bodyEl.querySelectorAll("[data-kv-open-receipt]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const rp = btn.dataset.kvOpenReceipt;
+        if (!rp) return;
+        sdk.ui.openTab("editor");
+        await openFile(rp);
+      });
+    });
+  }
+
   container.querySelector("#kv-btn-refresh-vram").addEventListener("click", async () => {
     await sdk.refreshState();
+    await loadKvWaterfallTelemetry();
   });
 
   container.querySelectorAll(".kql-preset-btn").forEach((btn) => {
@@ -1701,6 +1953,11 @@ export async function mount(sdk, container, ctx) {
     sdk.ui.openTab("editor");
     openFile(path);
   });
+  const unsubPerf = sdk.onEvent("perf_sample", (ev) => {
+    if (activeTab === "kv_inspector" && (ev?.category === "kvlink" || ev?.category === "dma" || ev?.cleared)) {
+      loadKvWaterfallTelemetry();
+    }
+  });
   const unsubState = sdk.subscribe((st) => {
     updateEditorHeader(st);
     renderGutter();
@@ -1724,6 +1981,7 @@ export async function mount(sdk, container, ctx) {
       unsubTab();
       unsubTheme();
       unsubOpen();
+      unsubPerf();
       unsubState();
     },
   };
