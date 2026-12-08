@@ -4229,5 +4229,197 @@ class TestChroniclerSliceC3(unittest.TestCase):
         self.assertEqual(hardcoded, [], f"Hardcoded colors found in chronicler/styles.css: {hardcoded}")
 
 
+class TestBandwidthWaterfallAndKvb3Telemetry(unittest.TestCase):
+    """Zero-GPU tests for Compile->Upload->RoPE->TTFT Bandwidth Waterfall & KVB3 I/O telemetry."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_perf_monitor_waterfall_gb_per_s_and_honest_none_defaults(self) -> None:
+        """record_kvlink computes exact decimal GB/s & sub-phase waterfall, and emits None when Phase 0/1 fields are absent."""
+        from kvlink.studio.perf import PerfMonitor, compute_gb_per_s
+
+        pm = PerfMonitor()
+
+        # 1. Pre-Phase-1 mount (no bytes/waterfall reported) -> NEVER fabricates synthetic GB/s or sub-phases!
+        s0 = pm.record_kvlink(
+            rev=1,
+            n_bricks=3,
+            total_tokens=20_000,
+            total_pages=313,
+            compose_ms=2.0,
+            io_mode="vram-cow",
+        )
+        self.assertIsNone(s0["bytes_moved"])
+        self.assertIsNone(s0["mib_moved"])
+        self.assertIsNone(s0["effective_gb_per_s"])
+        self.assertIsNone(s0["bw_basis"])
+        self.assertEqual(s0["io_mode"], "vram-cow")
+        self.assertIsNone(s0["brick_format"])
+        self.assertIsNone(s0["crc_verified"])
+        self.assertIsNone(s0["identity_verified"])
+        self.assertFalse(s0["waterfall"]["has_breakdown"])
+
+        # 2. Full Phase 0/1 KVB3 link sample -> exact decimal GB/s using upload_ms denominator
+        # 502,639,577 bytes in 50.1333 ms = 10.026 GB/s
+        s1 = pm.record_kvlink(
+            rev=2,
+            n_bricks=8,
+            total_tokens=34_801,
+            total_pages=544,
+            compose_ms=72.303,
+            bytes_moved=502_639_577,
+            read_ms=118.4,
+            verify_ms=1.2,
+            upload_ms=50.1333,
+            rope_shift_ms=16.379,
+            deltanet_ms=0.452,
+            query_tail_ms=81.2,
+            io_mode="io_uring",
+            brick_format="kvb3",
+            crc_verified=True,
+            identity_verified=True,
+        )
+        self.assertEqual(s1["bytes_moved"], 502_639_577)
+        self.assertAlmostEqual(s1["mib_moved"], 479.35, places=1)
+        self.assertAlmostEqual(s1["effective_gb_per_s"], 10.026, places=2)
+        self.assertEqual(s1["bw_basis"], "upload_ms")
+        self.assertEqual(s1["io_mode"], "io_uring")
+        self.assertEqual(s1["brick_format"], "kvb3")
+        self.assertTrue(s1["crc_verified"])
+        self.assertTrue(s1["identity_verified"])
+        self.assertTrue(s1["waterfall"]["has_breakdown"])
+        self.assertAlmostEqual(s1["waterfall"]["ttft_ms"], 153.503, places=2)
+        self.assertAlmostEqual(compute_gb_per_s(920_251_577, 68.2526) or 0.0, 13.483, places=2)
+
+        # Summary carries last_kvlink bandwidth & KVB3 fields
+        summ = pm.summary()
+        self.assertEqual(summ["last_kvlink"]["brick_format"], "kvb3")
+        self.assertAlmostEqual(summ["last_kvlink"]["effective_gb_per_s"], 10.026, places=2)
+
+    def test_committed_receipt_baselines_real_parsing_and_gate3_empty_workspace(self) -> None:
+        """load_committed_waterfall_baselines parses real repo receipts accurately and returns [] on empty workspaces (zero fake fallbacks)."""
+        from kvlink.studio.perf import load_committed_waterfall_baselines
+
+        # Gate 3: empty workspace MUST return [] (no fabricated/hardcoded numbers!)
+        empty_ws = self.base / "empty_ws"
+        empty_ws.mkdir()
+        self.assertEqual(load_committed_waterfall_baselines(empty_ws), [])
+
+        # Real KVLink repo receipts
+        baselines = load_committed_waterfall_baselines(REPO_ROOT)
+        by_id = {b["id"]: b for b in baselines}
+        self.assertIn("swebench_v2_ttft", by_id)
+        self.assertIn("phase4_q8", by_id)
+        self.assertIn("phase4_f16", by_id)
+
+        swe = by_id["swebench_v2_ttft"]
+        self.assertEqual(swe["provenance"], "receipt_baseline")
+        self.assertEqual(swe["receipt_path"], "experiments/results/swebench_v2_k4_law7_graded.json")
+        self.assertEqual(swe["passed"], 9)
+        self.assertEqual(swe["n_tasks"], 12)
+        self.assertEqual(swe["cutoffs"], 0)
+        self.assertAlmostEqual(swe["ttft_speedup"], 22.8, places=1)
+        self.assertAlmostEqual(swe["waterfall"]["ttft_ms"], 168.48, places=1)
+        self.assertAlmostEqual(swe["waterfall"]["baseline_ttft_ms"], 3838.34, places=1)
+
+        q8 = by_id["phase4_q8"]
+        self.assertEqual(q8["provenance"], "receipt_baseline")
+        self.assertEqual(q8["bytes_moved"], 502_639_577)
+        self.assertAlmostEqual(q8["upload_gb_per_s"], 10.026, places=2)
+        self.assertAlmostEqual(q8["nvme_read_gb_per_s"], 1.859, places=2)
+
+        f16 = by_id["phase4_f16"]
+        self.assertAlmostEqual(f16["upload_gb_per_s"], 13.483, places=2)
+
+    def test_perf_http_endpoint_kvb3_contract_and_agent_guardrail_redaction(self) -> None:
+        """GET /api/studio/perf returns honest kvb3_contract, redacts denied paths for agents, and flips to kvb3_active only on live kvb3 samples."""
+        ws = self.base / "ws_perf_sec"
+        st_dir = self.base / "state_perf_sec"
+        ws.mkdir()
+        st_dir.mkdir()
+        (ws / ".env").write_text("API_KEY=topsecret\n", encoding="utf-8")
+        (ws / "notes.md").write_text("# Public Notes\nhello\n", encoding="utf-8")
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            k = srv.kernel
+            # Record an indexing sample targeting a denied file (.env)
+            k.perf.record_indexing(
+                kind="extract",
+                brick_id="file:.env",
+                label=".env",
+                n_tokens=120,
+                n_pages=2,
+                elapsed_ms=10.0,
+            )
+
+            def _get_perf(with_token: bool) -> dict:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                hdrs = {"Host": f"127.0.0.1:{port}"}
+                if with_token:
+                    hdrs["X-Studio-Human-Token"] = token
+                conn.request("GET", "/api/studio/perf", headers=hdrs)
+                resp = conn.getresponse()
+                raw = resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                return json.loads(raw.decode("utf-8"))
+
+            # Agent view MUST redact .env from series, recent, and summary.last_indexing!
+            agent_snap = _get_perf(with_token=False)
+            self.assertEqual(agent_snap["baselines"], [])
+            self.assertEqual(agent_snap["kvb3_contract"]["status"], "awaiting_phase1_daemon")
+            self.assertFalse(agent_snap["kvb3_contract"]["kvb3_live"])
+            self.assertEqual(agent_snap["series"]["indexing"][0]["label"], "[redacted]")
+            self.assertEqual(agent_snap["series"]["indexing"][0]["brick_id"], "[redacted]")
+            self.assertEqual(agent_snap["summary"]["last_indexing"]["label"], "[redacted]")
+
+            # Human view sees exact labels & transitions kvb3_contract only when a real kvb3 sample arrives
+            human_snap = _get_perf(with_token=True)
+            self.assertEqual(human_snap["series"]["indexing"][0]["label"], ".env")
+            self.assertEqual(human_snap["kvb3_contract"]["status"], "awaiting_phase1_daemon")
+
+            k.perf.record_kvlink(
+                rev=5,
+                n_bricks=2,
+                total_tokens=8192,
+                total_pages=128,
+                compose_ms=14.2,
+                bytes_moved=120_000_000,
+                upload_ms=10.0,
+                io_mode="pcie-pinned",
+                brick_format="kvb3",
+                crc_verified=True,
+                identity_verified=True,
+            )
+            human_kvb3 = _get_perf(with_token=True)
+            self.assertTrue(human_kvb3["kvb3_contract"]["kvb3_live"])
+            self.assertEqual(human_kvb3["kvb3_contract"]["status"], "kvb3_active")
+            self.assertEqual(human_kvb3["kvb3_contract"]["active_io_mode"], "pcie-pinned")
+            self.assertTrue(human_kvb3["kvb3_contract"]["crc_verified"])
+            self.assertTrue(human_kvb3["kvb3_contract"]["identity_verified"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

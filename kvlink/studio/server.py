@@ -311,7 +311,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/perf":
-            self.send_json(200, self.kernel.get_perf_snapshot())
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.get_perf_snapshot(view=view))
             return
 
         if path == "/api/studio/skins":

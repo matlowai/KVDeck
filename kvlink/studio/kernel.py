@@ -51,7 +51,7 @@ from kvlink.studio.guardrails import (
     GuardrailsEngine,
     canonical_args_sha256,
 )
-from kvlink.studio.perf import PerfMonitor
+from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines
 
 MAX_APPLY_IDS: int = 12
 MAX_SUBDOC_READ_BYTES: int = 8_000_000
@@ -634,7 +634,54 @@ class StudioKernel:
             },
         )
 
-    def get_perf_snapshot(self) -> dict[str, Any]:
+    def _build_kvb3_contract(self, perf_summary: Mapping[str, Any]) -> dict[str, Any]:
+        """Build an honest KVB3 / Storage-Tier contract status block (zero fake checkmarks)."""
+        vmap: dict[str, Any] = {}
+        try:
+            raw_vm = self.adapter.vram_map()
+            if isinstance(raw_vm, dict):
+                vmap = raw_vm
+        except Exception:
+            vmap = {}
+
+        nvme = vmap.get("nvme_tier") if isinstance(vmap.get("nvme_tier"), dict) else {}
+        caps = vmap.get("offload_capabilities") if isinstance(vmap.get("offload_capabilities"), dict) else {}
+        last_kv = perf_summary.get("last_kvlink") if isinstance(perf_summary, Mapping) else None
+        live_fmt = last_kv.get("brick_format") if isinstance(last_kv, Mapping) else None
+        live_io = last_kv.get("io_mode") if isinstance(last_kv, Mapping) else None
+        live_crc = last_kv.get("crc_verified") if isinstance(last_kv, Mapping) else None
+        live_ident = last_kv.get("identity_verified") if isinstance(last_kv, Mapping) else None
+
+        kvb3_live = str(live_fmt or "").lower() == "kvb3"
+        nvme_enabled = bool(caps.get("nvme_cold_supported", False))
+        ram_offload_ready = bool(caps.get("supports_kv_offload", False))
+
+        return {
+            "active_format": live_fmt or ("kvb3" if kvb3_live else None),
+            "active_io_mode": live_io,
+            "kvb3_live": kvb3_live,
+            "status": "kvb3_active" if kvb3_live else "awaiting_phase1_daemon",
+            "ssd_spill_enabled": nvme_enabled,
+            "ram_offload_ready": ram_offload_ready,
+            "tbw_24h_gb": nvme.get("tbw_24h_gb"),
+            "tbw_24h_cap_gb": nvme.get("tbw_24h_cap_gb"),
+            "tbw_provenance": nvme.get("tbw_provenance", "unavailable"),
+            "crc_verified": live_crc,
+            "identity_verified": live_ident,
+            "identity_fields": ["model_arch_id", "primer_hash", "params_hash", "crc32c"],
+            "known_io_modes": [
+                "vram-cow",
+                "pcie-pinned",
+                "io_uring",
+                "pread",
+                "buffered",
+                "cufile-p2p",
+                "cufile-nvfs",
+                "cufile-compat",
+            ],
+        }
+
+    def get_perf_snapshot(self, view: Optional[CallerView] = None) -> dict[str, Any]:
         # Force a fresh engine metrics read on explicit GET /api/studio/perf
         gm: dict[str, Any] = {}
         if hasattr(self.adapter, "metrics"):
@@ -647,7 +694,54 @@ class StudioKernel:
                         self._metrics_cache_ts = time.monotonic()
             except Exception:
                 gm = {}
-        return self.perf.snapshot(engine_metrics=gm)
+
+        baselines = load_committed_waterfall_baselines(self.workspace_root)
+        is_agent = view is not None and view.principal != "human"
+
+        # Guardrail check for agent callers: never leak denied receipt paths or file labels
+        def _is_denied_ref(raw_val: str) -> bool:
+            cand = raw_val[5:] if raw_val.startswith("file:") else raw_val
+            if not cand:
+                return False
+            return not self.guardrails.is_path_visible_to_agent(cand)
+
+        if is_agent:
+            filtered_baselines: list[dict[str, Any]] = []
+            for b in baselines:
+                rpath = str(b.get("receipt_path") or "")
+                if rpath and _is_denied_ref(rpath):
+                    continue
+                filtered_baselines.append(b)
+            baselines = filtered_baselines
+
+        prelim_summary = self.perf.summary(engine_metrics=gm)
+        kvb3_contract = self._build_kvb3_contract(prelim_summary)
+        snap = self.perf.snapshot(
+            engine_metrics=gm,
+            baselines=baselines,
+            kvb3_contract=kvb3_contract,
+        )
+
+        if is_agent:
+            def _redact_item(item: dict[str, Any]) -> dict[str, Any]:
+                out = dict(item)
+                for key in ("label", "brick_id", "receipt_ref"):
+                    val = out.get(key)
+                    if isinstance(val, str) and val and _is_denied_ref(val):
+                        out[key] = "[redacted]"
+                return out
+
+            snap["series"] = {
+                cat: [_redact_item(it) for it in items]
+                for cat, items in snap.get("series", {}).items()
+            }
+            snap["recent"] = [_redact_item(it) for it in snap.get("recent", [])]
+            if isinstance(snap.get("summary"), dict):
+                li = snap["summary"].get("last_indexing")
+                if isinstance(li, dict) and isinstance(li.get("label"), str) and _is_denied_ref(li["label"]):
+                    snap["summary"] = dict(snap["summary"])
+                    snap["summary"]["last_indexing"] = {**li, "label": "[redacted]"}
+        return snap
 
     def clear_perf(self) -> dict[str, Any]:
         return self.perf.clear()
@@ -2645,6 +2739,18 @@ class StudioKernel:
                     total_tokens=int(mount_res["total_tokens"]),
                     total_pages=int(mount_res["total_pages"]),
                     compose_ms=eff_compose_ms,
+                    bytes_moved=mount_res.get("bytes_moved"),
+                    read_ms=mount_res.get("read_ms"),
+                    verify_ms=mount_res.get("verify_ms"),
+                    upload_ms=mount_res.get("upload_ms"),
+                    rope_shift_ms=mount_res.get("rope_shift_ms"),
+                    deltanet_ms=mount_res.get("deltanet_ms"),
+                    query_tail_ms=mount_res.get("query_tail_ms"),
+                    ttft_ms=mount_res.get("ttft_ms"),
+                    io_mode=mount_res.get("io_mode"),
+                    brick_format=mount_res.get("brick_format"),
+                    crc_verified=mount_res.get("crc_verified"),
+                    identity_verified=mount_res.get("identity_verified"),
                     provenance="measured" if raw_compose_ms > 0.0 else "derived",
                 )
             except RuntimeError as e:
@@ -3935,6 +4041,10 @@ class StudioKernel:
                     n_bytes=n_bytes,
                     elapsed_ms=dma_ms,
                     label=dma_label,
+                    io_mode=raw_res.get("io_mode"),
+                    brick_format=raw_res.get("brick_format") or raw_res.get("format"),
+                    crc_verified=raw_res.get("crc_verified") if raw_res.get("crc_verified") is not None else raw_res.get("crc_ok"),
+                    identity_verified=raw_res.get("identity_verified") if raw_res.get("identity_verified") is not None else raw_res.get("identity_ok"),
                     provenance="measured" if raw_bytes > 0 else "derived",
                 )
                 new_res = "RAM_WARM" if tgt == "ram" else "NVME_COLD"
@@ -3999,6 +4109,10 @@ class StudioKernel:
                     n_bytes=n_bytes,
                     elapsed_ms=dma_ms,
                     label=dma_label,
+                    io_mode=raw_res.get("io_mode"),
+                    brick_format=raw_res.get("brick_format") or raw_res.get("format"),
+                    crc_verified=raw_res.get("crc_verified") if raw_res.get("crc_verified") is not None else raw_res.get("crc_ok"),
+                    identity_verified=raw_res.get("identity_verified") if raw_res.get("identity_verified") is not None else raw_res.get("identity_ok"),
                     provenance="measured" if raw_bytes > 0 else "derived",
                 )
                 with self._lock:
@@ -5848,6 +5962,18 @@ class StudioKernel:
                         total_tokens=mount_tokens,
                         total_pages=mount_pages,
                         compose_ms=compose_ms,
+                        bytes_moved=mres.get("bytes_moved"),
+                        read_ms=mres.get("read_ms"),
+                        verify_ms=mres.get("verify_ms"),
+                        upload_ms=mres.get("upload_ms"),
+                        rope_shift_ms=mres.get("rope_shift_ms"),
+                        deltanet_ms=mres.get("deltanet_ms"),
+                        query_tail_ms=mres.get("query_tail_ms"),
+                        ttft_ms=mres.get("ttft_ms"),
+                        io_mode=mres.get("io_mode"),
+                        brick_format=mres.get("brick_format"),
+                        crc_verified=mres.get("crc_verified"),
+                        identity_verified=mres.get("identity_verified"),
                         provenance="measured" if raw_compose > 0.0 else "derived",
                     )
 

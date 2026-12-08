@@ -1,15 +1,24 @@
 """Bounded, thread-safe performance telemetry collector for KVLink Studio.
 
 Records real wall-clock and engine-reported performance samples across 4 separate series:
-  - `kvlink`: Warm GPU KV bus linking / compose throughput (`M tok/s`, `compose_ms`).
+  - `kvlink`: Warm GPU KV bus linking / context placement throughput (`M tok/s placed`,
+              `compose_ms`, optional Phase 0/1 `bytes_moved`, `effective_gb_per_s`,
+              `io_mode`, `brick_format`, KVB3 CRC/identity checks, and stacked waterfall
+              timings: `read_ms -> verify_ms -> upload_ms -> rope_shift_ms -> query_tail_ms`).
   - `indexing`: Cold brick extraction & Hot T2 patch prefill (`tok/s`, excluding Python cache hits).
   - `decode`: Live & completed generation throughput (`tok/s`), TTFT, individual rolling avg,
               live concurrent aggregate throughput, and Studio/Engine in-flight counters.
-  - `dma`: VRAM<->RAM and VRAM<->NVMe offload/reload transfer throughput (`MB/s`).
+  - `dma`: VRAM<->RAM and VRAM<->NVMe offload/reload transfer throughput (`MB/s` & `GB/s`).
+
+Also parses committed benchmark receipt baselines (`experiments/results/*.json`) on demand
+with explicit `"receipt_baseline"` provenance — NEVER fabricating synthetic numbers when
+receipt files are absent.
 """
 from __future__ import annotations
 
 from collections import deque
+import json
+from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Mapping, Optional
@@ -17,6 +26,272 @@ from typing import Any, Callable, Mapping, Optional
 MAX_PERF_SAMPLES: int = 120
 DECODE_AVG_WINDOW: int = 20
 LIVE_SSE_THROTTLE_S: float = 0.25
+
+KNOWN_IO_MODES: frozenset[str] = frozenset({
+    "vram-cow",
+    "pcie-pinned",
+    "pcie-pageable",
+    "pcie-ram-cached",
+    "io_uring",
+    "pread",
+    "buffered",
+    "nvme-buffered",
+    "cufile-p2p",
+    "cufile-nvfs",
+    "cufile-compat",
+    "text-replay",
+    "unknown",
+})
+
+KNOWN_BRICK_FORMATS: frozenset[str] = frozenset({
+    "kvb1",
+    "kvb1-q8_0",
+    "kvb1-f16",
+    "kvb2-fp8",
+    "kvb3",
+    "unknown",
+})
+
+
+def _opt_nonneg_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if f < 0.0:
+        return None
+    return round(f, 3)
+
+
+def _opt_nonneg_int(val: Any) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        i = int(val)
+    except (TypeError, ValueError):
+        return None
+    return i if i >= 0 else None
+
+
+def _opt_bool(val: Any) -> Optional[bool]:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "1", "yes", "ok"):
+            return True
+        if s in ("false", "0", "no", "fail"):
+            return False
+    return None
+
+
+def _norm_io_mode(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if not s:
+        return None
+    return s if s in KNOWN_IO_MODES else s[:32]
+
+
+def _norm_brick_format(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if not s:
+        return None
+    return s if s in KNOWN_BRICK_FORMATS else s[:24]
+
+
+def compute_gb_per_s(bytes_moved: Optional[int], elapsed_ms: Optional[float]) -> Optional[float]:
+    """Compute exact decimal GB/s (`bytes / (elapsed_s * 1e9)` = `bytes / (elapsed_ms * 1e6)`)."""
+    if bytes_moved is None or elapsed_ms is None:
+        return None
+    if bytes_moved <= 0 or elapsed_ms <= 0.0:
+        return None
+    return round(float(bytes_moved) / (float(elapsed_ms) * 1_000_000.0), 3)
+
+
+def _parse_phase4_receipt(path: Path, rel_path: str, baseline_id: str, title: str) -> Optional[dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    compose = data.get("compose_ram_stats")
+    if not isinstance(compose, dict):
+        return None
+
+    total_tokens = _opt_nonneg_int(data.get("total_prefix_tokens"))
+    total_bytes = _opt_nonneg_int(data.get("total_compact_disk_bytes"))
+    compose_ms = _opt_nonneg_float(compose.get("total_ms"))
+    upload_ms = _opt_nonneg_float(compose.get("kv_upload_ms"))
+    rope_ms = _opt_nonneg_float(compose.get("rope_shift_ms"))
+    deltanet_ms_raw = float(compose.get("deltanet_compose_ms") or 0.0) + float(compose.get("recr_upload_ms") or 0.0)
+    deltanet_ms = round(max(0.0, deltanet_ms_raw), 3)
+    nvme_read_ms = _opt_nonneg_float(data.get("total_nvme_load_ms"))
+    gold_prefix_ms = _opt_nonneg_float(data.get("gold_prefix_ms"))
+
+    if not total_tokens or not total_bytes or not compose_ms or compose_ms <= 0.0:
+        return None
+
+    overhead_ms = round(
+        max(0.0, compose_ms - (upload_ms or 0.0) - (rope_ms or 0.0) - deltanet_ms),
+        3,
+    )
+    kv_type = str(data.get("kv_type") or "unknown").strip().lower()
+    mib_moved = round(total_bytes / (1024.0 * 1024.0), 2)
+    upload_gb_s = compute_gb_per_s(total_bytes, upload_ms)
+    compose_gb_s = compute_gb_per_s(total_bytes, compose_ms)
+    nvme_read_gb_s = compute_gb_per_s(total_bytes, nvme_read_ms)
+    placed_tps = round(total_tokens / (compose_ms / 1000.0), 1)
+    speedup = round(gold_prefix_ms / compose_ms, 1) if gold_prefix_ms and gold_prefix_ms > 0.0 else None
+
+    return {
+        "id": baseline_id,
+        "kind": "pcie_breakdown",
+        "title": title,
+        "subtitle": f"{total_tokens:,} tok · {int(data.get('n_files') or 0)} files · {kv_type.upper()}",
+        "provenance": "receipt_baseline",
+        "receipt_path": rel_path,
+        "kv_type": kv_type,
+        "brick_format": f"kvb1-{kv_type}" if kv_type in ("q8_0", "f16") else "kvb1",
+        "io_mode": "pcie-ram-cached",
+        "cold_io_mode": "nvme-buffered",
+        "total_tokens": total_tokens,
+        "n_files": int(data.get("n_files") or 0),
+        "bytes_moved": total_bytes,
+        "mib_moved": mib_moved,
+        "kb_per_token": _opt_nonneg_float(data.get("kb_per_token")),
+        "context_placed_per_s": placed_tps,
+        "upload_gb_per_s": upload_gb_s,
+        "effective_gb_per_s": upload_gb_s or compose_gb_s,
+        "bw_basis": "upload_ms" if upload_gb_s is not None else "compose_ms",
+        "nvme_read_gb_per_s": nvme_read_gb_s,
+        "gold_prefix_ms": gold_prefix_ms,
+        "speedup_vs_prefill": speedup,
+        "waterfall": {
+            "read_ms": nvme_read_ms,
+            "verify_ms": None,
+            "upload_ms": upload_ms,
+            "rope_shift_ms": rope_ms,
+            "deltanet_ms": deltanet_ms,
+            "overhead_ms": overhead_ms,
+            "query_tail_ms": None,
+            "compose_ms": compose_ms,
+            "ttft_ms": None,
+            "cold_total_ms": round((nvme_read_ms or 0.0) + compose_ms, 3) if nvme_read_ms is not None else None,
+        },
+    }
+
+
+def _parse_swebench_ttft_receipt(path: Path, rel_path: str) -> Optional[dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    summ = data.get("summary")
+    if not isinstance(summ, dict):
+        return None
+    base = summ.get("arm0_native_prefill")
+    kvl = summ.get("arm4d_v2_k4_law7_decayS")
+    if not isinstance(base, dict) or not isinstance(kvl, dict):
+        return None
+
+    kvl_asm = _opt_nonneg_float(kvl.get("asm_ms"))
+    kvl_tail = _opt_nonneg_float(kvl.get("ttft_ms"))
+    base_prefill = _opt_nonneg_float(base.get("asm_ms"))
+    base_tail = _opt_nonneg_float(base.get("ttft_ms"))
+    if kvl_asm is None or kvl_tail is None or base_prefill is None or base_tail is None:
+        return None
+
+    kvl_e2e = round(kvl_asm + kvl_tail, 2)
+    base_e2e = round(base_prefill + base_tail, 2)
+    speedup = round(base_e2e / kvl_e2e, 1) if kvl_e2e > 0.0 else None
+    mean_tokens = int(round(float(kvl.get("mean_tokens") or 0)))
+
+    return {
+        "id": "swebench_v2_ttft",
+        "kind": "ttft_comparison",
+        "title": "SWE-bench Verified 12-Task TTFT (Open llama.cpp)",
+        "subtitle": (
+            f"{mean_tokens:,} mean tok · {int(kvl.get('passed') or 0)}/{int(kvl.get('n') or 0)} pass parity · "
+            f"{int(kvl.get('cutoffs') or 0)} cutoffs"
+        ),
+        "provenance": "receipt_baseline",
+        "receipt_path": rel_path,
+        "io_mode": "pcie-ram-cached",
+        "brick_format": "kvb1-q8_0",
+        "total_tokens": mean_tokens,
+        "passed": int(kvl.get("passed") or 0),
+        "n_tasks": int(kvl.get("n") or 0),
+        "baseline_passed": int(base.get("passed") or 0),
+        "cutoffs": int(kvl.get("cutoffs") or 0),
+        "mean_gen": round(float(kvl.get("mean_gen") or 0.0), 1),
+        "max_gen": int(kvl.get("max_gen") or 0),
+        "context_placed_per_s": round(float(kvl.get("asm_eff_tps") or 0.0), 1),
+        "e2e_placed_per_s": round(float(kvl.get("e2e_eff_tps") or 0.0), 1),
+        "ttft_speedup": speedup,
+        "waterfall": {
+            "compose_ms": round(kvl_asm, 2),
+            "query_tail_ms": round(kvl_tail, 2),
+            "ttft_ms": kvl_e2e,
+            "baseline_prefill_ms": round(base_prefill, 2),
+            "baseline_tail_ms": round(base_tail, 2),
+            "baseline_ttft_ms": base_e2e,
+        },
+    }
+
+
+def load_committed_waterfall_baselines(workspace: Optional[Path]) -> list[dict[str, Any]]:
+    """Read real committed receipt baselines from `experiments/results/*.json`.
+
+    Returns an empty list when receipts are absent (zero synthetic fallbacks).
+    """
+    if workspace is None:
+        return []
+    results_dir = Path(workspace) / "experiments" / "results"
+    if not results_dir.is_dir():
+        return []
+
+    out: list[dict[str, Any]] = []
+
+    swe_path = results_dir / "swebench_v2_k4_law7_graded.json"
+    if swe_path.is_file():
+        parsed = _parse_swebench_ttft_receipt(swe_path, "experiments/results/swebench_v2_k4_law7_graded.json")
+        if parsed is not None:
+            out.append(parsed)
+
+    q8_path = results_dir / "phase4_q8_results.json"
+    if q8_path.is_file():
+        parsed = _parse_phase4_receipt(
+            q8_path,
+            "experiments/results/phase4_q8_results.json",
+            "phase4_q8",
+            "Phase 4 Open-Daemon PCIe Link (Q8_0)",
+        )
+        if parsed is not None:
+            out.append(parsed)
+
+    f16_path = results_dir / "phase4_f16_results.json"
+    if f16_path.is_file():
+        parsed = _parse_phase4_receipt(
+            f16_path,
+            "experiments/results/phase4_f16_results.json",
+            "phase4_f16",
+            "Phase 4 Open-Daemon PCIe Link (FP16)",
+        )
+        if parsed is not None:
+            out.append(parsed)
+
+    return out
 
 
 class PerfMonitor:
@@ -139,15 +414,68 @@ class PerfMonitor:
         total_tokens: int,
         total_pages: int,
         compose_ms: float,
+        bytes_moved: Optional[int] = None,
+        read_ms: Optional[float] = None,
+        verify_ms: Optional[float] = None,
+        upload_ms: Optional[float] = None,
+        rope_shift_ms: Optional[float] = None,
+        deltanet_ms: Optional[float] = None,
+        query_tail_ms: Optional[float] = None,
+        ttft_ms: Optional[float] = None,
+        io_mode: Optional[str] = None,
+        brick_format: Optional[str] = None,
+        crc_verified: Optional[bool] = None,
+        identity_verified: Optional[bool] = None,
+        receipt_ref: Optional[str] = None,
         provenance: str = "measured",
         ts: Optional[float] = None,
     ) -> dict[str, Any]:
-        """Record a warm GPU KV bus compose/link measurement (`M tok/s`)."""
+        """Record a warm GPU KV bus compose/link measurement (`context placed/s` + bandwidth waterfall)."""
         toks = max(0, int(total_tokens or 0))
         pages = max(0, int(total_pages or 0))
         bricks = max(0, int(n_bricks or 0))
         ms = max(0.0, float(compose_ms or 0.0))
         link_tps = round(toks / (ms / 1000.0), 1) if (ms > 0.0 and toks > 0) else 0.0
+
+        b_moved = _opt_nonneg_int(bytes_moved)
+        mib_moved = round(b_moved / (1024.0 * 1024.0), 2) if (b_moved is not None and b_moved > 0) else None
+        r_ms = _opt_nonneg_float(read_ms)
+        v_ms = _opt_nonneg_float(verify_ms)
+        u_ms = _opt_nonneg_float(upload_ms)
+        rp_ms = _opt_nonneg_float(rope_shift_ms)
+        dn_ms = _opt_nonneg_float(deltanet_ms)
+        qt_ms = _opt_nonneg_float(query_tail_ms)
+        eff_ttft = _opt_nonneg_float(ttft_ms)
+        if eff_ttft is None and qt_ms is not None:
+            eff_ttft = round(ms + qt_ms, 3)
+
+        # Compute exact hardware-checkable GB/s (preferring PCIe upload_ms if present, else compose_ms)
+        bw_basis: Optional[str] = None
+        eff_gb_s: Optional[float] = None
+        if b_moved is not None and b_moved > 0:
+            if u_ms is not None and u_ms > 0.0:
+                eff_gb_s = compute_gb_per_s(b_moved, u_ms)
+                bw_basis = "upload_ms"
+            elif ms > 0.0:
+                eff_gb_s = compute_gb_per_s(b_moved, ms)
+                bw_basis = "compose_ms"
+
+        has_breakdown = any(v is not None for v in (r_ms, v_ms, u_ms, rp_ms, dn_ms, qt_ms))
+        sub_sum = sum(v for v in (u_ms, rp_ms, dn_ms) if v is not None)
+        overhead_ms = round(max(0.0, ms - sub_sum), 3) if any(v is not None for v in (u_ms, rp_ms, dn_ms)) else None
+
+        waterfall = {
+            "read_ms": r_ms,
+            "verify_ms": v_ms,
+            "upload_ms": u_ms,
+            "rope_shift_ms": rp_ms,
+            "deltanet_ms": dn_ms,
+            "overhead_ms": overhead_ms,
+            "query_tail_ms": qt_ms,
+            "compose_ms": round(ms, 3),
+            "ttft_ms": eff_ttft,
+            "has_breakdown": has_breakdown,
+        }
 
         sample: dict[str, Any] = {
             "ts": round(float(ts) if ts is not None else time.time(), 3),
@@ -158,6 +486,16 @@ class PerfMonitor:
             "total_pages": pages,
             "compose_ms": round(ms, 3),
             "link_tok_per_sec": link_tps,
+            "bytes_moved": b_moved,
+            "mib_moved": mib_moved,
+            "effective_gb_per_s": eff_gb_s,
+            "bw_basis": bw_basis,
+            "io_mode": _norm_io_mode(io_mode),
+            "brick_format": _norm_brick_format(brick_format),
+            "crc_verified": _opt_bool(crc_verified),
+            "identity_verified": _opt_bool(identity_verified),
+            "receipt_ref": str(receipt_ref) if receipt_ref else None,
+            "waterfall": waterfall,
             "label": f"Bus rev {int(rev)} ({bricks}b)",
             "provenance": str(provenance or "measured"),
         }
@@ -175,10 +513,14 @@ class PerfMonitor:
         n_bytes: int,
         elapsed_ms: float,
         label: str = "",
+        io_mode: Optional[str] = None,
+        brick_format: Optional[str] = None,
+        crc_verified: Optional[bool] = None,
+        identity_verified: Optional[bool] = None,
         provenance: str = "measured",
         ts: Optional[float] = None,
     ) -> dict[str, Any]:
-        """Record a VRAM<->RAM or VRAM<->NVMe DMA transfer measurement (`MB/s`)."""
+        """Record a VRAM<->RAM or VRAM<->NVMe DMA transfer measurement (`MB/s` & `GB/s`)."""
         act = str(action or "offload_ram").strip().lower()
         if act not in ("offload_ram", "offload_nvme", "reload"):
             act = "offload_ram"
@@ -187,6 +529,7 @@ class PerfMonitor:
         ms = max(0.0, float(elapsed_ms or 0.0))
         mb = b_cnt / (1024.0 * 1024.0) if b_cnt > 0 else 0.0
         mb_s = round(mb / (ms / 1000.0), 1) if (ms > 0.0 and b_cnt > 0) else 0.0
+        gb_s = compute_gb_per_s(b_cnt, ms)
 
         sample: dict[str, Any] = {
             "ts": round(float(ts) if ts is not None else time.time(), 3),
@@ -198,6 +541,11 @@ class PerfMonitor:
             "mb": round(mb, 2),
             "elapsed_ms": round(ms, 2),
             "mb_per_sec": mb_s,
+            "gb_per_sec": gb_s,
+            "io_mode": _norm_io_mode(io_mode),
+            "brick_format": _norm_brick_format(brick_format),
+            "crc_verified": _opt_bool(crc_verified),
+            "identity_verified": _opt_bool(identity_verified),
             "provenance": str(provenance or "measured"),
         }
         with self._lock:
@@ -366,6 +714,15 @@ class PerfMonitor:
                     "total_tokens": lk["total_tokens"],
                     "n_bricks": lk["n_bricks"],
                     "rev": lk["rev"],
+                    "bytes_moved": lk.get("bytes_moved"),
+                    "mib_moved": lk.get("mib_moved"),
+                    "effective_gb_per_s": lk.get("effective_gb_per_s"),
+                    "bw_basis": lk.get("bw_basis"),
+                    "io_mode": lk.get("io_mode"),
+                    "brick_format": lk.get("brick_format"),
+                    "crc_verified": lk.get("crc_verified"),
+                    "identity_verified": lk.get("identity_verified"),
+                    "waterfall": lk.get("waterfall"),
                     "provenance": lk.get("provenance", "measured"),
                 }
 
@@ -458,7 +815,13 @@ class PerfMonitor:
             "counts": counts,
         }
 
-    def snapshot(self, engine_metrics: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    def snapshot(
+        self,
+        engine_metrics: Optional[Mapping[str, Any]] = None,
+        *,
+        baselines: Optional[list[dict[str, Any]]] = None,
+        kvb3_contract: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         """Return full telemetry snapshot for `GET /api/studio/perf`."""
         summ = self.summary(engine_metrics=engine_metrics)
         with self._lock:
@@ -469,8 +832,12 @@ class PerfMonitor:
                 "dma": list(self._dma),
             }
             recent = list(self._recent)[-30:]
-        return {
+        out: dict[str, Any] = {
             "summary": summ,
             "series": series,
             "recent": recent,
+            "baselines": list(baselines) if baselines is not None else [],
         }
+        if kvb3_contract is not None:
+            out["kvb3_contract"] = kvb3_contract
+        return out

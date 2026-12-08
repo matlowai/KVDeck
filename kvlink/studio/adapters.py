@@ -1239,13 +1239,37 @@ class HeliosAdapter:
                 "pages": total_pages,
                 "brick_ids": list(brick_ids),
             }
-        return {
+        out: dict[str, Any] = {
             "checkpoint_id": rm["checkpoint_id"],
             "compose_ms": float(rm.get("compose_ms", 0.0)),
             "wall_ms": wall_ms,
             "total_tokens": total_tokens,
             "total_pages": total_pages,
+            "io_mode": rm.get("io_mode") or "vram-cow",
         }
+        # Forward optional Phase 0/1 KVB3 & waterfall breakdown fields when emitted by engine
+        for src_key, dst_key in (
+            ("bytes_moved", "bytes_moved"),
+            ("bytes_transferred", "bytes_moved"),
+            ("bytes", "bytes_moved"),
+            ("read_ms", "read_ms"),
+            ("verify_ms", "verify_ms"),
+            ("upload_ms", "upload_ms"),
+            ("kv_upload_ms", "upload_ms"),
+            ("rope_shift_ms", "rope_shift_ms"),
+            ("deltanet_ms", "deltanet_ms"),
+            ("query_tail_ms", "query_tail_ms"),
+            ("ttft_ms", "ttft_ms"),
+            ("brick_format", "brick_format"),
+            ("format", "brick_format"),
+            ("crc_verified", "crc_verified"),
+            ("crc_ok", "crc_verified"),
+            ("identity_verified", "identity_verified"),
+            ("identity_ok", "identity_verified"),
+        ):
+            if dst_key not in out and rm.get(src_key) is not None:
+                out[dst_key] = rm.get(src_key)
+        return out
 
     def reset_last_alloc(self) -> None:
         with self._cache_lock:
@@ -1669,6 +1693,7 @@ class OpenAIFallbackAdapter:
             "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
             "total_tokens": total_tokens_val(total_toks),
             "total_pages": total_pages,
+            "io_mode": "text-replay",
         }
 
     def evict_brick(self, brick_id: str) -> dict[str, Any]:
