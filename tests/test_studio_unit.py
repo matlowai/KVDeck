@@ -5451,6 +5451,141 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_wave_u4_1_full_speed_race_and_kv_commit_turn_micro_compact(self) -> None:
+        """Wave U4.1 (#177): kv.commit_turn + <kv_commit> micro-compact + unsynchronized POST /api/studio/arena/race."""
+        from kvlink.studio.working_memory import parse_kv_commit_block
+
+        ws = self.base / "ws_u41"
+        st_dir = self.base / "st_u41"
+        traces_dir = self.base / "traces_u41"
+        (ws / "pkg").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        traces_dir.mkdir(parents=True)
+        (ws / "pkg" / "mod_a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+
+        cleaned, parsed = parse_kv_commit_block(
+            "Final fix applied.\n<kv_commit>{\"turn_summary\": \"Fixed alpha()\", \"keep_facts\": [\"alpha returns 1\"], \"ruled_out\": [\"beta\"]}</kv_commit>"
+        )
+        self.assertEqual(cleaned, "Final fix applied.")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["turn_summary"], "Fixed alpha()")
+
+        race_max_tokens: list[int] = []
+
+        class _AsymmetricRaceAdapter(OpenAIFallbackAdapter):
+            def health(self) -> dict[str, Any]:
+                return {"live": True, "adapter": "mock_race", "model_id": "WARMIND-Qwen4-Race", "kv_bricks_supported": True}
+
+            def extract_brick(self, brick_id, body_text, *, system_prompt="", primer_text=None, model_id="qwen4"):
+                toks = max(64, len(body_text) // 4)
+                return {"helios_brick_id": f"h_{brick_id}", "tokens": toks, "pages": max(1, toks // 16), "cached": False, "extract_ms": 2.0}
+
+            def mount_bus(self, helios_brick_ids, *, compose_mode="naive_last", gamma=0.65):
+                return {"ok": True, "checkpoint_id": "cp_race_test", "mounted": list(helios_brick_ids), "total_tokens": 256, "total_pages": 16, "compose_ms": 2.0}
+
+            def stream_completion(self, model_id, messages, checkpoint_id=None, tail_only=False, max_tokens=MIN_THINKING_MAX_TOKENS, **kwargs):
+                race_max_tokens.append(int(max_tokens))
+                is_kvos = bool(checkpoint_id or tail_only)
+                # Make Sprawl slightly slower per turn so KV-OS finishes Turn 1 & Turn 2 first with ZERO barrier!
+                time.sleep(0.01 if is_kvos else 0.08)
+                yield {"type": "ttft", "ttft_ms": 18.0 if is_kvos else 120.0}
+                yield {"type": "think", "delta": "Checking module.", "tokens": 12}
+                if is_kvos:
+                    yield {
+                        "type": "content",
+                        "delta": (
+                            "Solved cleanly.\n"
+                            "<kv_commit>{\"turn_summary\": \"Solved module bug\", \"keep_facts\": [\"mod_a fixed\"], "
+                            "\"ruled_out\": [\"not a parser bug\"], \"open_questions\": []}</kv_commit>"
+                        ),
+                    }
+                else:
+                    yield {"type": "content", "delta": "Solved cleanly."}
+                yield {
+                    "type": "done",
+                    "ttft_ms": 18.0 if is_kvos else 120.0,
+                    "prompt_tokens": 450 if is_kvos else 41000,
+                    "completion_tokens": 120,
+                    "think_tokens": 12,
+                    "decode_tps": 310.0,
+                    "wall_s": 0.05 if is_kvos else 0.12,
+                    "cutoff": False,
+                    "max_tokens": int(max_tokens),
+                }
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8010",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+            arena_traces_dir=traces_dir,
+        )
+        srv.kernel.adapter = _AsymmetricRaceAdapter()
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        hdrs_post = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", "X-Studio-Human-Token": token}
+        hdrs_noauth = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}
+
+        try:
+            # 1. Core tool `kv.commit_turn` runs auto-approved and writes turn_capsules + compression_x
+            ct_res = srv.kernel.dispatch_tool_call(
+                "kv.commit_turn",
+                {
+                    "turn_index": 1,
+                    "turn_summary": "Fixed mod_a",
+                    "keep_facts": ["alpha returns 1"],
+                    "ruled_out": ["no syntax bug"],
+                    "raw_turn_tokens": 12000,
+                },
+                actor="agent",
+            )
+            self.assertTrue(ct_res["ok"])
+            self.assertEqual(ct_res["tier"], "auto")
+            self.assertGreater(ct_res["result"]["compression_x"], 10.0)
+            self.assertEqual(len(ct_res["result"]["snapshot"]["sections"]["turn_capsules"]), 1)
+
+            # 2. Unauthenticated POST /api/studio/arena/race returns 403
+            st_403, _ = self._http(port, "POST", "/api/studio/arena/race", {"turns": [{"prompt": "T1"}]}, hdrs_noauth)
+            self.assertEqual(st_403, 403)
+
+            # 3. Full-speed unsynchronized 2-turn race completes with race_finish rank 1 & 2 and >= 64k floor!
+            import http.client
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            conn.request(
+                "POST",
+                "/api/studio/arena/race",
+                body=json.dumps({
+                    "turns": [
+                        {"turn": 1, "label": "Turn 1", "prompt": "Fix alpha", "mount_files": ["pkg/mod_a.py"]},
+                        {"turn": 2, "label": "Turn 2", "prompt": "Verify alpha"},
+                    ],
+                    "max_tokens": 512,
+                }).encode("utf-8"),
+                headers=hdrs_post,
+            )
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            sse_raw = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+
+            self.assertIn("event: race_finish", sse_raw)
+            self.assertIn("event: memory_diff", sse_raw)
+            self.assertIn("event: arena_race_complete", sse_raw)
+            self.assertIn('"rank": 1', sse_raw)
+            self.assertIn('"rank": 2', sse_raw)
+            self.assertGreaterEqual(len(race_max_tokens), 4)
+            self.assertTrue(all(mt >= MIN_THINKING_MAX_TOKENS for mt in race_max_tokens))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

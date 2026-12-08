@@ -8,6 +8,8 @@ ONLY `w0_working_memory` stays ~10-25 ms on Blackwell while eliminating dead tur
 from __future__ import annotations
 
 import copy
+import json
+import re
 import threading
 import time
 from typing import Any, Mapping, Optional, Sequence
@@ -15,6 +17,7 @@ from typing import Any, Mapping, Optional, Sequence
 from kvlink.join_table import estimate_tokens
 
 SECTIONS: tuple[str, ...] = (
+    "turn_capsules",
     "verified_facts",
     "active_hypotheses",
     "call_graph_links",
@@ -22,6 +25,7 @@ SECTIONS: tuple[str, ...] = (
 )
 
 _PREFIX_BY_SECTION: dict[str, str] = {
+    "turn_capsules": "C",
     "verified_facts": "f",
     "active_hypotheses": "h",
     "call_graph_links": "g",
@@ -29,6 +33,7 @@ _PREFIX_BY_SECTION: dict[str, str] = {
 }
 
 _HEADER_BY_SECTION: dict[str, str] = {
+    "turn_capsules": "Turn Micro-Compact Capsules",
     "verified_facts": "Verified Facts",
     "active_hypotheses": "Active Hypotheses",
     "call_graph_links": "Call-Graph Links",
@@ -36,8 +41,32 @@ _HEADER_BY_SECTION: dict[str, str] = {
 }
 
 MAX_ITEMS_PER_SECTION: int = 12
-MAX_ITEM_CHARS: int = 220
+MAX_ITEM_CHARS: int = 260
 MAX_W0_TOKENS: int = 600
+
+_KV_COMMIT_RE = re.compile(r"<kv_commit>\s*(.*?)\s*</kv_commit>", re.S | re.I)
+
+
+def parse_kv_commit_block(text: str) -> tuple[str, Optional[dict[str, Any]]]:
+    """Extract and strip a trailing model-authored `<kv_commit>{...}</kv_commit>` handoff capsule."""
+    raw = str(text or "")
+    matches = list(_KV_COMMIT_RE.finditer(raw))
+    if not matches:
+        return raw, None
+    last_m = matches[-1]
+    body = last_m.group(1).strip()
+    if body.startswith("```"):
+        body = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", body)
+        body = re.sub(r"\s*```$", "", body)
+    parsed: Optional[dict[str, Any]] = None
+    try:
+        obj = json.loads(body)
+        if isinstance(obj, dict):
+            parsed = obj
+    except Exception:
+        parsed = None
+    cleaned = (raw[: last_m.start()] + raw[last_m.end() :]).strip()
+    return cleaned, parsed
 
 
 class WorkingMemoryBoard:
@@ -205,6 +234,88 @@ class WorkingMemoryBoard:
             "removed": removed,
             "snapshot": snap,
         }
+
+    def commit_turn_capsule(
+        self,
+        *,
+        turn_index: int,
+        turn_summary: str,
+        keep_facts: Sequence[Any] = (),
+        ruled_out: Sequence[Any] = (),
+        open_questions: Sequence[Any] = (),
+        call_graph_links: Sequence[Any] = (),
+        raw_turn_tokens: int = 0,
+        authored_by: str = "model",
+        source: str = "",
+    ) -> dict[str, Any]:
+        """Atomically commit a model-authored Turn Micro-Compact capsule into `W0`."""
+        ops: list[dict[str, Any]] = []
+        summary_clean = " ".join(str(turn_summary or "").split())[:MAX_ITEM_CHARS]
+        t_idx = max(1, int(turn_index or 1))
+        src_lbl = str(source or f"T{t_idx} {authored_by}").strip()
+        if summary_clean:
+            ops.append({
+                "op": "add",
+                "section": "turn_capsules",
+                "id": f"C{t_idx}",
+                "text": summary_clean,
+                "source_file": src_lbl,
+            })
+        for idx, item in enumerate(keep_facts or (), start=1):
+            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+            sf = item.get("source_file") or item.get("source") if isinstance(item, Mapping) else source
+            if str(txt or "").strip():
+                ops.append({
+                    "op": "add",
+                    "section": "verified_facts",
+                    "id": f"F{t_idx}.{idx}",
+                    "text": str(txt),
+                    "source_file": str(sf or ""),
+                })
+        for idx, item in enumerate(ruled_out or (), start=1):
+            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+            sf = item.get("source_file") or item.get("source") if isinstance(item, Mapping) else source
+            if str(txt or "").strip():
+                ops.append({
+                    "op": "add",
+                    "section": "ruled_out",
+                    "id": f"R{t_idx}.{idx}",
+                    "text": str(txt),
+                    "source_file": str(sf or ""),
+                })
+        for idx, item in enumerate(open_questions or (), start=1):
+            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+            if str(txt or "").strip():
+                ops.append({
+                    "op": "add",
+                    "section": "active_hypotheses",
+                    "id": f"H{t_idx}.{idx}",
+                    "text": str(txt),
+                    "status": "open",
+                })
+        for idx, item in enumerate(call_graph_links or (), start=1):
+            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+            if str(txt or "").strip():
+                ops.append({
+                    "op": "add",
+                    "section": "call_graph_links",
+                    "id": f"G{t_idx}.{idx}",
+                    "text": str(txt),
+                })
+
+        diff = self.apply_ops(ops)
+        toks = max(1, int(diff.get("tokens") or 1))
+        raw_t = max(0, int(raw_turn_tokens or 0))
+        comp_x = round(raw_t / float(toks), 1) if raw_t > 0 else 1.0
+        diff.update({
+            "turn_index": t_idx,
+            "phase": "post_solve",
+            "authored_by": str(authored_by or "model"),
+            "turn_summary": summary_clean,
+            "raw_turn_tokens": raw_t,
+            "compression_x": comp_x,
+        })
+        return diff
 
     def render_markdown(self) -> str:
         """Render a compact, <= 600-token Markdown brick for live GPU KV extraction."""

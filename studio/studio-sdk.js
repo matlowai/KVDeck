@@ -520,6 +520,66 @@ export function createStudioSDK() {
           }
         }
       },
+      streamRace: async (
+        {
+          turns = null,
+          scenario = null,
+          autonomousKvOs = null,
+          maxTokens = 65536,
+          resetBefore = true,
+        } = {},
+        handlers = {}
+      ) => {
+        const hdrs = { "Content-Type": "application/json" };
+        if (window.__STUDIO_HUMAN_TOKEN__) {
+          hdrs["X-Studio-Human-Token"] = window.__STUDIO_HUMAN_TOKEN__;
+        }
+        const resp = await fetch("/api/studio/arena/race", {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({
+            turns,
+            scenario,
+            autonomous_kv_os: autonomousKvOs,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+            reset_before: Boolean(resetBefore),
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          let errTxt = `HTTP ${resp.status}`;
+          try {
+            const j = await resp.json();
+            if (j?.error) errTxt = j.error;
+          } catch (_) {}
+          throw new Error(errTxt);
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let buf = "";
+        let curEvent = "message";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              const payloadStr = line.slice(5).trim();
+              try {
+                const payload = JSON.parse(payloadStr);
+                if (typeof handlers.onEvent === "function") handlers.onEvent(curEvent, payload);
+                if (typeof handlers[curEvent] === "function") handlers[curEvent](payload);
+              } catch (_) {}
+            } else if (!line) {
+              curEvent = "message";
+            }
+          }
+        }
+      },
     },
 
     runtime: {

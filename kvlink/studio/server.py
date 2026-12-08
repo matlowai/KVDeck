@@ -1283,6 +1283,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._handle_streaming_arena_turn(body, view=view)
             return
 
+        if path == "/api/studio/arena/race":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self._handle_streaming_arena_race(body, view=view)
+            return
+
         if path == "/api/studio/chat":
             self._handle_streaming_chat(body, view=view)
             return
@@ -1354,6 +1361,27 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 evict_ids=body.get("evict_ids"),
                 autonomous_kv_os=body.get("autonomous_kv_os"),
                 max_tokens=int(body.get("max_tokens") or 65536),
+                view=view,
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            self._send_sse("error", {"error": str(e)})
+            self._send_sse("done", {"ok": False})
+
+    def _handle_streaming_arena_race(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            for ev_name, payload in self.kernel.arena.stream_race(
+                turns=body.get("turns"),
+                scenario=body.get("scenario"),
+                autonomous_kv_os=body.get("autonomous_kv_os"),
+                max_tokens=int(body.get("max_tokens") or 65536),
+                reset_before=bool(body.get("reset_before", True)),
                 view=view,
             ):
                 self._send_sse(ev_name, payload)

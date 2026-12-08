@@ -200,6 +200,7 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "catalog.query",
             "mem.search",
             "kv.update_memory",
+            "kv.commit_turn",
             "book.open_scene",
             "book.highlight_passage",
             "book.toggle_corkboard",

@@ -2940,7 +2940,7 @@ class StudioKernel:
             lines.append("RAM_WARM (0 attn tok): (empty)")
         lines.append(
             f"W0_WORKING_MEMORY: rev {self.working_memory.revision} ({self.working_memory.snapshot()['tokens']}t) · "
-            "Tools: mem.search | catalog.query | kv.apply_ids(mount|offload|reload|evict) | kv.update_memory(ops)"
+            "Tools: mem.search | catalog.query | kv.apply_ids(mount|offload|reload|evict) | kv.update_memory(ops) | kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)"
         )
         return "\n".join(lines) + "\n\n"
 
@@ -2992,6 +2992,104 @@ class StudioKernel:
         diff["brick_id"] = "w0_working_memory"
         self.emit("memory_diff", diff)
         self.emit("state_sync", {"reason": "working_memory_updated", "revision": diff["revision"]})
+        return diff
+
+    def commit_turn(
+        self,
+        *,
+        turn_index: int = 1,
+        turn_summary: str = "",
+        keep_facts: Sequence[Any] = (),
+        ruled_out: Sequence[Any] = (),
+        open_questions: Sequence[Any] = (),
+        call_graph_links: Sequence[Any] = (),
+        brick_ops: Optional[Mapping[str, Any]] = None,
+        raw_turn_tokens: int = 0,
+        authored_by: str = "model",
+        source: str = "",
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Atomic Model-Authored Turn Micro-Compact handoff (`kv.commit_turn` / `<kv_commit>`)."""
+        t0 = time.perf_counter()
+        diff = self.working_memory.commit_turn_capsule(
+            turn_index=turn_index,
+            turn_summary=turn_summary,
+            keep_facts=keep_facts,
+            ruled_out=ruled_out,
+            open_questions=open_questions,
+            call_graph_links=call_graph_links,
+            raw_turn_tokens=raw_turn_tokens,
+            authored_by=authored_by,
+            source=source,
+        )
+        md = str(diff["snapshot"]["markdown"] or "")
+        toks = int(diff["tokens"] or 0)
+        with self._lock:
+            prev_hid = self._active_helios_ids.get("w0_working_memory")
+            existing = next((b for b in self.active_bricks if b.get("id") == "w0_working_memory"), None)
+            w0_brick = {
+                "id": "w0_working_memory",
+                "entity_id": "w0_working_memory",
+                "title": "Working Memory (W0)",
+                "file": None,
+                "tier": "W0",
+                "kind": "working_memory",
+                "rev": diff["revision"],
+                "pinned": True,
+                "residency": "VRAM_ACTIVE" if prev_hid else "TEXT_ONLY",
+                "tokens": max(64, toks),
+                "content": md,
+                "content_hash": _content_hash(md),
+                "tags": ["working_memory", "w0"],
+            }
+            if existing is not None:
+                self.active_bricks = [w0_brick if b.get("id") == "w0_working_memory" else b for b in self.active_bricks]
+            else:
+                self.active_bricks.append(w0_brick)
+            self._ensure_t0_anchor_if_needed()
+            self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
+            self._pending_patch_ids.add("w0_working_memory")
+            self.bus_revision += 1
+
+        if prev_hid and hasattr(self.adapter, "invalidate_cache_ids"):
+            try:
+                self.adapter.invalidate_cache_ids([prev_hid])  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+        applied_brick_ops: dict[str, Any] = {}
+        if isinstance(brick_ops, Mapping) and (self.autonomous_kv_os or actor == "human"):
+            off_ids = [str(x).strip() for x in (brick_ops.get("offload_ram") or []) if str(x).strip()]
+            if off_ids:
+                try:
+                    applied_brick_ops["offload_ram"] = self.apply_ids(
+                        action="offload", ids=off_ids[:12], target="ram", actor=actor
+                    )
+                except Exception as exc:
+                    applied_brick_ops["offload_ram"] = {"ok": False, "error": str(exc)}
+            mt_ids = [str(x).strip() for x in (brick_ops.get("mount") or []) if str(x).strip()]
+            if mt_ids:
+                try:
+                    applied_brick_ops["mount"] = self.apply_ids(
+                        action="mount", ids=mt_ids[:12], tier="T1", actor=actor
+                    )
+                except Exception as exc:
+                    applied_brick_ops["mount"] = {"ok": False, "error": str(exc)}
+            ev_ids = [str(x).strip() for x in (brick_ops.get("evict") or []) if str(x).strip()]
+            if ev_ids:
+                try:
+                    applied_brick_ops["evict"] = self.apply_ids(
+                        action="evict", ids=ev_ids[:12], actor=actor
+                    )
+                except Exception as exc:
+                    applied_brick_ops["evict"] = {"ok": False, "error": str(exc)}
+
+        diff["extract_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        diff["brick_id"] = "w0_working_memory"
+        if applied_brick_ops:
+            diff["brick_ops_applied"] = applied_brick_ops
+        self.emit("memory_diff", diff)
+        self.emit("state_sync", {"reason": "turn_committed", "revision": diff["revision"], "turn_index": turn_index})
         return diff
 
     def _order_bricks_by_laws(self, bricks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -5557,6 +5655,7 @@ class StudioKernel:
             "catalog.query",
             "mem.search",
             "kv.update_memory",
+            "kv.commit_turn",
             "kv.apply_ids",
             "kv.mount_subdoc",
             "book.add_margin_comment",
@@ -5672,6 +5771,28 @@ class StudioKernel:
             if tool_name == "kv.update_memory":
                 ops = args.get("ops") if isinstance(args.get("ops"), list) else ([args] if args.get("op") or args.get("text") else [])
                 res = self.update_working_memory(ops, actor=eff_view.principal)
+                return {
+                    "ok": bool(res.get("ok")),
+                    "status": "completed",
+                    "tier": tier,
+                    "call_id": call_id,
+                    "tool_name": tool_name,
+                    "result": res,
+                }
+            if tool_name == "kv.commit_turn":
+                res = self.commit_turn(
+                    turn_index=int(args.get("turn_index") or 1),
+                    turn_summary=str(args.get("turn_summary") or ""),
+                    keep_facts=args.get("keep_facts") or (),
+                    ruled_out=args.get("ruled_out") or (),
+                    open_questions=args.get("open_questions") or (),
+                    call_graph_links=args.get("call_graph_links") or (),
+                    brick_ops=args.get("brick_ops") if isinstance(args.get("brick_ops"), Mapping) else None,
+                    raw_turn_tokens=int(args.get("raw_turn_tokens") or 0),
+                    authored_by=str(args.get("authored_by") or "model"),
+                    source=str(args.get("source") or ""),
+                    actor=eff_view.principal,
+                )
                 return {
                     "ok": bool(res.get("ok")),
                     "status": "completed",
@@ -5936,6 +6057,7 @@ class StudioKernel:
             "- `catalog.query(plan)` — read-only typed JSON query over `bricks`, `benchmarks`, `residency`, `edges`, `facts`",
             "- `mem.search(query, scope, hops, top_k)` — read-only Hybrid GraphRAG search (`Exact + 5-arg FTS5 + 1-hop PPR`, guardrail & horizon safe)",
             "- `kv.update_memory(ops)` — edit the in-KV `W0` Working Memory board (`add`, `update`, `resolve`, `remove`, `compact` across `verified_facts`, `active_hypotheses`, `call_graph_links`, `ruled_out`)",
+            "- `kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)` — emit a ~120-200 tok Micro-Compact handoff capsule into `W0` before this turn is archived out of VRAM",
             "- `kv.apply_ids(action, ids, tier, slice_key, target)` — explicit ID-list mutation (`mount`, `evict`, `pin`, `offload`, `reload`, max 12 IDs, confirm-gated)",
             "- `kv.mount_subdoc(path, slice_key, tier)` — mount a specific task/slice from a large JSON/text file without truncation",
             "- `list_workspace_files(prefix)` — list allowed workspace files",

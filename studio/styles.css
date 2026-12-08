@@ -2790,11 +2790,71 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   gap: 8px;
 }
 
+.arena-lane-hdr-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
 .arena-turn-bubble {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.arena-turn-bubble.prior-turn {
+  background: var(--bg-panel);
+  padding: 5px 8px;
+  gap: 3px;
+}
+
+.arena-turn-bubble.active-turn {
+  flex: 1 1 220px;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.arena-turn-active-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.arena-turn-hdr-left,
+.arena-turn-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.arena-turn-summary-line {
+  font-size: 11px;
+  color: var(--text-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+
+.arena-prior-expanded-body {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+  max-height: 200px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 5px;

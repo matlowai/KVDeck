@@ -30,8 +30,18 @@ import uuid
 from kvlink.join_table import estimate_tokens
 from kvlink.studio.adapters import enforce_thinking_max_tokens
 from kvlink.studio.guardrails import CallerView
+from kvlink.studio.working_memory import parse_kv_commit_block
 
 DEFAULT_ARENA_TRACES_DIR = Path("/mnt/weights/ai/kvlink_arena_traces")
+
+MICRO_COMPACT_HANDOFF_CONTRACT = (
+    "\n\n[KV-GraphRAG OS Micro-Compact Handoff Protocol]\n"
+    "Your verbose reasoning and raw answer will be archived to the Durable Audit DB and paged out of VRAM after this turn. "
+    "At the very end of your response (after your final answer), emit a compact ~120-200 token memory capsule inside "
+    "<kv_commit>{\"turn_summary\": \"...\", \"keep_facts\": [\"...\"], \"ruled_out\": [\"...\"], \"open_questions\": [\"...\"], "
+    "\"brick_ops\": {\"offload_ram\": [], \"mount\": [], \"evict\": []}}</kv_commit> "
+    "(or call `kv.commit_turn`) representing the exact state to carry forward in W0 in place of this full turn."
+)
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 
@@ -198,6 +208,17 @@ def extract_trace_markers(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
                 "label": f"💥 Sprawl T{turn_idx} ({ptok:,}t)",
                 "turn_index": turn_idx,
                 "target_selector": _MARKER_SELECTOR_MAP["sprawl"],
+            })
+        elif etype == "race_finish":
+            rk = int(ev.get("rank") or 1)
+            ws = float(ev.get("total_wall_s") or 0.0)
+            markers.append({
+                "id": f"m_{idx}_race_{lane}",
+                "t_ms": round(t_ms, 1),
+                "kind": "sprawl" if lane == "sprawl" else "memory_edit",
+                "label": f"🏁 {lane.upper()} #{rk} ({ws:.1f}s)",
+                "turn_index": turn_idx,
+                "target_selector": _MARKER_SELECTOR_MAP["sprawl"] if lane == "sprawl" else '[data-director="lane-kvos"]',
             })
         elif etype == "grade_result":
             k_ok = bool((ev.get("kvos") or {}).get("passed"))
@@ -770,7 +791,7 @@ class ArenaEngine:
                         elif ev_name in ("tool_call", "tool_result"):
                             rec = self._record_event(ev_name, payload, lane="kvos")
                             out_q.put((ev_name, rec))
-                            if ev_name == "tool_result" and payload.get("tool_name") == "kv.update_memory" and isinstance(payload.get("result"), dict):
+                            if ev_name == "tool_result" and payload.get("tool_name") in ("kv.update_memory", "kv.commit_turn") and isinstance(payload.get("result"), dict):
                                 m_ev = self._record_event("memory_diff", payload["result"], lane="kvos")
                                 out_q.put(("memory_diff", m_ev))
                         elif ev_name == "think":
@@ -780,11 +801,29 @@ class ArenaEngine:
                             kvos_acc.append(delta)
                             out_q.put(("content", self._record_event("content", {"delta": delta}, lane="kvos")))
                         elif ev_name == "done":
+                            raw_kvos_ans = "".join(kvos_acc)
+                            clean_ans, kv_commit_obj = parse_kv_commit_block(raw_kvos_ans)
+                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else payload
+                            raw_turn_toks = int(stats.get("prompt_tokens") or 0) + int(stats.get("completion_tokens") or 0)
                             with self._lock:
-                                self.last_kvos_answer = "".join(kvos_acc)
+                                self.last_kvos_answer = clean_ans
                                 if turn_idx > 1:
                                     self.kvos_paged_turns += 1
-                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else payload
+                            if kv_commit_obj:
+                                commit_res = self.kernel.commit_turn(
+                                    turn_index=turn_idx,
+                                    turn_summary=str(kv_commit_obj.get("turn_summary") or ""),
+                                    keep_facts=kv_commit_obj.get("keep_facts") or (),
+                                    ruled_out=kv_commit_obj.get("ruled_out") or (),
+                                    open_questions=kv_commit_obj.get("open_questions") or (),
+                                    call_graph_links=kv_commit_obj.get("call_graph_links") or (),
+                                    brick_ops=kv_commit_obj.get("brick_ops") if isinstance(kv_commit_obj.get("brick_ops"), Mapping) else None,
+                                    raw_turn_tokens=raw_turn_toks,
+                                    authored_by="model",
+                                    actor="agent",
+                                )
+                                m_ev = self._record_event("memory_diff", commit_res, lane="kvos")
+                                out_q.put(("memory_diff", m_ev))
                             d_ev = self._record_event("done", {
                                 "ok": bool(payload.get("ok", True)),
                                 "ttft_ms": stats.get("ttft_ms"),
@@ -827,6 +866,293 @@ class ArenaEngine:
             "ok": True,
             "run_id": self.run_id,
             "turn_index": turn_idx,
+            "trace_saved": trace_path is not None,
+            "markers": extract_trace_markers(self.events),
+        })
+
+    def stream_race(
+        self,
+        *,
+        turns: Optional[Sequence[Mapping[str, Any]]] = None,
+        scenario: Optional[str] = None,
+        autonomous_kv_os: Optional[bool] = None,
+        max_tokens: int = 65536,
+        reset_before: bool = True,
+        view: Optional[CallerView] = None,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """TRUE FULL-SPEED UNSYNCHRONIZED RACE (`Wave U4.1`, Dylan #177 feedback).
+
+        Runs `sprawl` (Left) and `kvos` (Right) as TWO completely independent concurrent
+        pipelines across all turns `1..N` with ZERO inter-turn synchronization barriers,
+        emitting `race_finish` (`rank: 1 | 2`, `total_wall_s`) the instant each lane crosses
+        its finish line on the real wall-clock.
+        """
+        eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
+        eff_turns: list[dict[str, Any]] = []
+        if turns:
+            for idx, item in enumerate(turns, start=1):
+                if isinstance(item, Mapping):
+                    p = str(item.get("prompt") or item.get("message") or "").strip()
+                    if p:
+                        eff_turns.append({
+                            "turn_index": int(item.get("turn") or item.get("turn_index") or idx),
+                            "prompt": p,
+                            "short_title": str(item.get("label") or item.get("short_title") or f"Turn {idx}"),
+                            "task_id": str(item.get("task_id") or ""),
+                            "subsystem": str(item.get("subsystem") or ""),
+                            "mount_files": list(item.get("mount_files") or []),
+                        })
+        elif scenario:
+            sc = next((s for s in ARENA_PRESET_SCENARIOS if s["id"] == scenario), None)
+            if sc:
+                for idx, item in enumerate(sc.get("turns") or [], start=1):
+                    eff_turns.append({
+                        "turn_index": idx,
+                        "prompt": str(item.get("prompt") or ""),
+                        "short_title": str(item.get("label") or f"Turn {idx}"),
+                        "task_id": str(item.get("task_id") or ""),
+                        "subsystem": str(item.get("subsystem") or ""),
+                        "mount_files": list(item.get("mount_files") or []),
+                    })
+        if not eff_turns:
+            raise ValueError("stream_race requires at least one turn (or a valid preset scenario)")
+
+        if reset_before:
+            self.reset(scenario=scenario or "race", autonomous_kv_os=autonomous_kv_os)
+        elif autonomous_kv_os is not None:
+            with self.kernel._lock:
+                self.kernel.autonomous_kv_os = bool(autonomous_kv_os)
+
+        if not self.index_captured:
+            for ev in self.capture_index_snapshot():
+                yield (str(ev["type"]), ev)
+
+        health = self.kernel.adapter.health()
+        if not health.get("live"):
+            err_ev = self._record_event("error", {"error": f"Backend ({self.kernel.adapter.name}) offline: {health.get('error', 'unreachable')}"})
+            yield ("error", err_ev)
+            yield ("done", {"ok": False})
+            return
+
+        model_id = str(health.get("model_id") or "qwen4")
+        t_race_start = time.perf_counter()
+        out_q: queue.Queue[Optional[tuple[str, dict[str, Any]]]] = queue.Queue()
+        finish_lock = threading.Lock()
+        finish_order: list[dict[str, Any]] = []
+
+        def _record_lane_finish(lane_name: str) -> None:
+            wall_s = round(time.perf_counter() - t_race_start, 2)
+            with finish_lock:
+                rank = len(finish_order) + 1
+                rec = self._record_event("race_finish", {
+                    "rank": rank,
+                    "finish_t_ms": self._now_t_ms(),
+                    "total_wall_s": wall_s,
+                    "turns_completed": len(eff_turns),
+                }, lane=lane_name)
+                finish_order.append({
+                    "lane": lane_name,
+                    "rank": rank,
+                    "finish_t_ms": rec["t_ms"],
+                    "total_wall_s": wall_s,
+                })
+            out_q.put(("race_finish", rec))
+
+        def _run_sprawl_pipeline() -> None:
+            try:
+                sprawl_msgs: list[dict[str, Any]] = [{
+                    "role": "system",
+                    "content": "You are a helpful software engineering assistant. Answer accurately based on the files and conversation history provided.",
+                }]
+                pasted_files: set[str] = set()
+                for tspec in eff_turns:
+                    tidx = int(tspec["turn_index"])
+                    ts_ev = self._record_event("turn_start", {
+                        "turn_index": tidx,
+                        "task_id": tspec["task_id"],
+                        "subsystem": tspec["subsystem"],
+                        "short_title": tspec["short_title"],
+                        "message": tspec["prompt"],
+                    }, lane="sprawl")
+                    out_q.put(("turn_start", ts_ev))
+
+                    blocks: list[str] = []
+                    for rel in tspec.get("mount_files") or []:
+                        if rel in pasted_files:
+                            continue
+                        try:
+                            txt, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rel, actor="human", max_bytes=80_000)
+                            pasted_files.add(rel_posix)
+                            blocks.append(f"### FILE: {rel_posix}\n{txt}\n")
+                        except Exception:
+                            pass
+                    user_text = ("\n".join(blocks) + "\n" + tspec["prompt"]) if blocks else tspec["prompt"]
+                    sprawl_msgs.append({"role": "user", "content": user_text})
+                    est_ptok = sum(estimate_tokens(m.get("content", "")) for m in sprawl_msgs)
+
+                    sent_ttft = False
+                    ans_acc: list[str] = []
+                    for ev in self.kernel.adapter.stream_completion(
+                        model_id=model_id,
+                        messages=copy.deepcopy(sprawl_msgs),
+                        checkpoint_id=None,
+                        tail_only=False,
+                        max_tokens=eff_max_tokens,
+                    ):
+                        et = ev.get("type")
+                        if et == "think":
+                            if not sent_ttft:
+                                sent_ttft = True
+                                out_q.put(("ttft", self._record_event("ttft", {"turn_index": tidx, "ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                            out_q.put(("think", self._record_event("think", {"turn_index": tidx, "delta": ev.get("delta", "")}, lane="sprawl")))
+                        elif et == "content":
+                            if not sent_ttft:
+                                sent_ttft = True
+                                out_q.put(("ttft", self._record_event("ttft", {"turn_index": tidx, "ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                            delta = str(ev.get("delta") or "")
+                            ans_acc.append(delta)
+                            out_q.put(("content", self._record_event("content", {"turn_index": tidx, "delta": delta}, lane="sprawl")))
+                        elif et == "done":
+                            ans = "".join(ans_acc)
+                            sprawl_msgs.append({"role": "assistant", "content": ans})
+                            with self._lock:
+                                self.sprawl_messages = copy.deepcopy(sprawl_msgs)
+                                self.last_sprawl_answer = ans
+                            out_q.put(("done", self._record_event("done", {
+                                "ok": True,
+                                "turn_index": tidx,
+                                "ttft_ms": ev.get("ttft_ms"),
+                                "wall_s": ev.get("wall_s"),
+                                "prompt_tokens": int(ev.get("prompt_tokens") or est_ptok),
+                                "completion_tokens": int(ev.get("completion_tokens") or 0),
+                                "decode_tps": float(ev.get("decode_tps") or 0.0),
+                                "cutoff": bool(ev.get("cutoff", False)),
+                                "max_tokens": eff_max_tokens,
+                            }, lane="sprawl")))
+                _record_lane_finish("sprawl")
+            except Exception as exc:
+                out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="sprawl")))
+            finally:
+                out_q.put(None)
+
+        def _run_kvos_pipeline() -> None:
+            prev_auto_page = self.kernel.auto_page_turns
+            self.kernel.auto_page_turns = True
+            try:
+                for tspec in eff_turns:
+                    tidx = int(tspec["turn_index"])
+                    with self._lock:
+                        self.turn_counter = max(self.turn_counter, tidx)
+                    ts_ev = self._record_event("turn_start", {
+                        "turn_index": tidx,
+                        "task_id": tspec["task_id"],
+                        "subsystem": tspec["subsystem"],
+                        "short_title": tspec["short_title"],
+                        "message": tspec["prompt"],
+                    }, lane="kvos")
+                    out_q.put(("turn_start", ts_ev))
+
+                    for rel in tspec.get("mount_files") or []:
+                        try:
+                            self.kernel.mount_file(rel, tier="T1", actor="human", view=view)
+                        except Exception:
+                            pass
+
+                    out_q.put(("rack_diff", self._record_event("rack_diff", {**self._build_rack_snapshot(), "turn_index": tidx}, lane="kvos")))
+
+                    ans_acc: list[str] = []
+                    prompt_with_contract = tspec["prompt"] + MICRO_COMPACT_HANDOFF_CONTRACT
+                    for ev_name, payload in self.kernel.stream_chat(
+                        message=prompt_with_contract,
+                        thread_id="thr_arena_kvos",
+                        enable_tools=True,
+                        max_tokens=eff_max_tokens,
+                        view=view,
+                    ):
+                        if ev_name == "mount":
+                            r_ev = self._record_event(
+                                "rack_diff",
+                                {**self._build_rack_snapshot(compose_ms=float(payload.get("compose_ms") or 0.0)), "turn_index": tidx},
+                                lane="kvos",
+                            )
+                            out_q.put(("rack_diff", r_ev))
+                        elif ev_name in ("tool_call", "tool_result"):
+                            rec = self._record_event(ev_name, {**payload, "turn_index": tidx}, lane="kvos")
+                            out_q.put((ev_name, rec))
+                            if ev_name == "tool_result" and payload.get("tool_name") in ("kv.update_memory", "kv.commit_turn") and isinstance(payload.get("result"), dict):
+                                out_q.put(("memory_diff", self._record_event("memory_diff", {**payload["result"], "turn_index": tidx}, lane="kvos")))
+                        elif ev_name == "think":
+                            out_q.put(("think", self._record_event("think", {"turn_index": tidx, "delta": payload.get("delta", "")}, lane="kvos")))
+                        elif ev_name == "content":
+                            delta = str(payload.get("delta") or "")
+                            ans_acc.append(delta)
+                            out_q.put(("content", self._record_event("content", {"turn_index": tidx, "delta": delta}, lane="kvos")))
+                        elif ev_name == "done":
+                            raw_ans = "".join(ans_acc)
+                            clean_ans, kv_commit_obj = parse_kv_commit_block(raw_ans)
+                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else payload
+                            raw_turn_toks = int(stats.get("prompt_tokens") or 0) + int(stats.get("completion_tokens") or 0)
+                            with self._lock:
+                                self.last_kvos_answer = clean_ans
+                                if tidx > 1:
+                                    self.kvos_paged_turns += 1
+                            if kv_commit_obj:
+                                commit_res = self.kernel.commit_turn(
+                                    turn_index=tidx,
+                                    turn_summary=str(kv_commit_obj.get("turn_summary") or ""),
+                                    keep_facts=kv_commit_obj.get("keep_facts") or (),
+                                    ruled_out=kv_commit_obj.get("ruled_out") or (),
+                                    open_questions=kv_commit_obj.get("open_questions") or (),
+                                    call_graph_links=kv_commit_obj.get("call_graph_links") or (),
+                                    brick_ops=kv_commit_obj.get("brick_ops") if isinstance(kv_commit_obj.get("brick_ops"), Mapping) else None,
+                                    raw_turn_tokens=raw_turn_toks,
+                                    authored_by="model",
+                                    source=tspec.get("subsystem") or "",
+                                    actor="agent",
+                                )
+                                out_q.put(("memory_diff", self._record_event("memory_diff", {**commit_res, "turn_index": tidx}, lane="kvos")))
+                            out_q.put(("done", self._record_event("done", {
+                                "ok": bool(payload.get("ok", True)),
+                                "turn_index": tidx,
+                                "ttft_ms": stats.get("ttft_ms"),
+                                "wall_s": stats.get("wall_s"),
+                                "prompt_tokens": int(stats.get("prompt_tokens") or 0),
+                                "completion_tokens": int(stats.get("completion_tokens") or 0),
+                                "decode_tps": float(stats.get("decode_tps") or 0.0),
+                                "cutoff": bool(stats.get("cutoff", False)),
+                                "max_tokens": eff_max_tokens,
+                            }, lane="kvos")))
+                        elif ev_name == "error":
+                            out_q.put(("error", self._record_event("error", {**payload, "turn_index": tidx}, lane="kvos")))
+                _record_lane_finish("kvos")
+            except Exception as exc:
+                out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="kvos")))
+            finally:
+                self.kernel.auto_page_turns = prev_auto_page
+                out_q.put(None)
+
+        t_left = threading.Thread(target=_run_sprawl_pipeline, daemon=True)
+        t_right = threading.Thread(target=_run_kvos_pipeline, daemon=True)
+        t_left.start()
+        t_right.start()
+
+        finished = 0
+        while finished < 2:
+            item = out_q.get()
+            if item is None:
+                finished += 1
+                continue
+            yield item
+
+        try:
+            trace_path = self.save_trace()
+        except Exception:
+            trace_path = None
+
+        yield ("arena_race_complete", {
+            "ok": True,
+            "run_id": self.run_id,
+            "race_finish_order": finish_order,
             "trace_saved": trace_path is not None,
             "markers": extract_trace_markers(self.events),
         })

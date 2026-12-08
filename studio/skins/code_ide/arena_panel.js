@@ -93,11 +93,12 @@ export function reduceArenaState(events, targetMs = Infinity) {
       revision: 0,
       tokens: 0,
       extract_ms: 0,
-      sections: { verified_facts: [], active_hypotheses: [], call_graph_links: [], ruled_out: [] },
+      sections: { turn_capsules: [], verified_facts: [], active_hypotheses: [], call_graph_links: [], ruled_out: [] },
       lastAddedIds: new Set(),
       lastUpdatedIds: new Set(),
       history: [],
     },
+    raceFinish: { order: [], sprawl: null, kvos: null },
     turns: [], // [{ turn_index, t_ms, message }]
     sprawl: {
       turns: [], // [{ turn_index, user, think, content, prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff }]
@@ -160,8 +161,18 @@ export function reduceArenaState(events, targetMs = Infinity) {
       if (!st.turns.some((x) => x.turn_index === turnIdx)) {
         st.turns.push({ turn_index: turnIdx, t_ms: tMs, message: m });
       }
-      ensureLaneTurn(st.sprawl, turnIdx).user = m;
-      ensureLaneTurn(st.kvos, turnIdx).user = m;
+      if (!lane || lane === "sprawl") ensureLaneTurn(st.sprawl, turnIdx).user = m;
+      if (!lane || lane === "kvos") ensureLaneTurn(st.kvos, turnIdx).user = m;
+    } else if (type === "race_finish") {
+      const fin = {
+        lane: lane || ev.lane || "kvos",
+        rank: Number(ev.rank || st.raceFinish.order.length + 1),
+        finish_t_ms: Number(ev.finish_t_ms ?? tMs),
+        total_wall_s: Number(ev.total_wall_s || 0),
+      };
+      st.raceFinish.order.push(fin);
+      if (fin.lane === "sprawl") st.raceFinish.sprawl = fin;
+      if (fin.lane === "kvos") st.raceFinish.kvos = fin;
     } else if (type === "rack_diff") {
       const normBrick = (x) => ({
         id: x.id || x.label || x.title || "brick",
@@ -212,13 +223,23 @@ export function reduceArenaState(events, targetMs = Infinity) {
       st.w0.revision = Number(ev.revision ?? snap.revision ?? st.w0.revision + 1);
       st.w0.tokens = Number(ev.tokens ?? snap.tokens ?? st.w0.tokens);
       st.w0.extract_ms = Number(ev.extract_ms ?? st.w0.extract_ms);
-      const sec = snap.sections || (snap.verified_facts || snap.active_hypotheses ? snap : null);
+      const sec = snap.sections || (snap.verified_facts || snap.active_hypotheses || snap.turn_capsules ? snap : null);
       if (sec) st.w0.sections = sec;
       st.w0.lastAddedIds = new Set(
         (ev.added || []).map((a) => a.id).concat((ev.resolved || []).map((r) => (typeof r.to === "string" ? r.to : r.to?.id)).filter(Boolean))
       );
       st.w0.lastUpdatedIds = new Set((ev.updated || []).map((u) => u.after?.id).filter(Boolean));
       st.w0.history.push({ t_ms: tMs, revision: st.w0.revision, added: (ev.added || []).length, updated: (ev.updated || []).length, resolved: (ev.resolved || []).length, removed: (ev.removed || []).length });
+      if (ev.turn_summary || ev.compression_x || ev.raw_turn_tokens) {
+        const kt = ensureLaneTurn(st.kvos, turnIdx);
+        kt.microCompact = {
+          authored_by: ev.authored_by || "model",
+          turn_summary: String(ev.turn_summary || ""),
+          raw_turn_tokens: Number(ev.raw_turn_tokens || 0),
+          tokens: Number(ev.tokens || st.w0.tokens || 0),
+          compression_x: Number(ev.compression_x || 0),
+        };
+      }
     } else if (type === "tool_call") {
       const kt = ensureLaneTurn(st.kvos, turnIdx);
       kt.tools.push({ name: ev.name, args: ev.arguments || {}, ok: null });
@@ -356,6 +377,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
   let scenarios = [];
   let savedTraces = [];
   let statusMsg = "Ready · 100% real telemetry (64k floor)";
+  const expandedTurns = new Set();
 
   hostEl.innerHTML = `
     <div class="arena-root">
@@ -377,6 +399,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           <select id="arena-scenario-select" class="select-compact" title="Load a verified benchmark preset prompt">
             <option value="">Preset Scenario…</option>
           </select>
+          <button id="arena-btn-race" class="btn btn-xs btn-accent" data-director="btn-race" title="Run full-speed unsynchronized multi-turn race (zero inter-turn barriers)">🏁 Race</button>
           <label class="arena-toggle" title="Auto-approve workspace-safe mem.search, kv.update_memory & RAM offload/reload (NVMe stays confirm-gated)">
             <input id="arena-auto-chk" type="checkbox" checked />
             <span>Autonomous KV-OS</span>
@@ -495,6 +518,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
   function renderW0CardHtml(w0, compact = false) {
     const secs = w0.sections || {};
     const names = [
+      ["turn_capsules", "Micro-Compact Capsules"],
       ["verified_facts", "Verified Facts"],
       ["active_hypotheses", "Active Hypotheses"],
       ["call_graph_links", "Call-Graph Links"],
@@ -656,6 +680,13 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           : `<span class="badge badge-danger">✗ pytest FAIL</span>`
       : `<span class="badge">64k floor · ${st.kvos.cutoffs} cut</span>`;
 
+    const raceBanner =
+      st.raceFinish.order.length > 0
+        ? st.raceFinish.order
+            .map((f) => `${f.rank === 1 ? "🏁 1ST" : "#2"} ${f.lane === "kvos" ? "KV-OS" : "Sprawl"} ${f.total_wall_s.toFixed(1)}s`)
+            .join(" · ")
+        : `${esc(traceMeta.model_id || "Helios")} · ${events.length} trace events`;
+
     hudEl.innerHTML = `
       <div class="arena-hud-tile">
         <div class="arena-hud-lbl">Active Attention Context</div>
@@ -677,34 +708,87 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
       <div class="arena-hud-tile">
         <div class="arena-hud-lbl">Throughput &amp; Verdict</div>
         <div class="arena-hud-val">${Number(st.kvos.decodeTps || 0).toFixed(1)} tok/s · ${gradeVerdict}</div>
-        <div class="muted-label" style="font-size:10.5px;">${esc(traceMeta.model_id || "Helios")} · ${events.length} trace events</div>
+        <div class="muted-label" style="font-size:10.5px;">${esc(raceBanner)}</div>
       </div>
     `;
 
     if (activeSubTab === "arena") {
-      const renderTurns = (laneTurns, isKvos) =>
-        laneTurns.length
-          ? laneTurns
-              .map(
-                (t) => `
-                  <div class="arena-turn-bubble">
-                    <div class="arena-turn-hdr">
+      const renderTurns = (laneTurns, isKvos) => {
+        if (!laneTurns.length) {
+          return `<div class="muted-label" style="font-size:11px;padding:10px;">Send a prompt below, click <strong>🏁 Race</strong>, or load a real Flight Recorder trace.</div>`;
+        }
+        const laneKey = isKvos ? "kvos" : "sprawl";
+        const lastIdx = laneTurns.length - 1;
+        return laneTurns
+          .map((t, idx) => {
+            const isPrior = idx < lastIdx;
+            const tKey = `${laneKey}:${t.turn_index}`;
+            const isExp = expandedTurns.has(tKey);
+            const mc = t.microCompact;
+            if (isPrior) {
+              const statusBadge = isKvos
+                ? mc
+                  ? `<span class="badge badge-emerald">${fmtTok(mc.raw_turn_tokens)} raw → ${mc.tokens}t (${mc.compression_x}× in W0)</span><span class="badge">☁ Audit DB · 0 VRAM</span>`
+                  : `<span class="badge badge-emerald">☁ Archived to Audit DB · 0 VRAM</span>`
+                : `<span class="badge badge-danger">⚠ STILL FULL IN PROMPT (+${fmtTok(t.prompt_tokens || 0)}t)</span>`;
+              const previewText = isKvos && mc?.turn_summary ? mc.turn_summary : t.user;
+              return `
+                <div class="arena-turn-bubble prior-turn ${isExp ? "expanded" : "collapsed"}">
+                  <div class="arena-turn-hdr">
+                    <div class="arena-turn-hdr-left">
+                      <button class="btn btn-xs arena-turn-toggle" data-toggle-turn="${esc(tKey)}">${isExp ? "▾ Collapse" : "▸ Expand"}</button>
                       <strong>Turn ${esc(t.turn_index)}</strong>
-                      <span class="muted-label">${t.prompt_tokens ? `${fmtTok(t.prompt_tokens)}t prompt` : ""}${t.ttft_ms ? ` · ${Math.round(t.ttft_ms)}ms TTFT` : ""}${t.cutoff ? " · ⚠ CUTOFF" : ""}</span>
+                      <span class="muted-label">${t.ttft_ms ? `${Math.round(t.ttft_ms)}ms TTFT` : ""}</span>
                     </div>
-                    <div class="arena-turn-user">${esc(t.user)}</div>
-                    ${
-                      isKvos && t.tools?.length
-                        ? `<div class="arena-tool-pills">${t.tools.map((tl) => `<span class="badge ${tl.ok === false ? "badge-danger" : "badge-T1"}">${esc(tl.name)}</span>`).join("")}</div>`
-                        : ""
-                    }
-                    ${t.think ? `<details class="think-details"><summary>Thinking (${t.think.length} chars)</summary><div class="think-body">${esc(t.think)}</div></details>` : ""}
-                    <div class="arena-turn-ans">${esc(t.content || (runningTurn ? "Streaming…" : ""))}</div>
+                    <div class="arena-turn-badges">${statusBadge}</div>
                   </div>
-                `
-              )
-              .join("")
-          : `<div class="muted-label" style="font-size:11px;padding:10px;">Send a prompt below or load a real Flight Recorder trace from the top-right dropdown.</div>`;
+                  <div class="arena-turn-summary-line">${esc(previewText)}</div>
+                  ${
+                    isExp
+                      ? `
+                        <div class="arena-prior-expanded-body">
+                          <div class="arena-turn-user">${esc(t.user)}</div>
+                          ${t.think ? `<details class="think-details"><summary>Thinking (${t.think.length} chars)</summary><div class="think-body">${esc(t.think)}</div></details>` : ""}
+                          <div class="arena-turn-ans">${esc(t.content || "")}</div>
+                        </div>
+                      `
+                      : ""
+                  }
+                </div>
+              `;
+            }
+            // Active / bottom turn stretches cleanly to fill remaining height
+            const activeMcBadge =
+              isKvos && mc
+                ? `<div class="arena-turn-badges" style="margin-top:2px;"><span class="badge badge-emerald">✨ Micro-Compact (${esc(mc.authored_by)}): ${fmtTok(mc.raw_turn_tokens)} raw → ${mc.tokens}t (${mc.compression_x}×)</span></div>`
+                : "";
+            return `
+              <div class="arena-turn-bubble active-turn">
+                <div class="arena-turn-hdr">
+                  <strong>Turn ${esc(t.turn_index)} (Active)</strong>
+                  <span class="muted-label">${t.prompt_tokens ? `${fmtTok(t.prompt_tokens)}t prompt` : ""}${t.ttft_ms ? ` · ${Math.round(t.ttft_ms)}ms TTFT` : ""}${t.cutoff ? " · ⚠ CUTOFF" : ""}</span>
+                </div>
+                <div class="arena-turn-user">${esc(t.user)}</div>
+                ${
+                  isKvos && t.tools?.length
+                    ? `<div class="arena-tool-pills">${t.tools.map((tl) => `<span class="badge ${tl.ok === false ? "badge-danger" : "badge-T1"}">${esc(tl.name)}</span>`).join("")}</div>`
+                    : ""
+                }
+                ${activeMcBadge}
+                <div class="arena-turn-active-scroll">
+                  ${t.think ? `<details class="think-details"><summary>Thinking (${t.think.length} chars)</summary><div class="think-body">${esc(t.think)}</div></details>` : ""}
+                  <div class="arena-turn-ans">${esc(t.content || (runningTurn ? "Streaming…" : ""))}</div>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      };
+
+      const spFin = st.raceFinish.sprawl;
+      const kvFin = st.raceFinish.kvos;
+      const spFinPill = spFin ? `<span class="badge ${spFin.rank === 1 ? "badge-emerald" : "badge-warn"}">🏁 #${spFin.rank} · ${spFin.total_wall_s.toFixed(1)}s</span>` : "";
+      const kvFinPill = kvFin ? `<span class="badge ${kvFin.rank === 1 ? "badge-emerald" : "badge-warn"}">🏁 #${kvFin.rank} · ${kvFin.total_wall_s.toFixed(1)}s</span>` : "";
 
       bodyEl.innerHTML = `
         <div class="arena-os-strip">
@@ -722,19 +806,28 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           <div class="arena-lane arena-lane-sprawl" data-director="lane-sprawl">
             <div class="arena-lane-hdr">
               <span><strong>Standard Append-Only Chat</strong> (Turn Sprawl)</span>
-              <span class="badge badge-danger">${fmtTok(spTok)}t · ${st.sprawl.turns.length} stacked turn(s)</span>
+              <span class="arena-lane-hdr-badges">${spFinPill}<span class="badge badge-danger">${fmtTok(spTok)}t · ${st.sprawl.turns.length} stacked turn(s)</span></span>
             </div>
             <div class="arena-lane-scroll">${renderTurns(st.sprawl.turns, false)}</div>
           </div>
           <div class="arena-lane arena-lane-kvos" data-director="lane-kvos">
             <div class="arena-lane-hdr">
               <span><strong>KV-GraphRAG OS</strong> (Self-Editing KV + W0)</span>
-              <span class="badge badge-emerald">${fmtTok(kvTok)}t · 0 dead turns</span>
+              <span class="arena-lane-hdr-badges">${kvFinPill}<span class="badge badge-emerald">${fmtTok(kvTok)}t · 0 dead turns</span></span>
             </div>
             <div class="arena-lane-scroll">${renderTurns(st.kvos.turns, true)}</div>
           </div>
         </div>
       `;
+      bodyEl.querySelectorAll("[data-toggle-turn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const k = btn.dataset.toggleTurn;
+          if (!k) return;
+          if (expandedTurns.has(k)) expandedTurns.delete(k);
+          else expandedTurns.add(k);
+          render();
+        });
+      });
     } else if (activeSubTab === "indexing") {
       const rows = st.indexedFiles.length
         ? st.indexedFiles
@@ -816,6 +909,10 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
             </div>
           `
           : `<div class="arena-card"><div class="arena-card-hdr"><span>🧪 Grader (pytest)</span></div><div class="muted-label" style="padding:10px;">No grader run recorded yet. Click <strong>🧪 Grade</strong> above to run real verification.</div></div>`;
+      }
+      const gradePre = bodyEl.querySelector(".arena-grade-pre");
+      if (gradePre) {
+        gradePre.scrollTop = gradePre.scrollHeight;
       }
     }
 
@@ -916,7 +1013,56 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
     }
   }
 
+  async function runFullSpeedRace() {
+    if (runningTurn) return;
+    const scId = scenarioSel?.value || scenarios[0]?.id;
+    if (!scId) {
+      statusMsg = "Select a preset scenario before starting a full-speed race.";
+      render();
+      return;
+    }
+    stopPlayback();
+    mode = "live";
+    runningTurn = true;
+    events = [];
+    markers = [];
+    totalMs = 0;
+    currentMs = 0;
+    if (sendBtn) sendBtn.disabled = true;
+    statusMsg = `Racing ${scId} full-speed (zero inter-turn barriers)…`;
+    render();
+    try {
+      await sdk.arena.streamRace(
+        { scenario: scId, autonomousKvOs, maxTokens: 65536, resetBefore: true },
+        {
+          onEvent(evName, payload) {
+            if (evName === "arena_race_complete") {
+              if (payload.run_id) runId = payload.run_id;
+              markers = Array.isArray(payload.markers) ? payload.markers : extractArenaMarkers(events);
+              statusMsg = `Race complete · Saved real trace ${runId} (${events.length} events)`;
+              return;
+            }
+            const rec = { ...payload, type: payload.type || evName };
+            events.push(rec);
+            totalMs = Math.max(totalMs, Number(rec.t_ms || 0));
+            currentMs = totalMs;
+            markers = extractArenaMarkers(events);
+            render();
+          },
+        }
+      );
+      await refreshArenaMetadata();
+    } catch (err) {
+      statusMsg = `Race error: ${err.message}`;
+    } finally {
+      runningTurn = false;
+      if (sendBtn) sendBtn.disabled = false;
+      render();
+    }
+  }
+
   // Event bindings
+  hostEl.querySelector("#arena-btn-race")?.addEventListener("click", () => runFullSpeedRace());
   hostEl.querySelectorAll(".arena-subtab").forEach((btn) => {
     btn.addEventListener("click", () => selectSubTab(btn.dataset.arenaTab));
   });
