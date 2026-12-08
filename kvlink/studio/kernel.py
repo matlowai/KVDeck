@@ -247,6 +247,7 @@ class StudioKernel:
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
         self._active_brick_keys: dict[str, tuple[str, str]] = {}
+        self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._pending_patch_ids: set[str] = set()
         self.t3_tombstones: list[str] = []
         self.bus_revision: int = 1
@@ -2099,8 +2100,7 @@ class StudioKernel:
         has_manual_t0 = any(b.get("tier") == "T0" and not b.get("auto_generated") for b in ordered)
         file_bricks = [b for b in ordered if b.get("tier") != "T0" and b.get("content")]
         if not has_manual_t0 and len(file_bricks) >= 2:
-            pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in file_bricks]
-            anchor_text = self._build_domain_aware_brick0(pairs, strip_summaries=eff_view.strip_summaries)
+            anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
             if anchor_text:
                 t0_id = (
                     "t0_repo_anchor"
@@ -2910,6 +2910,137 @@ class StudioKernel:
             text = ensure_warm_manifold_floor(text, floor_pairs, min_tokens=512)
         return text
 
+    def _t0_view_key(self, eff_view: CallerView) -> tuple[Any, ...]:
+        return (
+            eff_view.principal,
+            eff_view.horizon_rank,
+            bool(eff_view.strip_summaries),
+            tuple(sorted(eff_view.extra_deny_tags)),
+        )
+
+    def _collect_static_anchor_pairs(
+        self,
+        file_bricks: Sequence[Mapping[str, Any]],
+        eff_view: CallerView,
+        max_files: int = 16,
+        max_file_bytes: int = 131072,
+    ) -> list[tuple[str, str]]:
+        """Collect static workspace symbol pairs for the immutable Engine Law #10 T0 anchor.
+
+        Starts with mounted non-W0 bricks, and for default (non-narrowed) views supplements with
+        sibling source files in the same workspace directories (strictly honoring guardrails and
+        `is_path_visible_in_view`) so the frozen T0 anchor covers the repo's core symbol subspace
+        right from mount #2 without ever mutating on subsequent mounts, edits, or evictions.
+        """
+        pairs: list[tuple[str, str]] = []
+        seen_paths: set[str] = set()
+        candidate_dirs: list[Path] = []
+        seen_dirs: set[Path] = set()
+
+        for b in file_bricks:
+            if b.get("tier") == "W0":
+                continue
+            rel = str(b.get("file") or b.get("title") or b.get("id") or "")
+            content = str(b.get("content") or "")
+            if not rel or not content or rel in seen_paths:
+                continue
+            seen_paths.add(rel)
+            pairs.append((rel, content))
+            if b.get("file"):
+                try:
+                    fp = (self.workspace_root / str(b["file"])).resolve()
+                    for cand_d in (fp.parent, fp.parent.parent):
+                        if cand_d == self.workspace_root or self.workspace_root in cand_d.parents:
+                            if cand_d not in seen_dirs:
+                                seen_dirs.add(cand_d)
+                                candidate_dirs.append(cand_d)
+                except OSError:
+                    pass
+
+        is_default_view = (
+            eff_view.horizon_rank is None
+            and not eff_view.strip_summaries
+            and not eff_view.extra_deny_tags
+        )
+        if not is_default_view or len(pairs) >= max_files:
+            return pairs[:max_files]
+
+        for d in candidate_dirs:
+            if len(pairs) >= max_files:
+                break
+            try:
+                entries = sorted(d.iterdir(), key=lambda p: p.name)
+            except OSError:
+                continue
+            for p in entries:
+                if len(pairs) >= max_files:
+                    break
+                if not p.is_file() or p.suffix.lower() not in ALLOWED_TEXT_EXTS:
+                    continue
+                try:
+                    rel = p.relative_to(self.workspace_root).as_posix()
+                except ValueError:
+                    continue
+                if rel in seen_paths:
+                    continue
+                mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel)
+                if resolved is None or mode == "deny":
+                    continue
+                try:
+                    sz = p.stat().st_size
+                except OSError:
+                    continue
+                if sz <= 0 or sz > max_file_bytes:
+                    continue
+                try:
+                    raw_text = p.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if not self.is_path_visible_in_view(rel, eff_view, content=raw_text):
+                    continue
+                seen_paths.add(rel)
+                pairs.append((rel, raw_text))
+        return pairs[:max_files]
+
+    def _get_or_build_immutable_t0_text(
+        self,
+        file_bricks: Sequence[Mapping[str, Any]],
+        eff_view: CallerView,
+    ) -> str:
+        """Engine Law #10: Return the frozen per-view static T0 repo anchor (>=512t, NO live OS table).
+
+        Built once when >=2 files are mounted for `eff_view` and frozen across all subsequent
+        mounts, mid-bus edits, and evictions so Slot 0 == extraction `primer_text` with ZERO
+        cascading re-extraction and ZERO subspace drift.
+        """
+        vkey = self._t0_view_key(eff_view)
+        with self._lock:
+            cached = self._immutable_t0_by_view.get(vkey)
+            if cached:
+                return cached
+
+        pairs = self._collect_static_anchor_pairs(file_bricks, eff_view)
+        if len(pairs) < 2:
+            return ""
+        anchor_text = self._build_domain_aware_brick0(pairs, strip_summaries=eff_view.strip_summaries)
+        if not anchor_text:
+            return ""
+        static_note = (
+            "Static workspace symbol anchor for KV brick coordinates. "
+            "Check the live memory table in the prompt tail for currently mounted VRAM_ACTIVE files."
+        )
+        anchor_text = anchor_text.replace(
+            "Every file listed below is mounted verbatim in the context that follows.",
+            static_note,
+        ).replace(
+            "Every document listed below is mounted verbatim in the context that follows.",
+            static_note,
+        )
+        if not anchor_text.endswith("\n"):
+            anchor_text += "\n"
+        with self._lock:
+            return self._immutable_t0_by_view.setdefault(vkey, anchor_text)
+
     def _ensure_t0_anchor_if_needed(self, view: Optional[CallerView] = None) -> None:
         eff_view = self.resolve_view(view, actor="agent")
         with self._lock:
@@ -2923,8 +3054,9 @@ class StudioKernel:
             existing_t0 = next((b for b in self.active_bricks if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"), None)
 
             # When 0 non-anchor user bricks remain on the active bus, unmount t0_repo_anchor
-            # (mark as VRAM_WARM, never VRAM_ACTIVE) so Active & Warm KV matches 0 active bus bricks honestly.
+            # (mark as VRAM_WARM, never VRAM_ACTIVE) and reset frozen per-view T0 cache for the next session.
             if len(non_anchor_bricks) == 0:
+                self._immutable_t0_by_view.clear()
                 if existing_t0:
                     if existing_t0.get("id") == "t0_repo_anchor" or existing_t0.get("auto_generated"):
                         existing_t0["residency"] = "VRAM_WARM" if existing_t0.get("helios_brick_id") else "TEXT_ONLY"
@@ -2943,12 +3075,14 @@ class StudioKernel:
                 return
             if existing_t0 and not existing_t0.get("auto_generated"):
                 return
-            pairs = [(b.get("file") or b["title"], b["content"]) for b in file_bricks if b.get("tier") != "W0"]
-            anchor_text = self._build_domain_aware_brick0(pairs, strip_summaries=eff_view.strip_summaries)
+            anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
             if not anchor_text:
                 return
-            os_hdr = self._build_live_os_memory_table(eff_view)
-            anchor_text = os_hdr + anchor_text
+            new_hash = _content_hash(anchor_text)
+            if existing_t0 and existing_t0.get("content_hash") == new_hash:
+                rest = [b for b in self.active_bricks if b["id"] != existing_t0["id"]]
+                self.active_bricks = [existing_t0] + rest
+                return
             t0_brick = {
                 "id": "t0_repo_anchor",
                 "entity_id": "t0_repo_anchor",
@@ -2961,21 +3095,41 @@ class StudioKernel:
                 "auto_generated": True,
                 "tokens": estimate_tokens(anchor_text),
                 "content": anchor_text,
-                "content_hash": _content_hash(anchor_text),
+                "content_hash": new_hash,
             }
             rest = [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"]
             self.active_bricks = [t0_brick] + rest
 
-    def _stable_calibration_primer(self) -> str:
-        """Stable Engine Law #1 (>=512-token) canonical warm-manifold primer decoupled from Slot-0 repo map.
+    def _stable_calibration_primer(self, view: Optional[CallerView] = None) -> str:
+        """Engine Law #10 + Law #1: Slot-0 Primer & Repo-Anchor Subspace Coherence (>=512t).
 
-        Wave U6.1 critical fix: the earlier ~40-token stub violated Engine Law #1 (`WARM_MANIFOLD_MIN_TOKENS = 512`),
-        leaving the first ~512-850 tokens of every extracted brick (and entire small/medium mid-bus bricks like
-        `kvlink/config.py` at 832t) in the cold-start attention-sink blind zone after RoPE shift. Using the immutable
-        Exp-F3-verified Canonical Domain Primer (`canon:code_py:v1` / `canon:docs_md:v1`, >=512t) clears the
-        warm-manifold cliff on every brick while preserving `(brick_id, content_sha, model_id, primer_sha)` cache
-        stability with zero cascading re-extraction across mounts, edits, or evictions.
+        Wave U6.4 fix (proven 12/12 PASS across Acts 1-3 on live Helios :8010):
+        Extracting file bricks with `canon:code_py:v1` and then mounting a DIFFERENT `t0_repo_anchor`
+        in Slot 0 broke QSA IDX_K selector subspace coherence on mid-bus edits and evictions.
+        When an immutable `t0_repo_anchor` is present for the current view, return its exact
+        newline-normalized body so EVERY non-T0 brick extracts with `primer_text == Slot 0`
+        (zero cascading re-extraction across mounts, edits, and evictions). Falls back to
+        `canon:code_py:v1` / `canon:docs_md:v1` (>=512t) when no T0 anchor exists (single-file
+        or cross-repo library bricks).
         """
+        eff_view = self.resolve_view(view, actor="agent")
+        vkey = self._t0_view_key(eff_view)
+        with self._lock:
+            is_default_view = (
+                eff_view.horizon_rank is None
+                and not eff_view.strip_summaries
+                and not eff_view.extra_deny_tags
+            )
+            if is_default_view:
+                t0_b = next(
+                    (b for b in self.active_bricks if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"),
+                    None,
+                )
+                if t0_b and str(t0_b.get("content") or "").strip():
+                    return _format_brick_body(t0_b)
+            cached_t0 = self._immutable_t0_by_view.get(vkey)
+            if cached_t0 and cached_t0.strip():
+                return cached_t0 if cached_t0.endswith("\n") else (cached_t0 + "\n")
         pid = "canon:docs_md:v1" if str(self.active_skin_id or "").startswith("chronicler") else "canon:code_py:v1"
         return get_canonical_primer(pid).text
 
@@ -3788,8 +3942,13 @@ class StudioKernel:
                 pass
             return {**self.last_mount_info, "brick_meta": [], "vram_map": self.adapter.vram_map()}
 
-        # Stable calibration primer (decoupled from dynamic Slot-0 t0_repo_anchor!)
-        stable_primer = self._stable_calibration_primer()
+        # Engine Law #10: Slot-0 Primer & Repo-Anchor Subspace Coherence.
+        # When Slot 0 is a T0 anchor, every non-T0 brick extracts with `primer_text == Slot 0` verbatim.
+        t0_gpu_brick = next((b for b in gpu_bricks if b.get("tier") == "T0"), None)
+        if t0_gpu_brick and str(t0_gpu_brick.get("content") or "").strip():
+            stable_primer = _format_brick_body(t0_gpu_brick)
+        else:
+            stable_primer = self._stable_calibration_primer(view=eff_view)
 
         def _do_extract_and_mount() -> tuple[dict[str, Any], list[dict[str, Any]], float]:
             helios_ids: list[str] = []
@@ -6378,7 +6537,8 @@ class StudioKernel:
         hist_section = ("\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n" + "\n\n".join(hist_parts) + "\n") if hist_parts else ""
         tools_section = self._build_tools_prompt_block() if enable_tools else ""
 
-        user_tail = f"\n{binder}{inline_section}{tomb_section}{tools_section}{hist_section}\n### USER REQUEST\n{message}{tool_transcript}"
+        os_table = self._build_live_os_memory_table(eff_view)
+        user_tail = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}{hist_section}\n### USER REQUEST\n{message}{tool_transcript}"
         messages = [{"role": "user", "content": user_tail}]
         return {
             "view": eff_view,

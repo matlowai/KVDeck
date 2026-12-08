@@ -5245,11 +5245,13 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
         self.assertLessEqual(res2["result"]["tokens"], 600)
         self.assertIn("Ruled-Out", res2["result"]["snapshot"]["markdown"])
 
-        # 2. Live T0 OS Memory Table reflects VRAM_ACTIVE bricks & W0!
+        # 2. Engine Law #10: T0 stays immutable (no dynamic OS table), while query tail carries live VRAM_ACTIVE & W0!
         t0 = next(b for b in k.active_bricks if b["id"] == "t0_repo_anchor")
-        self.assertIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", t0["content"])
-        self.assertIn("w0_working_memory", t0["content"])
-        self.assertIn("src/core.py", t0["content"])
+        self.assertNotIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", t0["content"])
+        composed_os = k.compose_chat_context("status", enable_tools=False)
+        self.assertIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", composed_os["user_tail"])
+        self.assertIn("w0_working_memory", composed_os["user_tail"])
+        self.assertIn("src/core.py", composed_os["user_tail"])
 
         # 3. autonomous_kv_os=True auto-approves workspace-safe RAM offload, NEVER nvme!
         core_bid = next(b["id"] for b in k.active_bricks if b.get("file") == "src/core.py")
@@ -5851,6 +5853,105 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             self.assertEqual(p_eph["kvlink_compose_mode"], "naive_last")
             self.assertTrue(p_eph["kvlink_tail_only"])
             self.assertNotIn("kvlink_checkpoint_id", p_eph)
+
+    def test_wave_u6_4_law10_immutable_t0_equals_extraction_primer_and_os_table_in_tail(self):
+        """Wave U6.4 (Engine Law #10): immutable T0 anchor == extraction primer across Acts 1-3, OS table in query tail."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pkg = root / "pkg"
+            pkg.mkdir()
+            (pkg / "front_a.py").write_text(
+                "def alpha_join(a: int, b: int) -> int:\n    return a + b\n" * 60, encoding="utf-8"
+            )
+            (pkg / "front_b.py").write_text(
+                "class SystemRunner:\n    def tick(self) -> int:\n        return 1\n" * 60, encoding="utf-8"
+            )
+            (pkg / "middle.py").write_text(
+                "DEFAULT_MAX_TOKENS = 32768\ndef get_budget() -> int:\n    return DEFAULT_MAX_TOKENS\n" * 40,
+                encoding="utf-8",
+            )
+            (pkg / "back_a.py").write_text(
+                "PAGE_SIZE = 4096\ndef encode_header(n: int) -> int:\n    return n * PAGE_SIZE\n" * 50,
+                encoding="utf-8",
+            )
+            (pkg / "back_b.py").write_text(
+                "HOT_GROUPS = 10\ndef verify_groups() -> bool:\n    return HOT_GROUPS == 10\n" * 50,
+                encoding="utf-8",
+            )
+            st_dir = Path(td) / "_state"
+            ad = OpenAIFallbackAdapter()
+            recorded: list[tuple[str, Optional[str], str]] = []
+            orig_extract = ad.extract_brick
+
+            def tracked_extract(brick_id, body_text, system_prompt, primer_text=None, model_id=""):
+                recorded.append((brick_id, primer_text, body_text))
+                return orig_extract(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+
+            ad.extract_brick = tracked_extract  # type: ignore[method-assign]
+            k = StudioKernel(root, adapter=ad, state_dir=st_dir)
+
+            # Act 1: Mount 5-file mid-bus sandwich
+            for rel in ("pkg/front_a.py", "pkg/front_b.py", "pkg/middle.py", "pkg/back_a.py", "pkg/back_b.py"):
+                k.mount_file(rel, tier="T1", actor="human")
+            res1 = k.sync_kv()
+            t0_1 = next(b for b in k.active_bricks if b["id"] == "t0_repo_anchor")
+            self.assertNotIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", t0_1["content"])
+            self.assertGreaterEqual((len(t0_1["content"]) + 3) // 4, 512)
+            self.assertEqual(k._stable_calibration_primer(), t0_1["content"])
+
+            # Verify every non-T0 brick extracted in Act 1 used primer_text == Slot 0 verbatim
+            t0_body = next(body for bid, prim, body in reversed(recorded) if bid == "t0_repo_anchor")
+            mid_prim = next(prim for bid, prim, _ in reversed(recorded) if bid.endswith("middle_py") or "middle" in bid)
+            self.assertEqual(mid_prim, t0_body)
+
+            hids_1 = {m["file"]: m["helios_brick_id"] for m in res1["brick_meta"] if m.get("file")}
+            t0_hash_1 = t0_1["content_hash"]
+            t0_rev_1 = t0_1["rev"]
+
+            # Act 2: Mid-bus live edit on middle.py -> ONLY middle.py re-extracts; T0 + all 4 others untouched!
+            recorded.clear()
+            k.write_file(
+                "pkg/middle.py",
+                "DEFAULT_MAX_TOKENS = 98304\ndef get_budget() -> int:\n    return DEFAULT_MAX_TOKENS\n" * 40,
+                actor="human",
+                auto_mount_hot=True,
+            )
+            res2 = k.sync_kv()
+            t0_2 = next(b for b in k.active_bricks if b["id"] == "t0_repo_anchor")
+            self.assertEqual(t0_2["content_hash"], t0_hash_1)
+            self.assertEqual(t0_2["rev"], t0_rev_1)
+            hids_2 = {m["file"]: m["helios_brick_id"] for m in res2["brick_meta"] if m.get("file")}
+            for untouched in ("pkg/front_a.py", "pkg/front_b.py", "pkg/back_a.py", "pkg/back_b.py"):
+                self.assertEqual(hids_2[untouched], hids_1[untouched])
+            self.assertNotEqual(hids_2["pkg/middle.py"], hids_1["pkg/middle.py"])
+            # The re-extracted middle.py still used the exact same immutable T0 primer!
+            mid_prim_2 = next(prim for bid, prim, _ in recorded if "middle" in bid)
+            self.assertEqual(mid_prim_2, t0_body)
+
+            # Act 3: Evict middle.py -> T0 + all 4 remaining bricks untouched; query tail immediately reflects removal!
+            ctx_before = k.compose_chat_context("audit", enable_tools=False)
+            vram_line_before = next(
+                ln for ln in ctx_before["user_tail"].splitlines() if ln.startswith("VRAM_ACTIVE:")
+            )
+            self.assertIn("pkg/middle.py", vram_line_before)
+
+            k.evict_brick("pkg/middle.py", actor="human", exact_only=True)
+            res3 = k.sync_kv()
+            t0_3 = next(b for b in k.active_bricks if b["id"] == "t0_repo_anchor")
+            self.assertEqual(t0_3["content_hash"], t0_hash_1)
+            self.assertEqual(t0_3["rev"], t0_rev_1)
+            hids_3 = {m["file"]: m["helios_brick_id"] for m in res3["brick_meta"] if m.get("file")}
+            for untouched in ("pkg/front_a.py", "pkg/front_b.py", "pkg/back_a.py", "pkg/back_b.py"):
+                self.assertEqual(hids_3[untouched], hids_1[untouched])
+            self.assertNotIn("pkg/middle.py", hids_3)
+
+            ctx_after = k.compose_chat_context("audit", enable_tools=False)
+            vram_line_after = next(
+                ln for ln in ctx_after["user_tail"].splitlines() if ln.startswith("VRAM_ACTIVE:")
+            )
+            self.assertNotIn("pkg/middle.py", vram_line_after)
+            self.assertIn("pkg/front_a.py", vram_line_after)
+            self.assertIn("pkg/back_b.py", vram_line_after)
 
 
 if __name__ == "__main__":
