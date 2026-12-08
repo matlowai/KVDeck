@@ -253,29 +253,32 @@ static uint64_t write_kvb3_file(const std::string & path, const SyntheticBrickSp
     secs[s].crc32c = crc32c_hw(reinterpret_cast<const uint8_t *>(tokens.data()), secs[s].bytes);
     off += align_up(secs[s].bytes); s++;
 
-    // Interleaved first-use layer order: K, V, IDX per layer!
+    // Contiguous IDX_K-first KVB3 v3.0 layout (0 extra bytes, 1 sequential O_DIRECT read for all IDX_K layers!)
     for (uint32_t m = 0; m < sp.n_attn; ++m) {
         uint16_t il = (uint16_t) (m * 4 + 3);
-        // K
+        idx_buf[0] = (uint8_t) (m + 200);
+        secs[s].kind = 5; secs[s].layer = il; secs[s].dtype = 8;
+        secs[s].row_bytes = (uint32_t) sp.idx_row; secs[s].row_tokens = 1; secs[s].rows = sp.n_tokens;
+        secs[s].offset = off; secs[s].bytes = idx_buf.size();
+        secs[s].crc32c = crc32c_hw(idx_buf.data(), idx_buf.size());
+        off += align_up(secs[s].bytes); s++;
+    }
+    for (uint32_t m = 0; m < sp.n_attn; ++m) {
+        uint16_t il = (uint16_t) (m * 4 + 3);
         k_buf[0] = (uint8_t) m;
         secs[s].kind = 2; secs[s].layer = il; secs[s].dtype = 8;
         secs[s].row_bytes = (uint32_t) sp.k_row; secs[s].row_tokens = 1; secs[s].rows = sp.n_tokens;
         secs[s].offset = off; secs[s].bytes = k_buf.size();
         secs[s].crc32c = crc32c_hw(k_buf.data(), k_buf.size());
         off += align_up(secs[s].bytes); s++;
-        // V
+    }
+    for (uint32_t m = 0; m < sp.n_attn; ++m) {
+        uint16_t il = (uint16_t) (m * 4 + 3);
         k_buf[0] = (uint8_t) (m + 100);
         secs[s].kind = 3; secs[s].layer = il; secs[s].dtype = 8;
         secs[s].row_bytes = (uint32_t) sp.v_row; secs[s].row_tokens = 1; secs[s].rows = sp.n_tokens;
         secs[s].offset = off; secs[s].bytes = k_buf.size();
         secs[s].crc32c = crc32c_hw(k_buf.data(), k_buf.size());
-        off += align_up(secs[s].bytes); s++;
-        // IDX
-        idx_buf[0] = (uint8_t) (m + 200);
-        secs[s].kind = 5; secs[s].layer = il; secs[s].dtype = 8;
-        secs[s].row_bytes = (uint32_t) sp.idx_row; secs[s].row_tokens = 1; secs[s].rows = sp.n_tokens;
-        secs[s].offset = off; secs[s].bytes = idx_buf.size();
-        secs[s].crc32c = crc32c_hw(idx_buf.data(), idx_buf.size());
         off += align_up(secs[s].bytes); s++;
     }
 
@@ -328,9 +331,13 @@ static uint64_t write_kvb3_file(const std::string & path, const SyntheticBrickSp
     };
     write_sec(tokens.data(), (size_t) sp.n_tokens * 4);
     for (uint32_t m = 0; m < sp.n_attn; ++m) {
-        k_buf[0] = (uint8_t) m; write_sec(k_buf.data(), k_buf.size());
-        k_buf[0] = (uint8_t) (m + 100); write_sec(k_buf.data(), k_buf.size());
         idx_buf[0] = (uint8_t) (m + 200); write_sec(idx_buf.data(), idx_buf.size());
+    }
+    for (uint32_t m = 0; m < sp.n_attn; ++m) {
+        k_buf[0] = (uint8_t) m; write_sec(k_buf.data(), k_buf.size());
+    }
+    for (uint32_t m = 0; m < sp.n_attn; ++m) {
+        k_buf[0] = (uint8_t) (m + 100); write_sec(k_buf.data(), k_buf.size());
     }
     ::fsync(fd);
     ::close(fd);

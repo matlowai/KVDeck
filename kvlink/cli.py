@@ -33,6 +33,7 @@ from .kvb_format import (
     KvbIdentityError,
     KvbSectionKind,
     detect_kvb_format,
+    find_contiguous_idx_k_range,
     hash_identity_tag,
     kvb1_to_kvb3,
     read_kvb1,
@@ -338,7 +339,12 @@ def _cmd_library_verify(args: argparse.Namespace) -> int:
     kvb_result: Optional[Dict[str, Any]] = None
     if args.kvb:
         try:
-            br = read_kvb3(args.kvb, expected_identity=_build_identity(args), verify_sections=True)
+            br = read_kvb3(
+                args.kvb,
+                expected_identity=_build_identity(args),
+                verify_sections=True,
+                require_identity=bool(args.require_identity),
+            )
             kvb_result = {
                 "ok": True,
                 "path": str(args.kvb),
@@ -360,6 +366,7 @@ def _cmd_kvb_inspect(args: argparse.Namespace) -> int:
     if fmt == "kvb3":
         br = read_kvb3(p, verify_sections=not args.skip_sections)
         sb = br.superblock
+        idx_rng = find_contiguous_idx_k_range(br)
         payload = {
             "ok": True,
             "format": "kvb3",
@@ -376,6 +383,9 @@ def _cmd_kvb_inspect(args: argparse.Namespace) -> int:
             "params_hash": sb.params_hash.hex(),
             "content_hash": sb.content_hash.hex(),
             "payload_hash": sb.payload_hash.hex(),
+            "idx_k_contiguous_range": (
+                {"offset": idx_rng[0], "bytes": idx_rng[1], "layers": idx_rng[2]} if idx_rng is not None else None
+            ),
             "sections": [
                 {
                     "kind": KvbSectionKind(s.kind).name if s.kind in [k.value for k in KvbSectionKind] else s.kind,
@@ -419,6 +429,7 @@ def _cmd_kvb_verify(args: argparse.Namespace) -> int:
             args.path,
             expected_identity=_build_identity(args),
             verify_sections=not args.skip_sections,
+            require_identity=bool(args.require_identity),
         )
         _emit(
             {
@@ -494,6 +505,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_lv.add_argument("--primer-hash", default=None, help="Expected primer_hash (32-char hex or raw string)")
     p_lv.add_argument("--params-hash", default=None, help="Expected params_hash (32-char hex or raw string)")
     p_lv.add_argument("--encoding-id", type=int, default=None, help="Expected encoding_id (1=llama.cpp, 2=Flare)")
+    p_lv.add_argument("--require-identity", action="store_true", help="Fail closed unless full 4-tuple identity is provided")
     p_lv.add_argument("--workspace", default=".", help="Workspace root directory")
     p_lv.add_argument("--state-dir", default=None, help="External KVLink state dir override")
     p_lv.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -515,6 +527,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_kv.add_argument("--primer-hash", default=None, help="Expected primer_hash (32-char hex or raw string)")
     p_kv.add_argument("--params-hash", default=None, help="Expected params_hash (32-char hex or raw string)")
     p_kv.add_argument("--encoding-id", type=int, default=None, help="Expected encoding_id (1=llama.cpp, 2=Flare)")
+    p_kv.add_argument("--require-identity", action="store_true", help="Fail closed unless full 4-tuple identity is provided")
     p_kv.add_argument("--skip-sections", action="store_true", help="Check superblock & header CRC only")
     p_kv.add_argument("--json", action="store_true", help="Emit JSON output")
     p_kv.set_defaults(func=_cmd_kvb_verify)

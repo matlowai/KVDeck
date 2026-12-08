@@ -43,10 +43,13 @@ from kvlink import (
     KvbIdentityError,
     KvbSectionKind,
     SECTION_FLAG_OPTIONAL,
+    compute_token_primer_hash,
     crc32c,
     detect_kvb_format,
+    find_contiguous_idx_k_range,
     hash_identity_tag,
     kvb1_to_kvb3,
+    order_sections_idx_k_first,
     read_kvb3,
     write_kvb3,
 )
@@ -641,6 +644,101 @@ def test_cli_library_and_kvb3_parity() -> None:
         shutil.rmtree(tmp_state, ignore_errors=True)
 
 
+def test_kvb3_idx_k_first_token_primer_hash_and_require_identity() -> None:
+    """Verify Mythos v1.1 KVB3 wire alignments: contiguous IDX_K-first, token primer_hash, and strict require_identity."""
+    import io
+    from contextlib import redirect_stdout
+    from kvlink.cli import main as cli_main
+
+    # 1. Token-level primer_hash sensitivity (tokenizer, chat prefix, token IDs, alignment)
+    ph1 = compute_token_primer_hash("canon:code_py:v1", tokenizer_sha="tok_v1", primer_token_ids=[10, 20, 30], align_tokens=64)
+    ph2 = compute_token_primer_hash("canon:code_py:v1", tokenizer_sha="tok_v1", primer_token_ids=[10, 20, 30], align_tokens=64)
+    ph_tok = compute_token_primer_hash("canon:code_py:v1", tokenizer_sha="tok_v2", primer_token_ids=[10, 20, 30], align_tokens=64)
+    ph_chat = compute_token_primer_hash("canon:code_py:v1", tokenizer_sha="tok_v1", primer_token_ids=[10, 20, 30], chat_prefix_token_ids=[1], align_tokens=64)
+    assert ph1 == ph2 and len(ph1) == 16
+    assert ph1 != ph_tok and ph1 != ph_chat
+
+    tmp = Path(tempfile.mkdtemp(prefix="kvlink_unit_idxk_"))
+    try:
+        model_id = hash_identity_tag("Qwen4-35B-A3B")
+        params_h = hash_identity_tag("q8_0:none")
+        tok_pay = struct.pack("<4i", 10, 20, 30, 40)
+        k_pay = bytes((i * 5 + 1) & 0xFF for i in range(4 * 544))
+        v_pay = bytes((i * 7 + 2) & 0xFF for i in range(4 * 544))
+        idx_pay_l3 = bytes((i * 11 + 3) & 0xFF for i in range(4 * 272))
+        idx_pay_l7 = bytes((i * 13 + 7) & 0xFF for i in range(4 * 272))
+
+        # Write KVB1 with 2 layers (3, 7) and convert -> kvb1_to_kvb3 MUST emit contiguous IDX_K-first!
+        p1 = tmp / "two_layer.kvb"
+        b1 = bytearray()
+        b1.extend(struct.pack("<IIIIIIB", 0x4B564231, 1, 4, 128, 32, 16, 4))
+        b1.extend(struct.pack("<Q", 4) + tok_pay)
+        b1.extend(struct.pack("<QII", 2, 3, 7))
+        b1.extend(struct.pack("<Qii", 2, 8, 8))
+        b1.extend(struct.pack("<Qii", 2, 8, 8))
+        b1.extend(struct.pack("<QQQ", 2, 544, 544))
+        b1.extend(struct.pack("<QQQ", 2, 544, 544))
+        b1.extend(struct.pack("<Q", len(k_pay)) + k_pay)
+        b1.extend(struct.pack("<Q", len(k_pay)) + k_pay)
+        b1.extend(struct.pack("<Q", len(v_pay)) + v_pay)
+        b1.extend(struct.pack("<Q", len(v_pay)) + v_pay)
+        b1.extend(struct.pack("<QII", 2, 3, 7))
+        b1.extend(struct.pack("<Qii", 2, 8, 8))
+        b1.extend(struct.pack("<QQQ", 2, 272, 272))
+        b1.extend(struct.pack("<Q", len(idx_pay_l3)) + idx_pay_l3)
+        b1.extend(struct.pack("<Q", len(idx_pay_l7)) + idx_pay_l7)
+        b1.extend(struct.pack("<Q", 0))  # recr
+        b1.extend(struct.pack("<Q", 0))  # ple
+        p1.write_bytes(b1)
+
+        p3 = tmp / "two_layer.kvb3"
+        kvb1_to_kvb3(p1, p3, model_arch_id=model_id, primer_hash=ph1, params_hash=params_h, orig_pos_offset=512)
+
+        # require_identity=True MUST fail closed on None or partial identity!
+        for bad_id in (None, KvbIdentity(model_arch_id=model_id)):
+            try:
+                read_kvb3(p3, expected_identity=bad_id, require_identity=True)
+                raise AssertionError(f"Expected KvbIdentityError for require_identity with {bad_id}")
+            except KvbIdentityError:
+                pass
+
+        full_id = KvbIdentity(model_arch_id=model_id, primer_hash=ph1, params_hash=params_h, encoding_id=ENCODING_LLAMA_CPP_GGML)
+        br = read_kvb3(p3, expected_identity=full_id, require_identity=True)
+        # Verify section ordering is TOKENS -> IDX_K(3) -> IDX_K(7) -> ATTN_K(3) -> ATTN_K(7) -> ATTN_V(3) -> ATTN_V(7)
+        kinds_layers = [(int(s.kind), int(s.layer)) for s in br.sections]
+        assert kinds_layers == [
+            (int(KvbSectionKind.TOKENS), 0xFFFF),
+            (int(KvbSectionKind.IDX_K), 3),
+            (int(KvbSectionKind.IDX_K), 7),
+            (int(KvbSectionKind.ATTN_K), 3),
+            (int(KvbSectionKind.ATTN_K), 7),
+            (int(KvbSectionKind.ATTN_V), 3),
+            (int(KvbSectionKind.ATTN_V), 7),
+        ], f"Unexpected KVB3 section order: {kinds_layers}"
+        rng = find_contiguous_idx_k_range(br)
+        assert rng is not None and rng[2] == [3, 7] and rng[1] == 2 * KVB3_ALIGN
+
+        # CLI verify --require-identity fails without full 4-tuple, passes with full 4-tuple
+        def run_cli(argv: List[str]) -> tuple[int, Dict[str, Any]]:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(argv)
+            return rc, json.loads(buf.getvalue())
+
+        rc_fail, _ = run_cli(["kvb", "verify", str(p3), "--require-identity", "--json"])
+        assert rc_fail == 2
+        rc_ok, out_ok = run_cli([
+            "kvb", "verify", str(p3), "--require-identity",
+            "--model-id", model_id.hex(), "--primer-hash", ph1.hex(),
+            "--params-hash", params_h.hex(), "--encoding-id", "1", "--json",
+        ])
+        assert rc_ok == 0 and out_ok["ok"] is True
+        rc_ins, out_ins = run_cli(["kvb", "inspect", str(p3), "--json"])
+        assert rc_ins == 0 and out_ins["idx_k_contiguous_range"]["layers"] == [3, 7]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
     tests = [
         test_salsa_early_cutoff_and_stale_propagation,
@@ -654,6 +752,7 @@ def main() -> None:
         test_kvb3_format_roundtrip_crc_and_fail_closed_checks,
         test_phase0_nvme_load_telemetry_in_compile_system,
         test_cli_library_and_kvb3_parity,
+        test_kvb3_idx_k_first_token_primer_hash_and_require_identity,
     ]
     for fn in tests:
         fn()

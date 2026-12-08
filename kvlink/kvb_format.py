@@ -113,6 +113,70 @@ def hash_identity_tag(text: str | bytes) -> bytes:
     return hashlib.blake2b(raw, digest_size=16).digest()
 
 
+def compute_token_primer_hash(
+    primer_id: str,
+    *,
+    tokenizer_sha: str,
+    primer_token_ids: Sequence[int],
+    chat_prefix_token_ids: Sequence[int] = (),
+    align_tokens: int = 64,
+) -> bytes:
+    """Exact token-level 16-byte `primer_hash` covering primer ID, tokenizer, chat prefix, token IDs & alignment.
+
+    Matches `kv_graphrag_os.kvb3_ext.CanonicalPrimer.compute_token_primer_hash` bit-for-bit so
+    BPE merge, chat-template, or alignment drift can never silently alias an immutable KVB3 brick.
+    """
+    h = hashlib.blake2b(digest_size=16)
+    h.update(primer_id.encode("utf-8"))
+    h.update(b"\x00")
+    h.update(tokenizer_sha.encode("utf-8"))
+    h.update(struct.pack("<III", int(align_tokens), len(chat_prefix_token_ids), len(primer_token_ids)))
+    if chat_prefix_token_ids:
+        h.update(struct.pack(f"<{len(chat_prefix_token_ids)}I", *[int(t) for t in chat_prefix_token_ids]))
+    if primer_token_ids:
+        h.update(struct.pack(f"<{len(primer_token_ids)}I", *[int(t) for t in primer_token_ids]))
+    return h.digest()
+
+
+_IDX_K_FIRST_RANK: Dict[int, int] = {
+    int(KvbSectionKind.TOKENS): 0,
+    int(KvbSectionKind.IDX_K): 1,       # Contiguous IDX_K first -> 1 sequential O_DIRECT read!
+    int(KvbSectionKind.HOT_GROUPS): 2,
+    int(KvbSectionKind.ATTN_K): 3,
+    int(KvbSectionKind.ATTN_V): 4,
+    int(KvbSectionKind.ATTN_KV_GROUP): 5,
+    int(KvbSectionKind.RECR_B): 6,
+    int(KvbSectionKind.RECR_A): 7,
+    int(KvbSectionKind.RECR_R): 8,
+    int(KvbSectionKind.PLE_P): 9,
+}
+
+
+def order_sections_idx_k_first(sections: Sequence["Kvb3SectionSpec"]) -> List["Kvb3SectionSpec"]:
+    """Order KVB3 v3.0 sections so all `IDX_K` layers lie contiguously (`0` duplicate bytes)."""
+    return sorted(
+        sections,
+        key=lambda s: (_IDX_K_FIRST_RANK.get(int(s.kind), 99), int(s.layer), int(s.kind)),
+    )
+
+
+def find_contiguous_idx_k_range(brick: "Kvb3Brick") -> Optional[Tuple[int, int, List[int]]]:
+    """Return `(start_offset, aligned_bytes, layer_ids)` if all `IDX_K` sections are contiguous on disk."""
+    idx_secs = [s for s in brick.sections if int(s.kind) == int(KvbSectionKind.IDX_K)]
+    if not idx_secs:
+        return None
+    idx_secs.sort(key=lambda s: s.offset)
+    start = idx_secs[0].offset
+    cursor = start
+    layers: List[int] = []
+    for s in idx_secs:
+        if s.offset != cursor:
+            return None
+        layers.append(int(s.layer))
+        cursor += align_up(len(s.payload)) if len(s.payload) > 0 else 0
+    return (start, cursor - start, layers)
+
+
 @dataclass(frozen=True)
 class KvbIdentity:
     """Fail-closed identity tuple verified before mounting any KVB3 brick."""
@@ -368,6 +432,7 @@ def read_kvb3(
     *,
     expected_identity: Optional[KvbIdentity] = None,
     verify_sections: bool = True,
+    require_identity: bool = False,
 ) -> Kvb3Brick:
     """Read and fail-closed verify a KVB3 brick file."""
     p = Path(path)
@@ -405,6 +470,17 @@ def read_kvb3(
         )
 
     # Fail-closed identity verification
+    if require_identity:
+        if (
+            expected_identity is None
+            or expected_identity.model_arch_id is None
+            or expected_identity.primer_hash is None
+            or expected_identity.params_hash is None
+            or expected_identity.encoding_id is None
+        ):
+            raise KvbIdentityError(
+                "require_identity=True requires full KvbIdentity(model_arch_id, primer_hash, params_hash, encoding_id)"
+            )
     identity_ok = True
     if expected_identity is not None:
         if expected_identity.encoding_id is not None and sb.encoding_id != expected_identity.encoding_id:
@@ -626,8 +702,9 @@ def kvb1_to_kvb3(
     content_hash: bytes = b"\x00" * 16,
     orig_pos_offset: int = 0,
     align_tokens: int = 4,
+    idx_k_first: bool = True,
 ) -> Dict[str, Any]:
-    """Convert an existing KVB1 brick file into a 4 KiB-aligned KVB3 brick with CRCs and identity."""
+    """Convert an existing KVB1 brick file into a 4 KiB-aligned KVB3 brick (`IDX_K`-first by default)."""
     k1 = read_kvb1(src_kvb1)
     n_tok = int(k1["n_tokens"])
     sections: List[Kvb3SectionSpec] = [
@@ -738,9 +815,10 @@ def kvb1_to_kvb3(
                 )
             )
 
+    ordered_sections = order_sections_idx_k_first(sections) if idx_k_first else sections
     return write_kvb3(
         dst_kvb3,
-        sections,
+        ordered_sections,
         n_tokens=n_tok,
         encoding_id=ENCODING_LLAMA_CPP_GGML,
         align_tokens=align_tokens,
