@@ -4968,6 +4968,65 @@ class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
         self.assertTrue(last_kv["crc_verified"])
         self.assertTrue(last_kv["identity_verified"])
 
+    def test_catalog_ingests_kvb3_io_arch2_shadow_curator_and_exp_f3_receipts(self) -> None:
+        """Wave U2.6: StudioCatalog maps phase0 KVB3 I/O, Stage 31 Arch #2, Shadow Curator replay, and Exp F3 gold backfill."""
+        from kvlink.studio.catalog import StudioCatalog
+
+        ws = self.base / "ws_u26_cat"
+        st_dir = self.base / "st_u26_cat"
+        res_dir = ws / "experiments" / "results"
+        res_dir.mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+
+        (res_dir / "phase0_kvb_io_bench_receipt.json").write_text(
+            json.dumps({
+                "bench": "kvb_io_bench_phase0",
+                "results": [
+                    {"size": "2GiB", "arm": "kvb3_odirect_p8", "cache_state": "cold_drop", "io_mode": "pread-odirect", "read_ms": 94.3, "total_ms": 94.3, "gb_per_s": 22.75, "crc_ok": True},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        (res_dir / "stage31_qwen38_27b_arch2_receipt.json").write_text(
+            json.dumps({
+                "stage": "stage31_qwen38_27b_arch2",
+                "v1_zeroshot_transfer": {"n_runs": 24, "pass_count": 14, "pass_rate": 0.5833, "mean_gen": 5209.4, "max_gen": 18849, "cutoffs": 0},
+            }),
+            encoding="utf-8",
+        )
+        (res_dir / "harbor_shadow_curator_replay_receipt.json").write_text(
+            json.dumps({
+                "benchmark": "harbor_shadow_curator_offline_replay",
+                "curator_replay_arms": {
+                    "fts5_1hop_ppr": {"eval_turns": 1288, "turn_hit_rate_at_1": 0.2143, "turn_hit_rate_at_3": 0.4200, "mean_query_ms": 0.625},
+                },
+            }),
+            encoding="utf-8",
+        )
+        (res_dir / "swebench_exp_f3_full5_s42_graded.json").write_text(
+            json.dumps({
+                "summary": {
+                    "arm0_native_present": {"n": 10, "passed": 6, "cutoffs": 1, "mean_gen": 20574.1, "max_gen": 49712},
+                    "arm2_canon_stripped_postmap": {"n": 10, "passed": 7, "cutoffs": 0, "mean_gen": 16163.9, "max_gen": 38965},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        cat = StudioCatalog(workspace_root=ws, guardrails=guard, catalog_path=st_dir / "cat.db")
+        cat.refresh_receipts()
+        cov = cat.coverage_report()
+        self.assertEqual(cov["unmapped_count"], 0)
+        self.assertEqual(cov["mapped_count"], 4)
+
+        q_res = cat.query(kql="from:benchmarks | where suite in (exp_f3_canon_primer, kvb3_io_bench, arch2_dense_transfer, shadow_curator_replay)")
+        suites = {r["suite"] for r in q_res["rows"]}
+        self.assertEqual(suites, {"exp_f3_canon_primer", "kvb3_io_bench", "arch2_dense_transfer", "shadow_curator_replay"})
+        arm2 = next(r for r in q_res["rows"] if r["arm"] == "arm2_canon_stripped_postmap")
+        self.assertAlmostEqual(arm2["gold_pass_rate"], 0.6, places=4)
+        self.assertEqual(arm2["beats_gold"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

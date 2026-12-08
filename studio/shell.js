@@ -2457,6 +2457,11 @@ const PALETTE_KQL_PRESETS = [
     kql: "residency:vram_active,vram_warm,ram_warm,nvme_cold | sort -tokens",
   },
   {
+    id: "kql_exp_f3_kvb3",
+    title: "Exp F3 / KVB3 I/O / Arch #2",
+    kql: "from:benchmarks | where suite in (exp_f3_canon_primer, kvb3_io_bench, arch2_dense_transfer, shadow_curator_replay) | sort -pass_rate | top 20",
+  },
+  {
     id: "kql_stats_arm",
     title: "Stats by Arm",
     kql: "from:benchmarks | stats avg(mean_gen), max(max_gen), count() by arm",

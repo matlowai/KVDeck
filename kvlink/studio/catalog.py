@@ -163,6 +163,7 @@ CANONICAL_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
 
 GOLD_ARM_HINTS: tuple[str, ...] = (
     "arm0_native_prefill",
+    "arm0_native_present",
     "l0_native_prefill",
     "native_prefill",
     "full_gold",
@@ -340,6 +341,14 @@ def _infer_suite(name_hint: str, obj: Mapping[str, Any]) -> str:
         return "terminal_bench"
     if "phasea" in raw or "phase_a" in raw or "factorial" in raw or str(obj.get("design") or "").lower() == "full_4x4_factorial":
         return "phaseA_factorial"
+    if "exp_f3" in raw or "expf3" in raw:
+        return "exp_f3_canon_primer"
+    if "kvb_io_bench" in raw or "phase0_kvb_io" in raw:
+        return "kvb3_io_bench"
+    if "shadow_curator" in raw:
+        return "shadow_curator_replay"
+    if "stage31" in raw or "arch2" in raw:
+        return "arch2_dense_transfer"
     if "ood28" in raw:
         return "swebench_ood28"
     if "swebench" in raw or "swe_bench" in raw or "swe-bench" in raw:
@@ -859,6 +868,68 @@ def _extract_benchmark_rows_from_doc(
                     variant = f"list_{list_key}"
                     rows.append(r)
                 break
+
+    # Shape 5: KVB3 O_DIRECT / storage I/O benchmark `results` list (e.g. phase0_kvb_io_bench_receipt.json)
+    if not rows and isinstance(doc.get("results"), list) and doc["results"] and isinstance(doc["results"][0], dict):
+        first_res = doc["results"][0]
+        if any(k in first_res for k in ("read_ms", "gb_per_s", "total_ms", "io_mode")):
+            variant = "kvb3_io_bench_results"
+            for idx, it in enumerate(doc["results"]):
+                if not isinstance(it, dict):
+                    continue
+                sz = str(it.get("size") or "").strip()
+                arm_part = str(it.get("arm") or f"arm_{idx}").strip()
+                cache_st = str(it.get("cache_state") or "").strip()
+                arm_label = "_".join(p for p in (sz, arm_part, cache_st) if p)
+                read_ms = _coerce_float(it.get("read_ms"))
+                total_ms = _coerce_float(it.get("total_ms")) or read_ms
+                rec = {
+                    "suite": "kvb3_io_bench",
+                    "n": 1,
+                    "cutoffs": 0,
+                    "ttft_ms": read_ms,
+                    "compose_ms": total_ms,
+                    "pass_rate": 1.0 if it.get("crc_ok", True) is not False else 0.0,
+                }
+                r = _build_row(arm_label, rec, variant)
+                if r:
+                    rows.append(r)
+
+    # Shape 6: Cross-architecture detector transfer receipt (`v1_zeroshot_transfer`, e.g. stage31_qwen38_27b_arch2_receipt.json)
+    if not rows and isinstance(doc.get("v1_zeroshot_transfer"), dict):
+        vt = doc["v1_zeroshot_transfer"]
+        rec = {
+            "suite": "arch2_dense_transfer",
+            "n": vt.get("n_runs"),
+            "passed": vt.get("pass_count"),
+            "total": vt.get("n_runs"),
+            "pass_rate": vt.get("pass_rate"),
+            "mean_gen": vt.get("mean_gen"),
+            "max_gen": vt.get("max_gen"),
+            "cutoffs": vt.get("cutoffs"),
+        }
+        r = _build_row(str(doc.get("stage") or "v1_zeroshot_transfer"), rec, "arch2_transfer")
+        if r:
+            variant = "arch2_transfer"
+            rows.append(r)
+
+    # Shape 7: Offline Shadow Curator replay receipt (`curator_replay_arms`, e.g. harbor_shadow_curator_replay_receipt.json)
+    if not rows and isinstance(doc.get("curator_replay_arms"), dict):
+        variant = "shadow_curator_replay"
+        for arm_k, av in doc["curator_replay_arms"].items():
+            if not isinstance(av, dict):
+                continue
+            rec = {
+                "suite": "shadow_curator_replay",
+                "n": av.get("eval_turns"),
+                "pass_rate": av.get("turn_hit_rate_at_3"),
+                "apply_rate": av.get("turn_hit_rate_at_1"),
+                "compose_ms": av.get("mean_query_ms"),
+                "cutoffs": 0,
+            }
+            r = _build_row(str(arm_k), rec, variant)
+            if r:
+                rows.append(r)
 
     # Backfill `gold_pass_rate` and `beats_gold` across sibling arms if one arm is gold/native
     if rows:

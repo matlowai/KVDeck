@@ -413,6 +413,7 @@ export async function mount(sdk, container, ctx) {
             </div>
             <div class="kql-presets">
               <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | where cutoffs == 0 | sort -pass_rate | top 15">Benchmarks (0 Cutoffs)</button>
+              <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | where suite in (exp_f3_canon_primer, kvb3_io_bench, arch2_dense_transfer, shadow_curator_replay) | sort -pass_rate | top 20">Exp F3 / KVB3 / Arch #2</button>
               <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | where suite in (phaseA_factorial, featurebench, terminal_bench, swebench_ood28) | sort -pass_rate | top 20">Phase A / Swarms</button>
               <button class="btn btn-xs kql-preset-btn" data-kql="residency:vram_active,vram_warm,ram_warm,nvme_cold | sort -tokens">Active &amp; Warm KV</button>
               <button class="btn btn-xs kql-preset-btn" data-kql="from:benchmarks | stats avg(mean_gen), max(max_gen), count() by arm">Stats by Arm</button>
