@@ -1820,6 +1820,7 @@ static struct llama_kv_brick * parse_kvb3_buffer(const uint8_t * buf, size_t fsi
 
     std::vector<uint32_t> attn_v_layer_ids;
     std::vector<uint32_t> recr_r_layer_ids;
+    std::vector<uint32_t> recr_a_layer_ids;
     const auto * secs = reinterpret_cast<const kvb3_section_wire *>(buf + 4096);
     for (uint32_t i = 0; i < sb.section_count; ++i) {
         const auto & s = secs[i];
@@ -1869,6 +1870,22 @@ static struct llama_kv_brick * parse_kvb3_buffer(const uint8_t * buf, size_t fsi
                 brick->recr_b.push_back(std::move(fb));
                 break;
             }
+            case 7: { // RECR_A (F32 dtype=0 or BF16 dtype=30)
+                recr_a_layer_ids.push_back(s.layer);
+                brick->has_affine_a = true;
+                if (s.dtype == 30) {
+                    const size_t n_elems = (size_t) (s.bytes / sizeof(uint16_t));
+                    std::vector<float> fa(n_elems);
+                    const uint16_t * src16 = reinterpret_cast<const uint16_t *>(pay);
+                    for (size_t k = 0; k < n_elems; ++k) fa[k] = bf16_to_f32(src16[k]);
+                    brick->recr_a.push_back(std::move(fa));
+                } else {
+                    std::vector<float> fa((size_t) (s.bytes / sizeof(float)));
+                    if (s.bytes > 0) std::memcpy(fa.data(), pay, (size_t) s.bytes);
+                    brick->recr_a.push_back(std::move(fa));
+                }
+                break;
+            }
             case 8: { // RECR_R
                 recr_r_layer_ids.push_back(s.layer);
                 brick->recr_r.emplace_back(pay, pay + s.bytes);
@@ -1896,8 +1913,19 @@ static struct llama_kv_brick * parse_kvb3_buffer(const uint8_t * buf, size_t fsi
         delete brick;
         return nullptr;
     }
+    if (!brick->idx_layer_ids.empty() && brick->idx_layer_ids != brick->attn_layer_ids) {
+        LLAMA_LOG_ERROR("%s: KVB3 IDX_K/ATTN_K layer mismatch (%zu vs %zu)\n",
+                __func__, brick->idx_layer_ids.size(), brick->attn_layer_ids.size());
+        delete brick;
+        return nullptr;
+    }
     if (!brick->recr_layer_ids.empty() && !recr_r_layer_ids.empty() && brick->recr_layer_ids != recr_r_layer_ids) {
         LLAMA_LOG_ERROR("%s: KVB3 RECR_B/RECR_R layer mismatch\n", __func__);
+        delete brick;
+        return nullptr;
+    }
+    if (!brick->recr_layer_ids.empty() && !recr_a_layer_ids.empty() && brick->recr_layer_ids != recr_a_layer_ids) {
+        LLAMA_LOG_ERROR("%s: KVB3 RECR_B/RECR_A layer mismatch\n", __func__);
         delete brick;
         return nullptr;
     }
