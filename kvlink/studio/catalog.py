@@ -347,6 +347,8 @@ def _infer_suite(name_hint: str, obj: Mapping[str, Any]) -> str:
         return "kvb3_io_bench"
     if "shadow_curator" in raw:
         return "shadow_curator_replay"
+    if "stage30" in raw or "polyglot" in raw:
+        return "polyglot_detector_s30"
     if "stage31" in raw or "arch2" in raw:
         return "arch2_dense_transfer"
     if "ood28" in raw:
@@ -611,6 +613,38 @@ def _extract_benchmark_rows_from_doc(
                 r = _build_row(str(arm_k), _enrich_arm_rec(str(arm_k), arm_v), variant)
                 if r:
                     rows.append(r)
+        elif "modular_pass_count" in summ:
+            variant = "arch2_modular_s31b"
+            n_tasks = summ.get("n_tasks") or 12
+            mod_rec = {
+                "suite": "arch2_dense_transfer",
+                "n": n_tasks,
+                "passed": summ.get("modular_pass_count"),
+                "total": n_tasks,
+                "pass_rate": summ.get("modular_pass_rate"),
+                "apply_rate": (float(summ["modular_apply_count"]) / float(n_tasks)) if summ.get("modular_apply_count") is not None else None,
+                "mean_gen": summ.get("modular_mean_gen"),
+                "max_gen": summ.get("modular_max_gen"),
+                "cutoffs": summ.get("modular_cutoffs"),
+                "compose_ms": summ.get("mean_asm_ms"),
+                "ttft_ms": summ.get("mean_ttft_ms"),
+            }
+            r_mod = _build_row("stage31b_qwen38_27b_modular_kvb3", mod_rec, variant)
+            if r_mod:
+                rows.append(r_mod)
+            if summ.get("paired_native_pass_count") is not None:
+                nat_rec = {
+                    "suite": "arch2_dense_transfer",
+                    "n": n_tasks,
+                    "passed": summ.get("paired_native_pass_count"),
+                    "total": n_tasks,
+                    "pass_rate": float(summ["paired_native_pass_count"]) / float(n_tasks),
+                    "mean_gen": summ.get("paired_native_mean_gen"),
+                    "cutoffs": 0,
+                }
+                r_nat = _build_row("stage31_qwen38_27b_native_gold", nat_rec, variant)
+                if r_nat:
+                    rows.append(r_nat)
         else:
             r = _build_row(str(doc.get("benchmark") or Path(source_path).stem), summ, "summary_single")
             if r:
@@ -930,6 +964,43 @@ def _extract_benchmark_rows_from_doc(
             r = _build_row(str(arm_k), rec, variant)
             if r:
                 rows.append(r)
+
+    # Shape 8: Stage 30 Multi-Language Polyglot Detector Pack (`per_lang_zeroshot_v1` + `detector_pack_loto_cv`)
+    if not rows and isinstance(doc.get("per_lang_zeroshot_v1"), dict):
+        variant = "polyglot_detector_s30"
+        for lang_k, lv in doc["per_lang_zeroshot_v1"].items():
+            if not isinstance(lv, dict):
+                continue
+            rec = {
+                "suite": "polyglot_detector_s30",
+                "n": lv.get("n_runs"),
+                "passed": lv.get("pass_count"),
+                "total": lv.get("n_runs"),
+                "pass_rate": lv.get("pass_rate"),
+                "mean_gen": lv.get("mean_gen"),
+                "max_gen": lv.get("max_gen"),
+                "cutoffs": lv.get("cutoffs"),
+            }
+            r = _build_row(f"zeroshot_v1_{lang_k}", rec, variant)
+            if r:
+                rows.append(r)
+        if isinstance(doc.get("detector_pack_loto_cv"), dict):
+            for pk, pv in doc["detector_pack_loto_cv"].items():
+                if not isinstance(pv, dict):
+                    continue
+                n_tr = pv.get("n_traces")
+                n_pa = pv.get("n_pass")
+                rec = {
+                    "suite": "polyglot_detector_s30",
+                    "n": n_tr,
+                    "passed": n_pa,
+                    "total": n_tr,
+                    "pass_rate": (float(n_pa) / float(n_tr)) if (n_tr and n_pa is not None) else None,
+                    "cutoffs": pv.get("n_cutoffs"),
+                }
+                r = _build_row(f"loto_head_{pk}", rec, variant)
+                if r:
+                    rows.append(r)
 
     # Backfill `gold_pass_rate` and `beats_gold` across sibling arms if one arm is gold/native
     if rows:

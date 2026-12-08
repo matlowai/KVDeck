@@ -57,9 +57,33 @@ DPO_SCALE_MIN: float = 0.0
 DPO_SCALE_MAX: float = 0.60
 DEFAULT_DPO_SCALE: float = 0.35
 
-# Valid 5.25 KiB per-language over-thinking detector profiles (hot-swapped in <50 µs)
-VALID_LOOP_DETECTOR_PROFILES: tuple[str, ...] = ("auto", "python", "js-ts", "rust")
+# Valid 5.25 KiB per-language over-thinking detector profiles (hot-swapped in <50 µs, Stage 30 Helios 2d0e93f7)
+VALID_LOOP_DETECTOR_PROFILES: tuple[str, ...] = (
+    "auto",
+    "pooled_multilang",
+    "python",
+    "js-ts",
+    "javascript",
+    "rust",
+    "v1",
+)
 DEFAULT_LOOP_DETECTOR_PROFILE: str = "auto"
+
+_HELIOS_LOOP_PROFILE_MAP: dict[str, str] = {
+    "auto": "pooled_multilang",
+    "pooled_multilang": "pooled_multilang",
+    "python": "python",
+    "js-ts": "javascript",
+    "javascript": "javascript",
+    "rust": "rust",
+    "v1": "v1",
+}
+
+
+def helios_loop_breaker_profile(profile: str) -> str:
+    """Translate Studio profile (`auto|pooled_multilang|python|js-ts|javascript|rust|v1`) to Helios `loop_breaker_profile`."""
+    val = validate_loop_detector_profile(profile)
+    return _HELIOS_LOOP_PROFILE_MAP.get(val, "pooled_multilang")
 
 DEFAULT_WEIGHTS_DIR = Path(
     os.environ.get("KVLINK_WEIGHTS_DIR")
@@ -152,6 +176,8 @@ def extract_loop_telemetry_event(ev: dict[str, Any]) -> Optional[dict[str, Any]]
         "mode": str(loop_obj.get("mode") or "monitor"),
         "reasoning_tokens": int(loop_obj.get("reasoning_tokens", 0) or 0),
     }
+    if loop_obj.get("profile"):
+        out["profile"] = str(loop_obj["profile"])
     return out
 
 
@@ -909,12 +935,19 @@ class HeliosAdapter:
         core_params = (flare_meta.get("core_parameters") if flare_meta else None) or first.get("core_parameters")
         self._core_parameters_meta = core_params if isinstance(core_params, dict) else None
 
+        mid_low = str(first.get("id") or self._last_model_id or "").lower()
+        is_baked_dpo_v4 = ("dpov4" in mid_low) or ("dpo_v4" in mid_low) or ("dpo-v4" in mid_low)
+
         if first.get("supports_live_dpo_scale") is True or (
             isinstance(core_params, dict) and core_params.get("live_dpo_scale") is True
         ):
             self._supports_live_dpo_scale = True
             self._dpo_scale_mode = "live"
             self._dpo_scale_note = "live query adapter scaling"
+        elif is_baked_dpo_v4:
+            self._supports_live_dpo_scale = False
+            self._dpo_scale_mode = "baked_dpo_v4"
+            self._dpo_scale_note = "baked DPO v4 · s=0.35"
         elif flare_meta is not None or isinstance(core_params, dict):
             # Signed/baked CUDA-graph core on Helios: dpo_scale cannot hot-swap until v4 core export
             self._supports_live_dpo_scale = False
@@ -1378,11 +1411,13 @@ class HeliosAdapter:
         eff_profile = validate_loop_detector_profile(raw_profile)
         if eff_profile == "auto":
             eff_profile = "python"
+        wire_profile = helios_loop_breaker_profile(eff_profile)
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": messages,
             "loop_breaker_mode": "off",
             "include_loop_telemetry": True,
+            "loop_breaker_profile": wire_profile,
             "loop_detector_profile": eff_profile,
             "monitor_entropy": True,
             "logprobs": True,

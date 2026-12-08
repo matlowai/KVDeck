@@ -929,9 +929,10 @@ function updateLoopPill(loop) {
   lp.classList.remove("hidden");
   const pVal = loop.p_loop !== null && loop.p_loop !== undefined ? Number(loop.p_loop).toFixed(2) : "—";
   const triggered = Boolean(loop.triggered || loop.nudge_close_think);
-  lp.textContent = triggered ? `⚠ p_loop ${pVal} · nudge_close_think` : `p_loop ${pVal}`;
+  const profTag = loop.profile ? ` · ${loop.profile}` : "";
+  lp.textContent = triggered ? `⚠ p_loop ${pVal}${profTag} · nudge_close_think` : `p_loop ${pVal}${profTag}`;
   lp.className = `pill ${triggered ? "pill-loop-alert" : "pill-loop-ok"}`;
-  lp.title = `Over-Thinking Sensor (5.25 KiB) · peak=${loop.peak_p_loop ?? pVal} · hits=${loop.consec_hits ?? 0} · mode=${loop.mode || "monitor"}`;
+  lp.title = `Over-Thinking Sensor (5.25 KiB) · profile=${loop.profile || "default"} · peak=${loop.peak_p_loop ?? pVal} · hits=${loop.consec_hits ?? 0} · mode=${loop.mode || "monitor"}`;
 }
 
 function showBreadcrumb(text, undoEventId = null) {
@@ -2042,6 +2043,10 @@ function renderShell(st) {
       dpoBadge.textContent = "live";
       dpoBadge.className = "badge badge-emerald";
       dpoBadge.title = rp.dpo_scale_note || "Live query adapter scaling supported";
+    } else if (rp.dpo_scale_mode === "baked_dpo_v4") {
+      dpoBadge.textContent = rp.dpo_scale_note || "baked DPO v4 · s=0.35";
+      dpoBadge.className = "badge badge-emerald";
+      dpoBadge.title = "Anti-Spiral DPO v4 (scale=0.35) baked cleanly into signed Flare SM120 core (0% runtime overhead)";
     } else {
       dpoBadge.textContent = "baked core · v4 pending";
       dpoBadge.className = "badge badge-warn";
@@ -2054,7 +2059,14 @@ function renderShell(st) {
     const lpObj = rp.loop_detector_profile || { configured: "auto", active: "python" };
     const configured = String(lpObj.configured || "auto");
     const active = String(lpObj.active || "python");
-    const shortMap = { python: "py", "js-ts": "js/ts", rust: "rust" };
+    const shortMap = {
+      pooled_multilang: "pooled",
+      python: "py",
+      "js-ts": "js/ts",
+      javascript: "js",
+      rust: "rust",
+      v1: "v1",
+    };
     const autoOpt = loopProfSelect.querySelector('option[value="auto"]');
     if (autoOpt) {
       autoOpt.textContent = `auto (${shortMap[active] || active})`;

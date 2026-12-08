@@ -5586,6 +5586,57 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_wave_u4_2_helios_stage30_loop_breaker_profile_dpov4_and_catalog(self) -> None:
+        """Wave U4.2: Helios 2d0e93f7 loop_breaker_profile wire mapping, baked DPOv4 auto-detect, and Stage 30/31B KQL mapping."""
+        from kvlink.studio.adapters import HeliosAdapter, extract_loop_telemetry_event, helios_loop_breaker_profile
+        from kvlink.studio.catalog import StudioCatalog
+
+        # 1. Studio -> Helios Stage 30 loop_breaker_profile wire mapping (never sends invalid js-ts!)
+        self.assertEqual(helios_loop_breaker_profile("js-ts"), "javascript")
+        self.assertEqual(helios_loop_breaker_profile("pooled_multilang"), "pooled_multilang")
+        self.assertEqual(helios_loop_breaker_profile("python"), "python")
+        self.assertEqual(helios_loop_breaker_profile("rust"), "rust")
+        self.assertEqual(helios_loop_breaker_profile("v1"), "v1")
+
+        ad = HeliosAdapter(base_url="http://127.0.0.1:8010")
+        p_js = ad.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}], loop_detector_profile="js-ts")
+        self.assertEqual(p_js["loop_breaker_profile"], "javascript")
+        p_pool = ad.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}], loop_detector_profile="pooled_multilang")
+        self.assertEqual(p_pool["loop_breaker_profile"], "pooled_multilang")
+
+        # 2. Telemetry preserves Stage 30 `profile`
+        lt = extract_loop_telemetry_event({"kvlink_loop": {"p_loop": 0.12, "profile": "pooled_multilang", "consec_hits": 0}})
+        self.assertIsNotNone(lt)
+        self.assertEqual(lt["profile"], "pooled_multilang")
+
+        # 3. Baked DPO v4 SM120 core auto-detection (`KVLink-Qwen4-35B-A3B-DPOv4-s035-FLARE-gb202`)
+        ad._inspect_models_dpo_capability({"data": [{"id": "KVLink-Qwen4-35B-A3B-DPOv4-s035-FLARE-gb202", "flare": {"core_parameters": {}}}]})
+        caps = ad.capabilities()
+        self.assertEqual(caps["dpo_scale_mode"], "baked_dpo_v4")
+        self.assertEqual(caps["dpo_scale_note"], "baked DPO v4 · s=0.35")
+
+        # 4. StudioCatalog maps Stage 30 Polyglot & Stage 31B Arch #2 Modular receipts with 0 unmapped
+        ws = self.base / "ws_u42_cat"
+        st_dir = self.base / "st_u42_cat"
+        res_dir = ws / "experiments" / "results"
+        res_dir.mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        for fname in ("stage30_multilang_polyglot_detector_receipt.json", "stage31b_qwen38_27b_arch2_modular_receipt.json"):
+            src = REPO_ROOT / "experiments" / "results" / fname
+            if src.is_file():
+                (res_dir / fname).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+        guard = GuardrailsEngine(ws, audit_path=st_dir / "audit.jsonl")
+        cat = StudioCatalog(workspace_root=ws, guardrails=guard, catalog_path=st_dir / "cat.db")
+        cat.refresh_receipts()
+        cov = cat.coverage_report()
+        self.assertEqual(cov["unmapped_count"], 0)
+        self.assertEqual(cov["mapped_count"], 2)
+        q_s30 = cat.query(kql="from:benchmarks | where suite == polyglot_detector_s30")
+        self.assertGreaterEqual(len(q_s30["rows"]), 5)
+        q_s31b = cat.query(kql="from:benchmarks | where suite == arch2_dense_transfer")
+        self.assertEqual(len(q_s31b["rows"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

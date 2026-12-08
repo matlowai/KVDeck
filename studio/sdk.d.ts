@@ -102,7 +102,7 @@ export interface BrickPageInfo {
   page_spans: PageSpan[];
 }
 
-export type LoopDetectorProfileName = "auto" | "python" | "js-ts" | "rust";
+export type LoopDetectorProfileName = "auto" | "pooled_multilang" | "python" | "js-ts" | "javascript" | "rust" | "v1";
 
 export interface RuntimeParamsState {
   dpo_scale: number;
@@ -111,7 +111,7 @@ export interface RuntimeParamsState {
   dpo_scale_note: string;
   loop_detector_profile: {
     configured: LoopDetectorProfileName;
-    active: "python" | "js-ts" | "rust";
+    active: Exclude<LoopDetectorProfileName, "auto">;
   };
   valid_loop_detector_profiles: LoopDetectorProfileName[];
 }
