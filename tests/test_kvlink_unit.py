@@ -547,6 +547,100 @@ def test_phase0_nvme_load_telemetry_in_compile_system() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_cli_library_and_kvb3_parity() -> None:
+    """Verify `python3 -m kvlink library|kvb` CLI 1:1 parity with StudioKernel pinned libraries & KVB3 checks."""
+    import io
+    from contextlib import redirect_stdout
+    from kvlink.cli import main as cli_main
+    from kvlink.studio.kernel import StudioKernel
+
+    tmp_ws = Path(tempfile.mkdtemp(prefix="kvlink_unit_cli_ws_"))
+    tmp_state = Path(tempfile.mkdtemp(prefix="kvlink_unit_cli_state_"))
+    try:
+        (tmp_ws / "docs").mkdir(parents=True)
+        (tmp_ws / "docs" / "spec.md").write_text("# Spec\nKVLink KVB3 read-only pinned library.\n", encoding="utf-8")
+        (tmp_ws / "core.py").write_text("VALUE = 42\ndef run(): return VALUE\n", encoding="utf-8")
+
+        def run_cli(argv: List[str]) -> tuple[int, Dict[str, Any]]:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(argv)
+            return rc, json.loads(buf.getvalue())
+
+        # 1. Fail closed without --confirm-one-time-write
+        rc_fail, out_fail = run_cli([
+            "library", "pin", "--name", "Core Specs", "--paths", "docs", "core.py",
+            "--workspace", str(tmp_ws), "--state-dir", str(tmp_state), "--json",
+        ])
+        assert rc_fail == 2 and out_fail["ok"] is False
+
+        # 2. Pin cleanly via CLI -> StudioKernel MUST see exact sealed_readonly pack!
+        rc_pin, out_pin = run_cli([
+            "library", "pin", "--name", "Core Specs", "--paths", "docs", "core.py",
+            "--note", "Static architecture docs", "--confirm-one-time-write",
+            "--workspace", str(tmp_ws), "--state-dir", str(tmp_state), "--json",
+        ])
+        assert rc_pin == 0 and out_pin["ok"] is True
+        pack_id = out_pin["library"]["id"]
+        assert out_pin["library"]["file_count"] == 2
+        assert out_pin["library"]["ongoing_read_wear_bytes"] == 0
+
+        kernel = StudioKernel(tmp_ws, state_dir=tmp_state, auto_persist=True)
+        s_libs = kernel.list_pinned_libraries()
+        assert s_libs["total_pinned_packs"] == 1
+        assert s_libs["libraries"][0]["id"] == pack_id
+        assert s_libs["libraries"][0]["drift_status"] == "sealed_readonly"
+        assert s_libs["libraries"][0]["source_sha256"] == out_pin["library"]["source_sha256"]
+
+        # 3. CLI library verify passes when clean, fails closed when source drifts!
+        rc_v1, out_v1 = run_cli(["library", "verify", pack_id, "--workspace", str(tmp_ws), "--state-dir", str(tmp_state), "--json"])
+        assert rc_v1 == 0 and out_v1["ok"] is True
+
+        (tmp_ws / "core.py").write_text("VALUE = 999\ndef run(): return VALUE\n", encoding="utf-8")
+        rc_v2, out_v2 = run_cli(["library", "verify", pack_id, "--workspace", str(tmp_ws), "--state-dir", str(tmp_state), "--json"])
+        assert rc_v2 == 2 and out_v2["ok"] is False
+        assert out_v2["manifest_checks"][0]["drift_status"] == "stale_source_changed"
+        assert kernel.list_pinned_libraries()["libraries"][0]["drift_status"] == "stale_source_changed"
+
+        # 4. CLI kvb convert + inspect + verify (pass + fail-closed on wrong model-id)
+        p1 = tmp_state / "cli_legacy.kvb"
+        tok_payload = struct.pack("<4i", 1, 2, 3, 4)
+        k_payload = bytes((i * 7 + 1) & 0xFF for i in range(4 * 544))
+        v_payload = bytes((i * 11 + 2) & 0xFF for i in range(4 * 544))
+        b1 = bytearray()
+        b1.extend(struct.pack("<IIIIIIB", 0x4B564231, 1, 4, 128, 32, 16, 4))
+        b1.extend(struct.pack("<Q", 4) + tok_payload)
+        b1.extend(struct.pack("<QI", 1, 3))
+        b1.extend(struct.pack("<Qi", 1, 8))
+        b1.extend(struct.pack("<Qi", 1, 8))
+        b1.extend(struct.pack("<QQ", 1, 544))
+        b1.extend(struct.pack("<QQ", 1, 544))
+        b1.extend(struct.pack("<Q", len(k_payload)) + k_payload)
+        b1.extend(struct.pack("<Q", len(v_payload)) + v_payload)
+        b1.extend(struct.pack("<Q", 0) * 5)
+        p1.write_bytes(b1)
+
+        p3 = tmp_state / "cli_out.kvb3"
+        rc_c, out_c = run_cli(["kvb", "convert", str(p1), str(p3), "--model-id", "Qwen4-35B", "--orig-pos-offset", "512", "--json"])
+        assert rc_c == 0 and out_c["ok"] is True
+
+        rc_i, out_i = run_cli(["kvb", "inspect", str(p3), "--json"])
+        assert rc_i == 0 and out_i["format"] == "kvb3" and out_i["orig_pos_offset"] == 512
+
+        rc_ok, out_ok = run_cli(["kvb", "verify", str(p3), "--model-id", "Qwen4-35B", "--json"])
+        assert rc_ok == 0 and out_ok["ok"] is True
+
+        rc_bad, out_bad = run_cli(["kvb", "verify", str(p3), "--model-id", "WrongModel", "--json"])
+        assert rc_bad == 2 and out_bad["ok"] is False
+
+        # 5. Unpin cleanly
+        rc_u, out_u = run_cli(["library", "unpin", pack_id, "--workspace", str(tmp_ws), "--state-dir", str(tmp_state), "--json"])
+        assert rc_u == 0 and out_u["deleted_id"] == pack_id and out_u["remaining"] == 0
+    finally:
+        shutil.rmtree(tmp_ws, ignore_errors=True)
+        shutil.rmtree(tmp_state, ignore_errors=True)
+
+
 def main() -> None:
     tests = [
         test_salsa_early_cutoff_and_stale_propagation,
@@ -559,6 +653,7 @@ def main() -> None:
         test_law9_balanced_brick0_integrity_and_curator_policy,
         test_kvb3_format_roundtrip_crc_and_fail_closed_checks,
         test_phase0_nvme_load_telemetry_in_compile_system,
+        test_cli_library_and_kvb3_parity,
     ]
     for fn in tests:
         fn()
