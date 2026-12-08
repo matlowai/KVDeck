@@ -3321,6 +3321,7 @@
             <button class="tab-btn active" role="tab" aria-selected="true" data-tab="studio-workspace">1. Sage Light 3-Pane IDE</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-inspector">2. 3-Tier Memory &amp; KQL Catalog</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-perf">3. Live Performance Meter</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-kvb3">4. KVB3 Waterfall &amp; Pinned Libraries</button>
           </div>
 
           <div class="fig-body tab-panel active" id="panel-studio-workspace">
@@ -3385,6 +3386,27 @@
             </div>
           </div>
 
+          <div class="fig-body tab-panel" id="panel-studio-kvb3">
+            <div class="shot-frame">
+              <img src="assets/studio_sage_kvb3_pinned_libraries.png" alt="KVLink Studio KV Inspector showing KVB3 O_DIRECT 22.75 GB/s bandwidth waterfall, Auto Active Spill OFF policy, and Manual Pinned Read-Only KVB3 Libraries with 0 B/read SSD wear" loading="lazy" />
+            </div>
+            <div class="shot-meta">
+              <div>
+                <strong>KVB3 Bandwidth Waterfall &amp; Manual Read-Only Pinned Libraries.</strong> Shows the
+                4-tab committed-receipt waterfall (including <code>22.75 GB/s</code> cold <code>O_DIRECT</code> and
+                <code>15.80 GB/s</code> SSE4.2 CRC32C) alongside the two-policy SSD endurance split:
+                <strong>Auto Active Spill stays OFF</strong>, while static libraries, docs, and world bibles can be
+                manually pinned write-once (<code>READ-ONLY &middot; KVB3</code>, SHA-verified drift detection,
+                <strong>0 B SSD write wear per read</strong>).
+              </div>
+              <div class="shot-kpis">
+                <span class="shot-kpi pine">O_DIRECT Cold: 22.75 GB/s (13.9&times;)</span>
+                <span class="shot-kpi">+CRC32C: 15.80 GB/s (9.7&times;)</span>
+                <span class="shot-kpi amber">Pinned Reads: 0 B SSD Wear</span>
+              </div>
+            </div>
+          </div>
+
           <figcaption>
             <strong>Figure 6.</strong> Live captures of <strong>KVLink Studio</strong> (default Botanical Sage Light
             theme) connected to Helios <code>3763b5b</code> on Blackwell GPU 0. Switch freely between Sage Light,
@@ -3416,7 +3438,7 @@
           <div class="road-card">
             <div class="road-kicker">Tier-3 Storage &middot; KVB3 Format &middot; Hard SSD = OFF Default</div>
             <h3>KVB3 Direct Loader (22.75 GB/s Cold Shipped) &amp; Gated Tier-3 Paging</h3>
-            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
+            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default, while users can manually pin static read-only library packs (stdlibs, docs, world bibles) write-once in Studio &mdash; incurring <code>0 B</code> of SSD wear on unlimited reads. Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/5">Issue #5 &rarr;</a>
           </div>
           <div class="road-card">

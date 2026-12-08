@@ -310,6 +310,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.adapter.vram_map())
             return
 
+        if path == "/api/studio/kv/pinned_libraries":
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.list_pinned_libraries(view=view))
+            return
+
         if path == "/api/studio/perf":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_perf_snapshot(view=view))
@@ -978,6 +983,45 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/kv/pinned_libraries":
+            try:
+                raw_paths = body.get("paths")
+                if isinstance(raw_paths, str):
+                    paths = [p.strip() for p in raw_paths.split(",") if p.strip()]
+                elif isinstance(raw_paths, list):
+                    paths = [str(p).strip() for p in raw_paths if str(p).strip()]
+                else:
+                    paths = []
+                res = self.kernel.pin_readonly_library(
+                    name=str(body.get("name") or ""),
+                    paths=paths,
+                    note=str(body.get("note") or ""),
+                    kv_type=str(body.get("kv_type") or "q8_0"),
+                    confirm_one_time_write=bool(body.get("confirm_one_time_write", False)),
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path.startswith("/api/studio/kv/pinned_libraries/") and path.endswith("/mount"):
+            pid = urllib.parse.unquote(
+                path[len("/api/studio/kv/pinned_libraries/") : -len("/mount")]
+            ).strip("/")
+            if not pid:
+                self.send_json(400, {"ok": False, "error": "Pinned library pack ID is required"})
+                return
+            try:
+                res = self.kernel.mount_pinned_library(pid)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/snapshots":
             try:
                 res = self.kernel.save_snapshot(
@@ -1083,6 +1127,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        if path.startswith("/api/studio/kv/pinned_libraries/"):
+            pid = urllib.parse.unquote(path[len("/api/studio/kv/pinned_libraries/") :]).strip("/")
+            if not pid:
+                self.send_json(400, {"ok": False, "error": "Pinned library pack ID is required"})
+                return
+            try:
+                res = self.kernel.delete_pinned_library(pid)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
 
         if path.startswith("/api/studio/snapshots/"):
             sid = urllib.parse.unquote(path[len("/api/studio/snapshots/") :]).strip("/")

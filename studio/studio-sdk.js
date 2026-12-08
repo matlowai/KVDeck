@@ -353,6 +353,29 @@ export function createStudioSDK() {
           },
         }),
       vramMap: () => apiFetch("/api/studio/kv/vram_map"),
+      pinnedLibraries: {
+        list: () => apiFetch("/api/studio/kv/pinned_libraries"),
+        pin: ({ name, paths, note = "", kvType = "q8_0", confirmOneTimeWrite = true }) =>
+          apiFetch("/api/studio/kv/pinned_libraries", {
+            method: "POST",
+            body: {
+              name,
+              paths,
+              note,
+              kv_type: kvType,
+              confirm_one_time_write: Boolean(confirmOneTimeWrite),
+            },
+          }),
+        remove: (packId) =>
+          apiFetch(`/api/studio/kv/pinned_libraries/${encodeURIComponent(packId)}`, {
+            method: "DELETE",
+          }),
+        mount: (packId) =>
+          apiFetch(`/api/studio/kv/pinned_libraries/${encodeURIComponent(packId)}/mount`, {
+            method: "POST",
+            body: {},
+          }),
+      },
     },
 
     catalog: {

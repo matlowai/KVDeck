@@ -4433,5 +4433,115 @@ class TestBandwidthWaterfallAndKvb3Telemetry(unittest.TestCase):
             srv.server_close()
 
 
+class TestPinnedReadOnlyKvb3Libraries(unittest.TestCase):
+    """Zero-GPU tests for Manual Pinned Read-Only KVB3 Libraries (write-once, 0 B/read SSD wear)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_pinned_library_auth_persistence_drift_mount_undo_and_agent_isolation(self) -> None:
+        ws = self.base / "ws_pinlibs"
+        st_dir = self.base / "state_pinlibs"
+        (ws / "docs").mkdir(parents=True)
+        st_dir.mkdir(parents=True)
+        (ws / "docs" / "spec.md").write_text("# Static Reference Spec\n" + ("immutable spec content\n" * 60), encoding="utf-8")
+        (ws / "docs" / "guide.md").write_text("# Reference Guide\n" + ("static library docs\n" * 40), encoding="utf-8")
+        (ws / ".env").write_text("SECRET_KEY=never_expose\n", encoding="utf-8")
+
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspace=ws,
+            backend="http://127.0.0.1:8000",
+            adapter_type="openai",
+            studio_ui_dir=REPO_ROOT / "studio",
+            audit_path=st_dir / "audit.jsonl",
+            state_dir=st_dir,
+        )
+        port = srv.server_address[1]
+        token = srv.kernel.guardrails.human_token
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            def _req(method: str, path: str, body=None, with_tok: bool = True):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                hdrs = {"Host": f"127.0.0.1:{port}"}
+                raw = None
+                if body is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    raw = json.dumps(body).encode("utf-8")
+                if with_tok:
+                    hdrs["X-Studio-Human-Token"] = token
+                conn.request(method, path, body=raw, headers=hdrs)
+                resp = conn.getresponse()
+                data = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                return resp.status, data
+
+            # 1. Human-token auth enforced (403 without token)
+            st403, _ = _req("POST", "/api/studio/kv/pinned_libraries", {"name": "Blocked", "paths": ["docs/spec.md"], "confirm_one_time_write": True}, with_tok=False)
+            self.assertEqual(st403, 403)
+
+            # 2. Explicit confirm_one_time_write required (400 if omitted/false), path traversal rejected (400)
+            st400, _ = _req("POST", "/api/studio/kv/pinned_libraries", {"name": "Unconfirmed", "paths": ["docs/spec.md"], "confirm_one_time_write": False})
+            self.assertEqual(st400, 400)
+            st_trav, _ = _req("POST", "/api/studio/kv/pinned_libraries", {"name": "Escape", "paths": ["../etc/passwd"], "confirm_one_time_write": True})
+            self.assertEqual(st_trav, 400)
+
+            # 3. Pin static docs directory -> sealed_readonly, persisted strictly outside workspace
+            st_ok, res_ok = _req("POST", "/api/studio/kv/pinned_libraries", {"name": "Static Docs", "paths": ["docs"], "confirm_one_time_write": True})
+            self.assertEqual(st_ok, 200)
+            lib = res_ok["library"]
+            self.assertTrue(lib["readonly"])
+            self.assertTrue(lib["immutable"])
+            self.assertEqual(lib["format"], "kvb3")
+            self.assertEqual(lib["file_count"], 2)
+            self.assertEqual(lib["ongoing_read_wear_bytes"], 0)
+            self.assertGreater(lib["est_kvb3_mib"], 0.0)
+            self.assertTrue(srv.kernel.pinned_libraries_path.exists())
+            self.assertFalse(srv.kernel.pinned_libraries_path.resolve().is_relative_to(ws.resolve()))
+
+            # 4. Also pin a pack referencing .env (human allowed) -> agent GET MUST filter it out!
+            st_sec, sec_res = _req("POST", "/api/studio/kv/pinned_libraries", {"name": "Secret Pack", "paths": [".env"], "confirm_one_time_write": True})
+            self.assertEqual(st_sec, 200)
+            sec_id = sec_res["library"]["id"]
+
+            st_ag, ag_list = _req("GET", "/api/studio/kv/pinned_libraries", with_tok=False)
+            self.assertEqual(st_ag, 200)
+            self.assertEqual(ag_list["policy"]["auto_active_spill"], "OFF")
+            self.assertEqual(ag_list["policy"]["ongoing_read_wear_bytes"], 0)
+            self.assertEqual([x["id"] for x in ag_list["libraries"]], [lib["id"]])
+            self.assertEqual(ag_list["libraries"][0]["drift_status"], "sealed_readonly")
+
+            # 5. Mount pinned pack -> mounts both files as T1 & increments read_hits with 0 B SSD wear!
+            st_mt, mt_res = _req("POST", f"/api/studio/kv/pinned_libraries/{lib['id']}/mount", {})
+            self.assertEqual(st_mt, 200)
+            self.assertEqual(mt_res["mounted_count"], 2)
+            self.assertEqual(mt_res["ongoing_read_wear_bytes"], 0)
+            self.assertEqual(mt_res["library"]["read_hits"], 1)
+
+            # 6. Edit static file on disk -> drift_status immediately flags stale_source_changed!
+            (ws / "docs" / "spec.md").write_text("# Mutated Spec\nchanged!\n", encoding="utf-8")
+            st_dr, dr_list = _req("GET", "/api/studio/kv/pinned_libraries", with_tok=True)
+            self.assertEqual(st_dr, 200)
+            by_id = {x["id"]: x for x in dr_list["libraries"]}
+            self.assertEqual(by_id[lib["id"]]["drift_status"], "stale_source_changed")
+
+            # 7. Delete + Undo restores cleanly
+            st_del, del_res = _req("DELETE", f"/api/studio/kv/pinned_libraries/{sec_id}", with_tok=True)
+            self.assertEqual(st_del, 200)
+            st_un, _ = _req("POST", "/api/studio/undo", {"event_id": del_res["undo_event_id"]}, with_tok=True)
+            self.assertEqual(st_un, 200)
+            _, after_undo = _req("GET", "/api/studio/kv/pinned_libraries", with_tok=True)
+            self.assertEqual(len(after_undo["libraries"]), 2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

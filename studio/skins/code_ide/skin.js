@@ -250,6 +250,9 @@ export async function mount(sdk, container, ctx) {
   let kvPerfSnap = null;
   let kvPerfLoading = false;
   let kvWaterfallBaselineId = null;
+  let pinnedLibsState = null;
+  let pinnedLibsLoading = false;
+  let pinnedLibsError = null;
   let swarmPreset = "full_plus_trim";
   let swarmPlan = null;
   let swarmRun = null;
@@ -336,6 +339,27 @@ export async function mount(sdk, container, ctx) {
             </div>
             <div id="kv-waterfall-body">
               <div class="muted-label">Loading bandwidth waterfall &amp; KVB3 storage contract…</div>
+            </div>
+          </div>
+
+          <div class="vram-card" id="kv-pinned-libs-card">
+            <div class="section-hdr">
+              <span>Pinned Read-Only KVB3 Libraries (Write-Once · 0 B/Read Wear)</span>
+              <span id="kv-pinned-libs-badge" class="badge badge-emerald">Auto Spill OFF · Manual Ready</span>
+            </div>
+            <div class="muted-label" style="font-size:11px;margin-bottom:6px;">
+              Automatic active KV spill to SSD stays <strong>OFF</strong> to protect endurance. Manually pin static libraries, reference docs, or world bibles here for write-once <code>.kvb3</code> indexing — unlimited reads at <code>15.8–22.75 GB/s</code> cost <strong>0 B</strong> of SSD write wear.
+            </div>
+            <div class="pinned-lib-form">
+              <input id="pinned-lib-name" class="input-compact" placeholder="Pack name (e.g. KVLink Core Docs)" />
+              <input id="pinned-lib-paths" class="input-compact" placeholder="Static paths (comma-separated, e.g. docs/ARCHITECTURE.md, kvlink/kvb_format.py)" />
+              <div class="pinned-lib-actions">
+                <button id="pinned-lib-fill-btn" class="btn btn-xs" title="Fill with currently open file or mounted T1 files">+ Fill Open/T1</button>
+                <button id="pinned-lib-add-btn" class="btn btn-xs btn-accent" title="Explicit one-time write opt-in (human token gated)">📌 Pin Read-Only</button>
+              </div>
+            </div>
+            <div id="kv-pinned-libs-body">
+              <div class="muted-label">Loading pinned read-only libraries…</div>
             </div>
           </div>
 
@@ -999,7 +1023,7 @@ export async function mount(sdk, container, ctx) {
           <span class="badge ${offloadCaps.supports_kv_offload ? "badge-emerald" : "badge-warn"}" title="${escHtml(offloadCaps.reason || "")}">
             ${
               offloadCaps.supports_kv_offload
-                ? (offloadCaps.nvme_cold_supported ? "✓ RAM_WARM / NVME_COLD Ready" : "✓ VRAM↔RAM Ready · NVMe Offload Disabled (Optane-Ready)")
+                ? (offloadCaps.nvme_cold_supported ? "✓ RAM_WARM / NVME_COLD Ready" : "✓ VRAM↔RAM Ready · Auto Spill OFF · Manual Read-Only Libraries Ready")
                 : "⏳ RAM_WARM / NVME_COLD awaits Helios brick export API"
             }
           </span>
@@ -1017,6 +1041,10 @@ export async function mount(sdk, container, ctx) {
     renderKvWaterfallCard();
     if (!kvPerfSnap && !kvPerfLoading) {
       loadKvWaterfallTelemetry();
+    }
+    renderPinnedLibrariesCard();
+    if (!pinnedLibsState && !pinnedLibsLoading) {
+      loadPinnedLibraries();
     }
 
     if (lastKqlResult || kqlMode === "coverage") {
@@ -1834,9 +1862,150 @@ export async function mount(sdk, container, ctx) {
     });
   }
 
+  async function loadPinnedLibraries() {
+    pinnedLibsLoading = true;
+    pinnedLibsError = null;
+    try {
+      pinnedLibsState = await sdk.kv.pinnedLibraries.list();
+    } catch (err) {
+      pinnedLibsError = err?.message || "Failed to load pinned libraries";
+    } finally {
+      pinnedLibsLoading = false;
+      renderPinnedLibrariesCard();
+    }
+  }
+
+  function renderPinnedLibrariesCard() {
+    const host = container.querySelector("#kv-pinned-libs-body");
+    const badge = container.querySelector("#kv-pinned-libs-badge");
+    if (!host) return;
+    if (pinnedLibsError) {
+      host.innerHTML = `<div class="muted-label" style="color:var(--danger);">${escHtml(pinnedLibsError)}</div>`;
+      return;
+    }
+    if (!pinnedLibsState) {
+      host.innerHTML = pinnedLibsLoading
+        ? `<div class="muted-label">Loading pinned read-only libraries…</div>`
+        : `<div class="muted-label">No pinned read-only packs yet.</div>`;
+      return;
+    }
+    const libs = Array.isArray(pinnedLibsState.libraries) ? pinnedLibsState.libraries : [];
+    if (badge) {
+      badge.textContent = libs.length
+        ? `${libs.length} Pinned · ${pinnedLibsState.total_est_kvb3_mib ?? 0} MiB est · 0 B/read`
+        : "Auto Spill OFF · Manual Ready";
+    }
+    if (!libs.length) {
+      host.innerHTML = `<div class="muted-label" style="font-size:11px;padding:4px 0;">No static library packs pinned yet. Enter a name + comma-separated workspace files or folders above to create a write-once read-only KVB3 library manifest (0 B SSD wear per read).</div>`;
+      return;
+    }
+    host.innerHTML = `<div class="pinned-lib-list">${libs
+      .map((lib) => {
+        const driftBadge =
+          lib.drift_status === "sealed_readonly"
+            ? `<span class="badge badge-emerald" title="Content SHA ${escHtml(lib.source_sha256)} unchanged on disk">✓ sealed</span>`
+            : lib.drift_status === "stale_source_changed"
+              ? `<span class="badge badge-warn" title="Source files changed since pinning">⚠ source changed</span>`
+              : `<span class="badge badge-warn">⚠ source missing</span>`;
+        const filePreview = (lib.files || []).slice(0, 3).join(", ") + ((lib.files || []).length > 3 ? ` +${lib.files.length - 3}` : "");
+        return `
+          <div class="pinned-lib-row">
+            <div class="pinned-lib-top">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+                <strong>${escHtml(lib.name)}</strong>
+                <span class="badge">READ-ONLY · KVB3 ${escHtml((lib.kv_type || "q8_0").toUpperCase())}</span>
+                ${driftBadge}
+              </div>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button class="btn btn-xs btn-accent" data-pinlib-mount="${escHtml(lib.id)}" title="Mount pack files onto active KV bus as T1 bricks (0 B SSD wear)">⚡ Mount T1</button>
+                <button class="btn btn-xs btn-danger" data-pinlib-del="${escHtml(lib.id)}" title="Unpin library pack from manifest">✕ Unpin</button>
+              </div>
+            </div>
+            <div class="pinned-lib-meta">
+              <span>${escHtml(lib.file_count)} file(s) · ~${escHtml(Number(lib.est_tokens || 0).toLocaleString())} tok</span>
+              <span>Est KVB3: <strong>${escHtml(lib.est_kvb3_mib)} MiB</strong> (${escHtml(lib.tbw_pct_of_24h_cap)}% of 24h cap)</span>
+              <span>Reads: <strong>${escHtml(lib.read_hits || 0)}</strong> (0 B wear)</span>
+            </div>
+            <div class="muted-label" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escHtml((lib.files || []).join(", "))}">${escHtml(filePreview)}</div>
+          </div>
+        `;
+      })
+      .join("")}</div>`;
+
+    host.querySelectorAll("[data-pinlib-mount]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.pinlibMount;
+        if (!pid) return;
+        try {
+          await sdk.kv.pinnedLibraries.mount(pid);
+          await Promise.all([sdk.refreshState(), loadPinnedLibraries()]);
+        } catch (err) {
+          pinnedLibsError = err?.message || "Mount failed";
+          renderPinnedLibrariesCard();
+        }
+      });
+    });
+
+    host.querySelectorAll("[data-pinlib-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.pinlibDel;
+        if (!pid) return;
+        try {
+          await sdk.kv.pinnedLibraries.remove(pid);
+          await loadPinnedLibraries();
+        } catch (err) {
+          pinnedLibsError = err?.message || "Unpin failed";
+          renderPinnedLibrariesCard();
+        }
+      });
+    });
+  }
+
+  container.querySelector("#pinned-lib-fill-btn")?.addEventListener("click", () => {
+    const nameEl = container.querySelector("#pinned-lib-name");
+    const pathsEl = container.querySelector("#pinned-lib-paths");
+    const st = sdk.getState();
+    const t1Files = (st?.activeBricks || []).filter((b) => b.file && b.tier === "T1").map((b) => b.file);
+    const chosen = t1Files.length ? t1Files : (currentFile?.path ? [currentFile.path] : ["docs/ARCHITECTURE.md", "kvlink/kvb_format.py"]);
+    if (pathsEl) pathsEl.value = chosen.join(", ");
+    if (nameEl && !nameEl.value.trim()) {
+      nameEl.value = t1Files.length ? `Mounted T1 Reference (${t1Files.length}f)` : (currentFile?.path ? `Ref: ${currentFile.path.split("/").pop()}` : "KVLink Core Reference");
+    }
+  });
+
+  container.querySelector("#pinned-lib-add-btn")?.addEventListener("click", async () => {
+    const nameEl = container.querySelector("#pinned-lib-name");
+    const pathsEl = container.querySelector("#pinned-lib-paths");
+    const name = (nameEl?.value || "").trim();
+    const rawPaths = (pathsEl?.value || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!name || !rawPaths.length) {
+      pinnedLibsError = "Enter a pack name and at least one workspace file or folder path.";
+      renderPinnedLibrariesCard();
+      return;
+    }
+    try {
+      pinnedLibsError = null;
+      await sdk.kv.pinnedLibraries.pin({
+        name,
+        paths: rawPaths,
+        kvType: "q8_0",
+        confirmOneTimeWrite: true,
+      });
+      if (nameEl) nameEl.value = "";
+      if (pathsEl) pathsEl.value = "";
+      await loadPinnedLibraries();
+    } catch (err) {
+      pinnedLibsError = err?.message || "Failed to pin read-only library";
+      renderPinnedLibrariesCard();
+    }
+  });
+
   container.querySelector("#kv-btn-refresh-vram").addEventListener("click", async () => {
     await sdk.refreshState();
-    await loadKvWaterfallTelemetry();
+    await Promise.all([loadKvWaterfallTelemetry(), loadPinnedLibraries()]);
   });
 
   container.querySelectorAll(".kql-preset-btn").forEach((btn) => {

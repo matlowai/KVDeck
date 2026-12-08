@@ -215,6 +215,7 @@ class StudioKernel:
         )
         self.runtime_params_path = self.state_dir / f"runtime_{ws_sha}.json"
         self.snapshots_path = self.state_dir / f"snapshots_{ws_sha}.json"
+        self.pinned_libraries_path = self.state_dir / f"pinned_libraries_{ws_sha}.json"
         self.comments_dir = self.state_dir / "comments"
         self._comments_lock = threading.RLock()
         eff_catalog_path = (
@@ -228,6 +229,7 @@ class StudioKernel:
         self.active_skin_id: str = "code_ide"
         self.active_bricks: list[dict[str, Any]] = []
         self.vault_bricks: dict[str, dict[str, Any]] = {}
+        self.pinned_libraries: list[dict[str, Any]] = []
         self.snapshots: list[dict[str, Any]] = []
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
@@ -306,6 +308,7 @@ class StudioKernel:
         self._load_persisted_vault()
         self._load_runtime_params()
         self._load_persisted_snapshots()
+        self._load_persisted_pinned_libraries()
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -422,6 +425,289 @@ class StudioKernel:
             os.replace(tmp, self.snapshots_path)
         except OSError:
             pass
+
+    def _load_persisted_pinned_libraries(self) -> None:
+        if not self.pinned_libraries_path.exists():
+            return
+        try:
+            raw = json.loads(self.pinned_libraries_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(raw, dict):
+            return
+        libs = raw.get("libraries")
+        if not isinstance(libs, list):
+            return
+        cleaned: list[dict[str, Any]] = []
+        for item in libs:
+            if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
+                continue
+            cleaned.append(dict(item))
+        with self._lock:
+            self.pinned_libraries = cleaned
+
+    def _save_persisted_pinned_libraries(self) -> None:
+        if not self.auto_persist:
+            return
+        with self._lock:
+            payload = {
+                "version": 1,
+                "workspace": str(self.workspace_root),
+                "updated_at": round(time.time(), 3),
+                "libraries": copy.deepcopy(self.pinned_libraries),
+            }
+        try:
+            self.pinned_libraries_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.pinned_libraries_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, self.pinned_libraries_path)
+        except OSError:
+            pass
+
+    def _expand_and_hash_library_paths(
+        self,
+        raw_paths: Sequence[str],
+        *,
+        kv_type: str = "q8_0",
+        max_files: int = 200,
+    ) -> dict[str, Any]:
+        """Resolve & hash static workspace files/folders for a read-only KVB3 library pack."""
+        if not raw_paths:
+            raise ValueError("At least one workspace file or directory path is required")
+        seen: set[str] = set()
+        resolved_files: list[tuple[str, Path]] = []
+
+        for raw in raw_paths:
+            s = str(raw or "").strip().strip("/")
+            if not s:
+                continue
+            p_cand = (self.workspace_root / s).resolve(strict=False)
+            if not p_cand.is_relative_to(self.workspace_root):
+                raise ValueError(f"Path outside workspace rejected: {raw!r}")
+            if not p_cand.exists():
+                raise ValueError(f"Path not found in workspace: {raw!r}")
+            if p_cand.is_file():
+                rel = p_cand.relative_to(self.workspace_root).as_posix()
+                if rel not in seen:
+                    seen.add(rel)
+                    resolved_files.append((rel, p_cand))
+            elif p_cand.is_dir():
+                for child in sorted(p_cand.rglob("*")):
+                    if not child.is_file():
+                        continue
+                    rel_parts = child.relative_to(self.workspace_root).parts
+                    if any(part in (".git", "node_modules", "__pycache__", ".venv", "venv") for part in rel_parts):
+                        continue
+                    if child.suffix.lower() not in ALLOWED_TEXT_EXTS:
+                        continue
+                    rel = child.relative_to(self.workspace_root).as_posix()
+                    if rel not in seen:
+                        seen.add(rel)
+                        resolved_files.append((rel, child))
+                        if len(resolved_files) >= max_files:
+                            break
+            if len(resolved_files) >= max_files:
+                break
+
+        if not resolved_files:
+            raise ValueError("No indexable text/code files found in selected paths")
+
+        resolved_files.sort(key=lambda x: x[0])
+        h = hashlib.sha256()
+        total_bytes = 0
+        total_chars = 0
+        for rel, fpath in resolved_files:
+            data = fpath.read_bytes()
+            total_bytes += len(data)
+            try:
+                total_chars += len(data.decode("utf-8", errors="ignore"))
+            except Exception:
+                total_chars += len(data)
+            h.update(rel.encode("utf-8"))
+            h.update(b"\0")
+            h.update(str(len(data)).encode("ascii"))
+            h.update(b"\0")
+            h.update(hashlib.sha256(data).digest())
+            h.update(b"\n")
+
+        eff_kv = "f16" if str(kv_type or "").strip().lower() == "f16" else "q8_0"
+        est_tokens = max(1, total_chars // 4)
+        bytes_per_tok = 25.82 * 1024.0 if eff_kv == "f16" else 13.6 * 1024.0
+        est_kvb3_bytes = int(round(est_tokens * bytes_per_tok))
+        est_kvb3_mib = round(est_kvb3_bytes / (1024.0 * 1024.0), 2)
+        tbw_pct = round((est_kvb3_bytes / (20.0 * 1e9)) * 100.0, 3)
+
+        return {
+            "files": [rel for rel, _ in resolved_files],
+            "file_count": len(resolved_files),
+            "source_bytes": total_bytes,
+            "est_tokens": est_tokens,
+            "kv_type": eff_kv,
+            "est_kvb3_bytes": est_kvb3_bytes,
+            "est_kvb3_mib": est_kvb3_mib,
+            "tbw_pct_of_24h_cap": tbw_pct,
+            "source_sha256": h.hexdigest()[:16],
+        }
+
+    def list_pinned_libraries(self, view: Optional[CallerView] = None) -> dict[str, Any]:
+        """List manually pinned read-only KVB3 library packs with live source-drift detection."""
+        is_agent = view is not None and view.principal != "human"
+        with self._lock:
+            raw_libs = copy.deepcopy(self.pinned_libraries)
+
+        out_libs: list[dict[str, Any]] = []
+        total_mib = 0.0
+        for lib in raw_libs:
+            files = [str(f) for f in lib.get("files") or []]
+            if is_agent and any(not self.guardrails.is_path_visible_to_agent(f) for f in files):
+                continue
+            # Live drift check against current disk bytes
+            drift_status = "sealed_readonly"
+            try:
+                cur = self._expand_and_hash_library_paths(files, kv_type=str(lib.get("kv_type") or "q8_0"))
+                if cur["source_sha256"] != lib.get("source_sha256"):
+                    drift_status = "stale_source_changed"
+            except Exception:
+                drift_status = "missing_source"
+            item = {
+                **lib,
+                "drift_status": drift_status,
+                "ongoing_read_wear_bytes": 0,
+            }
+            out_libs.append(item)
+            total_mib += float(item.get("est_kvb3_mib") or 0.0)
+
+        return {
+            "ok": True,
+            "policy": {
+                "auto_active_spill": "OFF",
+                "manual_readonly_libraries": "ENABLED",
+                "ongoing_read_wear_bytes": 0,
+                "tbw_24h_cap_gb": 20.0,
+            },
+            "libraries": out_libs,
+            "total_pinned_packs": len(out_libs),
+            "total_est_kvb3_mib": round(total_mib, 2),
+        }
+
+    def pin_readonly_library(
+        self,
+        *,
+        name: str,
+        paths: Sequence[str],
+        note: str = "",
+        kv_type: str = "q8_0",
+        confirm_one_time_write: bool = False,
+    ) -> dict[str, Any]:
+        """Manually pin a static read-only KVB3 library pack (write-once, 0 B/read SSD wear)."""
+        clean_name = str(name or "").strip()[:80]
+        if not clean_name:
+            raise ValueError("Library pack name is required")
+        if not confirm_one_time_write:
+            raise ValueError("Explicit confirm_one_time_write=True is required to pin a read-only library pack")
+
+        stats = self._expand_and_hash_library_paths(paths, kv_type=kv_type)
+        pack: dict[str, Any] = {
+            "id": f"lib_{uuid.uuid4().hex[:8]}",
+            "name": clean_name,
+            "note": str(note or "").strip()[:240],
+            "input_paths": [str(p).strip() for p in paths if str(p).strip()],
+            "files": stats["files"],
+            "file_count": stats["file_count"],
+            "source_bytes": stats["source_bytes"],
+            "est_tokens": stats["est_tokens"],
+            "format": "kvb3",
+            "kv_type": stats["kv_type"],
+            "est_kvb3_bytes": stats["est_kvb3_bytes"],
+            "est_kvb3_mib": stats["est_kvb3_mib"],
+            "est_provenance": "derived",
+            "tbw_pct_of_24h_cap": stats["tbw_pct_of_24h_cap"],
+            "source_sha256": stats["source_sha256"],
+            "readonly": True,
+            "immutable": True,
+            "index_state": "manifest_pinned",
+            "read_hits": 0,
+            "ongoing_read_wear_bytes": 0,
+            "created_at": round(time.time(), 3),
+        }
+        with self._lock:
+            prev_libs = copy.deepcopy(self.pinned_libraries)
+            self.pinned_libraries.append(pack)
+        self._save_persisted_pinned_libraries()
+        undo_ev = self._push_undo(
+            "pinned_library_add",
+            f"Pinned read-only KVB3 library '{clean_name}' ({stats['file_count']} files)",
+            {"pinned_libraries": prev_libs},
+        )
+        self.emit("state_sync", {"reason": "pinned_library_add", "pack_id": pack["id"]})
+        return {"ok": True, "library": pack, "undo_event_id": undo_ev["id"]}
+
+    def delete_pinned_library(self, pack_id: str) -> dict[str, Any]:
+        """Remove a manually pinned read-only KVB3 library pack from the manifest."""
+        pid = str(pack_id or "").strip()
+        with self._lock:
+            idx = next((i for i, p in enumerate(self.pinned_libraries) if p.get("id") == pid), None)
+            if idx is None:
+                raise KeyError(f"Pinned library pack not found: {pid}")
+            prev_libs = copy.deepcopy(self.pinned_libraries)
+            removed = self.pinned_libraries.pop(idx)
+        self._save_persisted_pinned_libraries()
+        undo_ev = self._push_undo(
+            "pinned_library_delete",
+            f"Unpinned library '{removed.get('name', pid)}'",
+            {"pinned_libraries": prev_libs},
+        )
+        self.emit("state_sync", {"reason": "pinned_library_delete", "pack_id": pid})
+        return {"ok": True, "deleted_id": pid, "undo_event_id": undo_ev["id"]}
+
+    def mount_pinned_library(self, pack_id: str) -> dict[str, Any]:
+        """Mount a pinned read-only library pack onto the active KV bus as T1 reference bricks (0 B SSD wear)."""
+        pid = str(pack_id or "").strip()
+        with self._lock:
+            pack = next((p for p in self.pinned_libraries if p.get("id") == pid), None)
+            if pack is None:
+                raise KeyError(f"Pinned library pack not found: {pid}")
+            files = list(pack.get("files") or [])
+            prev_active = copy.deepcopy(self.active_bricks)
+            prev_vault = copy.deepcopy(self.vault_bricks)
+            prev_lens = self.active_lens_id
+
+        mounted: list[str] = []
+        for rel in files[:24]:
+            try:
+                self.mount_file(rel, tier="T1", actor="human")
+                mounted.append(rel)
+            except Exception:
+                continue
+
+        with self._lock:
+            for p in self.pinned_libraries:
+                if p.get("id") == pid:
+                    p["read_hits"] = int(p.get("read_hits") or 0) + 1
+                    p["last_mounted_at"] = round(time.time(), 3)
+                    updated_pack = copy.deepcopy(p)
+                    break
+            else:
+                updated_pack = {}
+        self._save_persisted_pinned_libraries()
+        undo_ev = self._push_undo(
+            "kv_mount",
+            f"Mounted read-only library '{updated_pack.get('name', pid)}' ({len(mounted)} files)",
+            {
+                "active_bricks": prev_active,
+                "vault_bricks": prev_vault,
+                "active_lens_id": prev_lens,
+            },
+        )
+        self.emit("state_sync", {"reason": "pinned_library_mount", "pack_id": pid, "mounted": len(mounted)})
+        return {
+            "ok": True,
+            "library": updated_pack,
+            "mounted_files": mounted,
+            "mounted_count": len(mounted),
+            "ongoing_read_wear_bytes": 0,
+            "undo_event_id": undo_ev["id"],
+        }
 
     @staticmethod
     def _ext_to_loop_profile(path_or_name: str) -> Optional[str]:
@@ -825,6 +1111,10 @@ class StudioKernel:
                 rev.get("previous_edges") or [],
                 rel=str(rev.get("rel") or "contains"),
             )
+        elif kind in ("pinned_library_add", "pinned_library_delete"):
+            with self._lock:
+                self.pinned_libraries = copy.deepcopy(rev.get("pinned_libraries") or [])
+            self._save_persisted_pinned_libraries()
         elif kind == "multi_file_commit":
             restored_files = rev.get("files") or []
             evict_ids: list[str] = []

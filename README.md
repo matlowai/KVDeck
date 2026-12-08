@@ -52,6 +52,21 @@ Click the topbar sparkline pill anytime to inspect separate-scale task history g
 
 ![KVLink Studio Topbar Live Performance Telemetry popover showing KVLink, Indexing, Decode, and DMA history](docs/assets/studio_sage_perf_meter.png)
 
+### 4. KVB3 `O_DIRECT` Bandwidth Waterfall (`22.75 GB/s`) & Manual Read-Only Pinned Libraries (`0 B/Read` Wear)
+
+Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift → Query Tail = TTFT` waterfalls in both the Topbar Performance Meter and `KV Inspector`, and manage **write-once static read-only KVB3 library packs** (stdlibs, reference docs, world bibles) with `source_sha256` drift checks and **`0 B` SSD write wear per read** while keeping automatic active-session KV spill hard **`OFF`**.
+
+![KVLink Studio KV Inspector showing KVB3 O_DIRECT 22.75 GB/s waterfall, Auto Active Spill OFF, and Manual Pinned Read-Only KVB3 Libraries](docs/assets/studio_sage_kvb3_pinned_libraries.png)
+
+<details>
+<summary>More Waterfall &amp; Telemetry Captures (Topbar KVB3 Popover &amp; Pages Light/Dark)</summary>
+
+1. **Topbar Performance Meter (`Context Placed` + `KVB3 O_DIRECT 22.75 GB/s`):** ![KVLink Studio Topbar Performance Meter showing KVB3 O_DIRECT 22.75 GB/s waterfall](docs/assets/studio_sage_kvb3_waterfall_popover.png)
+2. **Overview A Bandwidth Waterfall (Light):** ![KVLink Pages Overview A Interactive Bandwidth Waterfall in Botanical Sage Light](docs/assets/pages_waterfall_kvb3_light.png)
+3. **Overview A Bandwidth Waterfall (Dark):** ![KVLink Pages Overview A Interactive Bandwidth Waterfall in Evergreen Night Dark](docs/assets/pages_waterfall_kvb3_dark.png)
+
+</details>
+
 ---
 
 ## Interactive 3D Lab: KVLink Spatial Lens
