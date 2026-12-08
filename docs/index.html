@@ -2726,6 +2726,33 @@
                     <td class="num mono-num">1.66 ms link (18.3M t/s)</td>
                     <td class="num mono-num val-good">693.9 s batch (vs 719.6 s ctrl)</td>
                   </tr>
+                  <tr class="row-pine">
+                    <td>SWE-bench OOD (28)</td>
+                    <td><strong>Stage 29 Paired A/B: L1 Resident + Locked <code>v4 @ 0.35</code></strong></td>
+                    <td class="num mono-num val-good">13/28 parity (p=1.00)</td>
+                    <td class="num mono-num">1/28</td>
+                    <td class="num mono-num val-good">15,053 vs 19,117 (&minus;21.3%)</td>
+                    <td class="num mono-num">28/28 Gate-1 exact</td>
+                    <td class="num mono-num val-good">Wilcoxon p=0.0235 (&minus;37.6% med)</td>
+                  </tr>
+                  <tr>
+                    <td>Arch #2 SWE-bench (12)</td>
+                    <td><strong>Stage 31: <code>Qwen3.8-27B-Q8_0</code></strong> (<code>qwen35</code> Dense Native)</td>
+                    <td class="num mono-num">8/12 (12/12 apply)</td>
+                    <td class="num mono-num val-good">0/12</td>
+                    <td class="num mono-num">3,611 mean</td>
+                    <td class="num mono-num">Native PF (8/8 v1 spared)</td>
+                    <td class="num mono-num">6/12 Polyglot (0 FP)</td>
+                  </tr>
+                  <tr>
+                    <td>Arch #2 SWE-bench (12)</td>
+                    <td><strong>Stage 31B: <code>Qwen3.8-27B</code> Tier-2 Modular <code>.kvb3</code></strong> (no LoRA)</td>
+                    <td class="num mono-num">3/12* (11/12 apply)</td>
+                    <td class="num mono-num val-good">0/12</td>
+                    <td class="num mono-num">4,809 / 25,142</td>
+                    <td class="num mono-num val-accent">169.4 ms asm &middot; 262.6 ms TTFT</td>
+                    <td class="num mono-num">12/12 writer hash exact</td>
+                  </tr>
                   <tr>
                     <td>RepoQA (40Q)</td>
                     <td><code>llama.cpp</code> Gold Native</td>
@@ -2791,6 +2818,17 @@
                   </tr>
                 </tbody>
               </table>
+            </div>
+            <div class="editorial-callout amber" style="margin-top: 12px; margin-bottom: 0;">
+              <strong>*Honest Cross-Architecture Finding (Stage 31B, <code>Qwen3.8-27B-Q8_0</code> Dense <code>qwen35</code> Hybrid):</strong>
+              Whitelisting <code>LLM_ARCH_QWEN35</code> IMRoPE K-shift and non-indexer <code>llama_memory_hybrid</code> unblocked full
+              Tier-1 Resident (<code>open=13.9 s</code>, <code>patch=3.7 s</code>), Tier-2 <code>.kvb3</code> round-trip (<code>335.4 MiB</code>,
+              <code>81</code> sections, <code>12/12</code> <code>writer_hash_exact</code>), <code>169.4 ms</code> assembly, <code>11/12</code>
+              valid applied diffs, and <code>0/12</code> cutoffs. However, zero-shot modular <code>decay_blend</code> without a
+              <code>Qwen3.8</code>-calibrated LoRA scored <code>3/12</code> (<code>3/6</code> SymPy, <code>0/6</code> Django) vs. <code>8/12</code>
+              Native — showing that <code>48</code>-layer dense GDN (<code>75%</code> recurrent, <code>0</code> Lightning Indexer) needs Tier-1
+              Resident or <code>Qwen3.8</code>-specific GDN/LoRA glue rather than zero-shot <code>decay_blend</code>
+              (<a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/stage31b_qwen38_27b_arch2_modular_receipt.json">Stage 31B receipt</a>).
             </div>
           </div>
 
@@ -3042,20 +3080,24 @@
           tokens) before firing once, and OR-composes with a hardened <code>24&times;6</code> verbatim safety net.
         </p>
         <div class="editorial-callout amber">
-          <strong>Early Experimental Research Prototype (WIP):</strong> While the feature design is tokenizer- and
-          model-agnostic, the shipped <code>v1</code> weights are still early-stage and fitted solely on
-          <code>Qwen4-35B-A3B</code> Python SWE-bench traces (<code>N = 196</code>; 1-seed 28-task OOD check). I am
-          actively testing <strong>per-language <code>5.25 KiB</code> heads</strong> (<code>Python</code>,
-          <code>JS/TS</code>, <code>Rust</code>), larger multi-seed unseen benchmarks (Harbor FeatureBench &amp;
-          Terminal-Bench), and cross-model recalibration to see how much further generalization holds.
+          <strong>Multi-Language Polyglot &amp; Cross-Architecture Validation (Stage 30 + Stage 31/31B Shipped):</strong>
+          Across <code>5</code> distinct setups (Flare FP8, <code>llama.cpp</code> OOD 28, Dense 27B Arch #2, and
+          <code>96/96</code> Aider Polyglot across Rust, JS, and Python), zero-shot <code>v1</code> spared
+          <strong><code>209/210</code> (<code>99.5%</code>)</strong> passing traces (<strong><code>201/201</code> non-Rust!</strong>),
+          catching <code>1/1</code> Rust 64k cutoff with just <code>1</code> Rust FP at <code>47.6k</code>. Refitting the
+          <code>5.25 KiB</code> head on pooled multi-language traces (<code>pooled_multilang</code>, <code>124</code> traces)
+          eliminated that Rust FP cleanly (<strong><code>0/35 = 0.00%</code> Pass FP</strong>), while
+          <code>specialist_python_combined</code> (<code>60</code> traces) hit <strong><code>0/18</code> Pass FP,
+          <code>1/1</code> (<code>100%</code>) cutoffs, and <code>&minus;85,542</code> tokens saved</strong>
+          (<a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/stage30_multilang_polyglot_detector_receipt.json">Stage 30 receipt</a>).
         </div>
       </div>
 
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Figure 5. Zero-Leakage Validation, Live Spiral Rescues &amp; 28-Task 100% Unseen OOD Paired A/B</span>
-            <span class="fig-subtitle">0 False Alarms Across 145 Flare FP8 Passing Traces (185/185 Including llama.cpp &amp; Dense 27B)</span>
+            <span class="fig-title">Figure 5. Zero-Leakage Validation, Live Spiral Rescues, OOD 28 &amp; 96-Run Polyglot Pack</span>
+            <span class="fig-subtitle">209/210 (99.5%) Cumulative v1 Zero-Shot Spared (201/201 Non-Rust) &middot; 0/35 (0.00%) Pooled Polyglot Pass FP</span>
           </div>
           <div class="fig-body">
             <div class="table-scroll">
@@ -3104,12 +3146,28 @@
                     <td><code>requests-6028</code> 199.5s&rarr;77.6s; <code>sympy-21612</code> 261.1s&rarr;104.3s</td>
                   </tr>
                   <tr class="row-highlight">
-                    <td><strong>Live 28-Task 100% Unseen OOD Paired A/B</strong> (<code>seed=42</code>, <code>C=4</code>)</td>
+                    <td><strong>Live 28-Task 100% Unseen OOD Paired A/B</strong> (Flare <code>seed=42</code>, <code>C=4</code>)</td>
                     <td class="num mono-num val-good">0 of 16 passes</td>
                     <td class="num mono-num val-good">4/28 &rarr; 0/28</td>
                     <td class="num mono-num val-accent">16/28 (+3.5%) &middot; 28/28 apply</td>
                     <td class="num mono-num val-good">&minus;4.6% tok &middot; &minus;3.6% wall</td>
-                    <td>Strictly dominates Control on all 6 metrics; <strong>0 false alarms across 145 Flare FP8 passes (185/185 cross-engine)</strong></td>
+                    <td>Strictly dominates Control on all 6 metrics; <strong>0 false alarms across 145 Flare FP8 passes</strong></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Stage 29 Locked-Scale <code>ood28</code> A/B</strong> (<code>llama.cpp</code>, <code>v4 @ 0.35</code>)</td>
+                    <td class="num mono-num val-good">0 of 26 MLP passes</td>
+                    <td class="num mono-num">9/9 p&ge;0.90 true fail</td>
+                    <td class="num mono-num val-good">13/28 parity (p=1.00)</td>
+                    <td class="num mono-num val-good">&minus;21.3% MeanGen (p=0.0235)</td>
+                    <td>Clean Layer-1 attribution; raised legacy <code>verbatim_24x6</code> floor to <code>24,576t</code></td>
+                  </tr>
+                  <tr class="row-pine">
+                    <td><strong>Stage 30 Aider Polyglot Pack</strong> (<code>96</code> runs: Rust/JS/Py + <code>ood28</code>)</td>
+                    <td class="num mono-num val-good">0 of 35 pooled (0.00%)</td>
+                    <td class="num mono-num val-accent">1/1 Py &middot; 1/1 Rust (v1)</td>
+                    <td class="num mono-num">209/210 v1 (99.5%)</td>
+                    <td class="num mono-num val-good">&minus;85,542 tok (Py spec.)</td>
+                    <td><code>pooled_multilang</code> (124 traces) eliminates Rust FP; <code>specialist_python_combined</code> catches 50% spirals</td>
                   </tr>
                 </tbody>
               </table>
@@ -3323,6 +3381,7 @@
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-inspector">2. 3-Tier Memory &amp; KQL Catalog</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-perf">3. Live Performance Meter</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-kvb3">4. KVB3 Waterfall &amp; Pinned Libraries</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-arena">5. ⚡ KV-OS Arena &amp; Flight Recorder</button>
           </div>
 
           <div class="fig-body tab-panel active" id="panel-studio-workspace">
@@ -3409,25 +3468,48 @@
             </div>
           </div>
 
+          <div class="fig-body tab-panel" id="panel-studio-arena">
+            <div class="shot-frame">
+              <img src="assets/studio_sage_kv_os_arena.png" alt="KVLink Studio Cinema Mode KV-OS Arena showing Full-Speed Unsynchronized Race (Standard Append-Only Chat vs KV-GraphRAG OS), live AST Dependency Graph, VRAM Active Bus and RAM Warm Pool, Self-Editing W0 Working Memory with Micro-Compact Capsules, and Deterministic Flight Recorder timeline scrubber" loading="lazy" />
+            </div>
+            <div class="shot-meta">
+              <div>
+                <strong>Live KV-GraphRAG OS Split-Screen Arena &amp; Deterministic Flight Recorder (Wave U4 / U4.1).</strong>
+                Races <strong>Standard Append-Only Chat</strong> (left, growing monotonically to <code>114.5k</code> prompt
+                tokens and <code>2,018 ms</code> TTFT) head-to-head against <strong>KV-GraphRAG OS</strong> (right, holding
+                <code>33.5k</code> active tokens <code>&minus;71%</code>, <code>32 ms</code> TTFT, <code>5.35 ms</code> RAM
+                Warm reload, and <code>0</code> dead turns) with an AST Dependency Graph, animated VRAM/RAM rack,
+                model-authored <strong><code>W0</code> Micro-Compact Capsules</strong> (<code>61.2&times;</code> &amp;
+                <code>27.2&times;</code> via <code>kv.commit_turn</code> / <code>&lt;kv_commit&gt;</code>), collapsible
+                turn history, live <code>pytest</code> grading, and a synchronized 7-tab timeline scrubber.
+              </div>
+              <div class="shot-kpis">
+                <span class="shot-kpi pine">Attention Context: &minus;71% (33.5k vs 114.5k)</span>
+                <span class="shot-kpi">TTFT: 32 ms vs 2,018 ms &middot; Reload 5.35 ms</span>
+                <span class="shot-kpi amber">W0 Micro-Compact: 61.2&times; (27.4k &rarr; 448t)</span>
+              </div>
+            </div>
+          </div>
+
           <figcaption>
             <strong>Figure 6.</strong> Live captures of <strong>KVLink Studio</strong> (default Botanical Sage Light
-            theme) connected to Helios <code>3763b5b</code> on Blackwell GPU 0. Switch freely between Sage Light,
-            Evergreen Dark, Midnight, and Manila Paper from the topbar.
+            theme) connected to Helios (<code>kvlink-phase3-v071</code> <code>6cedfd33</code>) on Blackwell GPU 0. Switch
+            freely between Sage Light, Evergreen Dark, Midnight, and Manila Paper from the topbar.
           </figcaption>
         </figure>
 
         <div class="roadmap-grid">
           <div class="road-card studio-featured">
-            <div class="road-kicker">Shipped Milestone 2A &middot; RFC v0.3</div>
-            <h3>KVLink Studio — Pluggable Virtual-Memory Workspace OS</h3>
+            <div class="road-kicker">Shipped Wave U4.1 &middot; RFC v0.3</div>
+            <h3>KVLink Studio — Pluggable Virtual-Memory Workspace OS &amp; KV-OS Arena</h3>
             <p>
               Separates the <strong>KVLink Knowledge &amp; State Kernel</strong> (pinned/active/vaulted bricks,
-              named Context Lenses, external derived SQLite + KQL Context Query Engine across benchmark receipts,
-              pluggable <code>DomainIndexer</code> for code ASTs and Markdown prose, live 3-tier memory &amp;
-              performance telemetry, and a deny-wins Reference Monitor guardrail layer) from hot-swappable
-              <strong>UI Skins</strong> (<code>code_ide</code> with live preview, 4 built-in light/dark color themes,
-              <code>chronicler</code> binder/corkboard, or agent-built skins via <code>studio/SKIN_CONTRACT.md</code>)
-              and host-governed <strong>WebMCP Reactive UI Piloting</strong>.
+              Hybrid GraphRAG <code>mem.search</code>, Self-Editing <code>W0</code> Working Memory +
+              <code>kv.commit_turn</code> Micro-Compact, RAM Warm stripped offload/reload fast path, Dual-Lane
+              <strong>KV-OS Arena &amp; Deterministic Flight Recorder</strong>, external SQLite + KQL Context Query
+              Engine, pluggable <code>DomainIndexer</code>, and deny-wins Reference Monitor guardrails) from hot-swappable
+              <strong>UI Skins</strong> (<code>code_ide</code>, <code>chronicler</code>, <code>chronicler_craft</code>,
+              <code>graph_explorer</code>) and host-governed <strong>WebMCP Reactive UI Piloting</strong>.
             </p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md">Read KVLink Studio RFC v0.3 &rarr;</a>
           </div>
@@ -3440,7 +3522,7 @@
           <div class="road-card">
             <div class="road-kicker">Tier-3 Storage &middot; KVB3 Format &middot; Hard SSD = OFF Default</div>
             <h3>KVB3 Direct Loader (22.75 GB/s Cold Shipped) &amp; Gated Tier-3 Paging</h3>
-            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default; Studio &amp; <code>python3 -m kvlink library</code> ship manifest pinning + <code>source_sha256</code> drift checks (T1 source mount up to 24 files, <code>0 B</code> active SSD spill), while direct binary <code>.kvb3</code> pack registration in Helios (<code>POST /v1/kv/register_kvb3</code>) is planned next. Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
+            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default; Helios <code>kvlink-phase3-v071</code> (<code>6cedfd33</code>) ships <code>POST /v1/kv/register_kvb3</code> (<code>P0-3</code> direct <code>O_DIRECT</code> <code>.kvb3</code> registration) and stripped RAM Warm offload/reload, wired straight into Studio &amp; <code>python3 -m kvlink library</code> (<code>0 B</code> active SSD spill). Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/5">Issue #5 &rarr;</a>
           </div>
           <div class="road-card">
@@ -3452,7 +3534,7 @@
           <div class="road-card">
             <div class="road-kicker">Learned Policies &amp; Ecosystem &middot; Loop Sensor v1 Shipped</div>
             <h3>Curator Micro-Models, <code>.kvb</code> Registries &amp; Subagent IPC</h3>
-            <p><code>ReasoningLoopPolicy</code> v1 is now shipped (5.25 KiB micro-MLP, 0 false alarms across 145 Flare FP8 passes / 185/185 cumulative cross-engine — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
+            <p><code>ReasoningLoopPolicy</code> v1 &amp; Stage 30 Polyglot Pack are shipped (5.25 KiB micro-MLP, <code>209/210</code> = <code>99.5%</code> cumulative v1 zero-shot spared, <code>0/35 = 0.00%</code> Pass FP on <code>pooled_multilang</code> — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/7">Issues #7, #8 &amp; Roadmap &rarr;</a>
           </div>
         </div>
