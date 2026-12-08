@@ -1,6 +1,6 @@
 """KVLink Split-Plane ECS World Kernel."""
 from .ecs import Edge, Entity, Fold, TableKind, WorldKernel
-from .client import KVLinkDaemonClient, HARD_MIN_MAX_NEW
+from .client import KVLinkDaemonClient, KVLinkDaemonError, HARD_MIN_MAX_NEW
 from .config import EngineConfig
 from .systems import BinderSystem, CompileSystem, KVLinkEngine, PagerSystem, ThinkSystem
 from .watcher import ResidentDirectorySync, WatchEvent, WorkspaceFileWatcher

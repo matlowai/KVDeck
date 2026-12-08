@@ -2,35 +2,34 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .client import HARD_MIN_MAX_NEW, KVLinkDaemonClient
 from .ecs import Entity, TableKind, WorldKernel, sha256_short
-from .join_table import extract_file_join_entry
+from .join_table import (
+    CuratorPolicy,
+    build_balanced_brick0,
+    ensure_warm_manifold_floor,
+    extract_file_join_entry,
+    rank_files_by_prompt_overlap,
+    verify_referential_integrity,
+)
 
-# Neutral warm-floor padding (~520 tokens) used ONLY when the T0 Entity Registry
-# is shorter than the 512-token warm-manifold entry threshold.
-NEUTRAL_WARM_FLOOR_PAD = (
-    "Calibration Anchor 01: Mid-latitude baroclinic wave dynamics balance thermal wind shear "
-    "against Coriolis deflection across oceanic western boundary currents such as the Gulf Stream "
-    "and Kuroshio. Sensible and latent heat fluxes destabilize the marine boundary layer over "
-    "synoptic scales of thirty-six to seventy-two hours.\n"
-    "Calibration Anchor 02: Multibeam bathymetric surveys resolve abyssal plains, fracture zones, "
-    "and seamount chains by calibrating acoustic travel times against vertical salinity, pressure, "
-    "and thermocline sound-speed profiles collected via expendable bathythermographs.\n"
-    "Calibration Anchor 03: Marine chronometers and lunar-distance tables provided independent "
-    "longitudinal verification across tropical shipping lanes, requiring sextant measurements "
-    "reduced for horizontal parallax and atmospheric refraction.\n"
-    "Calibration Anchor 04: Dendrochronology cross-dates annual conifer growth rings near upper "
-    "and lower timberlines to reconstruct multi-century hydroclimate variability while separating "
-    "regional snowpack signals from stand-level wildfire scars and canopy competition.\n"
-    "Calibration Anchor 05: Estuarine circulation balances buoyant freshwater river outflow at "
-    "the surface against landward saline intrusion along the channel bed, shifting the turbidity "
-    "maximum upstream during summer low-flow regimes and flushing cohesive sediments seaward "
-    "during spring freshets.\n"
-    "Calibration Anchor 06: Geodetic leveling networks tie coastal tide gauges to continental "
-    "benchmarks via spirit leveling, gravity anomaly corrections, and continuous GNSS receivers "
-    "to separate glacial isostatic adjustment from steric ocean expansion.\n"
+# Engine Law #1: Strictly in-domain software-engineering anchor used ONLY when the
+# live entity registry has too few files to clear the >= 512-token warm-manifold floor.
+# (Zero off-domain oceanography/dendrochronology prose!)
+IN_DOMAIN_WARM_FLOOR_PROTOCOL = (
+    "### [KVLINK WORKSPACE PROTOCOL — IN-DOMAIN STRUCTURAL ANCHOR]\n"
+    "1. Every mounted [T1_REFERENCE] and [T2_LIVE_CODE] block holds the verbatim, authoritative\n"
+    "   source state for the current workspace revision. Superseded edits are evicted before linking.\n"
+    "2. Inspect function signatures, class methods, exported constants, module imports, and\n"
+    "   cross-file dependency edges listed in the registry and back join-table before proposing edits.\n"
+    "3. When tracing a failure across modules, verify callers, callees, default parameter values,\n"
+    "   exception paths, type invariants, and unit-test assertions directly against the mounted code.\n"
+    "4. Respect [STALE_SINCE_REV_*] dependency flags and [RULED_OUT_DEAD_ENDS] ledger notes so\n"
+    "   previously invalidated hypotheses are not repeated across multi-turn debugging steps.\n"
+    "5. Keep surgical patches minimal, syntactically valid, and strictly grounded in exact lines\n"
+    "   present in the mounted repository files.\n"
 )
 
 TABLE_ORDER = {
@@ -43,33 +42,42 @@ TABLE_ORDER = {
 
 
 class BinderSystem:
-    """Projects T0 Entity Registry (Front Anchor >= 512t) and Live Back Join-Table Binder."""
+    """Projects T0 Entity Registry (Law #1/#9 Front Anchor >= 512t) and Live Back Join-Table Binder."""
 
     def render_t0_registry(self, world: WorldKernel, system_prompt: str) -> str:
-        lines = [
-            "<|im_start|>system",
-            system_prompt.strip(),
-            "<|im_end|>",
-            "<|im_start|>user",
-            f"### [T0_SCHEMA] KVLink Relational Attention Database Registry (rev={world.rev})",
-            "Mounted entities below are live, authoritative state tables. Older versions have been physically scrubbed.",
-            "",
+        entities_sorted = sorted(world.entities.values(), key=lambda e: (TABLE_ORDER[e.table], e.id))
+        code_files: List[Tuple[str, str]] = [
+            (e.title or e.id, e.content)
+            for e in entities_sorted
+            if e.table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)
         ]
-        for ent in sorted(world.entities.values(), key=lambda e: (TABLE_ORDER[e.table], e.id)):
-            lines.append(f"- [{ent.table.value}] {ent.id} ({ent.title}) :: {ent.ast_signature}")
-        lines.append("")
-        body = "\n".join(lines)
-        # Ensure we always clear the >= 512-token warm-manifold floor (~2200+ chars safe floor)
+
+        header = (
+            "<|im_start|>system\n"
+            + system_prompt.strip()
+            + "\n<|im_end|>\n<|im_start|>user\n"
+            + f"### [T0_SCHEMA] KVLink Relational Attention Database Registry (rev={world.rev})\n"
+            + "Mounted entities below are live, authoritative state tables. Older versions have been physically scrubbed.\n\n"
+        )
+        reg_lines = [
+            f"- [{ent.table.value}] {ent.id} ({ent.title}) :: {ent.ast_signature}"
+            for ent in entities_sorted
+        ]
+
+        # Law #9: Round-robin balanced Brick-0 symbol map when >= 2 code/ref files exist
+        balanced_b0 = build_balanced_brick0(code_files, repo=f"kvlink-rev-{world.rev}") if len(code_files) >= 2 else ""
+        body = header + "\n".join(reg_lines) + "\n"
+        if balanced_b0:
+            body += "\n" + balanced_b0 + "\n"
+
+        # Law #1: Clear >= 512-token warm-manifold floor strictly with in-domain content (zero off-domain padding!)
         if len(body) < 2400:
-            body = (
-                "<|im_start|>system\n"
-                + system_prompt.strip()
-                + "\n<|im_end|>\n<|im_start|>user\n"
-                + "### [T0_WARM_ANCHOR]\n"
-                + NEUTRAL_WARM_FLOOR_PAD
-                + "\n"
-                + "\n".join(lines[4:])
-            )
+            floor_sources: List[Tuple[str, str]] = list(code_files) if code_files else [
+                ("workspace_protocol.md", IN_DOMAIN_WARM_FLOOR_PROTOCOL)
+            ]
+            if not any(len(src) >= 1600 for _, src in floor_sources):
+                floor_sources.append(("workspace_protocol.md", IN_DOMAIN_WARM_FLOOR_PROTOCOL))
+            body = ensure_warm_manifold_floor(body, floor_sources, min_tokens=600)
         return body + "\n"
 
     def render_back_join_binder(
@@ -82,6 +90,21 @@ class BinderSystem:
         use_rich_join_table: bool = True,
     ) -> str:
         mounted_set = set(mounted_ids)
+        relevant_edges = [
+            e for e in world.edges
+            if e.src in mounted_set or e.dst in mounted_set
+        ]
+        has_ledger = bool(
+            world.done_items
+            or (use_ledger_ruled_out and world.ruled_out)
+            or world.future_plans
+            or (active_fold_id and active_fold_id in world.folds)
+        )
+        # Engine Law #7 (Single-File Guard): omit redundant multi-file join-table when <= 1 entity
+        # is mounted and no cross-table edges or working ledger notes exist!
+        if len(mounted_ids) <= 1 and not relevant_edges and not has_ledger:
+            return ""
+
         lines = [
             f"\n### LIVE LINKAGE BINDER (rev={world.rev} — authoritative cross-table join state)",
         ]
@@ -102,10 +125,6 @@ class BinderSystem:
             else:
                 lines.append(f"  * [{ent.table.value}] {ent.id} (rev={ent.rev}){stale_tag}")
 
-        relevant_edges = [
-            e for e in world.edges
-            if e.src in mounted_set or e.dst in mounted_set
-        ]
         if relevant_edges:
             lines.append("- [CROSS_TABLE_EDGES]:")
             for e in relevant_edges:
@@ -129,11 +148,13 @@ class BinderSystem:
 
 
 class CompileSystem:
-    """Compiles dirty entities into Warm-Canonical .kvb bricks in O(brick) via writer_ctx."""
+    """Compiles dirty entities into Warm-Canonical .kvb3 bricks in O(brick) via writer_ctx."""
 
     def __init__(self, nvme_cache_dir: str = "/mnt/weights/ai/kvlink/kvb_cache") -> None:
         self.nvme_cache_dir = Path(nvme_cache_dir)
         self.last_primer_hash = "init"
+        self.last_t0_text = ""
+        self._tracked_bricks: Dict[str, str] = {}  # entity_id -> compiled_brick_id
 
     def sync(
         self,
@@ -150,14 +171,25 @@ class CompileSystem:
             "compiled_bricks": [],
             "nvme_loaded_bricks": [],
             "reused_bricks": [],
+            "freed_orphan_bricks": [],
             "inline_tail_entities": [],
             "compile_total_ms": 0.0,
             "nvme_load_total_ms": 0.0,
             "nvme_load_total_bytes": 0,
             "early_cutoffs": world.early_cutoffs,
         }
+
+        # Reclaim daemon RAM bricks for entities removed via WorldKernel.remove() (zero orphan leaks!)
+        removed_eids = [eid for eid in list(self._tracked_bricks.keys()) if eid not in world.entities]
+        for eid in removed_eids:
+            orphan_bid = self._tracked_bricks.pop(eid)
+            if orphan_bid:
+                client.free_brick(orphan_bid)
+                stats["freed_orphan_bricks"].append(orphan_bid)
+
         if world.schema_dirty:
             t0_text = binder_sys.render_t0_registry(world, system_prompt)
+            self.last_t0_text = t0_text
             self.last_primer_hash = sha256_short(t0_text)
             r = client.set_primer(t0_text, keep_b0=True)
             world.schema_dirty = False
@@ -177,6 +209,7 @@ class CompileSystem:
             if min_chars > 0 and len(text) < min_chars:
                 if ent.compiled_brick_id:
                     client.free_brick(ent.compiled_brick_id)
+                    self._tracked_bricks.pop(ent.id, None)
                     ent.compiled_brick_id = None
                     ent.compiled_hash = None
                     ent.compiled_tokens = 0
@@ -186,18 +219,22 @@ class CompileSystem:
             if ent.is_dirty:
                 old_id = ent.compiled_brick_id
                 new_id = f"{ent.id}@r{ent.rev}_{ent.content_hash[:6]}"
-                cache_file = self.nvme_cache_dir / f"{self.last_primer_hash}_{ent.id.replace(':', '_').replace('/', '_')}_{ent.content_hash}.kvb"
-                if use_nvme_kvb_cache and cache_file.exists():
-                    r = client.load_brick(new_id, str(cache_file))
+                base_stem = f"{self.last_primer_hash}_{ent.id.replace(':', '_').replace('/', '_')}_{ent.content_hash}"
+                cache_kvb3 = self.nvme_cache_dir / f"{base_stem}.kvb3"
+                cache_kvb1 = self.nvme_cache_dir / f"{base_stem}.kvb"
+                existing_cache = cache_kvb3 if cache_kvb3.exists() else (cache_kvb1 if cache_kvb1.exists() else None)
+                if use_nvme_kvb_cache and existing_cache is not None:
+                    r = client.load_brick(new_id, str(existing_cache))
                     if old_id and old_id != new_id:
                         client.free_brick(old_id)
                     ent.compiled_brick_id = new_id
                     ent.compiled_hash = ent.content_hash
                     ent.compiled_tokens = int(r["tokens"])
+                    self._tracked_bricks[ent.id] = new_id
                     brick_bytes = int(r.get("bytes", 0) or 0)
-                    if brick_bytes == 0 and cache_file.exists():
+                    if brick_bytes == 0 and existing_cache.exists():
                         try:
-                            brick_bytes = int(cache_file.stat().st_size)
+                            brick_bytes = int(existing_cache.stat().st_size)
                         except OSError:
                             brick_bytes = 0
                     stats["nvme_loaded_bricks"].append({
@@ -210,7 +247,7 @@ class CompileSystem:
                         "verify_ms": float(r.get("verify_ms", 0.0)),
                         "upload_ms": float(r.get("upload_ms", 0.0)),
                         "io_mode": str(r.get("io_mode", "pread")),
-                        "brick_format": str(r.get("brick_format", "kvb1")),
+                        "brick_format": str(r.get("brick_format", "kvb3")),
                     })
                     stats["nvme_load_total_ms"] += float(r["load_ms"])
                     stats["nvme_load_total_bytes"] += brick_bytes
@@ -222,8 +259,9 @@ class CompileSystem:
                 ent.compiled_brick_id = new_id
                 ent.compiled_hash = ent.content_hash
                 ent.compiled_tokens = int(r["tokens"])
+                self._tracked_bricks[ent.id] = new_id
                 if use_nvme_kvb_cache:
-                    client.save_brick(new_id, str(cache_file))
+                    client.save_brick(new_id, str(cache_kvb3))
                 stats["compiled_bricks"].append({
                     "entity": ent.id,
                     "brick_id": new_id,
@@ -234,12 +272,14 @@ class CompileSystem:
                 stats["compile_total_ms"] += r["compile_ms"]
                 stats["writer_hash"] = r["writer_hash"]
             else:
+                if ent.compiled_brick_id:
+                    self._tracked_bricks[ent.id] = ent.compiled_brick_id
                 stats["reused_bricks"].append(ent.id)
         return stats
 
 
 class PagerSystem:
-    """Selects mounted T1..T4 entities via pinned + active fold + 1-2 hop graph neighborhood + optional token budget."""
+    """Selects mounted T1..T4 entities + applies Law #8 (Open-Tab Last prompt-overlap ordering)."""
 
     def select(
         self,
@@ -248,6 +288,8 @@ class PagerSystem:
         hops: int = 2,
         use_token_pager: bool = False,
         token_budget: int = 32768,
+        prompt: str = "",
+        curator: Optional[CuratorPolicy] = None,
     ) -> List[Entity]:
         fold_members = set(world.folds[active_fold_id].members) if (active_fold_id and active_fold_id in world.folds) else set()
         seeds: List[str] = [e.id for e in world.entities.values() if e.pinned]
@@ -258,28 +300,36 @@ class PagerSystem:
         selected_ids = world.neighborhood(seeds, hops=hops)
         candidates = [world.entities[eid] for eid in selected_ids]
 
-        if not use_token_pager:
-            return sorted(candidates, key=lambda e: (TABLE_ORDER[e.table], e.id))
+        if use_token_pager:
+            hop1 = world.neighborhood(list(fold_members), hops=1) if fold_members else set()
 
-        # Priority-ordered token-budgeted mounting:
-        # 1. T3 Working Mem + T4 Trajectory + direct active fold members (always included)
-        # 2. Remaining graph neighbors ranked by (1-hop vs 2-hop, heat desc, smaller first)
-        hop1 = world.neighborhood(list(fold_members), hops=1) if fold_members else set()
+            def priority_key(e: Entity):
+                must = 0 if (e.table in (TableKind.T3_WORKING_MEM, TableKind.T4_TRAJECTORY) or e.id in fold_members) else 1
+                in_hop1 = 0 if e.id in hop1 else 1
+                return (must, in_hop1, -e.heat, TABLE_ORDER[e.table], e.id)
 
-        def priority_key(e: Entity):
-            must = 0 if (e.table in (TableKind.T3_WORKING_MEM, TableKind.T4_TRAJECTORY) or e.id in fold_members) else 1
-            in_hop1 = 0 if e.id in hop1 else 1
-            return (must, in_hop1, -e.heat, TABLE_ORDER[e.table], e.id)
+            mounted: List[Entity] = []
+            used_tokens = 0
+            for ent in sorted(candidates, key=priority_key):
+                est_toks = ent.compiled_tokens or max(1, len(ent.content) // 4)
+                is_must = (ent.table in (TableKind.T3_WORKING_MEM, TableKind.T4_TRAJECTORY) or ent.id in fold_members)
+                if is_must or (used_tokens + est_toks <= token_budget):
+                    mounted.append(ent)
+                    used_tokens += est_toks
+            ordered = sorted(mounted, key=lambda e: (TABLE_ORDER[e.table], e.id))
+        else:
+            ordered = sorted(candidates, key=lambda e: (TABLE_ORDER[e.table], e.id))
 
-        mounted: List[Entity] = []
-        used_tokens = 0
-        for ent in sorted(candidates, key=priority_key):
-            est_toks = ent.compiled_tokens or max(1, len(ent.content) // 4)
-            is_must = (ent.table in (TableKind.T3_WORKING_MEM, TableKind.T4_TRAJECTORY) or ent.id in fold_members)
-            if is_must or (used_tokens + est_toks <= token_budget):
-                mounted.append(ent)
-                used_tokens += est_toks
-        return sorted(mounted, key=lambda e: (TABLE_ORDER[e.table], e.id))
+        # Engine Law #8: Earned-Signal Open-Tab Last ordering (hottest prompt-overlapping code files mount last!)
+        if prompt and len(ordered) >= 2:
+            code_ents = [e for e in ordered if e.table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)]
+            other_ents = [e for e in ordered if e.table not in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)]
+            if len(code_ents) >= 2:
+                by_id = {e.id: e for e in code_ents}
+                ranked_pairs, _ = rank_files_by_prompt_overlap(prompt, [(e.id, e.content) for e in code_ents])
+                code_ents = [by_id[eid] for eid, _ in ranked_pairs]
+            ordered = other_ents + code_ents
+        return ordered
 
 
 class ThinkSystem:
@@ -293,8 +343,10 @@ class ThinkSystem:
         binder_text: str,
         question: str,
         lora_path: str = "",
+        lora_scale: float = 1.0,
         use_seq_cp_pool: bool = False,
         gdn_compose_mode: str = "decay_blend",
+        gdn_decay_gamma: float = 0.65,
         max_new: int = HARD_MIN_MAX_NEW,
         temp: float = 1.0,
         top_p: float = 0.95,
@@ -303,13 +355,17 @@ class ThinkSystem:
         seed: int = 42,
         capture_raw_output: bool = True,
         loop_breaker_mode: str = "off",
+        micro_loop_mode: str = "off",
+        micro_loop_weights: str = "",
+        wait_governor: Optional[Dict[str, Any]] = None,
+        include_loop_telemetry: bool = False,
     ) -> Dict[str, Any]:
         brick_ids = [e.compiled_brick_id for e in mounted if e.compiled_brick_id]
         prompt_text = (
             f"\n### QUERY\n{question.strip()}<|im_end|>\n"
             "<|im_start|>assistant\n<think>\n"
         )
-        return client.link_and_step(
+        kwargs: Dict[str, Any] = dict(
             brick_ids=brick_ids,
             binder_text=binder_text,
             prompt_text=prompt_text,
@@ -326,14 +382,27 @@ class ThinkSystem:
             capture_raw_output=capture_raw_output,
             loop_breaker_mode=loop_breaker_mode,
         )
+        # Forward extended Flare-parity knobs cleanly while staying compatible with minimal mock clients
+        if isinstance(client, KVLinkDaemonClient) or hasattr(client, "list_bricks"):
+            kwargs.update(
+                lora_scale=lora_scale,
+                gdn_decay_gamma=gdn_decay_gamma,
+                micro_loop_mode=micro_loop_mode,
+                micro_loop_weights=micro_loop_weights,
+                wait_governor=wait_governor,
+                include_loop_telemetry=include_loop_telemetry,
+                prompt_messages=[{"role": "user", "content": question.strip()}],
+            )
+        return client.link_and_step(**kwargs)
 
 
 class KVLinkEngine:
     """High-level Split-Plane ECS Engine orchestrating the 4-System Tick."""
 
-    def __init__(self, client: KVLinkDaemonClient, system_prompt: str) -> None:
+    def __init__(self, client: KVLinkDaemonClient, system_prompt: str, curator: Optional[CuratorPolicy] = None) -> None:
         self.client = client
         self.system_prompt = system_prompt
+        self.curator = curator
         self.world = WorldKernel()
         self.binder_sys = BinderSystem()
         self.compile_sys = CompileSystem()
@@ -349,11 +418,13 @@ class KVLinkEngine:
         use_ledger_ruled_out: bool = True,
         use_seq_cp_pool: bool = False,
         gdn_compose_mode: str = "decay_blend",
+        gdn_decay_gamma: float = 0.65,
         use_nvme_kvb_cache: bool = False,
         use_token_pager: bool = False,
         token_budget: int = 32768,
         min_brick_tokens: int = 256,
         lora_path: str = "",
+        lora_scale: float = 1.0,
         max_new: int = HARD_MIN_MAX_NEW,
         temp: float = 1.0,
         top_p: float = 0.95,
@@ -362,6 +433,10 @@ class KVLinkEngine:
         seed: int = 42,
         capture_raw_output: bool = True,
         loop_breaker_mode: str = "off",
+        micro_loop_mode: str = "off",
+        micro_loop_weights: str = "",
+        wait_governor: Optional[Dict[str, Any]] = None,
+        include_loop_telemetry: bool = False,
     ) -> Dict[str, Any]:
         cstats = self.compile_sys.sync(
             self.world,
@@ -377,9 +452,10 @@ class KVLinkEngine:
             hops=2,
             use_token_pager=use_token_pager,
             token_budget=token_budget,
+            prompt=question,
+            curator=self.curator,
         )
         mounted_ids = [e.id for e in mounted]
-        # Entities routed to causally-fresh S2 tail (Engine Law #5: < min_brick_tokens)
         inline_chunks = [
             self.world.render_entity_brick_text(e)
             for e in mounted
@@ -397,6 +473,10 @@ class KVLinkEngine:
             if use_back_binder
             else ""
         )
+        # Law #9 integrity check on mounted code files
+        mounted_code = [(e.title or e.id, e.content) for e in mounted if e.table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)]
+        integrity = verify_referential_integrity(self.compile_sys.last_t0_text, binder_text, mounted_code) if len(mounted_code) >= 2 else None
+
         tstats = self.think_sys.step(
             world=self.world,
             client=self.client,
@@ -404,8 +484,10 @@ class KVLinkEngine:
             binder_text=inline_s2_text + binder_text,
             question=question,
             lora_path=lora_path,
+            lora_scale=lora_scale,
             use_seq_cp_pool=use_seq_cp_pool,
             gdn_compose_mode=gdn_compose_mode,
+            gdn_decay_gamma=gdn_decay_gamma,
             max_new=max_new,
             temp=temp,
             top_p=top_p,
@@ -414,6 +496,10 @@ class KVLinkEngine:
             seed=seed,
             capture_raw_output=capture_raw_output,
             loop_breaker_mode=loop_breaker_mode,
+            micro_loop_mode=micro_loop_mode,
+            micro_loop_weights=micro_loop_weights,
+            wait_governor=wait_governor,
+            include_loop_telemetry=include_loop_telemetry,
         )
         return {
             "rev": self.world.rev,
@@ -421,6 +507,7 @@ class KVLinkEngine:
             "use_back_binder": use_back_binder,
             "use_stale_flags": use_stale_flags,
             "use_ledger_ruled_out": use_ledger_ruled_out,
+            "law9_integrity_ok": True if integrity is None else integrity.ok,
             "compile": cstats,
             "step": tstats,
             "early_cutoffs_total": self.world.early_cutoffs,

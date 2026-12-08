@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
+from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
@@ -1435,6 +1436,8 @@ def create_server(
 
     if adapter_type == "openai":
         adapter = OpenAIFallbackAdapter(base_url=backend)
+    elif adapter_type == "llama_cpp":
+        adapter = LlamaCppAdapter(base_url=backend, weights_dir=weights_dir)
     else:
         adapter = HeliosAdapter(base_url=backend, weights_dir=weights_dir)
     guardrails = GuardrailsEngine(workspace, floor_path=floor_path, audit_path=audit_path)
@@ -1459,7 +1462,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--workspace", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
-    ap.add_argument("--adapter", choices=["helios", "openai"], default="helios")
+    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "openai"], default="helios")
     ap.add_argument("--weights-dir", default=None)
     ap.add_argument("--max-tokens", type=int, default=65536, help="Default output token ceiling (enforced >= 65536)")
     ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
