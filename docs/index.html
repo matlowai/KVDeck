@@ -1499,7 +1499,7 @@
               <span class="hero-kpi-chip win">&#9889; 0.947 ms sm_120a CUDA K-Shift</span>
               <span class="hero-kpi-chip win">17.6&times; Faster Mid-Edit (168 ms vs. 2,964 ms)</span>
               <span class="hero-kpi-chip teal">Live GPU Swap: SPRING20 (20%) &rarr; FLASH50 (50%) &rarr; Evict</span>
-              <span class="hero-kpi-chip teal">9/12 SWE-bench &middot; 40/40 RepoQA &middot; 13/32 Terminal-Bench</span>
+              <span class="hero-kpi-chip teal">9/12 SWE-bench &middot; 40/40 RepoQA &middot; 10/12 LongBench v2</span>
               <span class="hero-kpi-chip">0 Cutoffs &middot; Hard 65,536 Floor</span>
             </div>
             <div class="hero-video-cta-wrap">
@@ -1507,7 +1507,7 @@
               <a class="hero-replay-cta" href="demo/kv_os_agentic_arena_replay.html">&#9889; Open Interactive Agentic Flight Recorder &rarr;</a>
             </div>
             <p class="hero-replay-note">
-              Narrated 1:56 overview pairing live <strong>RTX PRO 6000 Blackwell GPU 0</strong> KVLink Studio runs (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>695086f8</code>, <code>35.1 ms</code> TTFT, <code>625 tok/s</code>, <code>70.0 ms</code> mid-bus patch, <code>1.46 ms</code> evict link, <code>MeanGen = 481.3</code>, <code>0</code> cutoffs) with same-backend <code>llama.cpp</code> <code>UD-Q6_K_XL</code> race telemetry (<code>168 ms</code> vs. <code>2,964 ms</code>), Blackwell <code>sm_120a</code> CUDA K-shift (<code>0.947 ms</code>), and multi-hop reasoning receipts. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Bookend cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
+              Narrated 1:56 overview pairing live <strong>RTX PRO 6000 Blackwell GPU 0</strong> KVLink Studio runs (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>695086f8</code>, <code>35.1 ms</code> TTFT, <code>625 tok/s</code>, <code>70.0 ms</code> mid-bus patch, <code>1.46 ms</code> evict link, <code>MeanGen = 481.3</code>, <code>0</code> cutoffs) with same-backend <code>llama.cpp</code> <code>UD-Q6_K_XL</code> race telemetry (<code>168 ms</code> vs. <code>2,964 ms</code>), Blackwell <code>sm_120a</code> CUDA K-shift (<code>0.947 ms</code>), and multi-hop reasoning receipts. <strong>Benchmark scope note:</strong> the <code>Terminal-Bench Debug</code> row shown in the video (<code>13/32</code> vs. <code>11/32</code>) is a <strong>modified 30-turn custom XML Harbor harness</strong> (<code>max_turns=30</code>, <code>60s</code> non-interactive bash cap &mdash; fewer turns than official <code>150</code>-turn <code>Terminus-2</code> + <code>tmux</code>, and bundling the 3-plane workspace scaffold, turn-budget cue, and loop-breaker without yet isolating a <code>text_3plane</code> control); it is not directly comparable to 150-turn Terminus-2 leaderboard scores (see <a href="https://github.com/matlowai/KVLink/blob/main/ROADMAP.md"><code>ROADMAP.md</code></a> for the queued fair 100-turn 3-arm study). <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Bookend cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
             </p>
           </div>
         </div>
