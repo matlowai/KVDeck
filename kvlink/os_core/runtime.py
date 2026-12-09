@@ -446,14 +446,9 @@ class KVOSRuntime:
 
     def fork_session(self, from_node_id: Optional[str] = None, *, label: str = "") -> SessionNode:
         """Fork the session tree at `from_node_id` (default: head) preserving the CoW KV manifest."""
-        # If forking from current head, snapshot live manifest if head has no bricks yet
-        live_manifest = self.kv_manifest() if (from_node_id is None or from_node_id == self.session_tree.head_id) else None
-        if live_manifest is not None and from_node_id is None:
-            head_handles = self.session_tree.head.kv_manifest.get("handles") or {}
-            # Preserve exact head manifest when head already has state, else capture live
-            eff_manifest = None if head_handles else live_manifest
-        else:
-            eff_manifest = None
+        # When forking from current HEAD (`from_node_id is None`), snapshot the live manifest so
+        # any recent read/edit/yoink mutations on HEAD are preserved on the new fork node.
+        eff_manifest = self.kv_manifest() if from_node_id is None else None
         node = self.session_tree.fork(from_node_id, label=label, kv_manifest=eff_manifest)
         self.extensions.emit("on_fork", {"node_id": node.node_id, "parent_id": node.parent_id, "label": node.label})
         return node
