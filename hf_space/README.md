@@ -26,5 +26,6 @@ Set Space Variable `KVLINK_MODEL` (default: `allenai/olmicro-2.7b-base`):
 python3 -m kvlink.studio.server \
   --host 127.0.0.1 --port 8770 \
   --adapter transformers \
-  --model allenai/olmicro-2.7b-base
+  --model allenai/olmicro-2.7b-base \
+  --trust-remote-code
 ```

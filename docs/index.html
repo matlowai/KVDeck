@@ -2027,6 +2027,155 @@
       </div>
     </section>
 
+    <!-- Multi-Model Interactive Notebooks & Architecture Comparison -->
+    <section id="multi-model-notebooks">
+      <div class="prose">
+        <span class="section-num">Multi-Architecture &middot; Try It Free in Google Colab</span>
+        <h2>Six Multi-Model Notebooks &amp; Honest Architecture Comparison</h2>
+        <p>
+          Does KVLink only work on <code>Qwen4-35B-A3B</code>? No. The pluggable <code>kvlink/arch/</code> layer
+          separates positional encoding (<code>NoPE</code>, <code>RelativeBias</code>, <code>NeoX RoPE</code>,
+          <code>MRoPE</code>, <code>D/2 Prop-RoPE</code>) and sequential state (<code>GDN</code>,
+          <code>mod 1152</code> sliding rings, pure attention) from the serving backend. Try all six notebooks below
+          in pure PyTorch / Hugging Face <code>transformers</code> &mdash; badged clearly by visitor GPU tier so
+          free-quota Colab T4 (<code>15 GB</code>) users never hit an OOM.
+        </p>
+      </div>
+
+      <div class="wide">
+        <figure class="pub-fig" style="margin-bottom: 24px;">
+          <div class="fig-header">
+            <span class="fig-title">Table M1. Six-Notebook Multi-Model Colab Gallery (Live GPU Receipts Embedded)</span>
+            <span class="fig-subtitle">Ungated Free Colab T4 Defaults &middot; Zero Custom C++ Required</span>
+          </div>
+          <div class="fig-body">
+            <div class="table-wrap">
+              <table class="booktabs" aria-label="Six multi-model KVLink Google Colab notebooks">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Notebook &amp; Architecture</th>
+                    <th>Visitor Hardware Tier</th>
+                    <th>Live Proof &amp; Embedded Receipt</th>
+                    <th class="num">Launch</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>1</strong></td>
+                    <td><strong>Mid-Bus Yoink Playground</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Dense RoPE (<code>Qwen2.5-3B</code> / <code>Llama-3-8B</code>)</span></td>
+                    <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
+                    <td>Mount 4 bricks, edit Slot #2 in place, yoink to CPU RAM (<em>&ldquo;NOT MOUNTED&rdquo;</em>), DMA-reload (<code>0</code> prefill), Ugly-Twin KL check.</td>
+                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>2</strong></td>
+                    <td><strong>Parallel KV-Remix Rule Classifiers</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Zero-Prefill Agentic Supervision</span></td>
+                    <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
+                    <td>Precompile rule packs + codebase bricks once behind <code>T0</code>; remix across 6 supervision lanes at <code>0</code> codebase re-prefill.</td>
+                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>3</strong></td>
+                    <td><strong>Why Naive KV Breaks on Llama-3 vs. KVLink</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">4 Canonical Dense-RoPE Failure Modes</span></td>
+                    <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
+                    <td>Missing BOS sink, No-RoPE concat, cold independent compile, reorder drift &mdash; side-by-side Gold vs. Broken vs. Fixed KL.</td>
+                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>4</strong></td>
+                    <td><strong>Olmicro 2.7B &mdash; 100% NoPE Zero-Rotation</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #4: <code>allenai/olmicro-2.7b-base</code> (<code>6</code> Glob + <code>24</code> GDN)</span></td>
+                    <td><span class="shot-kpi pine">Free Colab T4 / HF ZeroGPU (5.0 GiB)</span></td>
+                    <td><strong><code>0.000000 nats</code></strong> NoPE shift invariance (<code>0</code> K-rot across 3 orders), <code>decay_blend</code> (<code>0.0053</code>) vs. <code>naive_zero</code> (<code>3.601 nats</code>), live Edit/Yoink/Reload.</td>
+                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_olmicro_nope_zero_rotation.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>5</strong></td>
+                    <td><strong>Inkling 2 Mini &mdash; Bounded-Local <code>mod 1152</code> Rings</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #3: <code>0</code> GDN &middot; <code>0</code> RoPE &middot; <code>40</code> SWA-1024 + <code>8</code> Global RelPos</span></td>
+                    <td><span class="shot-kpi">Free Colab CPU/T4 (Math) &middot; Blackwell SM120 (Live)</span></td>
+                    <td>Exact <code>mod 1152</code> ring remap on any CPU/T4; embedded GPU 1 Helios Arch #3 receipts: <strong><code>23/23</code> (100%)</strong>, <code>1.25&ndash;1.83 ms</code>, <code>0</code> leaks, <code>0/6</code> cutoffs @ <code>64k</code> <em>(Helios branch <code>feat/arch3-inkling2-arch-profile @ 72381527</code>, pending push)</em>.</td>
+                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>6</strong></td>
+                    <td><strong>Qwen4-35B-A3B-FP8 (Pure PyTorch) &amp; Live <code>KV-OS v2</code></strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #1: <code>10</code> QSA + <code>30</code> GDN + <code>ConstitutionalWatcher</code></span></td>
+                    <td><span class="shot-kpi amber">Blackwell 96 GiB (Live) &middot; Free T4 Auto-Fallback</span></td>
+                    <td>Live <code>Qwen4-35B-A3B-FP8</code> (<code>55.2 GiB</code>, <code>MeanGen=174.6t</code>, <code>0/10</code> cutoffs @ <code>64k</code>): Edit/Yoink/Reload, <code>3/3</code> Rule-Remix, and live <code>KV-OS v2</code> CoW branch + <code>enforce</code> veto (<code>disk_intact=True</code>).</td>
+                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </figure>
+
+        <figure class="pub-fig">
+          <div class="fig-header">
+            <span class="fig-title">Table M2. Honest Five-Architecture KVLink Substrate Comparison (Source-Verified Geometry)</span>
+            <span class="fig-subtitle">Why Qwen4, Inkling 2 Mini &amp; Olmicro shine &mdash; and why Gemma 4 is Tier-3 (10.3&times;&ndash;41&times; heavier KV)</span>
+          </div>
+          <div class="fig-body">
+            <div class="table-wrap">
+              <table class="booktabs" aria-label="Five-architecture KVLink substrate comparison">
+                <thead>
+                  <tr>
+                    <th>Architecture</th>
+                    <th>Positional</th>
+                    <th>K-Rot</th>
+                    <th>Attention / State Geometry</th>
+                    <th class="num">KV / tok</th>
+                    <th>KVLink Tier &amp; Honest Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Qwen4-35B-A3B</strong></td>
+                    <td><code>MRoPE (rot=64)</code></td>
+                    <td>Yes</td>
+                    <td><code>10</code> QSA Sparse + <code>30</code> GDN</td>
+                    <td class="num"><strong>10.6 KiB</strong> (FP8)</td>
+                    <td><strong>Tier-1 Production Ref</strong> &mdash; <code>9/12</code> SWE-bench, <code>40/40</code> RepoQA</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Inkling 2 Mini</strong></td>
+                    <td><code>Learned RelPos</code></td>
+                    <td><strong>No</strong></td>
+                    <td><code>8</code> Global + <code>40</code> Local SWA-1024 (<code>0</code> GDN)</td>
+                    <td class="num"><strong>16.0 KiB</strong> (FP8)</td>
+                    <td><strong>Tier-1 Bounded-Local</strong> &mdash; <strong><code>23/23</code></strong> (<code>100%</code>), <code>20&times;</code> CoT cut via Back-Binder</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Olmicro 2.7B</strong></td>
+                    <td><strong><code>100% NoPE</code></strong></td>
+                    <td><strong>No</strong></td>
+                    <td><code>6</code> Global + <code>24</code> GDN</td>
+                    <td class="num"><strong>24.0 KiB</strong> (BF16)</td>
+                    <td><strong>Tier-1 Colab T4 / HF Space</strong> &mdash; <code>0.000000 nats</code> shift, <code>5.0 GiB</code> VRAM</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Llama-3-8B / Qwen2.5</strong></td>
+                    <td><code>NeoX RoPE</code></td>
+                    <td>Yes</td>
+                    <td><code>32&ndash;36</code> Dense Global (<code>0</code> GDN)</td>
+                    <td class="num">128.0 KiB (BF16)</td>
+                    <td><strong>Tier-2 RoPE Baseline</strong> &mdash; 4-failure-mode + 6-lane Rule-Remix demos</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Gemma 4 (26B-A4B / 31B)</strong></td>
+                    <td><code>D/2 Prop-RoPE</code></td>
+                    <td>Yes</td>
+                    <td>Pure SWA + Global (<code>0</code> GDN, no QSA)</td>
+                    <td class="num"><strong>112.6&ndash;450.6 KiB</strong></td>
+                    <td><strong>Tier-3 Pure-Attn Control</strong> &mdash; <code>10.3&times;&ndash;41&times;</code> heavier KV bricks, no QSA selector</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </figure>
+      </div>
+    </section>
+
     <!-- Shared Block Pool Across Conversations & Subagents -->
     <section id="shared-memory">
       <div class="prose">

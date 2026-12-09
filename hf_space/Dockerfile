@@ -12,10 +12,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir torch transformers accelerate
+    pip install --no-cache-dir torch "transformers>=5.5.0,<5.20.0" accelerate
 
 COPY . /app
 
 EXPOSE 7860
 
-CMD ["sh", "-c", "python3 -m kvlink.studio.server --host 0.0.0.0 --port ${PORT} --workspace /app --adapter transformers --model ${KVLINK_MODEL} --arch ${KVLINK_ARCH} --device ${KVLINK_DEVICE} --dtype ${KVLINK_DTYPE} --allow-host .hf.space"]
+CMD ["sh", "-c", "python3 -m kvlink.studio.server --host 0.0.0.0 --port ${PORT} --workspace /app --adapter transformers --model ${KVLINK_MODEL} --arch ${KVLINK_ARCH} --device ${KVLINK_DEVICE} --dtype ${KVLINK_DTYPE} --trust-remote-code --allow-host .hf.space"]
