@@ -954,7 +954,7 @@ class HeliosAdapter:
         first = items[0] if (items and isinstance(items[0], dict)) else {}
         flare_meta = first.get("flare") if isinstance(first.get("flare"), dict) else None
         core_params = (flare_meta.get("core_parameters") if flare_meta else None) or first.get("core_parameters")
-        self._core_parameters_meta = core_params if isinstance(core_params, dict) else None
+        self._core_parameters_meta = core_params if isinstance(core_params, dict) else {}
 
         mid_low = str(first.get("id") or self._last_model_id or "").lower()
         is_baked_dpo_v4 = ("dpov4" in mid_low) or ("dpo_v4" in mid_low) or ("dpo-v4" in mid_low)
@@ -1243,6 +1243,16 @@ class HeliosAdapter:
             "session_alloc": alloc,
         }
 
+    def _default_core_parameters(self) -> Optional[dict[str, Any]]:
+        """Return `{"steering_scale": 0.0}` only when supported by the loaded Helios model core."""
+        if self._core_parameters_meta is None:
+            if any(tag in (self._last_model_id or "").lower() for tag in ("inkling", "gemma", "olmicro")):
+                return None
+            return {"steering_scale": 0.0}
+        if "steering_scale" in self._core_parameters_meta:
+            return {"steering_scale": 0.0}
+        return None
+
     def extract_brick(
         self,
         brick_id: str,
@@ -1269,12 +1279,18 @@ class HeliosAdapter:
             "brick_id": helios_bid,
             "body_text": body_text,
             "chat_prefix_system": system_prompt,
-            "core_parameters": {"steering_scale": 0.0},
         }
+        cp = self._default_core_parameters()
+        if cp is not None:
+            payload["core_parameters"] = cp
         if primer_text:
             payload["primer_text"] = primer_text
 
         st, res = self._post("/v1/kv/extract", payload, timeout=180)
+        if st == 400 and "core_parameters" in payload and "not declared" in str(res):
+            self._core_parameters_meta = {}
+            payload.pop("core_parameters", None)
+            st, res = self._post("/v1/kv/extract", payload, timeout=180)
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if st != 200:
             raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
@@ -1341,16 +1357,19 @@ class HeliosAdapter:
         gamma: float = 0.65,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
-        st, rm = self._post(
-            "/v1/kv/mount",
-            {
-                "brick_ids": brick_ids,
-                "compose_mode": compose_mode,
-                "gamma": gamma,
-                "core_parameters": {"steering_scale": 0.0},
-            },
-            timeout=60,
-        )
+        mount_body: dict[str, Any] = {
+            "brick_ids": brick_ids,
+            "compose_mode": compose_mode,
+            "gamma": gamma,
+        }
+        cp = self._default_core_parameters()
+        if cp is not None:
+            mount_body["core_parameters"] = cp
+        st, rm = self._post("/v1/kv/mount", mount_body, timeout=60)
+        if st == 400 and "core_parameters" in mount_body and "not declared" in str(rm):
+            self._core_parameters_meta = {}
+            mount_body.pop("core_parameters", None)
+            st, rm = self._post("/v1/kv/mount", mount_body, timeout=60)
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if st != 200:
             raise RuntimeError(f"Helios /v1/kv/mount failed ({st}): {rm}")
@@ -1462,8 +1481,10 @@ class HeliosAdapter:
             **QWEN4_THINKING_SAMPLING,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "core_parameters": {"steering_scale": 0.0},
         }
+        cp = self._default_core_parameters()
+        if cp is not None:
+            payload["core_parameters"] = cp
         if self._supports_live_dpo_scale and (self._dpo_scale_configured or dpo_scale is not None):
             payload["dpo_scale"] = eff_dpo
         # Wave U6.3: prefer atomic pinned ephemeral inline view (`kvlink_brick_ids`) over unpinned

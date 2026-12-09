@@ -16,7 +16,10 @@ from kvlink.os_core import (
 )
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
 
-from tests.test_os_core import _FakePyTorchAdapter, _MockKVAdapter
+try:
+    from tests.test_os_core import _FakePyTorchAdapter, _MockKVAdapter
+except ImportError:
+    from test_os_core import _FakePyTorchAdapter, _MockKVAdapter
 
 
 class _RuleAwareWatcherAdapter(_MockKVAdapter):

@@ -8,7 +8,10 @@ from pathlib import Path
 from kvlink.join_table import WARM_MANIFOLD_MIN_TOKENS, estimate_tokens
 from kvlink.os_core import ASTQuickLinker, ASTSymbolIndex, KVOSRuntime
 
-from tests.test_os_core import _MockKVAdapter
+try:
+    from tests.test_os_core import _MockKVAdapter
+except ImportError:
+    from test_os_core import _MockKVAdapter
 
 
 def _build_large_python_module() -> str:
