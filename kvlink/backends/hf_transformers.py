@@ -63,6 +63,96 @@ def _import_transformers() -> Any:
         ) from exc
 
 
+def _ensure_offline_finegrained_fp8_fallback() -> bool:
+    """Install a pure-PyTorch on-the-fly FP8 dequant fallback if `finegrained-fp8` hub kernels are unavailable.
+
+    Keeps FP8 weights compact in VRAM (~1 byte/param) and dequantizes only active weight slices
+    (e.g. the 8 routed experts out of 256 on Qwen4-35B-A3B-FP8) via `transformers`' own
+    `_dequantize_fp8_weight`, avoiding remote hub kernel downloads and keeping peak VRAM minimal.
+    """
+    try:
+        from transformers.integrations import finegrained_fp8 as _fp8
+    except Exception:
+        return False
+    if getattr(_fp8, "_FINEGRAINED_FP8", None) is not None:
+        return False
+    try:
+        _fp8.load_finegrained_fp8_kernel()
+        return False
+    except Exception:
+        pass
+
+    torch = _import_torch()
+    F = torch.nn.functional
+    dequant = _fp8._dequantize_fp8_weight
+
+    def _pt_matmul(
+        inp: Any,
+        weight: Any,
+        weight_scale_inv: Any,
+        block_size: Any = None,
+        output_dtype: Any = None,
+        activation_scale: Any = None,
+    ) -> Any:
+        del activation_scale
+        dt = output_dtype if output_dtype is not None else inp.dtype
+        w = dequant(weight, weight_scale_inv, block_size, dt)
+        return F.linear(inp.to(dt), w)
+
+    def _pt_grouped_matmul(
+        inp: Any,
+        weight: Any,
+        weight_scale_inv: Any,
+        offsets: Any = None,
+        tokens_per_expert: Any = None,
+        block_size: Any = None,
+    ) -> Any:
+        dt = inp.dtype
+        # Fast path for single-token decode (zero GPU->CPU sync, zero Python loop!):
+        # When every active expert has exactly 1 row (`tokens_per_expert.max() == 1`, e.g. top-8 decode),
+        # batch-dequantize only the active expert weights in one tensor op and dispatch 1 `torch.bmm`!
+        if tokens_per_expert is not None and inp.size(0) <= weight.size(0):
+            active = (tokens_per_expert > 0).nonzero(as_tuple=False).view(-1)
+            n_act = int(active.numel())
+            if n_act > 0 and n_act == int(inp.size(0)):
+                w_act = dequant(weight[active], weight_scale_inv[active], block_size, dt)
+                return torch.bmm(inp.unsqueeze(1), w_act.transpose(1, 2)).squeeze(1)
+        out = inp.new_zeros((inp.size(0), weight.size(1)), dtype=dt)
+        ends = offsets.tolist()
+        lo = 0
+        for e, hi in enumerate(ends):
+            if hi > lo:
+                w_e = dequant(weight[e], weight_scale_inv[e], block_size, dt)
+                out[lo:hi] = F.linear(inp[lo:hi], w_e)
+                lo = hi
+        return out
+
+    def _pt_batched_matmul(
+        inp: Any,
+        weight: Any,
+        weight_scale_inv: Any,
+        block_size: Any = None,
+        expert_ids: Any = None,
+    ) -> Any:
+        dt = inp.dtype
+        out = inp.new_zeros((inp.size(0), weight.size(1)), dtype=dt)
+        num_experts = weight.size(0)
+        for e in expert_ids.unique().tolist():
+            if 0 <= e < num_experts:
+                idx = (expert_ids == e).nonzero(as_tuple=False).view(-1)
+                if idx.numel() > 0:
+                    w_e = dequant(weight[e], weight_scale_inv[e], block_size, dt)
+                    out[idx] = F.linear(inp[idx], w_e)
+        return out
+
+    _fp8._FINEGRAINED_FP8 = _fp8.FineGrainedFP8(
+        matmul=_pt_matmul,
+        batched_matmul=_pt_batched_matmul,
+        grouped_matmul=_pt_grouped_matmul,
+    )
+    return True
+
+
 def _extract_kv_pairs_from_cache(past_key_values: Any) -> list[Optional[tuple[Any, Any]]]:
     """Extract per-layer `(k, v)` tensor tuples across `transformers` 4.4x–4.57+ cache APIs."""
     if past_key_values is None:
@@ -92,12 +182,226 @@ def _extract_kv_pairs_from_cache(past_key_values: Any) -> list[Optional[tuple[An
     raise TypeError(f"Unsupported past_key_values type: {type(past_key_values)!r}")
 
 
-def _build_dynamic_cache(kv_layers: Sequence[Optional[tuple[Any, Any]]]) -> Any:
-    """Build a fresh Hugging Face `DynamicCache` from per-layer `(k, v)` tensors."""
+def _get_output_cache(out: Any) -> Any:
+    """Return the live KV/hybrid cache across transformers 4.x (`past_key_values`) and 5.26+ (`cache`)."""
+    c = getattr(out, "past_key_values", None)
+    if c is None:
+        c = getattr(out, "cache", None)
+    return c
+
+
+def _extract_hybrid_state_from_cache(
+    past_key_values: Any,
+    *,
+    slice_start: int = 0,
+    compress_ratio: int = 4,
+) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+    """Extract recurrent (GDN), short-conv/PLE, and QSA compressed indexer states from hybrid caches."""
+    if past_key_values is None:
+        return None, None
+    rec: dict[str, Any] = {}
+    loc: dict[str, Any] = {}
+    # 1. Top-level list layout (e.g. `OlmicroDynamicCache`, `Qwen3_5DynamicCache`)
+    if hasattr(past_key_values, "recurrent_states") and isinstance(past_key_values.recurrent_states, Sequence):
+        for i, t in enumerate(past_key_values.recurrent_states):
+            if t is not None:
+                rec[f"rec_{i}"] = t.detach().clone()
+    for attr, prefix in (
+        ("conv_states_q", "conv_q_"),
+        ("conv_states_k", "conv_k_"),
+        ("conv_states_v", "conv_v_"),
+        ("conv_states", "conv_"),
+    ):
+        arr = getattr(past_key_values, attr, None)
+        if isinstance(arr, Sequence):
+            for i, t in enumerate(arr):
+                if t is not None:
+                    loc[f"{prefix}{i}"] = t.detach().clone()
+
+    # 2. Per-layer object layout (`transformers 5.26+` `DynamicCache(config=...)`, e.g. Qwen4 GDN+QSA+PLE)
+    if hasattr(past_key_values, "layers") and isinstance(past_key_values.layers, Sequence):
+        grp_start = slice_start // max(1, int(compress_ratio))
+        for i, layer in enumerate(past_key_values.layers):
+            l_rec = getattr(layer, "recurrent_states", None)
+            if isinstance(l_rec, dict):
+                for sidx, t in l_rec.items():
+                    if t is not None:
+                        rec[f"lin_rec_{i}_{sidx}"] = t.detach().clone()
+            l_conv = getattr(layer, "conv_states", None)
+            if isinstance(l_conv, dict):
+                for sidx, t in l_conv.items():
+                    if t is not None:
+                        loc[f"lin_conv_{i}_{sidx}"] = t.detach().clone()
+            l_comp = getattr(layer, "compressed_states", None)
+            if isinstance(l_comp, dict):
+                for cname, t in l_comp.items():
+                    if t is not None:
+                        sliced = t[..., grp_start:, :] if (grp_start > 0 and t.ndim >= 3) else t
+                        loc[f"comp_{i}_{cname}"] = sliced.detach().contiguous().clone()
+            l_tails = getattr(layer, "compression_tails", None)
+            if isinstance(l_tails, dict):
+                for cname, t in l_tails.items():
+                    if t is not None:
+                        loc[f"comp_tail_{i}_{cname}"] = t.detach().clone()
+    return (rec or None), (loc or None)
+
+
+def _build_dynamic_cache(
+    kv_layers: Sequence[Optional[tuple[Any, Any]]],
+    *,
+    recurrent_state: Optional[dict[str, Any]] = None,
+    local_state: Optional[dict[str, Any]] = None,
+    cache_cls: Any = None,
+    model_config: Any = None,
+    compose_mode: str = "naive_last",
+    total_tokens: int = 0,
+) -> Any:
+    """Build a fresh Hugging Face `DynamicCache` or hybrid cache (`OlmicroDynamicCache`, `Qwen4` GDN+QSA)."""
+    eff_cfg = getattr(model_config, "text_config", model_config) if model_config is not None else None
+    if cache_cls is not None and model_config is not None and hasattr(cache_cls, "__name__") and "Olmicro" in cache_cls.__name__:
+        cache = cache_cls(config=model_config)
+        for layer_idx, pair in enumerate(kv_layers):
+            if pair is not None and layer_idx < len(cache.key_cache):
+                cache.key_cache[layer_idx] = pair[0].clone()
+                cache.value_cache[layer_idx] = pair[1].clone()
+        if recurrent_state:
+            for k, v in recurrent_state.items():
+                if k.startswith("rec_"):
+                    idx = int(k[4:])
+                    if idx < len(cache.recurrent_states) and v is not None:
+                        cache.recurrent_states[idx] = v.clone()
+        zero_conv = str(compose_mode or "").strip().lower() == "naive_zero"
+        if local_state:
+            for k, v in local_state.items():
+                if v is None:
+                    continue
+                val = v.new_zeros(v.shape) if (zero_conv and hasattr(v, "new_zeros")) else v.clone()
+                if k.startswith("conv_q_"):
+                    idx = int(k[7:])
+                    if idx < len(cache.conv_states_q):
+                        cache.conv_states_q[idx] = val
+                elif k.startswith("conv_k_"):
+                    idx = int(k[7:])
+                    if idx < len(cache.conv_states_k):
+                        cache.conv_states_k[idx] = val
+                elif k.startswith("conv_v_"):
+                    idx = int(k[7:])
+                    if idx < len(cache.conv_states_v):
+                        cache.conv_states_v[idx] = val
+        # Guard OlmicroDynamicCache.has_previous_state() invariant:
+        # `has_previous_state()` returns `conv_states_q[last_linear_layer] is not None`.
+        # If recurrent_states were mounted (e.g. after strip_state or partial conv metadata)
+        # while conv_states are missing, synthesize zero conv buffers so OlmicroGatedDeltaNet
+        # never silently discards all 24 recurrent states (`initial_state=None`)!
+        has_any_rec = any(s is not None for s in getattr(cache, "recurrent_states", ()))
+        if has_any_rec and hasattr(cache, "has_previous_state") and not cache.has_previous_state():
+            torch = _import_torch()
+            ref_t = next((s for s in cache.recurrent_states if s is not None), None)
+            ref_kv = next((p[0] for p in kv_layers if p is not None), None)
+            dev = ref_t.device if ref_t is not None else (ref_kv.device if ref_kv is not None else "cpu")
+            conv_dtype = ref_kv.dtype if ref_kv is not None else torch.bfloat16
+            qk_dim = int(getattr(model_config, "linear_num_key_heads", 16)) * int(
+                getattr(model_config, "linear_key_head_dim", 128)
+            )
+            v_dim = int(getattr(model_config, "linear_num_value_heads", 16)) * int(
+                getattr(model_config, "linear_value_head_dim", 256)
+            )
+            conv_w = max(1, int(getattr(model_config, "linear_conv_kernel_dim", 4)) - 1)
+            layer_types = getattr(model_config, "layer_types", None) or []
+            for idx in range(len(cache.conv_states_q)):
+                is_lin = (idx < len(layer_types) and layer_types[idx] == "linear_attention") or (
+                    idx < len(cache.recurrent_states) and cache.recurrent_states[idx] is not None
+                )
+                if not is_lin:
+                    continue
+                if cache.conv_states_q[idx] is None:
+                    cache.conv_states_q[idx] = torch.zeros((1, qk_dim, conv_w), dtype=conv_dtype, device=dev)
+                if cache.conv_states_k[idx] is None:
+                    cache.conv_states_k[idx] = torch.zeros((1, qk_dim, conv_w), dtype=conv_dtype, device=dev)
+                if cache.conv_states_v[idx] is None:
+                    cache.conv_states_v[idx] = torch.zeros((1, v_dim, conv_w), dtype=conv_dtype, device=dev)
+        return cache
+
     transformers = _import_transformers()
     from transformers.cache_utils import DynamicCache  # type: ignore[import-not-found]
 
     del transformers
+    # Transformers 5.26+ hybrid DynamicCache(config=eff_cfg) — e.g. Qwen4 (30 GDN Linear + 10 QSA Compressed)
+    layer_types = getattr(eff_cfg, "layer_types", None) if eff_cfg is not None else None
+    is_hybrid_v5 = bool(
+        layer_types
+        and any(t in ("linear_attention", "indexed_attention", "compressed_sparse_attention") for t in layer_types)
+    )
+    if is_hybrid_v5:
+        torch = _import_torch()
+        cache = DynamicCache(config=eff_cfg)
+        zero_conv = str(compose_mode or "").strip().lower() == "naive_zero"
+        inferred_tokens = int(total_tokens)
+        if inferred_tokens <= 0:
+            for pair in kv_layers:
+                if pair is not None:
+                    inferred_tokens = int(pair[0].shape[-2])
+                    break
+        for layer_idx, layer in enumerate(cache.layers):
+            pair = kv_layers[layer_idx] if layer_idx < len(kv_layers) else None
+            if pair is not None:
+                k, v = pair
+                layer.keys = k.clone()
+                layer.values = v.clone()
+                layer.is_initialized = True
+                layer.dtype = k.dtype
+                layer.device = k.device
+            # QSA compressed indexer states (`DynamicCompressedLayer`)
+            if hasattr(layer, "compressed_states") and isinstance(layer.compressed_states, dict) and local_state:
+                comp_pref = f"comp_{layer_idx}_"
+                tail_pref = f"comp_tail_{layer_idx}_"
+                for k_name, t in local_state.items():
+                    if k_name.startswith(comp_pref) and t is not None:
+                        cname = k_name[len(comp_pref):]
+                        layer.compressed_states[cname] = t.clone()
+                        layer.device = t.device
+                    elif k_name.startswith(tail_pref) and t is not None:
+                        cname = k_name[len(tail_pref):]
+                        layer.compression_tails[cname] = t.clone()
+            # GDN / PLE linear states (`LinearAttentionLayer`)
+            if hasattr(layer, "recurrent_states") and isinstance(layer.recurrent_states, dict):
+                rec_pref = f"lin_rec_{layer_idx}_"
+                conv_pref = f"lin_conv_{layer_idx}_"
+                dev = None
+                if recurrent_state:
+                    for k_name, t in recurrent_state.items():
+                        if k_name.startswith(rec_pref) and t is not None:
+                            sidx = int(k_name[len(rec_pref):])
+                            layer.recurrent_states[sidx] = t.clone()
+                            layer.is_recurrent_states_initialized[sidx] = True
+                            layer.has_previous_state[sidx] = True
+                            dev = t.device
+                            layer.device = t.device
+                            layer.dtype = t.dtype
+                if local_state:
+                    for k_name, t in local_state.items():
+                        if k_name.startswith(conv_pref) and t is not None:
+                            sidx = int(k_name[len(conv_pref):])
+                            # Preserve PLE N-gram token history (`state_idx == 2`) even under `naive_zero`
+                            val = (
+                                t.new_zeros(t.shape)
+                                if (zero_conv and sidx == 0 and hasattr(t, "new_zeros"))
+                                else t.clone()
+                            )
+                            layer.conv_states[sidx] = val
+                            layer.is_conv_states_initialized[sidx] = True
+                            layer.conv_kernel_size[sidx] = int(val.shape[-1])
+                            layer.has_previous_state[sidx] = True
+                            dev = dev or val.device
+                            layer.device = val.device
+                            if layer.dtype is None:
+                                layer.dtype = val.dtype
+                if hasattr(layer, "cumulative_length_linear") and inferred_tokens > 0:
+                    layer.cumulative_length_linear = torch.tensor(
+                        inferred_tokens, dtype=torch.long, device=(dev or "cpu")
+                    )
+        return cache
+
     cache = DynamicCache()
     for layer_idx, pair in enumerate(kv_layers):
         if pair is None:
@@ -253,6 +557,8 @@ class TransformersKVAdapter:
         self._bricks: dict[str, BrickKVPayload] = {}
         self._brick_meta: dict[str, dict[str, Any]] = {}
         self._views: dict[str, _MountedView] = {}
+        self._sink_cache: dict[str, BrickKVPayload] = {}
+        self._cache_cls: Any = None
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
         self._last_compose_ms: float = 0.0
 
@@ -319,11 +625,38 @@ class TransformersKVAdapter:
                     trust_remote_code=self.trust_remote_code,
                 )
             if self._model is None:
-                self._model = transformers.AutoModelForCausalLM.from_pretrained(
+                cfg_obj = transformers.AutoConfig.from_pretrained(
                     self.model_name_or_path,
-                    torch_dtype=dt,
                     trust_remote_code=self.trust_remote_code,
-                ).to(dev)
+                )
+                has_quant = getattr(cfg_obj, "quantization_config", None) is not None
+                archs = getattr(cfg_obj, "architectures", None) or []
+                loader_cls = transformers.AutoModelForCausalLM
+                # Support multimodal/conditional-gen text-capable models (e.g. Qwen4MoeForConditionalGeneration)
+                if archs and hasattr(transformers, archs[0]) and "ForConditionalGeneration" in archs[0]:
+                    loader_cls = getattr(transformers, archs[0])
+                load_kwargs: dict[str, Any] = {
+                    "trust_remote_code": self.trust_remote_code,
+                }
+                if has_quant and dev.type == "cuda":
+                    # Stream quantized FP8/4-bit shards directly to target GPU (zero host-RAM CPU copy spike!)
+                    load_kwargs["device_map"] = {"": dev}
+                    _ensure_offline_finegrained_fp8_fallback()
+                else:
+                    load_kwargs["dtype"] = dt
+                # Transformers 5.x auto-fetches remote hub kernels (`kernels-community/*`) unless
+                # `use_kernels=False` is passed; disable hub kernel fetches for deterministic offline PyTorch.
+                if hasattr(loader_cls, "set_use_kernels") or hasattr(transformers.PreTrainedModel, "set_use_kernels"):
+                    load_kwargs["use_kernels"] = False
+                try:
+                    self._model = loader_cls.from_pretrained(self.model_name_or_path, **load_kwargs)
+                except TypeError:
+                    load_kwargs.pop("use_kernels", None)
+                    if "dtype" in load_kwargs:
+                        load_kwargs["torch_dtype"] = load_kwargs.pop("dtype")
+                    self._model = loader_cls.from_pretrained(self.model_name_or_path, **load_kwargs)
+                if "device_map" not in load_kwargs:
+                    self._model = self._model.to(dev)
             self._init_loaded_model()
 
     @property
@@ -529,6 +862,43 @@ class TransformersKVAdapter:
             ids = ids[0]
         return [int(x) for x in ids]
 
+    def _chat_frame_parts(self, system_prompt: str = "") -> Optional[tuple[str, str]]:
+        """Derive exact `(open_user_prefix, close_user_open_assistant_suffix)` from the model's native chat template.
+
+        Mirrors Helios `render_kvlink_chat_tail` sentinel probing: uses `tokenizer.chat_template`
+        when present, falls back to canonical ChatML (`<|im_start|>...<|im_end|>`) for Qwen4/Qwen3.5
+        checkpoints whose `tokenizer_config.json` omits the jinja template, and returns `None` on
+        raw base models (e.g. Olmicro-base) so plain-text framing works seamlessly there too.
+        """
+        if hasattr(self._tokenizer, "apply_chat_template") and getattr(self._tokenizer, "chat_template", None):
+            sentinel = "__KVLINK_CHAT_SENTINEL_7F3A__"
+            msgs: list[dict[str, str]] = []
+            if system_prompt:
+                msgs.append({"role": "system", "content": system_prompt})
+            msgs.append({"role": "user", "content": sentinel})
+            try:
+                rendered = self._tokenizer.apply_chat_template(
+                    msgs,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+            except Exception:
+                rendered = None
+            if isinstance(rendered, str):
+                idx = rendered.find(sentinel)
+                if idx >= 0:
+                    return rendered[:idx], rendered[idx + len(sentinel):]
+        # Canonical ChatML fallback when tokenizer defines `<|im_start|>` & `<|im_end|>` (e.g. Qwen4-FP8)
+        ac = self.arch_capabilities
+        if ac.chat_format == "chatml" and hasattr(self._tokenizer, "get_vocab"):
+            vocab = self._tokenizer.get_vocab()
+            if "<|im_start|>" in vocab and "<|im_end|>" in vocab:
+                sys_part = f"<|im_start|>system\n{system_prompt}<|im_end|>\n" if system_prompt else ""
+                open_prefix = f"{sys_part}<|im_start|>user\n"
+                close_suffix = "<|im_end|>\n<|im_start|>assistant\n"
+                return open_prefix, close_suffix
+        return None
+
     def _resolve_brick_key(self, brick_id: str) -> Optional[str]:
         if brick_id in self._bricks:
             return brick_id
@@ -568,16 +938,42 @@ class TransformersKVAdapter:
                 return meta
 
             # Encode primer + body cleanly so primer slice boundary matches Slot 0 verbatim (Law #10).
+            # When the model provides a chat_template (Llama-3-Instruct, Qwen-Instruct, Inkling TMLv0),
+            # frame Slot 0 / primer inside the exact open-user header so Instruct models stop cleanly on EOS.
+            chat_frame = self._chat_frame_parts(system_prompt)
             prefix_ids: list[int] = []
             if primer_text:
-                full_primer = f"{system_prompt}\n{primer_text}" if system_prompt else primer_text
-                prefix_ids = self._encode_ids(full_primer, add_special_tokens=True)
+                if chat_frame is not None:
+                    full_primer = f"{chat_frame[0]}{primer_text}"
+                    prefix_ids = self._encode_ids(full_primer, add_special_tokens=False)
+                else:
+                    full_primer = f"{system_prompt}\n{primer_text}" if system_prompt else primer_text
+                    prefix_ids = self._encode_ids(full_primer, add_special_tokens=True)
+            elif chat_frame is not None:
+                prefix_ids = self._encode_ids(chat_frame[0], add_special_tokens=False)
             elif system_prompt:
                 prefix_ids = self._encode_ids(system_prompt + "\n", add_special_tokens=True)
 
             body_ids = self._encode_ids(body_text, add_special_tokens=(len(prefix_ids) == 0))
             if not body_ids:
                 body_ids = self._encode_ids("\n", add_special_tokens=False) or [0]
+
+            # Align primer and body to QSA compression group size (`kpool=4`) when model uses
+            # compressed sparse attention (e.g. Qwen4) so every brick slices cleanly on group bounds!
+            eff_cfg = getattr(getattr(self._model, "config", None), "text_config", getattr(self._model, "config", None))
+            kpool = int(getattr(eff_cfg, "indexer_compress_ratio", 1) or 1)
+            if kpool > 1:
+                pad_tok_list = self._encode_ids(" ", add_special_tokens=False) or [0]
+                pad_tok = int(pad_tok_list[0])
+                if primer_text and prefix_ids and (len(prefix_ids) % kpool != 0):
+                    prefix_ids = prefix_ids + [pad_tok] * (kpool - (len(prefix_ids) % kpool))
+                if primer_text:
+                    if len(body_ids) % kpool != 0:
+                        body_ids = body_ids + [pad_tok] * (kpool - (len(body_ids) % kpool))
+                else:
+                    total_pre = len(prefix_ids) + len(body_ids)
+                    if total_pre % kpool != 0:
+                        body_ids = body_ids + [pad_tok] * (kpool - (total_pre % kpool))
 
             if primer_text:
                 full_ids = prefix_ids + body_ids
@@ -601,7 +997,15 @@ class TransformersKVAdapter:
                 )
             extract_ms = (time.perf_counter() - t_fwd0) * 1000.0
 
-            raw_pairs = _extract_kv_pairs_from_cache(out.past_key_values)
+            out_cache = _get_output_cache(out)
+            if out_cache is not None and self._cache_cls is None:
+                self._cache_cls = type(out_cache)
+            raw_pairs = _extract_kv_pairs_from_cache(out_cache)
+            rec_state, loc_state = _extract_hybrid_state_from_cache(
+                out_cache,
+                slice_start=slice_start,
+                compress_ratio=kpool,
+            )
             sliced_pairs: list[Optional[tuple[Any, Any]]] = []
             for pair in raw_pairs:
                 if pair is None:
@@ -618,6 +1022,8 @@ class TransformersKVAdapter:
                 token_ids=stored_ids,
                 orig_pos_offset=orig_pos_offset,
                 kv_layers=sliced_pairs,
+                recurrent_state=rec_state,
+                local_state=loc_state,
                 primer_tokens=len(prefix_ids) if primer_text else 0,
                 tier="vram",
                 state_stripped=False,
@@ -852,6 +1258,51 @@ class TransformersKVAdapter:
             "brick_spans": telemetry.get("brick_spans", []),
         }
 
+    def _get_or_build_bos_sink_brick(self, system_prompt: str = "") -> BrickKVPayload:
+        """Build/cache a tiny `pos=0` BOS + open-user-header attention-sink brick.
+
+        Prevents attention-sink collapse whenever a caller (e.g. Studio single-file Law #7)
+        mounts a primer-sliced brick (`orig_pos_offset > 0`) at Slot 0 without a `T0` root brick.
+        """
+        key = sha12(system_prompt or "__default_sink__")
+        cached = self._sink_cache.get(key)
+        if cached is not None:
+            return cached
+        torch = _import_torch()
+        chat_frame = self._chat_frame_parts(system_prompt)
+        if chat_frame is not None:
+            sink_ids = self._encode_ids(chat_frame[0], add_special_tokens=False)
+        else:
+            sink_text = f"{system_prompt}\n" if system_prompt else "\n"
+            sink_ids = self._encode_ids(sink_text, add_special_tokens=True)
+        if not sink_ids:
+            bos = getattr(self._tokenizer, "bos_token_id", None)
+            sink_ids = [int(bos)] if isinstance(bos, int) else [0]
+        inp = torch.tensor([sink_ids], dtype=torch.long, device=self._device)
+        pos = torch.arange(len(sink_ids), dtype=torch.long, device=self._device).unsqueeze(0)
+        with torch.no_grad():
+            out = self._model(input_ids=inp, position_ids=pos, use_cache=True)
+        sink_cache = _get_output_cache(out)
+        pairs = [
+            (p[0].detach().contiguous(), p[1].detach().contiguous()) if p is not None else None
+            for p in _extract_kv_pairs_from_cache(sink_cache)
+        ]
+        eff_cfg_s = getattr(getattr(self._model, "config", None), "text_config", getattr(self._model, "config", None))
+        kpool_s = int(getattr(eff_cfg_s, "indexer_compress_ratio", 1) or 1)
+        rec_state, loc_state = _extract_hybrid_state_from_cache(sink_cache, slice_start=0, compress_ratio=kpool_s)
+        sink = BrickKVPayload(
+            brick_id=f"__bos_sink_{key}",
+            token_ids=list(sink_ids),
+            orig_pos_offset=0,
+            kv_layers=pairs,
+            recurrent_state=rec_state,
+            local_state=loc_state,
+            primer_tokens=0,
+            tier="vram",
+        )
+        self._sink_cache[key] = sink
+        return sink
+
     def _assemble_live_cache(
         self,
         *,
@@ -890,14 +1341,30 @@ class TransformersKVAdapter:
                 raise RuntimeError(f"Brick {key!r} is offloaded in {p.tier!r}; reload before querying")
             payloads.append(p)
 
-        composed_kv, _, _, telemetry = self._arch.compose_bricks(
+        # Attention-sink guard: if Slot 0 is a primer-sliced brick (`orig_pos_offset > 0`),
+        # prepend the model's exact `pos=0` BOS + open-user header so RoPE attention never collapses!
+        if payloads and payloads[0].orig_pos_offset > 0 and (
+            self._arch.capabilities().needs_key_rotation or self._chat_frame_parts("") is not None
+        ):
+            sys_p = str(payloads[0].meta.get("system_prompt") or "")
+            payloads = [self._get_or_build_bos_sink_brick(sys_p), *payloads]
+
+        composed_kv, composed_rec, composed_loc, telemetry = self._arch.compose_bricks(
             payloads,
             compose_mode=eff_mode,
             gamma=eff_gamma,
             apply_positional_relocation=eff_reloc,
             device=self._device,
         )
-        cache = _build_dynamic_cache(composed_kv)
+        cache = _build_dynamic_cache(
+            composed_kv,
+            recurrent_state=composed_rec,
+            local_state=composed_loc,
+            cache_cls=self._cache_cls,
+            model_config=getattr(self._model, "config", None),
+            compose_mode=eff_mode,
+            total_tokens=int(telemetry.get("total_tokens", 0)),
+        )
         compose_ms = (time.perf_counter() - t0) * 1000.0
         return cache, int(telemetry.get("total_tokens", 0)), compose_ms, telemetry
 
@@ -905,6 +1372,21 @@ class TransformersKVAdapter:
         """Encode query tail messages cleanly without re-emitting mounted bricks."""
         if not messages:
             return self._encode_ids("\n", add_special_tokens=False)
+        chat_frame = self._chat_frame_parts("")
+        if tail_only and chat_frame is not None:
+            non_sys = [m for m in messages if str(m.get("role") or "user") != "system"]
+            if non_sys:
+                # Flatten any multi-turn tail cleanly into the open user frame + native assistant suffix
+                parts = []
+                for m in non_sys:
+                    role = str(m.get("role") or "user")
+                    txt = str(m.get("content") or "")
+                    if role == "user":
+                        parts.append(txt)
+                    else:
+                        parts.append(f"\n[{role}] {txt}")
+                user_text = "\n".join(parts)
+                return self._encode_ids(f"{user_text}{chat_frame[1]}", add_special_tokens=False)
         if not tail_only and hasattr(self._tokenizer, "apply_chat_template") and getattr(self._tokenizer, "chat_template", None):
             try:
                 ids = self._tokenizer.apply_chat_template(
@@ -972,7 +1454,8 @@ class TransformersKVAdapter:
             }
             if cache is not None:
                 kwargs["past_key_values"] = cache
-                kwargs["cache_position"] = pos[0]
+                if not (self._cache_cls is not None and "Olmicro" in self._cache_cls.__name__):
+                    kwargs["cache_position"] = pos[0]
             with torch.no_grad():
                 out = self._model(**kwargs)
             fwd_ms = (time.perf_counter() - t_fwd) * 1000.0
@@ -1030,16 +1513,17 @@ class TransformersKVAdapter:
                 tail_ids = [0]
 
             eos_ids: set[int] = set()
-            raw_eos = getattr(self._tokenizer, "eos_token_id", None)
-            if isinstance(raw_eos, int):
-                eos_ids.add(raw_eos)
-            elif isinstance(raw_eos, (list, tuple, set)):
-                eos_ids.update(int(x) for x in raw_eos if x is not None)
-            cfg_eos = getattr(getattr(self._model, "config", None), "eos_token_id", None)
-            if isinstance(cfg_eos, int):
-                eos_ids.add(cfg_eos)
-            elif isinstance(cfg_eos, (list, tuple, set)):
-                eos_ids.update(int(x) for x in cfg_eos if x is not None)
+            eff_cfg_gen = getattr(getattr(self._model, "config", None), "text_config", getattr(self._model, "config", None))
+            for raw_eos in (
+                getattr(self._tokenizer, "eos_token_id", None),
+                getattr(getattr(self._model, "config", None), "eos_token_id", None),
+                getattr(eff_cfg_gen, "eos_token_id", None),
+                getattr(getattr(self._model, "generation_config", None), "eos_token_id", None),
+            ):
+                if isinstance(raw_eos, int):
+                    eos_ids.add(raw_eos)
+                elif isinstance(raw_eos, (list, tuple, set)):
+                    eos_ids.update(int(x) for x in raw_eos if x is not None)
 
             n_tail = len(tail_ids)
             inp = torch.tensor([tail_ids], dtype=torch.long, device=self._device)
@@ -1053,12 +1537,16 @@ class TransformersKVAdapter:
             }
             if cache is not None:
                 kwargs["past_key_values"] = cache
-                kwargs["cache_position"] = pos[0]
+                if not (self._cache_cls is not None and "Olmicro" in self._cache_cls.__name__):
+                    kwargs["cache_position"] = pos[0]
 
             with torch.no_grad():
                 out = self._model(**kwargs)
-            live_cache = out.past_key_values
+            live_cache = _get_output_cache(out)
             cur_len = n_linked + n_tail
+            max_pos = getattr(eff_cfg_gen, "max_position_embeddings", None)
+            if isinstance(max_pos, int) and max_pos > cur_len:
+                eff_max = min(eff_max, max_pos - cur_len)
 
             first_t = time.perf_counter()
             ttft_ms = (first_t - t0) * 1000.0
@@ -1106,16 +1594,18 @@ class TransformersKVAdapter:
                 step_inp = torch.tensor([[nxt]], dtype=torch.long, device=self._device)
                 step_pos = torch.tensor([[cur_len]], dtype=torch.long, device=self._device)
                 attn_mask = torch.ones((1, cur_len + 1), dtype=torch.long, device=self._device)
+                step_kwargs: dict[str, Any] = {
+                    "input_ids": step_inp,
+                    "position_ids": step_pos,
+                    "attention_mask": attn_mask,
+                    "past_key_values": live_cache,
+                    "use_cache": True,
+                }
+                if not (self._cache_cls is not None and "Olmicro" in self._cache_cls.__name__):
+                    step_kwargs["cache_position"] = step_pos[0]
                 with torch.no_grad():
-                    out = self._model(
-                        input_ids=step_inp,
-                        position_ids=step_pos,
-                        cache_position=step_pos[0],
-                        attention_mask=attn_mask,
-                        past_key_values=live_cache,
-                        use_cache=True,
-                    )
-                live_cache = out.past_key_values
+                    out = self._model(**step_kwargs)
+                live_cache = _get_output_cache(out)
                 next_logits = out.logits[:, -1, :]
                 cur_len += 1
 

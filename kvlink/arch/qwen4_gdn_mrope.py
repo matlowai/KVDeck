@@ -65,3 +65,85 @@ class Qwen4GDNMRoPEAdapter(KVArchAdapter):
             rotary_dim=QWEN4_ROTARY_DIM,
             rope_theta=QWEN4_ROPE_THETA,
         )
+
+    def compose_local_state(
+        self,
+        bricks: Any,
+        *,
+        total_tokens: int = 0,
+        mounted_positions: Any = None,
+        apply_relocation: bool = True,
+        device: Any = None,
+    ) -> Any:
+        """Relocate and concatenate QSA compressed indexer keys (`comp_{L}_indexer`) + preserve tail conv/PLE."""
+        del total_tokens
+        if not bricks:
+            return None
+        try:
+            import torch  # type: ignore[import-not-found]
+        except ImportError:
+            return super().compose_local_state(
+                bricks, mounted_positions=mounted_positions, apply_relocation=apply_relocation, device=device
+            )
+
+        if mounted_positions is None:
+            mounted_positions = []
+            cur = 0
+            for b in bricks:
+                mounted_positions.append(cur)
+                cur += int(getattr(b, "n_tokens", 0))
+
+        out: dict[str, Any] = {}
+        # 1. Copy non-compressed local states (GDN/PLE conv_states, compression_tails) from last present brick.
+        for b in reversed(bricks):
+            if b.local_state:
+                for k, v in b.local_state.items():
+                    if not k.startswith("comp_") or k.startswith("comp_tail_"):
+                        if device is not None and hasattr(v, "to"):
+                            out[k] = v.to(device=device, non_blocking=True)
+                        else:
+                            out[k] = v.clone() if hasattr(v, "clone") else v
+                break
+
+        # 2. Concatenate & MRoPE-shift QSA compressed indexer keys (`comp_{L}_{name}`) across all bricks!
+        comp_keys: set[str] = set()
+        for b in bricks:
+            if b.local_state:
+                for k in b.local_state:
+                    if k.startswith("comp_") and not k.startswith("comp_tail_"):
+                        comp_keys.add(k)
+
+        for ck in sorted(comp_keys):
+            parts = []
+            for idx, b in enumerate(bricks):
+                if not b.local_state or ck not in b.local_state:
+                    continue
+                t = b.local_state[ck]
+                if t is None:
+                    continue
+                if device is not None and hasattr(t, "to"):
+                    t = t.to(device=device, non_blocking=True)
+                delta = int(mounted_positions[idx]) - int(b.orig_pos_offset)
+                if apply_relocation and delta != 0 and t.ndim >= 3 and t.shape[-1] >= QWEN4_ROTARY_DIM:
+                    # Handle both 3D `[B, n_groups, D]` and 4D `[B, H, n_groups, D]` QSA indexer tensors.
+                    if t.ndim == 3:
+                        t_rot = apply_neox_rope_delta(
+                            t.unsqueeze(1),
+                            delta,
+                            rotary_dim=QWEN4_ROTARY_DIM,
+                            rope_theta=QWEN4_ROPE_THETA,
+                        ).squeeze(1)
+                    else:
+                        t_rot = apply_neox_rope_delta(
+                            t,
+                            delta,
+                            rotary_dim=QWEN4_ROTARY_DIM,
+                            rope_theta=QWEN4_ROPE_THETA,
+                        )
+                    parts.append(t_rot)
+                else:
+                    parts.append(t.clone())
+            if parts:
+                out[ck] = torch.cat(parts, dim=-2)
+
+        return out or None

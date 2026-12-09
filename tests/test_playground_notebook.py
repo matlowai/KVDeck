@@ -14,6 +14,8 @@ except Exception:
     HAS_TORCH_HF = False
 
 NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_midbus_yoink_playground.ipynb"
+REMIX_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_parallel_rule_classifier_remix.ipynb"
+LLAMA_FAIL_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "why_naive_kv_breaks_llama_vs_kvlink.ipynb"
 
 
 class _TinyTok:
@@ -94,6 +96,56 @@ class TestMidBusYoinkNotebook(unittest.TestCase):
         self.assertEqual(ns["act4"]["mounted_order"], ["t0", "join_table.py", "config.py", "kvb_format.py"])
         self.assertEqual(ns["pg"]._order, ["t0", "kvb_format.py", "config.py", "join_table.py"])
         self.assertGreater(ns["ut"]["max_logit_abs_diff"], 1e-4)
+
+    def test_all_three_notebooks_schema_and_zero_host_path_leaks(self) -> None:
+        for nb_file, min_cells in (
+            (NB_PATH, 6),
+            (REMIX_NB_PATH, 4),
+            (LLAMA_FAIL_NB_PATH, 7),
+        ):
+            self.assertTrue(nb_file.exists(), f"Missing notebook: {nb_file}")
+            raw = nb_file.read_text(encoding="utf-8")
+            self.assertNotIn("/mnt/", raw, f"Host /mnt/ path leaked in {nb_file.name}")
+            self.assertNotIn("/home/", raw, f"Host /home/ path leaked in {nb_file.name}")
+            nb = json.loads(raw)
+            self.assertEqual(nb["nbformat"], 4)
+            code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
+            self.assertGreaterEqual(len(code_cells), min_cells)
+            for idx, cell in enumerate(code_cells):
+                compile("".join(cell["source"]), f"{nb_file.name}#cell_{idx+1}", "exec")
+
+    @unittest.skipUnless(HAS_TORCH_HF, "torch + transformers not installed")
+    def test_execute_parallel_rule_remix_notebook_end_to_end(self) -> None:
+        from kvlink.backends.hf_transformers import TransformersKVAdapter
+
+        torch.manual_seed(11)
+        cfg = LlamaConfig(
+            vocab_size=512,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            max_position_embeddings=2048,
+            rope_theta=10000.0,
+        )
+        model = LlamaForCausalLM(cfg).eval()
+        adapter = TransformersKVAdapter(
+            model_name_or_path="tiny-remix-ci",
+            model=model,
+            tokenizer=_TinyTok(512),
+            is_thinking_model=False,
+        )
+        nb = json.loads(REMIX_NB_PATH.read_text(encoding="utf-8"))
+        ns: dict = {"PRELOADED_ADAPTER": adapter}
+        for idx, cell in enumerate(nb["cells"]):
+            if cell.get("cell_type") != "code":
+                continue
+            src = "".join(cell["source"]).replace("max_new_tokens=36", "max_new_tokens=3")
+            exec(compile(src, f"remix_cell_{idx}", "exec"), ns, ns)
+        self.assertEqual(len(ns["remix_results"]), 6)
+        self.assertEqual(len(ns["normal_results"]), 6)
+        self.assertGreater(sum(r["linked_tok"] for r in ns["remix_results"]), 0)
 
 
 if __name__ == "__main__":

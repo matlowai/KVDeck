@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from .base import ArchCapabilities, KVArchAdapter, config_get
+from .gemma4_hybrid import Gemma4HybridAdapter
 from .nope_gdn import OlmicroNoPEGDNAdapter
 from .qwen35_gdn_imrope import Qwen35GDNIMRoPEAdapter
 from .qwen4_gdn_mrope import Qwen4GDNMRoPEAdapter
@@ -13,6 +14,7 @@ from .rope_standard import StandardRoPEAdapter
 AdapterFactory = Callable[[], KVArchAdapter]
 
 _REGISTRY: dict[str, AdapterFactory] = {
+    "gemma4_hybrid_prop_rope": Gemma4HybridAdapter,
     "qwen4_gdn_mrope": Qwen4GDNMRoPEAdapter,
     "qwen35_gdn_imrope": Qwen35GDNIMRoPEAdapter,
     "inkling2_local_relpos": Inkling2RelPosLocalAdapter,
@@ -62,6 +64,8 @@ def resolve_arch_adapter(
 
     if "inkling" in arch_blob or "tml-d24" in arch_blob or "tml_d24" in arch_blob:
         chosen = Inkling2RelPosLocalAdapter()
+    elif "gemma4" in arch_blob or "gemma-4" in arch_blob or "gemma_4" in arch_blob:
+        chosen = Gemma4HybridAdapter()
     elif "olmicro" in arch_blob:
         chosen = OlmicroNoPEGDNAdapter()
     elif "qwen4" in arch_blob or "warmind" in arch_blob:

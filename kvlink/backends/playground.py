@@ -287,10 +287,14 @@ class KVPlayground:
             "\n\n[LIVE MEMORY TABLE]\n"
             f"MOUNTED_IN_VRAM: {', '.join(self._order) if self._order else '(none)'}\n"
             f"OFFLOADED_IN_RAM_NOT_MOUNTED: {', '.join(sorted(self._ram_warm)) if self._ram_warm else '(none)'}\n"
-            f"\nQuestion: {question}\nAnswer:"
+            f"\nQuestion: {question}"
         )
+        # Use native chat-template assistant suffix when available (clean EOS stop on Instruct models),
+        # or plain `\nAnswer:` on base models without a chat template.
+        chat_frame = self.adapter._chat_frame_parts("")
+        tail_prompt = f"{live_table}{chat_frame[1]}" if chat_frame is not None else f"{live_table}\nAnswer:"
         res = self.adapter.generate_text(
-            live_table,
+            tail_prompt,
             brick_ids=self.active_engine_ids,
             max_new_tokens=max_new_tokens,
             temperature=temperature,

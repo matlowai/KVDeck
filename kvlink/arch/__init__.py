@@ -8,6 +8,12 @@ from .base import (
     StateStrategy,
     compose_recurrent_tensors,
 )
+from .gemma4_hybrid import (
+    GEMMA4_PAGE_TOKENS,
+    Gemma4HybridAdapter,
+    apply_proportional_rope_delta,
+    build_proportional_inv_freq,
+)
 from .nope_gdn import OlmicroNoPEGDNAdapter
 from .qwen35_gdn_imrope import Qwen35GDNIMRoPEAdapter
 from .qwen4_gdn_mrope import Qwen4GDNMRoPEAdapter
@@ -30,6 +36,8 @@ from .rope_standard import StandardRoPEAdapter, apply_neox_rope_delta, compute_n
 __all__ = [
     "ArchCapabilities",
     "BrickKVPayload",
+    "GEMMA4_PAGE_TOKENS",
+    "Gemma4HybridAdapter",
     "INKLING2_PAGE_TOKENS",
     "INKLING2_RING_TOKENS",
     "INKLING2_WINDOW_TOKENS",
@@ -43,6 +51,8 @@ __all__ = [
     "StandardRoPEAdapter",
     "StateStrategy",
     "apply_neox_rope_delta",
+    "apply_proportional_rope_delta",
+    "build_proportional_inv_freq",
     "compose_recurrent_tensors",
     "compute_neox_inv_freq",
     "expand_inkling2_logical_visits",

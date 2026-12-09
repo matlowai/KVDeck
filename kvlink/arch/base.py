@@ -20,7 +20,8 @@ class PositionalStrategy(str, Enum):
 
     NOPE = "nope"  # Zero positional encoding (e.g. Olmicro 2.7B) -> 0 rotation
     RELATIVE_BIAS = "relative_bias"  # Learned relative-position bias (e.g. Inkling 2 Mini) -> 0 K rotation
-    ROPE_NEOX = "rope_neox"  # Standard split-half NeoX RoPE (Llama, Qwen2/2.5/3, Gemma, Mistral)
+    ROPE_NEOX = "rope_neox"  # Standard split-half NeoX RoPE (Llama, Qwen2/2.5/3, Mistral)
+    ROPE_PROPORTIONAL = "rope_proportional"  # Gemma 4 D/2-stride proportional RoPE (x[p] <-> x[p + D/2], zero-padded inv_freq)
     MROPE = "mrope"  # Multi-axis RoPE (Qwen4-35B-A3B; reduces to NeoX on text tokens)
     IMROPE = "imrope"  # Interleaved MRoPE (Qwen3.8-27B / qwen35; reduces to NeoX on text tokens)
 
@@ -303,7 +304,14 @@ class KVArchAdapter(ABC):
                 ))
 
         composed_rec = self.compose_recurrent_state(bricks, mode=eff_mode, gamma=gamma)
-        composed_local = self.compose_local_state(bricks, total_tokens=cursor)
+        mounted_positions = [int(s["mounted_start"]) for s in brick_spans]
+        composed_local = self.compose_local_state(
+            bricks,
+            total_tokens=cursor,
+            mounted_positions=mounted_positions,
+            apply_relocation=apply_positional_relocation,
+            device=device,
+        )
         telemetry = {
             "arch_id": caps.arch_id,
             "positional_strategy": caps.positional_strategy.value,
@@ -332,13 +340,24 @@ class KVArchAdapter(ABC):
         self,
         bricks: Sequence[BrickKVPayload],
         *,
-        total_tokens: int,
+        total_tokens: int = 0,
+        mounted_positions: Optional[Sequence[int]] = None,
+        apply_relocation: bool = True,
+        device: Any = None,
     ) -> Optional[dict[str, Any]]:
-        """Compose optional local sliding-window / short-conv states (overridden by Inkling 2)."""
-        del total_tokens
+        """Compose optional local sliding-window / short-conv / QSA indexer states."""
+        del total_tokens, mounted_positions, apply_relocation
         for b in reversed(bricks):
             if b.local_state:
-                return dict(b.local_state)
+                out: dict[str, Any] = {}
+                for k, v in b.local_state.items():
+                    if device is not None and hasattr(v, "to"):
+                        out[k] = v.to(device=device, non_blocking=True)
+                    elif hasattr(v, "clone"):
+                        out[k] = v.clone()
+                    else:
+                        out[k] = v
+                return out
         return None
 
     def strip_nonfinal_state_allowed(self, tokens_before_query: int) -> bool:

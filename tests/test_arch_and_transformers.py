@@ -16,6 +16,7 @@ from kvlink.arch import (
     INKLING2_RING_TOKENS,
     INKLING2_WINDOW_TOKENS,
     BrickKVPayload,
+    Gemma4HybridAdapter,
     Inkling2RelPosLocalAdapter,
     KVArchAdapter,
     OlmicroNoPEGDNAdapter,
@@ -24,6 +25,8 @@ from kvlink.arch import (
     Qwen4GDNMRoPEAdapter,
     StandardRoPEAdapter,
     StateStrategy,
+    apply_proportional_rope_delta,
+    build_proportional_inv_freq,
     expand_inkling2_logical_visits,
     get_arch_adapter,
     list_arch_adapters,
@@ -88,10 +91,19 @@ class TestArchRegistryStdlib(unittest.TestCase):
             "qwen4_gdn_mrope",
             "qwen35_gdn_imrope",
             "inkling2_local_relpos",
+            "gemma4_hybrid_prop_rope",
             "olmicro_nope_gdn",
             "rope_standard",
         ):
             self.assertIn(aid, all_caps)
+
+        g4 = resolve_arch_adapter(model_id="google/gemma-4-E4B-it")
+        self.assertIsInstance(g4, Gemma4HybridAdapter)
+        self.assertTrue(g4.capabilities().needs_key_rotation)
+        self.assertEqual(g4.capabilities().positional_strategy, PositionalStrategy.ROPE_PROPORTIONAL)
+        self.assertEqual(g4.capabilities().state_strategy, StateStrategy.NONE)
+        self.assertEqual(g4.capabilities().num_recurrent_layers, 0)
+        self.assertEqual(g4.capabilities().page_tokens, 128)
 
         ink = resolve_arch_adapter(model_id="thinkingmachines/Inkling-2-Mini")
         self.assertIsInstance(ink, Inkling2RelPosLocalAdapter)
@@ -326,6 +338,159 @@ class TestTransformersBackendAndExactMath(unittest.TestCase):
                 self.assertIn("kv_arena_mib", srv.kernel.adapter.vram_map())
             finally:
                 srv.server_close()
+
+    def test_olmicro_dynamic_cache_has_previous_state_guard_and_modes(self) -> None:
+        """Verify OlmicroDynamicCache preserves has_previous_state()==True even when conv_states are stripped."""
+        from types import SimpleNamespace
+        from kvlink.backends.hf_transformers import _build_dynamic_cache
+
+        class _FakeOlmicroDynamicCache:
+            def __init__(self, config) -> None:
+                n = config.num_hidden_layers
+                self.key_cache = [None] * n
+                self.value_cache = [None] * n
+                self.recurrent_states = [None] * n
+                self.conv_states_q = [None] * n
+                self.conv_states_k = [None] * n
+                self.conv_states_v = [None] * n
+                self.last_linear_layer = 2
+
+            def has_previous_state(self) -> bool:
+                return self.conv_states_q[self.last_linear_layer] is not None
+
+        cfg = SimpleNamespace(
+            num_hidden_layers=4,
+            layer_types=["linear_attention", "linear_attention", "linear_attention", "full_attention"],
+            linear_num_key_heads=2,
+            linear_key_head_dim=4,
+            linear_num_value_heads=2,
+            linear_value_head_dim=8,
+            linear_conv_kernel_dim=4,
+        )
+        kv_layers = [None, None, None, (torch.zeros(1, 2, 5, 4), torch.zeros(1, 2, 5, 4))]
+        rec = {
+            "rec_0": torch.ones(1, 2, 4, 8),
+            "rec_1": torch.ones(1, 2, 4, 8),
+            "rec_2": torch.ones(1, 2, 4, 8),
+        }
+
+        # Case 1: local_state is None (e.g. strip_state=True) — guard must synthesize zero conv buffers!
+        c_stripped = _build_dynamic_cache(
+            kv_layers,
+            recurrent_state=rec,
+            local_state=None,
+            cache_cls=_FakeOlmicroDynamicCache,
+            model_config=cfg,
+            compose_mode="naive_last",
+        )
+        self.assertTrue(c_stripped.has_previous_state())
+        self.assertEqual(tuple(c_stripped.conv_states_q[2].shape), (1, 8, 3))
+        self.assertEqual(tuple(c_stripped.conv_states_v[2].shape), (1, 16, 3))
+        self.assertEqual(float(c_stripped.conv_states_q[2].abs().sum().item()), 0.0)
+        self.assertEqual(float(c_stripped.recurrent_states[2].sum().item()), 64.0)
+
+        # Case 2: naive_zero mode zeroes explicit conv_states while keeping has_previous_state()==True
+        loc = {
+            "conv_q_2": torch.full((1, 8, 3), 5.0),
+            "conv_k_2": torch.full((1, 8, 3), 5.0),
+            "conv_v_2": torch.full((1, 16, 3), 5.0),
+        }
+        c_zero = _build_dynamic_cache(
+            kv_layers,
+            recurrent_state={k: torch.zeros_like(v) for k, v in rec.items()},
+            local_state=loc,
+            cache_cls=_FakeOlmicroDynamicCache,
+            model_config=cfg,
+            compose_mode="naive_zero",
+        )
+        self.assertTrue(c_zero.has_previous_state())
+        self.assertEqual(float(c_zero.conv_states_q[2].abs().sum().item()), 0.0)
+        self.assertEqual(float(c_zero.conv_states_v[2].abs().sum().item()), 0.0)
+
+    def test_gemma4_proportional_rope_d2_stride_exact_and_diverges_from_neox(self) -> None:
+        """Verify Gemma 4 D/2-stride proportional RoPE group law, zero passive drift, & naive-NeoX divergence."""
+        torch.manual_seed(7)
+        g4 = Gemma4HybridAdapter(
+            head_dim=16,
+            global_head_dim=32,
+            num_layers=6,
+            global_theta=1_000_000.0,
+            global_partial_rotary_factor=0.25,  # rotary_dim=8 -> active pairs [0..4) <-> [16..20)
+        )
+        # Layer 5 is global (`(5+1)%6 == 0`), D = 32
+        k = torch.randn(1, 2, 10, 32, dtype=torch.float32)
+        k_a = g4.relocate_key_tensor(k, delta_pos=37, layer_idx=5, apply_relocation=True)
+        k_ab = g4.relocate_key_tensor(k_a, delta_pos=83, layer_idx=5, apply_relocation=True)
+        k_direct = g4.relocate_key_tensor(k, delta_pos=120, layer_idx=5, apply_relocation=True)
+        self.assertLess(float((k_ab - k_direct).abs().max().item()), 1e-5)
+
+        # Exact invertibility R(-d)(R(+d)(k)) == k
+        k_inv = g4.relocate_key_tensor(k_direct, delta_pos=-120, layer_idx=5, apply_relocation=True)
+        self.assertLess(float((k_inv - k).abs().max().item()), 1e-5)
+
+        # Unrotated passive dims [4:16] and [20:32] must remain BIT-IDENTICAL (`0.0`)
+        self.assertEqual(float((k_direct[..., 4:16] - k[..., 4:16]).abs().max().item()), 0.0)
+        self.assertEqual(float((k_direct[..., 20:32] - k[..., 20:32]).abs().max().item()), 0.0)
+        # Active paired dims [0:4] and [16:20] MUST rotate
+        self.assertGreater(float((k_direct[..., 0:4] - k[..., 0:4]).abs().max().item()), 0.1)
+        self.assertGreater(float((k_direct[..., 16:20] - k[..., 16:20]).abs().max().item()), 0.1)
+
+        # Ugly-Twin control: naive StandardRoPEAdapter splits at rotary_dim//2=4 instead of D//2=16
+        naive = StandardRoPEAdapter(head_dim=32, rotary_dim=8, rope_theta=1_000_000.0)
+        k_naive = naive.relocate_key_tensor(k, delta_pos=120, layer_idx=5, apply_relocation=True)
+        self.assertGreater(float((k_naive - k_direct).abs().max().item()), 0.1)
+
+        # Direct helper sanity check
+        inv = build_proportional_inv_freq(32, rope_theta=1_000_000.0, partial_rotary_factor=0.25)
+        self.assertEqual(tuple(inv.shape), (16,))
+        self.assertTrue(torch.all(inv[4:] == 0))
+        self.assertTrue(torch.allclose(apply_proportional_rope_delta(k, 120, inv_freq=inv), k_direct, atol=1e-6))
+
+    def test_qwen4_qsa_compressed_indexer_compose_and_relocation(self) -> None:
+        """Verify Qwen4GDNMRoPEAdapter concatenates & MRoPE-shifts both 3D & 4D QSA indexer tensors."""
+        torch.manual_seed(11)
+        q4 = Qwen4GDNMRoPEAdapter()
+        k1 = torch.randn(1, 2, 16, 256)
+        v1 = torch.randn(1, 2, 16, 256)
+        k2 = torch.randn(1, 2, 16, 256)
+        v2 = torch.randn(1, 2, 16, 256)
+        idx3_1 = torch.randn(1, 4, 128)
+        idx3_2 = torch.randn(1, 4, 128)
+        idx4_1 = torch.randn(1, 1, 4, 128)
+        idx4_2 = torch.randn(1, 1, 4, 128)
+        conv_tail = torch.randn(1, 64, 3)
+
+        b1 = BrickKVPayload(
+            brick_id="t0",
+            token_ids=list(range(16)),
+            orig_pos_offset=0,
+            kv_layers=[None, None, None, (k1, v1)],
+            local_state={"comp_3_indexer": idx3_1, "comp_7_indexer": idx4_1, "lin_conv_0_0": torch.zeros(1, 64, 3)},
+        )
+        # b2 extracted at orig_pos_offset=4, mounted at pos=16 => delta_pos = +12!
+        b2 = BrickKVPayload(
+            brick_id="body",
+            token_ids=list(range(16, 32)),
+            orig_pos_offset=4,
+            kv_layers=[None, None, None, (k2, v2)],
+            local_state={"comp_3_indexer": idx3_2, "comp_7_indexer": idx4_2, "lin_conv_0_0": conv_tail},
+        )
+        kv_good, _, loc_good, tel_good = q4.compose_bricks([b1, b2], apply_positional_relocation=True)
+        _, _, loc_ugly, _ = q4.compose_bricks([b1, b2], apply_positional_relocation=False)
+
+        self.assertEqual(tel_good["total_tokens"], 32)
+        self.assertEqual(tel_good["rotated_bricks"], 1)
+        self.assertEqual(tuple(kv_good[3][0].shape), (1, 2, 32, 256))
+        self.assertEqual(tuple(loc_good["comp_3_indexer"].shape), (1, 8, 128))
+        self.assertEqual(tuple(loc_good["comp_7_indexer"].shape), (1, 1, 8, 128))
+        self.assertTrue(torch.equal(loc_good["lin_conv_0_0"], conv_tail))
+
+        # b1 had delta=0 (unchanged); b2 had delta=+12 -> rotary dims [0:64] shifted, NoPE dims [64:128] identical!
+        self.assertTrue(torch.equal(loc_good["comp_3_indexer"][:, :4, :], idx3_1))
+        self.assertEqual(float((loc_good["comp_3_indexer"][:, 4:, 64:] - idx3_2[:, :, 64:]).abs().max().item()), 0.0)
+        self.assertGreater(float((loc_good["comp_3_indexer"][:, 4:, :64] - idx3_2[:, :, :64]).abs().max().item()), 0.1)
+        self.assertGreater(float((loc_good["comp_7_indexer"][:, :, 4:, :64] - loc_ugly["comp_7_indexer"][:, :, 4:, :64]).abs().max().item()), 0.1)
+        self.assertEqual(float((loc_ugly["comp_3_indexer"][:, 4:, :] - idx3_2).abs().max().item()), 0.0)
 
 
 if __name__ == "__main__":
