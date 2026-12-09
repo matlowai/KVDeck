@@ -206,21 +206,15 @@ class BpeValidPagePadder:
     def _safe_ctx(self, ids: Sequence[int], from_end: bool) -> Optional[tuple[list[int], str]]:
         if not ids:
             return None
-        sl = list(ids[-self.ctx_window:]) if from_end else list(ids[:self.ctx_window])
-        try:
-            txt = self.decode_fn(sl)
-            if list(self.encode_fn(txt)) == sl:
-                return sl, txt
-        except Exception:
-            pass
-        # Fallback to 1-token boundary context if 4-token slice wasn't standalone round-trip clean
-        one = [int(ids[-1])] if from_end else [int(ids[0])]
-        try:
-            txt = self.decode_fn(one)
-            if list(self.encode_fn(txt)) == one:
-                return one, txt
-        except Exception:
-            pass
+        max_w = min(self.ctx_window, len(ids))
+        for w in range(max_w, 0, -1):
+            sl = [int(x) for x in (ids[-w:] if from_end else ids[:w])]
+            try:
+                txt = self.decode_fn(sl)
+                if list(self.encode_fn(txt)) == sl:
+                    return sl, txt
+            except Exception:
+                continue
         return None
 
     def _verify_candidate(
@@ -330,10 +324,13 @@ class BpeValidPagePadder:
                 est_per_rep = max(0.25, step_sample / 4.0)
                 center = max(0, int(round((rem - base_len) / est_per_rep)))
                 tried: set[int] = set()
-                # Search tightly around calibrated `center` (exact within +/-4 reps for monotonic templates)
-                for delta in range(0, 6):
+                # Search tightly around calibrated `center` (exact within +/-6 reps for monotonic templates)
+                high_done = False
+                for delta in range(0, 7):
                     for reps in (center + delta, center - delta):
                         if reps < 0 or reps in tried:
+                            continue
+                        if reps > center and high_done:
                             continue
                         tried.add(reps)
                         cand = f"{pref}{unit * reps}{suff}"
@@ -348,13 +345,17 @@ class BpeValidPagePadder:
                             break
                         # Early stop on high side once well past `rem`
                         if reps > center and len(toks) > rem + 4:
-                            break
+                            high_done = True
 
             # Alternating separator fallback (`#`, `;`, `.`, `-`, `_`, `|`, `~`) for arbitrary `rem`
             for alt_a, alt_b in (("#", " -"), (";", " ."), (".", " ;"), (" -", " ."), (" x", " y")):
                 pieces = [alt_a if (i % 2 == 0) else alt_b for i in range(rem)]
-                # Trim or grow until exact `rem` tokens
-                for adjust in range(rem + 12):
+                seen_piece_counts: set[int] = set()
+                # Trim or grow until exact `rem` tokens (guard against 2-cycle oscillation on multi-token pieces)
+                for _adjust in range(rem + 12):
+                    if len(pieces) in seen_piece_counts:
+                        break
+                    seen_piece_counts.add(len(pieces))
                     cand = "".join(pieces)
                     toks = self.encode_fn(cand)
                     if len(toks) == rem:
@@ -390,7 +391,11 @@ class BpeValidPagePadder:
         *,
         right_tokens: Sequence[int] = (),
     ) -> list[int]:
-        """Pad `tokens` to a positive multiple of `page_tokens`."""
+        """Pad `tokens` to a positive multiple of `page_tokens`.
+
+        Note: If `len(tokens)` is already an exact non-zero multiple of `page_tokens`, returns
+        `list(tokens)` unmodified without allocating an extra full page.
+        """
         align = max(1, int(page_tokens))
         if not tokens:
             rem = align

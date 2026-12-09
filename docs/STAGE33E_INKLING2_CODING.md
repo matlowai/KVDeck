@@ -13,7 +13,7 @@ Receipt: [`experiments/results/stage33e_inkling2_swebench12_receipt.json`](../ex
 | Arm (`eval12`, `n=12`, `65,536` floor) | Pass@1 | SymPy / Django | Apply | MeanGen (`Median`) | MaxGen | Cutoffs | Mean Compose (`Med`) | Mean TTFT | Mean Wall |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Native Gold (Contiguous Prefill)** | `9/12` (`75.0%`) | `6/6` · `3/6` | `11/12` | `16,405` (`8,121`) | `65,536` | `1` | — | `3,218.3 ms` | `167.94 s` |
-| **Zero-RoPE Modular KVLink (`0` LoRA)** | **`9/12` (`75.0%`)** | **`6/6` · `3/6`** | **`11/12`** | **`14,426` (`-12.1%`)** | `65,536` | **`1`** | **`3.36 ms` (`2.78 ms`)** | **`191.4 ms` (`16.82×`)** | **`144.77 s`** |
+| **Zero-RoPE Modular KVLink (`0` LoRA)** | **`9/12` (`75.0%`)** | **`6/6` · `3/6`** | **`11/12`** | **`14,426` (`11,596`, `-12.1%` mean)** | `65,536` | **`1`** | **`3.36 ms` (`2.78 ms`)** | **`191.4 ms` (`16.82×`)** | **`144.77 s`** |
 | *Multi-Brick Subset (`n=10`, `5–13` files)* | **`8/10` == `8/10`** | *`0` passes lost* | `10/10` | **`9,728` vs `12,454` (`-21.9%`)** | **`18,255` vs `46,099`** | **`0` vs `0`** | **`3.85 ms` (`2.83 ms`)** | **`203.4 ms` (`15.6×`)** | **`96.29 s` vs `128.18 s` (`1.33×`)** |
 
 - **Exact `12/12` task-for-task agreement (`0` native passes lost, `0` new passes gained).** Even the single `65,536`-token cutoff (`django__django-17084`, 1-file) occurred symmetrically on both Native and Modular.

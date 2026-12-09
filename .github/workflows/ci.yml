@@ -87,17 +87,18 @@ jobs:
       - name: Run stdlib unittest suite (core, Studio, OS kernel, notebook schemas, regressions)
         run: python -m unittest discover -s tests -p "test_*.py"
 
+      - name: Build & run C++17 llama.cpp engine parity tests (portable no-CUDA)
+        run: |
+          mkdir -p build
+          g++ -O2 -std=c++17 -pthread -Wall -Wextra \
+            -Ibackends/llama_cpp/engine -Ibackends/llama_cpp/cuda \
+            tests/cpp/test_kvlink_llama_cpp.cpp -o build/test_kvlink_llama_cpp
+          ./build/test_kvlink_llama_cpp
+
       - name: Run standalone KVLink engine, KVB3 & llama.cpp parity unit tests
         run: |
           python tests/test_kvlink_unit.py
           python tests/test_llama_parity_unit.py
-
-      - name: Build & run C++17 llama.cpp engine parity tests (portable no-CUDA)
-        run: |
-          g++ -O2 -std=c++17 -pthread -Wall -Wextra \
-            -Ibackends/llama_cpp/engine -Ibackends/llama_cpp/cuda \
-            tests/cpp/test_kvlink_llama_cpp.cpp -o /tmp/test_kvlink_llama_cpp
-          /tmp/test_kvlink_llama_cpp
 
       - name: Validate all KVLink Studio skins
         run: |

@@ -1,6 +1,6 @@
 # KVLink
 
-**Stop treating LLM context like a cassette tape — editable, relocatable KV-cache blocks for long-context LLMs.**
+**Composable, random-access virtual memory for LLM context — editable, relocatable KV-cache blocks with non-destructive context compaction.**
 
 [![Open In Colab — Mid-Bus Yoink](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb)
 [![Technical Report & Videos](https://img.shields.io/badge/Live_Showcase_%26_Videos-matlowai.github.io%2FKVLink-2563eb?logo=githubpages)](https://matlowai.github.io/KVLink/)
@@ -48,13 +48,13 @@ All 6 notebooks include embedded live GPU receipts and auto-bootstrap `KVLink` i
 
 ## Why KVLink
 
-Standard LLM serving engines treat the KV cache like an **append-only cassette tape**. For coding agents and multi-turn workspaces, that creates three structural problems:
+Standard LLM serving engines treat the KV cache as a strictly **append-only prefix stream**. Every time an LLM generates a token it draws on that cached context, so editing or removing earlier context invalidates everything after it and forces the GPU to slowly re-ingest the entire suffix. For coding agents and multi-turn workspaces, that creates three structural walls:
 
 1. **Middle edits invalidate everything downstream.** Modifying one file in a `30k–128k`-token workspace forces a full re-prefill of every file after it, or leaves stale old file versions sitting earlier in the transcript where the model still attends to them.
-2. **Off-topic turns cannot be removed.** Telling a linear chat *"forget that tangent"* appends more tokens while leaving the original tangent pinned in GPU KV memory until lossy compaction blurs the rest of the session.
-3. **Prefix caching breaks when file order changes.** Two agents or branches looking at the same repo in different orders drop linear prefix-cache hit rate to `0%`.
+2. **Off-topic turns force lossy compaction.** Removing irrelevant context normally requires summarizing the whole history (`/compact`), losing exact symbols and verbatim details — whereas **KVLink enables non-destructive context compaction**, selectively evicting unused KV blocks from VRAM to RAM/NVMe while keeping their original cached tensors intact for instant verbatim reload.
+3. **Prefix caching breaks when file order changes.** Two agents or branches assembling overlapping subsets of a repo in different orders drop linear prefix-cache hit rate to `0%`.
 
-**KVLink** works like separate compilation and a build cache for model memory: source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked in any order, patched in place, or evicted cleanly (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the public Flare/Helios SM120 fork) followed by a compact AST/import join-table right before generation.
+**KVLink makes cached context composable rather than append-only.** Source files and conversation episodes are compiled once into independently reusable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked in any order, patched in place, evicted cleanly, or shared across multiple agents (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the public Flare/Helios SM120 fork) followed by a compact AST/import join-table right before generation.
 
 > **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 10 empirical laws + two-sided `BpeValidPagePadder` (`22,000/22,000 = 100.0%` legal seams across 5 tokenizers, [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md)). Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`, with an optional `0.947 ms` `sm_120a` CUDA K-shift fast-path on `f16` KV and transparent bit-exact generic fallback on `q8_0`/other GPUs); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071)) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Pluggable multi-architecture adapters (`kvlink/arch/`: `RoPE`, `NoPE+GDN`, `RelPos+Local`, `Gemma4`, `Qwen3.5/4`), dense `Qwen3.8-27B` (`6/12`), **`Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA: `23/23` surgery + exact `9/12 == 9/12` SWE-bench `eval12` at `16.8×` TTFT + `40/40` strict RepoQA up to `135.6k`t at `28.3×` TTFT, [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md))**, `Olmicro 2.7B` (`0.000000 nats` NoPE), and 6 live Colab notebooks are now shipped; broader non-Qwen architectures (DeepSeek MLA+DSA, full SWE-bench-500 scale) remain open tracks ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
 
@@ -157,7 +157,7 @@ All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers 
 
 ### Scale (`124k–128k`), Live Edits & Resilience
 
-| Workload | Tier / Mechanism | Outcome | Link / Switch Latency | Wall Clock vs. Tape | Receipt |
+| Workload | Tier / Mechanism | Outcome | Link / Switch Latency | Wall Clock vs. Append-Only | Receipt |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **128.4k Monorepo** (grow/shrink + LoRA) | L1 Resident + Law #6 | `6/6` · `0` leaks | `56–78 ms` (`135.2×`) | `53.2 s` vs `135.7 s` (2.55×) | [`stage6`](experiments/results/stage6_124k_crown_showdown.json) |
 | **124k Monorepo** (`24k` VRAM budget) | Modular `.kvb` Paged + Law #5 | `3/3` · `4.6×` less VRAM | `50.3×` prefill | `34.1 s` vs `90.5 s` (2.65×) | [`stage3`](experiments/results/stage3_monorepo_100k_scoreboard.json) |
@@ -259,7 +259,7 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 KVLink Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
 ```bash
-# Run the full zero-GPU test suite (121/121 tests incl. Studio guardrails, adapters, BPE seam audit, OS core & notebooks)
+# Run the full zero-GPU test suite (136+ tests incl. Studio guardrails, adapters, BPE seam audit, OS core, regressions & notebooks)
 python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
 
 # Validate built-in and template skins

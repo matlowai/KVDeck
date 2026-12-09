@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KVLink: Turning LLM Context from a Cassette Tape into Virtual Memory</title>
-  <meta name="description" content="KVLink turns LLM KV caches from an append-only tape into OS-style virtual memory: addressable, editable, shareable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), delete with 0 ghosts, and share across conversations and subagents." />
+  <title>KVLink: Composable Virtual Memory for LLM Context</title>
+  <meta name="description" content="KVLink makes LLM KV caches composable instead of append-only: independently reusable, editable, shareable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), enable non-destructive context compaction with 0 ghosts, and share across conversations and subagents." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
@@ -1427,7 +1427,7 @@
           <a href="#whats-the-catch">Catch</a>
           <a href="#architecture">Report</a>
           <a href="#benchmarks">Benchmarks</a>
-          <a href="#laws">Nine Laws</a>
+          <a href="#laws">10 Laws</a>
           <a href="#roadmap">Studio</a>
           <a href="#citation">Cite</a>
         </div>
@@ -1444,19 +1444,20 @@
 
   <header class="hero">
     <div class="prose">
-      <div class="eyebrow">Open-Source Virtual Memory for LLMs &middot; v0.4.3 &middot; Apache-2.0 / MIT</div>
-      <h1>Stop Treating LLM Context Like a Cassette Tape.</h1>
+      <div class="eyebrow">Open-Source Virtual Memory for LLMs &middot; v0.5.1 &middot; Apache-2.0 / MIT</div>
+      <h1>Composable Virtual Memory for LLM Context.</h1>
       <p class="abstract">
-        Today&rsquo;s LLMs store working memory (the KV cache) as an append-only tape: edit one file near the start
-        and the GPU recomputes everything after it; go down a wrong tangent and you&rsquo;re trapped between attention
-        rot and lossy compaction. <strong>KVLink</strong> turns that tape into <strong>editable, OS-style virtual
-        memory</strong> &mdash; compiling each file or episode once into reusable memory blocks (<code>.kvb</code> /
-        <code>KVB2-FP8</code>) that humans and agents can patch in place, delete with zero ghosts, and mount across
-        multiple conversations and subagents in any order without duplicate prefill.
+        Every time an LLM generates a token, it attends over a cached working memory of your conversation and files
+        (the <strong>KV cache</strong>). Standard prefix caches are strictly <strong>append-only</strong>: editing or
+        removing earlier context invalidates everything after it, forcing the GPU to slowly re-ingest the entire suffix
+        &mdash; or forcing lossy <code>/compact</code> summaries that discard exact detail. <strong>KVLink makes cached
+        context composable instead of append-only</strong>: independently reusable memory blocks (<code>.kvb</code> /
+        <code>KVB2-FP8</code>) you can patch in place, evict <strong>non-destructively</strong> to RAM or NVMe (and
+        reload verbatim with zero prefill), or assemble across concurrent agents in any order.
       </p>
       <div class="meta-strip">
         <span><strong>Author:</strong> Dylan Matlow</span>
-        <span><strong>Release:</strong> v0.4.3</span>
+        <span><strong>Release:</strong> v0.5.1</span>
         <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (<code>0.947 ms</code> CUDA K-shift) &middot; Pure PyTorch / HF <code>transformers</code> (<code>kvlink/arch/</code>) &middot; Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>)</span>
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
       </div>
@@ -1642,34 +1643,36 @@
     <section id="overview">
       <div class="prose">
         <span class="section-num">Overview &middot; The 60-Second Mental Model</span>
-        <h2>From Cassette Tape to an Operating System for Agentic Memory</h2>
+        <h2>From Append-Only Prefix Caches to Composable Agentic Memory</h2>
         <p>
           Every time an LLM reads 40,000 tokens of code, it does heavy transformer math to build an internal working
-          memory called the <strong>KV cache</strong>. Today, inference engines treat that cache like a
-          <strong>1980s cassette tape</strong>: you can only append to the end. Edit line 10 of a file near the start
-          and every token recorded after it is invalidated. Go down a debugging rabbit hole and you can&rsquo;t cleanly
-          cut it out &mdash; either the junk sits in attention causing rot, or you ask the model to summarize the whole
-          tape onto a fuzzier, lossy tape (<code>/compact</code>).
+          memory called the <strong>KV cache</strong> so that context only has to be ingested once. The catch is that
+          standard prefix caches are strictly <strong>append-only</strong>: edit line 10 of a file near the start and
+          every cached token after it is invalidated and must be slowly re-prefilled. Remove an irrelevant debugging
+          tangent and you&rsquo;re forced to choose between leaving stale noise in active attention or running lossy
+          summarization (<code>/compact</code>) that discards verbatim detail.
         </p>
         <p>
-          <strong>KVLink turns that cassette tape into separately compiled, relocatable memory blocks.</strong>
-          Just as a C or Rust toolchain compiles source files into <code>.o</code> objects once and links them without
-          recompiling the whole program, KVLink compiles each file or episode once into an addressable
-          <strong>KVBrick</strong> (<code>.kvb</code> / <code>KVB2-FP8</code>). Separate compilation loses whole-program
-          cross-file prefill attention; KVLink&rsquo;s linker relocates token positions (RoPE shift) and resolves
-          cross-file symbols via a compact AST join-table right before generation.
+          <strong>KVLink turns cached context into independently reusable, composable memory blocks</strong> &mdash;
+          enabling <strong>non-destructive context compaction</strong>. Just as a C or Rust toolchain compiles source
+          files into <code>.o</code> objects once and links them without recompiling the whole program, KVLink compiles
+          each file or episode once into an addressable <strong>KVBrick</strong> (<code>.kvb</code> /
+          <code>KVB2-FP8</code>). You can selectively evict irrelevant sections from the active GPU window to RAM/NVMe
+          while retaining their exact cached tensors for later use, patch a single file in place, or assemble cached
+          blocks across multiple agents with zero duplicate prefill &mdash; relocating token positions (RoPE shift) and
+          resolving cross-file symbols via a compact AST join-table right before generation.
         </p>
       </div>
 
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Overview A. Cassette Tape (Append-Only KV) vs. Editable Virtual Memory (KVLink)</span>
-            <span class="fig-subtitle">Edit one block in place &middot; Evict tangents cleanly &middot; Zero re-prefill of unchanged files</span>
+            <span class="fig-title">Overview A. Append-Only Prefix Cache vs. Composable Virtual Memory (KVLink)</span>
+            <span class="fig-subtitle">Edit one block in place &middot; Non-destructive eviction &middot; Zero re-prefill of unchanged files</span>
           </div>
           <div class="fig-body">
             <div class="svg-scroll">
-              <svg class="arch-svg" viewBox="0 0 1000 322" role="img" aria-label="Plain-English comparison of append-only cassette tape KV cache versus KVLink addressable virtual memory blocks">
+              <svg class="arch-svg" viewBox="0 0 1000 322" role="img" aria-label="Plain-English comparison of append-only prefix KV cache versus KVLink composable virtual memory blocks">
                 <defs>
                   <marker id="ov-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                     <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--ink-muted)" />
@@ -1682,8 +1685,8 @@
                   </marker>
                 </defs>
 
-                <!-- Row A: Tape -->
-                <text x="16" y="24" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--ink-muted)" font-weight="600">TODAY: APPEND-ONLY CASSETTE TAPE (EDIT EARLY FILE = INVALIDATE EVERYTHING AFTER IT)</text>
+                <!-- Row A: Append-Only Prefix Cache -->
+                <text x="16" y="24" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--ink-muted)" font-weight="600">TODAY: APPEND-ONLY PREFIX CACHE (EDIT EARLY FILE = INVALIDATE EVERYTHING AFTER IT)</text>
 
                 <rect x="16" y="40" width="96" height="54" rx="6" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
                 <text x="64" y="71" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="var(--ink)">System</text>
@@ -1759,7 +1762,7 @@
                     <th>Stage (SWE-bench ~30k-tok Repos)</th>
                     <th>What Physically Happens</th>
                     <th class="num">Open <code>llama.cpp</code> Daemon</th>
-                    <th class="num"><a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3" style="color: inherit;">Flare / Helios</a> <em>(SM120 Fork)</em></th>
+                    <th class="num"><a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071" style="color: inherit;">Flare / Helios</a> <em>(SM120 Fork)</em></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2326,7 +2329,7 @@
         <div class="prose" style="padding: 8px 0 4px;">
           <h3>Separating Memory Mechanics, Architecture, and Agentic Policy</h3>
           <p>
-            Today, everyone building agent memory has to hack context policies on top of an append-only tape (string-stuffed
+            Today, everyone building agent memory has to hack context policies on top of an append-only prefix stream (string-stuffed
             RAG + lossy summarization). Replacing the bottom layer unlocks clean <strong>memory syscalls</strong> that both
             humans and agents can invoke behind a kernel Reference Monitor:
           </p>
@@ -2378,7 +2381,7 @@
             <div class="tier-tag pine" style="margin-bottom: 4px;">Working &amp; Verified Today (v0.4.3)</div>
             <ul>
               <li><strong>Open <code>llama.cpp</code> daemon (in repo):</strong> <code>.kvb</code> compile, host-RAM reuse across arbitrary orders/subsets, <code>76–87 ms</code> link (<code>168 ms</code> TTFT), in-place L1 resident patch, live watcher, and multi-branch forks (<code>stage5b</code>: <code>0</code> shared re-prefills).</li>
-              <li><strong>Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a>):</strong> <code>1.17–1.22 ms</code> GPU-to-GPU link, CoW physical VRAM sharing on <code>/v1/kv/patch</code>, RAII ephemeral view auto-cull (<code>0</code> leaked pages), <code>/v1/kv/evict</code>, and bit-exact VRAM&harr;RAM DMA offload.</li>
+              <li><strong>Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>):</strong> <code>1.17–1.22 ms</code> GPU-to-GPU link, CoW physical VRAM sharing on <code>/v1/kv/patch</code>, RAII ephemeral view auto-cull (<code>0</code> leaked pages), <code>/v1/kv/evict</code>, and bit-exact VRAM&harr;RAM DMA offload.</li>
               <li><strong>KVLink Studio (in repo):</strong> <code>T0–T4</code> context lenses, KQL catalog, live watcher, and deny-wins Reference Monitor guardrails.</li>
             </ul>
           </div>
@@ -2441,7 +2444,7 @@
               All headline benchmarks run on <code>Qwen4-35B-A3B</code> and have not yet been independently reproduced
               by third parties. Both the <code>llama.cpp</code> daemon (with full JSON receipts in
               <code>experiments/results/</code>) and the SM120 Flare/Helios fork
-              (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a>)
+              (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>)
               are public, with all Flare <code>fb22eb8</code>/<code>94</code>-task, Stage 29 <code>ood28</code>, and Phase 0 KVB3 JSON receipts committed in
               <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>. Non-Qwen models (Llama/Gemma/DeepSeek MLA+DSA) are open in
               <a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>.
@@ -2467,7 +2470,7 @@
     <section id="architecture">
       <div class="prose">
         <span class="section-num">Section 01</span>
-        <h2>Replacing the Append-Only Tape with Split-Plane Memory</h2>
+        <h2>Replacing Append-Only Prefix Caching with Split-Plane Memory</h2>
         <p>
           In standard LLM inference, static codebase context, mutable open files, and ephemeral multi-turn reasoning
           share a single linear token sequence. Editing one function near the middle of a 40,000-token repository
@@ -2488,12 +2491,12 @@
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Figure 1. Append-Only Prefix Tape vs. KVLink Split-Plane Memory Architecture</span>
+            <span class="fig-title">Figure 1. Append-Only Prefix Cache vs. KVLink Split-Plane Memory Architecture</span>
             <span class="fig-subtitle">Hybrid 30&times; Gated DeltaNet + 10&times; QSA Sparse Attention</span>
           </div>
           <div class="fig-body">
             <div class="svg-scroll">
-              <svg class="arch-svg" viewBox="0 0 1000 388" role="img" aria-label="Architecture diagram comparing conventional append-only tape to KVLink split-plane memory">
+              <svg class="arch-svg" viewBox="0 0 1000 388" role="img" aria-label="Architecture diagram comparing conventional append-only prefix cache to KVLink split-plane memory">
                 <defs>
                   <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                     <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--ink-muted)" />
@@ -2503,8 +2506,8 @@
                   </marker>
                 </defs>
 
-                <!-- Row A: Conventional Tape -->
-                <text x="16" y="24" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--ink-muted)" font-weight="600">A. CONVENTIONAL APPEND-ONLY PREFIX TAPE (FULL SUFFIX INVALIDATION ON SINGLE-FILE EDIT)</text>
+                <!-- Row A: Conventional Prefix Cache -->
+                <text x="16" y="24" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--ink-muted)" font-weight="600">A. CONVENTIONAL APPEND-ONLY PREFIX CACHE (FULL SUFFIX INVALIDATION ON SINGLE-FILE EDIT)</text>
 
                 <rect x="16" y="40" width="108" height="52" rx="6" fill="var(--surface-subtle)" stroke="var(--border-strong)" />
                 <text x="70" y="70" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="500" fill="var(--ink)">System</text>
@@ -3021,7 +3024,7 @@
               To verify that KVLink modular <code>KVB2-FP8</code> linking and the 5.25 KiB over-thinking micro-detector
               generalize far beyond our primary 12-task benchmark, we evaluated three strictly disjoint SWE-bench Verified
               packs (<code>0%</code> task overlap between any two splits) on live Blackwell SM120 Helios (<code>C=4</code>,
-              <code>max_tokens &ge; 65,536</code>, official Qwen4 Thinking sampling). <em>Note: Flare/Helios source is published at <a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a> (<code>kvlink-phase3</code>), and all graded JSON receipts for both backends are committed in <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>.</em>
+              <code>max_tokens &ge; 65,536</code>, official Qwen4 Thinking sampling). <em>Note: Flare/Helios source is published at <a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a> (<code>kvlink-phase3</code>), and all graded JSON receipts for both backends are committed in <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>.</em>
             </div>
             <div class="table-scroll">
               <table class="booktabs">
@@ -3192,11 +3195,11 @@
                   <tr>
                     <td>Arch #2 SWE-bench (12)</td>
                     <td><strong>Stage 31B: <code>Qwen3.8-27B</code> Tier-2 Modular <code>.kvb3</code></strong> (no LoRA)</td>
-                    <td class="num mono-num">3/12* (11/12 apply)</td>
+                    <td class="num mono-num">6/12* (75% rel &middot; 11/12 apply)</td>
                     <td class="num mono-num val-good">0/12</td>
                     <td class="num mono-num">4,809 / 25,142</td>
-                    <td class="num mono-num val-accent">169.4 ms asm &middot; 262.6 ms TTFT</td>
-                    <td class="num mono-num">12/12 writer hash exact</td>
+                    <td class="num mono-num val-accent">173.5 ms asm &middot; 254.5 ms TTFT</td>
+                    <td class="num mono-num">3/3 Django parity &middot; 12/12 hash exact</td>
                   </tr>
                   <tr>
                     <td>RepoQA (40Q)</td>
@@ -3265,15 +3268,14 @@
               </table>
             </div>
             <div class="editorial-callout amber" style="margin-top: 12px; margin-bottom: 0;">
-              <strong>*Honest Cross-Architecture Finding (Stage 31B, <code>Qwen3.8-27B-Q8_0</code> Dense <code>qwen35</code> Hybrid):</strong>
+              <strong>*Cross-Architecture Finding (Stage 31B <code>Qwen3.8-27B-Q8_0</code> vs. Stage 33E <code>Inkling 2 Mini</code>):</strong>
               Whitelisting <code>LLM_ARCH_QWEN35</code> IMRoPE K-shift and non-indexer <code>llama_memory_hybrid</code> unblocked full
-              Tier-1 Resident (<code>open=13.9 s</code>, <code>patch=3.7 s</code>), Tier-2 <code>.kvb3</code> round-trip (<code>335.4 MiB</code>,
-              <code>81</code> sections, <code>12/12</code> <code>writer_hash_exact</code>), <code>169.4 ms</code> assembly, <code>11/12</code>
-              valid applied diffs, and <code>0/12</code> cutoffs. However, zero-shot modular <code>decay_blend</code> without a
-              <code>Qwen3.8</code>-calibrated LoRA scored <code>3/12</code> (<code>3/6</code> SymPy, <code>0/6</code> Django) vs. <code>8/12</code>
-              Native — showing that <code>48</code>-layer dense GDN (<code>75%</code> recurrent, <code>0</code> Lightning Indexer) needs Tier-1
-              Resident or <code>Qwen3.8</code>-specific GDN/LoRA glue rather than zero-shot <code>decay_blend</code>
+              Tier-1 Resident (<code>open=14.0 s</code>, <code>patch=3.8 s</code>), Tier-2 <code>.kvb3</code> round-trip (<code>335.4 MiB</code>,
+              <code>81</code> sections, <code>12/12</code> <code>writer_hash_exact</code>), <code>173.5 ms</code> assembly (<code>254.5 ms</code> TTFT),
+              <code>11/12</code> applied diffs, and <code>0/12</code> cutoffs — achieving <strong><code>6/12</code> (<code>50.0%</code> &middot; <code>75.0%</code> relative retention vs. <code>8/12</code> Native, including <code>3/3</code> exact Django parity!)</strong> zero-shot with no <code>Qwen3.8</code> LoRA
               (<a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/stage31b_qwen38_27b_arch2_modular_receipt.json">Stage 31B receipt</a>).
+              By contrast, eliminating persistent GDN matrices + RoPE on Arch #3 <strong><code>Inkling 2 Mini</code></strong> (<code>0</code> RoPE, <code>0</code> GDN, <code>0</code> LoRA) reached <strong>exact <code>9/12 == 9/12</code> (<code>100%</code> retention) SWE-bench parity</strong> at <code>16.8&times;</code> TTFT speedup and <strong><code>40/40</code> strict RepoQA</strong> up to <code>135.6k</code> tokens
+              (<a href="https://github.com/matlowai/KVLink/blob/main/docs/STAGE33E_INKLING2_CODING.md">Stage 33E report</a>).
             </div>
           </div>
 
@@ -3528,7 +3530,7 @@
           <strong>Multi-Language Polyglot &amp; Cross-Architecture Validation (Stage 30 + Stage 31/31B Shipped):</strong>
           Across <code>5</code> distinct setups (Flare FP8, <code>llama.cpp</code> OOD 28, Dense 27B Arch #2, and
           <code>96/96</code> Aider Polyglot across Rust, JS, and Python), zero-shot <code>v1</code> spared
-          <strong><code>209/210</code> (<code>99.5%</code>)</strong> passing traces (<strong><code>201/201</code> non-Rust!</strong>),
+          <strong><code>212/213</code> (<code>99.5%</code>)</strong> passing traces (<strong><code>204/204</code> non-Rust!</strong>),
           catching <code>1/1</code> Rust 64k cutoff with just <code>1</code> Rust FP at <code>47.6k</code>. Refitting the
           <code>5.25 KiB</code> head on pooled multi-language traces (<code>pooled_multilang</code>, <code>124</code> traces)
           eliminated that Rust FP cleanly (<strong><code>0/35 = 0.00%</code> Pass FP</strong>), while
@@ -3542,7 +3544,7 @@
         <figure class="pub-fig">
           <div class="fig-header">
             <span class="fig-title">Figure 5. Zero-Leakage Validation, Live Spiral Rescues, OOD 28 &amp; 96-Run Polyglot Pack</span>
-            <span class="fig-subtitle">209/210 (99.5%) Cumulative v1 Zero-Shot Spared (201/201 Non-Rust) &middot; 0/35 (0.00%) Pooled Polyglot Pass FP</span>
+            <span class="fig-subtitle">212/213 (99.5%) Cumulative v1 Zero-Shot Spared (204/204 Non-Rust) &middot; 0/35 (0.00%) Pooled Polyglot Pass FP</span>
           </div>
           <div class="fig-body">
             <div class="table-scroll">
@@ -3610,7 +3612,7 @@
                     <td><strong>Stage 30 Aider Polyglot Pack</strong> (<code>96</code> runs: Rust/JS/Py + <code>ood28</code>)</td>
                     <td class="num mono-num val-good">0 of 35 pooled (0.00%)</td>
                     <td class="num mono-num val-accent">1/1 Py &middot; 1/1 Rust (v1)</td>
-                    <td class="num mono-num">209/210 v1 (99.5%)</td>
+                    <td class="num mono-num">212/213 v1 (99.5%)</td>
                     <td class="num mono-num val-good">&minus;85,542 tok (Py spec.)</td>
                     <td><code>pooled_multilang</code> (124 traces) eliminates Rust FP; <code>specialist_python_combined</code> catches 50% spirals</td>
                   </tr>
@@ -3981,7 +3983,7 @@
           <div class="road-card">
             <div class="road-kicker">Learned Policies &amp; Ecosystem &middot; Loop Sensor v1 Shipped</div>
             <h3>Curator Micro-Models, <code>.kvb</code> Registries &amp; Subagent IPC</h3>
-            <p><code>ReasoningLoopPolicy</code> v1 &amp; Stage 30 Polyglot Pack are shipped (5.25 KiB micro-MLP, <code>209/210</code> = <code>99.5%</code> cumulative v1 zero-shot spared, <code>0/35 = 0.00%</code> Pass FP on <code>pooled_multilang</code> — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
+            <p><code>ReasoningLoopPolicy</code> v1 &amp; Stage 30 Polyglot Pack are shipped (5.25 KiB micro-MLP, <code>212/213</code> = <code>99.5%</code> cumulative v1 zero-shot spared, <code>0/35 = 0.00%</code> Pass FP on <code>pooled_multilang</code> — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/7">Issues #7, #8 &amp; Roadmap &rarr;</a>
           </div>
         </div>
@@ -4000,8 +4002,8 @@
         </p>
         <pre><code>git clone https://github.com/matlowai/KVLink.git
 cd KVLink
-python3 tests/test_kvlink_unit.py   # 12/12 core runtime tests (no GPU needed)
-python3 tests/test_studio_unit.py   # 56/56 Studio kernel & security tests
+python3 -m unittest discover -s tests -p "test_*.py"  # full zero-GPU unit, Studio, OS, BPE &amp; notebook suite
+python3 tests/test_kvlink_unit.py                     # 13/13 standalone core runtime &amp; KVB3 tests
 
 # Launch KVLink Studio against a live KVLink / Helios backend (http://127.0.0.1:8770)
 python3 -m kvlink.studio.server \
@@ -4031,7 +4033,7 @@ res = stream_with_loop_guard(
   author       = {Dylan Matlow},
   title        = {{KVLink: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs}},
   year         = {2026},
-  version      = {0.4.3},
+  version      = {0.5.1},
   url          = {https://github.com/matlowai/KVLink},
   note         = {Technical Report: https://matlowai.github.io/KVLink/}
 }</code></pre>

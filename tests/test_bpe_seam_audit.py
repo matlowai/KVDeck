@@ -21,7 +21,7 @@ class _GreedyMergeTokenizer:
     def __init__(self, *, merges: tuple[str, ...], sp_prefix: bool = False) -> None:
         self.sp_prefix = sp_prefix
         base_vocab = [
-            "<unk>", "\n", " ", "\t", "#", ";", ".", "-", "=", ":", ",", "/", "_",
+            "<unk>", "\n", " ", "\t", "\u2581", "#", ";", ".", "-", "=", ":", ",", "/", "_", "~", "|", "^", "@",
             "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
             "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
             "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
@@ -38,13 +38,14 @@ class _GreedyMergeTokenizer:
     def encode(self, text: str) -> list[int]:
         if not text:
             return []
+        work = text.replace(" ", "\u2581") if self.sp_prefix else text
         out: list[int] = []
         i = 0
-        n = len(text)
+        n = len(work)
         while i < n:
             matched = False
             for tok in self._sorted:
-                if text.startswith(tok, i):
+                if work.startswith(tok, i):
                     out.append(self._s2i[tok])
                     i += len(tok)
                     matched = True
@@ -55,7 +56,8 @@ class _GreedyMergeTokenizer:
         return out
 
     def decode(self, ids: list[int]) -> str:
-        return "".join(self._i2s.get(int(i), "") for i in ids)
+        raw = "".join(self._i2s.get(int(i), "") for i in ids)
+        return raw.replace("\u2581", " ") if self.sp_prefix else raw
 
 
 class TestBpeSeamAudit(unittest.TestCase):
@@ -70,11 +72,12 @@ class TestBpeSeamAudit(unittest.TestCase):
         )
 
     def _make_sentencepiece_sim(self) -> _GreedyMergeTokenizer:
-        # Simulates Gemma / SentencePiece aggressive whitespace + newline + `#` merges
+        # Simulates Gemma / SentencePiece aggressive `▁` metaspace + newline + `#` boundary merges
         return _GreedyMergeTokenizer(
             merges=(
-                "\n\n\n", "\n\n", "    ", "  ", "\t\t",
-                "\n#", "\n ", "  #", " -", " .", " ;", "//",
+                "\n\n\n", "\n\n", "\u2581\u2581\u2581\u2581", "\u2581\u2581", "\t\t",
+                "\n#", "\n\u2581", "\u2581\u2581#", "\u2581#", "\u2581-", "\u2581.", "\u2581;", "//",
+                "\u2581return", "\u2581class", "\u2581def", "\u2581import", "\u2581FILE",
                 "###", "FILE", "return", "class", "def", "import",
             ),
             sp_prefix=True,

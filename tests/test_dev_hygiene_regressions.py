@@ -38,7 +38,10 @@ from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.server import create_server as create_studio_server
-from tests.test_llama_parity_e2e_pipe import MOCK_DAEMON_SCRIPT
+try:
+    from tests.test_llama_parity_e2e_pipe import MOCK_DAEMON_SCRIPT
+except ModuleNotFoundError:
+    from test_llama_parity_e2e_pipe import MOCK_DAEMON_SCRIPT
 
 
 class TestStudioAndLlamaAdapterParity(unittest.TestCase):
