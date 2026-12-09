@@ -53,7 +53,8 @@ jobs:
           PY
           python -m pip install --no-deps -e .
           python - <<'PY'
-          import importlib
+          import importlib, pathlib, tomllib, kvlink
+          assert kvlink.__version__ == tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
           for ep in (
               "kvlink.cli:main",
               "kvlink.server:main",
@@ -65,11 +66,38 @@ jobs:
               print(f"[OK] entrypoint {ep}")
           PY
 
-      - name: Run stdlib unittest suite (core, Studio, OS kernel, notebook schemas)
+      - name: Verify non-editable wheel bundles Studio UI & all 5 skins
+        run: |
+          python -m pip wheel --no-deps -w /tmp/kvlink_wheel .
+          python -m venv /tmp/kvlink_wheel_venv
+          /tmp/kvlink_wheel_venv/bin/python -m pip install --no-deps /tmp/kvlink_wheel/kvlink-*.whl
+          /tmp/kvlink_wheel_venv/bin/python - <<'PY'
+          import tempfile
+          from pathlib import Path
+          from kvlink.studio.adapters import OpenAIFallbackAdapter
+          from kvlink.studio.kernel import StudioKernel
+          with tempfile.TemporaryDirectory() as td:
+              k = StudioKernel(Path(td), adapter=OpenAIFallbackAdapter(), state_dir=Path(td) / "state")
+              assert (k.studio_ui_dir / "index.html").is_file(), f"Missing index.html in wheel: {k.studio_ui_dir}"
+              skins = sorted(s["id"] for s in k.discover_skins())
+              assert len(skins) >= 4, f"Expected >=4 skins in wheel, got {skins}"
+              print(f"[OK] Wheel bundles Studio UI ({k.studio_ui_dir}) + {len(skins)} skins: {skins}")
+          PY
+
+      - name: Run stdlib unittest suite (core, Studio, OS kernel, notebook schemas, regressions)
         run: python -m unittest discover -s tests -p "test_*.py"
 
-      - name: Run standalone KVLink engine & KVB3 unit tests
-        run: python tests/test_kvlink_unit.py
+      - name: Run standalone KVLink engine, KVB3 & llama.cpp parity unit tests
+        run: |
+          python tests/test_kvlink_unit.py
+          python tests/test_llama_parity_unit.py
+
+      - name: Build & run C++17 llama.cpp engine parity tests (portable no-CUDA)
+        run: |
+          g++ -O2 -std=c++17 -pthread -Wall -Wextra \
+            -Ibackends/llama_cpp/engine -Ibackends/llama_cpp/cuda \
+            tests/cpp/test_kvlink_llama_cpp.cpp -o /tmp/test_kvlink_llama_cpp
+          /tmp/test_kvlink_llama_cpp
 
       - name: Validate all KVLink Studio skins
         run: |
@@ -80,7 +108,7 @@ jobs:
             studio/skins/graph_explorer \
             studio/skins/_template
 
-      - name: Verify zero local-host path leaks in public docs, notebooks & new modules
+      - name: Verify zero local-host path leaks in package, Studio, tools, tests & public docs
         run: |
           python - <<'PY'
           import pathlib, re, sys
@@ -91,17 +119,20 @@ jobs:
               root / "ROADMAP.md",
               root / "CITATION.cff",
               root / "pyproject.toml",
+              root / "scripts" / "build_daemon.sh",
               root / "docs" / "SCOREBOARD.md",
               root / "docs" / "index.html",
               root / "docs" / "LLAMA_CPP_FLARE_PARITY_PLAN.md",
               *sorted((root / "examples").glob("*.ipynb")),
               *sorted((root / "hf_space").rglob("*")),
-              *sorted((root / "kvlink" / "arch").rglob("*.py")),
-              *sorted((root / "kvlink" / "os_core").rglob("*.py")),
+              *sorted((root / "kvlink").rglob("*.py")),
+              *sorted((root / "studio").rglob("*")),
+              *sorted((root / "tools" / "spatial_lens").rglob("*")),
+              *sorted((root / "tests").glob("test_*.py")),
           ]
           hits = []
           for p in targets:
-              if not p.is_file():
+              if not p.is_file() or "__pycache__" in p.parts or p.suffix == ".pyc":
                   continue
               txt = p.read_text(encoding="utf-8", errors="ignore")
               for i, line in enumerate(txt.splitlines(), 1):

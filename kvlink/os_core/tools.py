@@ -248,9 +248,12 @@ class WorkspaceKVTools:
         }
 
         env = dict(os.environ)
-        env.setdefault("OMP_NUM_THREADS", "8")
-        env.setdefault("OPENBLAS_NUM_THREADS", "8")
-        env.setdefault("MKL_NUM_THREADS", "8")
+        for _tk in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            try:
+                cur_t = int(env.get(_tk, "8"))
+            except ValueError:
+                cur_t = 8
+            env[_tk] = str(max(1, min(cur_t, 8)))
         proc = subprocess.run(
             ["bash", "-lc", command],
             cwd=str(self.workspace_root),

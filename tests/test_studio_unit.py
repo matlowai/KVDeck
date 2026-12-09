@@ -2767,8 +2767,8 @@ class TestSplitSwarmAndDetectorProfiles(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # 5. If real Phase A factorial receipt exists on disk, copy a read-only test copy into ws to verify real schema too!
-        real_phase_a = Path("/mnt/work/AI/hq/labs/kv_bricks/swebench_phaseA_factorial8_graded.json")
+        # 5. Copy the bundled Phase A factorial receipt into ws to verify real schema on every host & CI runner!
+        real_phase_a = Path(__file__).resolve().parents[1] / "experiments" / "results" / "swebench_phaseA_factorial8_graded.json"
         has_real_phase_a = real_phase_a.exists()
         if has_real_phase_a:
             (res_dir / real_phase_a.name).write_text(real_phase_a.read_text(encoding="utf-8"), encoding="utf-8")

@@ -113,7 +113,8 @@ static std::string detokenize_tokens_plain(const llama_vocab * vocab, const std:
 static std::vector<llama_token> tokenize_tail_guard_c(
         const llama_vocab * vocab,
         const std::string & binder_text,
-        const json        & req) {
+        const json        & req,
+        bool                has_open_prefix = false) {
     std::vector<llama_token> tail = tokenize_text(vocab, binder_text, false, false);
     if (req.contains("prompt_messages") && req["prompt_messages"].is_array() && !req["prompt_messages"].empty()) {
         for (const auto & m : req["prompt_messages"]) {
@@ -129,8 +130,8 @@ static std::vector<llama_token> tokenize_tail_guard_c(
                 tail.insert(tail.end(), t1.begin(), t1.end());
                 tail.insert(tail.end(), t2.begin(), t2.end());
             } else {
-                const bool is_first = (tail.empty());
-                open_tag = (is_first ? "" : "<|im_end|>\n") + std::string("<|im_start|>") + role + "\n";
+                const bool need_close_prev = has_open_prefix || !tail.empty();
+                open_tag = (need_close_prev ? "<|im_end|>\n" : "") + std::string("<|im_start|>") + role + "\n";
                 auto t0 = tokenize_text(vocab, open_tag, false, true);
                 auto t1 = tokenize_text(vocab, content, false, false); // Guard C: parse_special=false!
                 tail.insert(tail.end(), t0.begin(), t0.end());
@@ -1544,7 +1545,7 @@ int main(int argc, char ** argv) {
             }
             manifest_key.push_back("GDN_MODE:" + resolved_gdn_mode + ":g=" + std::to_string(gdn_decay_gamma));
 
-            auto tail_toks = tokenize_tail_guard_c(vocab, binder_text, req);
+            auto tail_toks = tokenize_tail_guard_c(vocab, binder_text, req, /*has_open_prefix=*/ cursor > 0);
             const int64_t prompt_tokens = (int64_t) cursor + (int64_t) tail_toks.size();
             const int64_t required_n_ctx = prompt_tokens + (int64_t) max_new + 16;
             const int32_t remaining = reader_n_ctx - (int32_t) prompt_tokens - 16;
@@ -1958,7 +1959,7 @@ int main(int argc, char ** argv) {
             const bool capture_raw        = req.value("capture_raw_output", true);
             const bool allow_ctx_clamp    = req.value("allow_ctx_clamp", false);
 
-            auto tail_toks = tokenize_tail_guard_c(vocab, binder_text, req);
+            auto tail_toks = tokenize_tail_guard_c(vocab, binder_text, req, /*has_open_prefix=*/ res_repo_end > 0);
             const int64_t prompt_tokens = (int64_t) res_repo_end + (int64_t) tail_toks.size();
             const int64_t required_n_ctx = prompt_tokens + (int64_t) max_new + 16;
             const int32_t remaining = reader_n_ctx - (int32_t) prompt_tokens - 16;

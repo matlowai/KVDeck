@@ -1,6 +1,7 @@
 """KVLink 4-System Tick: CompileSystem, PagerSystem, BinderSystem, ThinkSystem."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -152,8 +153,12 @@ class BinderSystem:
 class CompileSystem:
     """Compiles dirty entities into Warm-Canonical .kvb3 bricks in O(brick) via writer_ctx."""
 
-    def __init__(self, nvme_cache_dir: str = "/mnt/weights/ai/kvlink/kvb_cache") -> None:
-        self.nvme_cache_dir = Path(nvme_cache_dir)
+    def __init__(self, nvme_cache_dir: Optional[str] = None) -> None:
+        self.nvme_cache_dir = Path(
+            nvme_cache_dir
+            or os.environ.get("KVLINK_KVB_CACHE_DIR")
+            or str(Path.home() / ".cache" / "kvlink" / "kvb_cache")
+        )
         self.last_primer_hash = "init"
         self.last_t0_text = ""
         self._tracked_bricks: Dict[str, str] = {}  # entity_id -> compiled_brick_id

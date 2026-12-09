@@ -482,6 +482,22 @@ class ConstitutionalWatcher:
         passed, violations, parse_mode = _parse_verdict_text(raw_text, rule_ids)
         gen_tokens = int(done_ev.get("completion_tokens") or estimate_tokens(raw_text))
         cutoff = bool(done_ev.get("cutoff") or done_ev.get("finish_reason") == "length")
+        # Security fail-closed: in enforce mode, NEVER silently allow when the watcher hit a
+        # token cutoff or returned empty/unparseable output!
+        if self._mode == "enforce" and (cutoff or parse_mode == "default_pass"):
+            passed = False
+            reason = (
+                "ConstitutionalWatcher hit output token cutoff before returning verdict (fail-closed)"
+                if cutoff
+                else "ConstitutionalWatcher returned empty or unparseable verdict (fail-closed)"
+            )
+            violations = list(violations) + [{
+                "rule_id": rule_ids[0] if rule_ids else "watcher_fail_closed",
+                "severity": "error",
+                "reason": reason,
+                "fix": "Retry or verify watcher response format.",
+            }]
+            parse_mode = "cutoff_fail_closed" if cutoff else "unparseable_fail_closed"
         return {
             "lane": lane_name,
             "rule_ids": rule_ids,

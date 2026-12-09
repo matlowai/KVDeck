@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
+from kvlink.studio.llama_adapter import LlamaCppAdapter
 
 from .runtime import KVOSRuntime
 
@@ -13,12 +14,13 @@ from .runtime import KVOSRuntime
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="KV-OS Core v2 — Pi-inspired KV-Block-Native Coding Agent")
     ap.add_argument("--workspace", default=".")
-    ap.add_argument("--adapter", choices=["helios", "transformers", "openai"], default="helios")
+    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "transformers", "pytorch", "openai"], default="helios")
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
     ap.add_argument("--model", default=None, help="HF model ID when --adapter transformers")
     ap.add_argument("--arch", default="auto", help="KVArchAdapter ID when --adapter transformers")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="auto")
+    ap.add_argument("--trust-remote-code", action="store_true", help="Pass trust_remote_code=True to HF loaders")
     ap.add_argument("--max-tokens", type=int, default=65536)
     ap.add_argument("--watch-mode", choices=["off", "advisory", "enforce"], default="off")
     ap.add_argument("--vram-budget", type=int, default=None, help="Auto-compact VRAM token budget")
@@ -31,15 +33,21 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = build_arg_parser()
     args = ap.parse_args(argv)
 
-    if args.adapter == "transformers":
+    if args.adapter in ("transformers", "pytorch"):
         from kvlink.backends.hf_transformers import create_transformers_adapter
 
+        model_ref = args.model or args.backend
+        if not args.model and str(model_ref).startswith(("http://", "https://")):
+            raise ValueError(f"--adapter {args.adapter} requires --model <hf_model_id_or_local_path>")
         adapter = create_transformers_adapter(
-            args.model or args.backend,
+            model_ref,
             arch_id=args.arch,
             device=args.device,
             dtype=args.dtype,
+            trust_remote_code=args.trust_remote_code,
         )
+    elif args.adapter == "llama_cpp":
+        adapter = LlamaCppAdapter(base_url=args.backend)
     elif args.adapter == "openai":
         adapter = OpenAIFallbackAdapter(base_url=args.backend)
     else:

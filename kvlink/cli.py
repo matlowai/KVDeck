@@ -1,15 +1,16 @@
-"""KVLink Phase 1 CLI (`python3 -m kvlink`) for Pinned Read-Only KVB3 Libraries & KVB Containers.
+"""KVLink CLI (`python3 -m kvlink`) for Pinned Read-Only KVB3 Libraries & KVB Containers.
 
 Provides 100% manifest parity with KVLink Studio's Pinned Read-Only Library manifest manager
 (`<state_dir>/pinned_libraries_<ws_sha>.json`, `index_state="manifest_pinned"`, live `source_sha256` drift
-checks, Auto Active Spill = OFF; direct Helios binary `.kvb3` engine registration is planned in P0-3)
-plus real fail-closed binary `.kvb3` inspection, CRC32C/identity verification, and `kvb1 -> kvb3` conversion.
+checks, Auto Active Spill = OFF, plus direct `/v1/kv/register_kvb3` binary registration on Helios & llama.cpp)
+and fail-closed binary `.kvb3` inspection, CRC32C/identity verification, and `kvb1 -> kvb3` conversion.
 
 Usage:
-    python3 -m kvlink library list   [--workspace PATH] [--state-dir PATH] [--json]
-    python3 -m kvlink library pin    --name NAME --paths P1 [P2 ...] --confirm-one-time-write [...]
-    python3 -m kvlink library verify [PACK_ID] [--kvb PATH] [--model-id ...] [--json]
-    python3 -m kvlink library unpin  PACK_ID [--workspace PATH] [--state-dir PATH] [--json]
+    python3 -m kvlink library list     [--workspace PATH] [--state-dir PATH] [--json]
+    python3 -m kvlink library pin      --name NAME --paths P1 [P2 ...] --confirm-one-time-write [...]
+    python3 -m kvlink library verify   [PACK_ID] [--kvb PATH] [--model-id ...] [--json]
+    python3 -m kvlink library register --brick-id ID --kvb PATH [--backend URL] [...]
+    python3 -m kvlink library unpin    PACK_ID [--workspace PATH] [--state-dir PATH] [--json]
 
     python3 -m kvlink kvb inspect    PATH [--json]
     python3 -m kvlink kvb verify     PATH [--model-id ...] [--primer-hash ...] [--params-hash ...] [--json]
@@ -260,7 +261,11 @@ def _cmd_library_pin(args: argparse.Namespace) -> int:
         )
         return 2
     ws = Path(args.workspace).resolve(strict=False)
-    stats = expand_and_hash_library_paths(ws, args.paths, kv_type=args.kv_type)
+    try:
+        stats = expand_and_hash_library_paths(ws, args.paths, kv_type=args.kv_type)
+    except ValueError as exc:
+        _emit({"ok": False, "error": str(exc)}, args.json)
+        return 2
     pack: Dict[str, Any] = {
         "id": f"lib_{uuid.uuid4().hex[:8]}",
         "name": str(args.name).strip()[:80],
@@ -540,7 +545,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ll.add_argument("--json", action="store_true", help="Emit JSON output")
     p_ll.set_defaults(func=_cmd_library_list)
 
-    p_lp = lib_sub.add_parser("pin", help="Register a pinned read-only library manifest (Studio-compatible; binary .kvb3 via kvb convert / planned P0-3)")
+    p_lp = lib_sub.add_parser("pin", help="Register a pinned read-only library manifest (Studio-compatible; register binary .kvb3 via `library register`)")
     p_lp.add_argument("--name", required=True, help="Human-readable library pack name")
     p_lp.add_argument("--paths", nargs="+", required=True, help="Relative workspace files or directories")
     p_lp.add_argument("--note", default="", help="Optional library description")

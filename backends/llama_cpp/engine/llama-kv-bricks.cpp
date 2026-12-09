@@ -10,7 +10,17 @@
 
 #include "ggml-backend.h"
 #include "kvlink_kvb3_io.h"
-#include "../cuda/kvlink_cuda_fastpath.h"
+#if defined(__has_include)
+#  if __has_include("kvlink_cuda_fastpath.h")
+#    include "kvlink_cuda_fastpath.h"
+#  elif __has_include("../cuda/kvlink_cuda_fastpath.h")
+#    include "../cuda/kvlink_cuda_fastpath.h"
+#  else
+#    error "kvlink_cuda_fastpath.h not found"
+#  endif
+#else
+#  include "../cuda/kvlink_cuda_fastpath.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -659,7 +669,7 @@ struct llama_kv_brick_ops {
         auto & attn_cells = mem_attn->v_cells[0];
         auto * idx_cells  = mem_idx ? &mem_idx->v_cells[0] : nullptr;
 
-        struct ShiftSpan { uint32_t start; uint32_t len; llama_pos delta; };
+        struct ShiftSpan { size_t brick_idx; uint32_t start; uint32_t len; llama_pos delta; };
         std::vector<ShiftSpan> shift_spans;
 
         uint32_t offset = 0;
@@ -706,32 +716,34 @@ struct llama_kv_brick_ops {
 
             const llama_pos delta = (llama_pos) offset - (llama_pos) br->orig_pos_offset;
             if (apply_rope_shift && delta != 0) {
-                shift_spans.push_back({offset, L, delta});
+                shift_spans.push_back({b, offset, L, delta});
             }
             offset += L;
         }
         const double kv_upload_ms = ms_since(t_kv0);
 
         // Phase 2: GPU IMRoPE/RoPE Shift (try portable span-only CUDA fast path first, else generic memory_update)
+        // Track per-brick shift completion so a mid-loop CUDA fallback NEVER double-rotates
+        // spans that were already shifted in-place on GPU!
         const auto t_shift0 = steady_clock::now();
-        bool fast_shifted = false;
+        std::vector<bool> brick_shifted(n_bricks, false);
         if (apply_rope_shift && !shift_spans.empty()) {
-            fast_shifted = true;
             for (const auto & sp : shift_spans) {
-                if (!try_cuda_shift_span(ctx, mem_attn, sp.start, sp.len, sp.delta)) {
-                    fast_shifted = false;
+                if (try_cuda_shift_span(ctx, mem_attn, sp.start, sp.len, sp.delta)) {
+                    brick_shifted[sp.brick_idx] = true;
+                } else {
                     break;
                 }
             }
         }
 
-        // Populate cell metadata (directly at global_pos if fast_shifted, else mark shift for memory_update)
+        // Populate cell metadata (directly at global_pos if brick_shifted[b], else mark shift for memory_update)
         offset = 0;
         for (size_t b = 0; b < n_bricks; ++b) {
             const auto * br = bricks[b];
             const uint32_t L = br->n_tokens;
             const llama_pos delta = (llama_pos) offset - (llama_pos) br->orig_pos_offset;
-            const bool defer_shift = apply_rope_shift && !fast_shifted && delta != 0;
+            const bool defer_shift = apply_rope_shift && !brick_shifted[b] && delta != 0;
 
             for (uint32_t i = 0; i < L; ++i) {
                 const uint32_t cell = offset + i;
@@ -779,7 +791,7 @@ struct llama_kv_brick_ops {
             }
         }
 
-        if (apply_rope_shift && !fast_shifted && attn_cells.get_has_shift()) {
+        if (apply_rope_shift && attn_cells.get_has_shift()) {
             ctx->memory_update(false);
         }
         const double rope_shift_ms = ms_since(t_shift0);

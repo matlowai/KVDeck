@@ -131,13 +131,19 @@ class Gemma4HybridAdapter(KVArchAdapter):
             swa_rp = rp.get("sliding_attention") or {}
             full_rp = rp.get("full_attention") or {}
             if isinstance(swa_rp, dict):
-                self._swa_theta = float(swa_rp.get("rope_theta", self._swa_theta))
-                self._swa_partial = float(swa_rp.get("partial_rotary_factor", self._swa_partial))
-                self._swa_factor = float(swa_rp.get("factor", 1.0))
+                if swa_rp.get("rope_theta") is not None:
+                    self._swa_theta = float(swa_rp["rope_theta"])
+                if swa_rp.get("partial_rotary_factor") is not None:
+                    self._swa_partial = float(swa_rp["partial_rotary_factor"])
+                if swa_rp.get("factor") is not None:
+                    self._swa_factor = float(swa_rp["factor"])
             if isinstance(full_rp, dict):
-                self._global_theta = float(full_rp.get("rope_theta", self._global_theta))
-                self._global_partial = float(full_rp.get("partial_rotary_factor", self._global_partial))
-                self._global_factor = float(full_rp.get("factor", 1.0))
+                if full_rp.get("rope_theta") is not None:
+                    self._global_theta = float(full_rp["rope_theta"])
+                if full_rp.get("partial_rotary_factor") is not None:
+                    self._global_partial = float(full_rp["partial_rotary_factor"])
+                if full_rp.get("factor") is not None:
+                    self._global_factor = float(full_rp["factor"])
         self._layer_inv_freq.clear()
         return self
 
