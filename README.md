@@ -2,7 +2,28 @@
 
 **Stop treating LLM context like a cassette tape — editable, relocatable KV-cache blocks for long-context LLMs.**
 
-[Technical Report & Visual Overview](https://matlowai.github.io/KVLink/) · [KVLink Studio](studio/) · [Studio RFC v0.3](docs/KVLINK_STUDIO_RFC.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Cross-Backend Contract](docs/CROSS_BACKEND_CONTRACT.md) · [Scoreboard](docs/SCOREBOARD.md) · [Spatial Lens UI](tools/spatial_lens/)
+[![Open In Colab — Mid-Bus Yoink](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb)
+[![Technical Report & Videos](https://img.shields.io/badge/Live_Showcase_%26_Videos-matlowai.github.io%2FKVLink-2563eb?logo=githubpages)](https://matlowai.github.io/KVLink/)
+[![Hugging Face Adapters](https://img.shields.io/badge/Hugging_Face-MATLOWAI%2FKVLink-f59e0b?logo=huggingface)](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b)
+
+[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVLink/) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVLink Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
+
+---
+
+## Watch & Try KVLink in 60 Seconds
+
+| 1. Flagship Overview (`1:56` · `0.947 ms` RoPE · Live Swap & Receipts) | 2. Whole-Codebase Swap (`0:59` · `Mini-Tetris ↔ Mini-Snake` in `86.2 ms`) |
+| :---: | :---: |
+| [![Watch KVLink Launch Overview](docs/assets/kvlink_archmage_launch_poster.jpg)](https://matlowai.github.io/KVLink/#hero-race-video) | [![Watch Whole-Codebase Mini-Tetris to Mini-Snake Swap](docs/assets/kvlink_tetris_snake_swap_poster.jpg)](https://matlowai.github.io/KVLink/#hero-race-video) |
+| [▶ Watch in Browser (`1080p`, 9.9 MB)](https://matlowai.github.io/KVLink/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVLink/assets/kvlink_archmage_launch_1080p.mp4) | [▶ Watch in Browser (`1080p`, 6.3 MB)](https://matlowai.github.io/KVLink/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVLink/assets/kvlink_tetris_snake_swap_1080p.mp4) |
+
+### Try It Live Right Now (Zero Custom C++ Required)
+
+- **6-Cell Interactive Colab ("Mid-Bus Yoink"):** [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb) — Mount 4 bricks, edit Slot #2 in place, **yoink it out to Host CPU RAM** (*"NOT MOUNTED"*), DMA-reload with `0` prefill, and run the Ugly-Twin RoPE KL check in pure PyTorch/`transformers` ([`examples/kvlink_midbus_yoink_playground.ipynb`](examples/kvlink_midbus_yoink_playground.ipynb)).
+- **Parallel KV-Remix Rule Classifiers:** [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb) — Precompile rule packs + codebase bricks once and remix arbitrary subsets across supervision lanes ([`examples/kvlink_parallel_rule_classifier_remix.ipynb`](examples/kvlink_parallel_rule_classifier_remix.ipynb)).
+- **Why Naive KV Breaks on Llama-3 vs. KVLink:** [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb) — Side-by-side Gold vs. Broken vs. Fixed KL & recall across RoPE, NoPE (`Olmicro`), and RelPos (`Inkling 2 Mini`).
+- **Interactive Browser Flight Recorder (Zero GPU):** [Scrub the live 80.5s vs. 101.2s Blackwell Agentic Race](https://matlowai.github.io/KVLink/demo/kv_os_agentic_arena_replay.html).
+- **Hugging Face Companion Weights & Demos:** [`MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b`](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b) (36.9 MiB No-MoE DPO adapter) · [`MATLOWAI/kvlink-think-loop-detector-v1`](https://huggingface.co/MATLOWAI/kvlink-think-loop-detector-v1) (`5.25 KiB` over-thinking sensor) · Turnkey HF Space Dockerfile in [`hf_space/`](hf_space/).
 
 ---
 
@@ -16,7 +37,7 @@ Standard LLM serving engines treat the KV cache like an **append-only cassette t
 
 **KVLink** works like separate compilation and a build cache for model memory: source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked in any order, patched in place, or evicted cleanly (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the public Flare/Helios SM120 fork) followed by a compact AST/import join-table right before generation.
 
-> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 9 empirical laws + `BpeValidPagePadder`. Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3), `kvlink-phase3@8534d21`) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Non-Qwen architectures are an open track ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
+> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 9 empirical laws + `BpeValidPagePadder`. Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`, with an optional `0.947 ms` `sm_120a` CUDA K-shift fast-path); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071)) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Pluggable multi-architecture adapters (`kvlink/arch/`: `RoPE`, `NoPE+GDN`, `RelPos+Local`, `Gemma4`, `Qwen3.5/4`) and dense `Qwen3.8-27B` / `Llama-3-8B` PyTorch notebooks are now shipped; full SWE-bench-scale validation across non-Qwen families remains an open track ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
 
 ```text
   [ T0: Warm Anchor (>=512t) ]  ──▶  [ T1: Mounted File / Episode Bricks ]  ──▶  [ T2: Hot Open-Tab ]  ──▶  [ AST Join-Table + Query Tail ]
@@ -42,7 +63,7 @@ Mount or evict any file straight from the collapsible folder tree (`+` / `T1` ba
 
 ### 2. 3-Tier Memory Telemetry, KQL Context Query Engine & `64`-Token GPU Page Explorer
 
-Inspect live `[measured]` **GPU 0 VRAM**, **Host DDR5 + Helios Cgroup (`14 GiB` safety floor)**, and **`/mnt/weights` NVMe + 24h TBW** bars with hover tooltips, query all indexed benchmark receipts & cached bricks via sub-millisecond **KQL** (`Mount` / `Slice` sub-docs / `→RAM` DMA offload), and click any `64`-token GPU page (`P15`) to inspect exact lines or surgically excise it.
+Inspect live `[measured]` **GPU 0 VRAM**, **Host DDR5 + Helios Cgroup (`14 GiB` safety floor)**, and **NVMe weights disk + 24h TBW** bars with hover tooltips, query all indexed benchmark receipts & cached bricks via sub-millisecond **KQL** (`Mount` / `Slice` sub-docs / `→RAM` DMA offload), and click any `64`-token GPU page (`P15`) to inspect exact lines or surgically excise it.
 
 ![KVLink Studio 3-Tier Memory Telemetry, KQL Context Query Engine, and 64-Token GPU Page Explorer](docs/assets/studio_sage_kv_inspector.png)
 
@@ -155,18 +176,34 @@ Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such 
 ### 1. Run the Zero-GPU Unit Tests
 
 ```bash
-python3 tests/test_kvlink_unit.py
+python3 -m unittest discover -s tests -p "test_*.py"
 ```
 
-### 2. Build the Reference `llama.cpp` Daemon
+### 2. Try the Pure PyTorch / Hugging Face `transformers` Playground (No C++ Build Needed)
 
 ```bash
-./scripts/build_daemon.sh
+# Launch KVLink Studio directly on any standard HF model (Olmicro NoPE, Inkling RelPos, Qwen, Llama, Gemma)
+python3 -m kvlink.studio.server \
+  --host 127.0.0.1 --port 8770 \
+  --adapter transformers \
+  --model Qwen/Qwen2.5-3B-Instruct
 ```
 
-See [`backends/llama_cpp/`](backends/llama_cpp/) for the dual-context daemon (`kvlink_daemon.cpp`) and [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) for the shared HTTP/RPC interface across `llama.cpp` and `Flare/Helios`.
+Or launch the interactive KV-block-native Agent OS REPL (`python3 -m kvlink.os_core`).
 
-### 3. Run the OpenAI-Compatible KVLink Workspace Server
+### 3. Build the Reference `llama.cpp` Daemon (Optional `sm_120a` CUDA K-Shift Fast-Path)
+
+```bash
+# Portable CPU/Metal/Vulkan/CUDA build
+./scripts/build_daemon.sh
+
+# Optional multi-arch CUDA fast-path (sm_80..sm_120a, 0.947 ms RoPE K-shift on Blackwell)
+KVLINK_ENABLE_CUDA=1 ./scripts/build_daemon.sh
+```
+
+See [`backends/llama_cpp/`](backends/llama_cpp/) for the dual-context daemon (`kvlink_daemon.cpp`), [`docs/LLAMA_CPP_FLARE_PARITY_PLAN.md`](docs/LLAMA_CPP_FLARE_PARITY_PLAN.md) for the `15/15` GPU parity receipts, and [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) for the shared HTTP/RPC interface across `llama.cpp`, `PyTorch/transformers`, and `Flare/Helios`.
+
+### 4. Run the OpenAI-Compatible KVLink Workspace Server
 
 ```bash
 python3 -m kvlink.server --host 127.0.0.1 --port 18095
@@ -174,7 +211,7 @@ python3 -m kvlink.server --host 127.0.0.1 --port 18095
 
 Exposes `POST /v1/chat/completions`, `/kvlink/resident/{open,open_dir,sync_dir,patch,step}`, and `/kvlink/workspace/*`.
 
-### 4. Launch the Interactive Spatial Lens UI
+### 5. Launch the Interactive Spatial Lens UI
 
 Point it at a live KVLink / Helios endpoint (`http://127.0.0.1:8010` by default) and any local workspace directory:
 
@@ -187,7 +224,7 @@ python3 tools/spatial_lens/server.py \
 
 Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explorer**, **GPU VRAM Map**, **Old vs. New Live Proof**, and **Guided Real-GPU Labs**.
 
-### 5. Launch KVLink Studio (Pluggable Virtual-Memory Workspace)
+### 6. Launch KVLink Studio (Pluggable Virtual-Memory Workspace)
 
 KVLink Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
@@ -213,8 +250,13 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 
 | Path | Description |
 | :--- | :--- |
-| [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), 9-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
-| [`kvlink/studio/`](kvlink/studio/) | KVLink Studio headless kernel: Layer 1 Guardrails reference monitor (`guardrails.py`), Knowledge Graph & `DomainIndexer` (`graph.py`), Helios/OpenAI backend adapters (`adapters.py`), kernel (`kernel.py`), and HTTP/SSE server (`server.py`). |
+| [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), 9-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP/SSE server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
+| [`kvlink/arch/`](kvlink/arch/) | Pluggable `KVArchAdapter` registry (`rope_standard`, `olmicro_nope_gdn`, `inkling2_local_relpos`, `qwen4_gdn_mrope`, `qwen35_gdn_imrope`, `gemma4_hybrid`). |
+| [`kvlink/backends/`](kvlink/backends/) | Pure PyTorch / Hugging Face `transformers` backend (`hf_transformers.py`) & notebook helper (`playground.py`). |
+| [`kvlink/os_core/`](kvlink/os_core/) | KV-block-native Agent OS: JSONL `SessionTree` (`/fork`, `/switch`), `ASTSymbolIndex`, `KVCompactor`, `ConstitutionalWatcher`, and `/reload` `ExtensionManager`. |
+| [`kvlink/studio/`](kvlink/studio/) | KVLink Studio headless kernel: Layer 1 Guardrails reference monitor (`guardrails.py`), Knowledge Graph & `DomainIndexer` (`graph.py`), Helios/`llama.cpp`/OpenAI/`transformers` adapters, kernel (`kernel.py`), and HTTP/SSE server (`server.py`). |
+| [`examples/`](examples/) | 3 Colab-ready interactive notebooks (`kvlink_midbus_yoink_playground.ipynb`, `kvlink_parallel_rule_classifier_remix.ipynb`, `why_naive_kv_breaks_llama_vs_kvlink.ipynb`). |
+| [`hf_space/`](hf_space/) | Turnkey Hugging Face Space Docker deployment for KVLink Studio (`--adapter transformers`). |
 | [`studio/`](studio/) | KVLink Studio 3-pane workbench shell, SDK (`studio-sdk.js`, `sdk.d.ts`), built-in `code_ide` skin, `_template` starter skin, validator (`validate_skin.py`), and [`SKIN_CONTRACT.md`](studio/SKIN_CONTRACT.md). |
 | [`backends/llama_cpp/`](backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
 | [`tools/spatial_lens/`](tools/spatial_lens/) | Interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
@@ -234,6 +276,7 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 
 - **Code:** Dual-licensed under **[Apache License 2.0](LICENSE-APACHE)** or **[MIT License](LICENSE-MIT)**, at your option. See [NOTICE](NOTICE) and [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Technical Writeups, Reports & Figures (`docs/`):** Licensed under **CC-BY-4.0**.
+- **Launch Video Attributions:** Voiceover reference: **CSTR VCTK Corpus `p302`** (**CC BY 4.0**). Archmage Penguin bookend cutaways steered locally with [**ComfyUI-Dials**](https://github.com/matlowai/ComfyUI-Dials) + **Pika H3 Flex**. Display HUD accents use **Type Light Sans** (CC0 1.0).
 
 If you use KVLink, KVBricks (`.kvb` / `KVB2-FP8`), the 9 Empirical Engine Laws, or the `BpeValidPagePadder` findings in your work, please cite:
 

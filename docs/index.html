@@ -1455,35 +1455,87 @@
       <div class="meta-strip">
         <span><strong>Author:</strong> Dylan Matlow</span>
         <span><strong>Release:</strong> v0.4.3</span>
-        <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (in repo) &middot; Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3"><code>matlowai/hyperflare-inference</code></a>)</span>
+        <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (<code>0.947 ms</code> CUDA K-shift) &middot; Pure PyTorch / HF <code>transformers</code> (<code>kvlink/arch/</code>) &middot; Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>)</span>
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
       </div>
       <div class="hero-actions">
-        <a class="primary-link" href="#hero-race-video">&#9654; Watch Real KVLink Studio Race &darr;</a>
-        <a class="primary-link" href="demo/kv_os_agentic_arena_replay.html">&#9889; Open Interactive Flight Recorder &rarr;</a>
+        <a class="primary-link" href="#hero-race-video">&#9654; Watch Launch Videos &darr;</a>
+        <a class="primary-link" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Try 6-Cell Colab Notebook &rarr;</a>
+        <a href="demo/kv_os_agentic_arena_replay.html">&#9889; Interactive Flight Recorder &rarr;</a>
         <a href="#live-proof">30-Second Live Proof &rarr;</a>
-        <a href="#shared-memory">Multi-Agent Block Reuse &rarr;</a>
         <a href="https://github.com/matlowai/KVLink">GitHub &rarr;</a>
-        <a href="#architecture">Full Technical Report &amp; Benchmarks &darr;</a>
+        <a href="https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b">Hugging Face &rarr;</a>
       </div>
     </div>
 
     <div class="wide">
-      <section class="hero-video-showcase" id="hero-race-video" aria-label="Live Blackwell telemetry race videos recorded in KVLink Studio and interactive flight recorders">
+      <section class="hero-video-showcase" id="hero-race-video" aria-label="KVLink launch videos, live Blackwell demos, and interactive flight recorders">
         <div class="hero-video-head">
           <div>
-            <div class="hero-video-eyebrow">Real KVLink Studio &middot; Blackwell SM120 Telemetry &middot; Zero-GPU Interactive Replays</div>
-            <h2 class="hero-video-title">KV-GraphRAG OS vs. Normal Agentic Chat &mdash; 6/6 Real <code>pytest</code> PASS, #1 in 80.5s vs. 101.2s</h2>
+            <div class="hero-video-eyebrow">KVLink Launch Showcase &middot; Live RTX PRO 6000 Blackwell Captures &middot; 6-Cell Colab Playground</div>
+            <h2 class="hero-video-title">Treat GPU KV Memory Like RAM &mdash; <code>0.95 ms</code> RoPE Shift &amp; <code>86 ms</code> Whole-File Swap</h2>
           </div>
-          <span class="hero-video-badge">&#127942; #1 · 80.5s (&minus;60% VRAM · 0 Distractors)</span>
+          <span class="hero-video-badge">&#9889; 17.6&times; Faster Mid-Edit &middot; 0 Ghosts &middot; 64k Floor</span>
         </div>
-        <div class="tab-bar" role="tablist" aria-label="Live Blackwell race and mid-bus surgery demos">
-          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="hero-agentic">1. Agentic Race &middot; Real Studio (80.5s vs 101.2s)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-midbus">2. Mid-Bus KV Surgery &middot; Real Studio (56.6ms Edit &middot; 1.8ms Evict)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-take5">3. Cold-Prompt Race &middot; Take 5 (56.2s vs 68.7s &middot; &minus;81% VRAM)</button>
+        <div class="tab-bar" role="tablist" aria-label="KVLink launch videos and real Studio recordings">
+          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="hero-launch">1. Launch Overview (1:56)</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-tetris">2. Tetris &harr; Snake Swap (0:59)</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-agentic">3. Agentic Race (80.5s)</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-midbus">4. Uncut Mid-Bus Studio</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-take5">5. Cold-Prompt Race</button>
         </div>
 
-        <div class="tab-panel active" id="panel-hero-agentic">
+        <div class="tab-panel active" id="panel-hero-launch">
+          <div class="hero-video-stage">
+            <video controls playsinline preload="metadata" poster="assets/kvlink_archmage_launch_poster.jpg" aria-label="KVLink 1080p Launch Overview: House of Cards vs Random-Access KV Memory, 17.6x live race, FLASH50 live GPU swap, and multi-hop reasoning receipts">
+              <source src="assets/kvlink_archmage_launch_1080p.mp4" type="video/mp4" />
+              Your browser does not support HTML5 video. Download <a href="assets/kvlink_archmage_launch_1080p.mp4">kvlink_archmage_launch_1080p.mp4</a> directly.
+            </video>
+          </div>
+          <div class="hero-video-footer">
+            <div class="hero-video-kpis">
+              <span class="hero-kpi-chip win">&#9889; 0.947 ms sm_120a CUDA K-Shift</span>
+              <span class="hero-kpi-chip win">17.6&times; Faster Mid-Edit (168 ms vs. 2,964 ms)</span>
+              <span class="hero-kpi-chip teal">Live GPU Swap: SPRING20 (20%) &rarr; FLASH50 (50%) &rarr; Evict</span>
+              <span class="hero-kpi-chip teal">9/12 SWE-bench &middot; 40/40 RepoQA &middot; 13/32 Terminal-Bench</span>
+              <span class="hero-kpi-chip">0 Cutoffs &middot; Hard 65,536 Floor</span>
+            </div>
+            <div class="hero-video-cta-wrap">
+              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Try It Now: Open 6-Cell Colab &ldquo;Mid-Bus Yoink&rdquo; Notebook &rarr;</a>
+              <a class="hero-replay-cta" href="demo/kv_os_agentic_arena_replay.html">&#9889; Open Interactive Agentic Flight Recorder &rarr;</a>
+            </div>
+            <p class="hero-replay-note">
+              Narrated 1:56 overview pairing live <strong>RTX PRO 6000 Blackwell GPU 0</strong> KVLink Studio runs (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>695086f8</code>, <code>35.1 ms</code> TTFT, <code>625 tok/s</code>, <code>70.0 ms</code> mid-bus patch, <code>1.46 ms</code> evict link, <code>MeanGen = 481.3</code>, <code>0</code> cutoffs) with same-backend <code>llama.cpp</code> <code>UD-Q6_K_XL</code> race telemetry (<code>168 ms</code> vs. <code>2,964 ms</code>), Blackwell <code>sm_120a</code> CUDA K-shift (<code>0.947 ms</code>), and multi-hop reasoning receipts. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Bookend cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
+            </p>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-hero-tetris">
+          <div class="hero-video-stage">
+            <video controls playsinline preload="metadata" poster="assets/kvlink_tetris_snake_swap_poster.jpg" aria-label="KVLink 1080p Whole-Codebase Swap Demo: Replacing Mini-Tetris with longer Mini-Snake in Slot 4 in 86.2 ms with zero bleed">
+              <source src="assets/kvlink_tetris_snake_swap_1080p.mp4" type="video/mp4" />
+              Your browser does not support HTML5 video. Download <a href="assets/kvlink_tetris_snake_swap_1080p.mp4">kvlink_tetris_snake_swap_1080p.mp4</a> directly.
+            </video>
+          </div>
+          <div class="hero-video-footer">
+            <div class="hero-video-kpis">
+              <span class="hero-kpi-chip win">&#9889; Whole-File Swap: Mini-Tetris (1,984t) &rarr; Mini-Snake (2,048t)</span>
+              <span class="hero-kpi-chip win">86.2 ms Patch &middot; 1.55 ms RoPE Link (+64 tok shift)</span>
+              <span class="hero-kpi-chip teal">23.9k Front + Back Tokens Untouched (0 ms)</span>
+              <span class="hero-kpi-chip teal">Zero Tetris Bleed &middot; New Bug Caught Live</span>
+              <span class="hero-kpi-chip">Evict to RAM: 1.37 ms &middot; 52.8 ms TTFT &middot; 425 tok/s</span>
+            </div>
+            <div class="hero-video-cta-wrap">
+              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Run Mid-Bus Swap &amp; Yoink in Google Colab &rarr;</a>
+              <a class="hero-replay-cta" href="https://github.com/matlowai/KVLink/tree/main/kvlink/arch" target="_blank" rel="noopener">&#128295; Explore Pluggable Multi-Arch Adapters (<code>kvlink/arch/</code>) &rarr;</a>
+            </div>
+            <p class="hero-replay-note">
+              Live GPU 0 proof that KVLink handles full-file, variable-length replacements &mdash; not just single-variable edits. Inside a <code>25.9k</code>-token code-review stack, Slot #4 swaps an entire <strong>Mini-Tetris</strong> implementation (<code>1,984 tok</code>, catching <code>rotate_clockwise()</code>) for a longer <strong>Mini-Snake</strong> codebase (<code>2,048 tok</code>) in <code>86.2 ms</code> + <code>1.55 ms</code> RoPE link while <code>23.9k</code> Front &amp; Back rubric/pytest tokens stay untouched at <code>0 ms</code>; the model immediately diagnoses <code>SnakeEngine.step()</code> with zero Tetris bleed, then evicts Slot #4 to Host RAM in <code>1.37 ms</code> (<code>MeanGen = 507.7</code>, <code>MaxGen = 566</code>, <code>0</code> cutoffs). <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Cutaway steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> (<code>h3_motion +1.0</code>) + Pika H3 Flex.</em>
+            </p>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-hero-agentic">
           <div class="hero-video-stage">
             <video controls playsinline preload="metadata" poster="assets/kv_os_agentic_studio_poster.jpg" aria-label="1080p Real KVLink Studio recording of Context-Fair Agentic Chat vs KV-GraphRAG OS on Blackwell">
               <source src="assets/kv_os_agentic_studio_1080p.mp4" type="video/mp4" />
