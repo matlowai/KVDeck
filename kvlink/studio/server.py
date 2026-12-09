@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
+from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
@@ -1444,6 +1445,8 @@ def create_server(
         adapter = adapter_override
     elif adapter_type == "openai":
         adapter = OpenAIFallbackAdapter(base_url=backend)
+    elif adapter_type == "llama_cpp":
+        adapter = LlamaCppAdapter(base_url=backend, weights_dir=weights_dir)
     elif adapter_type == "transformers":
         from kvlink.backends.hf_transformers import create_transformers_adapter
 
@@ -1484,7 +1487,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--workspace", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
-    ap.add_argument("--adapter", choices=["helios", "openai", "transformers"], default="helios")
+    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "openai", "transformers"], default="helios")
     ap.add_argument("--model", default=None, help="HF model repo/path when --adapter transformers")
     ap.add_argument("--arch", default="auto", help="KVArchAdapter ID (auto|olmicro_nope_gdn|inkling2_local_relpos|rope_standard|qwen4_gdn_mrope|qwen35_gdn_imrope)")
     ap.add_argument("--device", default="auto", help="PyTorch device when --adapter transformers (auto|cuda|cpu)")
