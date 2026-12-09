@@ -17,7 +17,7 @@ Receipt: [`experiments/results/stage33e_inkling2_swebench12_receipt.json`](../ex
 | *Multi-Brick Subset (`n=10`, `5–13` files)* | **`8/10` == `8/10`** | *`0` passes lost* | `10/10` | **`9,728` vs `12,454` (`-21.9%`)** | **`18,255` vs `46,099`** | **`0` vs `0`** | **`3.85 ms` (`2.83 ms`)** | **`203.4 ms` (`15.6×`)** | **`96.29 s` vs `128.18 s` (`1.33×`)** |
 
 - **Exact `12/12` task-for-task agreement (`0` native passes lost, `0` new passes gained).** Even the single `65,536`-token cutoff (`django__django-17084`, 1-file) occurred symmetrically on both Native and Modular.
-- **Architectural Proof vs. Stage 31B (`Qwen3.8 27B`, `48` GDN layers):** Eliminating persistent GDN recurrent matrices + RoPE relocation moved zero-shot modular retention on the identical `eval12` pack from **`37.5%`** (`8/12 → 3/12`, `0/6` Django, `+33.2%` CoT bloat) to **`100.0%`** (`9/12 → 9/12`, `3/6` Django OOD intact, `-12.1%` overall / `-21.9%` multi-brick CoT tokens).
+- **Architectural Proof vs. Stage 31B (`Qwen3.8 27B`, `48` GDN layers):** Eliminating persistent GDN recurrent matrices + RoPE relocation moved zero-shot modular retention on the identical `eval12` pack from **`75.0%`** (`8/12 → 6/12`, `3/6` Django parity, `3/6` SymPy, `+33.2%` CoT bloat on `48`-GDN `Qwen3.8-27B-Q8_0`) to **`100.0%`** (`9/12 → 9/12`, `6/6` SymPy + `3/6` Django OOD intact, `-12.1%` overall / `-21.9%` multi-brick CoT tokens).
 
 ### Per-Task Breakdown (`eval12`)
 

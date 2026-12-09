@@ -35,7 +35,7 @@ All 6 notebooks include embedded live GPU receipts and auto-bootstrap `KVLink` i
 | Architecture | Positional | K-Rot | Layer / State Geometry | KV Brick Weight | KVLink Fit & Live Receipt Status |
 | :--- | :--- | :---: | :--- | :---: | :--- |
 | **`Qwen4-35B-A3B`** (`qwen4_gdn_mrope`) | MRoPE (`rot=64`) | Yes | `10` QSA Sparse + `30` GDN | **`10.6 KiB/tok`** FP8 (`10.9` padded) | **Tier-1 Production Reference** — `9/12` SWE-bench, `40/40` RepoQA, live pure-PyTorch & Helios |
-| **`Inkling 2 Mini`** (`inkling2_local_relpos`) | Learned RelPos | **No** | `8` Global + `40` Local SWA-1024 (`0` GDN) | **`16.0 KiB/tok`** global FP8 (`~20.5` incl. state) | **Tier-1 Bounded-Local** — **`23/23` (`100%`)**, `0` leaks, `1.25–1.83 ms`, `20×` CoT cut via Back-Binder ([Helios `72381527`](https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile)) |
+| **`Inkling 2 Mini`** (`inkling2_local_relpos`) | Learned RelPos | **No** | `8` Global + `40` Local SWA-1024 (`0` GDN) | **`16.0 KiB/tok`** global FP8 (`~20.5` incl. state) | **Tier-1 Bounded-Local (`0` LoRA)** — **`23/23` (`100%`)** surgery, **exact `9/12 == 9/12` SWE-bench (`16.8×` TTFT, faster wall)** & **`40/40` strict RepoQA up to `135.6k`t (`28.3×` TTFT)** ([Stage 33E](docs/STAGE33E_INKLING2_CODING.md), [Helios `72381527`](https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile)) |
 | **`Olmicro 2.7B`** (`olmicro_nope_gdn`) | **100% NoPE** | **No** | `6` Global + `24` GDN | **`24.0 KiB/tok`** BF16 (`12.0` FP8) | **Tier-1 Free Colab T4 / HF Space** — `0.000000 nats` NoPE shift, `decay_blend` `0.0053` vs. `3.601 nats` `naive_zero` |
 | **`Llama-3-8B` / `Qwen2.5`** (`rope_standard`) | NeoX RoPE | Yes | `32`–`36` Dense Global (`0` GDN) | `128.0 KiB/tok` BF16 (Llama-3) | **Tier-2 Classic RoPE Baseline** — Live 4-failure-mode + 6-lane Rule-Remix notebooks |
 | **`Gemma 4` (`26B-A4B` / `31B`)** (`gemma4_hybrid_prop_rope`) | `D/2`-Stride Prop-RoPE | Yes | Pure SWA + Global (`0` GDN, no QSA) | **`112.6–450.6 KiB/tok`** (`10.3×–41×` Qwen4!) | **Tier-3 Pure-Attention Control** — Adapter verified (`2.38e-7` roundtrip), not Tier-1 due to KV weight & lack of QSA |
@@ -55,7 +55,7 @@ Standard LLM serving engines treat the KV cache like an **append-only cassette t
 
 **KVLink** works like separate compilation and a build cache for model memory: source files and conversation episodes are compiled once into relocatable **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked in any order, patched in place, or evicted cleanly (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the public Flare/Helios SM120 fork) followed by a compact AST/import join-table right before generation.
 
-> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 10 empirical laws + `BpeValidPagePadder`. Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`, with an optional `0.947 ms` `sm_120a` CUDA K-shift fast-path on `f16` KV and transparent bit-exact generic fallback on `q8_0`/other GPUs); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071)) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Pluggable multi-architecture adapters (`kvlink/arch/`: `RoPE`, `NoPE+GDN`, `RelPos+Local`, `Gemma4`, `Qwen3.5/4`), dense `Qwen3.8-27B` (`6/12`), `Inkling 2 Mini` (`23/23`), `Olmicro 2.7B` (`0.000000 nats` NoPE), and 6 live Colab notebooks are now shipped; full SWE-bench-scale validation across non-Qwen families remains an open track ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
+> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly, and KVLink matches native on `Qwen4-35B-A3B` via 10 empirical laws + two-sided `BpeValidPagePadder` (`22,000/22,000 = 100.0%` legal seams across 5 tokenizers, [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md)). Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`, with an optional `0.947 ms` `sm_120a` CUDA K-shift fast-path on `f16` KV and transparent bit-exact generic fallback on `q8_0`/other GPUs); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071)) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Pluggable multi-architecture adapters (`kvlink/arch/`: `RoPE`, `NoPE+GDN`, `RelPos+Local`, `Gemma4`, `Qwen3.5/4`), dense `Qwen3.8-27B` (`6/12`), **`Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA: `23/23` surgery + exact `9/12 == 9/12` SWE-bench `eval12` at `16.8×` TTFT + `40/40` strict RepoQA up to `135.6k`t at `28.3×` TTFT, [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md))**, `Olmicro 2.7B` (`0.000000 nats` NoPE), and 6 live Colab notebooks are now shipped; broader non-Qwen architectures (DeepSeek MLA+DSA, full SWE-bench-500 scale) remain open tracks ([Issue #3](https://github.com/matlowai/KVLink/issues/3)).
 
 ```text
   [ T0: Warm Anchor (>=512t) ]  ──▶  [ T1: Mounted File / Episode Bricks ]  ──▶  [ T2: Hot Open-Tab ]  ──▶  [ AST Join-Table + Query Tail ]
@@ -258,7 +258,7 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 KVLink Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
 ```bash
-# Run the full zero-GPU test suite (118/118 tests incl. Studio guardrails, adapters, OS core & notebooks)
+# Run the full zero-GPU test suite (121/121 tests incl. Studio guardrails, adapters, BPE seam audit, OS core & notebooks)
 python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
 
 # Validate built-in and template skins
@@ -279,12 +279,14 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 
 | Path | Description |
 | :--- | :--- |
-| [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), 9-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP/SSE server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
+| [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), two-sided `BpeValidPagePadder` (`bpe_seam.py`), 10-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP/SSE server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
 | [`kvlink/arch/`](kvlink/arch/) | Pluggable `KVArchAdapter` registry (`rope_standard`, `olmicro_nope_gdn`, `inkling2_local_relpos`, `qwen4_gdn_mrope`, `qwen35_gdn_imrope`, `gemma4_hybrid`). |
 | [`kvlink/backends/`](kvlink/backends/) | Pure PyTorch / Hugging Face `transformers` backend (`hf_transformers.py`) & notebook helper (`playground.py`). |
 | [`kvlink/os_core/`](kvlink/os_core/) | KV-block-native Agent OS: JSONL `SessionTree` (`/fork`, `/switch`), `ASTSymbolIndex`, `KVCompactor`, `ConstitutionalWatcher`, and `/reload` `ExtensionManager`. |
 | [`kvlink/studio/`](kvlink/studio/) | KVLink Studio headless kernel: Layer 1 Guardrails reference monitor (`guardrails.py`), Knowledge Graph & `DomainIndexer` (`graph.py`), Helios/`llama.cpp`/OpenAI/`transformers` adapters, kernel (`kernel.py`), and HTTP/SSE server (`server.py`). |
-| [`examples/`](examples/) | 3 Colab-ready interactive notebooks (`kvlink_midbus_yoink_playground.ipynb`, `kvlink_parallel_rule_classifier_remix.ipynb`, `why_naive_kv_breaks_llama_vs_kvlink.ipynb`). |
+| [`examples/`](examples/) | 6 Colab-ready interactive multi-model notebooks (`Mid-Bus Yoink`, `Rule-Remix`, `Why Naive KV Breaks`, `Olmicro 2.7B NoPE`, `Inkling 2 Mini RelPos`, `Qwen4-35B-FP8 + KV-OS v2`). |
+| [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md) | 5-tokenizer two-sided BPE seam audit (`22,000/22,000 = 100.0%` legal seams vs. `0.0%` naive space / `0.4%–1.2%` naive newline; closes Issue #2). |
+| [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md) | Stage 33E `Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA) live SWE-bench `eval12` (`9/12 == 9/12`, `16.8×` TTFT) & RepoQA `40/40` up to `135.6k`t (`28.3×` TTFT). |
 | [`hf_space/`](hf_space/) | Turnkey Hugging Face Space Docker deployment for KVLink Studio (`--adapter transformers`). |
 | [`studio/`](studio/) | KVLink Studio 3-pane workbench shell, SDK (`studio-sdk.js`, `sdk.d.ts`), built-in `code_ide` skin, `_template` starter skin, validator (`validate_skin.py`), and [`SKIN_CONTRACT.md`](studio/SKIN_CONTRACT.md). |
 | [`backends/llama_cpp/`](backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
@@ -314,7 +316,7 @@ If you use KVLink, KVBricks (`.kvb` / `KVB3` / `KVB2-FP8`), the 10 Empirical Eng
   author       = {Dylan Matlow},
   title        = {{KVLink: Dynamic Virtual-Memory KV-Cache Linking, Ten Empirical Composition Laws, and Multi-Architecture KV Bricks for Long-Context LLMs}},
   year         = {2026},
-  version      = {0.5.0},
+  version      = {0.5.1},
   url          = {https://github.com/matlowai/KVLink},
   note         = {Technical Report: https://matlowai.github.io/KVLink/}
 }
