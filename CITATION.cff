@@ -1,6 +1,6 @@
 cff-version: 1.2.0
-title: "KVLink: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs"
-message: "If you use KVLink, KVBricks (.kvb / KVB2-FP8), the 9 Engine Laws, or the BPE-valid page/slack padding finding in your research or inference engine, please cite this repository."
+title: "KVLink: Dynamic Virtual-Memory KV-Cache Linking, Ten Empirical Composition Laws, and Multi-Architecture KV Bricks for Long-Context LLMs"
+message: "If you use KVLink, KVBricks (.kvb / KVB3 / KVB2-FP8), the 10 Engine Laws, BPE-valid seam padding, or the multi-architecture KV adapters in your research or inference engine, please cite this repository."
 type: software
 authors:
   - family-names: "Matlow"
@@ -11,26 +11,31 @@ url: "https://matlowai.github.io/KVLink/"
 license:
   - Apache-2.0
   - MIT
-version: "0.4.3"
-date-released: "2026-12-06"
+version: "0.5.0"
+date-released: "2026-12-09"
 keywords:
   - "KV cache"
   - "LLM inference"
   - "modular KV bricks"
+  - "KVB3"
   - "Gated DeltaNet"
   - "QSA sparse attention"
   - "BPE-valid padding"
   - "dynamic linking"
   - "split-plane memory"
   - "llama.cpp"
+  - "sm_120a CUDA K-shift"
+  - "multi-architecture adapters"
+  - "KV-OS v2"
   - "CUDA"
 abstract: >-
-  KVLink is a dynamic linker, Split-Plane Workspace Engine, and Relational Attention
-  Database runtime for LLM KV caches. By compiling files into warm-canonical Modular
-  KVBricks (.kvb / KVB2-FP8) or L1 Checkpointed Resident Slots, enforcing 9 empirical
-  engine laws plus seam-verified BPE-valid padding (eliminating unmerged [nl, nl]
-  out-of-distribution BPE shock), and appending a compact AST-symbol + cross-file
-  import Back Join-Table right before thinking begins, KVLink matches or beats native
-  contiguous prefill accuracy across RepoQA (40/40), LongBench v2 Code (10/12), and
-  SWE-bench Verified (9/12, 12/12 apply) at 22x-93.5x faster effective prefill and
-  down to 1.26 ms (24M-31M tok/s) GPU-to-GPU warm compose.
+  KVLink is a dynamic linker, Split-Plane Workspace Engine, pluggable multi-architecture
+  adapter system (kvlink/arch/), and KV-block-native Agent OS (KV-OS v2) for LLM KV caches.
+  By compiling files into warm-canonical Modular KVBricks (.kvb / KVB3 / KVB2-FP8) or L1
+  Checkpointed Resident Slots behind an immutable T0 anchor (10 empirical engine laws plus
+  seam-verified BPE-valid padding eliminating unmerged [nl, nl] OOD BPE shock), KVLink
+  enables 0.947 ms sm_120a CUDA K-shift (f16 KV) in open llama.cpp, 22.75 GB/s cold O_DIRECT
+  KVB3 loading, 0.93-1.83 ms GPU-to-GPU compose on Flare/Helios across Qwen4-35B-A3B and
+  zero-RoPE Inkling 2 Mini (23/23), and 0.000000 nats NoPE shift invariance on Olmicro 2.7B,
+  matching or beating native contiguous prefill across RepoQA (40/40), LongBench v2 Code
+  (10/12), and SWE-bench Verified (9/12, 12/12 apply) under a hard 65,536-token output floor.

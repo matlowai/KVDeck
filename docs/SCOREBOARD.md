@@ -1,6 +1,6 @@
 # KVLink Permanent A/B Benchmark Scoreboard
 
-All runs enforce the hard **`>= 64k` (`65536`)** output ceiling, official `Qwen4-35B-A3B` Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and default-ON full raw `<think>` trace capture (`/mnt/weights/ai/kvlink/logs/`).
+All runs enforce the hard **`>= 64k` (`65536`)** output ceiling, official `Qwen4-35B-A3B` Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and default-ON full raw `<think>` trace capture.
 
 ---
 
@@ -15,7 +15,7 @@ All runs enforce the hard **`>= 64k` (`65536`)** output ceiling, official `Qwen4
 | **`A3_kvlink_skeptic_audit`** *(ECS + LoRA audit)* | NO | NO | NO | `2`* | `9` | `+656` | `2,405.3` | `334.8` | `4,504` | `16,510` | `0` |
 
 ### Critical Stage 0 Trace Autopsy Finding (**Engine Law #4**)
-Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` immediately solved why `A1`/`A2`/`A3` got `errs=1..3` on `phaseA_step1` while `A0_turn_tape` succeeded on Step 1:
+Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` got `errs=1..3` on `phaseA_step1` while `A0_turn_tape` succeeded on Step 1:
 - **Every single KVLink arm (`A1`, `A2`, `A3`) solved the Python bugs verbatim on Step 1** (quoting `def compute_usable_capacity...` character-for-character from `T2_LIVE_CODE`!).
 - **They ONLY failed `apply_edits()` because they improvised generic JSON keys (`"file"`, `"search"`, `"replace"`, `"file_path"`) instead of `"path"`/`"old"`/`"new"`** — because `SYSTEM_PROMPT` sat `28,700` tokens back at `pos = 0..110` inside `T0` behind independently compiled bricks (diluted out of QSA's top-2,048 sparse attention window + zeroed DeltaNet `S`).
 - **Fix (**Engine Law #4**):** Always place active tool/output JSON schemas (`~45` tokens) in the **Query Tail (`S3`) / Back Binder**, never buried at `pos = 0`! Wired symmetrically for BOTH `turn_tape` and `kvlink_ecs` for **Stage 1 (`--preset stage1_law4`)**.
@@ -42,7 +42,7 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 ---
 
 ## Stage 2 — `seq_cp` Warm Pool + NVMe `.kvb` Cache + `preload_lora` + Token-Budgeted Pager (`GPU 1`, `~28k` repo)
-**Receipt:** [stage2_speed_scoreboard.json](../experiments/results/stage2_speed_scoreboard.json) (`2026-12-06 01:55 EST`, `34` compact `.kvb` files cached under `/mnt/weights/ai/kvlink/kvb_cache/`)
+**Receipt:** [stage2_speed_scoreboard.json](../experiments/results/stage2_speed_scoreboard.json) (`2026-12-06 01:55 EST`, `34` compact `.kvb` files cached on local NVMe)
 
 | Arm | PhA (`pytest`) | PhB (`SPEC v2`) | Audit | Stale Leaks | Ticks | Peak Ctx | Compile ms | Total Link/PF ms | Wall s | MeanGen | MaxGen | Cutoffs (`64k`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -367,7 +367,7 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 | :--- | :---: | :--- |
 | **Dataset (`zero_swebench_leakage = true`)** | `41` OOD pairs | `37` RepoQA + `4` LongBench v2 (`mean_chosen=2,540` vs `mean_rejected=6,271` = `2.47×` shorter; **0 SWE-bench pairs**) |
 | **Training Time / Peak VRAM** | **`171.4 s`** (`2.86 min`) · `72.58 GiB` | `Epoch 1 pref_acc = 53.7%` → **`Epoch 2 pref_acc = 95.1%`** (`loss 0.6926 → 0.6871`) |
-| **Lossless GGUF Export (`--no-moe`)** | **`36.91 MiB`** (`10.8 s`) | Verified `212` base weight targets (`424` GGUF tensors, `19.34M` params) → `/mnt/weights/ai/kvlink/loras/kvlink_glue_dpo_v1_nomoe.gguf` |
+| **Lossless GGUF Export (`--no-moe`)** | **`36.91 MiB`** (`10.8 s`) | Verified `212` base weight targets (`424` GGUF tensors, `19.34M` params) → `kvlink_glue_dpo_v1_nomoe.gguf` |
 
 - **KVLink v0.4.2 Cross-Backend Contract Parity (`docs/CROSS_BACKEND_CONTRACT.md` §2):** Synced Law #9 (`build_balanced_brick0`, `verify_referential_integrity`), `CuratorPolicy`/`HeuristicCuratorPolicy`, and `extract_local_mismatch_window` into `kvlink/join_table.py` (**`8/8` zero-GPU unit tests PASS**), wired **`H4` `DECAY_BLEND` (`γ=0.65`)** + Law #7 single-brick auto-guard into `kvlink_daemon.cpp`, AND caught & fixed an Ugly-Twin `ensure_reader_lora` scale-cache bug (comparing both `path` and `scale` when sweeping LoRA scales live!).
 
@@ -604,16 +604,16 @@ Inspecting the saved raw `<think>` traces in `/mnt/weights/ai/kvlink/logs/` imme
 
 | Language Split (`n = 32` Runs Each) | Pass@1 | MeanGen | MedianGen | MaxGen | Cutoffs (`64k`) | Long Fails (`>=16k`) | `v1` Zero-Shot Spared | `v1` Cutoff Recall |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Rust (`32` runs / `16` tasks)** | `9/32` (`28.1%`) | `24,579` | `20,034` | `65,536` | `1` | `18` | `8/9` *(1 FP @ `47.6k` `book-store`)* | **`1/1`** |
-| **JavaScript (`32` runs / `16` tasks)** | `8/32` (`25.0%`) | `17,096` | `14,768` | `51,297` | `0` | `10` | **`8/8` (`0` FP)** | — |
-| **Python (`32` runs / `16` tasks)** | `5/32` (`15.6%`) | `15,935` | `14,199` | `50,516` | `0` | `10` | **`5/5` (`0` FP)** | — |
-| **Cumulative `v1` Zero-Shot (5 Setups incl. Stage 31/31B)** | — | — | — | — | — | — | **`209/210` (`99.5%` spared · `201/201` non-Rust!)** | — |
+| **Rust (`32` runs / `16` tasks)** | `9/32` (`28.1%`) | `24,579` | `21,622.5` | `65,536` | `1` | `18` | `8/9` *(1 FP @ `47.6k` `book-store`)* | **`1/1`** |
+| **JavaScript (`32` runs / `16` tasks)** | `8/32` (`25.0%`) | `17,096` | `14,434.0` | `43,603` | `0` | `10` | **`8/8` (`0` FP)** | — |
+| **Python (`32` runs / `16` tasks)** | `5/32` (`15.6%`) | `15,935` | `15,983.0` | `32,774` | `0` | `10` | **`5/5` (`0` FP)** | — |
+| **Cumulative `v1` Zero-Shot (5 Setups incl. Stage 31/31B)** | — | — | — | — | — | — | **`212/213` (`99.5%` spared · `204/204` non-Rust!)** | — |
 
 | Trained `5.25 KiB` Head (LOTO CV, `0%` Pass FP Target) | Traces | **Pass FP** | **Cutoff Recall** | **Spiral Recall** | **Tokens Saved (LOTO CV)** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **`specialist_python_combined`** (`ood28` + Polyglot Python) | `60` | **`0/18` (`0.00%`)** | **`1/1` (`100%`)** | **`4/8` (`50.0%`)** | **`85,542` tok** |
 | **`pooled_multilang`** (Rust + JS + Python + `ood28`) | `124` | **`0/35` (`0.00%` — eliminated Rust FP!)** | `1/2` (`50%`) | `2/16` (`12.5%`) | `12,404` tok |
-| **`specialist_rust` / `specialist_javascript` / `specialist_python`** | `32` ea | **`0/9` · `0/8` · `0/5` (`0.00%`)** | `0/1` / — / — | `1/6` / `0/5` / `0/5` | — |
+| **`specialist_rust` / `specialist_javascript` / `specialist_python`** | `32` ea | **`0/9` · `0/8` · `0/5` (`0.00%`)** | `0/1` / — / — | `0/6` / `0/2` / `0/3` | — |
 
 ---
 

@@ -1,5 +1,7 @@
 # The KVLink Engineering Journey: From Broken Concatenation to a Relational Attention Database
 
+> **Archival Lab Chronicle (`2026-12-06`):** This document preserves the chronological discovery narrative of the original **9 Empirical Engine Laws** and early `Qwen4-35B-A3B` ablations. For **Law #10 (`Immutable T0 Anchor == Extraction Primer`)**, `KVB3` `22.75 GB/s` cold storage, `0.947 ms` `sm_120a` CUDA K-shift (`f16` KV), multi-architecture validation (`Qwen3.8-27B`, `Inkling 2 Mini`, `Olmicro 2.7B`, `Llama-3`, `Gemma 4`), and `KV-OS v2`, see [`README.md`](../README.md), [`ROADMAP.md`](../ROADMAP.md), and [`docs/SCOREBOARD.md`](SCOREBOARD.md).
+>
 > **Purpose:** Chronological, evidence-bound research narrative of how **KVLink** (Split-Plane Workspace Engine + L1 Checkpointed Resident Patch + Warm-Canonical `.kvb` KVBricks) was discovered, debugged, stress-tested, and proven on `Qwen4-35B-A3B` (`40` layers: `30` Gated DeltaNet + `10` QSA `kpool=4` Sparse Attention, `2× RTX PRO 6000 Blackwell 96 GiB`) — preserving every dead end, Ugly-Twin failure autopsy, and mechanistic law for future arXiv papers and technical writeups.
 
 ---
@@ -14,7 +16,7 @@ Traditional LLM coding agents treat context as a monolithic, append-only transcr
 
 ---
 
-## 2. The Seven Empirical KVLink Engine Laws (Earned the Hard Way)
+## 2. The Nine Empirical KVLink Engine Laws (Earned the Hard Way)
 
 Every single law below emerged from a real failure mode we caught by insisting on **default-ON full raw `<think>` trace capture**, **hard `>= 65,536` (`64k`) output ceilings** (no truncated `2k–16k` benchmarks hiding reasoning loops!), **official `Qwen4-35B-A3B` Thinking Mode sampling** (`temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`), and **Ugly-Twin verification**.
 
