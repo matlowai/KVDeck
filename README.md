@@ -27,7 +27,7 @@ All 6 notebooks include embedded live GPU receipts and auto-bootstrap `KVLink` i
 | **2** | [**Parallel KV-Remix Rule Classifiers**](examples/kvlink_parallel_rule_classifier_remix.ipynb)<br/><sub>Zero-Prefill Agentic Supervision</sub> | **Free Colab T4** (`15 GB`, ungated) | Precompile rule packs + codebase bricks once behind `T0`, remix arbitrary subsets across 6 supervision lanes (`0` re-prefill). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb) |
 | **3** | [**Why Naive KV Breaks on Llama-3 vs. KVLink**](examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb)<br/><sub>4 Canonical Dense-RoPE Failure Modes</sub> | **Free Colab T4** (`15 GB`, ungated; `Llama-3-8B` receipts embedded) | Reproduces Missing BOS Sink, No-RoPE concat, Cold Independent compile, and Reorder drift — side-by-side Gold vs. Broken vs. Fixed KL. | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb) |
 | **4** | [**Olmicro 2.7B — 100% NoPE Zero-Rotation**](examples/kvlink_olmicro_nope_zero_rotation.ipynb)<br/><sub>Arch #4: `allenai/olmicro-2.7b-base` (`6` Global + `24` GDN)</sub> | **Free Colab T4 / HF ZeroGPU** (`~5.0 GiB` VRAM, ungated) | Live **`0.000000 nats`** NoPE invariance (`0` key rotation across 3 orders), `decay_blend` (`0.0053 nats`) vs. `naive_zero` (`3.601 nats`) GDN shootout, live Mid-Bus Edit/Yoink/Reload (`13.8s`). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_olmicro_nope_zero_rotation.ipynb) |
-| **5** | [**Inkling 2 Mini — Bounded-Local `mod 1152` Rings**](examples/kvlink_inkling2_relpos_local_rings.ipynb)<br/><sub>Arch #3: `0` GDN · `0` RoPE Shift · `40` SWA-1024 + `8` Global RelPos</sub> | **Free Colab CPU/T4** (Adapter & Ring Math) · **Blackwell SM120** (Live Helios Receipts) | Verifies exact `mod 1152` ring remapping + 5-arch table on any CPU/T4; embeds live GPU 1 Helios Arch #3 receipts (**`23/23 = 100%`**, `1.25–1.83 ms`, `0` leaks, `0/6` cutoffs @ `64k` floor; Helios branch `feat/arch3-inkling2-arch-profile @ 72381527`, pending push). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb) |
+| **5** | [**Inkling 2 Mini — Bounded-Local `mod 1152` Rings**](examples/kvlink_inkling2_relpos_local_rings.ipynb)<br/><sub>Arch #3: `0` GDN · `0` RoPE Shift · `40` SWA-1024 + `8` Global RelPos</sub> | **Free Colab CPU/T4** (Adapter & Ring Math) · **Blackwell SM120** (Live Helios Receipts) | Verifies exact `mod 1152` ring remapping + 5-arch table on any CPU/T4; embeds live GPU 1 Helios Arch #3 receipts (**`23/23 = 100%`**, `1.25–1.83 ms`, `0` leaks, `0/6` cutoffs @ `64k` floor; Helios [`feat/arch3-inkling2-arch-profile @ 72381527`](https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile)). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb) |
 | **6** | [**Qwen4-35B-A3B-FP8 (Pure PyTorch) & Live `KV-OS v2`**](examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb)<br/><sub>Arch #1: `10` QSA Sparse + `30` GDN + Pi-Inspired `ConstitutionalWatcher`</sub> | **Blackwell 96 GiB** (`55.2 GiB` VRAM live) · **Free Colab T4 Auto-Fallback** (`Qwen2.5-3B`) | Live `Qwen4-35B-A3B-FP8` (`MeanGen=174.6t`, `0/10` cutoffs @ `64k`): Mid-Bus Edit/Yoink/Bit-Identical Reload (`0` leaks), `3/3` Rule-Remix, and live `KV-OS v2` CoW branch + `enforce` veto (`disk_intact=True`). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb) |
 
 #### Multi-Architecture KV Substrate Comparison (`kvlink/arch/`)
@@ -35,7 +35,7 @@ All 6 notebooks include embedded live GPU receipts and auto-bootstrap `KVLink` i
 | Architecture | Positional | K-Rot | Layer / State Geometry | KV Brick Weight | KVLink Fit & Live Receipt Status |
 | :--- | :--- | :---: | :--- | :---: | :--- |
 | **`Qwen4-35B-A3B`** (`qwen4_gdn_mrope`) | MRoPE (`rot=64`) | Yes | `10` QSA Sparse + `30` GDN | **`10.6 KiB/tok`** FP8 (`10.9` padded) | **Tier-1 Production Reference** — `9/12` SWE-bench, `40/40` RepoQA, live pure-PyTorch & Helios |
-| **`Inkling 2 Mini`** (`inkling2_local_relpos`) | Learned RelPos | **No** | `8` Global + `40` Local SWA-1024 (`0` GDN) | **`16.0 KiB/tok`** global FP8 (`~20.5` incl. state) | **Tier-1 Bounded-Local** — **`23/23` (`100%`)**, `0` leaks, `1.25–1.83 ms`, `20×` CoT cut via Back-Binder *(local Helios branch `72381527`, pending push)* |
+| **`Inkling 2 Mini`** (`inkling2_local_relpos`) | Learned RelPos | **No** | `8` Global + `40` Local SWA-1024 (`0` GDN) | **`16.0 KiB/tok`** global FP8 (`~20.5` incl. state) | **Tier-1 Bounded-Local** — **`23/23` (`100%`)**, `0` leaks, `1.25–1.83 ms`, `20×` CoT cut via Back-Binder ([Helios `72381527`](https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile)) |
 | **`Olmicro 2.7B`** (`olmicro_nope_gdn`) | **100% NoPE** | **No** | `6` Global + `24` GDN | **`24.0 KiB/tok`** BF16 (`12.0` FP8) | **Tier-1 Free Colab T4 / HF Space** — `0.000000 nats` NoPE shift, `decay_blend` `0.0053` vs. `3.601 nats` `naive_zero` |
 | **`Llama-3-8B` / `Qwen2.5`** (`rope_standard`) | NeoX RoPE | Yes | `32`–`36` Dense Global (`0` GDN) | `128.0 KiB/tok` BF16 (Llama-3) | **Tier-2 Classic RoPE Baseline** — Live 4-failure-mode + 6-lane Rule-Remix notebooks |
 | **`Gemma 4` (`26B-A4B` / `31B`)** (`gemma4_hybrid_prop_rope`) | `D/2`-Stride Prop-RoPE | Yes | Pure SWA + Global (`0` GDN, no QSA) | **`112.6–450.6 KiB/tok`** (`10.3×–41×` Qwen4!) | **Tier-3 Pure-Attention Control** — Adapter verified (`2.38e-7` roundtrip), not Tier-1 due to KV weight & lack of QSA |
@@ -190,6 +190,16 @@ Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such 
 ---
 
 ## Quick Start
+
+### 0. Install (`pip` — Zero Core Dependencies)
+
+```bash
+# Core runtime, CLI, Studio & KV-OS (pure Python stdlib, zero external deps)
+pip install "git+https://github.com/matlowai/KVLink.git"
+
+# Optional: Pure PyTorch / Hugging Face transformers playground backend
+pip install "kvlink[transformers] @ git+https://github.com/matlowai/KVLink.git"
+```
 
 ### 1. Run the Zero-GPU Unit Tests
 

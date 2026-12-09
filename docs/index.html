@@ -968,11 +968,13 @@
       font-size: 11.5px;
     }
     .shot-kpi {
+      display: inline-block;
+      line-height: 1.35;
       background: var(--surface-subtle);
       border: 1px solid var(--border);
       color: var(--ink);
       padding: 3px 10px;
-      border-radius: 999px;
+      border-radius: 12px;
     }
     .shot-kpi.pine {
       background: var(--moss-soft);
@@ -2066,42 +2068,42 @@
                     <td><strong>Mid-Bus Yoink Playground</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Dense RoPE (<code>Qwen2.5-3B</code> / <code>Llama-3-8B</code>)</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
                     <td>Mount 4 bricks, edit Slot #2 in place, yoink to CPU RAM (<em>&ldquo;NOT MOUNTED&rdquo;</em>), DMA-reload (<code>0</code> prefill), Ugly-Twin KL check.</td>
-                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>2</strong></td>
                     <td><strong>Parallel KV-Remix Rule Classifiers</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Zero-Prefill Agentic Supervision</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
                     <td>Precompile rule packs + codebase bricks once behind <code>T0</code>; remix across 6 supervision lanes at <code>0</code> codebase re-prefill.</td>
-                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>3</strong></td>
                     <td><strong>Why Naive KV Breaks on Llama-3 vs. KVLink</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">4 Canonical Dense-RoPE Failure Modes</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
                     <td>Missing BOS sink, No-RoPE concat, cold independent compile, reorder drift &mdash; side-by-side Gold vs. Broken vs. Fixed KL.</td>
-                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>4</strong></td>
                     <td><strong>Olmicro 2.7B &mdash; 100% NoPE Zero-Rotation</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #4: <code>allenai/olmicro-2.7b-base</code> (<code>6</code> Glob + <code>24</code> GDN)</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 / HF ZeroGPU (5.0 GiB)</span></td>
                     <td><strong><code>0.000000 nats</code></strong> NoPE shift invariance (<code>0</code> K-rot across 3 orders), <code>decay_blend</code> (<code>0.0053</code>) vs. <code>naive_zero</code> (<code>3.601 nats</code>), live Edit/Yoink/Reload.</td>
-                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_olmicro_nope_zero_rotation.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_olmicro_nope_zero_rotation.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>5</strong></td>
                     <td><strong>Inkling 2 Mini &mdash; Bounded-Local <code>mod 1152</code> Rings</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #3: <code>0</code> GDN &middot; <code>0</code> RoPE &middot; <code>40</code> SWA-1024 + <code>8</code> Global RelPos</span></td>
                     <td><span class="shot-kpi">Free Colab CPU/T4 (Math) &middot; Blackwell SM120 (Live)</span></td>
-                    <td>Exact <code>mod 1152</code> ring remap on any CPU/T4; embedded GPU 1 Helios Arch #3 receipts: <strong><code>23/23</code> (100%)</strong>, <code>1.25&ndash;1.83 ms</code>, <code>0</code> leaks, <code>0/6</code> cutoffs @ <code>64k</code> <em>(Helios branch <code>feat/arch3-inkling2-arch-profile @ 72381527</code>, pending push)</em>.</td>
-                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td>Exact <code>mod 1152</code> ring remap on any CPU/T4; embedded GPU 1 Helios Arch #3 receipts: <strong><code>23/23</code> (100%)</strong>, <code>1.25&ndash;1.83 ms</code>, <code>0</code> leaks, <code>0/6</code> cutoffs @ <code>64k</code> (<a href="https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile">Helios <code>72381527</code></a>).</td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>6</strong></td>
                     <td><strong>Qwen4-35B-A3B-FP8 (Pure PyTorch) &amp; Live <code>KV-OS v2</code></strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #1: <code>10</code> QSA + <code>30</code> GDN + <code>ConstitutionalWatcher</code></span></td>
                     <td><span class="shot-kpi amber">Blackwell 96 GiB (Live) &middot; Free T4 Auto-Fallback</span></td>
                     <td>Live <code>Qwen4-35B-A3B-FP8</code> (<code>55.2 GiB</code>, <code>MeanGen=174.6t</code>, <code>0/10</code> cutoffs @ <code>64k</code>): Edit/Yoink/Reload, <code>3/3</code> Rule-Remix, and live <code>KV-OS v2</code> CoW branch + <code>enforce</code> veto (<code>disk_intact=True</code>).</td>
-                    <td class="num"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                 </tbody>
               </table>
