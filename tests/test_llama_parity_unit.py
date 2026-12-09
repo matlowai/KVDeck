@@ -388,7 +388,7 @@ def test_http_kv_parity_sse_and_studio_llama_adapter() -> None:
             fake.tbw_cap_bytes = 10_000_000
             off_ok = adapter.offload_bricks(["b_alpha"], target="nvme", immutable=True)
             assert off_ok["ok"] is True
-            code_mnt, _ = _http_req(port, "POST", "/v1/kv/mount", {"brick_ids": ["b_alpha"]})
+            code_mnt, _ = _http_req(port, "POST", "/v1/kv/mount", {"brick_ids": [ex["helios_brick_id"]]})
             assert code_mnt == 409
             rel = adapter.reload_bricks(["b_alpha"])
             assert rel["ok"] is True

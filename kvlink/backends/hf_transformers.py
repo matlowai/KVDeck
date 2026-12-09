@@ -322,15 +322,58 @@ def _build_dynamic_cache(
                     cache.conv_states_v[idx] = torch.zeros((1, v_dim, conv_w), dtype=conv_dtype, device=dev)
         return cache
 
+    # Generic hybrid cache with top-level `recurrent_states` & `conv_states` (e.g. Qwen3_5DynamicCache)
+    if (
+        cache_cls is not None
+        and model_config is not None
+        and hasattr(cache_cls, "__name__")
+        and "Olmicro" not in cache_cls.__name__
+        and any(k.startswith("rec_") for k in (recurrent_state or {}))
+    ):
+        try:
+            cache = cache_cls(config=model_config)
+            if hasattr(cache, "recurrent_states") and hasattr(cache, "conv_states"):
+                zero_conv = str(compose_mode or "").strip().lower() == "naive_zero"
+                for layer_idx, pair in enumerate(kv_layers):
+                    if pair is None:
+                        continue
+                    if hasattr(cache, "key_cache") and layer_idx < len(cache.key_cache):
+                        cache.key_cache[layer_idx] = pair[0].clone()
+                        cache.value_cache[layer_idx] = pair[1].clone()
+                    elif hasattr(cache, "layers") and layer_idx < len(cache.layers):
+                        cache.layers[layer_idx].keys = pair[0].clone()
+                        cache.layers[layer_idx].values = pair[1].clone()
+                        cache.layers[layer_idx].is_initialized = True
+                if recurrent_state:
+                    for k, v in recurrent_state.items():
+                        if k.startswith("rec_") and v is not None:
+                            idx = int(k[4:])
+                            if idx < len(cache.recurrent_states):
+                                cache.recurrent_states[idx] = v.clone()
+                if local_state:
+                    for k, v in local_state.items():
+                        if k.startswith("conv_") and v is not None and not k.startswith(("conv_q_", "conv_k_", "conv_v_")):
+                            idx = int(k[5:])
+                            if idx < len(cache.conv_states):
+                                cache.conv_states[idx] = (
+                                    v.new_zeros(v.shape) if (zero_conv and hasattr(v, "new_zeros")) else v.clone()
+                                )
+                return cache
+        except Exception:
+            pass
+
     transformers = _import_transformers()
     from transformers.cache_utils import DynamicCache  # type: ignore[import-not-found]
 
     del transformers
-    # Transformers 5.26+ hybrid DynamicCache(config=eff_cfg) — e.g. Qwen4 (30 GDN Linear + 10 QSA Compressed)
+    # Transformers 5.x hybrid DynamicCache(config=eff_cfg) — e.g. Qwen4 (GDN+QSA) & Gemma 4 (SWA+Full)
     layer_types = getattr(eff_cfg, "layer_types", None) if eff_cfg is not None else None
     is_hybrid_v5 = bool(
         layer_types
-        and any(t in ("linear_attention", "indexed_attention", "compressed_sparse_attention") for t in layer_types)
+        and any(
+            t in ("linear_attention", "indexed_attention", "compressed_sparse_attention", "sliding_attention")
+            for t in layer_types
+        )
     )
     if is_hybrid_v5:
         torch = _import_torch()
@@ -672,7 +715,13 @@ class TransformersKVAdapter:
         if self._is_thinking_override is not None:
             return self._is_thinking_override
         low = self.default_model.lower()
-        return any(tag in low for tag in ("qwen4", "qwen3.8", "qwen3-8b", "deepseek-r1", "thinking", "reason", "inkling"))
+        return any(
+            tag in low
+            for tag in (
+                "qwen4", "qwen3.8", "qwen3_8", "qwen3.5", "qwen3_5", "qwen3-8b",
+                "qwq", "deepseek", "gemma4", "gemma-4", "thinking", "reason", "inkling",
+            )
+        )
 
     def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
         val = validate_loop_detector_profile(profile)
@@ -1012,9 +1061,13 @@ class TransformersKVAdapter:
                     sliced_pairs.append(None)
                 else:
                     k, v = pair
+                    k_len = int(k.shape[-2])
+                    # SWA layers (`DynamicSlidingWindowLayer`) crop K/V to `sliding_window - 1`
+                    # when `len(full_ids) >= sliding_window`; slice from the tail so body tokens survive!
+                    eff_slice = slice_start if k_len >= len(full_ids) else max(0, k_len - len(stored_ids))
                     sliced_pairs.append((
-                        k[:, :, slice_start:, :].detach().contiguous(),
-                        v[:, :, slice_start:, :].detach().contiguous(),
+                        k[:, :, eff_slice:, :].detach().contiguous(),
+                        v[:, :, eff_slice:, :].detach().contiguous(),
                     ))
 
             payload = BrickKVPayload(
@@ -1278,6 +1331,13 @@ class TransformersKVAdapter:
         if not sink_ids:
             bos = getattr(self._tokenizer, "bos_token_id", None)
             sink_ids = [int(bos)] if isinstance(bos, int) else [0]
+        eff_cfg_s = getattr(getattr(self._model, "config", None), "text_config", getattr(self._model, "config", None))
+        kpool_s = int(getattr(eff_cfg_s, "indexer_compress_ratio", 1) or 1)
+        if kpool_s > 1 and (len(sink_ids) % kpool_s) != 0:
+            rem = kpool_s - (len(sink_ids) % kpool_s)
+            pad_cand = self._encode_ids(" ", add_special_tokens=False)
+            pad_tok = pad_cand[0] if pad_cand else int(getattr(self._tokenizer, "eos_token_id", None) or 0)
+            sink_ids = list(sink_ids) + [pad_tok] * rem
         inp = torch.tensor([sink_ids], dtype=torch.long, device=self._device)
         pos = torch.arange(len(sink_ids), dtype=torch.long, device=self._device).unsqueeze(0)
         with torch.no_grad():
@@ -1287,8 +1347,6 @@ class TransformersKVAdapter:
             (p[0].detach().contiguous(), p[1].detach().contiguous()) if p is not None else None
             for p in _extract_kv_pairs_from_cache(sink_cache)
         ]
-        eff_cfg_s = getattr(getattr(self._model, "config", None), "text_config", getattr(self._model, "config", None))
-        kpool_s = int(getattr(eff_cfg_s, "indexer_compress_ratio", 1) or 1)
         rec_state, loc_state = _extract_hybrid_state_from_cache(sink_cache, slice_start=0, compress_ratio=kpool_s)
         sink = BrickKVPayload(
             brick_id=f"__bos_sink_{key}",
@@ -1545,8 +1603,8 @@ class TransformersKVAdapter:
             live_cache = _get_output_cache(out)
             cur_len = n_linked + n_tail
             max_pos = getattr(eff_cfg_gen, "max_position_embeddings", None)
-            if isinstance(max_pos, int) and max_pos > cur_len:
-                eff_max = min(eff_max, max_pos - cur_len)
+            if isinstance(max_pos, int) and max_pos > 0:
+                eff_max = max(0, min(eff_max, max_pos - cur_len))
 
             first_t = time.perf_counter()
             ttft_ms = (first_t - t0) * 1000.0
@@ -1560,10 +1618,21 @@ class TransformersKVAdapter:
 
             ac = self.arch_capabilities
             in_think = False
+            if ac.thinking_open:
+                try:
+                    tail_suffix = self._tokenizer.decode(tail_ids[-8:], skip_special_tokens=False)
+                    open_pos = tail_suffix.rfind(ac.thinking_open)
+                    close_pos = tail_suffix.rfind(ac.thinking_close) if ac.thinking_close else -1
+                    if open_pos >= 0 and open_pos > close_pos:
+                        in_think = True
+                except Exception:
+                    pass
             think_toks = 0
             gen_ids: list[int] = []
             finish_reason = "length"
-            prev_text = ""
+            tag_buf = ""
+            # Rolling-window O(1) incremental token decoder (eliminates O(N^2) decode over 64k tokens!)
+            _win = 8
 
             next_logits = out.logits[:, -1, :]
             for _ in range(eff_max):
@@ -1576,18 +1645,59 @@ class TransformersKVAdapter:
                 if nxt in eos_ids:
                     finish_reason = "stop"
                     break
+                prev_win = gen_ids[-_win:]
                 gen_ids.append(nxt)
-                decoded = self._tokenizer.decode(gen_ids, skip_special_tokens=False)
-                delta = decoded[len(prev_text):]
-                prev_text = decoded
+                cur_win = prev_win + [nxt]
+                if prev_win:
+                    p_txt = self._tokenizer.decode(prev_win, skip_special_tokens=False)
+                    c_txt = self._tokenizer.decode(cur_win, skip_special_tokens=False)
+                    delta = c_txt[len(p_txt):] if c_txt.startswith(p_txt) else self._tokenizer.decode([nxt], skip_special_tokens=False)
+                else:
+                    delta = self._tokenizer.decode([nxt], skip_special_tokens=False)
 
-                if ac.thinking_open and ac.thinking_open in delta:
-                    in_think = True
-                if in_think:
-                    think_toks += 1
-                    yield {"type": "think", "delta": delta, "tokens": think_toks}
-                    if ac.thinking_close and ac.thinking_close in delta:
-                        in_think = False
+                if ac.thinking_open or ac.thinking_close:
+                    tag_buf += delta
+                    while tag_buf:
+                        if not in_think and ac.thinking_open:
+                            idx_o = tag_buf.find(ac.thinking_open)
+                            if idx_o >= 0:
+                                pre = tag_buf[:idx_o]
+                                if pre:
+                                    yield {"type": "content", "delta": pre}
+                                in_think = True
+                                tag_buf = tag_buf[idx_o + len(ac.thinking_open):]
+                                continue
+                            keep = max(len(ac.thinking_open) - 1, 0)
+                            if len(tag_buf) > keep:
+                                emit_c = tag_buf[:-keep] if keep else tag_buf
+                                tag_buf = tag_buf[-keep:] if keep else ""
+                                yield {"type": "content", "delta": emit_c}
+                            break
+                        elif in_think and ac.thinking_close:
+                            idx_c = tag_buf.find(ac.thinking_close)
+                            if idx_c >= 0:
+                                pre_t = tag_buf[:idx_c]
+                                if pre_t:
+                                    think_toks += 1
+                                    yield {"type": "think", "delta": pre_t, "tokens": think_toks}
+                                in_think = False
+                                tag_buf = tag_buf[idx_c + len(ac.thinking_close):]
+                                continue
+                            keep = max(len(ac.thinking_close) - 1, 0)
+                            if len(tag_buf) > keep:
+                                emit_t = tag_buf[:-keep] if keep else tag_buf
+                                tag_buf = tag_buf[-keep:] if keep else ""
+                                think_toks += 1
+                                yield {"type": "think", "delta": emit_t, "tokens": think_toks}
+                            break
+                        else:
+                            if in_think:
+                                think_toks += 1
+                                yield {"type": "think", "delta": tag_buf, "tokens": think_toks}
+                            else:
+                                yield {"type": "content", "delta": tag_buf}
+                            tag_buf = ""
+                            break
                 elif delta:
                     yield {"type": "content", "delta": delta}
 
@@ -1608,6 +1718,15 @@ class TransformersKVAdapter:
                 live_cache = _get_output_cache(out)
                 next_logits = out.logits[:, -1, :]
                 cur_len += 1
+
+            # Flush any trailing buffered characters held back for partial-tag matching
+            if tag_buf:
+                if in_think:
+                    think_toks += 1
+                    yield {"type": "think", "delta": tag_buf, "tokens": think_toks}
+                else:
+                    yield {"type": "content", "delta": tag_buf}
+                tag_buf = ""
 
             t_end = time.perf_counter()
             gen_s = max(1e-4, t_end - first_t)

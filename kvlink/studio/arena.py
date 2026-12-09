@@ -9,7 +9,7 @@ hard `max_tokens >= 65536` ceiling, zero mockups):
     `auto_page_turns=True`, `0` dead turn sprawl).
 
 Every live turn automatically records timestamped canonical Flight Recorder events (`t_ms`)
-into `/mnt/weights/ai/kvlink_arena_traces/<run_id>.json` (falling back to `<state_dir>/arena_traces`)
+into `$KVLINK_ARENA_TRACES_DIR/<run_id>.json` (defaulting to `<state_dir>/arena_traces`)
 so both LIVE streaming and deterministic REPLAY/SCRUB share a single event-sourced state model.
 """
 from __future__ import annotations
@@ -32,7 +32,10 @@ from kvlink.studio.adapters import enforce_thinking_max_tokens
 from kvlink.studio.guardrails import CallerView
 from kvlink.studio.working_memory import parse_kv_commit_block
 
-DEFAULT_ARENA_TRACES_DIR = Path("/mnt/weights/ai/kvlink_arena_traces")
+DEFAULT_ARENA_TRACES_DIR = Path(
+    os.environ.get("KVLINK_ARENA_TRACES_DIR")
+    or str(Path.home() / ".local" / "state" / "kvlink" / "arena_traces")
+)
 
 MICRO_COMPACT_HANDOFF_CONTRACT = (
     "\n\n[KV-GraphRAG OS Micro-Compact Handoff Protocol]\n"
@@ -270,12 +273,6 @@ class ArenaEngine:
             try:
                 p.mkdir(parents=True, exist_ok=True)
                 return p
-            except OSError:
-                pass
-        if DEFAULT_ARENA_TRACES_DIR.parent.is_dir():
-            try:
-                DEFAULT_ARENA_TRACES_DIR.mkdir(parents=True, exist_ok=True)
-                return DEFAULT_ARENA_TRACES_DIR
             except OSError:
                 pass
         fallback = self.kernel.state_dir / "arena_traces"
@@ -729,6 +726,7 @@ class ArenaEngine:
             try:
                 est_ptok = sum(estimate_tokens(m.get("content", "")) for m in sprawl_msgs_snap)
                 sent_ttft = False
+                captured_ttft_ms = None
                 for ev in self.kernel.adapter.stream_completion(
                     model_id=model_id,
                     messages=sprawl_msgs_snap,
@@ -737,15 +735,25 @@ class ArenaEngine:
                     max_tokens=eff_max_tokens,
                 ):
                     et = ev.get("type")
-                    if et == "think":
+                    if et == "ttft":
+                        if ev.get("ttft_ms") is not None:
+                            captured_ttft_ms = ev.get("ttft_ms")
                         if not sent_ttft:
                             sent_ttft = True
-                            out_q.put(("ttft", self._record_event("ttft", {"ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                            out_q.put(("ttft", self._record_event("ttft", {"ttft_ms": captured_ttft_ms, "prompt_tokens": est_ptok}, lane="sprawl")))
+                    elif et == "think":
+                        if not sent_ttft:
+                            sent_ttft = True
+                            if ev.get("ttft_ms") is not None:
+                                captured_ttft_ms = ev.get("ttft_ms")
+                            out_q.put(("ttft", self._record_event("ttft", {"ttft_ms": captured_ttft_ms, "prompt_tokens": est_ptok}, lane="sprawl")))
                         out_q.put(("think", self._record_event("think", {"delta": ev.get("delta", "")}, lane="sprawl")))
                     elif et == "content":
                         if not sent_ttft:
                             sent_ttft = True
-                            out_q.put(("ttft", self._record_event("ttft", {"ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                            if ev.get("ttft_ms") is not None:
+                                captured_ttft_ms = ev.get("ttft_ms")
+                            out_q.put(("ttft", self._record_event("ttft", {"ttft_ms": captured_ttft_ms, "prompt_tokens": est_ptok}, lane="sprawl")))
                         delta = str(ev.get("delta") or "")
                         sprawl_acc.append(delta)
                         out_q.put(("content", self._record_event("content", {"delta": delta}, lane="sprawl")))
@@ -754,9 +762,10 @@ class ArenaEngine:
                         with self._lock:
                             self.sprawl_messages.append({"role": "assistant", "content": ans})
                             self.last_sprawl_answer = ans
+                        done_ttft = ev.get("ttft_ms") if ev.get("ttft_ms") is not None else captured_ttft_ms
                         done_rec = self._record_event("done", {
                             "ok": True,
-                            "ttft_ms": ev.get("ttft_ms"),
+                            "ttft_ms": done_ttft,
                             "wall_s": ev.get("wall_s"),
                             "prompt_tokens": int(ev.get("prompt_tokens") or est_ptok),
                             "completion_tokens": int(ev.get("completion_tokens") or 0),
@@ -992,6 +1001,7 @@ class ArenaEngine:
                     est_ptok = sum(estimate_tokens(m.get("content", "")) for m in sprawl_msgs)
 
                     sent_ttft = False
+                    captured_ttft_ms = None
                     ans_acc: list[str] = []
                     for ev in self.kernel.adapter.stream_completion(
                         model_id=model_id,
@@ -1001,15 +1011,25 @@ class ArenaEngine:
                         max_tokens=eff_max_tokens,
                     ):
                         et = ev.get("type")
-                        if et == "think":
+                        if et == "ttft":
+                            if ev.get("ttft_ms") is not None:
+                                captured_ttft_ms = ev.get("ttft_ms")
                             if not sent_ttft:
                                 sent_ttft = True
-                                out_q.put(("ttft", self._record_event("ttft", {"turn_index": tidx, "ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                                out_q.put(("ttft", self._record_event("ttft", {"turn_index": tidx, "ttft_ms": captured_ttft_ms, "prompt_tokens": est_ptok}, lane="sprawl")))
+                        elif et == "think":
+                            if not sent_ttft:
+                                sent_ttft = True
+                                if ev.get("ttft_ms") is not None:
+                                    captured_ttft_ms = ev.get("ttft_ms")
+                                out_q.put(("ttft", self._record_event("ttft", {"turn_index": tidx, "ttft_ms": captured_ttft_ms, "prompt_tokens": est_ptok}, lane="sprawl")))
                             out_q.put(("think", self._record_event("think", {"turn_index": tidx, "delta": ev.get("delta", "")}, lane="sprawl")))
                         elif et == "content":
                             if not sent_ttft:
                                 sent_ttft = True
-                                out_q.put(("ttft", self._record_event("ttft", {"turn_index": tidx, "ttft_ms": ev.get("ttft_ms"), "prompt_tokens": est_ptok}, lane="sprawl")))
+                                if ev.get("ttft_ms") is not None:
+                                    captured_ttft_ms = ev.get("ttft_ms")
+                                out_q.put(("ttft", self._record_event("ttft", {"turn_index": tidx, "ttft_ms": captured_ttft_ms, "prompt_tokens": est_ptok}, lane="sprawl")))
                             delta = str(ev.get("delta") or "")
                             ans_acc.append(delta)
                             out_q.put(("content", self._record_event("content", {"turn_index": tidx, "delta": delta}, lane="sprawl")))
@@ -1019,10 +1039,11 @@ class ArenaEngine:
                             with self._lock:
                                 self.sprawl_messages = copy.deepcopy(sprawl_msgs)
                                 self.last_sprawl_answer = ans
+                            done_ttft = ev.get("ttft_ms") if ev.get("ttft_ms") is not None else captured_ttft_ms
                             out_q.put(("done", self._record_event("done", {
                                 "ok": True,
                                 "turn_index": tidx,
-                                "ttft_ms": ev.get("ttft_ms"),
+                                "ttft_ms": done_ttft,
                                 "wall_s": ev.get("wall_s"),
                                 "prompt_tokens": int(ev.get("prompt_tokens") or est_ptok),
                                 "completion_tokens": int(ev.get("completion_tokens") or 0),

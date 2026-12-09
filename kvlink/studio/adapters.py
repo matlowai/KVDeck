@@ -9,7 +9,7 @@ Hard Standing Orders & Mythos 5.2 Milestone 2 Hardening:
   - `vram_map()` never double-counts `flare_snapshot_backing_pages` as `active_inflight_pages` and never
     substitutes silent fake hardcoded numbers when `/metrics` or `nvidia-smi` fails (`null` + `unavailable`).
   - Telemetry covers all 3 memory tiers: GPU 0 VRAM & Arena, Host DDR5 RAM + Helios Linux cgroup (`swap=0`),
-    and `/mnt/weights` NVMe + rolling 24h TBW guardrail (20 GiB/day cap, immutable-only spill policy).
+    and configured NVMe + rolling 24h TBW guardrail (20 GiB/day cap, immutable-only spill policy).
   - Supports Helios M2 routes (`GET /v1/kv/bricks`, `POST /v1/kv/offload`, `POST /v1/kv/reload`) with
     graceful 404 capability detection, live `kvlink_loop` (`5.25 KiB` over-thinking sensor) SSE telemetry,
     and honest `dpo_scale` (`0.00–0.60`) capability detection (`baked core` vs `live`).
@@ -87,9 +87,12 @@ def helios_loop_breaker_profile(profile: str) -> str:
 
 DEFAULT_WEIGHTS_DIR = Path(
     os.environ.get("KVLINK_WEIGHTS_DIR")
-    or "/mnt/weights/ai/flare/models/WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202/weights"
+    or str(Path.home() / ".cache" / "kvlink" / "weights")
 )
-DEFAULT_NVME_ROOT = Path(os.environ.get("KVLINK_NVME_ROOT") or "/mnt/weights")
+DEFAULT_NVME_ROOT = Path(
+    os.environ.get("KVLINK_NVME_ROOT")
+    or str(Path.home() / ".local" / "state" / "kvlink")
+)
 
 
 def enforce_thinking_max_tokens(requested: Optional[int]) -> int:
@@ -156,25 +159,40 @@ def extract_loop_telemetry_event(ev: dict[str, Any]) -> Optional[dict[str, Any]]
             ch = choices[0]
             loop_obj = ch.get("kvlink_loop") or (ch.get("delta") or {}).get("kvlink_loop")
     if not isinstance(loop_obj, dict):
-        if "p_loop" in ev or "nudge_close_think" in ev:
+        if "p_loop" in ev or "p_loop_last" in ev or "nudge_close_think" in ev:
             loop_obj = ev
         else:
             return None
 
     p_loop = loop_obj.get("p_loop")
+    if p_loop is None:
+        p_loop = loop_obj.get("p_loop_last")
     peak_p_loop = loop_obj.get("peak_p_loop")
-    triggered = bool(loop_obj.get("triggered", False) or loop_obj.get("nudge_close_think", False))
+    if peak_p_loop is None:
+        peak_p_loop = loop_obj.get("p_loop_max")
+    consec = loop_obj.get("consec_hits")
+    if consec is None:
+        consec = loop_obj.get("consec_max", 0)
+    triggered = bool(
+        loop_obj.get("triggered", False)
+        or loop_obj.get("fired", False)
+        or loop_obj.get("nudge_close_think", False)
+    )
     nudge = bool(loop_obj.get("nudge_close_think", triggered))
+    reasoning_toks = loop_obj.get("reasoning_tokens")
+    if reasoning_toks is None:
+        reasoning_toks = loop_obj.get("think_tokens", 0)
+    mode_val = loop_obj.get("mode") or loop_obj.get("micro_loop_mode") or loop_obj.get("loop_breaker_mode") or "monitor"
     out: dict[str, Any] = {
         "type": "loop_telemetry",
         "p_loop": round(float(p_loop), 4) if p_loop is not None else None,
         "peak_p_loop": round(float(peak_p_loop), 4) if peak_p_loop is not None else (round(float(p_loop), 4) if p_loop is not None else None),
-        "consec_hits": int(loop_obj.get("consec_hits", 0) or 0),
+        "consec_hits": int(consec or 0),
         "triggered": triggered,
         "nudge_close_think": nudge,
         "source": str(loop_obj.get("source") or "kvlink_loop"),
-        "mode": str(loop_obj.get("mode") or "monitor"),
-        "reasoning_tokens": int(loop_obj.get("reasoning_tokens", 0) or 0),
+        "mode": str(mode_val),
+        "reasoning_tokens": int(reasoning_toks or 0),
     }
     if loop_obj.get("profile"):
         out["profile"] = str(loop_obj["profile"])
@@ -373,7 +391,7 @@ def _inspect_helios_cgroup(port: int = 8010, proc_root: Path = Path("/proc"), cg
 
 
 def _read_nvme_disk_usage(nvme_root: Path = DEFAULT_NVME_ROOT, fallback_root: Optional[Path] = None) -> dict[str, Any]:
-    """Read `/mnt/weights` (or fallback path in tests) disk capacity & free space."""
+    """Read configured NVMe storage root (or fallback path in tests) disk capacity & free space."""
     target = nvme_root
     prov = "measured"
     if not target.exists():
@@ -1155,7 +1173,7 @@ class HeliosAdapter:
         host_ram["helios_host_cache_mib"] = host_cache_mib
         host_ram["segments"] = host_ram_segments
 
-        # Bar 3: /mnt/weights NVMe & Rolling 24h TBW Guardrail (Hard SSD=OFF Optane-Ready support)
+        # Bar 3: Configured NVMe Root & Rolling 24h TBW Guardrail (Hard SSD=OFF Optane-Ready support)
         nvme = _read_nvme_disk_usage(self.nvme_root, fallback_root=Path.cwd())
         nvme_enabled = False
         if isinstance(bricks_data, dict):
@@ -1601,7 +1619,7 @@ class HeliosAdapter:
             "finish_reason": finish_reason or "stop",
             "cutoff": finish_reason == "length",
             "max_tokens": payload["max_tokens"],
-            "dpo_scale": self.dpo_scale,
+            "dpo_scale": payload.get("dpo_scale", self.dpo_scale),
             "dpo_scale_applied": bool("dpo_scale" in payload),
             "dpo_scale_mode": self._dpo_scale_mode,
         }
@@ -2007,7 +2025,7 @@ class OpenAIFallbackAdapter:
             "finish_reason": finish_reason or "stop",
             "cutoff": finish_reason == "length",
             "max_tokens": payload["max_tokens"],
-            "dpo_scale": self.dpo_scale,
+            "dpo_scale": payload.get("dpo_scale", self.dpo_scale),
             "dpo_scale_applied": bool("dpo_scale" in payload),
             "dpo_scale_mode": "live",
         }

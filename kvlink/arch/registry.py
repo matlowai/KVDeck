@@ -70,7 +70,7 @@ def resolve_arch_adapter(
         chosen = OlmicroNoPEGDNAdapter()
     elif "qwen4" in arch_blob or "warmind" in arch_blob:
         chosen = Qwen4GDNMRoPEAdapter()
-    elif "qwen35" in arch_blob or "qwen3.8" in arch_blob or "qwen3_8" in arch_blob:
+    elif any(k in arch_blob for k in ("qwen35", "qwen3_5", "qwen3.5", "qwen3.8", "qwen3_8")):
         chosen = Qwen35GDNIMRoPEAdapter()
     else:
         chosen = StandardRoPEAdapter()

@@ -52,13 +52,17 @@ from .join_table import (
     verify_referential_integrity,
 )
 
+__version__ = "0.5.1"
+
 __all__ = [
+    "__version__",
     "TableKind",
     "Edge",
     "Entity",
     "Fold",
     "WorldKernel",
     "KVLinkDaemonClient",
+    "KVLinkDaemonError",
     "HARD_MIN_MAX_NEW",
     "EngineConfig",
     "CompileSystem",

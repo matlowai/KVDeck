@@ -1447,10 +1447,15 @@ def create_server(
         adapter = OpenAIFallbackAdapter(base_url=backend)
     elif adapter_type == "llama_cpp":
         adapter = LlamaCppAdapter(base_url=backend, weights_dir=weights_dir)
-    elif adapter_type == "transformers":
+    elif adapter_type in ("transformers", "pytorch"):
         from kvlink.backends.hf_transformers import create_transformers_adapter
 
         model_ref = hf_model or backend
+        if not hf_model and str(model_ref).startswith(("http://", "https://")):
+            raise ValueError(
+                "--adapter transformers/pytorch requires --model <hf_model_id_or_local_path> "
+                f"(got HTTP backend URL {model_ref!r})"
+            )
         adapter = create_transformers_adapter(
             model_ref,
             arch_id=hf_arch,
@@ -1458,8 +1463,12 @@ def create_server(
             dtype=hf_dtype,
             trust_remote_code=hf_trust_remote_code,
         )
-    else:
+    elif adapter_type == "helios":
         adapter = HeliosAdapter(base_url=backend, weights_dir=weights_dir)
+    else:
+        raise ValueError(
+            f"Unsupported adapter_type={adapter_type!r}: expected 'helios', 'llama_cpp', 'openai', or 'transformers'"
+        )
     guardrails = GuardrailsEngine(
         workspace,
         floor_path=floor_path,
@@ -1485,11 +1494,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="KVLink Studio — Virtual-Memory AI Workspace Platform")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8770)
-    ap.add_argument("--workspace", default=str(Path(__file__).resolve().parents[2]))
+    ap.add_argument("--workspace", default=".")
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
-    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "openai", "transformers"], default="helios")
+    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "openai", "transformers", "pytorch"], default="helios")
     ap.add_argument("--model", default=None, help="HF model repo/path when --adapter transformers")
-    ap.add_argument("--arch", default="auto", help="KVArchAdapter ID (auto|olmicro_nope_gdn|inkling2_local_relpos|rope_standard|qwen4_gdn_mrope|qwen35_gdn_imrope)")
+    ap.add_argument("--arch", default="auto", help="KVArchAdapter ID (auto|olmicro_nope_gdn|inkling2_local_relpos|rope_standard|qwen4_gdn_mrope|qwen35_gdn_imrope|gemma4_hybrid_prop_rope)")
     ap.add_argument("--device", default="auto", help="PyTorch device when --adapter transformers (auto|cuda|cpu)")
     ap.add_argument("--dtype", default="auto", help="PyTorch dtype when --adapter transformers (auto|bfloat16|float16|float32)")
     ap.add_argument("--trust-remote-code", action="store_true", help="Pass trust_remote_code=True to Hugging Face loaders")

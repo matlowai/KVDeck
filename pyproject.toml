@@ -59,6 +59,27 @@ kvlink-server = "kvlink.server:main"
 kvlink-studio = "kvlink.studio.server:main"
 kvlink-os = "kvlink.os_core.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["kvlink*"]
+[tool.setuptools]
+packages = [
+  "kvlink",
+  "kvlink.arch",
+  "kvlink.backends",
+  "kvlink.os_core",
+  "kvlink.studio",
+  "kvlink._studio_assets",
+]
+
+[tool.setuptools.package-dir]
+kvlink = "kvlink"
+"kvlink._studio_assets" = "studio"
+
+[tool.setuptools.package-data]
+"kvlink._studio_assets" = [
+  "*.html",
+  "*.js",
+  "*.css",
+  "*.py",
+  "*.md",
+  "*.ts",
+  "skins/*/*",
+]

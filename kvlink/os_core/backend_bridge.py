@@ -117,7 +117,7 @@ def _get_arch_capabilities(adapter: Any) -> Any:
 
 def _is_gdn_or_helios_adapter(adapter: Any) -> bool:
     name = str(getattr(adapter, "name", "") or "").lower()
-    if "helios" in name or "flare" in name:
+    if "helios" in name or "flare" in name or "llama_cpp" in name:
         return True
     ac = _get_arch_capabilities(adapter)
     if ac is not None:

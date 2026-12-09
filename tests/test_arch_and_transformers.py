@@ -492,6 +492,61 @@ class TestTransformersBackendAndExactMath(unittest.TestCase):
         self.assertGreater(float((loc_good["comp_7_indexer"][:, :, 4:, :64] - loc_ugly["comp_7_indexer"][:, :, 4:, :64]).abs().max().item()), 0.1)
         self.assertEqual(float((loc_ugly["comp_3_indexer"][:, 4:, :] - idx3_2).abs().max().item()), 0.0)
 
+    def test_multi_arch_dev_hygiene_regressions(self) -> None:
+        """Verify Gemma4 None rope_parameters, Inkling2 apply_relocation=False,
+        Qwen3.5 auto-detection, and Transformers 5.x StandardRoPE rope_parameters."""
+        # 1. Gemma4 with None fields in rope_parameters must not crash float(None)
+        class _Gemma4NoneCfg:
+            model_type = "gemma4_text"
+            num_hidden_layers = 4
+            head_dim = 16
+            global_head_dim = 32
+            sliding_window = 512
+            layer_types = ["sliding_attention", "sliding_attention", "sliding_attention", "full_attention"]
+            rope_parameters = {
+                "sliding_attention": {"rope_theta": None, "partial_rotary_factor": None},
+                "full_attention": {"rope_theta": 1_000_000.0, "partial_rotary_factor": None},
+            }
+
+        g4 = Gemma4HybridAdapter().configure_from_hf(_Gemma4NoneCfg())
+        self.assertAlmostEqual(g4._swa_theta, 10_000.0)
+        self.assertAlmostEqual(g4._global_theta, 1_000_000.0)
+        self.assertAlmostEqual(g4._global_partial, 0.25)
+
+        # 2. Inkling 2 apply_relocation=False must NOT roll the sliding-window ring buffer
+        ink = Inkling2RelPosLocalAdapter(window=8, page_tokens=4)  # ring_size = 12
+        ring_k = torch.arange(12 * 2 * 4, dtype=torch.float32).reshape(12, 2, 4)
+        b_ink = BrickKVPayload(
+            brick_id="ink_tail",
+            token_ids=list(range(6)),
+            orig_pos_offset=0,
+            kv_layers=[],
+            local_state={"layer0.key": ring_k},
+        )
+        loc_unshifted = ink.compose_local_state([b_ink], total_tokens=11, apply_relocation=False)
+        loc_shifted = ink.compose_local_state([b_ink], total_tokens=11, apply_relocation=True)
+        assert loc_unshifted is not None and loc_shifted is not None
+        self.assertTrue(torch.equal(loc_unshifted["layer0.key"], ring_k))
+        self.assertFalse(torch.equal(loc_shifted["layer0.key"], ring_k))
+
+        # 3. Registry auto-detects qwen3_5 & qwen3.5
+        class _Q35Cfg:
+            model_type = "qwen3_5"
+            rope_theta = 10_000_000.0
+
+        ad_q35 = resolve_arch_adapter(config=_Q35Cfg())
+        self.assertEqual(ad_q35.capabilities().arch_id, "qwen35_gdn_imrope")
+
+        # 4. StandardRoPEAdapter reads Transformers 5.x config.rope_parameters fallback
+        class _V5RoPECfg:
+            model_type = "llama"
+            head_dim = 64
+            rope_parameters = {"rope_theta": 500_000.0, "partial_rotary_factor": 0.5}
+
+        std = StandardRoPEAdapter().configure_from_hf(_V5RoPECfg())
+        self.assertAlmostEqual(std._rope_theta, 500_000.0)
+        self.assertEqual(std._rotary_dim, 32)
+
 
 if __name__ == "__main__":
     unittest.main()

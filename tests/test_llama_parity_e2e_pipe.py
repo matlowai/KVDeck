@@ -95,7 +95,7 @@ for line in sys.stdin:
     elif op == "compile_brick":
         bid = req["id"]
         nt = max(64, len(req.get("text", "")) // 4)
-        bricks[bid] = {"id": bid, "tokens": nt, "tier": "ram", "state_stripped": False, "ram_bytes": nt * 1024}
+        bricks[bid] = {"id": bid, "brick_id": bid, "tokens": nt, "n_tokens": nt, "tier": "ram", "state_stripped": False, "ram_bytes": nt * 1024}
         emit({"ok": True, "op": "compile_brick", "id": bid, "tokens": nt, "compile_ms": 2.5, "writer_hash": "deadbeef00000001"})
     elif op == "free_brick":
         bid = req["id"]
@@ -145,7 +145,7 @@ for line in sys.stdin:
         if not os.path.isfile(path):
             emit({"ok": False, "http_status": 400, "error": f"missing file: {path}"})
             continue
-        bricks[bid] = {"id": bid, "tokens": 128, "tier": "ram", "state_stripped": bool(req.get("state_stripped", False)), "ram_bytes": 131072}
+        bricks[bid] = {"id": bid, "brick_id": bid, "tokens": 128, "n_tokens": 128, "tier": "ram", "state_stripped": bool(req.get("state_stripped", False)), "ram_bytes": 131072}
         emit({
             "ok": True,
             "op": "register_kvb3",
@@ -229,7 +229,7 @@ class TestLlamaParitySubprocessE2E(unittest.TestCase):
             self.client,
             self.cfg,
             DEFAULT_SYSTEM_PROMPT,
-            default_lora_path="/mnt/weights/mock_dpo_v4.gguf",
+            default_lora_path=str(self.tmp_path / "mock_dpo_v4.gguf"),
         )
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.state))
         self.port = self.httpd.server_address[1]
