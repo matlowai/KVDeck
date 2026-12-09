@@ -391,7 +391,12 @@ def config_get(config: Any, *names: str, default: Any = None) -> Any:
         for name in names:
             if isinstance(src, Mapping) and name in src and src[name] is not None:
                 return src[name]
-            val = getattr(src, name, None)
+            try:
+                val = getattr(src, name, None)
+            except Exception:
+                # Transformers 5.26+ heterogeneous configs (e.g. Gemma4TextConfig) raise
+                # `AmbiguousGlobalPerLayerAttributeError` on direct global attribute access.
+                val = getattr(src, "__dict__", {}).get(name)
             if val is not None:
                 return val
     return default

@@ -326,11 +326,14 @@ def _build_dynamic_cache(
     from transformers.cache_utils import DynamicCache  # type: ignore[import-not-found]
 
     del transformers
-    # Transformers 5.26+ hybrid DynamicCache(config=eff_cfg) — e.g. Qwen4 (30 GDN Linear + 10 QSA Compressed)
+    # Transformers 5.26+ hybrid DynamicCache(config=eff_cfg) — e.g. Qwen4 (GDN+QSA) & Gemma 4 (SWA+Global+KVSharing)
     layer_types = getattr(eff_cfg, "layer_types", None) if eff_cfg is not None else None
     is_hybrid_v5 = bool(
         layer_types
-        and any(t in ("linear_attention", "indexed_attention", "compressed_sparse_attention") for t in layer_types)
+        and any(
+            t in ("linear_attention", "indexed_attention", "compressed_sparse_attention", "sliding_attention")
+            for t in layer_types
+        )
     )
     if is_hybrid_v5:
         torch = _import_torch()
@@ -340,14 +343,24 @@ def _build_dynamic_cache(
         if inferred_tokens <= 0:
             for pair in kv_layers:
                 if pair is not None:
-                    inferred_tokens = int(pair[0].shape[-2])
-                    break
+                    inferred_tokens = max(inferred_tokens, int(pair[0].shape[-2]))
         for layer_idx, layer in enumerate(cache.layers):
             pair = kv_layers[layer_idx] if layer_idx < len(kv_layers) else None
             if pair is not None:
                 k, v = pair
-                layer.keys = k.clone()
-                layer.values = v.clone()
+                if getattr(layer, "is_sliding", False):
+                    sw = int(getattr(layer, "sliding_window", 0) or 0)
+                    if sw > 1 and int(k.shape[-2]) >= sw:
+                        k = k[:, :, -(sw - 1) :, :]
+                        v = v[:, :, -(sw - 1) :, :]
+                    layer.keys = k.clone()
+                    layer.values = v.clone()
+                    layer.cumulative_length = inferred_tokens if inferred_tokens > 0 else int(k.shape[-2])
+                    if hasattr(layer, "_sliding_window_tensor") and hasattr(layer._sliding_window_tensor, "to"):
+                        layer._sliding_window_tensor = layer._sliding_window_tensor.to(k.device)
+                else:
+                    layer.keys = k.clone()
+                    layer.values = v.clone()
                 layer.is_initialized = True
                 layer.dtype = k.dtype
                 layer.device = k.device
@@ -541,6 +554,7 @@ class TransformersKVAdapter:
         self.dpo_scale = validate_dpo_scale(dpo_scale)
         self.loop_detector_profile: str = "pooled_multilang"
         self._explicit_arch_id = arch_id
+        self._explicit_arch_adapter = arch_adapter is not None
         self._is_thinking_override = is_thinking_model
 
         self._lock = threading.RLock()
@@ -593,7 +607,6 @@ class TransformersKVAdapter:
         return dev, dt
 
     def _init_loaded_model(self) -> None:
-        torch = _import_torch()
         params = list(self._model.parameters())
         if params:
             self._device = params[0].device
@@ -602,13 +615,18 @@ class TransformersKVAdapter:
             self._device, self._dtype = self._resolve_device_and_dtype()
         if hasattr(self._model, "eval"):
             self._model.eval()
-        self._arch = resolve_arch_adapter(
-            arch_id=self._explicit_arch_id,
-            model_id=self.default_model,
-            config=getattr(self._model, "config", None),
-            model=self._model,
-        )
-        del torch
+        if self._explicit_arch_adapter and self._arch is not None:
+            self._arch.configure_from_hf(
+                config=getattr(self._model, "config", None),
+                model=self._model,
+            )
+        else:
+            self._arch = resolve_arch_adapter(
+                arch_id=self._explicit_arch_id,
+                model_id=self.default_model,
+                config=getattr(self._model, "config", None),
+                model=self._model,
+            )
 
     def ensure_loaded(self) -> None:
         """Load Hugging Face model & tokenizer lazily on first use."""
@@ -672,7 +690,9 @@ class TransformersKVAdapter:
         if self._is_thinking_override is not None:
             return self._is_thinking_override
         low = self.default_model.lower()
-        return any(tag in low for tag in ("qwen4", "qwen3.8", "qwen3-8b", "deepseek-r1", "thinking", "reason", "inkling"))
+        return any(
+            tag in low for tag in ("qwen4", "qwen3.8", "qwen3-8b", "deepseek-r1", "thinking", "reason", "inkling", "gemma-4", "gemma4")
+        )
 
     def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
         val = validate_loop_detector_profile(profile)
@@ -989,12 +1009,26 @@ class TransformersKVAdapter:
             t_fwd0 = time.perf_counter()
             input_t = torch.tensor([full_ids], dtype=torch.long, device=self._device)
             pos_t = torch.arange(len(full_ids), dtype=torch.long, device=self._device).unsqueeze(0)
+            extract_kwargs: dict[str, Any] = {
+                "input_ids": input_t,
+                "position_ids": pos_t,
+                "use_cache": True,
+            }
+            # Preserve full pre-window KV during extraction on sliding-window architectures (e.g. Gemma 4)
+            # so `k[:, :, slice_start:, :]` always aligns cleanly with `[primer | body]` even past `sliding_window`!
+            ltypes_ext = getattr(eff_cfg, "layer_types", None)
+            if ltypes_ext and any(t == "sliding_attention" for t in ltypes_ext):
+                try:
+                    from transformers.cache_utils import DynamicCache  # type: ignore[import-not-found]
+                    ext_cache = DynamicCache(config=eff_cfg)
+                    for _lyr in getattr(ext_cache, "layers", ()):
+                        if hasattr(_lyr, "activate_past_recording"):
+                            _lyr.activate_past_recording()
+                    extract_kwargs["past_key_values"] = ext_cache
+                except Exception:
+                    pass
             with torch.no_grad():
-                out = self._model(
-                    input_ids=input_t,
-                    position_ids=pos_t,
-                    use_cache=True,
-                )
+                out = self._model(**extract_kwargs)
             extract_ms = (time.perf_counter() - t_fwd0) * 1000.0
 
             out_cache = _get_output_cache(out)
