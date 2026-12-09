@@ -3,8 +3,8 @@ Copyright 2026 Dylan Matlow
 https://github.com/matlowai/KVLink
 
 This product includes software and research artifacts developed by Dylan Matlow,
-including the KVLink Split-Plane Workspace Engine, Modular KVBricks (.kvb / KVB2-FP8),
-the 9 Empirical KVLink Engine Laws, and the Seam-Verified BPE-Valid Page/Slack Padder.
+including the KVLink Split-Plane Workspace Engine, Modular KVBricks (.kvb / KVB3 / KVB2-FP8),
+the 10 Empirical KVLink Engine Laws, and the Two-Sided Seam-Verified BPE-Valid Page/Slack Padder.
 
 Code in this repository is dual-licensed under the Apache License, Version 2.0
 (LICENSE-APACHE) or the MIT License (LICENSE-MIT), at your option.

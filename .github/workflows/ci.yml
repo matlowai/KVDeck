@@ -123,6 +123,9 @@ jobs:
               root / "scripts" / "build_daemon.sh",
               root / "docs" / "SCOREBOARD.md",
               root / "docs" / "index.html",
+              root / "docs" / "BPE_SEAM_AUDIT.md",
+              root / "docs" / "STAGE33E_INKLING2_CODING.md",
+              root / "docs" / "STAGE34_GEMMA4_PROPROPE_CONTROL.md",
               root / "docs" / "LLAMA_CPP_FLARE_PARITY_PLAN.md",
               *sorted((root / "examples").glob("*.ipynb")),
               *sorted((root / "hf_space").rglob("*")),
@@ -174,6 +177,7 @@ jobs:
           loader = unittest.TestLoader()
           suite = unittest.TestSuite([
               loader.discover("tests", pattern="test_arch_and_transformers.py"),
+              loader.discover("tests", pattern="test_gemma4_hybrid_config.py"),
               loader.discover("tests", pattern="test_playground_notebook.py"),
           ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)

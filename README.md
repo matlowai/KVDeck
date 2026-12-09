@@ -7,7 +7,7 @@
 [![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(29pp)-059669?logo=adobeacrobatreader)](docs/papers/kvlink_technical_report_preview.pdf)
 [![Hugging Face Adapters](https://img.shields.io/badge/Hugging_Face-MATLOWAI%2FKVLink-f59e0b?logo=huggingface)](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b)
 
-[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVLink/) · [Read Technical Report Preview PDF (`29 pp`, seeking review)](docs/papers/kvlink_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVLink Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
+[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVLink/) · [Read Technical Report Preview PDF (`30 pp`, seeking review)](docs/papers/kvlink_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVLink Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
 
 ---
 
@@ -39,7 +39,7 @@ All 6 notebooks include embedded live GPU receipts and auto-bootstrap `KVLink` i
 | **`Inkling 2 Mini`** (`inkling2_local_relpos`) | Learned RelPos | **No** | `8` Global + `40` Local SWA-1024 (`0` GDN) | **`16.0 KiB/tok`** global FP8 (`~20.5` incl. state) | **Tier-1 Bounded-Local (`0` LoRA)** — **`23/23` (`100%`)** surgery, **exact `9/12 == 9/12` SWE-bench (`16.8×` TTFT, faster wall)** & **`40/40` strict RepoQA up to `135.6k`t (`28.3×` TTFT)** ([Stage 33E](docs/STAGE33E_INKLING2_CODING.md), [Helios `72381527`](https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile)) |
 | **`Olmicro 2.7B`** (`olmicro_nope_gdn`) | **100% NoPE** | **No** | `6` Global + `24` GDN | **`24.0 KiB/tok`** BF16 (`12.0` FP8) | **Tier-1 Free Colab T4 / HF Space** — `0.000000 nats` NoPE shift, `decay_blend` `0.0053` vs. `3.601 nats` `naive_zero` |
 | **`Llama-3-8B` / `Qwen2.5`** (`rope_standard`) | NeoX RoPE | Yes | `32`–`36` Dense Global (`0` GDN) | `128.0 KiB/tok` BF16 (Llama-3) | **Tier-2 Classic RoPE Baseline** — Live 4-failure-mode + 6-lane Rule-Remix notebooks |
-| **`Gemma 4` (`26B-A4B` / `31B`)** (`gemma4_hybrid_prop_rope`) | `D/2`-Stride Prop-RoPE | Yes | Pure SWA + Global (`0` GDN, no QSA) | **`112.6–450.6 KiB/tok`** (`10.3×–41×` Qwen4!) | **Tier-3 Pure-Attention Control** — Adapter verified (`2.38e-7` roundtrip), not Tier-1 due to KV weight & lack of QSA |
+| **`Gemma 4` (`E4B` / `26B-A4B` / `31B`)** (`gemma4_hybrid_prop_rope`) | `D/2`-Stride Prop-RoPE | Yes | Pure SWA + Global + KV-Sharing (`0` GDN, no QSA) | `8.0 KiB` FP8-eq marginal (`E4B`) · **`112.6–450.6 KiB/tok`** (`26B/31B`) | **Live Tier-3 Pure-Attention Control** — **`8/8 == 8/8`** on live `gemma-4-E4B-it` (`KL=0.021` vs `0.863` **`40.3×` NeoX collapse**; [`Stage 34`](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md)) |
 
 - **Interactive Browser Flight Recorder (Zero GPU):** [Scrub the live 80.5s vs. 101.2s Blackwell Agentic Race](https://matlowai.github.io/KVLink/demo/kv_os_agentic_arena_replay.html).
 - **Hugging Face Companion Weights & Demos:** [`MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b`](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b) (36.9 MiB No-MoE DPO adapter) · [`MATLOWAI/kvlink-think-loop-detector-v1`](https://huggingface.co/MATLOWAI/kvlink-think-loop-detector-v1) (`5.25 KiB` over-thinking sensor) · Turnkey HF Space Dockerfile (`allenai/olmicro-2.7b-base`) in [`hf_space/`](hf_space/).
@@ -288,18 +288,19 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 | [`examples/`](examples/) | 6 Colab-ready interactive multi-model notebooks (`Mid-Bus Yoink`, `Rule-Remix`, `Why Naive KV Breaks`, `Olmicro 2.7B NoPE`, `Inkling 2 Mini RelPos`, `Qwen4-35B-FP8 + KV-OS v2`). |
 | [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md) | 5-tokenizer two-sided BPE seam audit (`22,000/22,000 = 100.0%` legal seams vs. `0.0%` naive space / `0.4%–1.2%` naive newline; closes Issue #2). |
 | [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md) | Stage 33E `Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA) live SWE-bench `eval12` (`9/12 == 9/12`, `16.8×` TTFT) & RepoQA `40/40` up to `135.6k`t (`28.3×` TTFT). |
+| [`docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md`](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md) | Stage 34 live `google/gemma-4-E4B-it` pure-attention `D/2` Prop-RoPE control (`8/8 == 8/8`, `KL=0.021`, `5.78×` TTFT vs. `40.3×` NeoX collapse). |
 | [`hf_space/`](hf_space/) | Turnkey Hugging Face Space Docker deployment for KVLink Studio (`--adapter transformers`). |
 | [`studio/`](studio/) | KVLink Studio 3-pane workbench shell, SDK (`studio-sdk.js`, `sdk.d.ts`), built-in `code_ide` skin, `_template` starter skin, validator (`validate_skin.py`), and [`SKIN_CONTRACT.md`](studio/SKIN_CONTRACT.md). |
 | [`backends/llama_cpp/`](backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
 | [`tools/spatial_lens/`](tools/spatial_lens/) | Interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
 | [`experiments/`](experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
 | [`tests/`](tests/) | Zero-GPU unit & security test suites ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py), [`tests/test_studio_unit.py`](tests/test_studio_unit.py)). |
-| [`docs/papers/kvlink_technical_report_preview.pdf`](docs/papers/kvlink_technical_report_preview.pdf) | **Technical Report — Preview Draft (`29 pp`, non-arXiv preview)** seeking community technical review & arXiv endorsement. |
+| [`docs/papers/kvlink_technical_report_preview.pdf`](docs/papers/kvlink_technical_report_preview.pdf) | **Technical Report — Preview Draft (`30 pp`, non-arXiv preview)** seeking community technical review & arXiv endorsement. |
 | [`docs/index.html`](docs/index.html) | Full technical report published on GitHub Pages ([matlowai.github.io/KVLink](https://matlowai.github.io/KVLink/)). |
 | [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) | KVLink Studio v0.2 architecture RFC (pluggable skins, WebMCP reactive UI piloting, `DomainIndexer`, and reference-monitor guardrails). |
 | [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) | Chronological systems writeup, failure autopsies, Tier-3 demand paging, and mid-`<think>` surgery notes. |
 | [`docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) | Rust/CUDA SM120 `Flare / Helios` backend blueprint (`KVB2-FP8`, `0.3–1.3 ms` GPU-to-GPU compose). |
-| [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) | Shared contract and 9-Law parity checklist across inference backends. |
+| [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) | Shared contract and 10-Law parity checklist across inference backends. |
 | [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md) | Complete stage-by-stage A/B benchmark scoreboard and telemetry receipts. |
 | [`ROADMAP.md`](ROADMAP.md) | Shipped milestones, contributor tracks, and open research directions. |
 

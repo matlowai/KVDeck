@@ -1505,7 +1505,7 @@
             </div>
             <div class="hero-video-cta-wrap">
               <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Try It Now: Open 6-Cell Colab &ldquo;Mid-Bus Yoink&rdquo; Notebook &rarr;</a>
-              <a class="hero-replay-cta" href="papers/kvlink_technical_report_preview.pdf" target="_blank" rel="noopener">&#128196; Read Technical Report Preview PDF (29 pp &middot; Seeking Review) &rarr;</a>
+              <a class="hero-replay-cta" href="papers/kvlink_technical_report_preview.pdf" target="_blank" rel="noopener">&#128196; Read Technical Report Preview PDF (30 pp &middot; Seeking Review) &rarr;</a>
               <a class="hero-replay-cta" href="demo/kv_os_agentic_arena_replay.html">&#9889; Open Interactive Agentic Flight Recorder &rarr;</a>
             </div>
             <p class="hero-replay-note">
@@ -2167,12 +2167,12 @@
                     <td><strong>Tier-2 RoPE Baseline</strong> &mdash; 4-failure-mode + 6-lane Rule-Remix demos</td>
                   </tr>
                   <tr>
-                    <td><strong>Gemma 4 (26B-A4B / 31B)</strong></td>
+                    <td><strong>Gemma 4 (E4B / 26B-A4B / 31B)</strong></td>
                     <td><code>D/2 Prop-RoPE</code></td>
                     <td>Yes</td>
                     <td>Pure SWA + Global (<code>0</code> GDN, no QSA)</td>
-                    <td class="num"><strong>112.6&ndash;450.6 KiB</strong></td>
-                    <td><strong>Tier-3 Pure-Attn Control</strong> &mdash; <code>10.3&times;&ndash;41&times;</code> heavier KV bricks, no QSA selector</td>
+                    <td class="num"><strong>8.0 KiB</strong> (E4B FP8-eq) / <strong>112.6&ndash;450.6 KiB</strong> (26B/31B)</td>
+                    <td><strong>Tier-3 Pure-Attn Control (Live GPU Verified)</strong> &mdash; Stage 34 <code>gemma-4-E4B-it</code>: exact <strong><code>8/8 == 8/8</code></strong> (<code>KL=0.021</code>, <code>5.78&times;</code> TTFT) vs. <code>40.3&times;</code> NeoX collapse (<code>6/8</code>); 26B/31B carry <code>10.3&times;&ndash;41&times;</code> heavier KV bricks &amp; no QSA selector</td>
                   </tr>
                 </tbody>
               </table>
