@@ -1,0 +1,152 @@
+name: KVLink CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kvlink-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OMP_NUM_THREADS: "4"
+  OPENBLAS_NUM_THREADS: "4"
+  MKL_NUM_THREADS: "4"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  stdlib-core:
+    name: Pure-Stdlib Core & Hygiene (Py ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify pyproject.toml, CITATION.cff parity & zero-dep install
+        run: |
+          python - <<'PY'
+          import pathlib, re, tomllib
+          pyproj = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          assert pyproj["project"]["name"] == "kvlink"
+          assert pyproj["project"]["dependencies"] == [], "Core KVLink must stay zero-dependency"
+          py_ver = pyproj["project"]["version"]
+          cff = pathlib.Path("CITATION.cff").read_text(encoding="utf-8")
+          m = re.search(r'^version:\s*"?([^"\n]+)"?', cff, re.M)
+          assert m and m.group(1) == py_ver, f"Version mismatch: pyproject={py_ver} vs CITATION.cff={m.group(1) if m else None}"
+          print(f"[OK] pyproject.toml & CITATION.cff parity: v{py_ver}, dependencies=[]")
+          PY
+          python -m pip install --no-deps -e .
+          python - <<'PY'
+          import importlib
+          for ep in (
+              "kvlink.cli:main",
+              "kvlink.server:main",
+              "kvlink.studio.server:main",
+              "kvlink.os_core.cli:main",
+          ):
+              mod, fn = ep.split(":")
+              assert callable(getattr(importlib.import_module(mod), fn)), f"Missing {ep}"
+              print(f"[OK] entrypoint {ep}")
+          PY
+
+      - name: Run stdlib unittest suite (core, Studio, OS kernel, notebook schemas)
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+      - name: Run standalone KVLink engine & KVB3 unit tests
+        run: python tests/test_kvlink_unit.py
+
+      - name: Validate all KVLink Studio skins
+        run: |
+          python studio/validate_skin.py \
+            studio/skins/code_ide \
+            studio/skins/chronicler \
+            studio/skins/chronicler_craft \
+            studio/skins/graph_explorer \
+            studio/skins/_template
+
+      - name: Verify zero local-host path leaks in public docs, notebooks & new modules
+        run: |
+          python - <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(".")
+          pat = re.compile(r"(/mnt/work|/mnt/weights|/home/dylan|[A-Za-z]:\\Users\\)")
+          targets = [
+              root / "README.md",
+              root / "ROADMAP.md",
+              root / "CITATION.cff",
+              root / "pyproject.toml",
+              root / "docs" / "SCOREBOARD.md",
+              root / "docs" / "index.html",
+              root / "docs" / "LLAMA_CPP_FLARE_PARITY_PLAN.md",
+              *sorted((root / "examples").glob("*.ipynb")),
+              *sorted((root / "hf_space").rglob("*")),
+              *sorted((root / "kvlink" / "arch").rglob("*.py")),
+              *sorted((root / "kvlink" / "os_core").rglob("*.py")),
+          ]
+          hits = []
+          for p in targets:
+              if not p.is_file():
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              for i, line in enumerate(txt.splitlines(), 1):
+                  if pat.search(line):
+                      hits.append(f"{p}:{i}: {line[:120]}")
+          if hits:
+              print("Local-host path leaks found:")
+              for h in hits:
+                  print(" ", h)
+              sys.exit(1)
+          print(f"[OK] Zero local-host path leaks across {len(targets)} checked public files.")
+          PY
+
+  adapters-torch-cpu:
+    name: Multi-Arch PyTorch Math & Notebook CI (CPU)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CPU PyTorch & Transformers (matching pyproject extra)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install --no-cache-dir "transformers>=5.5.0,<5.20.0"
+
+      - name: Run full PyTorch adapter math & 6-notebook live CPU CI tests (0 skipped)
+        run: |
+          python - <<'PY'
+          import sys, unittest
+          sys.path.insert(0, ".")
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite([
+              loader.discover("tests", pattern="test_arch_and_transformers.py"),
+              loader.discover("tests", pattern="test_playground_notebook.py"),
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or len(result.skipped) > 0 or result.testsRun == 0:
+              print(f"FAIL: run={result.testsRun} errors={len(result.errors)} failures={len(result.failures)} skipped={len(result.skipped)}")
+              sys.exit(1)
+          print(f"[OK] {result.testsRun}/{result.testsRun} PyTorch adapter & notebook tests passed with 0 skipped.")
+          PY
