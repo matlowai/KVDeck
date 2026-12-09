@@ -1,0 +1,1238 @@
+{
+  "benchmark": "stage33e_inkling2_mini_repoqa_paired",
+  "model": "thinkingmachines/Inkling-2-Mini (Inkling-2-Mini-FLARE-gb202)",
+  "engine": "Helios SM120 Arch #3 (feat/arch3-inkling2-arch-profile @ 72381527)",
+  "timestamp": "2026-12-09T10:16:05-0500",
+  "hard_min_max_tokens": 65536,
+  "repos_completed": 4,
+  "total_questions": 40,
+  "summary": {
+    "native": {
+      "n": 40,
+      "mean_gen": 2352.1,
+      "median_gen": 1844.5,
+      "max_gen": 19530,
+      "cutoffs": 0,
+      "mean_ttft_ms": 7976.3,
+      "median_ttft_ms": 6140.86,
+      "mean_wall_s": 31.85,
+      "median_wall_s": 26.16,
+      "func_ok": 40,
+      "strict_ok": 40
+    },
+    "modular": {
+      "n": 40,
+      "mean_gen": 2579.1,
+      "median_gen": 1777.0,
+      "max_gen": 26259,
+      "cutoffs": 0,
+      "mean_ttft_ms": 453.84,
+      "median_ttft_ms": 501.04,
+      "mean_wall_s": 26.85,
+      "median_wall_s": 18.25,
+      "mean_compose_ms": 4.506,
+      "median_compose_ms": 4.13,
+      "func_ok": 40,
+      "strict_ok": 40
+    },
+    "ttft_speedup_x": 17.58
+  },
+  "repos": [
+    {
+      "repo": "repoqa_marshmallow-code_marshmallow",
+      "orig_files": 11,
+      "cohesive_bricks": 7,
+      "linked_tokens": 56192,
+      "compile_ms": 4905.7,
+      "compose_ms": 3.711,
+      "native": {
+        "n": 10,
+        "mean_gen": 2006.6,
+        "median_gen": 2034.5,
+        "max_gen": 2747,
+        "cutoffs": 0,
+        "mean_ttft_ms": 4754.45,
+        "median_ttft_ms": 4749.7,
+        "mean_wall_s": 24.8,
+        "median_wall_s": 25.05,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "modular": {
+        "n": 10,
+        "mean_gen": 1360.8,
+        "median_gen": 1375.0,
+        "max_gen": 1970,
+        "cutoffs": 0,
+        "mean_ttft_ms": 215.75,
+        "median_ttft_ms": 199.86,
+        "mean_wall_s": 13.82,
+        "median_wall_s": 14.0,
+        "mean_compose_ms": 3.711,
+        "median_compose_ms": 3.711,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "ttft_speedup_x": 22.04,
+      "questions": [
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n00_register",
+          "target": "src/marshmallow/class_registry.py::register",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54142,
+            "completion_tokens": 1159,
+            "cutoff": false,
+            "ttft_ms": 4798.15,
+            "wall_s": 16.42
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1194,
+            "completion_tokens": 1309,
+            "cutoff": false,
+            "ttft_ms": 328.79,
+            "wall_s": 13.44
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n01_store_error",
+          "target": "src/marshmallow/error_store.py::store_error",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54173,
+            "completion_tokens": 1955,
+            "cutoff": false,
+            "ttft_ms": 4897.19,
+            "wall_s": 24.45
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1225,
+            "completion_tokens": 1788,
+            "cutoff": false,
+            "ttft_ms": 193.02,
+            "wall_s": 18.06
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n02_dict_class",
+          "target": "src/marshmallow/schema.py::dict_class",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54075,
+            "completion_tokens": 1003,
+            "cutoff": false,
+            "ttft_ms": 4765.39,
+            "wall_s": 14.77
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1127,
+            "completion_tokens": 1441,
+            "cutoff": false,
+            "ttft_ms": 195.45,
+            "wall_s": 14.57
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n03_options",
+          "target": "src/marshmallow/validate.py::options",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54177,
+            "completion_tokens": 2617,
+            "cutoff": false,
+            "ttft_ms": 4708.58,
+            "wall_s": 30.79
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1229,
+            "completion_tokens": 968,
+            "cutoff": false,
+            "ttft_ms": 199.05,
+            "wall_s": 9.88
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n04__invoke_field_validators",
+          "target": "src/marshmallow/schema.py::_invoke_field_validators",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54219,
+            "completion_tokens": 2747,
+            "cutoff": false,
+            "ttft_ms": 4746.14,
+            "wall_s": 32.21
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1271,
+            "completion_tokens": 1119,
+            "cutoff": false,
+            "ttft_ms": 203.63,
+            "wall_s": 11.35
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n05__run_validator",
+          "target": "src/marshmallow/schema.py::_run_validator",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54157,
+            "completion_tokens": 2348,
+            "cutoff": false,
+            "ttft_ms": 4692.07,
+            "wall_s": 28.13
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1209,
+            "completion_tokens": 1947,
+            "cutoff": false,
+            "ttft_ms": 202.94,
+            "wall_s": 19.72
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n06_from_iso_time",
+          "target": "src/marshmallow/utils.py::from_iso_time",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54129,
+            "completion_tokens": 2730,
+            "cutoff": false,
+            "ttft_ms": 4695.65,
+            "wall_s": 32.0
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1181,
+            "completion_tokens": 399,
+            "cutoff": false,
+            "ttft_ms": 188.3,
+            "wall_s": 4.16
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n07___len__",
+          "target": "src/marshmallow/orderedset.py::__len__",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54067,
+            "completion_tokens": 2052,
+            "cutoff": false,
+            "ttft_ms": 4753.26,
+            "wall_s": 25.31
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1119,
+            "completion_tokens": 1075,
+            "cutoff": false,
+            "ttft_ms": 196.93,
+            "wall_s": 10.97
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n08_normalized_messages",
+          "target": "src/marshmallow/exceptions.py::normalized_messages",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54116,
+            "completion_tokens": 2017,
+            "cutoff": false,
+            "ttft_ms": 4681.78,
+            "wall_s": 24.79
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1168,
+            "completion_tokens": 1592,
+            "cutoff": false,
+            "ttft_ms": 200.67,
+            "wall_s": 16.11
+          }
+        },
+        {
+          "repo": "repoqa_marshmallow-code_marshmallow",
+          "qid": "marshmallow_n09__normalize_nested_options",
+          "target": "src/marshmallow/schema.py::_normalize_nested_options",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 54143,
+            "completion_tokens": 1438,
+            "cutoff": false,
+            "ttft_ms": 4806.25,
+            "wall_s": 19.13
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.711,
+            "prompt_tokens": 1195,
+            "completion_tokens": 1970,
+            "cutoff": false,
+            "ttft_ms": 248.69,
+            "wall_s": 19.9
+          }
+        }
+      ]
+    },
+    {
+      "repo": "repoqa_Ciphey_Ciphey",
+      "orig_files": 44,
+      "cohesive_bricks": 15,
+      "linked_tokens": 63744,
+      "compile_ms": 5838.0,
+      "compose_ms": 3.768,
+      "native": {
+        "n": 10,
+        "mean_gen": 1804.8,
+        "median_gen": 1762.5,
+        "max_gen": 3124,
+        "cutoffs": 0,
+        "mean_ttft_ms": 5566.56,
+        "median_ttft_ms": 5572.33,
+        "mean_wall_s": 23.68,
+        "median_wall_s": 23.25,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "modular": {
+        "n": 10,
+        "mean_gen": 1707.7,
+        "median_gen": 1824.5,
+        "max_gen": 3267,
+        "cutoffs": 0,
+        "mean_ttft_ms": 487.64,
+        "median_ttft_ms": 494.34,
+        "mean_wall_s": 17.71,
+        "median_wall_s": 18.92,
+        "mean_compose_ms": 3.768,
+        "median_compose_ms": 3.768,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "ttft_speedup_x": 11.42,
+      "questions": [
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n00_chars_to_byte",
+          "target": "ciphey/basemods/Decoders/base69.py::chars_to_byte",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61069,
+            "completion_tokens": 1800,
+            "cutoff": false,
+            "ttft_ms": 5595.23,
+            "wall_s": 23.69
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3150,
+            "completion_tokens": 1779,
+            "cutoff": false,
+            "ttft_ms": 501.1,
+            "wall_s": 18.45
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n01___ge__",
+          "target": "ciphey/iface/_modules.py::__ge__",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61058,
+            "completion_tokens": 1018,
+            "cutoff": false,
+            "ttft_ms": 5585.37,
+            "wall_s": 15.75
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3139,
+            "completion_tokens": 2220,
+            "cutoff": false,
+            "ttft_ms": 481.2,
+            "wall_s": 22.95
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n02_alpha",
+          "target": "ciphey/basemods/Crackers/hash.py::alpha",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61086,
+            "completion_tokens": 2992,
+            "cutoff": false,
+            "ttft_ms": 5562.6,
+            "wall_s": 35.56
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3167,
+            "completion_tokens": 2160,
+            "cutoff": false,
+            "ttft_ms": 479.44,
+            "wall_s": 22.21
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n03_strip_punctuation",
+          "target": "ciphey/mathsHelper.py::strip_punctuation",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61064,
+            "completion_tokens": 1592,
+            "cutoff": false,
+            "ttft_ms": 5582.06,
+            "wall_s": 21.53
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3145,
+            "completion_tokens": 591,
+            "cutoff": false,
+            "ttft_ms": 428.35,
+            "wall_s": 6.38
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n04_crackOne",
+          "target": "ciphey/basemods/Crackers/vigenere.py::crackOne",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61192,
+            "completion_tokens": 666,
+            "cutoff": false,
+            "ttft_ms": 5505.54,
+            "wall_s": 12.22
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3273,
+            "completion_tokens": 851,
+            "cutoff": false,
+            "ttft_ms": 472.15,
+            "wall_s": 9.05
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n05_new_sort",
+          "target": "ciphey/mathsHelper.py::new_sort",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61066,
+            "completion_tokens": 1810,
+            "cutoff": false,
+            "ttft_ms": 5527.9,
+            "wall_s": 23.71
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3147,
+            "completion_tokens": 1587,
+            "cutoff": false,
+            "ttft_ms": 490.87,
+            "wall_s": 16.44
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n06_get_name",
+          "target": "ciphey/ciphey.py::get_name",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61126,
+            "completion_tokens": 1142,
+            "cutoff": false,
+            "ttft_ms": 5652.03,
+            "wall_s": 17.12
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3207,
+            "completion_tokens": 455,
+            "cutoff": false,
+            "ttft_ms": 499.63,
+            "wall_s": 5.06
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n07_binary_to_ascii",
+          "target": "ciphey/basemods/Crackers/xandy.py::binary_to_ascii",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61099,
+            "completion_tokens": 1725,
+            "cutoff": false,
+            "ttft_ms": 5540.46,
+            "wall_s": 22.8
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3180,
+            "completion_tokens": 1870,
+            "cutoff": false,
+            "ttft_ms": 497.81,
+            "wall_s": 19.4
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n08_getSentenceCombo",
+          "target": "ciphey/basemods/Crackers/soundex.py::getSentenceCombo",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61207,
+            "completion_tokens": 2179,
+            "cutoff": false,
+            "ttft_ms": 5475.03,
+            "wall_s": 27.38
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3288,
+            "completion_tokens": 2297,
+            "cutoff": false,
+            "ttft_ms": 513.39,
+            "wall_s": 23.67
+          }
+        },
+        {
+          "repo": "repoqa_Ciphey_Ciphey",
+          "qid": "Ciphey_n09_sortlistwithdict",
+          "target": "ciphey/basemods/Crackers/soundex.py::sortlistwithdict",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 61131,
+            "completion_tokens": 3124,
+            "cutoff": false,
+            "ttft_ms": 5639.36,
+            "wall_s": 37.05
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 3.768,
+            "prompt_tokens": 3212,
+            "completion_tokens": 3267,
+            "cutoff": false,
+            "ttft_ms": 512.48,
+            "wall_s": 33.47
+          }
+        }
+      ]
+    },
+    {
+      "repo": "repoqa_reactive-python_reactpy",
+      "orig_files": 39,
+      "cohesive_bricks": 13,
+      "linked_tokens": 71808,
+      "compile_ms": 6137.3,
+      "compose_ms": 4.493,
+      "native": {
+        "n": 10,
+        "mean_gen": 3750.6,
+        "median_gen": 1914.0,
+        "max_gen": 19530,
+        "cutoffs": 0,
+        "mean_ttft_ms": 6750.32,
+        "median_ttft_ms": 6706.22,
+        "mean_wall_s": 44.97,
+        "median_wall_s": 26.16,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "modular": {
+        "n": 10,
+        "mean_gen": 4631.6,
+        "median_gen": 2111.0,
+        "max_gen": 26259,
+        "cutoffs": 0,
+        "mean_ttft_ms": 587.39,
+        "median_ttft_ms": 578.88,
+        "mean_wall_s": 48.14,
+        "median_wall_s": 22.04,
+        "mean_compose_ms": 4.493,
+        "median_compose_ms": 4.493,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "ttft_speedup_x": 11.49,
+      "questions": [
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n00_sync_function",
+          "target": "src/py/reactpy/reactpy/core/hooks.py::sync_function",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69596,
+            "completion_tokens": 2844,
+            "cutoff": false,
+            "ttft_ms": 6675.6,
+            "wall_s": 35.5
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3581,
+            "completion_tokens": 5402,
+            "cutoff": false,
+            "ttft_ms": 500.98,
+            "wall_s": 55.72
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n01_custom_vdom_constructor",
+          "target": "src/py/reactpy/reactpy/core/vdom.py::custom_vdom_constructor",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69672,
+            "completion_tokens": 2001,
+            "cutoff": false,
+            "ttft_ms": 6629.7,
+            "wall_s": 26.89
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3657,
+            "completion_tokens": 759,
+            "cutoff": false,
+            "ttft_ms": 598.86,
+            "wall_s": 8.3
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n02_image",
+          "target": "src/py/reactpy/reactpy/widgets.py::image",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69663,
+            "completion_tokens": 1688,
+            "cutoff": false,
+            "ttft_ms": 6660.86,
+            "wall_s": 23.73
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3648,
+            "completion_tokens": 736,
+            "cutoff": false,
+            "ttft_ms": 635.86,
+            "wall_s": 8.13
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n03_use",
+          "target": "src/py/reactpy/reactpy/testing/common.py::use",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69600,
+            "completion_tokens": 19530,
+            "cutoff": false,
+            "ttft_ms": 6708.87,
+            "wall_s": 206.88
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3585,
+            "completion_tokens": 26259,
+            "cutoff": false,
+            "ttft_ms": 645.5,
+            "wall_s": 271.77
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n04__equal_files",
+          "target": "src/py/reactpy/reactpy/web/module.py::_equal_files",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69549,
+            "completion_tokens": 1586,
+            "cutoff": false,
+            "ttft_ms": 7022.64,
+            "wall_s": 23.03
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3534,
+            "completion_tokens": 1509,
+            "cutoff": false,
+            "ttft_ms": 539.27,
+            "wall_s": 15.9
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n05_stop_server",
+          "target": "src/py/reactpy/reactpy/testing/backend.py::stop_server",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69585,
+            "completion_tokens": 1876,
+            "cutoff": false,
+            "ttft_ms": 6848.11,
+            "wall_s": 25.8
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3570,
+            "completion_tokens": 1775,
+            "cutoff": false,
+            "ttft_ms": 542.69,
+            "wall_s": 18.55
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n06_create_context",
+          "target": "src/py/reactpy/reactpy/core/hooks.py::create_context",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69609,
+            "completion_tokens": 1645,
+            "cutoff": false,
+            "ttft_ms": 6842.1,
+            "wall_s": 23.49
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3594,
+            "completion_tokens": 1641,
+            "cutoff": false,
+            "ttft_ms": 648.92,
+            "wall_s": 17.4
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n07_set_context_provider",
+          "target": "src/py/reactpy/reactpy/core/_life_cycle_hook.py::set_context_provider",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69580,
+            "completion_tokens": 1952,
+            "cutoff": false,
+            "ttft_ms": 6739.7,
+            "wall_s": 26.51
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3565,
+            "completion_tokens": 2629,
+            "cutoff": false,
+            "ttft_ms": 558.9,
+            "wall_s": 27.32
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n08_boolean",
+          "target": "src/py/reactpy/reactpy/config.py::boolean",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69639,
+            "completion_tokens": 1535,
+            "cutoff": false,
+            "ttft_ms": 6672.04,
+            "wall_s": 22.23
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3624,
+            "completion_tokens": 3159,
+            "cutoff": false,
+            "ttft_ms": 666.9,
+            "wall_s": 32.84
+          }
+        },
+        {
+          "repo": "repoqa_reactive-python_reactpy",
+          "qid": "reactpy_n09_all_implementations",
+          "target": "src/py/reactpy/reactpy/backend/utils.py::all_implementations",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 69585,
+            "completion_tokens": 2849,
+            "cutoff": false,
+            "ttft_ms": 6703.56,
+            "wall_s": 35.6
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 4.493,
+            "prompt_tokens": 3570,
+            "completion_tokens": 2447,
+            "cutoff": false,
+            "ttft_ms": 536.04,
+            "wall_s": 25.52
+          }
+        }
+      ]
+    },
+    {
+      "repo": "repoqa_psf_black",
+      "orig_files": 24,
+      "cohesive_bricks": 14,
+      "linked_tokens": 135552,
+      "compile_ms": 11434.3,
+      "compose_ms": 6.051,
+      "native": {
+        "n": 10,
+        "mean_gen": 1846.4,
+        "median_gen": 1794.5,
+        "max_gen": 3307,
+        "cutoffs": 0,
+        "mean_ttft_ms": 14833.87,
+        "median_ttft_ms": 14710.2,
+        "mean_wall_s": 33.97,
+        "median_wall_s": 33.84,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "modular": {
+        "n": 10,
+        "mean_gen": 2616.3,
+        "median_gen": 2217.5,
+        "max_gen": 8866,
+        "cutoffs": 0,
+        "mean_ttft_ms": 524.57,
+        "median_ttft_ms": 510.52,
+        "mean_wall_s": 27.73,
+        "median_wall_s": 23.27,
+        "mean_compose_ms": 6.051,
+        "median_compose_ms": 6.051,
+        "func_ok": 10,
+        "strict_ok": 10
+      },
+      "ttft_speedup_x": 28.28,
+      "questions": [
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n00__merge_string_group",
+          "target": "src/black/trans.py::_merge_string_group",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133825,
+            "completion_tokens": 2635,
+            "cutoff": false,
+            "ttft_ms": 14652.54,
+            "wall_s": 41.44
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2639,
+            "completion_tokens": 3152,
+            "cutoff": false,
+            "ttft_ms": 558.13,
+            "wall_s": 34.24
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n01_convert_unchanged_lines",
+          "target": "src/black/ranges.py::convert_unchanged_lines",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133848,
+            "completion_tokens": 2091,
+            "cutoff": false,
+            "ttft_ms": 14696.01,
+            "wall_s": 35.93
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2662,
+            "completion_tokens": 1049,
+            "cutoff": false,
+            "ttft_ms": 503.65,
+            "wall_s": 11.38
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n02_make_simple_prefix",
+          "target": "src/black/nodes.py::make_simple_prefix",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133803,
+            "completion_tokens": 1776,
+            "cutoff": false,
+            "ttft_ms": 15134.2,
+            "wall_s": 33.61
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2617,
+            "completion_tokens": 4500,
+            "cutoff": false,
+            "ttft_ms": 501.92,
+            "wall_s": 47.27
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n03_run_transformer",
+          "target": "src/black/linegen.py::run_transformer",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133868,
+            "completion_tokens": 1813,
+            "cutoff": false,
+            "ttft_ms": 14682.61,
+            "wall_s": 34.07
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2682,
+            "completion_tokens": 2250,
+            "cutoff": false,
+            "ttft_ms": 536.98,
+            "wall_s": 24.31
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n04_is_part_of_annotation",
+          "target": "src/black/nodes.py::is_part_of_annotation",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133742,
+            "completion_tokens": 710,
+            "cutoff": false,
+            "ttft_ms": 14969.75,
+            "wall_s": 22.2
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2556,
+            "completion_tokens": 768,
+            "cutoff": false,
+            "ttft_ms": 567.07,
+            "wall_s": 8.76
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n05_maybe_install_uvloop",
+          "target": "src/black/concurrency.py::maybe_install_uvloop",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133727,
+            "completion_tokens": 1467,
+            "cutoff": false,
+            "ttft_ms": 14659.2,
+            "wall_s": 30.14
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2541,
+            "completion_tokens": 309,
+            "cutoff": false,
+            "ttft_ms": 517.4,
+            "wall_s": 3.74
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n06_check_stability_and_equivalence",
+          "target": "src/black/__init__.py::check_stability_and_equivalence",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133791,
+            "completion_tokens": 2257,
+            "cutoff": false,
+            "ttft_ms": 14575.87,
+            "wall_s": 38.52
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2605,
+            "completion_tokens": 2226,
+            "cutoff": false,
+            "ttft_ms": 501.26,
+            "wall_s": 23.41
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n07_visit",
+          "target": "src/black/nodes.py::visit",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133799,
+            "completion_tokens": 1487,
+            "cutoff": false,
+            "ttft_ms": 15131.13,
+            "wall_s": 30.69
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2613,
+            "completion_tokens": 8866,
+            "cutoff": false,
+            "ttft_ms": 499.35,
+            "wall_s": 92.06
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n08___post_init__",
+          "target": "src/black/linegen.py::__post_init__",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133739,
+            "completion_tokens": 3307,
+            "cutoff": false,
+            "ttft_ms": 15113.02,
+            "wall_s": 49.03
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2553,
+            "completion_tokens": 2209,
+            "cutoff": false,
+            "ttft_ms": 564.73,
+            "wall_s": 23.12
+          }
+        },
+        {
+          "repo": "repoqa_psf_black",
+          "qid": "black_n09_should_split_funcdef_with_rhs",
+          "target": "src/black/linegen.py::should_split_funcdef_with_rhs",
+          "native": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "prompt_tokens": 133755,
+            "completion_tokens": 921,
+            "cutoff": false,
+            "ttft_ms": 14724.4,
+            "wall_s": 24.06
+          },
+          "modular": {
+            "func_ok": true,
+            "path_ok": true,
+            "strict_ok": true,
+            "compose_ms": 6.051,
+            "prompt_tokens": 2569,
+            "completion_tokens": 834,
+            "cutoff": false,
+            "ttft_ms": 495.2,
+            "wall_s": 8.99
+          }
+        }
+      ]
+    }
+  ]
+}
