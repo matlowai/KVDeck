@@ -115,6 +115,20 @@ class Gemma4HybridAdapter(KVArchAdapter):
         if config is None:
             return self
         tc = getattr(config, "text_config", config)
+        plc = getattr(tc, "per_layer_config", None)
+        if plc is not None:
+            try:
+                swa_cfg = plc["sliding_attention"]
+                if getattr(swa_cfg, "head_dim", None):
+                    self._head_dim = int(swa_cfg.head_dim)
+            except Exception:
+                pass
+            try:
+                full_cfg = plc["full_attention"]
+                if getattr(full_cfg, "head_dim", None):
+                    self._global_head_dim = int(full_cfg.head_dim)
+            except Exception:
+                pass
         self._head_dim = int(config_get(tc, "head_dim", default=self._head_dim) or self._head_dim)
         self._global_head_dim = int(
             config_get(tc, "global_head_dim", default=self._global_head_dim) or self._global_head_dim
