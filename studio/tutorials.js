@@ -1,25 +1,48 @@
 /**
- * KVLink Studio — Interactive Guided Tutorials & Post-Tutorial Recovery Hub (`tutorials.js`).
+ * KVLink Studio — Interactive Penguin Cinema Tutorials, Multi-Widget Glow Beacons
+ * & Built-In Browser-Agnostic UI Helper Agent (`tutorials.js`).
  *
- * UX & Accessibility Principles:
- *  - Pre-Tutorial Snapshot: Automatically saves the user's exact KV bus snapshot, active thread,
- *    skin, right-pane tab, left rail, context mode ([KV-OS | Legacy]), and Coding Agent toggle
- *    BEFORE any tutorial touches UI state. Chaining multiple tutorials preserves the original
- *    pre-tutorial restore point so "Return to Prior State" always lands back cleanly!
- *  - Zero Workspace Pollution: Tutorials NEVER write or mutate user repository files on disk.
- *  - Non-Blocking Guided Coach Dock: Highlights real controls (`data-target="..."`), detects
- *    hands-on user clicks automatically, and also provides "Do This Step" for keyboard/SR users.
- *  - Post-Tutorial Recovery Hub: On finish OR early exit, always offers:
- *      1. Return to Prior State (exact snapshot + thread + view restore)
- *      2. Try Another Tutorial (keeps original prior state banked!)
- *      3. Load a Project (Files explorer, Coding A/B 2-dir workspace config, or CLI relaunch)
- *      4. Start Fresh Session (clean empty thread + cleared non-T0 bus)
- *  - WCAG 2.2 AA+ Compliant: Modal focus trapping, Escape focus restoration, ARIA live regions,
- *    24x24+ hit targets, keyboard shortcuts (Alt+ArrowRight / Alt+ArrowLeft / Escape), zero
- *    color-only cues, and reduced-motion compliance.
+ * Highlights:
+ *  - Interactive Penguin Video Walkthroughs: Step through REAL ephemeral KV brick staging
+ *    (Mini-Tetris <-> Mini-Snake whole-codebase swap, SPRING20 -> FLASH50 -> None store policy,
+ *    3-issue SymPy paging + W0 Working Memory, Live SIGKV hot-swap + 3-Regime Router, and
+ *    KV-OS Coding Agent A/B) WITH 1-click Live Inference in the real Studio chat!
+ *  - Multi-Widget Glow Beacons: Lights up multiple related widgets simultaneously with a
+ *    luminous Archmage glow halo + numbered floating callout pills (respects reduced motion!).
+ *  - Built-In Browser-Agnostic Helper Agent: Ask questions inside the Tutorial Hub or Coach Dock
+ *    at ANY time — explains concepts from the hot LLM + Companion KB and directly makes widgets
+ *    glow, opens tabs/rails/popovers, stages scenes, or runs inference EVEN WHEN Chrome WebMCP
+ *    (`navigator.modelContext`) is unsupported or disabled!
+ *  - Zero Disk Pollution + Clean Pre-Tutorial Restore: Ephemeral tutorial bricks NEVER touch
+ *    workspace files on disk, and exiting/finishing always offers the 4-choice Recovery Hub
+ *    (Return to Prior State, Try Another Tutorial, Load a Project, Start Fresh Session).
  */
 
 const COMPLETED_STORAGE_KEY = "kvlink-studio-tutorials-completed-v1";
+
+const TARGET_LABELS = {
+  "studio.context_ribbon": "Slot Ribbon",
+  "studio.perf_meter": "Live Telemetry & Waterfall",
+  "studio.sigkv_pill": "SIGKV Active Streams",
+  "studio.dpo_slider": "DPO Scale (0 Invalidations)",
+  "studio.loop_oscilloscope": "p_loop Oscilloscope",
+  "studio.loop_profile": "Loop Detector Profile",
+  "studio.context_mode": "[KV-OS | Legacy] Toggle",
+  "studio.chat.coding_agent": "Coding Agent Mode",
+  "studio.chat.input": "Live Chat Composer",
+  "studio.chat.send": "Run Live Inference",
+  "studio.sync_kv": "⚡ Sync KV Bus",
+  "studio.rail.files": "Files Explorer",
+  "studio.rail.lenses": "KV Bus · W0 · T4 Vault",
+  "studio.rail.threads": "Shared-VRAM Threads",
+  "studio.rail.guardrails": "Layer-1 Guardrails",
+  "studio.rail.tools": "MCP & Companion KB",
+  "studio.a11y_drawer": "♿ Accessibility & Themes",
+  "studio.voice.sr_passthrough": "SR Pass (Alt+Shift+S)",
+  "studio.voice.ptt": "Push-to-Talk (Alt+V)",
+  "studio.backend_status": "Backend / Quick-Setup",
+  "studio.cmd_palette": "Command Palette (Ctrl+K)",
+};
 
 function loadCompletedSet() {
   try {
@@ -44,6 +67,13 @@ function escHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+function formatInlineMd(text) {
+  return escHtml(text)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\n/g, "<br />");
+}
+
 function activeRightTabId() {
   const activeTab = document.querySelector('#skin-tabbar [role="tab"][aria-selected="true"]');
   if (!activeTab) return "editor";
@@ -56,7 +86,7 @@ function activeRightTabId() {
 }
 
 function activeLeftRailId() {
-  const activeRail = document.querySelector('.rail-tab.active[data-rail]');
+  const activeRail = document.querySelector(".rail-tab.active[data-rail]");
   return activeRail?.getAttribute("data-rail") || "files";
 }
 
@@ -66,229 +96,286 @@ function openLeftRail(railId) {
 }
 
 function createTutorialCatalog(deps) {
-  const { sdk, ensureCodeIdeTab, openA11yDrawer, voiceWizardCtrl, announceLive } = deps;
+  const { sdk, ensureCodeIdeTab, openA11yDrawer, announceLive, runLiveInference } = deps;
 
-  async function mountFirstWorkspaceFileSafe() {
-    try {
-      const st = sdk.getState() || {};
-      const activeFiles = new Set((st.active_bricks || []).map((b) => b.file).filter(Boolean));
-      const files = Array.isArray(st.files) ? st.files : [];
-      const candidate =
-        files.find((f) => {
-          const p = typeof f === "string" ? f : f?.path;
-          return p && !activeFiles.has(p) && /\.(md|py|js|ts|json|txt)$/i.test(p);
-        }) || files[0];
-      const rel = typeof candidate === "string" ? candidate : candidate?.path;
-      if (rel) {
-        await sdk.kv.mountFile(rel, "T1");
-        await sdk.refreshState();
-        return `Mounted ${rel} as a relocatable T1 KV brick (zero disk writes).`;
-      }
-      return "Workspace currently has no unmounted files — open Files rail to inspect mounted slots.";
-    } catch (e) {
-      return `Skipped mount (${e?.message || "read-only view"}).`;
-    }
-  }
+  const TETRIS_PROMPT =
+    "Inspect the mounted tutorial files. Report ACTIVE_MODULE, BUG_FUNCTION, FIX_SUMMARY, echo the Front and Back canary codes verbatim, and write a 3-line pytest assertion for the bug.";
+  const TETRIS_EVICT_PROMPT =
+    "Inspect the mounted tutorial files right now. What is ACTIVE_MODULE in Slot #4 (write NOT MOUNTED if absent), and echo the Front and Back canary codes verbatim?";
+  const POLICY_PROMPT =
+    "In 3 short bullet lines, list the exact mounted values for: 1) Free Shipping & Return Window, 2) Active Promo Code & Discount (or NOT MOUNTED if absent), 3) Wholesale Discount Tiers.";
 
   return [
     {
-      id: "midbus_object_files",
-      title: "1. Mid-Bus Swap, Eviction & Object-File Linking",
-      duration: "~2 min",
-      tagline: "Treat LLM KV cache like separately compiled object files + a linker instead of a fragile house of cards.",
+      id: "penguin_tetris_snake_swap",
+      title: "1. 🐧 Penguin Demo: Mini-Tetris ↔ Mini-Snake Swap",
+      duration: "~3 min",
+      hasLiveInference: true,
+      tagline:
+        "Play the 0:59 Penguin video live! Mount Rubric + Mini-Tetris + Test Harness, run real inference, hot-swap longer Mini-Snake into Slot #4, then evict to RAM Warm.",
       steps: [
         {
-          title: "Inspect the Proportional Mid-Bus Slot Ribbon",
-          target: '[data-target="studio.context_ribbon"]',
-          body: "Standard prefix caching stacks your context like a house of cards: change file #4 in the middle and everything stacked after it collapses and re-prefills. KVLink compiles each file once behind an immutable T0 anchor so you can swap, evict, or reorder any middle slot.",
-          why: "Notice the top slot ribbon shows exact proportional token widths (#1 T0 | #2..#k | Hot T2) and zero-recompute badges.",
-          actionLabel: "Focus Slot Ribbon & KV Bus",
+          title: "Mount the 3-Layer Code Review Stack (Slot #4 = Mini-Tetris)",
+          targets: ["studio.context_ribbon", "studio.rail.lenses", "studio.sync_kv"],
+          body: "Just like the Penguin Whole-Codebase Swap video, let's mount an immutable Review Rubric in Front, a full Mini-Tetris engine in Slot #4, and a pytest Harness in Back — compiled separately behind T0 with zero files written to your repo!",
+          why: "Because each block compiles behind T0 like a separate object file, editing or removing Slot #4 never collapses or re-prefills Front or Back.",
+          actionLabel: "🐧 Stage Mini-Tetris Stack",
           perform: async () => {
             openLeftRail("lenses");
-            return "Opened the KV Bus rail so you can watch active GPU slots and T4 Vault side by side.";
+            const res = await sdk.tutorials.stage("tetris_setup");
+            await sdk.refreshState();
+            return res.headline || "Mounted Mini-Tetris stack on GPU KV bus!";
           },
         },
         {
-          title: "Mount a Workspace File as a Relocatable Brick",
-          target: '[data-target="studio.rail.files"]',
-          body: "In the Files rail, every file can be mounted as an independent KV brick (or via @path/to/file in chat). Because each brick is compiled behind T0 rather than behind its neighbors, swapping or removing it leaves zero stale cross-attention ghosts in downstream files.",
-          why: "Click 'Do This Step' to safely mount one read-only workspace file as a T1 brick without modifying any file on disk.",
-          actionLabel: "Mount a Sample Brick",
-          perform: async () => {
-            openLeftRail("files");
-            return await mountFirstWorkspaceFileSafe();
-          },
+          title: "Run Live Inference #1 — Catch the Real Bug in Mini-Tetris",
+          targets: ["studio.chat.input", "studio.perf_meter", "studio.loop_oscilloscope"],
+          livePrompt: TETRIS_PROMPT,
+          body: "Watch the glowing Chat Composer, Live Telemetry pill (TTFT / tok/s), and Reasoning Oscilloscope (p_loop) as the model reads Slot #4 live and catches the counter-clockwise rotation bug in rotate_clockwise()!",
+          why: "Notice it also echoes RUBRIC_FRONT_V9 and HARNESS_BACK_V7 from the untouched Front & Back bricks.",
+          actionLabel: "▶ Run Live Inference (Tetris)",
+          perform: async () => await runLiveInference(TETRIS_PROMPT),
         },
         {
-          title: "Open KV Inspector & Live GPU Bus Controls",
-          target: '[data-target="studio.sync_kv"]',
-          body: "Click the Context Ribbon (or ⚡ Sync KV) to inspect page spans, RoPE/NoPE/RelPos relocation deltas, and RAM-Warm / NVMe Vault tiers. Evicting a brick moves it to T4 Vault (0 GPU attention tokens) and reloading it streams back as fast as your RAM/SSD can rip with 0 tokens re-prefilled.",
-          why: "Client-side guardrails also protect unstripped [b0, f1] pairs with naive_last compose mode while multi-brick stripped reloads use decay_blend.",
-          actionLabel: "Open KV Inspector Tab",
+          title: "Hot-Swap Slot #4 In Place: Mini-Tetris → Longer Mini-Snake",
+          targets: ["studio.context_ribbon", "studio.perf_meter"],
+          body: "Now replace the ENTIRE Slot #4 file with a completely different, longer Mini-Snake engine! Only Slot #4 re-indexes while RoPE/RelPos/NoPE shifts the Back Test Harness cleanly in place at 0 ms.",
+          why: "Zero Tetris cross-attention ghosts remain because Back was compiled behind T0 — never behind Mini-Tetris.",
+          actionLabel: "⚡ Swap Slot #4 → Mini-Snake",
           perform: async () => {
             await ensureCodeIdeTab("kv_inspector");
-            return "Opened KV Inspector — inspect mounted bricks, RAM Warm vault, and zero-recompute metrics.";
+            const res = await sdk.tutorials.stage("tetris_to_snake_swap");
+            await sdk.refreshState();
+            return res.headline || "Swapped Slot #4 to longer Mini-Snake!";
+          },
+        },
+        {
+          title: "Run Live Inference #2 — Same Question, Zero Tetris Left Behind!",
+          targets: ["studio.chat.input", "studio.perf_meter", "studio.context_ribbon"],
+          livePrompt: TETRIS_PROMPT,
+          body: "Ask the EXACT SAME question again! Watch the model immediately diagnose SnakeEngine.step()'s tail-collision bug with zero Tetris bleed — while Front & Back rules stayed cached at 0 ms!",
+          why: "Check the glowing Telemetry pill to see link latency vs full prefill.",
+          actionLabel: "▶ Run Live Inference (Snake)",
+          perform: async () => await runLiveInference(TETRIS_PROMPT),
+        },
+        {
+          title: "Evict Mini-Snake to T4 Vault (Host RAM) & Run Inference #3",
+          targets: ["studio.rail.lenses", "studio.context_ribbon", "studio.chat.input"],
+          livePrompt: TETRIS_EVICT_PROMPT,
+          body: "Now evict Slot #4 to T4 Vault (0 GPU attention tokens) and ask again! Slot #4 reads NOT MOUNTED while Front & Back rules stay word-for-word — and you can reload it back from RAM anytime with 0 prefill.",
+          why: "That's non-destructive context compaction: park finished modules verbatim instead of lossy /compact summaries.",
+          actionLabel: "📦 Evict to Vault & Ask Live",
+          perform: async () => {
+            openLeftRail("lenses");
+            await sdk.tutorials.stage("snake_evict_ram");
+            await sdk.refreshState();
+            return await runLiveInference(TETRIS_EVICT_PROMPT);
           },
         },
       ],
     },
     {
-      id: "multi_agent_blast_radius",
-      title: "2. Multi-Agent Shared Bricks & Blast Radius",
+      id: "penguin_store_policy_surgery",
+      title: "2. 🐧 Penguin Demo: Store Policy Hot-Swap (SPRING20 → FLASH50)",
       duration: "~2 min",
-      tagline: "See how 8 parallel agents share 1× VRAM bricks in arbitrary orders with 26× less recompute when 1 shared file changes.",
+      hasLiveInference: true,
+      tagline:
+        "Fast plain-English walkthrough: mount $50 Shipping + SPRING20 Promo + Wholesale Tiers, live-patch to FLASH50, and evict cleanly.",
       steps: [
         {
-          title: "Open the Swarm Gantt & Shared-VRAM View",
-          target: '#skin-tabbar',
-          body: "Classic engine shifting (like llama.cpp seq_rm/seq_add) only shifts spans inside ONE linear chat. Change file order or subsets across 8 parallel subagents ([A, C, F] vs [F, A, B]) and prefix-cache hit rate drops to 0%.",
-          why: "KVLink compiles each shared file ONCE and lets all 8 agents link arbitrary subsets and orders from the same physical VRAM pages.",
-          actionLabel: "Open Swarm Gantt Tab",
+          title: "Mount Store Policy Docs & Run Baseline Inference (SPRING20)",
+          targets: ["studio.context_ribbon", "studio.chat.input", "studio.perf_meter"],
+          livePrompt: POLICY_PROMPT,
+          body: "Mount Shipping ($50 free, 30-day returns), Slot #4 Active Promo (SPRING20 = 20% off), and Wholesale Tiers (35%/42%/48%), then query the model live!",
+          why: "Every policy doc sits as its own relocatable KV brick behind T0.",
+          actionLabel: "🐧 Stage Policy & Ask Live",
           perform: async () => {
-            await ensureCodeIdeTab("swarm");
-            return "Opened the Swarm tab to visualize multi-agent shared-VRAM timelines and blast radius.";
+            openLeftRail("lenses");
+            await sdk.tutorials.stage("policy_setup");
+            await sdk.refreshState();
+            return await runLiveInference(POLICY_PROMPT);
           },
         },
         {
-          title: "Compare Blast Radius on a Single Shared File Edit",
-          target: '[data-target="studio.perf_meter"]',
-          body: "When Agent 1 edits shared file F_02 inside a 107k-token repo, Standard Prefix Caching wipes every agent behind F_02 (428k recomputed tokens). KVLink patches F_02 ONCE (16k tokens) and relinks all 8 tails in parallel — verified 8/8 PASS on both sides.",
-          why: "Click the top Telemetry pill (⚡ · 💬) anytime to inspect live link latency vs full-prefill curves and historical receipts.",
-          actionLabel: "Open Arena Replay Tab",
+          title: "Hot-Patch Slot #4 → FLASH50 (50% Off) & Re-Query Live",
+          targets: ["studio.context_ribbon", "studio.perf_meter"],
+          livePrompt: POLICY_PROMPT,
+          body: "Hot-swap ONLY Slot #4 to FLASH50 (50% off). Shipping & Wholesale stay untouched at 0 ms — ask the exact same question and verify SPRING20 is gone!",
+          why: "No cascading re-prefill and no stale SPRING20 ghosts lingering in the model's answer.",
+          actionLabel: "⚡ Patch FLASH50 & Ask Live",
           perform: async () => {
-            await ensureCodeIdeTab("arena");
-            return "Opened Arena / Flight Recorder — replay multi-turn KV-OS vs append-only sprawl side by side.";
+            await sdk.tutorials.stage("policy_swap_flash50");
+            await sdk.refreshState();
+            return await runLiveInference(POLICY_PROMPT);
           },
         },
         {
-          title: "Fork Shared-VRAM Threads with Zero Duplicate Prefill",
-          target: '[data-target="studio.rail.threads"]',
-          body: "Open the Threads rail and hit ⑂ Fork to branch a second agent off the exact same mounted KV bricks — ideal for running a zero-sunk-cost Amnesiac Twin code reviewer or parallel rule classifiers on shared VRAM.",
-          why: "Every forked thread reuses the compiled file bricks at 1× VRAM cost instead of cloning the whole KV cache.",
-          actionLabel: "Open Shared-VRAM Threads Rail",
+          title: "Evict Promo Slot to T4 Vault & Verify NOT MOUNTED Live",
+          targets: ["studio.rail.lenses", "studio.context_ribbon"],
+          livePrompt: POLICY_PROMPT,
+          body: "Evict Slot #4 to Host RAM / T4 Vault (0 GPU tokens) and ask again: the promo reads NOT MOUNTED while Shipping and Wholesale stay verbatim.",
+          why: "Click 'Return to Prior State' when done to cleanly restore your original workspace.",
+          actionLabel: "📦 Evict Promo & Ask Live",
+          perform: async () => {
+            openLeftRail("lenses");
+            await sdk.tutorials.stage("policy_evict");
+            await sdk.refreshState();
+            return await runLiveInference(POLICY_PROMPT);
+          },
+        },
+      ],
+    },
+    {
+      id: "penguin_flagship_swarm_paging",
+      title: "3. 🐧 Penguin Flagship: 8-Agent Blast Radius & 3-Issue Paging",
+      duration: "~3 min",
+      hasLiveInference: true,
+      tagline:
+        "Experience the 2:14 Flagship video: park finished modules in RAM Warm + W0 Working Memory (-81% active attention) and inspect the 8-Agent Swarm Gantt.",
+      steps: [
+        {
+          title: "Mount Issue #1 (SymPy Polys) & Diagnose Live",
+          targets: ["studio.context_ribbon", "studio.chat.input"],
+          livePrompt: "Diagnose the bug in tutorial/sympy_polys_rings.py (`as_expr_buggy`) in 2 sentences.",
+          body: "In our 3-issue SymPy race, append-only chats bloat to 115k tokens across turns. Let's mount Issue #1 first and run a quick live diagnosis.",
+          why: "Watch active tokens in the glowing Slot Ribbon before we page Issue #1 out.",
+          actionLabel: "🐧 Stage Issue #1 & Ask Live",
+          perform: async () => {
+            openLeftRail("lenses");
+            await sdk.tutorials.stage("paging_issue1");
+            await sdk.refreshState();
+            return await runLiveInference("Diagnose the bug in tutorial/sympy_polys_rings.py (`as_expr_buggy`) in 2 sentences.");
+          },
+        },
+        {
+          title: "Park Issue #1 in T4 Vault, Pin W0 Fact & Mount Issue #2!",
+          targets: ["studio.rail.lenses", "studio.context_ribbon", "studio.chat.input"],
+          livePrompt: "Confirm the verified W0 fact from Issue #1 and diagnose the bug in tutorial/sympy_units_system.py in 2 sentences.",
+          body: "Instead of lossy summarization, KVLink parks Issue #1 verbatim in T4 Vault (0 GPU tok), pins the verified outcome in W0 Working Memory, and mounts Issue #2 — cutting active attention up to 81%!",
+          why: "Look at the glowing KV Bus rail to see Issue #1 sitting in T4 Vault alongside the pinned W0 fact.",
+          actionLabel: "📦 Offload + Pin W0 + Ask Issue #2",
+          perform: async () => {
+            openLeftRail("lenses");
+            await sdk.tutorials.stage("paging_issue2_offload");
+            await sdk.refreshState();
+            return await runLiveInference("Confirm the verified W0 fact from Issue #1 and diagnose the bug in tutorial/sympy_units_system.py in 2 sentences.");
+          },
+        },
+        {
+          title: "Inspect the 8-Agent Shared-VRAM Swarm & Blast Radius",
+          targets: ["studio.rail.threads", "studio.perf_meter"],
+          body: "When 8 parallel agents mount different subsets of a 317k-token repo, editing 1 shared file forces Standard Prefix Caching to recompute 426k tokens. KVLink patches that 1 file once (16.4k tok, 26× less recompute) and shares 1× physical VRAM across forked threads!",
+          why: "Open the Swarm tab and look at the glowing Shared-VRAM Threads rail (⑂ Fork) and Telemetry waterfall.",
+          actionLabel: "🐝 Open Swarm Gantt Tab",
           perform: async () => {
             openLeftRail("threads");
-            return "Opened Shared-VRAM Threads rail — you can fork threads here without duplicating VRAM.";
+            await ensureCodeIdeTab("swarm");
+            return "Opened Swarm Gantt + Threads rail to visualize 8-agent blast radius & shared-VRAM forking.";
+          },
+        },
+        {
+          title: "Scrub the Interactive Arena / Flight Recorder",
+          targets: ["studio.perf_meter"],
+          body: "Open the Arena tab to replay full multi-turn KV-OS vs append-only sprawl timelines with real pytest verification and KVB3 O_DIRECT SSD cold-load waterfalls (0.25 s on 1× Gen5 NVMe, 0.14 s on 2× RAID-0).",
+          why: "Cold compiled bricks are plain files — reload runs as fast as your SSD can read.",
+          actionLabel: "🎬 Open Arena Flight Recorder",
+          perform: async () => {
+            await ensureCodeIdeTab("arena");
+            return "Opened Arena / Flight Recorder!";
           },
         },
       ],
     },
     {
-      id: "live_hotswap_sigkv_3regime",
-      title: "3. Live Mid-Decode Hot-Swap & 3-Regime Router (SIGKV)",
-      duration: "~2 min",
-      tagline: "Update code WHILE another agent is mid-<think> without breaking attention or leaking stale signatures.",
+      id: "sigkv_hotswap_and_coding_ab",
+      title: "4. 🔀 Live SIGKV Hot-Swap, 3-Regime Router & ⚔ Coding A/B",
+      duration: "~3 min",
+      hasLiveInference: true,
+      tagline:
+        "See Wave 1-A A3_new_notice_sig live hot-swapping, flip [KV-OS | Legacy], tune p_loop / DPO, and compare KV-OS vs real pi --mode rpc.",
       steps: [
         {
-          title: "Inspect the Live SIGKV Decoding Pill",
-          target: '[data-target="studio.sigkv_pill"]',
-          body: "When Agent B commits a v2 fix while Agent A is still generating <think>, the naive approach either waits or injects raw <kv_update> tags that trigger recurrent GDN ghosting. KV-OS v3 routes every live hot-swap through a locked 3-Regime Production Matrix.",
-          why: "1) Unread / cosmetic -> SILENT_SWAP (0 inject tok) · 2) Read + shallow (<1500t, <64k) -> CANCEL_RESTART · 3) Read + deep -> declarative A3_new_notice_sig with exact AST signature · 4) Final answer open -> DEFER (Sterile Cockpit).",
-          actionLabel: "Open KV Inspector (SIGKV Console)",
-          perform: async () => {
-            await ensureCodeIdeTab("kv_inspector");
-            return "Opened KV Inspector where the Live Decoding Agents (SIGKV) console monitors active streams.";
-          },
-        },
-        {
-          title: "Check W0 Working Memory & Law #15 T0 Anchor Hygiene",
-          target: '[data-target="studio.rail.lenses"]',
-          body: "Never bake volatile v1 function signatures from mutable files into your immutable T0 anchor (Law #15). Pin verified facts cleanly in W0 Working Memory so hot-swapped v2 bricks never fight stale T0 text.",
-          why: "Combined with Channel 2 flag_only=True (banning unverified draft shapes), Wave 1-A/B/D hit 100% strict accuracy and 0 chimeras across 114 live 64k runs.",
-          actionLabel: "Show W0 Working Memory Card",
+          title: "Stage core_auth.py v1 & Hot-Swap to v2 via A3_new_notice_sig",
+          targets: ["studio.sigkv_pill", "studio.context_ribbon", "studio.rail.lenses"],
+          livePrompt: "core_auth.py was hot-swapped to v2. Write the exact updated call to verify_session for billing_caller.py using the new signature from memory (do not use v1).",
+          body: "When Agent B commits v2 while Agent A is mid-<think>, KV-OS v3 uses the Locked 3-Regime Router: unread → SILENT_SWAP, shallow → CANCEL_RESTART, deep → calm declarative A3_new_notice_sig with the exact AST signature (zero <kv_update> GDN ghosting!).",
+          why: "Watch the glowing SIGKV pill & W0 card as core_auth.py swaps v1 → v2 and the model immediately adopts the v2 signature live!",
+          actionLabel: "🔀 Hot-Swap v1→v2 & Ask Live",
           perform: async () => {
             openLeftRail("lenses");
-            const w0 = document.getElementById("w0-memory-rail-card");
-            w0?.scrollIntoView({ behavior: "auto", block: "nearest" });
-            return "Focused W0 Working Memory inside the KV Bus rail.";
-          },
-        },
-      ],
-    },
-    {
-      id: "coding_agent_ab_and_amend",
-      title: "4. KV-OS Coding Agent vs Legacy A/B & Amend-in-Place",
-      duration: "~3 min",
-      tagline: "Dogfood Qwen4-35B with tools in [KV-OS] mode vs append-only [Legacy] or real pi --mode rpc side by side.",
-      steps: [
-        {
-          title: "Flip Between [KV-OS] and [Legacy] Memory Modes",
-          target: '[data-target="studio.context_mode"]',
-          body: "Right in the composer bar, toggle between KV-OS (composable bricks, AST slicing >8k tok, Semantic Channel 3 superseding pytest outputs, RAM-warm paging) and Legacy (honest append-only linear history). Both enforce the hard 64k output floor.",
-          why: "In KV-OS mode, a live Shadow Ledger continuously estimates what an identical append-only trajectory would have spent.",
-          actionLabel: "Highlight [KV-OS | Legacy] Toggle",
-          perform: async () => {
-            const el = document.querySelector('[data-target="studio.context_mode"]');
-            el?.scrollIntoView({ behavior: "auto", block: "nearest" });
-            return "Focused the [KV-OS | Legacy] memory mode switch in the composer bar.";
+            await sdk.tutorials.stage("sigkv_v1");
+            await sdk.tutorials.stage("sigkv_v2_a3_notice");
+            await sdk.refreshState();
+            return await runLiveInference(
+              "core_auth.py was hot-swapped to v2. Write the exact updated call to verify_session for billing_caller.py using the new signature from memory (do not use v1)."
+            );
           },
         },
         {
-          title: "Enable the Coding Agent & Overthinking Controls",
-          target: '[data-target="studio.loop_oscilloscope"]',
-          body: "Check 'Coding Agent' to run multi-round read/grep/edit/run_command loops with Amend-in-Place mid-turn steering. Watch the Reasoning Oscilloscope (p_loop) and DPO query-adapter slider (0 brick invalidation) to curb overthinking loops without hurting accuracy.",
-          why: "The 5.25 KiB per-language loop detector hot-swaps in <50 µs and enforces zero silent cutoffs at max_tokens >= 65,536.",
-          actionLabel: "Focus Reasoning Oscilloscope",
+          title: "Inspect [KV-OS | Legacy], Coding Agent, p_loop & DPO Controls",
+          targets: ["studio.context_mode", "studio.chat.coding_agent", "studio.loop_oscilloscope", "studio.dpo_slider"],
+          body: "Look at the 4 glowing controls: flip [KV-OS | Legacy] anytime, enable multi-round Coding Agent loops (with Shadow Ledger & Amend-in-Place), monitor the 5.25 KiB p_loop Oscilloscope, and adjust the DPO query adapter (0 brick invalidation).",
+          why: "Both KV-OS and Legacy honor the hard 65,536 (64k) output floor so comparisons stay 100% honest.",
+          actionLabel: "✨ Open KV Inspector (SIGKV)",
           perform: async () => {
-            const el = document.querySelector('[data-target="studio.loop_oscilloscope"]');
-            el?.focus();
-            return "Focused the Reasoning Oscilloscope (p_loop) and per-language loop detector profile.";
+            await ensureCodeIdeTab("kv_inspector");
+            return "Opened KV Inspector & lit up [KV-OS | Legacy], Coding Agent, p_loop, and DPO controls.";
           },
         },
         {
           title: "Open the Side-by-Side ⚔ Coding A/B Workbench",
-          target: '#skin-tabbar',
-          body: "Open the ⚔ Coding A/B tab to point KV-OS (Left) and real pi --mode rpc or Legacy Linear (Right) at two separate project directories (or clone Dir A -> sandbox Dir B in 1 click!), watch both run the same prompt, log notes, and export a paired JSON receipt.",
-          why: "This gives you an honest, apples-to-apples lab for tuning your own harnesses and inspecting exact trajectory diffs.",
-          actionLabel: "Open ⚔ Coding A/B Tab",
+          targets: ["studio.context_mode", "studio.backend_status"],
+          body: "Open ⚔ Coding A/B to run KV-OS (Left) vs real pi --mode rpc or Legacy Linear (Right) across two project directories (with 1-click Dir A → sandbox Dir B cloning, turn notes, and paired JSON export).",
+          why: "Dogfood your own repos side-by-side and see exactly why KV-OS saves tokens and avoids stale context.",
+          actionLabel: "⚔ Open Coding A/B Tab",
           perform: async () => {
             await ensureCodeIdeTab("coding_ab");
-            return "Opened the ⚔ Coding A/B workbench tab — point Left & Right at project directories to compare live!";
+            return "Opened the ⚔ Coding A/B workbench!";
           },
         },
       ],
     },
     {
-      id: "a11y_voice_and_kb",
-      title: "5. Accessibility, Local Voice & Companion Knowledge Base",
+      id: "a11y_voice_kb_and_helper",
+      title: "5. ♿ Accessibility, Voice, Companion KB & Built-In Helper",
       duration: "~2 min",
-      tagline: "WCAG 2.2 AA/AAA themes (including Archmage Dark), Screen-Reader Pass-Through, Push-to-Talk, and 0-wear KB brick.",
+      hasLiveInference: false,
+      tagline:
+        "Explore WCAG 2.2 AA/AAA themes (incl. Archmage Dark), Screen-Reader Pass-Through, Push-to-Talk, Companion KB, and the browser-agnostic Helper Agent.",
       steps: [
         {
-          title: "Explore the ♿ Accessibility & Theme Drawer",
-          target: '[data-target="studio.a11y_drawer"]',
-          body: "Click ♿ to customize 7 color themes (including Archmage Dark and AAA High Contrast Dark/Light), color-blind pattern overlays, OpenDyslexic / Atkinson font options, large hit targets, text scaling up to 150%, and reduced motion.",
-          why: "Every setting persists in localStorage and passes strict zero-violation WCAG 2.2 AA automated & keyboard-only audits.",
-          actionLabel: "Open Accessibility Drawer",
+          title: "Customize Themes & WCAG 2.2 AA/AAA Accessibility",
+          targets: ["studio.a11y_drawer"],
+          body: "Open the glowing ♿ drawer for 7 themes (Sage Light, Evergreen Dark, Midnight, Archmage Dark, Manila, High Contrast Dark/Light AAA), color-blind patterns, OpenDyslexic/Atkinson fonts, large targets, 150% scaling, and reduced motion.",
+          why: "All 7 themes and every tutorial modal pass strict 0-violation WCAG 2.2 AA live Playwright audits.",
+          actionLabel: "♿ Open Accessibility Drawer",
           perform: async () => {
             openA11yDrawer();
-            return "Opened Accessibility Settings — press Escape anytime to close and return focus.";
+            return "Opened Accessibility Settings (press Escape anytime to close and restore focus).";
           },
         },
         {
-          title: "Try Screen-Reader Pass-Through & Push-to-Talk",
-          target: '[data-target="studio.voice.sr_passthrough"]',
-          body: "SR Pass (Alt+Shift+S) is ON by default so screen readers (Orca, NVDA, JAWS, VoiceOver) never collide with browser speech synthesis. Push-to-Talk (Alt+V) drafts locally with the microphone OFF by default and always lets you review before sending.",
-          why: "Press Alt+D anytime to hear or announce a plain-language summary of the active KV bus and workbench view.",
-          actionLabel: "Focus Voice & SR Pass Controls",
+          title: "Screen-Reader Pass-Through & Local Push-to-Talk",
+          targets: ["studio.voice.sr_passthrough", "studio.voice.ptt"],
+          body: "SR Pass (Alt+Shift+S) is ON by default so Orca/NVDA/JAWS/VoiceOver never collide with browser TTS. Push-to-Talk (Alt+V) drafts locally with the mic OFF by default. Press Alt+D anytime to hear a plain-language summary of the current view.",
+          why: "Designed from day one to exceed minimum legal accessibility requirements.",
+          actionLabel: "🔊 Focus Voice & SR Controls",
           perform: async () => {
-            const btn = document.getElementById("btn-voice-sr-mode");
-            btn?.focus();
-            announceLive("Screen-Reader Pass-Through and Push-to-Talk controls focused.", "polite");
-            return "Focused the SR Pass (Alt+Shift+S) and Push-to-Talk (Alt+V) buttons.";
+            document.getElementById("btn-voice-sr-mode")?.focus();
+            announceLive("Screen-Reader Pass-Through and Push-to-Talk controls highlighted.", "polite");
+            return "Highlighted SR Pass (Alt+Shift+S) and Push-to-Talk (Alt+V).";
           },
         },
         {
-          title: "Search or Pin the Companion Knowledge Base Brick",
-          target: '[data-target="studio.rail.tools"]',
-          body: "Open the MCP rail to search KVLink's local SQLite FTS5 Companion Knowledge Base (zero VRAM, zero SSD wear) or pin canon:docs_md:v1 straight onto your GPU bus so your coding agent knows every KVLink law and CLI flag natively.",
-          why: "You can also open Hardware Quick-Setup anytime from the backend pill or Command Palette (Ctrl+K).",
-          actionLabel: "Open MCP & Companion KB Rail",
+          title: "Search Companion KB & Ask the Built-In Helper Agent Anything!",
+          targets: ["studio.rail.tools"],
+          body: "Open the glowing MCP & Companion KB rail to search docs_kb or pin canon:docs_md:v1 (0 B SSD wear). And click '🤖 Ask Helper' right here in the dock anytime — it explains concepts, makes widgets glow, and drives Studio even in browsers without WebMCP!",
+          why: "Try asking the Helper: 'What does p_loop do? Make it glow!' or 'Switch to Archmage Dark'.",
+          actionLabel: "📚 Open MCP & Companion KB",
           perform: async () => {
             openLeftRail("tools");
-            const inp = document.getElementById("kb-search-input");
-            inp?.focus();
-            return "Opened the MCP & Companion KB rail — try searching '64k', 'Alt+D', or 'webmcp'.";
+            document.getElementById("kb-search-input")?.focus();
+            return "Opened MCP & Companion KB rail — try asking the Helper Agent below too!";
           },
         },
       ],
@@ -306,17 +393,22 @@ export function initTutorials(deps) {
     ensureCodeIdeTab,
     openA11yDrawer,
     voiceWizardCtrl,
+    sendChatPrompt,
+    openPerfPopover,
+    openLoopPopover,
   } = deps;
 
-  const catalog = createTutorialCatalog(deps);
   let completed = loadCompletedSet();
   let priorSession = null; // Preserved across chained tutorials until restored or cleared!
   let activeTutorial = null;
   let activeStepIdx = 0;
-  let highlightedEl = null;
-  let targetClickListener = null;
+  let glowingElements = [];
+  let targetClickListeners = [];
   let lastTriggerEl = null;
+  let lastGlowSpecs = [];
+  let glowClearTimer = null;
 
+  const glowLayer = document.getElementById("tutorial-glow-layer");
   const hubOverlay = document.getElementById("tutorial-hub-overlay");
   const hubBody = document.getElementById("tutorial-hub-body");
   const hubSubtitle = document.getElementById("tutorial-hub-subtitle");
@@ -335,22 +427,333 @@ export function initTutorials(deps) {
   const coachStepTitle = document.getElementById("tut-coach-step-title");
   const coachStepText = document.getElementById("tut-coach-step-text");
   const coachWhy = document.getElementById("tut-coach-why");
+  const coachPromptBox = document.getElementById("tut-coach-prompt-box");
+  const coachPromptText = document.getElementById("tut-coach-prompt-text");
   const coachStatus = document.getElementById("tut-coach-status");
   const btnCoachAction = document.getElementById("btn-tut-do-step");
   const btnCoachBack = document.getElementById("btn-tut-back");
   const btnCoachNext = document.getElementById("btn-tut-next");
   const btnCoachExit = document.getElementById("btn-tut-exit");
+  const btnCoachToggleHelper = document.getElementById("btn-tut-toggle-helper");
+
+  const helperBox = document.getElementById("tut-helper-box");
+  const helperLog = document.getElementById("tut-helper-log");
+  const helperForm = document.getElementById("tut-helper-form");
+  const helperInput = document.getElementById("tut-helper-input");
+  const helperBadge = document.getElementById("tut-helper-badge");
+  const helperChips = document.getElementById("tut-helper-chips");
+  const btnClearGlow = document.getElementById("btn-tut-clear-glow");
+
+  // -------------------------------------------------------------------------
+  // Multi-Widget Luminous Glow Beacon Engine (works in every browser!)
+  // -------------------------------------------------------------------------
 
   function clearSpotlight() {
-    if (highlightedEl) {
-      highlightedEl.classList.remove("tut-spotlight-ring");
-      if (targetClickListener) {
-        highlightedEl.removeEventListener("click", targetClickListener);
-        targetClickListener = null;
+    if (glowClearTimer) {
+      clearTimeout(glowClearTimer);
+      glowClearTimer = null;
+    }
+    for (const { el, fn } of targetClickListeners) {
+      try {
+        el.removeEventListener("click", fn);
+      } catch {}
+    }
+    targetClickListeners = [];
+    for (const el of glowingElements) {
+      el.classList.remove("tut-spotlight-ring");
+    }
+    glowingElements = [];
+    lastGlowSpecs = [];
+    if (glowLayer) glowLayer.innerHTML = "";
+  }
+
+  function positionGlowTags() {
+    if (!glowLayer) return;
+    glowLayer.innerHTML = "";
+    lastGlowSpecs.forEach((spec, idx) => {
+      const el = spec.el;
+      if (!el || !document.contains(el)) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const tag = document.createElement("div");
+      tag.className = "tut-glow-tag";
+      const num = lastGlowSpecs.length > 1 ? `${idx + 1}. ` : "✨ ";
+      tag.textContent = `${num}${spec.label}`;
+      const left = Math.max(8, Math.min(window.innerWidth - 220, rect.left));
+      const top = rect.top > 34 ? rect.top - 6 : rect.bottom + 26;
+      tag.style.left = `${Math.round(left)}px`;
+      tag.style.top = `${Math.round(top)}px`;
+      glowLayer.appendChild(tag);
+    });
+  }
+
+  function glowTargets(targetIds, { note = "", onInteract = null, autoClearMs = 0 } = {}) {
+    clearSpotlight();
+    const list = Array.isArray(targetIds) ? targetIds : targetIds ? [targetIds] : [];
+    const litLabels = [];
+
+    for (const rawId of list) {
+      const tid = String(rawId || "").trim();
+      if (!tid) continue;
+      const el =
+        document.querySelector(`[data-target="${tid}"]`) ||
+        (tid.startsWith("#") || tid.startsWith("[") || tid.startsWith(".") ? document.querySelector(tid) : null);
+      if (!el) continue;
+      el.classList.add("tut-spotlight-ring");
+      glowingElements.push(el);
+      const label = TARGET_LABELS[tid] || el.getAttribute("aria-label") || tid;
+      litLabels.push(label);
+      lastGlowSpecs.push({ id: tid, el, label });
+
+      if (typeof onInteract === "function") {
+        const fn = () => onInteract(tid, label);
+        el.addEventListener("click", fn, { once: true });
+        targetClickListeners.push({ el, fn });
       }
-      highlightedEl = null;
+    }
+
+    if (glowingElements.length > 0) {
+      glowingElements[0].scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
+      positionGlowTags();
+      announceLive(
+        `Highlighted ${litLabels.join(", ")}${note ? `: ${note}` : ""}.`,
+        "polite"
+      );
+    }
+
+    if (autoClearMs > 0) {
+      glowClearTimer = setTimeout(() => clearSpotlight(), autoClearMs);
+    }
+    return litLabels;
+  }
+
+  window.addEventListener("resize", () => {
+    if (lastGlowSpecs.length) positionGlowTags();
+  });
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (lastGlowSpecs.length) positionGlowTags();
+    },
+    true
+  );
+
+  // -------------------------------------------------------------------------
+  // Live Inference Runner (Graceful online live chat OR offline setup guide)
+  // -------------------------------------------------------------------------
+
+  async function runLiveInference(promptText) {
+    const st = sdk.getState() || {};
+    const backendLive = Boolean(st.backend_live || st.backend?.live || st.health?.live);
+    if (!backendLive) {
+      glowTargets(["studio.backend_status", "studio.chat.input"], {
+        note: "Connect a backend in Quick-Setup to run live inference",
+      });
+      return "Backend is currently offline — click the glowing Backend pill (Quick-Setup Wizard) to connect Helios/llama.cpp/Ollama, or continue stepping through!";
+    }
+    if (typeof sendChatPrompt === "function") {
+      glowTargets(["studio.chat.input", "studio.perf_meter", "studio.loop_oscilloscope"], {
+        note: "Streaming live GPU inference!",
+      });
+      await sendChatPrompt(promptText);
+      await sdk.refreshState();
+      return "Live inference complete! Check the glowing Chat response, Telemetry pill (TTFT / compose ms), and p_loop Oscilloscope.";
+    }
+    const inp = document.getElementById("chat-input");
+    if (inp) {
+      inp.value = promptText;
+      inp.focus();
+      document.getElementById("btn-send-chat")?.click();
+    }
+    return "Sent live prompt to Studio chat!";
+  }
+
+  const catalog = createTutorialCatalog({
+    ...deps,
+    runLiveInference,
+  });
+
+  // -------------------------------------------------------------------------
+  // Built-In UI Action Dispatcher (Helper Agent works WITH or WITHOUT WebMCP!)
+  // -------------------------------------------------------------------------
+
+  async function executeHelperActions(actions) {
+    const performed = [];
+    for (const act of Array.isArray(actions) ? actions : []) {
+      if (!act || typeof act !== "object") continue;
+      try {
+        if (act.type === "glow" && Array.isArray(act.targets)) {
+          const lit = glowTargets(act.targets, { note: act.note || "" });
+          if (lit.length) performed.push(`✨ Glowed: ${lit.join(" · ")}`);
+        } else if (act.type === "open_tab" && act.tab) {
+          await ensureCodeIdeTab(act.tab);
+          performed.push(`🗂 Opened tab: ${act.tab}`);
+        } else if (act.type === "open_left_rail" && act.rail) {
+          openLeftRail(act.rail);
+          performed.push(`◀ Opened rail: ${act.rail}`);
+        } else if (act.type === "open_a11y_drawer") {
+          openA11yDrawer();
+          performed.push("♿ Opened Accessibility Drawer");
+        } else if (act.type === "open_setup_wizard") {
+          voiceWizardCtrl?.openSetupWizard({ probePorts: true });
+          performed.push("⚙ Opened Quick-Setup Wizard");
+        } else if (act.type === "open_perf_popover") {
+          if (typeof openPerfPopover === "function") openPerfPopover();
+          else document.getElementById("perf-meter-btn")?.click();
+          performed.push("⚡ Opened Telemetry Waterfall");
+        } else if (act.type === "open_loop_popover") {
+          if (typeof openLoopPopover === "function") openLoopPopover();
+          else document.getElementById("loop-pill")?.click();
+          performed.push("📈 Opened p_loop Oscilloscope");
+        } else if (act.type === "open_tutorial_hub") {
+          openTutorialHub();
+          performed.push("🎓 Opened Tutorials Hub");
+        } else if (act.type === "set_theme" && act.theme) {
+          const sel = document.getElementById("theme-select");
+          if (sel) {
+            sel.value = act.theme;
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+            performed.push(`🎨 Switched theme: ${act.theme}`);
+          }
+        } else if (act.type === "set_context_mode" && act.mode) {
+          await sdk.agent.setContextMode(act.mode);
+          await sdk.refreshState();
+          performed.push(`🔁 Mode: ${act.mode}`);
+        } else if (act.type === "stage_scene" && act.scene) {
+          await capturePriorSessionIfNeeded();
+          const stRes = await sdk.tutorials.stage(act.scene);
+          await sdk.refreshState();
+          performed.push(`🐧 Staged: ${act.scene}`);
+          if (stRes?.glow_targets?.length) {
+            glowTargets(stRes.glow_targets, { note: stRes.headline || "" });
+          }
+        } else if (act.type === "start_tutorial" && act.tutorial_id) {
+          await startTutorial(act.tutorial_id);
+          performed.push(`🎓 Started tutorial: ${act.tutorial_id}`);
+        }
+      } catch (e) {
+        performed.push(`⚠ ${act.type}: ${e?.message || e}`);
+      }
+    }
+    return performed;
+  }
+
+  function appendHelperMsg(role, htmlBody, extraActions = []) {
+    if (!helperLog) return;
+    const div = document.createElement("div");
+    div.className = `tut-helper-msg ${role}`;
+    div.innerHTML = htmlBody;
+    if (extraActions.length) {
+      const row = document.createElement("div");
+      row.className = "tut-helper-actions-row";
+      for (const btnSpec of extraActions) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `btn btn-xs ${btnSpec.accent ? "btn-accent" : ""}`;
+        b.textContent = btnSpec.label;
+        b.addEventListener("click", btnSpec.onClick);
+        row.appendChild(b);
+      }
+      div.appendChild(row);
+    }
+    helperLog.appendChild(div);
+    helperLog.scrollTop = helperLog.scrollHeight;
+  }
+
+  async function askHelperQuestion(question) {
+    const q = String(question || "").trim();
+    if (!q) return;
+    // If Helper was opened standalone outside a tutorial, ensure Coach Dock is visible in helper-focused mode
+    if (!activeTutorial && coachDock?.classList.contains("hidden")) {
+      openStandaloneHelper();
+    }
+    helperBox?.classList.remove("hidden");
+    appendHelperMsg("user", escHtml(q));
+    if (helperInput) helperInput.value = "";
+    if (helperBadge) helperBadge.textContent = "Thinking…";
+
+    try {
+      const res = await sdk.tutorials.askHelper(q, {
+        tutorialContext: activeTutorial
+          ? {
+              tutorial_id: activeTutorial.id,
+              tutorial_title: activeTutorial.title,
+              step_index: activeStepIdx,
+              step_title: activeTutorial.steps[activeStepIdx]?.title || "",
+            }
+          : { mode: "standalone_helper" },
+        useLlm: true,
+      });
+
+      if (helperBadge) {
+        helperBadge.textContent = res.llm_used
+          ? `Live Agent · ${res.model_id || "LLM"}`
+          : "Local KB + UI Bridge · Any Browser";
+      }
+
+      const actions = Array.isArray(res.actions) ? res.actions : [];
+      const immediate = actions.filter((a) => a.type !== "send_chat_prompt");
+      const chatActions = actions.filter((a) => a.type === "send_chat_prompt");
+      const performed = await executeHelperActions(immediate);
+
+      const extraBtns = [];
+      for (const ca of chatActions) {
+        extraBtns.push({
+          label: "▶ Run Prompt in Live Chat",
+          accent: true,
+          onClick: async () => {
+            await runLiveInference(ca.prompt);
+          },
+        });
+      }
+      const glowAct = immediate.find((a) => a.type === "glow");
+      if (glowAct) {
+        extraBtns.push({
+          label: "✨ Re-Glow Widgets",
+          onClick: () => glowTargets(glowAct.targets, { note: glowAct.note || "" }),
+        });
+      }
+
+      const footerNote = performed.length
+        ? `<div class="muted-label" style="margin-top:5px;">${escHtml(performed.join(" · "))}</div>`
+        : "";
+      appendHelperMsg("assistant", `${formatInlineMd(res.reply || "Ready to help!")}${footerNote}`, extraBtns);
+      announceLive(res.reply || "Helper response ready.", "polite");
+    } catch (e) {
+      if (helperBadge) helperBadge.textContent = "Offline fallback";
+      appendHelperMsg("assistant", `Helper error: ${escHtml(e?.message || e)}`);
     }
   }
+
+  function openStandaloneHelper() {
+    closeHubModal(false);
+    closeCompleteModal(false);
+    if (!coachDock) return;
+    if (coachKicker) coachKicker.textContent = "🤖 KVLink Studio Helper Agent · Works in Any Browser";
+    if (coachProgressFill) coachProgressFill.style.width = "100%";
+    if (coachStepTitle) coachStepTitle.textContent = "Ask Me Anything About Studio — I Can Explain, Glow Widgets & Drive UI!";
+    if (coachStepText) {
+      coachStepText.textContent =
+        "No Chrome WebMCP flag required. Ask about any control, tell me to make widgets glow, switch tabs, or stage the Penguin Mini-Tetris → Mini-Snake demo live!";
+    }
+    if (coachWhy) {
+      coachWhy.textContent =
+        "Powered by your live connected LLM + zero-VRAM Companion KB (`docs_kb`), with strictly allowlisted safe UI tools.";
+    }
+    coachPromptBox?.classList.add("hidden");
+    if (coachStatus) coachStatus.textContent = "";
+    if (btnCoachAction) btnCoachAction.textContent = "🎓 Browse 5 Penguin Tutorials";
+    if (btnCoachBack) btnCoachBack.disabled = true;
+    if (btnCoachNext) btnCoachNext.textContent = "Done / Close";
+    helperBox?.classList.remove("hidden");
+    coachDock.classList.remove("hidden");
+    helperInput?.focus();
+    announceLive("Opened KVLink Studio Helper Agent.", "polite");
+  }
+
+  // -------------------------------------------------------------------------
+  // Pre-Tutorial Snapshot & Clean Post-Tutorial Recovery Hub
+  // -------------------------------------------------------------------------
 
   async function capturePriorSessionIfNeeded() {
     if (priorSession !== null) return priorSession;
@@ -384,6 +787,9 @@ export function initTutorials(deps) {
   async function cleanupPriorSnapshotOnly() {
     const snapId = priorSession?.snapshotId;
     priorSession = null;
+    try {
+      await sdk.tutorials.stage("clear");
+    } catch {}
     if (snapId) {
       try {
         await sdk.snapshots.remove(snapId);
@@ -392,8 +798,12 @@ export function initTutorials(deps) {
   }
 
   async function restorePriorSession() {
+    clearSpotlight();
     const snap = priorSession;
     priorSession = null;
+    try {
+      await sdk.tutorials.stage("clear");
+    } catch {}
     if (!snap) {
       showBreadcrumb("Returned to workspace.");
       return;
@@ -429,7 +839,7 @@ export function initTutorials(deps) {
         } catch {}
       }
       await sdk.refreshState();
-      showBreadcrumb(`Restored your prior session (${snap.brickCount} brick(s), ${snap.tabId} tab).`);
+      showBreadcrumb(`Restored your prior session (${snap.brickCount} brick(s), ${snap.tabId} tab, ephemeral tutorial bricks cleared).`);
       announceLive("Returned to your prior Studio session cleanly.", "polite");
     } catch (e) {
       showBreadcrumb(`Partially restored prior session: ${e?.message || e}`);
@@ -437,6 +847,7 @@ export function initTutorials(deps) {
   }
 
   async function startFreshSession() {
+    clearSpotlight();
     await cleanupPriorSnapshotOnly();
     try {
       const st = sdk.getState() || {};
@@ -489,11 +900,26 @@ export function initTutorials(deps) {
     const doneCount = catalog.filter((t) => completed.has(t.id)).length;
     if (hubSubtitle) {
       hubSubtitle.textContent =
-        `${doneCount} of ${catalog.length} completed · Interactive hands-on guides inside live Studio. Your current session is auto-saved before starting.`;
+        `${doneCount} of ${catalog.length} completed · Interactive Penguin-video walkthroughs with live inference, glowing widgets & built-in Helper Agent.`;
     }
     const priorNote = priorSession
-      ? `<div class="tut-safety-banner"><strong>Prior Session Banked (${escHtml(priorSession.capturedAt)}):</strong> ${priorSession.brickCount} mounted brick(s) &amp; <code>${escHtml(priorSession.tabId)}</code> tab saved. You can chain tutorials and return anytime!</div>`
-      : `<div class="tut-safety-banner"><strong>Safe Sandbox Promise:</strong> Starting any tutorial auto-snapshots your current mounted bricks, thread, and active tab — and NEVER writes or modifies files in your workspace.</div>`;
+      ? `<div class="tut-safety-banner"><strong>Prior Session Banked (${escHtml(priorSession.capturedAt)}):</strong> ${priorSession.brickCount} mounted brick(s) &amp; <code>${escHtml(priorSession.tabId)}</code> tab saved. Chain tutorials freely and return anytime!</div>`
+      : `<div class="tut-safety-banner"><strong>Zero-Risk Interactive Sandbox:</strong> Tutorials stage ephemeral Penguin demo bricks in memory (<strong>0 files written to disk</strong>), auto-snapshot your session, and work with the built-in <strong>🤖 Helper Agent</strong> in any browser — no Chrome WebMCP flag needed.</div>`;
+
+    const helperBanner = `
+      <div class="tut-track-card" style="border-color: var(--accent);">
+        <div class="tut-track-main">
+          <div class="tut-track-hdr">
+            <span class="tut-track-title">🤖 Ask the Built-In Studio Helper Agent</span>
+            <span class="tut-track-live-pill">Works in Every Browser</span>
+          </div>
+          <p class="tut-track-desc">Ask about any widget, say <em>"make p_loop glow"</em>, <em>"open Coding A/B"</em>, or <em>"stage Mini-Tetris → Mini-Snake"</em> — explains live and lights up the UI directly.</p>
+        </div>
+        <div class="tut-track-actions">
+          <button type="button" class="btn btn-sm btn-accent" id="btn-hub-open-helper">Ask Helper</button>
+        </div>
+      </div>
+    `;
 
     const cards = catalog
       .map((t) => {
@@ -504,6 +930,7 @@ export function initTutorials(deps) {
               <div class="tut-track-hdr">
                 <span class="tut-track-title">${escHtml(t.title)}</span>
                 <span class="tut-track-meta">${escHtml(t.duration)} · ${t.steps.length} steps</span>
+                ${t.hasLiveInference ? '<span class="tut-track-live-pill">⚡ Live Inference</span>' : ""}
                 ${isDone ? '<span class="tut-track-done">✓ Completed</span>' : ""}
               </div>
               <p class="tut-track-desc">${escHtml(t.tagline)}</p>
@@ -518,7 +945,8 @@ export function initTutorials(deps) {
       })
       .join("");
 
-    hubBody.innerHTML = `${priorNote}<div class="tut-track-grid">${cards}</div>`;
+    hubBody.innerHTML = `${priorNote}${helperBanner}<div class="tut-track-grid">${cards}</div>`;
+    hubBody.querySelector("#btn-hub-open-helper")?.addEventListener("click", () => openStandaloneHelper());
     hubBody.querySelectorAll("[data-start-tutorial]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.getAttribute("data-start-tutorial");
@@ -536,7 +964,7 @@ export function initTutorials(deps) {
     syncOverlayInert();
     const firstBtn = hubOverlay.querySelector("[data-start-tutorial]") || hubCloseBtn;
     firstBtn?.focus();
-    announceLive("Opened Interactive Tutorials picker.", "polite");
+    announceLive("Opened Interactive Penguin Studio Tutorials picker.", "polite");
   }
 
   function renderCoachStep() {
@@ -555,6 +983,14 @@ export function initTutorials(deps) {
     if (coachStepTitle) coachStepTitle.textContent = step.title;
     if (coachStepText) coachStepText.textContent = step.body;
     if (coachWhy) coachWhy.textContent = step.why;
+    if (coachPromptBox && coachPromptText) {
+      if (step.livePrompt) {
+        coachPromptText.textContent = step.livePrompt;
+        coachPromptBox.classList.remove("hidden");
+      } else {
+        coachPromptBox.classList.add("hidden");
+      }
+    }
     if (coachStatus) coachStatus.textContent = "";
     if (btnCoachAction) {
       btnCoachAction.textContent = step.actionLabel || "Do This Step";
@@ -565,27 +1001,21 @@ export function initTutorials(deps) {
       btnCoachNext.textContent = activeStepIdx === total - 1 ? "Finish ✓" : "Next →";
     }
 
-    if (step.target) {
-      const targetEl = document.querySelector(step.target);
-      if (targetEl) {
-        highlightedEl = targetEl;
-        targetEl.classList.add("tut-spotlight-ring");
-        targetEl.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
-        targetClickListener = () => {
+    const targets = step.targets || (step.target ? [step.target] : []);
+    if (targets.length) {
+      glowTargets(targets, {
+        note: step.title,
+        onInteract: (_tid, label) => {
           if (coachStatus) {
-            coachStatus.textContent = "✓ Nice! You interacted with this control — click Next when ready.";
+            coachStatus.textContent = `✓ Nice! You interacted with ${label} — click Next or run the step action when ready.`;
           }
-          announceLive("Step action detected. Click Next to continue.", "polite");
-        };
-        targetEl.addEventListener("click", targetClickListener, { once: true });
-      }
+          announceLive(`Detected interaction with ${label}.`, "polite");
+        },
+      });
     }
 
     coachDock.classList.remove("hidden");
-    announceLive(
-      `Tutorial step ${activeStepIdx + 1} of ${total}: ${step.title}.`,
-      "polite"
-    );
+    announceLive(`Tutorial step ${activeStepIdx + 1} of ${total}: ${step.title}.`, "polite");
   }
 
   async function startTutorial(tutorialId) {
@@ -627,8 +1057,8 @@ export function initTutorials(deps) {
 
     const hasPrior = priorSession !== null;
     const priorDesc = hasPrior
-      ? `Restore your exact pre-tutorial session (${priorSession.brickCount} mounted brick(s), ${priorSession.tabId} tab, saved at ${priorSession.capturedAt}).`
-      : "Return directly to your current active Studio workspace.";
+      ? `Restore your exact pre-tutorial session (${priorSession.brickCount} mounted brick(s), ${priorSession.tabId} tab, saved at ${priorSession.capturedAt}) & clear ephemeral tutorial bricks.`
+      : "Return directly to your active Studio workspace and clear ephemeral tutorial bricks.";
 
     if (completeGrid) {
       completeGrid.innerHTML = `
@@ -662,10 +1092,6 @@ export function initTutorials(deps) {
             if (completeProjectPanel) {
               completeProjectPanel.classList.toggle("hidden");
               if (!completeProjectPanel.classList.contains("hidden")) {
-                const cliEl = document.getElementById("tut-cli-launch-cmd");
-                if (cliEl) {
-                  cliEl.textContent = `kvlink-studio --workspace /path/to/your/project --port 8765`;
-                }
                 completeProjectPanel.querySelector("button")?.focus();
               }
             }
@@ -736,10 +1162,14 @@ export function initTutorials(deps) {
 
   // Wire Coach Dock controls
   btnCoachAction?.addEventListener("click", async () => {
-    if (!activeTutorial) return;
+    if (!activeTutorial) {
+      openTutorialHub();
+      return;
+    }
     const step = activeTutorial.steps[activeStepIdx];
     if (!step?.perform) return;
     btnCoachAction.disabled = true;
+    if (coachStatus) coachStatus.textContent = "Running step…";
     try {
       const msg = await step.perform();
       if (coachStatus) coachStatus.textContent = `✓ ${msg || "Done!"}`;
@@ -758,7 +1188,11 @@ export function initTutorials(deps) {
   });
 
   btnCoachNext?.addEventListener("click", () => {
-    if (!activeTutorial) return;
+    if (!activeTutorial) {
+      clearSpotlight();
+      coachDock?.classList.add("hidden");
+      return;
+    }
     if (activeStepIdx < activeTutorial.steps.length - 1) {
       activeStepIdx += 1;
       renderCoachStep();
@@ -768,7 +1202,38 @@ export function initTutorials(deps) {
   });
 
   btnCoachExit?.addEventListener("click", () => {
+    if (!activeTutorial) {
+      clearSpotlight();
+      coachDock?.classList.add("hidden");
+      if (priorSession) openCompletionHub({ finished: false });
+      return;
+    }
     openCompletionHub({ finished: false });
+  });
+
+  btnCoachToggleHelper?.addEventListener("click", () => {
+    if (!helperBox) return;
+    helperBox.classList.toggle("hidden");
+    const isOpen = !helperBox.classList.contains("hidden");
+    btnCoachToggleHelper.setAttribute("aria-expanded", String(isOpen));
+    if (isOpen) helperInput?.focus();
+  });
+
+  btnClearGlow?.addEventListener("click", () => {
+    clearSpotlight();
+    announceLive("Cleared widget glow highlights.", "polite");
+  });
+
+  helperForm?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    askHelperQuestion(helperInput?.value || "");
+  });
+
+  helperChips?.querySelectorAll("[data-helper-q]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const q = chip.getAttribute("data-helper-q");
+      if (q) askHelperQuestion(q);
+    });
   });
 
   // Wire Hub & Complete Modal close + focus trap + Escape
@@ -832,16 +1297,32 @@ export function initTutorials(deps) {
   document.getElementById("btn-welcome-tutorials")?.addEventListener("click", (ev) => {
     openTutorialHub(ev.currentTarget);
   });
+  document.getElementById("btn-welcome-helper")?.addEventListener("click", () => {
+    openStandaloneHelper();
+  });
 
   const api = {
     openHub: openTutorialHub,
+    openHelper: openStandaloneHelper,
+    askHelper: askHelperQuestion,
     start: startTutorial,
     openCompletionHub,
-    list: () => catalog.map((t) => ({ id: t.id, title: t.title, steps: t.steps.length, completed: completed.has(t.id) })),
+    glow: glowTargets,
+    clearGlow: clearSpotlight,
+    executeActions: executeHelperActions,
+    list: () =>
+      catalog.map((t) => ({
+        id: t.id,
+        title: t.title,
+        steps: t.steps.length,
+        hasLiveInference: Boolean(t.hasLiveInference),
+        completed: completed.has(t.id),
+      })),
     getState: () => ({
       activeId: activeTutorial?.id || null,
       stepIndex: activeStepIdx,
       hasPriorSession: priorSession !== null,
+      glowingCount: glowingElements.length,
       completed: [...completed],
     }),
   };

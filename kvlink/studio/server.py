@@ -26,6 +26,11 @@ from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
+from kvlink.studio.tutorial_runtime import (
+    STUDIO_UI_TARGETS,
+    run_tutorial_helper,
+    stage_tutorial_scene,
+)
 
 SHELL_CSP = (
     "default-src 'self' 'unsafe-inline'; "
@@ -410,6 +415,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 200,
                 self.kernel.docs_kb.build_7layer_instruction_stack(self.kernel.get_state(view=view)),
             )
+            return
+
+        if path == "/api/studio/tutorials/targets":
+            self.send_json(200, {"ok": True, "targets": STUDIO_UI_TARGETS})
             return
 
         if path == "/api/studio/skins":
@@ -1577,6 +1586,36 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
             self._handle_streaming_ab_run(body)
+            return
+
+        if path == "/api/studio/tutorials/stage":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = stage_tutorial_scene(self.kernel, str(body.get("scene") or ""), actor=view.principal)
+                self.send_json(200, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/tutorials/helper":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = run_tutorial_helper(
+                    self.kernel,
+                    str(body.get("question") or ""),
+                    tutorial_context=body.get("tutorial_context") if isinstance(body.get("tutorial_context"), dict) else None,
+                    use_llm=bool(body.get("use_llm", True)),
+                    actor=view.principal,
+                )
+                self.send_json(200 if res.get("ok") else 400, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/chat":

@@ -1,7 +1,9 @@
 /* ==========================================================================
- * KVLink Studio — Interactive Guided Tutorials & Post-Tutorial Recovery Hub
- * Pure CSS custom properties (zero hardcoded hex) for full 7-theme + WCAG 2.2
- * AA/AAA High-Contrast parity and prefers-reduced-motion compliance.
+ * KVLink Studio — Interactive Penguin Cinema Tutorials, Multi-Widget Glow
+ * Beacons & Built-In Browser-Agnostic UI Helper Agent
+ *
+ * Pure CSS custom properties (ZERO hardcoded hex literals) for full 7-theme
+ * + WCAG 2.2 AA/AAA High-Contrast parity and prefers-reduced-motion support.
  * ========================================================================== */
 
 .tut-topbar-btn {
@@ -21,8 +23,8 @@
 
 /* Modal panels (Tutorial Picker + Post-Tutorial Recovery Hub) */
 .tut-modal-panel {
-  width: min(680px, 94vw);
-  max-height: 86vh;
+  width: min(720px, 94vw);
+  max-height: 88vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -129,6 +131,16 @@
   background: var(--bg-elev);
 }
 
+.tut-track-live-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--bg-panel);
+}
+
 .tut-track-done {
   font-size: 0.75rem;
   font-weight: 700;
@@ -162,12 +174,13 @@
   color: var(--text);
 }
 
-/* Non-blocking Guided Step Coach Dock (allows live interaction with Studio!) */
+/* Non-blocking Guided Step Coach Dock (stays live while interacting with Studio!) */
 .tut-coach-dock {
   position: fixed;
   right: 18px;
   bottom: 18px;
-  width: min(440px, calc(100vw - 24px));
+  width: min(468px, calc(100vw - 24px));
+  max-height: calc(100vh - 90px);
   z-index: 230;
   border-radius: 12px;
   border: 2px solid var(--accent);
@@ -193,6 +206,12 @@
   border-bottom: 1px solid var(--border);
 }
 
+.tut-coach-hdr-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .tut-coach-kicker {
   font-size: 0.75rem;
   font-weight: 700;
@@ -212,6 +231,12 @@
   background: var(--accent);
   width: 0%;
   transition: width 0.2s ease;
+}
+
+.tut-coach-scroll {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .tut-coach-body {
@@ -246,6 +271,30 @@
   color: var(--text-dim);
 }
 
+.tut-coach-prompt-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--accent);
+  background: var(--bg);
+  font-size: 0.79rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.tut-coach-prompt-box.hidden {
+  display: none;
+}
+
+.tut-coach-prompt-label {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
 .tut-coach-status {
   font-size: 0.78rem;
   font-weight: 600;
@@ -264,19 +313,153 @@
   background: var(--bg-panel);
 }
 
+.tut-coach-action-group,
 .tut-coach-nav-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-/* Gentle spotlight highlight on live Studio controls */
+/* Built-In Browser-Agnostic Helper Agent Drawer inside Coach Dock & Hub */
+.tut-helper-box {
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tut-helper-box.hidden {
+  display: none;
+}
+
+.tut-helper-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tut-helper-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.tut-helper-badge {
+  font-size: 0.7rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+}
+
+.tut-helper-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tut-helper-chip {
+  font-size: 0.73rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.tut-helper-chip:hover {
+  border-color: var(--accent);
+}
+
+.tut-helper-log {
+  max-height: 165px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tut-helper-msg {
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+.tut-helper-msg.user {
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+
+.tut-helper-actions-row {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tut-helper-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.tut-helper-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Multi-Widget Luminous Glow Beacon (Archmage cyan/amber halo via theme vars!) */
+@keyframes tutGlowPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 3px var(--accent), 0 0 0 8px var(--accent-soft);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--accent), 0 0 22px 8px var(--accent-soft);
+  }
+}
+
 .tut-spotlight-ring {
   outline: 3px solid var(--accent) !important;
   outline-offset: 3px !important;
-  box-shadow: 0 0 0 6px var(--accent-soft) !important;
+  box-shadow: 0 0 0 3px var(--accent), 0 0 18px 6px var(--accent-soft) !important;
+  animation: tutGlowPulse 1.8s ease-in-out infinite;
   position: relative;
-  z-index: 45;
+  z-index: 48;
+}
+
+/* Floating numbered callout badges positioned cleanly over glowing widgets */
+.tut-glow-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 225;
+}
+
+.tut-glow-tag {
+  position: fixed;
+  pointer-events: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--btn-accent-bg);
+  color: var(--btn-accent-ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: var(--shadow-elev);
+  transform: translateY(-100%);
 }
 
 /* Post-Tutorial Recovery Hub grid */
@@ -360,12 +543,16 @@
 /* Reduced motion preference (OS or Studio A11y Drawer) */
 @media (prefers-reduced-motion: reduce) {
   .tut-track-card,
-  .tut-coach-progress-fill {
+  .tut-coach-progress-fill,
+  .tut-spotlight-ring {
     transition: none !important;
+    animation: none !important;
   }
 }
 
 :root[data-a11y-motion="reduce"] .tut-track-card,
-:root[data-a11y-motion="reduce"] .tut-coach-progress-fill {
+:root[data-a11y-motion="reduce"] .tut-coach-progress-fill,
+:root[data-a11y-motion="reduce"] .tut-spotlight-ring {
   transition: none !important;
+  animation: none !important;
 }
