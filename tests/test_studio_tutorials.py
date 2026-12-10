@@ -91,6 +91,18 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
         self.assertIn("prefers-reduced-motion", css_txt)
         self.assertIn('data-a11y-motion="reduce"', css_txt)
         self.assertIn("tutGlowPulse", css_txt)
+        self.assertIn("tut-pointer-arrow", css_txt)
+        self.assertIn("tut-arrow-reached", css_txt)
+        self.assertIn("tutArrowBobDown", css_txt)
+        self.assertIn("tutArrowBobUp", css_txt)
+        self.assertIn("tutArrowBobLeft", css_txt)
+        self.assertIn("tutArrowBobRight", css_txt)
+
+        js_txt = js_path.read_text(encoding="utf-8")
+        self.assertIn("positionCoachDockNoOverlap", js_txt)
+        self.assertIn("buildPointerArrowSvg", js_txt)
+        self.assertIn("markTargetReached", js_txt)
+        self.assertIn("activeArrowCount", js_txt)
 
         if shutil.which("node"):
             for jsf in (js_path, shell_path, sdk_path, webmcp_path):
