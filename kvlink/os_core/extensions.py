@@ -207,7 +207,7 @@ class ExtensionManager:
         event: str,
         payload: dict[str, Any],
         *,
-        fail_closed: bool = False,
+        fail_closed: bool = True,
     ) -> GateDecision:
         """Dispatch a pre-action gate event and aggregate a tighten-only `GateDecision`."""
         if event not in VALID_EVENTS:

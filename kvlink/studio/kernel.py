@@ -77,6 +77,12 @@ from kvlink.studio.primers import (
     recommend_canonical_primer_for_files,
 )
 from kvlink.studio.working_memory import WorkingMemoryBoard
+from kvlink.studio.agent_policy import (
+    CodingAgentRunner,
+    DEFAULT_CONTEXT_MODE,
+    VALID_CONTEXT_MODES,
+    validate_context_mode,
+)
 
 MAX_APPLY_IDS: int = 12
 MAX_SUBDOC_READ_BYTES: Optional[int] = None
@@ -299,7 +305,10 @@ class StudioKernel:
             "dpo_scale": DEFAULT_DPO_SCALE,
             "loop_detector_profile": DEFAULT_LOOP_DETECTOR_PROFILE,
             "loop_breaker_mode": DEFAULT_LOOP_BREAKER_MODE,
+            "context_mode": DEFAULT_CONTEXT_MODE,
         }
+        self._active_coding_runners: dict[str, CodingAgentRunner] = {}
+        self._coding_ab: Optional[Any] = None
         self.last_swarm_run: Optional[dict[str, Any]] = None
         self.last_bus_mutation: Optional[dict[str, Any]] = None
 
@@ -484,6 +493,8 @@ class StudioKernel:
                     self.runtime_params["loop_breaker_mode"] = lbm
                     if hasattr(self.adapter, "set_loop_breaker_mode"):
                         self.adapter.set_loop_breaker_mode(lbm)
+                if raw.get("context_mode") is not None:
+                    self.runtime_params["context_mode"] = validate_context_mode(str(raw["context_mode"]))
         except Exception:
             pass
 
@@ -1385,6 +1396,7 @@ class StudioKernel:
         caps = self.adapter.capabilities()
         loop_prof = self.resolve_loop_detector_profile()
         lbm = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+        ctx_mode = str(self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE))
         return {
             "dpo_scale": self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE),
             "supports_live_dpo_scale": bool(caps.get("supports_live_dpo_scale", False)),
@@ -1394,7 +1406,152 @@ class StudioKernel:
             "valid_loop_detector_profiles": list(VALID_LOOP_DETECTOR_PROFILES),
             "loop_breaker_mode": lbm,
             "valid_loop_breaker_modes": list(VALID_LOOP_BREAKER_MODES),
+            "context_mode": ctx_mode,
+            "valid_context_modes": list(VALID_CONTEXT_MODES),
         }
+
+    @property
+    def coding_ab(self) -> Any:
+        if self._coding_ab is None:
+            from kvlink.studio.coding_ab import CodingABCoordinator
+            self._coding_ab = CodingABCoordinator(self)
+        return self._coding_ab
+
+    def set_context_mode(self, mode: str, *, thread_id: Optional[str] = None) -> dict[str, Any]:
+        """Switch Studio memory policy (`kv_os` | `legacy`); immutable per thread once turns exist."""
+        val = validate_context_mode(mode)
+        opened_sibling = False
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            self.runtime_params["context_mode"] = val
+            thr = self.threads.get(tid) if tid else None
+            if thr is not None:
+                cur_tmode = thr.get("mode")
+                if not thr.get("turns"):
+                    thr["mode"] = val
+                elif cur_tmode != val:
+                    opened_sibling = True
+        if opened_sibling:
+            lbl = "KV-OS Agentic" if val == "kv_os" else "Legacy Turn-Based"
+            new_thr = self.create_thread(title=f"{lbl} Session", select=True)
+            with self._lock:
+                self.threads[new_thr["id"]]["mode"] = val
+            tid = new_thr["id"]
+        self._save_runtime_params()
+        self.emit("state_sync", {"reason": "context_mode_updated", "context_mode": val, "thread_id": tid})
+        return {
+            "ok": True,
+            "context_mode": val,
+            "thread_id": tid,
+            "opened_sibling_thread": opened_sibling,
+            "runtime_params": self.get_runtime_params(),
+        }
+
+    def amend_coding_agent(self, thread_id: Optional[str], new_request: str, note: str = "") -> dict[str, Any]:
+        """Queue a round-boundary Amend-in-Place steering update onto a running coding agent turn."""
+        clean_req = str(new_request or "").strip()
+        if not clean_req:
+            return {"ok": False, "code": "EMPTY_AMENDMENT", "error": "new_request must be non-empty"}
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            runner = self._active_coding_runners.get(tid) if tid else None
+        if runner is None:
+            return {
+                "ok": False,
+                "code": "NO_ACTIVE_RUNNER",
+                "error": f"No active coding agent turn running on thread {tid!r}",
+            }
+        runner.queue_amendment(clean_req, note=str(note or ""))
+        self.emit("agent_amendment_queued", {"thread_id": tid, "mode": runner.mode, "new_request": clean_req})
+        return {"ok": True, "thread_id": tid, "mode": runner.mode, "queued": True}
+
+    def run_coding_agent_turn(
+        self,
+        message: str,
+        *,
+        thread_id: Optional[str] = None,
+        context_mode: Optional[str] = None,
+        max_rounds: int = 24,
+        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        n_ctx: int = 196608,
+        auto_approve_writes: bool = False,
+        auto_approve_commands: bool = False,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode."""
+        eff_mode = validate_context_mode(context_mode or self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE))
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            thr = self.threads.get(tid) if tid else None
+            if thr is None:
+                thr_created = self.create_thread(title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session", select=True)
+                tid = thr_created["id"]
+                thr = self.threads[tid]
+                thr["mode"] = eff_mode
+            elif not thr.get("turns"):
+                thr["mode"] = eff_mode
+            elif thr.get("mode") and thr.get("mode") != eff_mode:
+                # Honor immutable per-thread mode by opening a clean sibling thread
+                thr_created = self.create_thread(title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session", select=True)
+                tid = thr_created["id"]
+                thr = self.threads[tid]
+                thr["mode"] = eff_mode
+            prior_turns = copy.deepcopy(thr.get("turns") or [])
+
+        runner = CodingAgentRunner(
+            self,
+            mode=eff_mode,
+            max_rounds=max_rounds,
+            n_ctx=n_ctx,
+            max_tokens=max_tokens,
+            auto_approve_writes=auto_approve_writes,
+            auto_approve_commands=auto_approve_commands,
+            dpo_scale=self.runtime_params.get("dpo_scale"),
+            loop_detector_profile=self.runtime_params.get("loop_detector_profile"),
+            loop_breaker_mode=self.runtime_params.get("loop_breaker_mode"),
+        )
+        with self._lock:
+            self._active_coding_runners[tid] = runner
+
+        final_receipt: dict[str, Any] = {}
+        try:
+            for ev_name, payload in runner.run(message, prior_turns=prior_turns):
+                if ev_name == "done":
+                    final_receipt = dict(payload)
+                    final_receipt["thread_id"] = tid
+                yield (ev_name, {**payload, "thread_id": tid})
+        finally:
+            with self._lock:
+                if self._active_coding_runners.get(tid) is runner:
+                    self._active_coding_runners.pop(tid, None)
+
+        if final_receipt:
+            turn_rec = {
+                "id": f"turn_{uuid.uuid4().hex[:8]}",
+                "user": str(message or ""),
+                "assistant": str(final_receipt.get("final_text") or ""),
+                "timestamp": round(time.time(), 3),
+                "paged_out": False,
+                "receipt": {
+                    "context_mode": eff_mode,
+                    "coding_agent": True,
+                    "rounds": final_receipt.get("rounds", 1),
+                    "mean_gen": final_receipt.get("mean_gen", 0),
+                    "max_gen": final_receipt.get("max_gen", 0),
+                    "cutoffs": final_receipt.get("cutoffs", 0),
+                    "wall_s": final_receipt.get("wall_s", 0.0),
+                    "cumulative_prompt_tokens": final_receipt.get("cumulative_prompt_tokens", 0),
+                    "uncached_prompt_tokens": final_receipt.get("uncached_prompt_tokens", 0),
+                    "stale_edits": final_receipt.get("stale_edits", 0),
+                    "compactions": final_receipt.get("compactions", 0),
+                    "offloads": final_receipt.get("offloads", 0),
+                    "shadow_ledger": final_receipt.get("shadow_ledger"),
+                    "tool_events": final_receipt.get("tool_events", []),
+                },
+            }
+            with self._lock:
+                if tid in self.threads:
+                    self.threads[tid]["turns"].append(turn_rec)
+            self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode})
 
     def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
         """Update live Helios loop-breaker operating mode (`off` | `monitor` | `nudge`)."""
@@ -1606,6 +1763,7 @@ class StudioKernel:
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
+        context_mode: Optional[str] = None,
     ) -> dict[str, Any]:
         """Update live runtime parameters (`dpo_scale`, `loop_detector_profile`, `loop_breaker_mode`). Zero KV brick invalidation."""
         changed = False
@@ -1643,6 +1801,10 @@ class StudioKernel:
             if hasattr(self.adapter, "set_loop_breaker_mode"):
                 self.adapter.set_loop_breaker_mode(lbm)
             ev_meta["loop_breaker_mode"] = lbm
+            changed = True
+        if context_mode is not None:
+            cm_res = self.set_context_mode(str(context_mode))
+            ev_meta["context_mode"] = cm_res["context_mode"]
             changed = True
         if changed:
             self._save_runtime_params()
@@ -2599,9 +2761,9 @@ class StudioKernel:
             actor=actor,
             approval_granted=approval_granted,
         )
-        prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
-        current_hash = _content_hash(prev_content) if prev_content is not None else None
         with self._lock:
+            prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+            current_hash = _content_hash(prev_content) if prev_content is not None else None
             cur_rev = self._file_revisions.get(rel_posix, 1)
             if expected_revision is not None and int(expected_revision) != cur_rev:
                 raise RevisionConflictError(
@@ -2619,6 +2781,17 @@ class StudioKernel:
                     current_hash=current_hash,
                     conflicts=[{"path": rel_posix, "expected_hash": str(expected_hash), "current_hash": current_hash}],
                 )
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+            try:
+                tmp.write_text(content, encoding="utf-8")
+                os.replace(tmp, resolved)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
             new_rev = cur_rev + 1
             self._file_revisions[rel_posix] = new_rev
             self.bus_revision += 1
@@ -2628,10 +2801,6 @@ class StudioKernel:
             f"Saved {rel_posix}",
             {"path": rel_posix, "previous_content": prev_content},
         )
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, resolved)
 
         new_hash = _content_hash(content)
         ent = self.graph.ensure_file_entity(rel_posix, content=content)
@@ -2815,9 +2984,16 @@ class StudioKernel:
                 new_hash = entry["new_hash"]
 
                 resolved.parent.mkdir(parents=True, exist_ok=True)
-                tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
-                tmp.write_text(new_content, encoding="utf-8")
-                os.replace(tmp, resolved)
+                tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+                try:
+                    tmp.write_text(new_content, encoding="utf-8")
+                    os.replace(tmp, resolved)
+                finally:
+                    if tmp.exists():
+                        try:
+                            tmp.unlink()
+                        except OSError:
+                            pass
 
                 new_rev = self._file_revisions.get(rel_posix, 1) + 1
                 self._file_revisions[rel_posix] = new_rev
@@ -9297,6 +9473,8 @@ class StudioKernel:
             "busRevision": bus_rev,
             "adapter": adapter_health,
             "runtimeParams": self.get_runtime_params(),
+            "contextMode": self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE),
+            "activeCodingThreads": [] if is_agent else list(self._active_coding_runners.keys()),
             "reasoningTelemetry": self.get_reasoning_telemetry(),
             "sharedVramStats": shared_vram_pub,
             "busSlotRibbon": slot_ribbon_pub,

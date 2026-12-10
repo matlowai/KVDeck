@@ -136,6 +136,8 @@ DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
         {"pattern": ".git/**", "mode": "deny", "reason": "Floor: git internal metadata"},
         {"pattern": ".kvstudio", "mode": "deny", "reason": "Floor: Studio kernel metadata hidden from agents"},
         {"pattern": ".kvstudio/**", "mode": "deny", "reason": "Floor: Studio kernel metadata hidden from agents"},
+        {"pattern": ".kv_os", "mode": "deny", "reason": "Floor: KV-OS extensions & runtime metadata hidden from agents"},
+        {"pattern": ".kv_os/**", "mode": "deny", "reason": "Floor: KV-OS extensions & runtime metadata hidden from agents"},
         {"pattern": ".kvstudio/guardrails.json", "mode": "deny", "reason": "Floor: immutable policy file"},
     ],
     "deny_tags": ["secret", "private"],

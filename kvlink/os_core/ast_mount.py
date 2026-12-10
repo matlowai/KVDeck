@@ -377,14 +377,18 @@ class ASTSymbolIndex:
                         calls=cls_calls,
                     )
                 )
+                method_ordinals: dict[str, int] = {}
                 for sub in node.body:
                     if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         sub_decs = [int(getattr(d, "lineno", sub.lineno)) for d in getattr(sub, "decorator_list", [])]
                         ml0 = min([int(getattr(sub, "lineno", l0))] + sub_decs)
                         ml1 = int(getattr(sub, "end_lineno", ml0) or ml0)
+                        ord_n = method_ordinals.get(sub.name, 0) + 1
+                        method_ordinals[sub.name] = ord_n
+                        q_suffix = f"#{ord_n}" if ord_n > 1 else ""
                         symbols.append(
                             ASTSymbol(
-                                qualname=f"{rel_path}::{node.name}.{sub.name}",
+                                qualname=f"{rel_path}::{node.name}.{sub.name}{q_suffix}",
                                 name=sub.name,
                                 kind="method",
                                 rel_path=rel_path,
@@ -772,8 +776,9 @@ class ASTSymbolIndex:
                 else:
                     merged.append((a, b))
             chunks_txt: list[str] = [f"# SURGICAL AST SLICE: {rel_path}"]
-            for a, b in merged:
-                chunks_txt.append(f"# --- lines {a}..{b} ---")
+            for idx_sec, (a, b) in enumerate(merged, start=1):
+                if idx_sec > 1:
+                    chunks_txt.append("# ... (elided) ...")
                 chunks_txt.append("\n".join(lines[a - 1 : b]))
             body = "\n".join(chunks_txt) + "\n"
             return body, merged, estimate_tokens(body)
@@ -824,7 +829,12 @@ class ASTSymbolIndex:
                 "expanded_reason": "law5_full_file" if tok_est < min_slice_tokens else "slice_near_full",
             }
 
-        sym_tag = selected_syms[0].enclosing_class or selected_syms[0].name
+        primary = selected_syms[0]
+        sym_tag = (
+            f"{primary.enclosing_class}.{primary.name}"
+            if primary.enclosing_class
+            else primary.name
+        )
         return {
             "brick_id": f"{rel_path}::{sym_tag}",
             "rel_path": rel_path,

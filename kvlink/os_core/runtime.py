@@ -340,10 +340,7 @@ class KVOSRuntime:
                 self._ram_handles.add(old_handle)
             else:
                 if not self._has_any_referenced_handle_for(rel_path):
-                    try:
-                        self.adapter.evict_brick(old_handle)
-                    except Exception:
-                        pass
+                    self._evict_exact_handle_safe(old_handle)
                     self._vram_handles.discard(old_handle)
                     self._handle_tokens.pop(old_handle, None)
                     self._handle_to_logical.pop(old_handle, None)
@@ -488,16 +485,37 @@ class KVOSRuntime:
         mount_res = self._sync_bus_view()
         return {**rel, "mount": mount_res}
 
+    def _evict_exact_handle_safe(self, handle: str) -> None:
+        """Evict an exact engine brick handle without appending a trailing '_' prefix (BUG-01 fix)."""
+        evict_exact = getattr(self.adapter, "evict_exact_handle", None)
+        if callable(evict_exact):
+            try:
+                evict_exact(handle)
+                return
+            except Exception:
+                pass
+        try:
+            self.adapter.evict_brick(handle, exact=True)
+        except TypeError:
+            try:
+                self.adapter.evict_brick(handle)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------
     # True CoW Tree Branching (/fork, /switch, /bookmark, /diff-branch, /gc)
     # ------------------------------------------------------------------
 
     def fork_session(self, from_node_id: Optional[str] = None, *, label: str = "") -> SessionNode:
-        """Fork the session tree at `from_node_id` (default: head) preserving the CoW KV manifest."""
-        # When forking from current HEAD (`from_node_id is None`), snapshot the live manifest so
-        # any recent read/edit/yoink mutations on HEAD are preserved on the new fork node.
+        """Fork the session tree at `from_node_id` (default: head) preserving & reconciling the CoW KV manifest."""
+        prev_head = self.session_tree.head_id
         eff_manifest = self.kv_manifest() if from_node_id is None else None
         node = self.session_tree.fork(from_node_id, label=label, kv_manifest=eff_manifest)
+        # BUG-22 fix: if forking from a historical node, reconcile live VRAM/RAM/W0 to match that fork!
+        if from_node_id is not None and node.parent_id != prev_head:
+            self.switch_session(node.node_id)
         self.extensions.emit("on_fork", {"node_id": node.node_id, "parent_id": node.parent_id, "label": node.label})
         return node
 
@@ -511,7 +529,7 @@ class KVOSRuntime:
         return self.session_tree.diff_branches(a_ref, b_ref)
 
     def switch_session(self, node_id: str) -> dict[str, Any]:
-        """Switch active head to `node_id` (or bookmark), CoW-reconciling VRAM/RAM handles and W0 verbatim!"""
+        """Switch active head to `node_id` (or bookmark), atomically reconciling VRAM/RAM handles and joining W0!"""
         resolved_id = self.session_tree.resolve_ref(node_id)
         gate = self.extensions.emit_gate(
             "on_switch",
@@ -520,8 +538,9 @@ class KVOSRuntime:
         if not gate.allowed:
             return {"ok": False, "vetoed": True, "reasons": gate.reasons, "gate": gate.to_dict()}
 
-        target = self.session_tree.switch_to(resolved_id)
-        manifest = target.kv_manifest or {}
+        # BUG-23 fix: read target manifest BEFORE mutating head or local handle sets!
+        target_node = self.session_tree.nodes[resolved_id]
+        manifest = target_node.kv_manifest or {}
         want_mounted = list(manifest.get("mounted_bricks") or [])
         want_ram = set(manifest.get("ram_warm_bricks") or [])
         want_handles: dict[str, str] = dict(manifest.get("handles") or {})
@@ -536,10 +555,11 @@ class KVOSRuntime:
                 target_vram_handle_by_lid[lid] = h
         want_vram_handles = set(target_vram_handle_by_lid.values())
 
-        # Offload currently-active VRAM workspace handles that are NOT in target's VRAM handle set
+        # Plan offload sets without mutating local tracking until adapter calls succeed
         protected = ({self._t0_handle} if self._t0_handle else set()) | self.watcher.compiled_rule_handles()
         to_offload_strip: list[str] = []
         to_offload_keep: list[str] = []
+        offload_ram_lids: set[str] = set()
         for idx, lid in enumerate(list(self._mounted)):
             cur_h = self._handles.get(lid)
             if cur_h and cur_h not in want_vram_handles and cur_h not in protected and cur_h in self._vram_handles:
@@ -549,80 +569,100 @@ class KVOSRuntime:
                     to_offload_strip.append(cur_h)
                 else:
                     to_offload_keep.append(cur_h)
-                self._vram_handles.discard(cur_h)
-                self._ram_handles.add(cur_h)
                 if lid not in want_set:
-                    self._ram_warm.add(lid)
+                    offload_ram_lids.add(lid)
 
-        # Also catch any orphan workspace VRAM handle not in _mounted
         for cur_h in list(self._vram_handles):
-            if cur_h not in want_vram_handles and cur_h not in protected:
+            if cur_h not in want_vram_handles and cur_h not in protected and cur_h not in to_offload_strip and cur_h not in to_offload_keep:
                 to_offload_strip.append(cur_h)
-                self._vram_handles.discard(cur_h)
-                self._ram_handles.add(cur_h)
 
+        # Execute adapter offload calls FIRST (fail cleanly with zero partial local corruption!)
         if to_offload_strip:
             self.adapter.offload_bricks(to_offload_strip, target="ram", strip_state=True)
         if to_offload_keep:
             self.adapter.offload_bricks(to_offload_keep, target="ram", strip_state=False)
-        offloaded_count = len(to_offload_strip) + len(to_offload_keep)
 
-        # DMA-reload target mounted handles from RAM_WARM FIRST (0 prefill!), then re-extract any missing ones
-        to_reload: list[str] = []
+        offloaded_all = to_offload_strip + to_offload_keep
+        offloaded_count = len(offloaded_all)
+        for cur_h in offloaded_all:
+            self._vram_handles.discard(cur_h)
+            self._ram_handles.add(cur_h)
+        self._ram_warm.update(offload_ram_lids)
+
+        # Plan DMA reload FIRST, execute adapter reload BEFORE mutating local tracking
+        to_reload_pairs: list[tuple[str, str]] = []
+        already_vram_pairs: list[tuple[str, str]] = []
         missing_lids: list[str] = []
         re_extracted: list[str] = []
         for lid in want_mounted:
             th = target_vram_handle_by_lid.get(lid)
             if th and th in self._ram_handles:
-                to_reload.append(th)
-                self._ram_handles.discard(th)
-                self._vram_handles.add(th)
-                self._handles[lid] = th
-                self._handle_to_logical[th] = lid
-                self._ram_warm.discard(lid)
+                to_reload_pairs.append((lid, th))
             elif th and th in self._vram_handles:
-                self._handles[lid] = th
-                self._ram_warm.discard(lid)
+                already_vram_pairs.append((lid, th))
             else:
                 missing_lids.append(lid)
 
+        to_reload = [th for _, th in to_reload_pairs]
         if to_reload:
             self.adapter.reload_bricks(to_reload)
 
+        for lid, th in to_reload_pairs:
+            self._ram_handles.discard(th)
+            self._vram_handles.add(th)
+            self._handles[lid] = th
+            self._handle_to_logical[th] = lid
+            self._ram_warm.discard(lid)
+        for lid, th in already_vram_pairs:
+            self._handles[lid] = th
+            self._ram_warm.discard(lid)
+
+        # Commit head pointer now that offload & reload succeeded
+        target = self.session_tree.switch_to(resolved_id)
+
+        # Re-extract missing bricks with BUG-02 real ASTSymbolIndex slice extraction (no swallowed AttributeError!)
+        re_extracted_set: set[str] = set()
+        if any("::" in lid for lid in missing_lids):
+            self.ast_index.sync()
         for lid in missing_lids:
             if "::" in lid:
                 base_rel, sym_name = lid.split("::", 1)
-                slice_text = None
-                try:
-                    self.ast_index.index_file(base_rel)
-                    slice_text = self.ast_index.extract_surgical_slice(lid)
-                except Exception:
-                    slice_text = None
-                if slice_text:
+                full = self.workspace_root / base_rel
+                if full.exists() and full.is_file():
+                    raw_src = full.read_text(encoding="utf-8", errors="replace")
+                    slice_res = self.ast_index.extract_surgical_slice(base_rel, raw_src, sym_name)
+                    slice_text = str(slice_res.get("text") or raw_src)
                     self.mount_file_text(lid, slice_text)
                     re_extracted.append(lid)
-                    continue
-                full = self.workspace_root / base_rel
-            else:
-                full = self.workspace_root / lid
+                    re_extracted_set.add(lid)
+                continue
+            full = self.workspace_root / lid
             if full.exists() and full.is_file():
                 self.mount_file_text(lid, full.read_text(encoding="utf-8", errors="replace"))
                 re_extracted.append(lid)
+                re_extracted_set.add(lid)
 
-        # Restore logical handle bindings & SHAs for target RAM_WARM bricks too
+        # Restore logical handle bindings & SHAs ONLY for reused handles (never poison freshly re-extracted SHAs!)
         for lid, h in want_handles.items():
             if lid not in want_set and (h in self._ram_handles or h in self._vram_handles):
                 self._handles[lid] = h
                 self._handle_to_logical[h] = lid
         for lid, sha in want_shas.items():
-            self._content_shas[lid] = sha
+            if lid not in re_extracted_set:
+                self._content_shas[lid] = sha
 
         self._mounted = [lid for lid in want_mounted if lid in self._handles]
         self._ram_warm.update(lid for lid in want_ram if lid in self._handles and lid not in want_set)
         self._ram_warm.difference_update(want_set)
 
-        # Restore Layer-2 W0 WorkingMemoryBoard verbatim from target manifest
-        self._w0_capsules = list(manifest.get("w0_capsules") or [])
+        # BUG-24 fix: Join W0 capsules/facts across branches instead of wiping verified knowledge!
+        existing_capsules = list(self._w0_capsules)
+        target_capsules = list(manifest.get("w0_capsules") or [])
+        merged_capsules = list(target_capsules)
+        for cap in existing_capsules:
+            if cap not in merged_capsules:
+                merged_capsules.append(cap)
+        self._w0_capsules = merged_capsules[-24:]
         w0_snap = self.compactor.restore_w0_snapshot(manifest.get("w0_snapshot"))
 
         mount_res = self._sync_bus_view()
@@ -640,26 +680,17 @@ class KVOSRuntime:
         }
 
     def garbage_collect(self) -> dict[str, Any]:
-        """Evict unreferenced engine handles not pinned by any SessionTree node, active VRAM, T0, or watcher rules."""
+        """Evict unreferenced engine handles not pinned by active VRAM, T0, bookmarks, or watcher rules."""
         protected: set[str] = set(self._vram_handles) | self.watcher.compiled_rule_handles()
         if self._t0_handle:
             protected.add(self._t0_handle)
         known = set(self._vram_handles) | set(self._ram_handles) | set(self._handle_to_logical.keys())
         candidates = self.session_tree.garbage_collect_candidates(known, protected_handles=protected)
 
-        # Check remaining referenced/protected handles per logical path to avoid prefix-evict collisions on Helios
-        live_handles = self.session_tree.referenced_handles() | protected
-        live_logicals = {self._handle_to_logical[h] for h in live_handles if h in self._handle_to_logical}
-        is_prefix_evict_only = str(getattr(self.adapter, "name", "") or "").lower() == "helios"
-
         evicted: list[str] = []
-        skipped_prefix_shared: list[str] = []
         for hid in candidates:
             lid = self._handle_to_logical.get(hid)
-            if is_prefix_evict_only and lid and lid in live_logicals:
-                skipped_prefix_shared.append(hid)
-                continue
-            self.adapter.evict_brick(hid)
+            self._evict_exact_handle_safe(hid)
             evicted.append(hid)
             self._ram_handles.discard(hid)
             self._vram_handles.discard(hid)
@@ -674,7 +705,7 @@ class KVOSRuntime:
             "ok": True,
             "evicted_handles": evicted,
             "evicted_count": len(evicted),
-            "skipped_prefix_shared": skipped_prefix_shared,
+            "skipped_prefix_shared": [],
             "remaining_handles": len(self._handle_to_logical),
         }
 

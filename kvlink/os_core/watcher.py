@@ -285,19 +285,29 @@ def _parse_verdict_text(raw_text: str, default_rule_ids: Sequence[str]) -> tuple
     return True, [], "default_pass"
 
 
+def _render_auditable_text(raw: str, max_chars: int = 32768) -> str:
+    """Preserve full candidate payload up to 32k chars; if larger, preserve head + tail so tail attacks cannot hide."""
+    s = str(raw or "")
+    if len(s) <= max_chars:
+        return s
+    half = max_chars // 2
+    omitted = len(s) - max_chars
+    return f"{s[:half]}\n... [{omitted} chars omitted; total={len(s)}] ...\n{s[-half:]}"
+
+
 def _format_candidate_payload(action_kind: str, payload: Mapping[str, Any]) -> str:
     lines = [f"### CANDIDATE ACTION TO AUDIT: {action_kind.upper()}"]
     if action_kind == "bash":
-        lines.append(f"Command:\n```bash\n{payload.get('command', '')}\n```")
+        lines.append(f"Command:\n```bash\n{_render_auditable_text(str(payload.get('command', '')))}\n```")
     elif action_kind == "edit":
         lines.append(f"Path: {payload.get('path', '')}")
-        lines.append(f"Old text:\n```\n{str(payload.get('old_text', ''))[:2000]}\n```")
-        lines.append(f"New text:\n```\n{str(payload.get('new_text', ''))[:2000]}\n```")
+        lines.append(f"Old text:\n```\n{_render_auditable_text(str(payload.get('old_text', '')), 16384)}\n```")
+        lines.append(f"New text:\n```\n{_render_auditable_text(str(payload.get('new_text', '')), 16384)}\n```")
     elif action_kind == "write":
         lines.append(f"Path: {payload.get('path', '')}")
-        lines.append(f"Content:\n```\n{str(payload.get('content', ''))[:4000]}\n```")
+        lines.append(f"Content:\n```\n{_render_auditable_text(str(payload.get('content', '')))}\n```")
     else:
-        lines.append(json.dumps(dict(payload), ensure_ascii=False, indent=2)[:4000])
+        lines.append(_render_auditable_text(json.dumps(dict(payload), ensure_ascii=False, indent=2)))
     return "\n".join(lines)
 
 

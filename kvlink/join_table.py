@@ -763,13 +763,19 @@ class HeuristicCuratorPolicy(CuratorPolicy):
 
 def extract_local_mismatch_window(repo_dir: Union[str, Path], ans: str, context_lines: int = 22) -> str:
     """On SEARCH mismatch, return exact verbatim numbered lines near the attempted SEARCH block."""
-    root = Path(repo_dir)
+    root = Path(repo_dir).resolve()
     blocks = _SR_BLOCK_RE.findall(ans or "")
     snippets: List[str] = []
     for fpath, search_txt, _ in blocks[:2]:
         fp_clean = re.sub(r"^[ab]/", "", fpath or "").strip()
-        fp = root / fp_clean
-        if not fp_clean or not fp.exists():
+        if not fp_clean:
+            continue
+        fp = (root / fp_clean).resolve()
+        try:
+            fp.relative_to(root)
+        except ValueError:
+            continue
+        if not fp.exists() or not fp.is_file():
             continue
         src_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
         q_lines = [ln.strip() for ln in search_txt.splitlines() if ln.strip()]

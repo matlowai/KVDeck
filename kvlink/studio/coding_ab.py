@@ -1,0 +1,759 @@
+"""Side-by-Side Dual-Directory Coding A/B Workbench (`KVLink-OS` vs `Pi / Classic KV Chain`).
+
+Lets a developer work on real coding tasks with Qwen4-35B (or any local/OpenAI backend)
+side by side across two independent project directories:
+- Left Pane (`dir_a`): KVLink-OS Agentic Harness (`KVOSPolicy`, composable KV bricks,
+  `W0` working memory, AST slicing, bash 3-hash `behavioral_digest` rescan, Glue DPO LoRA
+  scale + 5.25 KiB Loop Detector/Breaker overthinking controls, Amend-in-Place).
+- Right Pane (`dir_b`): Real `pi` CLI (`--mode rpc`, classic append-only KV prefix chain
+  hitting the exact same local Qwen4 endpoint) OR built-in `LegacyLinearPolicy` fallback.
+- Per-turn inspection (`git diff --stat` + metrics) and persistent structured Lab Notes
+  (`winner`, diagnostic tags, `why_better`, `harness_idea`) exported cleanly to Markdown.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Optional
+
+from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
+from kvlink.studio.agent_policy import CodingAgentRunner
+from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary
+
+SENSITIVE_DIR_PREFIXES: tuple[str, ...] = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/root",
+)
+
+DIAGNOSTIC_TAGS: tuple[str, ...] = (
+    "KV Reuse Win",
+    "AST Slice Win",
+    "W0 Memory Win",
+    "Bash Stale Catch",
+    "Overthinking / Loop",
+    "DPO / Loop Breaker Win",
+    "Lost in Middle",
+    "Tool Format Issue",
+    "Pi Prompt Cleaner",
+    "Needs SIGKV",
+    "Needs Better Eviction",
+    "Needs Conflict Brick",
+)
+
+VALID_WINNERS: tuple[str, ...] = ("kv_os", "pi_classic", "tie", "both_failed", "")
+VALID_RIGHT_ENGINES: tuple[str, ...] = ("pi_cli", "legacy_builtin")
+VALID_EXECUTION_MODES: tuple[str, ...] = ("sequential", "parallel")
+
+_CLONE_IGNORE_DIRS = frozenset({
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".kvlink_studio",
+    ".kv_os",
+    "target",
+    "dist",
+    "build",
+})
+_MAX_CLONE_FILE_BYTES = 25 * 1024 * 1024
+
+
+def validate_project_dir(raw_path: str) -> Path:
+    """Validate an interactive user-supplied project directory safely."""
+    text = str(raw_path or "").strip()
+    if not text:
+        raise ValueError("Project directory path cannot be empty.")
+    p = Path(text).expanduser().resolve()
+    p_str = str(p)
+    extra_denied = [x.strip() for x in str(os.environ.get("KVLINK_DENY_DIRS") or "").split(os.pathsep) if x.strip()]
+    for blocked in (*SENSITIVE_DIR_PREFIXES, *extra_denied):
+        if p_str == blocked or p_str.startswith(blocked + "/"):
+            raise PermissionError(f"Access to protected path {blocked!r} is denied.")
+    home = Path.home().resolve()
+    for hidden in (".ssh", ".gnupg", ".aws"):
+        hp = str(home / hidden)
+        if p_str == hp or p_str.startswith(hp + "/"):
+            raise PermissionError(f"Access to sensitive directory {hidden!r} is denied.")
+    if not p.exists() or not p.is_dir():
+        raise FileNotFoundError(f"Project directory does not exist: {p}")
+    return p
+
+
+def safe_clone_project_dir(src_dir: Path, dst_root: Path, label: str = "pi_sandbox") -> Path:
+    """Create a standalone plain copy of `src_dir` (ZERO `git worktree`, fast bounded copy)."""
+    src = validate_project_dir(str(src_dir))
+    dst_root.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{src.name}_{label}").strip("_")[:48] or "sandbox"
+    dst = (dst_root / f"{slug}_{int(time.time())}_{uuid.uuid4().hex[:5]}").resolve()
+
+    def _ignore(dirpath: str, names: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        dp = Path(dirpath)
+        for name in names:
+            if name in _CLONE_IGNORE_DIRS:
+                ignored.add(name)
+                continue
+            full = dp / name
+            try:
+                if full.is_symlink():
+                    ignored.add(name)
+                elif full.is_file() and full.stat().st_size > _MAX_CLONE_FILE_BYTES:
+                    ignored.add(name)
+            except OSError:
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(src, dst, ignore=_ignore, dirs_exist_ok=False)
+
+    # Initialize a standalone baseline git repo in the scratch clone so live `git diff --stat` works!
+    try:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "KVLink Studio A/B",
+            "GIT_AUTHOR_EMAIL": "ab@kvlink.local",
+            "GIT_COMMITTER_NAME": "KVLink Studio A/B",
+            "GIT_COMMITTER_EMAIL": "ab@kvlink.local",
+        }
+        subprocess.run(["git", "-C", str(dst), "init", "-q"], check=False, timeout=15, env=env)
+        subprocess.run(["git", "-C", str(dst), "add", "-A"], check=False, timeout=30, env=env)
+        subprocess.run(
+            ["git", "-C", str(dst), "commit", "-q", "-m", "baseline: cloned for Coding A/B"],
+            check=False,
+            timeout=30,
+            env=env,
+        )
+    except Exception:
+        pass
+    return dst
+
+
+def git_diff_snapshot(project_dir: Optional[Path]) -> dict[str, Any]:
+    """Capture a concise, non-mutating git status + diff stat for a project directory."""
+    if project_dir is None or not project_dir.exists():
+        return {"available": False, "changed_files": [], "diff_stat": ""}
+    try:
+        st = subprocess.run(
+            ["git", "-C", str(project_dir), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        if st.returncode != 0:
+            return {"available": False, "changed_files": [], "diff_stat": ""}
+        changed: list[str] = []
+        for line in st.stdout.splitlines():
+            if len(line) >= 4:
+                changed.append(line[3:].strip())
+        ds = subprocess.run(
+            ["git", "-C", str(project_dir), "diff", "--stat"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return {
+            "available": True,
+            "changed_files": changed[:40],
+            "diff_stat": (ds.stdout or "").strip()[:1800],
+        }
+    except Exception:
+        return {"available": False, "changed_files": [], "diff_stat": ""}
+
+
+class CodingABCoordinator:
+    """Manages interactive dual-directory A/B coding sessions (`KVLink-OS` vs `Pi / Classic`)."""
+
+    def __init__(self, primary_kernel: Any) -> None:
+        self.primary_kernel = primary_kernel
+        self._lock = threading.RLock()
+        self._sessions_dir = Path(primary_kernel.state_dir) / "coding_ab_sessions"
+        self._sandboxes_dir = Path(primary_kernel.state_dir) / "ab_sandboxes"
+        self._sessions_dir.mkdir(parents=True, exist_ok=True)
+        self._sandboxes_dir.mkdir(parents=True, exist_ok=True)
+
+        self._pi_info = detect_pi_binary()
+        self._pi_session: Optional[PiRpcSession] = None
+        self._pi_session_key: Optional[tuple[str, str, str]] = None
+        self._aux_kernels: dict[str, Any] = {}
+        self._active_left_runner: Optional[CodingAgentRunner] = None
+        self._active_right_runner: Optional[CodingAgentRunner] = None
+
+        self._session: dict[str, Any] = self._new_session_dict()
+        self._load_latest_session()
+
+    def _adapter_endpoint_info(self) -> dict[str, Any]:
+        ad = self.primary_kernel.adapter
+        base_url = str(getattr(ad, "base_url", "") or "").strip()
+        model_id = (
+            str(getattr(ad, "model_id", "") or "").strip()
+            or str(getattr(ad, "default_model", "") or "").strip()
+            or "default"
+        )
+        if hasattr(ad, "health"):
+            try:
+                h = ad.health()
+                if isinstance(h, dict):
+                    h_mid = str(h.get("model_id") or "").strip()
+                    models = h.get("models") or []
+                    if h_mid and (not model_id or model_id == "default"):
+                        model_id = h_mid
+                    elif models and (not model_id or model_id == "default"):
+                        model_id = str(models[0])
+            except Exception:
+                pass
+        api_key = str(getattr(ad, "api_key", "") or "kvlink-local")
+        return {
+            "adapter_name": getattr(ad, "name", "unknown"),
+            "base_url": base_url,
+            "model_id": model_id,
+            "api_key": api_key,
+            "live_http": bool(base_url.startswith(("http://", "https://"))),
+        }
+
+    def _new_session_dict(
+        self,
+        *,
+        name: str = "Qwen4 Coding A/B",
+        dir_a: Optional[str] = None,
+        dir_b: Optional[str] = None,
+        right_engine: Optional[str] = None,
+        execution_mode: str = "sequential",
+    ) -> dict[str, Any]:
+        ep = self._adapter_endpoint_info()
+        default_engine = "pi_cli" if (self._pi_info.get("available") and ep.get("live_http")) else "legacy_builtin"
+        eff_engine = right_engine if right_engine in VALID_RIGHT_ENGINES else default_engine
+        ws_a = str(Path(dir_a or self.primary_kernel.workspace_root).resolve())
+        ws_b = str(Path(dir_b).resolve()) if dir_b else ""
+        rp = dict(getattr(self.primary_kernel, "runtime_params", {}) or {})
+        return {
+            "session_id": f"ab_{int(time.time())}_{uuid.uuid4().hex[:6]}",
+            "name": str(name or "Qwen4 Coding A/B")[:80],
+            "created_at": time.time(),
+            "updated_at": time.time(),
+            "dir_a": ws_a,
+            "dir_b": ws_b,
+            "right_engine": eff_engine,
+            "execution_mode": execution_mode if execution_mode in VALID_EXECUTION_MODES else "sequential",
+            "left_controls": {
+                "dpo_scale": rp.get("dpo_scale", 0.35),
+                "loop_breaker_mode": rp.get("loop_breaker_mode", "monitor"),
+                "loop_detector_profile": rp.get("loop_detector_profile", "auto"),
+            },
+            "turns": [],
+        }
+
+    def _session_path(self, session_id: str) -> Path:
+        safe_id = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(session_id or "default"))
+        return self._sessions_dir / f"{safe_id}.json"
+
+    def _save_session(self) -> None:
+        with self._lock:
+            self._session["updated_at"] = time.time()
+            target = self._session_path(self._session["session_id"])
+            tmp = target.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+            tmp.write_text(json.dumps(self._session, indent=2), encoding="utf-8")
+            os.replace(tmp, target)
+            idx_path = self._sessions_dir / "latest.txt"
+            idx_path.write_text(self._session["session_id"], encoding="utf-8")
+
+    def _load_latest_session(self) -> None:
+        idx_path = self._sessions_dir / "latest.txt"
+        if not idx_path.exists():
+            return
+        try:
+            sid = idx_path.read_text(encoding="utf-8").strip()
+            sp = self._session_path(sid)
+            if sp.exists():
+                loaded = json.loads(sp.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and loaded.get("session_id"):
+                    self._session = loaded
+        except Exception:
+            pass
+
+    def _get_kernel_for_dir(self, dir_path: Path) -> Any:
+        resolved = str(dir_path.resolve())
+        primary_root = str(Path(self.primary_kernel.workspace_root).resolve())
+        if resolved == primary_root:
+            return self.primary_kernel
+        with self._lock:
+            existing = self._aux_kernels.get(resolved)
+            if existing is not None:
+                return existing
+            from kvlink.studio.kernel import StudioKernel
+            aux = StudioKernel(
+                resolved,
+                adapter=self.primary_kernel.adapter,
+                state_dir=Path(self.primary_kernel.state_dir) / "ab_aux_states" / uuid.uuid4().hex[:8],
+            )
+            self._aux_kernels[resolved] = aux
+            return aux
+
+    def _ensure_pi_session(self, dir_b: Path) -> PiRpcSession:
+        ep = self._adapter_endpoint_info()
+        if not ep.get("live_http"):
+            raise RuntimeError(
+                "Real pi CLI requires an active HTTP local LLM backend (Helios / llama.cpp / OpenAI). "
+                "Connect a backend in Quick-Setup Wizard or switch Right Engine to Built-in Pi-Linear."
+            )
+        key = (str(dir_b.resolve()), ep["base_url"], ep["model_id"])
+        with self._lock:
+            if self._pi_session is not None and self._pi_session_key == key and self._pi_session.is_running():
+                return self._pi_session
+            if self._pi_session is not None:
+                self._pi_session.close()
+                self._pi_session = None
+            pi_state = self._sessions_dir / f"pi_runtime_{self._session['session_id']}"
+            self._pi_session = PiRpcSession(
+                workspace_dir=dir_b,
+                state_dir=pi_state,
+                base_url=ep["base_url"],
+                model_id=ep["model_id"],
+                api_key=ep["api_key"],
+                max_tokens=MIN_THINKING_MAX_TOKENS,
+                context_window=196608,
+            )
+            self._pi_session_key = key
+            return self._pi_session
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            self._pi_info = detect_pi_binary()
+            ep = self._adapter_endpoint_info()
+            return {
+                "ok": True,
+                "pi": dict(self._pi_info),
+                "backend": ep,
+                "diagnostic_tags": list(DIAGNOSTIC_TAGS),
+                "session": json.loads(json.dumps(self._session)),
+            }
+
+    def configure(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            reset = bool(body.get("reset") or body.get("new_session"))
+            dir_a_raw = body.get("dir_a")
+            dir_b_raw = body.get("dir_b")
+            right_engine = body.get("right_engine")
+            exec_mode = body.get("execution_mode")
+            name = body.get("name")
+            left_controls = body.get("left_controls")
+
+            if reset:
+                if self._pi_session is not None:
+                    self._pi_session.close()
+                    self._pi_session = None
+                self._session = self._new_session_dict(
+                    name=str(name or self._session.get("name") or "Qwen4 Coding A/B"),
+                    dir_a=str(dir_a_raw) if dir_a_raw else self._session.get("dir_a"),
+                    dir_b=str(dir_b_raw) if dir_b_raw is not None else self._session.get("dir_b"),
+                    right_engine=str(right_engine) if right_engine else self._session.get("right_engine"),
+                    execution_mode=str(exec_mode) if exec_mode else self._session.get("execution_mode", "sequential"),
+                )
+
+            if dir_a_raw is not None and str(dir_a_raw).strip():
+                self._session["dir_a"] = str(validate_project_dir(str(dir_a_raw)))
+            if dir_b_raw is not None:
+                if str(dir_b_raw).strip():
+                    new_b = str(validate_project_dir(str(dir_b_raw)))
+                    if new_b != self._session.get("dir_b") and self._pi_session is not None:
+                        self._pi_session.close()
+                        self._pi_session = None
+                    self._session["dir_b"] = new_b
+                else:
+                    self._session["dir_b"] = ""
+            if right_engine is not None:
+                re_val = str(right_engine).strip().lower()
+                if re_val not in VALID_RIGHT_ENGINES:
+                    raise ValueError(f"right_engine must be one of {list(VALID_RIGHT_ENGINES)}")
+                self._session["right_engine"] = re_val
+            if exec_mode is not None:
+                em_val = str(exec_mode).strip().lower()
+                if em_val not in VALID_EXECUTION_MODES:
+                    raise ValueError(f"execution_mode must be one of {list(VALID_EXECUTION_MODES)}")
+                self._session["execution_mode"] = em_val
+            if name is not None and str(name).strip():
+                self._session["name"] = str(name).strip()[:80]
+            if isinstance(left_controls, Mapping):
+                lc = dict(self._session.get("left_controls") or {})
+                if "dpo_scale" in left_controls:
+                    lc["dpo_scale"] = max(0.0, min(1.0, float(left_controls["dpo_scale"])))
+                if "loop_breaker_mode" in left_controls:
+                    lc["loop_breaker_mode"] = str(left_controls["loop_breaker_mode"])
+                if "loop_detector_profile" in left_controls:
+                    lc["loop_detector_profile"] = str(left_controls["loop_detector_profile"])
+                self._session["left_controls"] = lc
+
+            self._save_session()
+            return self.get_status()
+
+    def clone_dir_a_to_b(self, label: str = "pi_sandbox") -> dict[str, Any]:
+        with self._lock:
+            src = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
+            cloned = safe_clone_project_dir(src, self._sandboxes_dir, label=label)
+            if self._pi_session is not None:
+                self._pi_session.close()
+                self._pi_session = None
+            self._session["dir_b"] = str(cloned)
+            self._save_session()
+            return {
+                "ok": True,
+                "dir_a": str(src),
+                "dir_b": str(cloned),
+                "session": json.loads(json.dumps(self._session)),
+            }
+
+    def steer_lane(self, lane: str, message: str) -> dict[str, Any]:
+        ln = str(lane or "").strip().lower()
+        msg = str(message or "").strip()
+        if not msg:
+            raise ValueError("Steering message cannot be empty.")
+        if ln == "left":
+            runner = self._active_left_runner
+            if runner is None:
+                return {"ok": False, "error": "Left KVLink-OS agent is not currently running a turn."}
+            runner.queue_amendment(msg)
+            return {"ok": True, "lane": "left", "mode": "kvos_amend_in_place"}
+        if ln == "right":
+            if self._active_right_runner is not None:
+                self._active_right_runner.queue_amendment(msg)
+                return {"ok": True, "lane": "right", "mode": "legacy_builtin_append"}
+            if self._pi_session is not None and self._pi_session.is_running():
+                return {"lane": "right", **self._pi_session.steer(msg)}
+            return {"ok": False, "error": "Right Pi/Classic agent is not currently running a turn."}
+        raise ValueError("lane must be 'left' or 'right'.")
+
+    def save_turn_note(
+        self,
+        *,
+        turn_idx: int,
+        winner: str = "",
+        tags: Optional[list[str]] = None,
+        why_better: str = "",
+        harness_idea: str = "",
+    ) -> dict[str, Any]:
+        w = str(winner or "").strip().lower()
+        if w not in VALID_WINNERS:
+            raise ValueError(f"winner must be one of {list(VALID_WINNERS)}")
+        clean_tags = [str(t).strip()[:48] for t in (tags or []) if str(t).strip()][:16]
+        with self._lock:
+            turns = self._session.get("turns") or []
+            match = None
+            for t in turns:
+                if int(t.get("turn_idx", -1)) == int(turn_idx):
+                    match = t
+                    break
+            if match is None:
+                raise KeyError(f"Turn #{turn_idx} not found in active A/B session.")
+            match["note"] = {
+                "winner": w,
+                "tags": clean_tags,
+                "why_better": str(why_better or "").strip()[:4000],
+                "harness_idea": str(harness_idea or "").strip()[:4000],
+                "updated_at": time.time(),
+            }
+            self._save_session()
+            return {"ok": True, "turn_idx": int(turn_idx), "note": dict(match["note"])}
+
+    def get_diffs(self) -> dict[str, Any]:
+        with self._lock:
+            dir_a = Path(self._session["dir_a"]) if self._session.get("dir_a") else None
+            dir_b = Path(self._session["dir_b"]) if self._session.get("dir_b") else None
+        return {
+            "ok": True,
+            "dir_a": str(dir_a) if dir_a else "",
+            "dir_b": str(dir_b) if dir_b else "",
+            "left_diff": git_diff_snapshot(dir_a),
+            "right_diff": git_diff_snapshot(dir_b),
+        }
+
+    def _prior_turns_for_lane(self, lane_key: str) -> list[dict[str, str]]:
+        out: list[dict[str, str]] = []
+        for t in self._session.get("turns") or []:
+            lane_rec = t.get(lane_key)
+            if isinstance(lane_rec, dict) and lane_rec.get("ok"):
+                out.append({
+                    "user": str(t.get("prompt") or ""),
+                    "assistant": str(lane_rec.get("final_text") or ""),
+                })
+        return out
+
+    def _run_left_lane(self, prompt: str, *, max_rounds: int, max_tokens: int) -> Iterator[tuple[str, dict[str, Any]]]:
+        dir_a = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
+        k_left = self._get_kernel_for_dir(dir_a)
+        lc = dict(self._session.get("left_controls") or {})
+        ep = self._adapter_endpoint_info()
+        runner = CodingAgentRunner(
+            k_left,
+            mode="kv_os",
+            max_rounds=max_rounds,
+            max_tokens=max(MIN_THINKING_MAX_TOKENS, int(max_tokens)),
+            auto_approve_writes=True,
+            auto_approve_commands=True,
+            model_id=ep.get("model_id") or None,
+            dpo_scale=lc.get("dpo_scale"),
+            loop_detector_profile=lc.get("loop_detector_profile"),
+            loop_breaker_mode=lc.get("loop_breaker_mode"),
+        )
+        self._active_left_runner = runner
+        try:
+            prior = self._prior_turns_for_lane("left")
+            for ev_name, payload in runner.run(prompt, prior_turns=prior):
+                yield (ev_name, payload)
+        finally:
+            if self._active_left_runner is runner:
+                self._active_left_runner = None
+
+    def _run_right_lane(self, prompt: str, *, max_rounds: int, max_tokens: int) -> Iterator[tuple[str, dict[str, Any]]]:
+        dir_b_str = str(self._session.get("dir_b") or "").strip()
+        if not dir_b_str:
+            cloned = self.clone_dir_a_to_b(label="pi_auto")
+            dir_b_str = cloned["dir_b"]
+        dir_b = validate_project_dir(dir_b_str)
+        engine = str(self._session.get("right_engine") or "legacy_builtin")
+        ep = self._adapter_endpoint_info()
+
+        if engine == "pi_cli" and self._pi_info.get("available") and ep.get("live_http"):
+            pi_sess = self._ensure_pi_session(dir_b)
+            for ev_name, payload in pi_sess.run_turn(prompt):
+                yield (ev_name, payload)
+            return
+
+        # Built-in faithful Pi-Linear fallback (exact append-only KV chain, same toolbox, Dir B)
+        k_right = self._get_kernel_for_dir(dir_b)
+        runner = CodingAgentRunner(
+            k_right,
+            mode="legacy",
+            max_rounds=max_rounds,
+            max_tokens=max(MIN_THINKING_MAX_TOKENS, int(max_tokens)),
+            auto_approve_writes=True,
+            auto_approve_commands=True,
+        )
+        self._active_right_runner = runner
+        try:
+            prior = self._prior_turns_for_lane("right")
+            for ev_name, payload in runner.run(prompt, prior_turns=prior):
+                if ev_name == "done":
+                    payload = {**payload, "engine": "legacy_builtin"}
+                yield (ev_name, payload)
+        finally:
+            if self._active_right_runner is runner:
+                self._active_right_runner = None
+
+    def run_ab_turn(
+        self,
+        prompt: str,
+        *,
+        target: str = "both",
+        execution_mode: Optional[str] = None,
+        max_rounds: int = 16,
+        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Execute a coding turn across Left (`KVLink-OS`), Right (`Pi / Classic`), or Both."""
+        clean_prompt = str(prompt or "").strip()
+        if not clean_prompt:
+            raise ValueError("Prompt cannot be empty.")
+        tgt = str(target or "both").strip().lower()
+        if tgt not in ("both", "left", "right"):
+            raise ValueError("target must be 'both', 'left', or 'right'.")
+
+        eff_exec = (
+            str(execution_mode).strip().lower()
+            if execution_mode in VALID_EXECUTION_MODES
+            else str(self._session.get("execution_mode") or "sequential")
+        )
+        eff_max_tokens = max(MIN_THINKING_MAX_TOKENS, int(max_tokens))
+
+        # Auto-clone scratch Dir B if running right/both without a configured Dir B
+        if tgt in ("both", "right") and not str(self._session.get("dir_b") or "").strip():
+            self.clone_dir_a_to_b(label="pi_auto")
+
+        with self._lock:
+            turn_idx = len(self._session.get("turns") or []) + 1
+            dir_a = str(self._session.get("dir_a") or "")
+            dir_b = str(self._session.get("dir_b") or "")
+            right_engine = str(self._session.get("right_engine") or "legacy_builtin")
+
+        yield ("ab_start", {
+            "session_id": self._session["session_id"],
+            "turn_idx": turn_idx,
+            "target": tgt,
+            "execution_mode": eff_exec,
+            "prompt": clean_prompt,
+            "dir_a": dir_a,
+            "dir_b": dir_b,
+            "right_engine": right_engine,
+            "max_tokens_floor": eff_max_tokens,
+        })
+
+        left_receipt: Optional[dict[str, Any]] = None
+        right_receipt: Optional[dict[str, Any]] = None
+
+        if tgt == "both" and eff_exec == "parallel":
+            ev_q: "queue.Queue[tuple[str, str, dict[str, Any]]]" = queue.Queue()
+            done_lanes = {"left": False, "right": False}
+
+            def _worker(lane: str, gen_fn: Any) -> None:
+                try:
+                    for ev_name, payload in gen_fn():
+                        ev_q.put((lane, ev_name, payload))
+                except Exception as exc:
+                    ev_q.put((lane, "error", {"error": str(exc)}))
+                finally:
+                    ev_q.put((lane, "_worker_finished", {}))
+
+            t_l = threading.Thread(
+                target=_worker,
+                args=("left", lambda: self._run_left_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)),
+                daemon=True,
+            )
+            t_r = threading.Thread(
+                target=_worker,
+                args=("right", lambda: self._run_right_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)),
+                daemon=True,
+            )
+            t_l.start()
+            t_r.start()
+
+            while not (done_lanes["left"] and done_lanes["right"]):
+                lane, ev_name, payload = ev_q.get()
+                if ev_name == "_worker_finished":
+                    done_lanes[lane] = True
+                    continue
+                if ev_name == "done":
+                    if lane == "left":
+                        left_receipt = dict(payload)
+                    else:
+                        right_receipt = dict(payload)
+                    yield ("lane_done", {"turn_idx": turn_idx, "lane": lane, "receipt": payload})
+                else:
+                    yield ("lane_event", {"turn_idx": turn_idx, "lane": lane, "event": ev_name, "payload": payload})
+        else:
+            lanes_to_run: list[str] = ["left", "right"] if tgt == "both" else [tgt]
+            for lane in lanes_to_run:
+                gen = (
+                    self._run_left_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)
+                    if lane == "left"
+                    else self._run_right_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)
+                )
+                try:
+                    for ev_name, payload in gen:
+                        if ev_name == "done":
+                            if lane == "left":
+                                left_receipt = dict(payload)
+                            else:
+                                right_receipt = dict(payload)
+                            yield ("lane_done", {"turn_idx": turn_idx, "lane": lane, "receipt": payload})
+                        else:
+                            yield ("lane_event", {"turn_idx": turn_idx, "lane": lane, "event": ev_name, "payload": payload})
+                except Exception as exc:
+                    err_rec = {"ok": False, "error": str(exc)}
+                    if lane == "left":
+                        left_receipt = err_rec
+                    else:
+                        right_receipt = err_rec
+                    yield ("lane_event", {"turn_idx": turn_idx, "lane": lane, "event": "error", "payload": err_rec})
+
+        left_diff = git_diff_snapshot(Path(dir_a) if dir_a else None)
+        right_diff = git_diff_snapshot(Path(dir_b) if dir_b else None)
+        turn_record = {
+            "turn_idx": turn_idx,
+            "timestamp": time.time(),
+            "target": tgt,
+            "execution_mode": eff_exec,
+            "prompt": clean_prompt,
+            "left": left_receipt,
+            "right": right_receipt,
+            "left_diff": left_diff,
+            "right_diff": right_diff,
+            "note": {
+                "winner": "",
+                "tags": [],
+                "why_better": "",
+                "harness_idea": "",
+                "updated_at": None,
+            },
+        }
+        with self._lock:
+            self._session.setdefault("turns", []).append(turn_record)
+            self._save_session()
+
+        yield ("ab_done", {
+            "session_id": self._session["session_id"],
+            "turn": turn_record,
+        })
+
+    def export_markdown(self) -> str:
+        """Render the full A/B coding session + Dylan's turn notes as clean Markdown."""
+        with self._lock:
+            sess = json.loads(json.dumps(self._session))
+        ep = self._adapter_endpoint_info()
+        lc = sess.get("left_controls") or {}
+        lines = [
+            f"# KVLink Coding A/B Lab Journal — {sess.get('name', 'Session')}",
+            "",
+            f"- **Session ID:** `{sess.get('session_id')}`",
+            f"- **Model / Backend:** `{ep.get('model_id')}` (`{ep.get('adapter_name')}` · `{ep.get('base_url') or 'offline'}`)",
+            f"- **Left Pane (`KVLink-OS`):** `{sess.get('dir_a')}` · `dpo_scale={lc.get('dpo_scale')}` · `loop_breaker={lc.get('loop_breaker_mode')}` · `profile={lc.get('loop_detector_profile')}`",
+            f"- **Right Pane (`{sess.get('right_engine')}`):** `{sess.get('dir_b')}`",
+            f"- **Execution Mode:** `{sess.get('execution_mode')}` · **Output Floor:** `>= 65,536` (`64k`)",
+            "",
+            "## Side-by-Side Turn Summary",
+            "",
+            "| Turn | Winner | KVLink-OS (TTFT / Gen / Cutoffs / Wall) | Pi Classic (TTFT / Gen / Cutoffs / Wall) | Tags |",
+            "| :---: | :---: | :--- | :--- | :--- |",
+        ]
+        for t in sess.get("turns") or []:
+            lr = t.get("left") or {}
+            rr = t.get("right") or {}
+            note = t.get("note") or {}
+            l_str = (
+                f"{lr.get('total_ttft_ms', 0)} ms · {lr.get('total_gen', 0)}t (Mean {lr.get('mean_gen', 0)}t) · {lr.get('cutoffs', 0)} cut · {lr.get('wall_s', 0)}s"
+                if lr.get("ok") else ("err" if lr else "—")
+            )
+            r_str = (
+                f"{rr.get('total_ttft_ms', 0)} ms · {rr.get('total_gen', 0)}t (Mean {rr.get('mean_gen', 0)}t) · {rr.get('cutoffs', 0)} cut · {rr.get('wall_s', 0)}s"
+                if rr.get("ok") else ("err" if rr else "—")
+            )
+            tags = ", ".join(note.get("tags") or []) or "—"
+            lines.append(f"| #{t.get('turn_idx')} | `{note.get('winner') or 'unscored'}` | {l_str} | {r_str} | {tags} |")
+
+        lines.append("")
+        lines.append("## Per-Turn Notes & Harness Optimization Ideas")
+        lines.append("")
+        for t in sess.get("turns") or []:
+            note = t.get("note") or {}
+            lines.append(f"### Turn #{t.get('turn_idx')}: {str(t.get('prompt') or '')[:140]}")
+            lines.append(f"- **Winner:** `{note.get('winner') or 'unscored'}`")
+            if note.get("tags"):
+                lines.append(f"- **Tags:** {', '.join(f'`{tg}`' for tg in note['tags'])}")
+            if note.get("why_better"):
+                lines.append(f"- **Why one did better:** {note['why_better']}")
+            if note.get("harness_idea"):
+                lines.append(f"- **Harness upgrade idea:** {note['harness_idea']}")
+            ld = (t.get("left_diff") or {}).get("changed_files") or []
+            rd = (t.get("right_diff") or {}).get("changed_files") or []
+            if ld or rd:
+                lines.append(f"- **Changed files:** Left={ld or ['none']} · Right={rd or ['none']}")
+            lines.append("")
+
+        return "\n".join(lines).strip() + "\n"
+
+    def close(self) -> None:
+        with self._lock:
+            if self._pi_session is not None:
+                self._pi_session.close()
+                self._pi_session = None

@@ -424,6 +424,41 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "traces": self.kernel.arena.list_traces()})
             return
 
+        if path == "/api/studio/ab/status":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, self.kernel.coding_ab.get_status())
+            return
+
+        if path == "/api/studio/ab/diff":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, self.kernel.coding_ab.get_diffs())
+            return
+
+        if path == "/api/studio/ab/export":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            md = self.kernel.coding_ab.export_markdown()
+            sid = self.kernel.coding_ab.get_status().get("session", {}).get("session_id", "ab_session")
+            if (qs.get("format") or [""])[0] == "md":
+                raw = md.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{sid}_lab_notes.md"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_json(200, {"ok": True, "filename": f"{sid}_lab_notes.md", "markdown": md})
+            return
+
         if path.startswith("/api/studio/arena/traces/"):
             rid = urllib.parse.unquote(path[len("/api/studio/arena/traces/") :]).strip("/")
             if not rid:
@@ -640,10 +675,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 raw_dpo = body.get("dpo_scale")
                 raw_prof = body.get("loop_detector_profile")
                 raw_mode = body.get("loop_breaker_mode")
+                raw_ctx = body.get("context_mode")
                 res = self.kernel.set_runtime_params(
                     dpo_scale=float(raw_dpo) if raw_dpo is not None else None,
                     loop_detector_profile=str(raw_prof) if raw_prof is not None else None,
                     loop_breaker_mode=str(raw_mode) if raw_mode is not None else None,
+                    context_mode=str(raw_ctx) if raw_ctx is not None else None,
                 )
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
@@ -1442,6 +1479,106 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._handle_streaming_arena_race(body, view=view)
             return
 
+        if path == "/api/studio/context-mode":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            raw_cm = body.get("mode") if body.get("mode") is not None else body.get("context_mode")
+            if raw_cm is None or not str(raw_cm).strip():
+                self.send_json(400, {"ok": False, "error": "'mode' is required (allowed: kv_os, legacy)", "code": "INVALID_CONTEXT_MODE"})
+                return
+            try:
+                res = self.kernel.set_context_mode(str(raw_cm), thread_id=body.get("thread_id"))
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CONTEXT_MODE"})
+            return
+
+        if path == "/api/studio/agent/amend":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.amend_coding_agent(
+                thread_id=body.get("thread_id"),
+                new_request=str(body.get("new_request") or ""),
+                note=str(body.get("note") or ""),
+            )
+            self.send_json(200 if res.get("ok") else (400 if res.get("code") == "EMPTY_AMENDMENT" else 409), res)
+            return
+
+        if path == "/api/studio/agent/run":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self._handle_streaming_coding_agent(body)
+            return
+
+        if path == "/api/studio/ab/configure":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.configure(body)
+                self.send_json(200, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except (ValueError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/clone-dir-b":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.clone_dir_a_to_b(label=str(body.get("label") or "pi_sandbox"))
+                self.send_json(200, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except (ValueError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/steer":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.steer_lane(
+                    lane=str(body.get("lane") or ""),
+                    message=str(body.get("message") or ""),
+                )
+                self.send_json(200 if res.get("ok") else 409, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/note":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.save_turn_note(
+                    turn_idx=int(body.get("turn_idx") or 0),
+                    winner=str(body.get("winner") or ""),
+                    tags=body.get("tags") if isinstance(body.get("tags"), list) else [],
+                    why_better=str(body.get("why_better") or ""),
+                    harness_idea=str(body.get("harness_idea") or ""),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/run":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self._handle_streaming_ab_run(body)
+            return
+
         if path == "/api/studio/chat":
             self._handle_streaming_chat(body, view=view)
             return
@@ -1540,6 +1677,49 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         except Exception as e:
             self._send_sse("error", {"error": str(e)})
             self._send_sse("done", {"ok": False})
+
+    def _handle_streaming_coding_agent(self, body: dict[str, Any]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            for ev_name, payload in self.kernel.run_coding_agent_turn(
+                message=str(body.get("message") or ""),
+                thread_id=body.get("thread_id"),
+                context_mode=body.get("context_mode"),
+                max_rounds=int(body.get("max_rounds") or 24),
+                max_tokens=int(body.get("max_tokens") or 65536),
+                n_ctx=int(body.get("n_ctx") or 196608),
+                auto_approve_writes=bool(body.get("auto_approve_writes", False)),
+                auto_approve_commands=bool(body.get("auto_approve_commands", False)),
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            self._send_sse("error", {"error": str(e)})
+            self._send_sse("done", {"ok": False})
+
+    def _handle_streaming_ab_run(self, body: dict[str, Any]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            for ev_name, payload in self.kernel.coding_ab.run_ab_turn(
+                prompt=str(body.get("prompt") or body.get("message") or ""),
+                target=str(body.get("target") or "both"),
+                execution_mode=body.get("execution_mode"),
+                max_rounds=int(body.get("max_rounds") or 16),
+                max_tokens=int(body.get("max_tokens") or 65536),
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            self._send_sse("error", {"error": str(e)})
+            self._send_sse("ab_done", {"ok": False, "error": str(e)})
 
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
         self.send_response(200)

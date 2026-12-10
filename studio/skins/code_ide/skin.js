@@ -12,6 +12,7 @@
  */
 
 import { mountArenaPanel } from "./arena_panel.js";
+import { mountCodingABPanel } from "./coding_ab_panel.js";
 import { renderSharedVramChipsHtml } from "/viz_slot_ribbon.js";
 import { mountSigkvConsole } from "/viz_sigkv_console.js";
 import { renderVirtualAddressRuler, renderConservationSparkline } from "/viz_addr_ruler.js";
@@ -525,6 +526,11 @@ export async function mount(sdk, container, ctx) {
       <div class="ide-panel ${activeTab === "arena" ? "active" : ""}" data-ide-panel="arena">
         <div id="ide-arena-host" class="arena-host"></div>
       </div>
+
+      <!-- Tab 7: Side-by-Side Real Coding A/B Workbench (KVLink-OS vs Pi / Classic KV Chain) -->
+      <div class="ide-panel ${activeTab === "coding_ab" ? "active" : ""}" data-ide-panel="coding_ab">
+        <div id="ide-coding-ab-host" class="arena-host"></div>
+      </div>
     </div>
   `;
 
@@ -537,6 +543,9 @@ export async function mount(sdk, container, ctx) {
   const arenaCtrl = mountArenaPanel(sdk, container.querySelector("#ide-arena-host"), {
     onActivateArenaTab: () => sdk.ui.openTab("arena"),
   });
+  const codingAbCtrl = mountCodingABPanel(sdk, container.querySelector("#ide-coding-ab-host"), {
+    onActivateTab: () => sdk.ui.openTab("coding_ab"),
+  });
   const swarmGanttCtrl = createSwarmGanttController(container.querySelector("#swarm-gantt-strip"));
 
   const sigkvCtrl = mountSigkvConsole(sdk, container.querySelector("#kv-sigkv-console-host"), {
@@ -547,8 +556,8 @@ export async function mount(sdk, container, ctx) {
 
   function switchPanel(tabId) {
     activeTab = tabId;
-    document.body.classList.toggle("arena-cinema-mode", tabId === "arena");
-    if (tabId !== "arena") {
+    document.body.classList.toggle("arena-cinema-mode", tabId === "arena" || tabId === "coding_ab");
+    if (tabId !== "arena" && tabId !== "coding_ab") {
       document.body.classList.remove("arena-fullscreen-mode");
     }
     container.querySelectorAll(".ide-panel").forEach((p) => {
@@ -566,6 +575,9 @@ export async function mount(sdk, container, ctx) {
     }
     if (tabId === "arena") {
       arenaCtrl.refresh();
+    }
+    if (tabId === "coding_ab") {
+      codingAbCtrl.refresh();
     }
   }
 
@@ -2748,6 +2760,7 @@ export async function mount(sdk, container, ctx) {
     unmount() {
       document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
       arenaCtrl?.unmount();
+      codingAbCtrl?.unmount();
       sigkvCtrl?.unmount();
       swarmGanttCtrl?.destroy();
       closeCtxMenu();

@@ -1797,27 +1797,49 @@ class HeliosAdapter:
                 if k is not None:
                     self._extracted_cache.pop(k, None)
 
-    def evict_brick(self, brick_id: str) -> dict[str, Any]:
+    def evict_brick(self, brick_id: str, *, exact: bool = False) -> dict[str, Any]:
         before = self.metrics()
-        full_prefix = make_delimited_brick_prefix(brick_id, ns=self.brick_ns)
+        raw_id = str(brick_id or "").strip()
         with self._cache_lock:
-            stale_hids = [hid for hid in self._id_to_key if hid.startswith(full_prefix)]
-            for hid in stale_hids:
-                k = self._id_to_key.pop(hid, None)
+            is_exact_handle = bool(
+                exact
+                or raw_id in self._id_to_key
+                or (raw_id.startswith(f"{self.brick_ns}_") and not raw_id.endswith("_") and "_" in raw_id[len(self.brick_ns) + 1 :])
+            )
+            if is_exact_handle:
+                k = self._id_to_key.pop(raw_id, None)
                 if k is not None:
                     self._extracted_cache.pop(k, None)
-        st, res = self._post("/v1/kv/evict", {"prefix": full_prefix}, timeout=30)
+                payload: dict[str, Any] = {"brick_ids": [raw_id]}
+                evict_key = raw_id
+            else:
+                full_prefix = make_delimited_brick_prefix(raw_id, ns=self.brick_ns)
+                stale_hids = [hid for hid in self._id_to_key if hid.startswith(full_prefix)]
+                for hid in stale_hids:
+                    k = self._id_to_key.pop(hid, None)
+                    if k is not None:
+                        self._extracted_cache.pop(k, None)
+                payload = {"prefix": full_prefix}
+                evict_key = full_prefix
+        st, res = self._post("/v1/kv/evict", payload, timeout=30)
+        # Fallback for older Helios builds supporting only prefix eviction on exact handles
+        if is_exact_handle and st == 400:
+            st, res = self._post("/v1/kv/evict", {"prefix": raw_id}, timeout=30)
         after = self.metrics()
         return {
             "ok": st == 200,
             "status": st,
-            "prefix": full_prefix,
+            "prefix": evict_key,
+            "exact": is_exact_handle,
             "evicted": int(res.get("evicted", 0)) if isinstance(res, dict) else 0,
             "remaining": int(res.get("remaining", 0)) if isinstance(res, dict) else 0,
             "delta_free_snapshots": after.get("flare_free_snapshots", 0) - before.get("flare_free_snapshots", 0),
             "delta_cached_checkpoints": after.get("flare_cached_checkpoints", 0) - before.get("flare_cached_checkpoints", 0),
             "delta_cached_kv_pages": after.get("flare_cached_kv_pages", 0) - before.get("flare_cached_kv_pages", 0),
         }
+
+    def evict_exact_handle(self, handle: str) -> dict[str, Any]:
+        return self.evict_brick(handle, exact=True)
 
     def build_completion_payload(
         self,
@@ -1831,6 +1853,7 @@ class HeliosAdapter:
         loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         eff_dpo = validate_dpo_scale(dpo_scale) if dpo_scale is not None else self.dpo_scale
@@ -1856,6 +1879,9 @@ class HeliosAdapter:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if tools:
+            payload["tools"] = list(tools)
+            payload["tool_choice"] = "auto"
         cp = self._default_core_parameters()
         if cp is not None:
             payload["core_parameters"] = cp
@@ -1884,6 +1910,7 @@ class HeliosAdapter:
         loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -1896,6 +1923,7 @@ class HeliosAdapter:
             loop_breaker_mode=loop_breaker_mode,
             brick_ids=brick_ids,
             compose_mode=compose_mode,
+            tools=tools,
         )
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
@@ -1912,6 +1940,7 @@ class HeliosAdapter:
         content_chunks = 0
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
+        tool_calls_acc: dict[int, dict[str, Any]] = {}
 
         with urllib.request.urlopen(req, timeout=600) as resp:
             for raw_line in resp:
@@ -1966,6 +1995,39 @@ class HeliosAdapter:
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
                     yield {"type": "content", "delta": ct}
+                for tc_delta in delta.get("tool_calls") or []:
+                    if not isinstance(tc_delta, dict):
+                        continue
+                    if first_t is None:
+                        first_t = time.perf_counter()
+                        yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
+                    idx = int(tc_delta.get("index") or 0)
+                    slot = tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments_raw": ""})
+                    if tc_delta.get("id"):
+                        slot["id"] = str(tc_delta["id"])
+                    fn = tc_delta.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["arguments_raw"] += str(fn["arguments"])
+
+        if tool_calls_acc:
+            parsed_tcs: list[dict[str, Any]] = []
+            for idx in sorted(tool_calls_acc):
+                slot = tool_calls_acc[idx]
+                raw_args = slot.get("arguments_raw") or "{}"
+                try:
+                    args_obj = json.loads(raw_args) if raw_args.strip() else {}
+                except json.JSONDecodeError:
+                    args_obj = {"_raw_arguments": raw_args}
+                if slot.get("name"):
+                    parsed_tcs.append({
+                        "id": slot.get("id") or f"tc_{idx}",
+                        "name": slot["name"].strip(),
+                        "arguments": args_obj if isinstance(args_obj, dict) else {"value": args_obj},
+                    })
+            if parsed_tcs:
+                yield {"type": "tool_calls", "tool_calls": parsed_tcs}
 
         t_end = time.perf_counter()
         ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)
@@ -2294,14 +2356,30 @@ class OpenAIFallbackAdapter:
             "io_mode": "text-replay",
         }
 
-    def evict_brick(self, brick_id: str) -> dict[str, Any]:
-        full_prefix = make_delimited_brick_prefix(brick_id, ns=self.brick_ns)
+    def evict_brick(self, brick_id: str, *, exact: bool = False) -> dict[str, Any]:
+        raw_id = str(brick_id or "").strip()
         with self._lock:
-            keys = [k for k in self._bricks if k.startswith(full_prefix)]
-            for k in keys:
-                self._bricks.pop(k, None)
+            is_exact = bool(
+                exact
+                or raw_id in self._bricks
+                or (raw_id.startswith(f"{self.brick_ns}_") and not raw_id.endswith("_") and "_" in raw_id[len(self.brick_ns) + 1 :])
+            )
+            if is_exact:
+                keys = [raw_id] if raw_id in self._bricks else []
+                for k in keys:
+                    self._bricks.pop(k, None)
+                evict_key = raw_id
+            else:
+                full_prefix = make_delimited_brick_prefix(raw_id, ns=self.brick_ns)
+                keys = [k for k in self._bricks if k.startswith(full_prefix)]
+                for k in keys:
+                    self._bricks.pop(k, None)
+                evict_key = full_prefix
             rem = len(self._bricks)
-        return {"ok": True, "status": 200, "prefix": full_prefix, "evicted": len(keys), "remaining": rem}
+        return {"ok": True, "status": 200, "prefix": evict_key, "exact": is_exact, "evicted": len(keys), "remaining": rem}
+
+    def evict_exact_handle(self, handle: str) -> dict[str, Any]:
+        return self.evict_brick(handle, exact=True)
 
     def build_completion_payload(
         self,
@@ -2312,6 +2390,8 @@ class OpenAIFallbackAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         assembled_msgs = list(messages)
@@ -2340,8 +2420,13 @@ class OpenAIFallbackAdapter:
             **QWEN4_THINKING_SAMPLING,
             "stream": True,
         }
+        if tools:
+            payload["tools"] = list(tools)
+            payload["tool_choice"] = "auto"
         if dpo_scale is not None:
             payload["dpo_scale"] = validate_dpo_scale(dpo_scale)
+        if loop_breaker_mode is not None:
+            payload["loop_breaker_mode"] = validate_loop_breaker_mode(loop_breaker_mode)
         return payload
 
     def stream_completion(
@@ -2353,6 +2438,8 @@ class OpenAIFallbackAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -2362,6 +2449,8 @@ class OpenAIFallbackAdapter:
             max_tokens=max_tokens,
             dpo_scale=dpo_scale,
             loop_detector_profile=loop_detector_profile,
+            loop_breaker_mode=loop_breaker_mode,
+            tools=tools,
         )
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -2379,6 +2468,7 @@ class OpenAIFallbackAdapter:
         usage: dict[str, Any] = {}
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
+        tool_calls_acc: dict[int, dict[str, Any]] = {}
         with urllib.request.urlopen(req, timeout=600) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
@@ -2415,6 +2505,38 @@ class OpenAIFallbackAdapter:
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
                     yield {"type": "content", "delta": ct}
+                for tc_delta in delta.get("tool_calls") or []:
+                    if not isinstance(tc_delta, dict):
+                        continue
+                    if first_t is None:
+                        first_t = time.perf_counter()
+                        yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
+                    idx = int(tc_delta.get("index") or 0)
+                    slot = tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments_raw": ""})
+                    if tc_delta.get("id"):
+                        slot["id"] = str(tc_delta["id"])
+                    fn = tc_delta.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["arguments_raw"] += str(fn["arguments"])
+        if tool_calls_acc:
+            parsed_tcs: list[dict[str, Any]] = []
+            for idx in sorted(tool_calls_acc):
+                slot = tool_calls_acc[idx]
+                raw_args = slot.get("arguments_raw") or "{}"
+                try:
+                    args_obj = json.loads(raw_args) if raw_args.strip() else {}
+                except json.JSONDecodeError:
+                    args_obj = {"_raw_arguments": raw_args}
+                if slot.get("name"):
+                    parsed_tcs.append({
+                        "id": slot.get("id") or f"tc_{idx}",
+                        "name": slot["name"].strip(),
+                        "arguments": args_obj if isinstance(args_obj, dict) else {"value": args_obj},
+                    })
+            if parsed_tcs:
+                yield {"type": "tool_calls", "tool_calls": parsed_tcs}
         t_end = time.perf_counter()
         ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))

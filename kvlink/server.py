@@ -38,6 +38,8 @@ import math
 import os
 import re
 import sys
+
+from kvlink import __version__
 import threading
 import time
 import uuid

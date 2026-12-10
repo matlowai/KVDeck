@@ -15,12 +15,14 @@ import { updateSigkvTopbarPill } from "/viz_sigkv_console.js";
 import { renderPerfScatterPanel, formatScatterHoverHtml } from "/viz_perf_scatter.js";
 import { initVoiceAndWizard } from "/voice_wizard.js";
 import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
+import { createCodingAgentController } from "/viz_coding_agent.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
 let w0RailCtrl = null;
 let voiceWizardCtrl = null;
 let webmcpBridgeCtrl = null;
+let codingAgentCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -2078,6 +2080,15 @@ async function sendChatMessage() {
   let lastThinkTokens = 0;
 
   try {
+    if (codingAgentCtrl && codingAgentCtrl.isCodingAgentEnabled() && !msg.startsWith("/")) {
+      await codingAgentCtrl.runTurn(msg, {
+        userBubbleEl: turnEl.querySelector(".msg-user"),
+        contentEl,
+        metaEl,
+        thinkEl: thinkDetails,
+      });
+      return;
+    }
     await sdk.chat.send(
       msg,
       {
@@ -2353,6 +2364,9 @@ function renderShell(st) {
   renderContextRibbon(st);
   renderApprovalsChrome(st);
   renderChatHistory(st);
+  if (codingAgentCtrl) {
+    codingAgentCtrl.hydrateFromState(st);
+  }
   if (oscilloscopeCtrl) {
     oscilloscopeCtrl.syncFromServerState(st);
   }
@@ -2796,6 +2810,20 @@ function wireEvents() {
   });
   w0RailCtrl = createW0RailController(sdk, $("#w0-memory-rail-card"), {
     showBreadcrumb,
+  });
+  codingAgentCtrl = createCodingAgentController({
+    sdk,
+    toggleRootEl: $("#context-mode-toggle"),
+    agentChkEl: $("#chk-coding-agent"),
+    ribbonEl: $("#context-ribbon"),
+    onStatusBanner: showBreadcrumb,
+    openPrompt: ({ title, label, defaultValue }) =>
+      Promise.resolve(window.prompt(`${title}\n${label}`, defaultValue || "")),
+    renderMarkdown: renderChatMarkdown,
+    refreshState: async () => {
+      const st = await sdk.refreshState();
+      if (st) renderShell(st);
+    },
   });
   sdk.onEvent("loop_telemetry", (d) => {
     oscilloscopeCtrl?.pushLiveSample(d);

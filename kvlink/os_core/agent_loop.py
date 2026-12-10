@@ -185,16 +185,43 @@ class AgentLoop:
             )
         return res
 
+    def format_tool_schema_prompt(self) -> str:
+        """Render concise tool & <kv_commit> protocol schemas for injection into agent prompts (BUG-06 fix)."""
+        lines = [
+            "### AVAILABLE KV-OS TOOLS (call via <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>)",
+        ]
+        for tool in self.list_tools():
+            name = str(tool.get("name") or "")
+            desc = str(tool.get("description") or "")
+            params = tool.get("parameters") or {}
+            props = params.get("properties") if isinstance(params, dict) else {}
+            req = set(params.get("required") or []) if isinstance(params, dict) else set()
+            sig_parts = []
+            if isinstance(props, dict):
+                for pname, pspec in props.items():
+                    ptype = pspec.get("type", "any") if isinstance(pspec, dict) else "any"
+                    sig_parts.append(f"{pname}{'*' if pname in req else ''}: {ptype}")
+            lines.append(f"- `{name}({', '.join(sig_parts)})`: {desc}")
+        lines.append(
+            "When finished, emit your concise final answer and optional "
+            "<kv_commit>{\"upsert\": [{\"key\": \"...\", \"value\": \"...\"}], \"resolve\": []}</kv_commit> "
+            "to persist verified facts in W0 working memory."
+        )
+        return "\n".join(lines)
+
     def run(
         self,
         user_prompt: str,
         *,
         max_rounds: Optional[int] = None,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        include_tool_schemas: bool = True,
     ) -> Iterator[dict[str, Any]]:
-        """Stream a bounded multi-round agent execution loop with tool dispatch & veto bounce-back."""
+        """Stream a bounded multi-round agent execution loop with tool dispatch, full round history & veto bounce-back."""
         cap_rounds = max(1, int(max_rounds if max_rounds is not None else self.max_rounds))
-        current_prompt = user_prompt
+        schema_block = self.format_tool_schema_prompt() if include_tool_schemas else ""
+        current_prompt = f"{schema_block}\n\n### USER REQUEST\n{user_prompt}" if schema_block else user_prompt
+        round_history: list[str] = []
         tool_events: list[dict[str, Any]] = []
         final_text = ""
         final_node_id: Optional[str] = None
@@ -287,11 +314,20 @@ class AgentLoop:
             if compact_res and compact_res.get("triggered"):
                 yield {"type": "auto_compact", "round": round_idx, "result": compact_res}
 
-            current_prompt = (
-                f"Original request: {user_prompt}\n\n"
-                "### TOOL OBSERVATIONS (ROUND " + str(round_idx) + ")\n"
+            # Preserve multi-round tool & assistant action history across rounds (BUG-06 fix)
+            reply_excerpt = raw_reply.strip()[:800]
+            round_entry = (
+                f"#### Round {round_idx}\n"
+                + (f"Assistant action:\n{reply_excerpt}\n\n" if reply_excerpt else "")
                 + "\n\n".join(observations)
-                + "\n\nContinue solving the request using tools or provide your final answer."
+            )
+            round_history.append(round_entry)
+            history_block = "\n\n".join(round_history[-8:])
+            prefix = f"{schema_block}\n\n" if schema_block else ""
+            current_prompt = (
+                f"{prefix}### USER REQUEST\n{user_prompt}\n\n"
+                f"### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}\n\n"
+                "Continue solving the request using tools or provide your final answer."
             )
 
         # Max rounds reached — persist node cleanly

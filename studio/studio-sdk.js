@@ -597,6 +597,9 @@ export function createStudioSDK() {
         if (params.loop_breaker_mode !== undefined) {
           body.loop_breaker_mode = params.loop_breaker_mode;
         }
+        if (params.context_mode !== undefined) {
+          body.context_mode = params.context_mode;
+        }
         return apiFetch("/api/studio/runtime_params", {
           method: "PUT",
           body,
@@ -607,6 +610,169 @@ export function createStudioSDK() {
           method: "POST",
           body: { mode },
         }),
+    },
+
+    agent: {
+      setContextMode: (contextMode, { threadId = null } = {}) =>
+        apiFetch("/api/studio/context-mode", {
+          method: "POST",
+          body: { context_mode: contextMode, thread_id: threadId },
+        }),
+      amend: (threadId, newRequest, note = "") =>
+        apiFetch("/api/studio/agent/amend", {
+          method: "POST",
+          body: { thread_id: threadId, new_request: newRequest, note },
+        }),
+      run: async (
+        message,
+        handlers = {},
+        {
+          contextMode = null,
+          threadId = null,
+          maxRounds = 24,
+          maxTokens = 65536,
+          autoApproveWrites = false,
+          autoApproveCommands = false,
+        } = {}
+      ) => {
+        const hdrs = { "Content-Type": "application/json" };
+        if (_humanToken) hdrs["X-Studio-Human-Token"] = _humanToken;
+        const resp = await fetch("/api/studio/agent/run", {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({
+            message,
+            context_mode: contextMode,
+            thread_id: threadId,
+            max_rounds: maxRounds,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+            auto_approve_writes: Boolean(autoApproveWrites),
+            auto_approve_commands: Boolean(autoApproveCommands),
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          let errTxt = `HTTP ${resp.status}`;
+          try {
+            const j = await resp.json();
+            if (j?.error) errTxt = j.error;
+          } catch (_) {}
+          throw new Error(errTxt);
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let buf = "";
+        let curEvent = "message";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              try {
+                const payload = JSON.parse(line.slice(5).trim());
+                if (typeof handlers.onEvent === "function") handlers.onEvent(curEvent, payload);
+                if (typeof handlers[curEvent] === "function") handlers[curEvent](payload);
+              } catch (_) {}
+            } else if (!line) {
+              curEvent = "message";
+            }
+          }
+        }
+      },
+    },
+
+    ab: {
+      status: () => apiFetch("/api/studio/ab/status"),
+      configure: (cfg = {}) =>
+        apiFetch("/api/studio/ab/configure", {
+          method: "POST",
+          body: cfg,
+        }),
+      cloneDirB: (label = "pi_sandbox") =>
+        apiFetch("/api/studio/ab/clone-dir-b", {
+          method: "POST",
+          body: { label },
+        }),
+      steer: (lane, message) =>
+        apiFetch("/api/studio/ab/steer", {
+          method: "POST",
+          body: { lane, message },
+        }),
+      saveNote: ({ turnIdx, winner = "", tags = [], whyBetter = "", harnessIdea = "" }) =>
+        apiFetch("/api/studio/ab/note", {
+          method: "POST",
+          body: {
+            turn_idx: Number(turnIdx),
+            winner,
+            tags,
+            why_better: whyBetter,
+            harness_idea: harnessIdea,
+          },
+        }),
+      diff: () => apiFetch("/api/studio/ab/diff"),
+      exportMarkdown: () => apiFetch("/api/studio/ab/export"),
+      run: async (
+        {
+          prompt,
+          target = "both",
+          executionMode = null,
+          maxRounds = 16,
+          maxTokens = 65536,
+        } = {},
+        handlers = {}
+      ) => {
+        const hdrs = { "Content-Type": "application/json" };
+        if (_humanToken) hdrs["X-Studio-Human-Token"] = _humanToken;
+        const resp = await fetch("/api/studio/ab/run", {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({
+            prompt,
+            target,
+            execution_mode: executionMode,
+            max_rounds: maxRounds,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          let errTxt = `HTTP ${resp.status}`;
+          try {
+            const j = await resp.json();
+            if (j?.error) errTxt = j.error;
+          } catch (_) {}
+          throw new Error(errTxt);
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let buf = "";
+        let curEvent = "message";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              try {
+                const payload = JSON.parse(line.slice(5).trim());
+                if (typeof handlers.onEvent === "function") handlers.onEvent(curEvent, payload);
+                if (typeof handlers[curEvent] === "function") handlers[curEvent](payload);
+              } catch (_) {}
+            } else if (!line) {
+              curEvent = "message";
+            }
+          }
+        }
+      },
     },
 
     swarm: {
