@@ -94,8 +94,8 @@ export function renderSlotRibbon(ribbonEl, st, { onSelectSlot } = {}) {
   let trackHost = ribbonEl.querySelector("#slot-ribbon-bar");
   if (!topRow || !pillsHost || !trackHost) {
     ribbonEl.innerHTML = `
-      <div class="ribbon-top-row">
-        <span class="ribbon-dot"></span>
+      <div class="ribbon-top-row" role="button" tabindex="0" aria-label="Open KV Inspector">
+        <span class="ribbon-dot" aria-hidden="true"></span>
         <span id="ribbon-text"></span>
         <span id="ribbon-blast-pills" class="ribbon-blast-pills"></span>
         <span id="ribbon-metrics" class="ribbon-metrics"></span>
@@ -143,7 +143,7 @@ export function renderSlotRibbon(ribbonEl, st, { onSelectSlot } = {}) {
   if (!trackHost) return;
   if (!slots.length && !ramSlots.length) {
     trackHost.classList.add("empty");
-    trackHost.innerHTML = `<span class="slot-seg-empty">Mount workspace files to visualize proportional GPU KV slots (#1 T0 | #2..#k | Hot T2)</span>`;
+    trackHost.innerHTML = `<span class="slot-seg-empty" role="listitem">Mount workspace files to visualize proportional GPU KV slots (#1 T0 | #2..#k | Hot T2)</span>`;
     return;
   }
 

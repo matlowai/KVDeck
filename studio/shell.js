@@ -2195,20 +2195,36 @@ async function mountSkin(skinManifest) {
   tabbarEl.innerHTML = tabs
     .map(
       (t, idx) =>
-        `<button class="wb-tab ${idx === 0 ? "active" : ""}" data-wb-tab="${esc(t.id)}">${esc(t.icon || "")} ${esc(t.label)}</button>`
+        `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" tabindex="${idx === 0 ? "0" : "-1"}" class="wb-tab ${idx === 0 ? "active" : ""}" data-wb-tab="${esc(t.id)}">${esc(t.icon || "")} ${esc(t.label)}</button>`
     )
     .join("");
 
-  const selectTab = (tabId) => {
+  const selectTab = (tabId, { focus = false } = {}) => {
     activeTabId = tabId;
     tabbarEl.querySelectorAll(".wb-tab").forEach((el) => {
-      el.classList.toggle("active", el.dataset.wbTab === tabId);
+      const isAct = el.dataset.wbTab === tabId;
+      el.classList.toggle("active", isAct);
+      el.setAttribute("aria-selected", isAct ? "true" : "false");
+      el.setAttribute("tabindex", isAct ? "0" : "-1");
+      if (isAct && focus) el.focus();
     });
     sdk.ui.emitLocal("tab_changed", { tabId });
   };
 
-  tabbarEl.querySelectorAll(".wb-tab").forEach((el) => {
+  const tabButtons = Array.from(tabbarEl.querySelectorAll(".wb-tab"));
+  tabButtons.forEach((el, idx) => {
     el.addEventListener("click", () => selectTab(el.dataset.wbTab));
+    el.addEventListener("keydown", (ev) => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabButtons.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabButtons.length - 1;
+      if (nextIdx >= 0 && tabButtons[nextIdx]) {
+        ev.preventDefault();
+        selectTab(tabButtons[nextIdx].dataset.wbTab, { focus: true });
+      }
+    });
   });
 
   unsubSkinOpenTab = sdk.ui.onLocal("open_tab", ({ tabId }) => {
@@ -2614,6 +2630,7 @@ function wireEvents() {
     sdk.ui.openTab("kv_inspector");
   });
   $("#context-ribbon")?.addEventListener("keydown", (ev) => {
+    if (ev.target && ev.target.closest && ev.target.closest("button")) return;
     if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
       sdk.ui.openTab("kv_inspector");

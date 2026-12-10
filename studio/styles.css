@@ -4276,8 +4276,8 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   color: var(--text);
 }
 .pill-sigkv.is-offline {
-  color: var(--text-muted);
-  opacity: 0.78;
+  color: var(--text-dim);
+  opacity: 1;
 }
 .pill-sigkv.has-active {
   border-color: var(--t2);
@@ -4949,6 +4949,33 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
 [data-a11y-patterns="on"] .tier-dot.T3 { border-radius: 50%; }
 [data-a11y-patterns="on"] .tier-dot.T4 { border-radius: 50%; border: 2px solid var(--t4); background: transparent; }
 
+/* Compact 1280px desktop fit so Sync KV + Undo never clip alongside Accessibility button */
+@media (max-width: 1320px) {
+  .topbar {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .topbar-left, .topbar-right {
+    gap: 4px;
+  }
+  .selector-label {
+    display: none;
+  }
+  .selector-group .select-compact {
+    max-width: 92px;
+  }
+  .dpo-slider {
+    width: 34px;
+  }
+  .perf-pill-spark {
+    display: none;
+  }
+  .topbar .btn-sm {
+    padding: 3px 5px;
+    font-size: 10.5px;
+  }
+}
+
 /* Responsive Reflow Breakpoints (WCAG 1.4.10 Reflow at 200-400% zoom) */
 @media (max-width: 1024px) {
   body, .studio-root {
@@ -4961,6 +4988,9 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
     height: auto;
     padding: 6px 10px;
     gap: 6px;
+  }
+  .topbar-left, .topbar-right {
+    flex-wrap: wrap;
   }
   .workspace-grid {
     overflow: visible;

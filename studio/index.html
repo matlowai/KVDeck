@@ -222,14 +222,14 @@
       <!-- Center Chat & Virtual-Memory Ribbon Pane -->
       <section class="pane pane-center" id="center-chat" aria-label="Chat and virtual memory bus">
         <!-- Proportional Mid-Bus Slot Ribbon (Wave 1 Item #2) -->
-        <div id="context-ribbon" class="context-ribbon" role="button" tabindex="0" data-target="studio.context_ribbon" aria-label="Active KV bus context ribbon — activate to open KV Inspector" title="Click or press Enter to open KV Inspector">
-          <div class="ribbon-top-row">
+        <div id="context-ribbon" class="context-ribbon" role="region" data-target="studio.context_ribbon" aria-label="Active KV bus context ribbon" title="Click or press Enter to open KV Inspector">
+          <div class="ribbon-top-row" role="button" tabindex="0" aria-label="Open KV Inspector">
             <span class="ribbon-dot" aria-hidden="true"></span>
             <span id="ribbon-text">No bricks mounted · click + on a file or use @path</span>
             <span id="ribbon-blast-pills" class="ribbon-blast-pills"></span>
             <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
           </div>
-          <div id="slot-ribbon-bar" class="slot-ribbon-bar empty" role="list" aria-label="Active KV Bus Slot Ribbon"></div>
+          <div id="slot-ribbon-bar" class="slot-ribbon-bar empty" role="list" aria-label="Active KV Bus Slot Ribbon"><span class="slot-seg-empty" role="listitem">Mount workspace files to visualize proportional GPU KV slots (#1 T0 | #2..#k | Hot T2)</span></div>
         </div>
 
         <!-- Shell-Chrome Approval Queue (Strictly outside Skin DOM) -->
