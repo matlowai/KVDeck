@@ -2083,7 +2083,7 @@ class TestSandboxedIframeHostAndGraphSkin(unittest.TestCase):
 
         # Verify 4-theme parity tokens exist in graph_explorer/index.html
         html = (REPO_ROOT / "studio" / "skins" / "graph_explorer" / "index.html").read_text(encoding="utf-8")
-        for theme in ("sage-light", "evergreen-dark", "midnight", "manila"):
+        for theme in ("sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"):
             self.assertIn(f'[data-theme="{theme}"]', html)
         self.assertIn("kvlink:studio:init", html)
         self.assertIn("theme_changed", html)
@@ -4223,7 +4223,7 @@ class TestChroniclerSliceC3(unittest.TestCase):
 
         craft_html = (REPO_ROOT / "studio" / "skins" / "chronicler_craft" / "index.html").read_text(encoding="utf-8")
         self.assertIn("connect-src 'none'", craft_html)
-        for theme in ("sage-light", "evergreen-dark", "midnight", "manila"):
+        for theme in ("sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"):
             self.assertIn(f'[data-theme="{theme}"]', craft_html)
 
         # Strict CSS Theme Parity: ZERO hardcoded colors in studio/skins/chronicler/styles.css!

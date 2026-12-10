@@ -6,10 +6,11 @@
   <title>KVLink Studio — Virtual-Memory AI Workspace</title>
   <script>
     (function () {
-      var valid = { "sage-light": 1, "evergreen-dark": 1, "midnight": 1, "manila": 1 };
+      var valid = { "sage-light": 1, "evergreen-dark": 1, "midnight": 1, "archmage-dark": 1, "manila": 1 };
       var theme = "sage-light";
       try {
         var saved = localStorage.getItem("kvlink-studio-theme");
+        if (saved === "archmage") saved = "archmage-dark";
         if (saved && valid[saved]) theme = saved;
       } catch (e) {}
       document.documentElement.dataset.theme = theme;
@@ -25,6 +26,7 @@
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-dot"></span>
+          <img class="brand-archmage-crest" src="/assets/archmage_penguin_64.png" alt="Archmage Penguin" />
           <span class="brand-title">KVLink Studio</span>
         </div>
         <span id="workspace-pill" class="pill pill-muted">workspace</span>
@@ -42,6 +44,7 @@
             <option value="sage-light">Sage Light</option>
             <option value="evergreen-dark">Evergreen Dark</option>
             <option value="midnight">Midnight</option>
+            <option value="archmage-dark">Archmage Dark</option>
             <option value="manila">Manila Paper</option>
           </select>
         </label>

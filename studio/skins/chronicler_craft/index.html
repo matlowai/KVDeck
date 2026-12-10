@@ -196,6 +196,52 @@
       --hl-long-border: rgba(181, 61, 56, 0.42);
     }
 
+    [data-theme="archmage-dark"] {
+      color-scheme: dark;
+      --bg: #070b18;
+      --bg-elev: #0e162b;
+      --bg-panel: #15213d;
+      --bg-hover: #1c2c50;
+      --border: #24365e;
+      --border-strong: #354f87;
+      --text: #e6f0fa;
+      --text-dim: #b8c7e0;
+      --text-muted: #8ea6cc;
+      --accent: #50a7f2;
+      --accent-soft: rgba(80, 167, 242, 0.16);
+      --accent-contrast: #070b18;
+      --t0: #2f6bff;
+      --t1: #a7f2eb;
+      --t2: #f5b82e;
+      --t3: #f5b82e;
+      --t4: #b8c7e0;
+      --danger: #f23e2e;
+      --warn: #f5b82e;
+      --btn-accent-bg: rgba(47, 107, 255, 0.24);
+      --btn-accent-border: rgba(167, 242, 235, 0.48);
+      --btn-accent-ink: #e6f0fa;
+      --btn-emerald-bg: rgba(61, 220, 132, 0.16);
+      --btn-emerald-border: rgba(61, 220, 132, 0.48);
+      --btn-emerald-ink: #a7f3d0;
+      --btn-warn-bg: rgba(245, 184, 46, 0.18);
+      --btn-warn-border: rgba(245, 184, 46, 0.50);
+      --btn-warn-ink: #fde68a;
+      --btn-danger-bg: rgba(242, 62, 46, 0.18);
+      --btn-danger-border: rgba(242, 62, 46, 0.50);
+      --btn-danger-ink: #fecaca;
+      --shield-bg: rgba(80, 167, 242, 0.16);
+      --shield-border: rgba(167, 242, 235, 0.45);
+      --shield-ink: #a7f2eb;
+      --hl-dialogue-bg: rgba(61, 220, 132, 0.18);
+      --hl-dialogue-border: rgba(61, 220, 132, 0.48);
+      --hl-adverb-bg: rgba(80, 167, 242, 0.22);
+      --hl-adverb-border: rgba(80, 167, 242, 0.52);
+      --hl-weak-bg: rgba(245, 184, 46, 0.22);
+      --hl-weak-border: rgba(245, 184, 46, 0.55);
+      --hl-long-bg: rgba(242, 62, 46, 0.20);
+      --hl-long-border: rgba(242, 62, 46, 0.50);
+    }
+
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -829,7 +875,7 @@
     (function () {
       "use strict";
 
-      const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "manila"]);
+      const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"]);
       const VALID_TABS = new Set(["focus", "radar", "targets"]);
       const MD_EXTS = new Set([".md", ".markdown", ".mdx", ".txt"]);
       const DEFAULT_STOPWORDS = new Set([

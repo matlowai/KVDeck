@@ -2232,11 +2232,12 @@ function wireEvents() {
     await sdk.refreshState();
   });
 
-  // 4-Theme Color Selector (persisted in localStorage, default "sage-light")
-  const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "manila"]);
+  // 5-Theme Color Selector (persisted in localStorage, default "sage-light")
+  const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"]);
   const themeSelect = $("#theme-select");
   const applyStudioTheme = (rawTheme, { persist = true, broadcast = true } = {}) => {
-    const theme = VALID_THEMES.has(rawTheme) ? rawTheme : "sage-light";
+    const normalized = rawTheme === "archmage" ? "archmage-dark" : rawTheme;
+    const theme = VALID_THEMES.has(normalized) ? normalized : "sage-light";
     document.documentElement.dataset.theme = theme;
     if (themeSelect && themeSelect.value !== theme) {
       themeSelect.value = theme;
@@ -2557,6 +2558,7 @@ const PALETTE_THEMES = [
   { id: "sage-light", title: "Sage Light", sub: "Default daylight sage palette" },
   { id: "evergreen-dark", title: "Evergreen Dark", sub: "Deep forest low-glare dark mode" },
   { id: "midnight", title: "Midnight", sub: "Slate blue high-contrast dark mode" },
+  { id: "archmage-dark", title: "Archmage Dark", sub: "Moonlit cobalt, cyan & lantern amber penguin palette" },
   { id: "manila", title: "Manila Paper", sub: "Warm editorial paper light mode" },
 ];
 
