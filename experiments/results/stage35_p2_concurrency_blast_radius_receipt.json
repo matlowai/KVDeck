@@ -1,0 +1,3139 @@
+{
+  "benchmark": "stage35_p2_concurrency_blast_radius",
+  "timestamp_utc": "2026-12-10T01:06:05Z",
+  "model_id": "WARMIND-Qwen4-35B-A3B-DUO",
+  "lora_status": {
+    "enabled": true,
+    "adapter_path": "MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b (peft_v4_nomoe)",
+    "scale": 0.35,
+    "effective_scale": 0.7,
+    "rank": 8,
+    "lora_alpha": 16.0,
+    "matched_pairs": 312,
+    "target_bytes": 1713635328,
+    "last_apply_ms": 2533.545296,
+    "cached_scale": 0.35
+  },
+  "engine_config": {
+    "endpoint": "http://127.0.0.1:8010",
+    "max_concurrency": 8,
+    "max_tokens": 65536,
+    "thinking_token_budget": 65536,
+    "temperature": 0.0,
+    "seed": 42,
+    "loop_breaker_mode": "nudge_close_think",
+    "bytes_per_page": 696320.0,
+    "kv_pool_total_pages": 109312,
+    "kv_pool_total_gib": 70.89
+  },
+  "pool_manifest": {
+    "n_files": 24,
+    "n_agents": 8,
+    "files_per_agent": 8,
+    "hot_edit_mod_id": "F_02",
+    "hot_edit_rel_path": "experiments/python/bench_llama3_naive_kv_failures.py",
+    "affected_agents": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "unaffected_agents": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "t0_tokens": 1600,
+    "total_chars": 1158551,
+    "subsets_sorted": [
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      [
+        0,
+        1,
+        2,
+        3,
+        8,
+        9,
+        10,
+        11
+      ],
+      [
+        0,
+        2,
+        4,
+        8,
+        12,
+        13,
+        14,
+        15
+      ],
+      [
+        1,
+        2,
+        5,
+        9,
+        12,
+        16,
+        17,
+        18
+      ],
+      [
+        0,
+        1,
+        3,
+        6,
+        13,
+        19,
+        20,
+        21
+      ],
+      [
+        0,
+        4,
+        7,
+        10,
+        14,
+        19,
+        22,
+        23
+      ],
+      [
+        1,
+        5,
+        8,
+        11,
+        15,
+        20,
+        22,
+        23
+      ],
+      [
+        3,
+        6,
+        9,
+        16,
+        17,
+        18,
+        21,
+        23
+      ]
+    ],
+    "subsets_arrival": [
+      [
+        4,
+        2,
+        0,
+        5,
+        1,
+        3,
+        6,
+        7
+      ],
+      [
+        8,
+        9,
+        2,
+        0,
+        10,
+        1,
+        3,
+        11
+      ],
+      [
+        12,
+        2,
+        13,
+        0,
+        4,
+        8,
+        14,
+        15
+      ],
+      [
+        16,
+        17,
+        2,
+        12,
+        1,
+        5,
+        9,
+        18
+      ],
+      [
+        19,
+        20,
+        0,
+        1,
+        3,
+        6,
+        13,
+        21
+      ],
+      [
+        22,
+        14,
+        10,
+        0,
+        4,
+        7,
+        19,
+        23
+      ],
+      [
+        15,
+        11,
+        8,
+        1,
+        5,
+        20,
+        22,
+        23
+      ],
+      [
+        16,
+        17,
+        18,
+        3,
+        6,
+        9,
+        21,
+        23
+      ]
+    ],
+    "exact_pool_tokens": 317632,
+    "agent_subset_tokens": {
+      "A0": 102912,
+      "A1": 102464,
+      "A2": 110592,
+      "A3": 110720,
+      "A4": 103616,
+      "A5": 104448,
+      "A6": 101760,
+      "A7": 106368
+    }
+  },
+  "arms": {
+    "stock_arrival": {
+      "scaling_waves": {
+        "C1": {
+          "wave": "stock_arrival_C1",
+          "concurrency": 1,
+          "n_ok": 1,
+          "n_pass": 1,
+          "n_cutoffs": 0,
+          "wave_wall_s": 5.651,
+          "ttft_ms": {
+            "mean": 3652.89,
+            "median": 3652.89,
+            "max": 3652.89,
+            "min": 3652.89
+          },
+          "decode": {
+            "aggregate_decode_tps": 387.04,
+            "decode_window_s": 1.979,
+            "mean_per_stream_tps": 387.04,
+            "total_gen_tokens": 766
+          },
+          "gen_telemetry": {
+            "mean_gen": 766,
+            "median_gen": 766,
+            "max_gen": 766,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 102959,
+            "reused_gpu": 13,
+            "reused_host": 0,
+            "reused_total": 13,
+            "generated_hw": 766,
+            "api_sum_prompt_tokens": 102972,
+            "api_sum_cached_tokens": 13
+          },
+          "vram_pages": {
+            "used_pages_before": 79785,
+            "peak_used_pages": 81853,
+            "used_pages_after": 81853,
+            "delta_peak_pages": 2068,
+            "delta_after_pages": 2068,
+            "peak_active_slots": 1,
+            "peak_cached_pages": 65201,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 53.082,
+            "delta_peak_kv_gib": 1.341,
+            "after_kv_gib": 53.082,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 60,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.41,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 3652.89,
+              "wall_s": 5.632,
+              "per_stream_decode_tps": 387.04,
+              "prompt_tokens": 102972,
+              "cached_tokens": 13,
+              "gen_tokens": 766,
+              "cutoff": false,
+              "content_sha256": "8aaa2d9bae162cec30a449e2bff27ba19d992b59170eee94c9596b8dd1d32cc5",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            }
+          ]
+        },
+        "C2": {
+          "wave": "stock_arrival_C2",
+          "concurrency": 2,
+          "n_ok": 2,
+          "n_pass": 2,
+          "n_cutoffs": 0,
+          "wave_wall_s": 11.188,
+          "ttft_ms": {
+            "mean": 7406.36,
+            "median": 7406.36,
+            "max": 7533.84,
+            "min": 7278.88
+          },
+          "decode": {
+            "aggregate_decode_tps": 632.38,
+            "decode_window_s": 3.907,
+            "mean_per_stream_tps": 355.55,
+            "total_gen_tokens": 2471
+          },
+          "gen_telemetry": {
+            "mean_gen": 1235.5,
+            "median_gen": 1235.5,
+            "max_gen": 1450,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 205322,
+            "reused_gpu": 108,
+            "reused_host": 0,
+            "reused_total": 108,
+            "generated_hw": 2471,
+            "api_sum_prompt_tokens": 205430,
+            "api_sum_cached_tokens": 108
+          },
+          "vram_pages": {
+            "used_pages_before": 81853,
+            "peak_used_pages": 85804,
+            "used_pages_after": 85804,
+            "delta_peak_pages": 3951,
+            "delta_after_pages": 3951,
+            "peak_active_slots": 2,
+            "peak_cached_pages": 68437,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 55.644,
+            "delta_peak_kv_gib": 2.562,
+            "after_kv_gib": 55.644,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 65,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 32.15,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 7278.88,
+              "wall_s": 11.186,
+              "per_stream_decode_tps": 371.09,
+              "prompt_tokens": 102972,
+              "cached_tokens": 54,
+              "gen_tokens": 1450,
+              "cutoff": false,
+              "content_sha256": "7f6fa37c9b86c3b59a809f791293992c2b04247e53dae219df1ff98bf14f0f27",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 7533.84,
+              "wall_s": 10.537,
+              "per_stream_decode_tps": 340.01,
+              "prompt_tokens": 102458,
+              "cached_tokens": 54,
+              "gen_tokens": 1021,
+              "cutoff": false,
+              "content_sha256": "287bcf8e3e1f745d83c2d3948b729a48f1f395ee1be1a0aad3c87bbf380c43ed",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            }
+          ]
+        },
+        "C4": {
+          "wave": "stock_arrival_C4",
+          "concurrency": 4,
+          "n_ok": 4,
+          "n_pass": 4,
+          "n_cutoffs": 0,
+          "wave_wall_s": 20.389,
+          "ttft_ms": {
+            "mean": 15424.77,
+            "median": 15403.87,
+            "max": 16338.44,
+            "min": 14552.9
+          },
+          "decode": {
+            "aggregate_decode_tps": 676.45,
+            "decode_window_s": 5.833,
+            "mean_per_stream_tps": 241.37,
+            "total_gen_tokens": 3946
+          },
+          "gen_telemetry": {
+            "mean_gen": 986.5,
+            "median_gen": 916.0,
+            "max_gen": 1311,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 426521,
+            "reused_gpu": 216,
+            "reused_host": 0,
+            "reused_total": 216,
+            "generated_hw": 3946,
+            "api_sum_prompt_tokens": 426737,
+            "api_sum_cached_tokens": 216
+          },
+          "vram_pages": {
+            "used_pages_before": 85804,
+            "peak_used_pages": 93875,
+            "used_pages_after": 93875,
+            "delta_peak_pages": 8071,
+            "delta_after_pages": 8071,
+            "peak_active_slots": 4,
+            "peak_cached_pages": 75166,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 60.878,
+            "delta_peak_kv_gib": 5.234,
+            "after_kv_gib": 60.878,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 72,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.54,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 14552.9,
+              "wall_s": 18.663,
+              "per_stream_decode_tps": 195.37,
+              "prompt_tokens": 102972,
+              "cached_tokens": 54,
+              "gen_tokens": 803,
+              "cutoff": false,
+              "content_sha256": "9892ad7060f8c61e35ac925dc950e6ca4dd62dada5b8b44844879e0eff55951f",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 14786.98,
+              "wall_s": 19.155,
+              "per_stream_decode_tps": 214.96,
+              "prompt_tokens": 102458,
+              "cached_tokens": 54,
+              "gen_tokens": 939,
+              "cutoff": false,
+              "content_sha256": "3efa8d89971107c369f85ae3b9121b4415ed00de56fba1c5cc4058e147963f7d",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            },
+            {
+              "agent_id": 2,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 16338.44,
+              "wall_s": 19.85,
+              "per_stream_decode_tps": 254.33,
+              "prompt_tokens": 110529,
+              "cached_tokens": 54,
+              "gen_tokens": 893,
+              "cutoff": false,
+              "content_sha256": "56affef464123499dceea5172bc40182f3640e87cc1551cddb5c9d510d9af04a",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+              "error": null
+            },
+            {
+              "agent_id": 3,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 16020.76,
+              "wall_s": 20.379,
+              "per_stream_decode_tps": 300.82,
+              "prompt_tokens": 110778,
+              "cached_tokens": 54,
+              "gen_tokens": 1311,
+              "cutoff": false,
+              "content_sha256": "ad52330f29627464e882ff98298df39d71275c931e16501a426d08f1d9d97b55",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+              "error": null
+            }
+          ]
+        },
+        "C8": {
+          "wave": "stock_arrival_C8",
+          "concurrency": 8,
+          "n_ok": 8,
+          "n_pass": 8,
+          "n_cutoffs": 0,
+          "wave_wall_s": 39.817,
+          "ttft_ms": {
+            "mean": 31286.3,
+            "median": 31303.9,
+            "max": 33577.36,
+            "min": 29231.85
+          },
+          "decode": {
+            "aggregate_decode_tps": 944.89,
+            "decode_window_s": 10.564,
+            "mean_per_stream_tps": 205.33,
+            "total_gen_tokens": 9982
+          },
+          "gen_telemetry": {
+            "mean_gen": 1247.8,
+            "median_gen": 1141.5,
+            "max_gen": 1801,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 842349,
+            "reused_gpu": 432,
+            "reused_host": 0,
+            "reused_total": 432,
+            "generated_hw": 9982,
+            "api_sum_prompt_tokens": 842781,
+            "api_sum_cached_tokens": 432
+          },
+          "vram_pages": {
+            "used_pages_before": 93875,
+            "peak_used_pages": 109225,
+            "used_pages_after": 108008,
+            "delta_peak_pages": 15350,
+            "delta_after_pages": 14133,
+            "peak_active_slots": 8,
+            "peak_cached_pages": 88415,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.832,
+            "delta_peak_kv_gib": 9.954,
+            "after_kv_gib": 70.043,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 80,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.45,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 29607.69,
+              "wall_s": 35.76,
+              "per_stream_decode_tps": 166.44,
+              "prompt_tokens": 102972,
+              "cached_tokens": 54,
+              "gen_tokens": 1024,
+              "cutoff": false,
+              "content_sha256": "a3a7c1919fa55de6b424c1e25e996be6aeb10dbdd947e9047c493777fa473c7a",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 30510.62,
+              "wall_s": 36.178,
+              "per_stream_decode_tps": 187.4,
+              "prompt_tokens": 102458,
+              "cached_tokens": 54,
+              "gen_tokens": 1062,
+              "cutoff": false,
+              "content_sha256": "a8a24f12e6dbdfdf86269d50d4b6b112b04eb5e0b00d66cab68642dd7d52fcaa",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            },
+            {
+              "agent_id": 2,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 32525.97,
+              "wall_s": 37.47,
+              "per_stream_decode_tps": 201.88,
+              "prompt_tokens": 110529,
+              "cached_tokens": 54,
+              "gen_tokens": 998,
+              "cutoff": false,
+              "content_sha256": "b867ca935a14176211280485434e088f1eb5090560049b07b0192eb651dbd9bb",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+              "error": null
+            },
+            {
+              "agent_id": 3,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 33577.36,
+              "wall_s": 39.806,
+              "per_stream_decode_tps": 289.16,
+              "prompt_tokens": 110778,
+              "cached_tokens": 54,
+              "gen_tokens": 1801,
+              "cutoff": false,
+              "content_sha256": "edc4059f07747c4d2493d984afde4131d3ff4d2d661a68a47d5f1b4c0e829b88",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+              "error": null
+            },
+            {
+              "agent_id": 4,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 30852.82,
+              "wall_s": 37.529,
+              "per_stream_decode_tps": 205.79,
+              "prompt_tokens": 103553,
+              "cached_tokens": 54,
+              "gen_tokens": 1374,
+              "cutoff": false,
+              "content_sha256": "12b0d569b55397c921bf7f19767b790dd124ca4ce75f9e9629e4dc9b70542dc3",
+              "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+              "error": null
+            },
+            {
+              "agent_id": 5,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 32229.08,
+              "wall_s": 38.991,
+              "per_stream_decode_tps": 262.95,
+              "prompt_tokens": 104450,
+              "cached_tokens": 54,
+              "gen_tokens": 1778,
+              "cutoff": false,
+              "content_sha256": "59975e161a25cc985fbcfea1a101dfac8f4e354c9beaa9645b5c4d2a347a1b2e",
+              "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            },
+            {
+              "agent_id": 6,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 29231.85,
+              "wall_s": 37.321,
+              "per_stream_decode_tps": 150.95,
+              "prompt_tokens": 101719,
+              "cached_tokens": 54,
+              "gen_tokens": 1221,
+              "cutoff": false,
+              "content_sha256": "f673fe6f6b9e8adb1de71c55039f9beba418fd32a04e4d1422d826224dd4a7d7",
+              "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            },
+            {
+              "agent_id": 7,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 31754.98,
+              "wall_s": 35.821,
+              "per_stream_decode_tps": 178.05,
+              "prompt_tokens": 106322,
+              "cached_tokens": 54,
+              "gen_tokens": 724,
+              "cutoff": false,
+              "content_sha256": "a7d65b7a748a53ea039dcb44cb2ef7a61c748cafe4a559199528e6d872740791",
+              "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            }
+          ]
+        }
+      },
+      "warm_c8": {
+        "wave": "stock_arrival_warm_C8",
+        "concurrency": 8,
+        "n_ok": 8,
+        "n_pass": 8,
+        "n_cutoffs": 0,
+        "wave_wall_s": 7.538,
+        "ttft_ms": {
+          "mean": 201.2,
+          "median": 200.82,
+          "max": 252.2,
+          "min": 130.09
+        },
+        "decode": {
+          "aggregate_decode_tps": 1275.15,
+          "decode_window_s": 7.405,
+          "mean_per_stream_tps": 208.66,
+          "total_gen_tokens": 9443
+        },
+        "gen_telemetry": {
+          "mean_gen": 1180.4,
+          "median_gen": 1161.5,
+          "max_gen": 1806,
+          "cutoffs": 0
+        },
+        "hardware_tokens": {
+          "prefill_recomputed": 0,
+          "reused_gpu": 842781,
+          "reused_host": 0,
+          "reused_total": 842781,
+          "generated_hw": 9443,
+          "api_sum_prompt_tokens": 842781,
+          "api_sum_cached_tokens": 842781
+        },
+        "vram_pages": {
+          "used_pages_before": 108008,
+          "peak_used_pages": 109052,
+          "used_pages_after": 109052,
+          "delta_peak_pages": 1044,
+          "delta_after_pages": 1044,
+          "peak_active_slots": 8,
+          "peak_cached_pages": 87008,
+          "total_pages": 109312,
+          "bytes_per_page": 696320.0,
+          "peak_kv_gib": 70.72,
+          "delta_peak_kv_gib": 0.677,
+          "after_kv_gib": 70.72,
+          "brick_vram_gib_after": 0.0,
+          "n_bricks_after": 0
+        },
+        "gpu0_after": {
+          "temp_c": 81,
+          "mem_used_mib": 97192,
+          "mem_total_mib": 97887,
+          "util_pct": 100
+        },
+        "mem_available_gib_after": 33.41,
+        "agents": [
+          {
+            "agent_id": 0,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 130.09,
+            "wall_s": 5.621,
+            "per_stream_decode_tps": 204.5,
+            "prompt_tokens": 102972,
+            "cached_tokens": 102972,
+            "gen_tokens": 1123,
+            "cutoff": false,
+            "content_sha256": "d36e30db51cc274b6b6fddeb456b3d8bb23669a82c2b959e08cfeb49cc010b2f",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+            "error": null
+          },
+          {
+            "agent_id": 1,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 203.5,
+            "wall_s": 5.457,
+            "per_stream_decode_tps": 197.59,
+            "prompt_tokens": 102458,
+            "cached_tokens": 102458,
+            "gen_tokens": 1038,
+            "cutoff": false,
+            "content_sha256": "c97d39d276197e7e7412d82ff80e016b35aac4364f8f5087eda2efdd39eef1f6",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+            "error": null
+          },
+          {
+            "agent_id": 2,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 187.5,
+            "wall_s": 4.556,
+            "per_stream_decode_tps": 204.43,
+            "prompt_tokens": 110529,
+            "cached_tokens": 110529,
+            "gen_tokens": 893,
+            "cutoff": false,
+            "content_sha256": "760bca55f0afca006a1d5f767f9cfc4a3a298d24adf4535656ca8c6f1e1ef3c5",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+            "error": null
+          },
+          {
+            "agent_id": 3,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 252.2,
+            "wall_s": 6.131,
+            "per_stream_decode_tps": 209.21,
+            "prompt_tokens": 110778,
+            "cached_tokens": 110778,
+            "gen_tokens": 1230,
+            "cutoff": false,
+            "content_sha256": "22f120fe3d3ee4efd3f07e1b68063e874d1acbf897456c110fa53d41e45b4c71",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+            "error": null
+          },
+          {
+            "agent_id": 4,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 198.14,
+            "wall_s": 4.552,
+            "per_stream_decode_tps": 210.63,
+            "prompt_tokens": 103553,
+            "cached_tokens": 103553,
+            "gen_tokens": 917,
+            "cutoff": false,
+            "content_sha256": "1d4220ab2b99bba066c51c3dbbecea683a4110624a53cd28503449faedbeef0a",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+            "error": null
+          },
+          {
+            "agent_id": 5,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 219.87,
+            "wall_s": 6.442,
+            "per_stream_decode_tps": 198.64,
+            "prompt_tokens": 104450,
+            "cached_tokens": 104450,
+            "gen_tokens": 1236,
+            "cutoff": false,
+            "content_sha256": "f431b1d379e27e8bc754ce50a247c5132782da407154e8d54118a60d3572ccb0",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 6,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 244.0,
+            "wall_s": 6.293,
+            "per_stream_decode_tps": 198.37,
+            "prompt_tokens": 101719,
+            "cached_tokens": 101719,
+            "gen_tokens": 1200,
+            "cutoff": false,
+            "content_sha256": "bfe2fd26bb580ddaa39b490dec334859646227d69db24c33fa718dd1f0864a5e",
+            "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 7,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 174.32,
+            "wall_s": 7.519,
+            "per_stream_decode_tps": 245.9,
+            "prompt_tokens": 106322,
+            "cached_tokens": 106322,
+            "gen_tokens": 1806,
+            "cutoff": false,
+            "content_sha256": "84d3a49fe97dcb6f909cc85ce9e77518ab1cf95b0a65efb9611cac3df16e8a5a",
+            "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          }
+        ]
+      },
+      "edit_blast_c8": {
+        "wave": "stock_arrival_edit_F02_C8",
+        "concurrency": 8,
+        "n_ok": 8,
+        "n_pass": 8,
+        "n_cutoffs": 0,
+        "wave_wall_s": 26.566,
+        "ttft_ms": {
+          "mean": 10869.89,
+          "median": 10447.67,
+          "max": 22420.42,
+          "min": 381.02
+        },
+        "decode": {
+          "aggregate_decode_tps": 333.49,
+          "decode_window_s": 26.163,
+          "mean_per_stream_tps": 168.15,
+          "total_gen_tokens": 8725
+        },
+        "gen_telemetry": {
+          "mean_gen": 1090.6,
+          "median_gen": 1044.0,
+          "max_gen": 1495,
+          "cutoffs": 0
+        },
+        "hardware_tokens": {
+          "prefill_recomputed": 426525,
+          "reused_gpu": 416260,
+          "reused_host": 0,
+          "reused_total": 416260,
+          "generated_hw": 8725,
+          "api_sum_prompt_tokens": 842785,
+          "api_sum_cached_tokens": 416260
+        },
+        "vram_pages": {
+          "used_pages_before": 109052,
+          "peak_used_pages": 109271,
+          "used_pages_after": 107646,
+          "delta_peak_pages": 219,
+          "delta_after_pages": 0,
+          "peak_active_slots": 8,
+          "peak_cached_pages": 87233,
+          "total_pages": 109312,
+          "bytes_per_page": 696320.0,
+          "peak_kv_gib": 70.862,
+          "delta_peak_kv_gib": 0.142,
+          "after_kv_gib": 69.808,
+          "brick_vram_gib_after": 0.0,
+          "n_bricks_after": 0
+        },
+        "gpu0_after": {
+          "temp_c": 84,
+          "mem_used_mib": 97192,
+          "mem_total_mib": 97887,
+          "util_pct": 99
+        },
+        "mem_available_gib_after": 33.45,
+        "agents": [
+          {
+            "agent_id": 0,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 20506.01,
+            "wall_s": 24.673,
+            "per_stream_decode_tps": 212.39,
+            "prompt_tokens": 102973,
+            "cached_tokens": 54,
+            "gen_tokens": 885,
+            "cutoff": false,
+            "content_sha256": "1d27e2bc660bbd1d747ba7c6b69ab87f121a17f5c43e4d1ca66941727d192904",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+            "error": null
+          },
+          {
+            "agent_id": 1,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 20571.38,
+            "wall_s": 25.048,
+            "per_stream_decode_tps": 231.67,
+            "prompt_tokens": 102459,
+            "cached_tokens": 54,
+            "gen_tokens": 1037,
+            "cutoff": false,
+            "content_sha256": "7edc6633261dda95c9aeb40368df1c841ba7fca3ba4d80490321e921ac9c4f71",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+            "error": null
+          },
+          {
+            "agent_id": 2,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 21920.44,
+            "wall_s": 26.5,
+            "per_stream_decode_tps": 287.61,
+            "prompt_tokens": 110530,
+            "cached_tokens": 54,
+            "gen_tokens": 1317,
+            "cutoff": false,
+            "content_sha256": "103155552e1591cc30ac1c3f831a207e66d509deaeec13c061885d6fdb03c442",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+            "error": null
+          },
+          {
+            "agent_id": 3,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 22420.42,
+            "wall_s": 26.555,
+            "per_stream_decode_tps": 273.55,
+            "prompt_tokens": 110779,
+            "cached_tokens": 54,
+            "gen_tokens": 1131,
+            "cutoff": false,
+            "content_sha256": "63ca0c3c15d7611b094482988979b9b9337e398db649567a5162153415345e21",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+            "error": null
+          },
+          {
+            "agent_id": 4,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 389.33,
+            "wall_s": 11.066,
+            "per_stream_decode_tps": 87.67,
+            "prompt_tokens": 103553,
+            "cached_tokens": 103553,
+            "gen_tokens": 936,
+            "cutoff": false,
+            "content_sha256": "03d7a68c42b124a4a33bfa94c6c0d065b7f13a2bf36cb99426d67a513406bfd2",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+            "error": null
+          },
+          {
+            "agent_id": 5,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 386.85,
+            "wall_s": 12.198,
+            "per_stream_decode_tps": 88.98,
+            "prompt_tokens": 104450,
+            "cached_tokens": 104450,
+            "gen_tokens": 1051,
+            "cutoff": false,
+            "content_sha256": "bbe3361be273d5eb43646e9bb64a655cee6da1ed425a2e81c229a8510233726b",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 6,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 383.69,
+            "wall_s": 10.268,
+            "per_stream_decode_tps": 88.32,
+            "prompt_tokens": 101719,
+            "cached_tokens": 101719,
+            "gen_tokens": 873,
+            "cutoff": false,
+            "content_sha256": "ebfe9ebd89764b43e23203389a265ba76a5bb7b8add9f616f6ebdaaccfcd633c",
+            "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 7,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 381.02,
+            "wall_s": 20.313,
+            "per_stream_decode_tps": 75.01,
+            "prompt_tokens": 106322,
+            "cached_tokens": 106322,
+            "gen_tokens": 1495,
+            "cutoff": false,
+            "content_sha256": "e7fddca440f4328ee1ec61dbb19a0b92908635fdc243a93d8dc15ac94094e56c",
+            "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          }
+        ]
+      },
+      "unaffected_bit_identical": {
+        "full_sha256_matched_c8": 0,
+        "verify_line_exact_matched_c8": 4,
+        "total": 4,
+        "per_agent_full_sha256": {
+          "4": false,
+          "5": false,
+          "6": false,
+          "7": false
+        },
+        "per_agent_verify_line": {
+          "4": true,
+          "5": true,
+          "6": true,
+          "7": true
+        }
+      }
+    },
+    "stock_steelman": {
+      "scaling_waves": {
+        "C1": {
+          "wave": "stock_steelman_C1",
+          "concurrency": 1,
+          "n_ok": 1,
+          "n_pass": 1,
+          "n_cutoffs": 0,
+          "wave_wall_s": 6.129,
+          "ttft_ms": {
+            "mean": 3929.53,
+            "median": 3929.53,
+            "max": 3929.53,
+            "min": 3929.53
+          },
+          "decode": {
+            "aggregate_decode_tps": 353.2,
+            "decode_window_s": 2.197,
+            "mean_per_stream_tps": 353.2,
+            "total_gen_tokens": 776
+          },
+          "gen_telemetry": {
+            "mean_gen": 776,
+            "median_gen": 776,
+            "max_gen": 776,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 102919,
+            "reused_gpu": 54,
+            "reused_host": 0,
+            "reused_total": 54,
+            "generated_hw": 776,
+            "api_sum_prompt_tokens": 102973,
+            "api_sum_cached_tokens": 54
+          },
+          "vram_pages": {
+            "used_pages_before": 107646,
+            "peak_used_pages": 109256,
+            "used_pages_after": 107652,
+            "delta_peak_pages": 1610,
+            "delta_after_pages": 6,
+            "peak_active_slots": 1,
+            "peak_cached_pages": 85630,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.852,
+            "delta_peak_kv_gib": 1.044,
+            "after_kv_gib": 69.812,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 84,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.52,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 3929.53,
+              "wall_s": 6.127,
+              "per_stream_decode_tps": 353.2,
+              "prompt_tokens": 102973,
+              "cached_tokens": 54,
+              "gen_tokens": 776,
+              "cutoff": false,
+              "content_sha256": "9347e6263575544d808b4f78a972813d24929e833a53607d1cc57d5b8b6ebc9b",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            }
+          ]
+        },
+        "C2": {
+          "wave": "stock_steelman_C2",
+          "concurrency": 2,
+          "n_ok": 2,
+          "n_pass": 2,
+          "n_cutoffs": 0,
+          "wave_wall_s": 11.344,
+          "ttft_ms": {
+            "mean": 7965.92,
+            "median": 7965.92,
+            "max": 8095.69,
+            "min": 7836.15
+          },
+          "decode": {
+            "aggregate_decode_tps": 559.87,
+            "decode_window_s": 3.506,
+            "mean_per_stream_tps": 340.2,
+            "total_gen_tokens": 1963
+          },
+          "gen_telemetry": {
+            "mean_gen": 981.5,
+            "median_gen": 981.5,
+            "max_gen": 1097,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 205324,
+            "reused_gpu": 108,
+            "reused_host": 0,
+            "reused_total": 108,
+            "generated_hw": 1963,
+            "api_sum_prompt_tokens": 205432,
+            "api_sum_cached_tokens": 108
+          },
+          "vram_pages": {
+            "used_pages_before": 107652,
+            "peak_used_pages": 109262,
+            "used_pages_after": 107923,
+            "delta_peak_pages": 1610,
+            "delta_after_pages": 271,
+            "peak_active_slots": 2,
+            "peak_cached_pages": 86979,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.856,
+            "delta_peak_kv_gib": 1.044,
+            "after_kv_gib": 69.988,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 85,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.35,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 7836.15,
+              "wall_s": 10.366,
+              "per_stream_decode_tps": 342.34,
+              "prompt_tokens": 102973,
+              "cached_tokens": 54,
+              "gen_tokens": 866,
+              "cutoff": false,
+              "content_sha256": "b44bbc3aca5fb083e08f3bebd80d961542f4e3942d741710ad55bed3c317a626",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 8095.69,
+              "wall_s": 11.341,
+              "per_stream_decode_tps": 338.06,
+              "prompt_tokens": 102459,
+              "cached_tokens": 54,
+              "gen_tokens": 1097,
+              "cutoff": false,
+              "content_sha256": "5ba25501e82e358312f9be1cbe8efece4683ab3850472439d70fb8e2197381e9",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            }
+          ]
+        },
+        "C4": {
+          "wave": "stock_steelman_C4",
+          "concurrency": 4,
+          "n_ok": 4,
+          "n_pass": 4,
+          "n_cutoffs": 0,
+          "wave_wall_s": 21.169,
+          "ttft_ms": {
+            "mean": 16450.04,
+            "median": 16526.01,
+            "max": 17549.65,
+            "min": 15198.47
+          },
+          "decode": {
+            "aggregate_decode_tps": 627.67,
+            "decode_window_s": 5.968,
+            "mean_per_stream_tps": 240.24,
+            "total_gen_tokens": 3746
+          },
+          "gen_telemetry": {
+            "mean_gen": 936.5,
+            "median_gen": 920.0,
+            "max_gen": 1043,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 426525,
+            "reused_gpu": 216,
+            "reused_host": 0,
+            "reused_total": 216,
+            "generated_hw": 3746,
+            "api_sum_prompt_tokens": 426741,
+            "api_sum_cached_tokens": 216
+          },
+          "vram_pages": {
+            "used_pages_before": 107923,
+            "peak_used_pages": 109246,
+            "used_pages_after": 108379,
+            "delta_peak_pages": 1323,
+            "delta_after_pages": 456,
+            "peak_active_slots": 4,
+            "peak_cached_pages": 86995,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.846,
+            "delta_peak_kv_gib": 0.858,
+            "after_kv_gib": 70.284,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 86,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.2,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 15198.47,
+              "wall_s": 19.749,
+              "per_stream_decode_tps": 204.82,
+              "prompt_tokens": 102973,
+              "cached_tokens": 54,
+              "gen_tokens": 932,
+              "cutoff": false,
+              "content_sha256": "e17bac77379daea5e592d82e4ad902402f52414fda8c66741ef8082d7a32e5c6",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 15883.27,
+              "wall_s": 20.156,
+              "per_stream_decode_tps": 212.5,
+              "prompt_tokens": 102459,
+              "cached_tokens": 54,
+              "gen_tokens": 908,
+              "cutoff": false,
+              "content_sha256": "3a776aef0ed6ced9ed6d09c4a42846a40e4dd5a6dd312d5a857c801b0dce0688",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            },
+            {
+              "agent_id": 2,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 17168.76,
+              "wall_s": 20.557,
+              "per_stream_decode_tps": 254.7,
+              "prompt_tokens": 110530,
+              "cached_tokens": 54,
+              "gen_tokens": 863,
+              "cutoff": false,
+              "content_sha256": "d7537633f06e2a59a181420d66eba9e22af108b3ecd3a8d05d1740a1d2203600",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+              "error": null
+            },
+            {
+              "agent_id": 3,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 17549.65,
+              "wall_s": 21.159,
+              "per_stream_decode_tps": 288.95,
+              "prompt_tokens": 110779,
+              "cached_tokens": 54,
+              "gen_tokens": 1043,
+              "cutoff": false,
+              "content_sha256": "402e6888e73f789160d49c1656658ef541759f6dd27a9e33620bb16592f52439",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+              "error": null
+            }
+          ]
+        },
+        "C8": {
+          "wave": "stock_steelman_C8",
+          "concurrency": 8,
+          "n_ok": 8,
+          "n_pass": 8,
+          "n_cutoffs": 0,
+          "wave_wall_s": 39.103,
+          "ttft_ms": {
+            "mean": 32844.53,
+            "median": 32489.58,
+            "max": 34748.97,
+            "min": 31193.05
+          },
+          "decode": {
+            "aggregate_decode_tps": 953.55,
+            "decode_window_s": 7.906,
+            "mean_per_stream_tps": 191.75,
+            "total_gen_tokens": 7539
+          },
+          "gen_telemetry": {
+            "mean_gen": 942.4,
+            "median_gen": 1020.0,
+            "max_gen": 1146,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 842357,
+            "reused_gpu": 432,
+            "reused_host": 0,
+            "reused_total": 432,
+            "generated_hw": 7539,
+            "api_sum_prompt_tokens": 842789,
+            "api_sum_cached_tokens": 432
+          },
+          "vram_pages": {
+            "used_pages_before": 108379,
+            "peak_used_pages": 109274,
+            "used_pages_after": 107857,
+            "delta_peak_pages": 895,
+            "delta_after_pages": 0,
+            "peak_active_slots": 8,
+            "peak_cached_pages": 88518,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.864,
+            "delta_peak_kv_gib": 0.58,
+            "after_kv_gib": 69.945,
+            "brick_vram_gib_after": 0.0,
+            "n_bricks_after": 0
+          },
+          "gpu0_after": {
+            "temp_c": 87,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.47,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 31193.05,
+              "wall_s": 36.544,
+              "per_stream_decode_tps": 171.55,
+              "prompt_tokens": 102973,
+              "cached_tokens": 54,
+              "gen_tokens": 918,
+              "cutoff": false,
+              "content_sha256": "1ef1ad979a0b7f35991753fcfb0ec5ebea3d4c1f2b8b5212a3ed6e38187681f9",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 31768.45,
+              "wall_s": 37.798,
+              "per_stream_decode_tps": 190.06,
+              "prompt_tokens": 102459,
+              "cached_tokens": 54,
+              "gen_tokens": 1146,
+              "cutoff": false,
+              "content_sha256": "4ab044b57006869f0e128e1ac1b3535371442adc502c52162613915544d7d14c",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            },
+            {
+              "agent_id": 2,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 34442.86,
+              "wall_s": 37.333,
+              "per_stream_decode_tps": 174.04,
+              "prompt_tokens": 110530,
+              "cached_tokens": 54,
+              "gen_tokens": 503,
+              "cutoff": false,
+              "content_sha256": "0aafb7776846d211b37ec9572a3c076931ac0246cd6ab15d0111d36914de603e",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+              "error": null
+            },
+            {
+              "agent_id": 3,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 34748.97,
+              "wall_s": 39.091,
+              "per_stream_decode_tps": 240.45,
+              "prompt_tokens": 110779,
+              "cached_tokens": 54,
+              "gen_tokens": 1044,
+              "cutoff": false,
+              "content_sha256": "3fd6ab2fde3038a42de588d0e0ba05f38528734506867cbc71963234431b616a",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+              "error": null
+            },
+            {
+              "agent_id": 4,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 32172.06,
+              "wall_s": 37.75,
+              "per_stream_decode_tps": 191.47,
+              "prompt_tokens": 103554,
+              "cached_tokens": 54,
+              "gen_tokens": 1068,
+              "cutoff": false,
+              "content_sha256": "eca3da53ceb54a808d687fdbfd705aed31ec65ea335c1faf85a6f42f2ab47765",
+              "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+              "error": null
+            },
+            {
+              "agent_id": 5,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 32807.1,
+              "wall_s": 37.287,
+              "per_stream_decode_tps": 182.83,
+              "prompt_tokens": 104451,
+              "cached_tokens": 54,
+              "gen_tokens": 819,
+              "cutoff": false,
+              "content_sha256": "372396b01c884795938b1909ecfd21170bc7ce2a9e83219eee225bbf4698d34d",
+              "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            },
+            {
+              "agent_id": 6,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 31864.47,
+              "wall_s": 37.943,
+              "per_stream_decode_tps": 163.87,
+              "prompt_tokens": 101720,
+              "cached_tokens": 54,
+              "gen_tokens": 996,
+              "cutoff": false,
+              "content_sha256": "1fd5846ec9343e0583d48a7ee80682cff867bf540ec84760c4f03a5fa663cea2",
+              "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            },
+            {
+              "agent_id": 7,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 33759.24,
+              "wall_s": 38.515,
+              "per_stream_decode_tps": 219.73,
+              "prompt_tokens": 106323,
+              "cached_tokens": 54,
+              "gen_tokens": 1045,
+              "cutoff": false,
+              "content_sha256": "0949ec693708c12e50586544e0dc521d49a22a2ef193c27c7357deaef944e724",
+              "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            }
+          ]
+        }
+      },
+      "warm_c8": {
+        "wave": "stock_steelman_warm_C8",
+        "concurrency": 8,
+        "n_ok": 8,
+        "n_pass": 8,
+        "n_cutoffs": 0,
+        "wave_wall_s": 6.041,
+        "ttft_ms": {
+          "mean": 193.9,
+          "median": 205.81,
+          "max": 235.22,
+          "min": 133.22
+        },
+        "decode": {
+          "aggregate_decode_tps": 1333.04,
+          "decode_window_s": 5.901,
+          "mean_per_stream_tps": 205.1,
+          "total_gen_tokens": 7866
+        },
+        "gen_telemetry": {
+          "mean_gen": 983.2,
+          "median_gen": 912.0,
+          "max_gen": 1553,
+          "cutoffs": 0
+        },
+        "hardware_tokens": {
+          "prefill_recomputed": 0,
+          "reused_gpu": 842789,
+          "reused_host": 0,
+          "reused_total": 842789,
+          "generated_hw": 7866,
+          "api_sum_prompt_tokens": 842789,
+          "api_sum_cached_tokens": 842789
+        },
+        "vram_pages": {
+          "used_pages_before": 107857,
+          "peak_used_pages": 108875,
+          "used_pages_after": 108875,
+          "delta_peak_pages": 1018,
+          "delta_after_pages": 1018,
+          "peak_active_slots": 8,
+          "peak_cached_pages": 87090,
+          "total_pages": 109312,
+          "bytes_per_page": 696320.0,
+          "peak_kv_gib": 70.605,
+          "delta_peak_kv_gib": 0.66,
+          "after_kv_gib": 70.605,
+          "brick_vram_gib_after": 0.0,
+          "n_bricks_after": 0
+        },
+        "gpu0_after": {
+          "temp_c": 88,
+          "mem_used_mib": 97192,
+          "mem_total_mib": 97887,
+          "util_pct": 100
+        },
+        "mem_available_gib_after": 33.13,
+        "agents": [
+          {
+            "agent_id": 0,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 213.39,
+            "wall_s": 4.803,
+            "per_stream_decode_tps": 205.45,
+            "prompt_tokens": 102973,
+            "cached_tokens": 102973,
+            "gen_tokens": 943,
+            "cutoff": false,
+            "content_sha256": "44d89e5a467abaf3414fd3c5265bbcefcb96778d97f84a952b26cc06a7e80a5e",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+            "error": null
+          },
+          {
+            "agent_id": 1,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 169.61,
+            "wall_s": 5.008,
+            "per_stream_decode_tps": 189.51,
+            "prompt_tokens": 102459,
+            "cached_tokens": 102459,
+            "gen_tokens": 917,
+            "cutoff": false,
+            "content_sha256": "9eeb7167bc998acb214c0c2dfa20c0b3f40af27603eec373901f591039821533",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+            "error": null
+          },
+          {
+            "agent_id": 2,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 133.22,
+            "wall_s": 4.8,
+            "per_stream_decode_tps": 182.57,
+            "prompt_tokens": 110530,
+            "cached_tokens": 110530,
+            "gen_tokens": 852,
+            "cutoff": false,
+            "content_sha256": "58ba9cb55839eafe2846991e4d8391f731292a4ed52fb1c26245a6cafaf13456",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+            "error": null
+          },
+          {
+            "agent_id": 3,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 235.22,
+            "wall_s": 6.032,
+            "per_stream_decode_tps": 267.9,
+            "prompt_tokens": 110779,
+            "cached_tokens": 110779,
+            "gen_tokens": 1553,
+            "cutoff": false,
+            "content_sha256": "7f7484c2e42f1ae2d262e4155681721f020cf2fd579a9cf0b89730eaa52e2063",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+            "error": null
+          },
+          {
+            "agent_id": 4,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 206.45,
+            "wall_s": 5.16,
+            "per_stream_decode_tps": 218.85,
+            "prompt_tokens": 103554,
+            "cached_tokens": 103554,
+            "gen_tokens": 1084,
+            "cutoff": false,
+            "content_sha256": "dbc7886f575c88879148b8124d37e6d2895456e0a4cec565b2c0d324e625060a",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+            "error": null
+          },
+          {
+            "agent_id": 5,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 205.18,
+            "wall_s": 4.014,
+            "per_stream_decode_tps": 198.47,
+            "prompt_tokens": 104451,
+            "cached_tokens": 104451,
+            "gen_tokens": 756,
+            "cutoff": false,
+            "content_sha256": "f74da7185cf26249386d61a941e10260ac089b991b0e90e9864f3f81f1341a1f",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 6,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 160.91,
+            "wall_s": 4.792,
+            "per_stream_decode_tps": 195.84,
+            "prompt_tokens": 101720,
+            "cached_tokens": 101720,
+            "gen_tokens": 907,
+            "cutoff": false,
+            "content_sha256": "59a5754a582edb47ca4cde254412d5ccb03915a3e96e0f8cb4cef3d68b0c089a",
+            "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 7,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 227.18,
+            "wall_s": 4.915,
+            "per_stream_decode_tps": 182.19,
+            "prompt_tokens": 106323,
+            "cached_tokens": 106323,
+            "gen_tokens": 854,
+            "cutoff": false,
+            "content_sha256": "bfabdb731aeccd53a5056109d5ebe166489a6640a7aed9e0076e4d0fe92ae314",
+            "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          }
+        ]
+      },
+      "edit_blast_c8": {
+        "wave": "stock_steelman_edit_F02_C8",
+        "concurrency": 8,
+        "n_ok": 8,
+        "n_pass": 8,
+        "n_cutoffs": 0,
+        "wave_wall_s": 27.617,
+        "ttft_ms": {
+          "mean": 11407.95,
+          "median": 10905.04,
+          "max": 23459.81,
+          "min": 392.83
+        },
+        "decode": {
+          "aggregate_decode_tps": 345.22,
+          "decode_window_s": 27.206,
+          "mean_per_stream_tps": 169.62,
+          "total_gen_tokens": 9392
+        },
+        "gen_telemetry": {
+          "mean_gen": 1174,
+          "median_gen": 1097.0,
+          "max_gen": 1909,
+          "cutoffs": 0
+        },
+        "hardware_tokens": {
+          "prefill_recomputed": 426529,
+          "reused_gpu": 416264,
+          "reused_host": 0,
+          "reused_total": 416264,
+          "generated_hw": 9392,
+          "api_sum_prompt_tokens": 842793,
+          "api_sum_cached_tokens": 416264
+        },
+        "vram_pages": {
+          "used_pages_before": 108875,
+          "peak_used_pages": 109312,
+          "used_pages_after": 107503,
+          "delta_peak_pages": 437,
+          "delta_after_pages": 0,
+          "peak_active_slots": 8,
+          "peak_cached_pages": 87115,
+          "total_pages": 109312,
+          "bytes_per_page": 696320.0,
+          "peak_kv_gib": 70.889,
+          "delta_peak_kv_gib": 0.283,
+          "after_kv_gib": 69.716,
+          "brick_vram_gib_after": 0.0,
+          "n_bricks_after": 0
+        },
+        "gpu0_after": {
+          "temp_c": 88,
+          "mem_used_mib": 97192,
+          "mem_total_mib": 97887,
+          "util_pct": 99
+        },
+        "mem_available_gib_after": 33.06,
+        "agents": [
+          {
+            "agent_id": 0,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 21897.72,
+            "wall_s": 25.698,
+            "per_stream_decode_tps": 213.41,
+            "prompt_tokens": 102974,
+            "cached_tokens": 54,
+            "gen_tokens": 811,
+            "cutoff": false,
+            "content_sha256": "0fc061740b21731e529cf09d23255f3ab962884cbc237e415d7e4ac721571599",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+            "error": null
+          },
+          {
+            "agent_id": 1,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 21410.19,
+            "wall_s": 26.176,
+            "per_stream_decode_tps": 206.48,
+            "prompt_tokens": 102460,
+            "cached_tokens": 54,
+            "gen_tokens": 984,
+            "cutoff": false,
+            "content_sha256": "642c9ca7914d7ba40ecc6d4f99fc0670014844cf881a372a95aaa929f17f1f97",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+            "error": null
+          },
+          {
+            "agent_id": 2,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 22911.34,
+            "wall_s": 26.63,
+            "per_stream_decode_tps": 275.4,
+            "prompt_tokens": 110531,
+            "cached_tokens": 54,
+            "gen_tokens": 1024,
+            "cutoff": false,
+            "content_sha256": "deef58348393bfd2fab338bc16ae44da6f4079c11cc48bcc1b708df623cd91ec",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+            "error": null
+          },
+          {
+            "agent_id": 3,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 23459.81,
+            "wall_s": 27.607,
+            "per_stream_decode_tps": 294.4,
+            "prompt_tokens": 110780,
+            "cached_tokens": 54,
+            "gen_tokens": 1221,
+            "cutoff": false,
+            "content_sha256": "84d5eb515384ddffde916a0334b155ec67c07762b5e586edd1f2b29232c15fff",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+            "error": null
+          },
+          {
+            "agent_id": 4,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 399.89,
+            "wall_s": 21.217,
+            "per_stream_decode_tps": 91.71,
+            "prompt_tokens": 103554,
+            "cached_tokens": 103554,
+            "gen_tokens": 1909,
+            "cutoff": false,
+            "content_sha256": "28d23fb382b64bac3765b5a76c59ddaa90dfa9edcde93035853466bf050dbedb",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+            "error": null
+          },
+          {
+            "agent_id": 5,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 396.94,
+            "wall_s": 15.856,
+            "per_stream_decode_tps": 92.37,
+            "prompt_tokens": 104451,
+            "cached_tokens": 104451,
+            "gen_tokens": 1428,
+            "cutoff": false,
+            "content_sha256": "bc3d04b7e3fedd2efb814681b6caac6018a0ddd6d03bfa221e6002e1225ce373",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 6,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 394.9,
+            "wall_s": 13.87,
+            "per_stream_decode_tps": 86.82,
+            "prompt_tokens": 101720,
+            "cached_tokens": 101720,
+            "gen_tokens": 1170,
+            "cutoff": false,
+            "content_sha256": "ad1965cab534d67239e158a7c084a6e9b1832399bc89f640ec33ca7665f51fa8",
+            "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 7,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 392.83,
+            "wall_s": 9.159,
+            "per_stream_decode_tps": 96.4,
+            "prompt_tokens": 106323,
+            "cached_tokens": 106323,
+            "gen_tokens": 845,
+            "cutoff": false,
+            "content_sha256": "ef2a896bf06f396631df41bf6c7d8ab61768ee6723937c10858ac4035fb32409",
+            "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          }
+        ]
+      },
+      "unaffected_bit_identical": {
+        "full_sha256_matched_c8": 0,
+        "verify_line_exact_matched_c8": 4,
+        "total": 4,
+        "per_agent_full_sha256": {
+          "4": false,
+          "5": false,
+          "6": false,
+          "7": false
+        },
+        "per_agent_verify_line": {
+          "4": true,
+          "5": true,
+          "6": true,
+          "7": true
+        }
+      }
+    },
+    "kvlink": {
+      "pool_compile": {
+        "n_bricks": 25,
+        "exact_pool_tokens": 317632,
+        "per_file_tokens": {
+          "0": 12480,
+          "1": 11520,
+          "2": 14400,
+          "3": 11968,
+          "4": 11968,
+          "5": 12928,
+          "6": 14272,
+          "7": 11712,
+          "8": 11392,
+          "9": 10752,
+          "10": 13824,
+          "11": 14464,
+          "12": 14976,
+          "13": 14464,
+          "14": 15424,
+          "15": 13824,
+          "16": 16000,
+          "17": 13312,
+          "18": 15168,
+          "19": 13504,
+          "20": 12096,
+          "21": 11648,
+          "22": 12288,
+          "23": 11584
+        },
+        "agent_subset_tokens": {
+          "A0": 102912,
+          "A1": 102464,
+          "A2": 110592,
+          "A3": 110720,
+          "A4": 103616,
+          "A5": 104448,
+          "A6": 101760,
+          "A7": 106368
+        },
+        "compile_wall_s": 12.561,
+        "compile_hw_prefill_tokens": 317603,
+        "pool_vram_gib": 4.943
+      },
+      "scaling_waves": {
+        "C1": {
+          "wave": "kvlink_C1",
+          "concurrency": 1,
+          "n_ok": 1,
+          "n_pass": 1,
+          "n_cutoffs": 0,
+          "wave_wall_s": 4.206,
+          "ttft_ms": {
+            "mean": 33.48,
+            "median": 33.48,
+            "max": 33.48,
+            "min": 33.48
+          },
+          "decode": {
+            "aggregate_decode_tps": 368.43,
+            "decode_window_s": 4.172,
+            "mean_per_stream_tps": 368.43,
+            "total_gen_tokens": 1537
+          },
+          "gen_telemetry": {
+            "mean_gen": 1537,
+            "median_gen": 1537,
+            "max_gen": 1537,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 257,
+            "reused_gpu": 102912,
+            "reused_host": 0,
+            "reused_total": 102912,
+            "generated_hw": 1537,
+            "api_sum_prompt_tokens": 257,
+            "api_sum_cached_tokens": 102912
+          },
+          "vram_pages": {
+            "used_pages_before": 108085,
+            "peak_used_pages": 109307,
+            "used_pages_after": 109278,
+            "delta_peak_pages": 1222,
+            "delta_after_pages": 1193,
+            "peak_active_slots": 1,
+            "peak_cached_pages": 83550,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.885,
+            "delta_peak_kv_gib": 0.792,
+            "after_kv_gib": 70.867,
+            "brick_vram_gib_after": 4.943,
+            "n_bricks_after": 25
+          },
+          "gpu0_after": {
+            "temp_c": 88,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.59,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 33.48,
+              "wall_s": 4.205,
+              "per_stream_decode_tps": 368.43,
+              "prompt_tokens": 257,
+              "cached_tokens": 102912,
+              "gen_tokens": 1537,
+              "cutoff": false,
+              "content_sha256": "faf48797ff5c77247e9a375b0d3b731911b62ea92470470fc7f112d4bee7c02d",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            }
+          ]
+        },
+        "C2": {
+          "wave": "kvlink_C2",
+          "concurrency": 2,
+          "n_ok": 2,
+          "n_pass": 2,
+          "n_cutoffs": 0,
+          "wave_wall_s": 3.46,
+          "ttft_ms": {
+            "mean": 55.76,
+            "median": 55.76,
+            "max": 67.72,
+            "min": 43.8
+          },
+          "decode": {
+            "aggregate_decode_tps": 499.6,
+            "decode_window_s": 3.415,
+            "mean_per_stream_tps": 270.25,
+            "total_gen_tokens": 1706
+          },
+          "gen_telemetry": {
+            "mean_gen": 853,
+            "median_gen": 853.0,
+            "max_gen": 929,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 526,
+            "reused_gpu": 205376,
+            "reused_host": 0,
+            "reused_total": 205376,
+            "generated_hw": 1706,
+            "api_sum_prompt_tokens": 526,
+            "api_sum_cached_tokens": 205376
+          },
+          "vram_pages": {
+            "used_pages_before": 107606,
+            "peak_used_pages": 108885,
+            "used_pages_after": 107178,
+            "delta_peak_pages": 1279,
+            "delta_after_pages": 0,
+            "peak_active_slots": 2,
+            "peak_cached_pages": 83506,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.612,
+            "delta_peak_kv_gib": 0.829,
+            "after_kv_gib": 69.505,
+            "brick_vram_gib_after": 4.943,
+            "n_bricks_after": 25
+          },
+          "gpu0_after": {
+            "temp_c": 88,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.36,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 67.72,
+              "wall_s": 2.962,
+              "per_stream_decode_tps": 268.43,
+              "prompt_tokens": 257,
+              "cached_tokens": 102912,
+              "gen_tokens": 777,
+              "cutoff": false,
+              "content_sha256": "0ff2704bd14ea2d80d5d4562bd43bebb98e5a1842eaf4b5bc70187ecc5b34803",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 43.8,
+              "wall_s": 3.459,
+              "per_stream_decode_tps": 272.06,
+              "prompt_tokens": 269,
+              "cached_tokens": 102464,
+              "gen_tokens": 929,
+              "cutoff": false,
+              "content_sha256": "ef6cd097c10ee636982fcfaf8c6804990bd493dd7d54068d44789153b4477eec",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            }
+          ]
+        },
+        "C4": {
+          "wave": "kvlink_C4",
+          "concurrency": 4,
+          "n_ok": 4,
+          "n_pass": 4,
+          "n_cutoffs": 0,
+          "wave_wall_s": 5.669,
+          "ttft_ms": {
+            "mean": 90.55,
+            "median": 90.72,
+            "max": 126.4,
+            "min": 54.34
+          },
+          "decode": {
+            "aggregate_decode_tps": 835.8,
+            "decode_window_s": 5.611,
+            "mean_per_stream_tps": 227.26,
+            "total_gen_tokens": 4690
+          },
+          "gen_telemetry": {
+            "mean_gen": 1172.5,
+            "median_gen": 1175.5,
+            "max_gen": 1217,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 1047,
+            "reused_gpu": 426688,
+            "reused_host": 0,
+            "reused_total": 426688,
+            "generated_hw": 4690,
+            "api_sum_prompt_tokens": 1047,
+            "api_sum_cached_tokens": 426688
+          },
+          "vram_pages": {
+            "used_pages_before": 105449,
+            "peak_used_pages": 108835,
+            "used_pages_after": 101761,
+            "delta_peak_pages": 3386,
+            "delta_after_pages": 0,
+            "peak_active_slots": 4,
+            "peak_cached_pages": 83660,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.579,
+            "delta_peak_kv_gib": 2.196,
+            "after_kv_gib": 65.992,
+            "brick_vram_gib_after": 4.943,
+            "n_bricks_after": 25
+          },
+          "gpu0_after": {
+            "temp_c": 88,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.48,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 103.28,
+              "wall_s": 5.629,
+              "per_stream_decode_tps": 213.92,
+              "prompt_tokens": 257,
+              "cached_tokens": 102912,
+              "gen_tokens": 1182,
+              "cutoff": false,
+              "content_sha256": "fc93caf3b24d2d82ff4a930c8d93e81d9ba10b4799941af7fdc2bdd8e1014072",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 126.4,
+              "wall_s": 5.04,
+              "per_stream_decode_tps": 237.91,
+              "prompt_tokens": 269,
+              "cached_tokens": 102464,
+              "gen_tokens": 1169,
+              "cutoff": false,
+              "content_sha256": "7a52cbb2e83b184087f5d962dd32bc3edb9386162e5fe8b27cba8c13fad9e94e",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            },
+            {
+              "agent_id": 2,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 78.17,
+              "wall_s": 4.747,
+              "per_stream_decode_tps": 240.32,
+              "prompt_tokens": 262,
+              "cached_tokens": 110592,
+              "gen_tokens": 1122,
+              "cutoff": false,
+              "content_sha256": "9faceaf769328be919c023ded02c04887ea0395673ba298f1910edfba2d62e61",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+              "error": null
+            },
+            {
+              "agent_id": 3,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 54.34,
+              "wall_s": 5.666,
+              "per_stream_decode_tps": 216.88,
+              "prompt_tokens": 259,
+              "cached_tokens": 110720,
+              "gen_tokens": 1217,
+              "cutoff": false,
+              "content_sha256": "99dfc0175cf8016fa37df77d9ae87a418ac8aff34dbb38f782759332bc335394",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+              "error": null
+            }
+          ]
+        },
+        "C8": {
+          "wave": "kvlink_C8",
+          "concurrency": 8,
+          "n_ok": 8,
+          "n_pass": 7,
+          "n_cutoffs": 0,
+          "wave_wall_s": 10.754,
+          "ttft_ms": {
+            "mean": 311.67,
+            "median": 182.22,
+            "max": 849.71,
+            "min": 72.03
+          },
+          "decode": {
+            "aggregate_decode_tps": 914.38,
+            "decode_window_s": 10.677,
+            "mean_per_stream_tps": 178.76,
+            "total_gen_tokens": 9763
+          },
+          "gen_telemetry": {
+            "mean_gen": 1220.4,
+            "median_gen": 1009.0,
+            "max_gen": 2348,
+            "cutoffs": 0
+          },
+          "hardware_tokens": {
+            "prefill_recomputed": 2031,
+            "reused_gpu": 842880,
+            "reused_host": 0,
+            "reused_total": 842880,
+            "generated_hw": 9763,
+            "api_sum_prompt_tokens": 2031,
+            "api_sum_cached_tokens": 842880
+          },
+          "vram_pages": {
+            "used_pages_before": 101761,
+            "peak_used_pages": 108156,
+            "used_pages_after": 95795,
+            "delta_peak_pages": 6395,
+            "delta_after_pages": 0,
+            "peak_active_slots": 8,
+            "peak_cached_pages": 83461,
+            "total_pages": 109312,
+            "bytes_per_page": 696320.0,
+            "peak_kv_gib": 70.139,
+            "delta_peak_kv_gib": 4.147,
+            "after_kv_gib": 62.123,
+            "brick_vram_gib_after": 4.943,
+            "n_bricks_after": 25
+          },
+          "gpu0_after": {
+            "temp_c": 87,
+            "mem_used_mib": 97192,
+            "mem_total_mib": 97887,
+            "util_pct": 100
+          },
+          "mem_available_gib_after": 33.25,
+          "agents": [
+            {
+              "agent_id": 0,
+              "pass": false,
+              "primary_ok": true,
+              "downstream_ok": false,
+              "old_val_leaked": false,
+              "ttft_ms": 849.71,
+              "wall_s": 6.803,
+              "per_stream_decode_tps": 174.01,
+              "prompt_tokens": 257,
+              "cached_tokens": 102912,
+              "gen_tokens": 1036,
+              "cutoff": false,
+              "content_sha256": "e95724a60e755c0715ff3d7053c337f37b062e72fbca462c60cd72103926fcdb",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10548",
+              "error": null
+            },
+            {
+              "agent_id": 1,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 230.38,
+              "wall_s": 5.381,
+              "per_stream_decode_tps": 159.8,
+              "prompt_tokens": 269,
+              "cached_tokens": 102464,
+              "gen_tokens": 823,
+              "cutoff": false,
+              "content_sha256": "5e9c6973b26e160884dcfe5768758c6e41c54f9b34701b6b63f2437f08972d5a",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+              "error": null
+            },
+            {
+              "agent_id": 2,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 404.24,
+              "wall_s": 5.38,
+              "per_stream_decode_tps": 176.26,
+              "prompt_tokens": 262,
+              "cached_tokens": 110592,
+              "gen_tokens": 877,
+              "cutoff": false,
+              "content_sha256": "fe3fed54de39f0af94c837f548575308cd4252c1e9ff9d34383347463a498d49",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+              "error": null
+            },
+            {
+              "agent_id": 3,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 597.17,
+              "wall_s": 9.153,
+              "per_stream_decode_tps": 199.64,
+              "prompt_tokens": 259,
+              "cached_tokens": 110720,
+              "gen_tokens": 1708,
+              "cutoff": false,
+              "content_sha256": "4b8bec27179813ca3d17a71690ba4880d44dff3cbb74b59a3ad60b10221084ea",
+              "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+              "error": null
+            },
+            {
+              "agent_id": 4,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 93.6,
+              "wall_s": 5.893,
+              "per_stream_decode_tps": 169.34,
+              "prompt_tokens": 238,
+              "cached_tokens": 103616,
+              "gen_tokens": 982,
+              "cutoff": false,
+              "content_sha256": "2070f882365a39d33b319300c0fd5014e5c167fd90a7433dffb52eac5b01ba7c",
+              "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+              "error": null
+            },
+            {
+              "agent_id": 5,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 134.05,
+              "wall_s": 10.75,
+              "per_stream_decode_tps": 221.18,
+              "prompt_tokens": 252,
+              "cached_tokens": 104448,
+              "gen_tokens": 2348,
+              "cutoff": false,
+              "content_sha256": "c62022e1b2e7b401207f10c54390c4d982943f49dc34d1ded24360179fc5573d",
+              "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            },
+            {
+              "agent_id": 6,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 72.03,
+              "wall_s": 4.057,
+              "per_stream_decode_tps": 151.33,
+              "prompt_tokens": 250,
+              "cached_tokens": 101760,
+              "gen_tokens": 603,
+              "cutoff": false,
+              "content_sha256": "02008187c938c4285e265b42e12f1ac002dc70f81ddcd3686dc61a8e47a45051",
+              "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            },
+            {
+              "agent_id": 7,
+              "pass": true,
+              "primary_ok": true,
+              "downstream_ok": true,
+              "old_val_leaked": false,
+              "ttft_ms": 112.17,
+              "wall_s": 7.877,
+              "per_stream_decode_tps": 178.5,
+              "prompt_tokens": 244,
+              "cached_tokens": 106368,
+              "gen_tokens": 1386,
+              "cutoff": false,
+              "content_sha256": "53df2ef86ea50e3a3264867b51700e948551e3bfca6dc1493c745cb51fa2fa98",
+              "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+              "error": null
+            }
+          ]
+        }
+      },
+      "warm_c8": {
+        "wave": "kvlink_warm_C8",
+        "concurrency": 8,
+        "n_ok": 8,
+        "n_pass": 8,
+        "n_cutoffs": 0,
+        "wave_wall_s": 6.824,
+        "ttft_ms": {
+          "mean": 347.67,
+          "median": 198.71,
+          "max": 947.25,
+          "min": 83.04
+        },
+        "decode": {
+          "aggregate_decode_tps": 1071.02,
+          "decode_window_s": 6.736,
+          "mean_per_stream_tps": 171.39,
+          "total_gen_tokens": 7214
+        },
+        "gen_telemetry": {
+          "mean_gen": 901.8,
+          "median_gen": 884.5,
+          "max_gen": 1218,
+          "cutoffs": 0
+        },
+        "hardware_tokens": {
+          "prefill_recomputed": 2031,
+          "reused_gpu": 842880,
+          "reused_host": 0,
+          "reused_total": 842880,
+          "generated_hw": 7214,
+          "api_sum_prompt_tokens": 2031,
+          "api_sum_cached_tokens": 842880
+        },
+        "vram_pages": {
+          "used_pages_before": 93971,
+          "peak_used_pages": 108105,
+          "used_pages_after": 95829,
+          "delta_peak_pages": 14134,
+          "delta_after_pages": 1858,
+          "peak_active_slots": 8,
+          "peak_cached_pages": 83461,
+          "total_pages": 109312,
+          "bytes_per_page": 696320.0,
+          "peak_kv_gib": 70.106,
+          "delta_peak_kv_gib": 9.166,
+          "after_kv_gib": 62.145,
+          "brick_vram_gib_after": 4.943,
+          "n_bricks_after": 25
+        },
+        "gpu0_after": {
+          "temp_c": 87,
+          "mem_used_mib": 97192,
+          "mem_total_mib": 97887,
+          "util_pct": 100
+        },
+        "mem_available_gib_after": 33.27,
+        "agents": [
+          {
+            "agent_id": 0,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 947.25,
+            "wall_s": 6.114,
+            "per_stream_decode_tps": 173.21,
+            "prompt_tokens": 257,
+            "cached_tokens": 102912,
+            "gen_tokens": 895,
+            "cutoff": false,
+            "content_sha256": "a4c09a15dd5a7ead343ae9339f690b790a91a6bd576dcbeda2981f15a4ff18c4",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+            "error": null
+          },
+          {
+            "agent_id": 1,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 252.9,
+            "wall_s": 5.398,
+            "per_stream_decode_tps": 152.38,
+            "prompt_tokens": 269,
+            "cached_tokens": 102464,
+            "gen_tokens": 784,
+            "cutoff": false,
+            "content_sha256": "f81b789d9752dafa1480a0dc310cd4e120e25cc063cba1faa3ed9dec6d23259a",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+            "error": null
+          },
+          {
+            "agent_id": 2,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 453.07,
+            "wall_s": 5.282,
+            "per_stream_decode_tps": 179.76,
+            "prompt_tokens": 262,
+            "cached_tokens": 110592,
+            "gen_tokens": 868,
+            "cutoff": false,
+            "content_sha256": "8ac4c6f040ac26913570860da5c112d694f3844f58e2f0995c867d3b17642ecc",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+            "error": null
+          },
+          {
+            "agent_id": 3,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 671.58,
+            "wall_s": 6.821,
+            "per_stream_decode_tps": 198.08,
+            "prompt_tokens": 259,
+            "cached_tokens": 110720,
+            "gen_tokens": 1218,
+            "cutoff": false,
+            "content_sha256": "8460777128c4a68616c2c7f806fbc7deca23b8fc0479fd3be9d4e6456720ec33",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_32768_ALPHA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+            "error": null
+          },
+          {
+            "agent_id": 4,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 105.03,
+            "wall_s": 4.618,
+            "per_stream_decode_tps": 165.95,
+            "prompt_tokens": 238,
+            "cached_tokens": 103616,
+            "gen_tokens": 749,
+            "cutoff": false,
+            "content_sha256": "57e124d19b135bf2b78f77236f9851fd3bb4af9b0b1cf8884efbdc33b5efe40e",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+            "error": null
+          },
+          {
+            "agent_id": 5,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 124.0,
+            "wall_s": 5.267,
+            "per_stream_decode_tps": 181.01,
+            "prompt_tokens": 252,
+            "cached_tokens": 104448,
+            "gen_tokens": 931,
+            "cutoff": false,
+            "content_sha256": "b6aa2c46141bbc13b327c036d13530ea10724b20f9dfa83092dd8c0397a757fd",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 6,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 144.52,
+            "wall_s": 5.344,
+            "per_stream_decode_tps": 169.84,
+            "prompt_tokens": 250,
+            "cached_tokens": 101760,
+            "gen_tokens": 883,
+            "cutoff": false,
+            "content_sha256": "45b64beafd70329b0261dc49c839c1bd4986c85619f3065317d78910712fbe83",
+            "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 7,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 83.04,
+            "wall_s": 5.955,
+            "per_stream_decode_tps": 150.9,
+            "prompt_tokens": 244,
+            "cached_tokens": 106368,
+            "gen_tokens": 886,
+            "cutoff": false,
+            "content_sha256": "ecdeab42e339b858454e191ed392bc957c6037232062b3a2bc5559bc2163c636",
+            "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          }
+        ]
+      },
+      "solo_t0_control": {
+        "full_sha256_matched_solo": 0,
+        "total": 4,
+        "per_agent": {
+          "4": false,
+          "5": false,
+          "6": false,
+          "7": false
+        }
+      },
+      "edit_patch": {
+        "brick_id": "p2_f02_v2",
+        "n_tokens": 14400,
+        "patch_wall_ms": 551.62,
+        "patch_hw_prefill_tokens": 14401
+      },
+      "edit_blast_c8": {
+        "wave": "kvlink_edit_F02_C8",
+        "concurrency": 8,
+        "n_ok": 8,
+        "n_pass": 8,
+        "n_cutoffs": 0,
+        "wave_wall_s": 9.786,
+        "ttft_ms": {
+          "mean": 310.42,
+          "median": 183.92,
+          "max": 832.74,
+          "min": 78.57
+        },
+        "decode": {
+          "aggregate_decode_tps": 1028.26,
+          "decode_window_s": 9.703,
+          "mean_per_stream_tps": 193.67,
+          "total_gen_tokens": 9977
+        },
+        "gen_telemetry": {
+          "mean_gen": 1247.1,
+          "median_gen": 964.5,
+          "max_gen": 2258,
+          "cutoffs": 0
+        },
+        "hardware_tokens": {
+          "prefill_recomputed": 2031,
+          "reused_gpu": 842880,
+          "reused_host": 0,
+          "reused_total": 842880,
+          "generated_hw": 9977,
+          "api_sum_prompt_tokens": 2031,
+          "api_sum_cached_tokens": 842880
+        },
+        "vram_pages": {
+          "used_pages_before": 95697,
+          "peak_used_pages": 108108,
+          "used_pages_after": 95765,
+          "delta_peak_pages": 12411,
+          "delta_after_pages": 68,
+          "peak_active_slots": 8,
+          "peak_cached_pages": 83461,
+          "total_pages": 109312,
+          "bytes_per_page": 696320.0,
+          "peak_kv_gib": 70.108,
+          "delta_peak_kv_gib": 8.049,
+          "after_kv_gib": 62.103,
+          "brick_vram_gib_after": 4.943,
+          "n_bricks_after": 25
+        },
+        "gpu0_after": {
+          "temp_c": 87,
+          "mem_used_mib": 97192,
+          "mem_total_mib": 97887,
+          "util_pct": 100
+        },
+        "mem_available_gib_after": 27.49,
+        "agents": [
+          {
+            "agent_id": 0,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 832.74,
+            "wall_s": 5.536,
+            "per_stream_decode_tps": 168.59,
+            "prompt_tokens": 257,
+            "cached_tokens": 102912,
+            "gen_tokens": 793,
+            "cutoff": false,
+            "content_sha256": "9dffd6a55141200190da238b747100eff6f21840c60bc037892e0138775e55b7",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | STUDIO_HTTP_STAMP=MOD07_VAL_10959",
+            "error": null
+          },
+          {
+            "agent_id": 1,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 228.03,
+            "wall_s": 6.161,
+            "per_stream_decode_tps": 181.69,
+            "prompt_tokens": 269,
+            "cached_tokens": 102464,
+            "gen_tokens": 1078,
+            "cutoff": false,
+            "content_sha256": "67abebb7df2e46b0dbe70c3596b137e8a2fcacaa75b25772b56a50370dcda838",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | GUARDRAIL_POLICY_ID=MOD11_VAL_11507",
+            "error": null
+          },
+          {
+            "agent_id": 2,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 389.85,
+            "wall_s": 4.9,
+            "per_stream_decode_tps": 177.82,
+            "prompt_tokens": 262,
+            "cached_tokens": 110592,
+            "gen_tokens": 802,
+            "cutoff": false,
+            "content_sha256": "e6c75311239d16e77a4c85bf0c7b90e4a411400da3e7d6c9fc9da1e10823b55d",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | GEMMA_CTRL_STAMP=MOD15_VAL_12055",
+            "error": null
+          },
+          {
+            "agent_id": 3,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 596.48,
+            "wall_s": 9.782,
+            "per_stream_decode_tps": 245.81,
+            "prompt_tokens": 259,
+            "cached_tokens": 110720,
+            "gen_tokens": 2258,
+            "cutoff": false,
+            "content_sha256": "edf1149f007ff596f0658b5e8a7c18f464459f317b01c313d99d7929933b794c",
+            "first_line": "VERIFY: ROUTER_CANARY_TOKEN=ROUTE_EPOCH_98304_OMEGA | HARNESS_RUNNER_TAG=MOD18_VAL_12466",
+            "error": null
+          },
+          {
+            "agent_id": 4,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 99.23,
+            "wall_s": 4.657,
+            "per_stream_decode_tps": 176.61,
+            "prompt_tokens": 238,
+            "cached_tokens": 103616,
+            "gen_tokens": 805,
+            "cutoff": false,
+            "content_sha256": "3f95789c5567cc2e05de5d6db2e5ab0e1da164b672d9917b66fee0b1f22d230c",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | WATCHER_DAEMON_REV=MOD21_VAL_12877",
+            "error": null
+          },
+          {
+            "agent_id": 5,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 78.57,
+            "wall_s": 7.63,
+            "per_stream_decode_tps": 224.18,
+            "prompt_tokens": 252,
+            "cached_tokens": 104448,
+            "gen_tokens": 1693,
+            "cutoff": false,
+            "content_sha256": "a2228bd4d14e7a2d198daf8f7d066e4c3d1d904709d107f1f711d958fc04213c",
+            "first_line": "VERIFY: KERNEL_REVISION_TAG=MOD00_VAL_10000 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 6,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 139.81,
+            "wall_s": 5.049,
+            "per_stream_decode_tps": 173.33,
+            "prompt_tokens": 250,
+            "cached_tokens": 101760,
+            "gen_tokens": 851,
+            "cutoff": false,
+            "content_sha256": "eab4460a61700fd9aaba39439729241a0bc7167c1871cc0e525e4de1fae8320c",
+            "first_line": "VERIFY: STUDIO_TEST_EPOCH=MOD01_VAL_10137 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          },
+          {
+            "agent_id": 7,
+            "pass": true,
+            "primary_ok": true,
+            "downstream_ok": true,
+            "old_val_leaked": false,
+            "ttft_ms": 118.64,
+            "wall_s": 8.547,
+            "per_stream_decode_tps": 201.34,
+            "prompt_tokens": 244,
+            "cached_tokens": 106368,
+            "gen_tokens": 1697,
+            "cutoff": false,
+            "content_sha256": "aa6062339e53455f553af54d7f1a52e9b2e107724fee7b84bcd21d8660f1c335",
+            "first_line": "VERIFY: ADAPTER_PROTOCOL_REV=MOD03_VAL_10411 | CLI_ENTRYPOINT_TAG=MOD23_VAL_13151",
+            "error": null
+          }
+        ]
+      },
+      "unaffected_bit_identical": {
+        "full_sha256_matched_c8": 0,
+        "verify_line_exact_matched_c8": 4,
+        "full_sha256_matched_solo_b1": 0,
+        "total": 4,
+        "per_agent_full_sha256_c8": {
+          "4": false,
+          "5": false,
+          "6": false,
+          "7": false
+        },
+        "per_agent_verify_line_c8": {
+          "4": true,
+          "5": true,
+          "6": true,
+          "7": true
+        },
+        "per_agent_full_sha256_solo_b1": {
+          "4": false,
+          "5": false,
+          "6": false,
+          "7": false
+        }
+      }
+    }
+  },
+  "headline": {
+    "invalidation_blast_radius_c8": {
+      "stock_arrival_recomputed_tokens": 426525,
+      "stock_steelman_helios_gdn_recomputed_tokens": 426529,
+      "stock_steelman_theoretical_block_prefix_lower_bound_tokens": 348032,
+      "kvlink_patch_extract_tokens": 14401,
+      "kvlink_query_tails_tokens": 2031,
+      "kvlink_total_recomputed_tokens": 16432,
+      "reduction_vs_stock_arrival_x": 25.96,
+      "reduction_vs_stock_steelman_helios_x": 25.96,
+      "reduction_vs_theoretical_block_prefix_steelman_x": 21.18,
+      "ttft_median_ms": {
+        "stock_arrival": 10447.67,
+        "stock_steelman": 10905.04,
+        "kvlink_query_only": 183.92,
+        "kvlink_patch_wall_ms": 551.62
+      },
+      "unaffected_bit_identical": {
+        "kvlink_solo_b1_full_sha256": 0,
+        "kvlink_c8_verify_line": 4,
+        "stock_arrival_c8_verify_line": 4,
+        "stock_steelman_c8_verify_line": 4,
+        "total_unaffected": 4
+      }
+    },
+    "marginal_kv_gib_by_c": {
+      "stock_arrival": {
+        "C1": {
+          "peak_kv_gib": 53.082,
+          "delta_peak_kv_gib": 1.341
+        },
+        "C2": {
+          "peak_kv_gib": 55.644,
+          "delta_peak_kv_gib": 2.562
+        },
+        "C4": {
+          "peak_kv_gib": 60.878,
+          "delta_peak_kv_gib": 5.234
+        },
+        "C8": {
+          "peak_kv_gib": 70.832,
+          "delta_peak_kv_gib": 9.954
+        }
+      },
+      "stock_steelman": {
+        "C1": {
+          "peak_kv_gib": 70.852,
+          "delta_peak_kv_gib": 1.044
+        },
+        "C2": {
+          "peak_kv_gib": 70.856,
+          "delta_peak_kv_gib": 1.044
+        },
+        "C4": {
+          "peak_kv_gib": 70.846,
+          "delta_peak_kv_gib": 0.858
+        },
+        "C8": {
+          "peak_kv_gib": 70.864,
+          "delta_peak_kv_gib": 0.58
+        }
+      },
+      "kvlink": {
+        "C1": {
+          "peak_kv_gib": 70.885,
+          "delta_peak_kv_gib": 0.792
+        },
+        "C2": {
+          "peak_kv_gib": 70.612,
+          "delta_peak_kv_gib": 0.829
+        },
+        "C4": {
+          "peak_kv_gib": 70.579,
+          "delta_peak_kv_gib": 2.196
+        },
+        "C8": {
+          "peak_kv_gib": 70.139,
+          "delta_peak_kv_gib": 4.147
+        }
+      }
+    },
+    "median_ttft_ms_by_c": {
+      "stock_arrival": {
+        "C1": 3652.89,
+        "C2": 7406.36,
+        "C4": 15403.87,
+        "C8": 31303.9
+      },
+      "stock_steelman": {
+        "C1": 3929.53,
+        "C2": 7965.92,
+        "C4": 16526.01,
+        "C8": 32489.58
+      },
+      "kvlink": {
+        "C1": 33.48,
+        "C2": 55.76,
+        "C4": 90.72,
+        "C8": 182.22
+      }
+    },
+    "agg_decode_tps_by_c": {
+      "stock_arrival": {
+        "C1": 387.04,
+        "C2": 632.38,
+        "C4": 676.45,
+        "C8": 944.89
+      },
+      "stock_steelman": {
+        "C1": 353.2,
+        "C2": 559.87,
+        "C4": 627.67,
+        "C8": 953.55
+      },
+      "kvlink": {
+        "C1": 368.43,
+        "C2": 499.6,
+        "C4": 835.8,
+        "C8": 914.38
+      }
+    }
+  }
+}
