@@ -265,10 +265,17 @@ export function renderSwarmGanttMarkup(gantt, { collapsed = false, liveElapsedMs
       <div class="sg-card sg-idle">
         <div class="sg-hdr">
           <div class="sg-hdr-left">
+            <button
+              id="swarm-gantt-toggle"
+              class="sg-collapse-btn"
+              type="button"
+              aria-expanded="${collapsed ? "false" : "true"}"
+              title="${collapsed ? "Expand Parallel Gantt swimlanes" : "Collapse Parallel Gantt swimlanes"}"
+            >${collapsed ? "▸" : "▾"}</button>
             <span class="sg-title">⏱ Parallel Swarm Gantt</span>
             <span class="badge">IDLE</span>
           </div>
-          <span class="sg-idle-msg">Run a Split Swarm wave to watch live Patch / Link / TTFT / Decode swimlanes</span>
+          ${collapsed ? "" : `<span class="sg-idle-msg">Run a Split Swarm wave to watch live Patch / Link / TTFT / Decode swimlanes</span>`}
         </div>
       </div>
     `;
