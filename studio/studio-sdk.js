@@ -836,6 +836,21 @@ export function createStudioSDK() {
         apiFetch(`/api/studio/snapshots/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
     },
 
+    tutorials: {
+      targets: () => apiFetch("/api/studio/tutorials/targets"),
+      stage: (scene) =>
+        apiFetch("/api/studio/tutorials/stage", { method: "POST", body: { scene } }),
+      askHelper: (question, { tutorialContext = null, useLlm = true } = {}) =>
+        apiFetch("/api/studio/tutorials/helper", {
+          method: "POST",
+          body: {
+            question,
+            tutorial_context: tutorialContext,
+            use_llm: Boolean(useLlm),
+          },
+        }),
+    },
+
     graph: {
       get: () => apiFetch("/api/studio/graph"),
       upsertEntity: (entity) =>

@@ -201,6 +201,44 @@ export function initWebMCPAndCompanionKB({
           return normalizeToolResultForMCP({ ok: true, mounted: res });
         },
       },
+      {
+        name: "kvlink_ui_glow",
+        description: "Make one or more KVLink Studio UI widgets glow with numbered callout tags (e.g. studio.context_ribbon, studio.perf_meter, studio.loop_oscilloscope, studio.context_mode).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            targets: { type: "array", items: { type: "string" }, description: "List of studio.* data-target IDs to glow." },
+            note: { type: "string", description: "Short plain-English callout note." },
+          },
+          required: ["targets"],
+        },
+        annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
+        async execute(args) {
+          const lit = window.KVLinkTutorials?.glow ? window.KVLinkTutorials.glow(args?.targets || [], { note: args?.note || "" }) : [];
+          return normalizeToolResultForMCP({ ok: true, highlighted: lit });
+        },
+      },
+      {
+        name: "kvlink_ui_helper_ask",
+        description: "Ask the built-in Studio Helper Agent to explain a concept, highlight widgets, or stage an interactive Penguin tutorial scene.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            question: { type: "string", description: "User question or UI instruction." },
+          },
+          required: ["question"],
+        },
+        annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
+        async execute(args) {
+          const check = checkArgs(this.inputSchema, args);
+          if (!check.ok) return normalizeToolResultForMCP(check);
+          const res = await sdk.tutorials.askHelper(args.question, { useLlm: false });
+          if (window.KVLinkTutorials?.executeActions && Array.isArray(res.actions)) {
+            await window.KVLinkTutorials.executeActions(res.actions);
+          }
+          return normalizeToolResultForMCP(res);
+        },
+      },
     ];
   }
 

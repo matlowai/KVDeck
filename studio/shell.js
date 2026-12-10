@@ -2048,11 +2048,11 @@ function renderChatHistory(st) {
   host.scrollTop = host.scrollHeight;
 }
 
-async function sendChatMessage() {
+async function sendChatMessage(explicitMsg = null) {
   const input = $("#chat-input");
-  const msg = (input.value || "").trim();
+  const msg = String(explicitMsg !== null ? explicitMsg : input.value || "").trim();
   if (!msg) return;
-  input.value = "";
+  if (explicitMsg === null) input.value = "";
   $("#composer-autocomplete").classList.add("hidden");
 
   const host = $("#chat-messages");
@@ -3064,11 +3064,19 @@ function buildCommandPaletteItems(rawQuery) {
     },
     {
       id: "act_open_tutorials",
-      icon: "🎓",
-      title: "Open Interactive Studio Tutorials",
-      sub: "5 hands-on guides (Mid-Bus Swap, Swarm Blast Radius, Live SIGKV Hot-Swap, Coding A/B, A11y)",
-      keywords: "tutorial interactive guide walkthrough onboarding learn midbus hotswap coding ab",
+      icon: "🐧",
+      title: "Open Interactive Penguin Studio Tutorials",
+      sub: "5 live-inference walkthroughs (Mini-Tetris↔Mini-Snake, Store Policy, 8-Agent Swarm, SIGKV, Coding A/B)",
+      keywords: "tutorial interactive penguin tetris snake guide walkthrough onboarding learn midbus hotswap coding ab",
       run: () => tutorialsCtrl?.openHub(),
+    },
+    {
+      id: "act_open_tutorial_helper",
+      icon: "🤖",
+      title: "Ask Studio Helper Agent (Glow Widgets & Explain)",
+      sub: "Built-in interactive UI helper — explains controls, lights up glowing beacons & runs demos in any browser",
+      keywords: "helper agent ask glow highlight spotlight explain webmcp assistant",
+      run: () => tutorialsCtrl?.openHelper(),
     },
     {
       id: "act_open_setup_wizard",
@@ -3707,6 +3715,14 @@ async function boot() {
     ensureCodeIdeTab,
     openA11yDrawer,
     voiceWizardCtrl,
+    sendChatPrompt: (text) => sendChatMessage(text),
+    openPerfPopover: () => {
+      if (!perfPopoverOpen) $("#perf-meter-btn")?.click();
+    },
+    openLoopPopover: () => {
+      const pop = $("#loop-osc-popover");
+      if (pop && pop.classList.contains("hidden")) $("#loop-pill")?.click();
+    },
   });
   sdk.subscribe(renderShell);
   sdk.connectEvents();

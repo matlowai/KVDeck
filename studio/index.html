@@ -279,8 +279,9 @@
               <span class="chip"><code>Ctrl+S</code> live Hot T2 GPU patch</span>
             </div>
             <div class="tut-welcome-cta-row">
-              <button id="btn-welcome-tutorials" type="button" class="btn btn-sm btn-accent" data-target="studio.tutorials.welcome">🎓 Start Interactive Tutorial</button>
-              <span class="muted-label">5 hands-on guides · auto-saves &amp; restores your prior session cleanly</span>
+              <button id="btn-welcome-tutorials" type="button" class="btn btn-sm btn-accent" data-target="studio.tutorials.welcome">🐧 Start Penguin Demo Tutorial</button>
+              <button id="btn-welcome-helper" type="button" class="btn btn-sm" data-target="studio.tutorials.helper">🤖 Ask Studio Helper</button>
+              <span class="muted-label">Live inference walkthroughs · auto-saves &amp; restores your prior session cleanly</span>
             </div>
           </div>
         </div>
@@ -370,29 +371,69 @@
       </section>
     </main>
 
-    <!-- Non-Blocking Interactive Tutorial Coach Dock (stays live while you interact with Studio!) -->
-    <aside id="tutorial-coach-dock" class="tut-coach-dock hidden" aria-label="Interactive tutorial step guide">
+    <!-- Non-Blocking Interactive Penguin Tutorial Coach Dock + Built-In UI Helper Agent -->
+    <aside id="tutorial-coach-dock" class="tut-coach-dock hidden" aria-label="Interactive tutorial step guide and Helper Agent">
       <div class="tut-coach-hdr">
-        <span id="tut-coach-kicker" class="tut-coach-kicker">Tutorial · Step 1 of 3</span>
-        <button id="btn-tut-exit" type="button" class="btn btn-xs" aria-label="Pause or exit tutorial and view recovery options" title="Pause or exit tutorial (Esc)">Exit / Options</button>
+        <span id="tut-coach-kicker" class="tut-coach-kicker">Tutorial · Step 1 of 5</span>
+        <div class="tut-coach-hdr-actions">
+          <button id="btn-tut-toggle-helper" type="button" class="btn btn-xs" aria-expanded="false" aria-controls="tut-helper-box" title="Ask the built-in Studio Helper Agent (works in any browser without WebMCP)">🤖 Ask Helper</button>
+          <button id="btn-tut-exit" type="button" class="btn btn-xs" aria-label="Pause or exit tutorial and view recovery options" title="Pause or exit tutorial (Esc)">Exit / Options</button>
+        </div>
       </div>
       <div class="tut-coach-progress-wrap" aria-hidden="true">
         <div id="tut-coach-progress-fill" class="tut-coach-progress-fill"></div>
       </div>
-      <div class="tut-coach-body">
-        <h2 id="tut-coach-step-title" class="tut-coach-step-title">Step Title</h2>
-        <p id="tut-coach-step-text" class="tut-coach-step-text"></p>
-        <p id="tut-coach-why" class="tut-coach-why"></p>
-        <div id="tut-coach-status" class="tut-coach-status" role="status" aria-live="polite"></div>
+      <div class="tut-coach-scroll">
+        <div class="tut-coach-body">
+          <h2 id="tut-coach-step-title" class="tut-coach-step-title">Step Title</h2>
+          <p id="tut-coach-step-text" class="tut-coach-step-text"></p>
+          <p id="tut-coach-why" class="tut-coach-why"></p>
+          <div id="tut-coach-prompt-box" class="tut-coach-prompt-box hidden">
+            <span class="tut-coach-prompt-label">⚡ Live Inference Prompt for This Beat</span>
+            <span id="tut-coach-prompt-text"></span>
+          </div>
+          <div id="tut-coach-status" class="tut-coach-status" role="status" aria-live="polite"></div>
+        </div>
+        <div id="tut-helper-box" class="tut-helper-box hidden" role="region" aria-label="Built-in Studio Helper Agent">
+          <div class="tut-helper-hdr">
+            <span class="tut-helper-title">🤖 Studio Helper Agent</span>
+            <div class="tut-coach-hdr-actions">
+              <span id="tut-helper-badge" class="tut-helper-badge">Any Browser · No WebMCP Flag Needed</span>
+              <button id="btn-tut-clear-glow" type="button" class="btn btn-xs" aria-label="Clear glowing widget highlights">Clear Glow</button>
+            </div>
+          </div>
+          <div id="tut-helper-chips" class="tut-helper-chips">
+            <button type="button" class="tut-helper-chip" data-helper-q="What does p_loop do? Make it glow!">✨ Glow p_loop</button>
+            <button type="button" class="tut-helper-chip" data-helper-q="Stage the Mini-Tetris to Mini-Snake Penguin demo">🐧 Stage Tetris→Snake</button>
+            <button type="button" class="tut-helper-chip" data-helper-q="Open Coding A/B and explain KV-OS vs Legacy">⚔ Open Coding A/B</button>
+            <button type="button" class="tut-helper-chip" data-helper-q="Switch to Archmage Dark and explain accessibility">♿ Archmage &amp; A11y</button>
+          </div>
+          <div id="tut-helper-log" class="tut-helper-log" role="log" aria-live="polite"></div>
+          <form id="tut-helper-form" class="tut-helper-form">
+            <input
+              id="tut-helper-input"
+              type="text"
+              class="input-compact"
+              aria-label="Ask the Studio Helper Agent to explain or make a widget glow"
+              placeholder="Ask anything or say 'make Slot Ribbon glow'…"
+            />
+            <button type="submit" class="btn btn-xs btn-accent">Ask</button>
+          </form>
+        </div>
       </div>
       <div class="tut-coach-controls">
-        <button id="btn-tut-do-step" type="button" class="btn btn-xs btn-accent">Do This Step</button>
+        <div class="tut-coach-action-group">
+          <button id="btn-tut-do-step" type="button" class="btn btn-xs btn-accent">Do This Step</button>
+        </div>
         <div class="tut-coach-nav-group">
           <button id="btn-tut-back" type="button" class="btn btn-xs" title="Previous step (Alt+Left)">← Back</button>
           <button id="btn-tut-next" type="button" class="btn btn-xs btn-accent" title="Next step (Alt+Right)">Next →</button>
         </div>
       </div>
     </aside>
+
+    <!-- Non-blocking Floating Glow Callout Portal Layer -->
+    <div id="tutorial-glow-layer" class="tut-glow-layer" aria-hidden="true"></div>
   </div>
 
   <!-- Instant Keyboard Command Palette (Ctrl+K / Cmd+K) -->
