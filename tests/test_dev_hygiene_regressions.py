@@ -372,17 +372,27 @@ class TestOSCoreCoWWatcherAndTools(unittest.TestCase):
         self.assertFalse(v_adv.vetoed)
 
     def test_bash_tool_clamps_omp_threads_to_8(self) -> None:
-        old_omp = os.environ.get("OMP_NUM_THREADS")
+        keys = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+        saved = {k: os.environ.get(k) for k in keys}
         try:
-            os.environ["OMP_NUM_THREADS"] = "64"
+            for k in keys:
+                os.environ[k] = "64"
             res = self.rt.tools.bash("echo $OMP_NUM_THREADS:$OPENBLAS_NUM_THREADS:$MKL_NUM_THREADS")
             self.assertTrue(res["ok"])
             self.assertEqual(res["stdout"].strip(), "8:8:8")
+
+            # Stricter caller caps (e.g. CI env=4) must be preserved, not raised to 8
+            for k in keys:
+                os.environ[k] = "4"
+            res_low = self.rt.tools.bash("echo $OMP_NUM_THREADS:$OPENBLAS_NUM_THREADS:$MKL_NUM_THREADS")
+            self.assertTrue(res_low["ok"])
+            self.assertEqual(res_low["stdout"].strip(), "4:4:4")
         finally:
-            if old_omp is None:
-                os.environ.pop("OMP_NUM_THREADS", None)
-            else:
-                os.environ["OMP_NUM_THREADS"] = old_omp
+            for k, old in saved.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
 
     def test_ast_mount_includes_decorator_lines(self) -> None:
         idx = ASTSymbolIndex(self.ws, db_path=self.tmp_path / "ast.sqlite3")
