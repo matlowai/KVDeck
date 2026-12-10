@@ -211,7 +211,23 @@
 
           <!-- WebMCP / Core Tools Panel -->
           <section id="rail-panel-tools" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-tools" data-rail-panel="tools">
-            <div class="section-hdr">
+            <div id="webmcp-bridge-card" class="webmcp-bridge-card">
+              <div class="section-hdr">
+                <span>Browser WebMCP &amp; MCP</span>
+                <span id="webmcp-status-pill" class="badge">Checking…</span>
+              </div>
+              <div class="webmcp-card-actions">
+                <button id="btn-open-webmcp-guide" type="button" class="btn btn-xs" data-target="studio.webmcp.guide">Chrome Flag Guide</button>
+                <button id="btn-pin-kb-brick" type="button" class="btn btn-xs btn-accent" data-target="studio.kb.pin_brick">Pin KB Brick</button>
+              </div>
+              <div id="kb-pin-status" class="a11y-hint">Companion KB (`canon:docs_md:v1`, 0 B SSD wear)</div>
+              <form id="kb-search-form" class="kb-search-form" tool-name="kvlink_kb_search" tool-description="Search KVLink Studio Companion Knowledge Base">
+                <input id="kb-search-input" name="query" type="search" class="input-compact" aria-label="Search Companion Knowledge Base" placeholder="Search KB (webmcp, Alt+D, 64k)…" />
+                <button id="btn-kb-search" type="submit" class="btn btn-xs">Search</button>
+              </form>
+              <div id="kb-search-results" class="kb-search-results" aria-live="polite"></div>
+            </div>
+            <div class="section-hdr" style="margin-top: 10px;">
               <span>Registered WebMCP &amp; KV Tools</span>
             </div>
             <div id="tools-list" class="brick-list"></div>
@@ -551,6 +567,21 @@
             <button id="btn-wizard-connect" type="submit" class="btn btn-sm btn-accent">Connect &amp; Hot-Swap Adapter</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native Chrome WebMCP Setup Walkthrough Modal -->
+  <div id="webmcp-guide-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="webmcp-guide-title">
+    <div class="setup-wizard-modal">
+      <div class="a11y-drawer-hdr">
+        <h2 id="webmcp-guide-title">🌐 Native Browser WebMCP &amp; Split-Authority MCP Setup</h2>
+        <button id="btn-close-webmcp-guide" type="button" class="btn btn-xs" aria-label="Close WebMCP setup guide">✕</button>
+      </div>
+      <div id="webmcp-guide-body" class="setup-wizard-body"></div>
+      <div class="a11y-drawer-footer">
+        <a href="/llms.txt" target="_blank" rel="noopener" class="btn btn-xs">Open /llms.txt</a>
+        <button id="btn-webmcp-guide-done" type="button" class="btn btn-sm btn-accent">Done</button>
       </div>
     </div>
   </div>

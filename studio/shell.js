@@ -14,11 +14,13 @@ import { createW0RailController } from "/viz_w0_memory.js";
 import { updateSigkvTopbarPill } from "/viz_sigkv_console.js";
 import { renderPerfScatterPanel, formatScatterHoverHtml } from "/viz_perf_scatter.js";
 import { initVoiceAndWizard } from "/voice_wizard.js";
+import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
 let w0RailCtrl = null;
 let voiceWizardCtrl = null;
+let webmcpBridgeCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -3061,6 +3063,22 @@ function buildCommandPaletteItems(rawQuery) {
       run: () => voiceWizardCtrl?.startPTT(),
     },
     {
+      id: "act_open_webmcp_guide",
+      icon: "🌐",
+      title: "Chrome WebMCP Flag Setup Guide",
+      sub: "Enable chrome://flags/#enable-webmcp-testing & inspect Split-Authority MCP",
+      keywords: "webmcp mcp chrome flag modelContext bridge kb",
+      run: () => webmcpBridgeCtrl?.openWebMCPGuide(),
+    },
+    {
+      id: "act_pin_kb_brick",
+      icon: "📚",
+      title: "Pin Companion KB Brick (canon:docs_md:v1)",
+      sub: "1-click read-only Studio Companion KB pin (0 B SSD wear)",
+      keywords: "kb companion docs brick pin kvb3 canon",
+      run: () => webmcpBridgeCtrl?.pinCompanionKbBrick(),
+    },
+    {
       id: "act_open_arena",
       icon: "⚡",
       title: "Open KV-OS Arena & Flight Recorder",
@@ -3330,6 +3348,7 @@ function syncModalInert() {
     "#a11y-drawer-overlay",
     "#studio-prompt-overlay",
     "#setup-wizard-overlay",
+    "#webmcp-guide-overlay",
   ].some((sel) => {
     const el = $(sel);
     return Boolean(el && !el.classList.contains("hidden"));
@@ -3627,6 +3646,15 @@ async function boot() {
     trapFocusInModal: trapModalFocus,
     getState: () => sdk.getState(),
     refreshShell: () => sdk.refreshState(),
+  });
+  webmcpBridgeCtrl = initWebMCPAndCompanionKB({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
+    getState: () => sdk.getState(),
+    voiceWizardCtrl,
   });
   sdk.subscribe(renderShell);
   sdk.connectEvents();

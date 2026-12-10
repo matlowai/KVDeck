@@ -1,0 +1,14 @@
+# KVLink
+
+> Modular GPU KV-Cache Bricks (`T0–T4`), Zero-Recompute Mid-Bus Hot-Swap, and KVLink Studio (WCAG 2.2 AA/AAA, Blind-Friendly Local Voice, Unified WebMCP + MCP).
+
+## Core Documentation
+- [KVLink Studio Companion KB](/docs/studio_help_kb.md): Shortcuts, WCAG 2.2 AA/AAA accessibility guide, Chrome WebMCP flag walkthrough (`chrome://flags/#enable-webmcp-testing`), settings provenance, 7 Thought Arcs, and 7-Layer Instruction Stack.
+- [KVLink Public Overview & Benchmarks](/docs/index.html): Architecture, reproducible launch videos with WebVTT captions & transcripts, and empirical benchmarks.
+- [Full Machine-Readable KB](/docs/llms-full.txt): Complete inlined Companion Knowledge Base for single-fetch LLM context loading.
+
+## Local Studio Endpoints (Loopback Only)
+- `GET /api/studio/kb/search?q=<query>`: Zero-VRAM SQLite FTS5 search over Companion KB (`scope="docs_kb"`).
+- `POST /api/studio/kb/pin_brick`: 1-click read-only `canon:docs_md:v1` `.kvb3` Companion KB brick pin metadata.
+- `POST /api/studio/mcp`: Split-authority Streamable HTTP JSON-RPC 2.0 MCP endpoint (`kvlink-kb-mcp` read-only default; opt-in `kvlink-workspace-mcp`).
+- `GET /api/studio/hardware/probe`: CPU-only GPU/RAM/loopback port discovery & Apache-2.0 tier recommendations.

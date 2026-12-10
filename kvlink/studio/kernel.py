@@ -61,12 +61,14 @@ from kvlink.studio.guardrails import (
     GuardrailsEngine,
     canonical_args_sha256,
 )
+from kvlink.studio.docs_kb import CompanionKBIndex
 from kvlink.studio.hardware import (
     build_hf_install_proposal,
     probe_hardware as _probe_hardware_system,
     validate_backend_url,
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
+from kvlink.studio.mcp_bridge import StudioMCPBridge
 from kvlink.studio.mem_search import StudioMemSearchIndex
 from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines, load_exp_f3_gate_summary
 from kvlink.studio.primers import (
@@ -262,6 +264,8 @@ class StudioKernel:
         self.pinned_libraries_path = self.state_dir / f"pinned_libraries_{ws_sha}.json"
         self.comments_dir = self.state_dir / "comments"
         self._comments_lock = threading.RLock()
+        self._docs_kb: Optional[CompanionKBIndex] = None
+        self._mcp_bridge: Optional[StudioMCPBridge] = None
         eff_catalog_path = (
             Path(catalog_path)
             if catalog_path is not None
@@ -9466,3 +9470,55 @@ class StudioKernel:
             "clamped_to_64k_floor": clamped_from_floor,
             "health": health,
         }
+
+    # ------------------------------------------------------------------
+    # Wave 3: Companion KB (`docs_kb`), `canon:docs_md:v1` Pin & MCP Bridge
+    # ------------------------------------------------------------------
+
+    @property
+    def docs_kb(self) -> CompanionKBIndex:
+        with self._lock:
+            if self._docs_kb is None:
+                self._docs_kb = CompanionKBIndex(db_path=self.state_dir / "docs_kb.db")
+            return self._docs_kb
+
+    @property
+    def mcp_bridge(self) -> StudioMCPBridge:
+        with self._lock:
+            if self._mcp_bridge is None:
+                self._mcp_bridge = StudioMCPBridge(self)
+            return self._mcp_bridge
+
+    def pin_companion_kb_brick(self, *, actor: str = "human") -> dict[str, Any]:
+        """1-click read-only `canon:docs_md:v1` Companion KB brick pin (`0 B` SSD wear)."""
+        if actor != "human":
+            raise PermissionError("Pinning Companion KB brick requires human principal")
+        spec = self.docs_kb.build_kvb3_pin_payload()
+        with self._lock:
+            existing = next((p for p in self.pinned_libraries if p.get("id") == spec["brick_id"]), None)
+            entry = {
+                "id": spec["brick_id"],
+                "name": spec["title"],
+                "kind": "companion_kb",
+                "primer_id": spec["primer_id"],
+                "read_only": True,
+                "ssd_wear_bytes": 0,
+                "content_sha256": spec["content_sha256"],
+                "estimated_tokens": spec["estimated_tokens"],
+                "source_doc": spec["source_doc"],
+                "pinned_at": round(time.time(), 3),
+            }
+            if existing is None:
+                self.pinned_libraries.append(entry)
+            else:
+                existing.update(entry)
+        self._save_persisted_pinned_libraries()
+        self.guardrails.record_audit(
+            event="kb.pin_brick",
+            actor=actor,
+            target=spec["brick_id"],
+            decision="ALLOW",
+            reason=f"Pinned read-only Companion KB ({spec['primer_id']}, 0 B SSD wear)",
+        )
+        self.emit("state_sync", {"reason": "kb_brick_pinned", "brick_id": spec["brick_id"]})
+        return {k: v for k, v in spec.items() if k != "text"}

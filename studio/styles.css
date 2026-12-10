@@ -5298,6 +5298,63 @@ button.pill-status {
   color: var(--text-dim);
 }
 
+/* Wave 3: Companion KB & Unified WebMCP Status Card */
+.webmcp-bridge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.webmcp-card-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.kb-search-form {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.kb-search-form .input-compact {
+  flex: 1;
+  min-width: 0;
+}
+.kb-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kb-hit-card {
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+.kb-hit-title {
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.kb-hit-snippet {
+  color: var(--text-dim);
+  line-height: 1.4;
+}
+#webmcp-guide-body pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0;
+}
+
 /* === WAVE 3: SWARM GANTT + PERF SCATTER === */
 .swarm-gantt-strip {
   margin-bottom: 10px;

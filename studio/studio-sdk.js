@@ -1123,6 +1123,24 @@ export function createStudioSDK() {
         });
       },
     },
+
+    kb: {
+      search: (q, topK = 6) =>
+        apiFetch(`/api/studio/kb/search?q=${encodeURIComponent(String(q || ""))}&top_k=${encodeURIComponent(String(topK || 6))}`),
+      doc: (slug = "") =>
+        apiFetch(slug ? `/api/studio/kb/doc?slug=${encodeURIComponent(slug)}` : "/api/studio/kb/doc"),
+      webmcpGuide: () => apiFetch("/api/studio/kb/webmcp_guide"),
+      instructionStack: () => apiFetch("/api/studio/kb/instruction_stack"),
+      pinBrick: () => apiFetch("/api/studio/kb/pin_brick", { method: "POST", body: {} }),
+    },
+
+    mcp: {
+      rpc: (method, params = {}, { mode = "kb", id = 1 } = {}) =>
+        apiFetch(`/api/studio/mcp?mode=${encodeURIComponent(mode)}`, {
+          method: "POST",
+          body: { jsonrpc: "2.0", id, method, params },
+        }),
+    },
   };
 
   if (typeof window !== "undefined") {

@@ -371,6 +371,47 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(500, {"ok": False, "error": str(e)})
             return
 
+        if path in ("/llms.txt", "/llms-full.txt"):
+            txt = self.kernel.docs_kb.get_llms_txt(full=(path == "/llms-full.txt")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(txt)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(txt)
+            return
+
+        if path == "/api/studio/kb/search":
+            q = (qs.get("q", [""])[0] or "").strip()
+            top_k = int((qs.get("top_k", ["6"])[0] or "6"))
+            self.send_json(200, self.kernel.docs_kb.search(q, top_k=top_k))
+            return
+
+        if path == "/api/studio/kb/doc":
+            slug = (qs.get("slug", [""])[0] or "").strip()
+            if slug:
+                sec = self.kernel.docs_kb.get_section(slug)
+                if not sec:
+                    self.send_json(404, {"ok": False, "error": f"Section not found: {slug}"})
+                else:
+                    self.send_json(200, {"ok": True, "section": sec})
+            else:
+                self.send_json(200, self.kernel.docs_kb.get_full_markdown())
+            return
+
+        if path == "/api/studio/kb/webmcp_guide":
+            self.send_json(200, self.kernel.docs_kb.get_webmcp_guide())
+            return
+
+        if path == "/api/studio/kb/instruction_stack":
+            view = self._resolve_caller_view(qs)
+            self.send_json(
+                200,
+                self.kernel.docs_kb.build_7layer_instruction_stack(self.kernel.get_state(view=view)),
+            )
+            return
+
         if path == "/api/studio/skins":
             self.send_json(200, {"active": self.kernel.active_skin_id, "skins": self.kernel.discover_skins()})
             return
@@ -1150,6 +1191,32 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except ValueError as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_INSTALL_PROPOSAL"})
+            return
+
+        if path == "/api/studio/kb/pin_brick":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.send_json(200, self.kernel.pin_companion_kb_brick(actor=view.principal))
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mcp":
+            want_mode = (
+                self.headers.get("X-KVLink-MCP-Mode")
+                or (qs.get("mode", ["kb"])[0] if qs.get("mode") else "kb")
+                or "kb"
+            ).strip().lower()
+            allow_ws = want_mode == "workspace" and view.principal == "human"
+            idem_key = self.headers.get("Idempotency-Key") or body.get("idempotency_key")
+            http_code, rpc_resp = self.kernel.mcp_bridge.handle_jsonrpc(
+                body,
+                allow_workspace=allow_ws,
+                idempotency_key=str(idem_key) if idem_key else None,
+            )
+            self.send_json(http_code, rpc_resp)
             return
 
         if path == "/api/studio/skin":
