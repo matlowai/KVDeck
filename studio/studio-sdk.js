@@ -177,6 +177,7 @@ export function createStudioSDK() {
       "loop_telemetry",
       "memory_diff",
       "sigkv_hotswap",
+      "swarm_lane_tick",
     ];
     for (const evName of watched) {
       evtSource.addEventListener(evName, (ev) => {

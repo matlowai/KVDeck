@@ -277,6 +277,9 @@ class StudioKernel:
         self._active_brick_keys: dict[str, tuple[str, str]] = {}
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._pending_patch_ids: set[str] = set()
+        self._last_mounted_brick_ids: list[str] = []
+        self._pending_edit_context: Optional[dict[str, Any]] = None
+        self._last_kvlink_sample: Optional[dict[str, Any]] = None
         self.t3_tombstones: list[str] = []
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
@@ -948,6 +951,19 @@ class StudioKernel:
             telem = updated_pack.get("last_kvb3_telemetry") or {}
             try:
                 est_toks = int(updated_pack.get("kvb3_tokens") or updated_pack.get("est_tokens") or 0)
+                with self._lock:
+                    ordered_now = self._order_bricks_by_laws(list(self.active_bricks))
+                lib_prefix_toks = 0
+                lib_total_toks = sum(int(b.get("tokens") or 0) for b in ordered_now)
+                for b in ordered_now:
+                    if b.get("pinned_library_id") == pid:
+                        break
+                    lib_prefix_toks += int(b.get("tokens") or 0)
+                lib_edit_pos = (
+                    round((lib_prefix_toks / float(lib_total_toks)) * 100.0, 2)
+                    if lib_total_toks > 0
+                    else 0.0
+                )
                 self.perf.record_kvlink(
                     rev=self.bus_revision,
                     n_bricks=max(1, len(mounted)),
@@ -960,6 +976,9 @@ class StudioKernel:
                     brick_format="kvb3",
                     crc_verified=True,
                     identity_verified=True,
+                    edit_position_pct=lib_edit_pos,
+                    edit_tokens=est_toks,
+                    backend_mode=getattr(self.adapter, "name", None),
                     provenance="measured",
                 )
             except Exception:
@@ -4122,11 +4141,22 @@ class StudioKernel:
             self.bus_revision += 1
             self._update_active_lens_membership()
 
+        ev_front_tokens = sum(int(b.get("tokens") or 0) for b in ev_front_items)
+        ev_back_tokens = sum(int(b.get("tokens") or 0) for b in ev_back_items)
+        ev_target_tokens = int(target.get("tokens") or 0)
+        ev_total_tokens_before = ev_front_tokens + ev_target_tokens + ev_back_tokens
+        with self._lock:
+            self._pending_edit_context = {
+                "edit_position_pct": (
+                    round((ev_front_tokens / float(ev_total_tokens_before)) * 100.0, 2)
+                    if ev_total_tokens_before > 0
+                    else 0.0
+                ),
+                "edit_tokens": ev_target_tokens,
+            }
         self._save_persisted_vault()
         gpu_evict = self.adapter.evict_brick(target["id"])
         sync_res = self._try_sync_kv_nonfatal()
-        ev_front_tokens = sum(int(b.get("tokens") or 0) for b in ev_front_items)
-        ev_back_tokens = sum(int(b.get("tokens") or 0) for b in ev_back_items)
         ev_receipt: dict[str, Any] = {
             "action": "mid_bus_evict" if len(ev_back_items) > 0 else "evict",
             "mutation_action": "evict",
@@ -4321,12 +4351,19 @@ class StudioKernel:
         else:
             stable_primer = self._stable_calibration_primer(view=eff_view)
 
+        with self._lock:
+            prev_mounted_ids = list(self._last_mounted_brick_ids)
+            pending_edit_ctx = self._pending_edit_context
+            self._pending_edit_context = None
+
         def _do_extract_and_mount() -> tuple[dict[str, Any], list[dict[str, Any]], float]:
             helios_ids: list[str] = []
             extract_total_ms = 0.0
             meta_list: list[dict[str, Any]] = []
+            mutated_indices: list[int] = []
+            uncached_indices: list[int] = []
             page_cursor = 0
-            for b in gpu_bricks:
+            for slot_idx, b in enumerate(gpu_bricks):
                 body = _format_brick_body(b)
                 with self._lock:
                     is_patch_pending = b["id"] in self._pending_patch_ids
@@ -4338,6 +4375,7 @@ class StudioKernel:
                     and bool(reloaded_hid)
                     and not is_patch_pending
                 )
+                content_changed = False
                 if is_fast_reloaded:
                     ex_wall_ms = 0.0
                     new_hid = reloaded_hid
@@ -4381,6 +4419,11 @@ class StudioKernel:
                     ex_kind = "patch" if (is_patch_pending or content_changed) else "extract"
                     with self._lock:
                         self._active_brick_keys[b["id"]] = cur_key
+
+                if is_patch_pending or content_changed:
+                    mutated_indices.append(slot_idx)
+                if not info.get("cached", False) and not is_fast_reloaded:
+                    uncached_indices.append(slot_idx)
 
                 self.perf.record_indexing(
                     kind=ex_kind,
@@ -4439,7 +4482,48 @@ class StudioKernel:
                     mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
                     raw_compose_ms = float(mount_res.get("compose_ms") or 0.0)
                     eff_compose_ms = raw_compose_ms if raw_compose_ms > 0.0 else mb_wall_ms
-                    self.perf.record_kvlink(
+
+                    # Compute exact edit position % (0% = start of mounted context, 100% = end/append)
+                    meta_tot_toks = sum(int(m["tokens"]) for m in meta_list)
+                    denom_toks = max(meta_tot_toks, int(mount_res.get("total_tokens") or 0))
+                    edit_pos_pct: float = 0.0
+                    edit_toks: int = denom_toks
+                    if mutated_indices:
+                        first_idx = mutated_indices[0]
+                        prefix_toks = sum(int(meta_list[i]["tokens"]) for i in range(first_idx))
+                        edit_pos_pct = round((prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                        edit_toks = sum(int(meta_list[i]["tokens"]) for i in mutated_indices)
+                    elif isinstance(pending_edit_ctx, dict):
+                        edit_pos_pct = float(pending_edit_ctx.get("edit_position_pct") or 0.0)
+                        edit_toks = int(pending_edit_ctx.get("edit_tokens") or 0)
+                    elif uncached_indices:
+                        if len(uncached_indices) == len(meta_list):
+                            edit_pos_pct = 0.0
+                            edit_toks = denom_toks
+                        else:
+                            first_idx = uncached_indices[0]
+                            prefix_toks = sum(int(meta_list[i]["tokens"]) for i in range(first_idx))
+                            edit_pos_pct = round((prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                            edit_toks = sum(int(meta_list[i]["tokens"]) for i in uncached_indices)
+                    else:
+                        cur_ids = [m["id"] for m in meta_list]
+                        if not prev_mounted_ids:
+                            edit_pos_pct = 0.0
+                            edit_toks = denom_toks
+                        else:
+                            div_idx = 0
+                            max_cmp = min(len(prev_mounted_ids), len(cur_ids))
+                            while div_idx < max_cmp and prev_mounted_ids[div_idx] == cur_ids[div_idx]:
+                                div_idx += 1
+                            if div_idx < len(cur_ids):
+                                prefix_toks = sum(int(meta_list[i]["tokens"]) for i in range(div_idx))
+                                edit_pos_pct = round((prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                                edit_toks = sum(int(meta_list[i]["tokens"]) for i in range(div_idx, len(meta_list)))
+                            else:
+                                edit_pos_pct = 100.0
+                                edit_toks = 0
+
+                    kv_samp = self.perf.record_kvlink(
                         rev=snap_rev,
                         n_bricks=len(helios_ids),
                         total_tokens=int(mount_res["total_tokens"]),
@@ -4457,8 +4541,13 @@ class StudioKernel:
                         brick_format=mount_res.get("brick_format"),
                         crc_verified=mount_res.get("crc_verified"),
                         identity_verified=mount_res.get("identity_verified"),
+                        edit_position_pct=edit_pos_pct,
+                        edit_tokens=edit_toks,
+                        backend_mode=getattr(self.adapter, "name", None),
                         provenance="measured" if raw_compose_ms > 0.0 else "derived",
                     )
+                    with self._lock:
+                        self._last_kvlink_sample = kv_samp
             except RuntimeError as e:
                 if "unknown brick_id" in str(e).lower() and hasattr(self.adapter, "invalidate_cache_ids"):
                     self.adapter.invalidate_cache_ids(helios_ids)  # type: ignore[attr-defined]
@@ -4472,6 +4561,8 @@ class StudioKernel:
         # Evict any orphan bricks that were previously tracked on the GPU bus but are no longer active
         new_active_ids = {m["id"] for m in brick_meta}
         with self._lock:
+            if not is_narrowed_view:
+                self._last_mounted_brick_ids = [m["id"] for m in brick_meta]
             orphan_ids = [] if is_narrowed_view else [bid for bid in self._active_helios_ids if bid not in new_active_ids]
             for oid in orphan_ids:
                 self._active_helios_ids.pop(oid, None)
@@ -7196,12 +7287,18 @@ class StudioKernel:
                         elif etype == "done":
                             last_stats = ev
                             stream_finished = True
+                            ev_ttft_val = float(ev.get("ttft_ms") or 0.0)
+                            if ev_ttft_val > 0.0:
+                                with self._lock:
+                                    last_kv = self._last_kvlink_sample
+                                if last_kv is not None and int(last_kv.get("rev") or -1) == pinned_bus_rev:
+                                    self.perf.attach_kvlink_ttft(last_kv, ev_ttft_val)
                             self.perf.finish_stream(
                                 stream_req_id,
                                 turn_id=turn_id,
                                 prompt_tokens=int(ev.get("prompt_tokens") or mount_info.get("total_tokens") or 0),
                                 completion_tokens=int(ev.get("completion_tokens") or stream_tok_chunks),
-                                ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                ttft_ms=ev_ttft_val,
                                 elapsed_ms=(time.perf_counter() - t_stream_start) * 1000.0,
                                 decode_tps=float(ev.get("decode_tps") or 0.0),
                                 max_tokens=eff_max_tokens,
@@ -7844,6 +7941,11 @@ class StudioKernel:
             pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
             for vid, vb in self.vault_bricks.items():
                 pool_by_id.setdefault(vid, copy.deepcopy(vb))
+            base_non_t0_ids = [
+                b["id"]
+                for b in self._order_bricks_by_laws(list(self.active_bricks))
+                if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"
+            ]
             default_dpo = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
             snap_rev = self.bus_revision
 
@@ -7854,6 +7956,46 @@ class StudioKernel:
         )
         stable_primer = self._stable_calibration_primer()
         run_id = f"swarm_{uuid.uuid4().hex[:10]}"
+        t_all0 = time.perf_counter()
+
+        def _rel_ms() -> float:
+            return round(max(0.0, (time.perf_counter() - t_all0) * 1000.0), 2)
+
+        gantt_init = self.perf.begin_swarm_gantt(
+            run_id=run_id,
+            preset=str(preset or "custom"),
+            lanes=lane_list,
+        )
+        for ln_row in gantt_init["lanes"]:
+            self.emit(
+                "swarm_lane_tick",
+                {
+                    "run_id": run_id,
+                    "preset": str(preset or "custom"),
+                    "lane_id": ln_row["lane_id"],
+                    "label": ln_row["label"],
+                    "phase": "queued",
+                    "t_start_ms": 0.0,
+                    "t_patch_end_ms": None,
+                    "t_mount_end_ms": None,
+                    "t_ttft_ms": None,
+                    "t_done_ms": None,
+                    "t_now_ms": 0.0,
+                    "duration_ms": 0.0,
+                    "tokens_generated": 0,
+                    "tokens_reused": 0,
+                    "tokens_recomputed": 0,
+                    "patch_ms": 0.0,
+                    "link_ms": 0.0,
+                    "ttft_ms": 0.0,
+                    "decode_tps": 0.0,
+                    "is_straggler": False,
+                    "median_duration_ms": 0.0,
+                    "lane_count": len(lane_list),
+                    "straggler_count": 0,
+                    "error": None,
+                },
+            )
 
         # Inspect optional kwargs supported by adapter.stream_completion
         accepts_dpo = False
@@ -7868,6 +8010,17 @@ class StudioKernel:
 
         def _execute_lane(idx: int, spec: Mapping[str, Any]) -> dict[str, Any]:
             t_lane0 = time.perf_counter()
+            t_start_ms = _rel_ms()
+            t_patch_end_ms: Optional[float] = None
+            t_mount_end_ms: Optional[float] = None
+            t_ttft_ms: Optional[float] = None
+            t_done_ms: Optional[float] = None
+            tokens_reused = 0
+            tokens_recomputed = 0
+            patch_ms = 0.0
+            kv_sample: Optional[dict[str, Any]] = None
+            tok_chunks = 0
+
             lid = str(spec.get("id") or f"lane_{idx}")
             lbl = str(spec.get("label") or lid)
             lane_dpo = (
@@ -7921,6 +8074,15 @@ class StudioKernel:
 
             try:
                 if supports_kv_extract and lane_bricks:
+                    tick = self.perf.update_swarm_lane(
+                        run_id,
+                        lid,
+                        phase="patch",
+                        t_now_ms=_rel_ms(),
+                        t_start_ms=t_start_ms,
+                    )
+                    self.emit("swarm_lane_tick", tick)
+
                     mount_list: list[dict[str, Any]] = []
                     if len(lane_bricks) >= 2:
                         pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
@@ -7942,6 +8104,7 @@ class StudioKernel:
                     else:
                         lane_primer = self._stable_calibration_primer(view=lane_view)
                     helios_ids: list[str] = []
+                    extracted_slots: list[tuple[str, int, bool, bool]] = []
                     for mb in mount_list:
                         body = _format_brick_body(mb)
                         t_ex = time.perf_counter()
@@ -7953,17 +8116,40 @@ class StudioKernel:
                             model_id=model_id,
                         )
                         ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
+                        mb_toks = int(info["tokens"])
+                        mb_cached = bool(info.get("cached", False))
+                        if mb_cached:
+                            tokens_reused += mb_toks
+                        else:
+                            tokens_recomputed += mb_toks
+                            patch_ms += ex_wall_ms
+                        extracted_slots.append((mb["id"], mb_toks, mb_cached, mb.get("tier") == "T0"))
                         self.perf.record_indexing(
                             kind="extract",
                             brick_id=mb["id"],
                             label=str(mb.get("title") or mb.get("file") or mb["id"]),
-                            n_tokens=int(info["tokens"]),
+                            n_tokens=mb_toks,
                             n_pages=int(info["pages"]),
                             elapsed_ms=ex_wall_ms,
-                            cached=bool(info.get("cached", False)),
+                            cached=mb_cached,
                             provenance=str(info.get("tokens_provenance") or "measured"),
                         )
                         helios_ids.append(info["helios_brick_id"])
+
+                    t_patch_end_ms = _rel_ms()
+                    tick = self.perf.update_swarm_lane(
+                        run_id,
+                        lid,
+                        phase="link",
+                        t_now_ms=t_patch_end_ms,
+                        t_start_ms=t_start_ms,
+                        t_patch_end_ms=t_patch_end_ms,
+                        tokens_reused=tokens_reused,
+                        tokens_recomputed=tokens_recomputed,
+                        patch_ms=patch_ms,
+                    )
+                    self.emit("swarm_lane_tick", tick)
+
                     t_mb = time.perf_counter()
                     mres = self.adapter.mount_bus(helios_ids, compose_mode="naive_last", gamma=0.65)
                     mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
@@ -7972,7 +8158,29 @@ class StudioKernel:
                     ckpt_id = mres.get("checkpoint_id")
                     mount_tokens = int(mres.get("total_tokens") or 0)
                     mount_pages = int(mres.get("total_pages") or 0)
-                    self.perf.record_kvlink(
+                    t_mount_end_ms = _rel_ms()
+
+                    # Compute edit_position_pct for this swarm lane relative to the active bus order
+                    non_t0_slots = [(bid, toks, cch) for bid, toks, cch, is_t0 in extracted_slots if not is_t0]
+                    t0_prefix_toks = sum(toks for _, toks, _, is_t0 in extracted_slots if is_t0)
+                    denom_toks = max(mount_tokens, sum(toks for _, toks, _, _ in extracted_slots))
+                    div_pos = 0
+                    max_cmp = min(len(base_non_t0_ids), len(non_t0_slots))
+                    while div_pos < max_cmp and base_non_t0_ids[div_pos] == non_t0_slots[div_pos][0]:
+                        div_pos += 1
+                    if div_pos < len(non_t0_slots):
+                        lane_prefix_toks = t0_prefix_toks + sum(non_t0_slots[i][1] for i in range(div_pos))
+                        lane_edit_pos = round((lane_prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                        lane_edit_toks = sum(non_t0_slots[i][1] for i in range(div_pos, len(non_t0_slots)))
+                    elif len(non_t0_slots) < len(base_non_t0_ids):
+                        lane_prefix_toks = t0_prefix_toks + sum(toks for _, toks, _ in non_t0_slots)
+                        lane_edit_pos = round((lane_prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 100.0
+                        lane_edit_toks = tokens_recomputed
+                    else:
+                        lane_edit_pos = 100.0
+                        lane_edit_toks = tokens_recomputed
+
+                    kv_sample = self.perf.record_kvlink(
                         rev=snap_rev,
                         n_bricks=len(helios_ids),
                         total_tokens=mount_tokens,
@@ -7990,8 +8198,29 @@ class StudioKernel:
                         brick_format=mres.get("brick_format"),
                         crc_verified=mres.get("crc_verified"),
                         identity_verified=mres.get("identity_verified"),
+                        edit_position_pct=lane_edit_pos,
+                        edit_tokens=lane_edit_toks,
+                        backend_mode=getattr(self.adapter, "name", None),
                         provenance="measured" if raw_compose > 0.0 else "derived",
                     )
+                else:
+                    t_patch_end_ms = t_start_ms
+                    t_mount_end_ms = t_start_ms
+
+                tick = self.perf.update_swarm_lane(
+                    run_id,
+                    lid,
+                    phase="ttft",
+                    t_now_ms=_rel_ms(),
+                    t_start_ms=t_start_ms,
+                    t_patch_end_ms=t_patch_end_ms,
+                    t_mount_end_ms=t_mount_end_ms,
+                    tokens_reused=tokens_reused,
+                    tokens_recomputed=tokens_recomputed,
+                    patch_ms=patch_ms,
+                    link_ms=compose_ms,
+                )
+                self.emit("swarm_lane_tick", tick)
 
                 file_pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
                 binder = build_rich_join_table(file_pairs, min_files=2) if len(file_pairs) >= 2 else ""
@@ -8009,8 +8238,8 @@ class StudioKernel:
                 last_p_loop: Optional[float] = None
                 last_nudge: bool = False
                 done_ev: dict[str, Any] = {}
-                tok_chunks = 0
                 finished = False
+                last_decode_tick_t = 0.0
 
                 call_kwargs: dict[str, Any] = {
                     "model_id": model_id,
@@ -8027,14 +8256,87 @@ class StudioKernel:
                 try:
                     for ev in self.adapter.stream_completion(**call_kwargs):
                         et = ev.get("type")
-                        if et == "think":
+                        if et == "ttft":
+                            if t_ttft_ms is None:
+                                t_ttft_ms = _rel_ms()
+                                last_decode_tick_t = time.perf_counter()
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=t_ttft_ms,
+                                    t_start_ms=t_start_ms,
+                                    t_patch_end_ms=t_patch_end_ms,
+                                    t_mount_end_ms=t_mount_end_ms,
+                                    t_ttft_ms=t_ttft_ms,
+                                    tokens_generated=tok_chunks,
+                                    tokens_reused=tokens_reused,
+                                    tokens_recomputed=tokens_recomputed,
+                                    patch_ms=patch_ms,
+                                    link_ms=compose_ms,
+                                    ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                )
+                                self.emit("swarm_lane_tick", tick)
+                        elif et == "think":
                             tok_chunks += 1
                             think_parts.append(str(ev.get("delta") or ""))
                             self.perf.update_stream(stream_req_id, tokens=tok_chunks)
+                            now_p = time.perf_counter()
+                            if t_ttft_ms is None:
+                                t_ttft_ms = _rel_ms()
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=t_ttft_ms,
+                                    t_ttft_ms=t_ttft_ms,
+                                    tokens_generated=tok_chunks,
+                                    tokens_reused=tokens_reused,
+                                    tokens_recomputed=tokens_recomputed,
+                                    link_ms=compose_ms,
+                                )
+                                self.emit("swarm_lane_tick", tick)
+                            elif (now_p - last_decode_tick_t) >= 0.15:
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=_rel_ms(),
+                                    tokens_generated=tok_chunks,
+                                )
+                                self.emit("swarm_lane_tick", tick)
                         elif et == "content":
                             tok_chunks += 1
                             content_parts.append(str(ev.get("delta") or ""))
                             self.perf.update_stream(stream_req_id, tokens=tok_chunks)
+                            now_p = time.perf_counter()
+                            if t_ttft_ms is None:
+                                t_ttft_ms = _rel_ms()
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=t_ttft_ms,
+                                    t_ttft_ms=t_ttft_ms,
+                                    tokens_generated=tok_chunks,
+                                    tokens_reused=tokens_reused,
+                                    tokens_recomputed=tokens_recomputed,
+                                    link_ms=compose_ms,
+                                )
+                                self.emit("swarm_lane_tick", tick)
+                            elif (now_p - last_decode_tick_t) >= 0.15:
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=_rel_ms(),
+                                    tokens_generated=tok_chunks,
+                                )
+                                self.emit("swarm_lane_tick", tick)
                         elif et == "entropy":
                             last_h20 = float(ev["h20"]) if ev.get("h20") is not None else last_h20
                         elif et == "loop_telemetry":
@@ -8049,20 +8351,73 @@ class StudioKernel:
                             if ev.get("nudge_close_think"):
                                 last_nudge = True
                             finished = True
+                            ev_ttft = float(ev.get("ttft_ms") or 0.0)
+                            ev_comp = int(ev.get("completion_tokens") or tok_chunks)
+                            ev_tps = float(ev.get("decode_tps") or 0.0)
+                            if kv_sample is not None and ev_ttft > 0.0:
+                                self.perf.attach_kvlink_ttft(kv_sample, ev_ttft)
                             self.perf.finish_stream(
                                 stream_req_id,
                                 turn_id=f"{run_id}_{lid}",
                                 prompt_tokens=int(ev.get("prompt_tokens") or mount_tokens),
-                                completion_tokens=int(ev.get("completion_tokens") or tok_chunks),
-                                ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                completion_tokens=ev_comp,
+                                ttft_ms=ev_ttft,
                                 elapsed_ms=(time.perf_counter() - t_st) * 1000.0,
-                                decode_tps=float(ev.get("decode_tps") or 0.0),
+                                decode_tps=ev_tps,
                                 max_tokens=eff_max_tokens,
                                 label=stream_label,
                             )
+                            t_done_ms = _rel_ms()
+                            if t_ttft_ms is None:
+                                t_ttft_ms = (
+                                    min(t_done_ms, round((t_mount_end_ms or t_start_ms) + ev_ttft, 2))
+                                    if ev_ttft > 0.0
+                                    else t_done_ms
+                                )
+                            tick = self.perf.update_swarm_lane(
+                                run_id,
+                                lid,
+                                phase="done",
+                                t_now_ms=t_done_ms,
+                                t_start_ms=t_start_ms,
+                                t_patch_end_ms=t_patch_end_ms,
+                                t_mount_end_ms=t_mount_end_ms,
+                                t_ttft_ms=t_ttft_ms,
+                                t_done_ms=t_done_ms,
+                                tokens_generated=ev_comp,
+                                tokens_reused=tokens_reused,
+                                tokens_recomputed=tokens_recomputed,
+                                patch_ms=patch_ms,
+                                link_ms=compose_ms,
+                                ttft_ms=ev_ttft,
+                                decode_tps=ev_tps,
+                            )
+                            self.emit("swarm_lane_tick", tick)
                 finally:
                     if not finished:
                         self.perf.abort_stream(stream_req_id)
+
+                if t_done_ms is None:
+                    t_done_ms = _rel_ms()
+                    if t_ttft_ms is None:
+                        t_ttft_ms = t_done_ms
+                    tick = self.perf.update_swarm_lane(
+                        run_id,
+                        lid,
+                        phase="done",
+                        t_now_ms=t_done_ms,
+                        t_start_ms=t_start_ms,
+                        t_patch_end_ms=t_patch_end_ms,
+                        t_mount_end_ms=t_mount_end_ms,
+                        t_ttft_ms=t_ttft_ms,
+                        t_done_ms=t_done_ms,
+                        tokens_generated=int(done_ev.get("completion_tokens") or tok_chunks),
+                        tokens_reused=tokens_reused,
+                        tokens_recomputed=tokens_recomputed,
+                        patch_ms=patch_ms,
+                        link_ms=compose_ms,
+                    )
+                    self.emit("swarm_lane_tick", tick)
 
                 return {
                     "id": lid,
@@ -8091,9 +8446,30 @@ class StudioKernel:
                     "brick0_text": lane_brick0_text,
                     "trimmed_count": int(spec.get("trimmed_count") or 0),
                     "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
+                    "tokens_reused": tokens_reused,
+                    "tokens_recomputed": tokens_recomputed,
                     "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
                 }
             except Exception as e:
+                t_err_ms = _rel_ms()
+                tick = self.perf.update_swarm_lane(
+                    run_id,
+                    lid,
+                    phase="error",
+                    t_now_ms=t_err_ms,
+                    t_start_ms=t_start_ms,
+                    t_patch_end_ms=t_patch_end_ms,
+                    t_mount_end_ms=t_mount_end_ms,
+                    t_ttft_ms=t_ttft_ms,
+                    t_done_ms=t_err_ms,
+                    tokens_generated=tok_chunks,
+                    tokens_reused=tokens_reused,
+                    tokens_recomputed=tokens_recomputed,
+                    patch_ms=patch_ms,
+                    link_ms=compose_ms,
+                    error=str(e),
+                )
+                self.emit("swarm_lane_tick", tick)
                 return {
                     "id": lid,
                     "label": lbl,
@@ -8120,11 +8496,12 @@ class StudioKernel:
                     "pov_filter": v_pov,
                     "trimmed_count": int(spec.get("trimmed_count") or 0),
                     "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
+                    "tokens_reused": tokens_reused,
+                    "tokens_recomputed": tokens_recomputed,
                     "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
                     "error": str(e),
                 }
 
-        t_all0 = time.perf_counter()
         results_by_idx: dict[int, dict[str, Any]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(lane_list))) as ex:
             futs = {ex.submit(_execute_lane, i, sp): i for i, sp in enumerate(lane_list)}
@@ -8133,16 +8510,19 @@ class StudioKernel:
                 results_by_idx[idx] = fut.result()
 
         ordered_results = [results_by_idx[i] for i in range(len(lane_list))]
+        total_wall_ms = round((time.perf_counter() - t_all0) * 1000.0, 2)
+        gantt_snap = self.perf.finish_swarm_gantt(run_id, wall_ms=total_wall_ms)
         run_record: dict[str, Any] = {
             "ok": any(r.get("ok") for r in ordered_results),
             "run_id": run_id,
             "preset": str(preset or "custom"),
             "prompt": clean_prompt,
             "max_tokens": eff_max_tokens,
-            "wall_ms": round((time.perf_counter() - t_all0) * 1000.0, 2),
+            "wall_ms": total_wall_ms,
             "created_at": round(time.time(), 3),
             "promoted_lane_id": None,
             "lanes": ordered_results,
+            "gantt": gantt_snap,
         }
         with self._lock:
             self.last_swarm_run = run_record
@@ -8296,6 +8676,10 @@ class StudioKernel:
             "evicted_ids": evicted_ids,
             "sync": sync_res,
         }
+
+    @property
+    def last_swarm_gantt(self) -> Optional[dict[str, Any]]:
+        return self.perf.get_last_swarm_gantt()
 
     # ------------------------------------------------------------------
     # Wave 2: SIGKV Live Slot Monitor & Hot-Swap Console + 4-Zone Virtual KV Address Map
@@ -8869,6 +9253,7 @@ class StudioKernel:
             page_map_pub = {k: v for k, v in self.brick_page_map.items() if k in pub_brick_ids}
             tombstones_pub = [] if is_agent else list(self.t3_tombstones[-10:])
             swarm_pub = None if is_agent else (copy.deepcopy(self.last_swarm_run) if self.last_swarm_run else None)
+            swarm_gantt_pub = None if is_agent else self.perf.get_last_swarm_gantt()
             bus_mut_pub = None if is_agent else (copy.deepcopy(self.last_bus_mutation) if self.last_bus_mutation else None)
 
         adapter_health = self.adapter.health()
@@ -8921,6 +9306,7 @@ class StudioKernel:
             "undoStack": undo_pub,
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,
+            "lastSwarmGantt": swarm_gantt_pub,
             "lastBusMutation": bus_mut_pub,
         }
         if not is_agent:

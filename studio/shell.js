@@ -12,6 +12,7 @@ import { createOscilloscopeController } from "/viz_oscilloscope.js";
 import { renderSlotRibbon } from "/viz_slot_ribbon.js";
 import { createW0RailController } from "/viz_w0_memory.js";
 import { updateSigkvTopbarPill } from "/viz_sigkv_console.js";
+import { renderPerfScatterPanel, formatScatterHoverHtml } from "/viz_perf_scatter.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
@@ -32,6 +33,8 @@ let perfSummary = null;
 let perfSnapshot = null;
 let perfPopoverOpen = false;
 let perfActiveTab = "kvlink"; // "kvlink" | "indexing" | "decode" | "dma"
+let perfKvChartMode = "bars"; // "bars" | "scatter"
+let perfScatterXAxis = "edit_pos"; // "edit_pos" | "context_size"
 let perfActiveBaselineId = null;
 let perfLoading = false;
 
@@ -748,6 +751,36 @@ function renderPerfPopover() {
   const freeSlots = s.free_request_slots;
   const totalActive = Math.max(infStudio, Number(infEngine || 0));
 
+  const isKvScatter = perfActiveTab === "kvlink" && perfKvChartMode === "scatter";
+  const scatterRes = isKvScatter
+    ? renderPerfScatterPanel({
+        items: kvItems,
+        summary: s,
+        scalingBaseline: snap.scaling_baseline || null,
+        xAxisMode: perfScatterXAxis,
+      })
+    : null;
+
+  const kvChartModeBar =
+    perfActiveTab === "kvlink"
+      ? `
+        <div class="perf-chart-mode-bar">
+          <span class="perf-chart-mode-title">${isKvScatter ? "Off-the-Curve Scaling &amp; Regression" : "Link Throughput &amp; Latency"}</span>
+          <div id="perf-mode-toggle" class="perf-seg-toggle" role="group" aria-label="Link chart view mode">
+            <button class="perf-seg-btn ${perfKvChartMode === "bars" ? "active" : ""}" type="button" data-perf-chart-mode="bars">Bars</button>
+            <button class="perf-seg-btn ${perfKvChartMode === "scatter" ? "active" : ""}" type="button" data-perf-chart-mode="scatter">Scatter</button>
+          </div>
+        </div>
+      `
+      : "";
+
+  const chartReadoutHtml = isKvScatter
+    ? scatterRes.defaultHoverHtml
+    : formatPerfHoverHtml(perfActiveTab, defaultHover);
+  const chartBodyHtml = isKvScatter
+    ? scatterRes.html
+    : buildPerfChartSvg(perfActiveTab, activeItems, s);
+
   pop.innerHTML = `
     <div class="perf-pop-hdr">
       <div class="perf-pop-title">
@@ -808,8 +841,9 @@ function renderPerfPopover() {
     ${perfActiveTab === "kvlink" ? renderPerfWaterfallPanel(snap) : ""}
 
     <div class="perf-chart-card">
-      <div id="perf-hover-readout" class="perf-hover-card">${formatPerfHoverHtml(perfActiveTab, defaultHover)}</div>
-      ${buildPerfChartSvg(perfActiveTab, activeItems, s)}
+      ${kvChartModeBar}
+      <div id="perf-hover-readout" class="perf-hover-card">${chartReadoutHtml}</div>
+      ${chartBodyHtml}
     </div>
 
     <div class="perf-history-wrap">
@@ -873,6 +907,28 @@ function renderPerfPopover() {
     });
   });
 
+  pop.querySelectorAll("[data-perf-chart-mode]").forEach((mBtn) => {
+    mBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const nextMode = mBtn.dataset.perfChartMode === "scatter" ? "scatter" : "bars";
+      if (perfKvChartMode !== nextMode) {
+        perfKvChartMode = nextMode;
+        renderPerfPopover();
+      }
+    });
+  });
+
+  pop.querySelectorAll("[data-scatter-xaxis]").forEach((xBtn) => {
+    xBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const nextAxis = xBtn.dataset.scatterXaxis === "context_size" ? "context_size" : "edit_pos";
+      if (perfScatterXAxis !== nextAxis) {
+        perfScatterXAxis = nextAxis;
+        renderPerfPopover();
+      }
+    });
+  });
+
   const readoutEl = pop.querySelector("#perf-hover-readout");
   pop.querySelectorAll("[data-perf-idx]").forEach((gEl) => {
     const idx = Number(gEl.dataset.perfIdx);
@@ -883,6 +939,24 @@ function renderPerfPopover() {
       if (readoutEl) readoutEl.innerHTML = formatPerfHoverHtml(perfActiveTab, item);
     });
   });
+
+  if (isKvScatter && scatterRes) {
+    pop.querySelectorAll("[data-scatter-idx]").forEach((gEl) => {
+      const idx = Number(gEl.dataset.scatterIdx);
+      const pt = scatterRes.points[idx];
+      if (!pt) return;
+      gEl.addEventListener("mouseenter", () => {
+        pop.querySelectorAll(".ps-point-hit.hovered").forEach((h) => h.classList.remove("hovered"));
+        gEl.classList.add("hovered");
+        if (readoutEl) {
+          readoutEl.innerHTML = formatScatterHoverHtml(pt.item, {
+            regression: pt.regression,
+            expectedStdMs: pt.expectedStdMs,
+          });
+        }
+      });
+    });
+  }
 }
 
 async function loadPerfSnapshot() {
@@ -915,12 +989,29 @@ function handlePerfSampleEvent(d) {
       recent: [],
       baselines: perfSnapshot?.baselines || [],
       kvb3_contract: perfSnapshot?.kvb3_contract || null,
+      scaling_baseline: d.summary
+        ? {
+            prefill_tok_per_sec: d.summary.prefill_tok_per_sec,
+            standard_prefill_slope_ms_per_tok: d.summary.standard_prefill_slope_ms_per_tok,
+            baseline_source: d.summary.baseline_source,
+          }
+        : null,
     };
     if (perfPopoverOpen) renderPerfPopover();
     return;
   }
   if (perfSnapshot) {
-    if (d.summary) perfSnapshot.summary = d.summary;
+    if (d.summary) {
+      perfSnapshot.summary = d.summary;
+      if (d.summary.standard_prefill_slope_ms_per_tok !== undefined) {
+        perfSnapshot.scaling_baseline = {
+          ...(perfSnapshot.scaling_baseline || {}),
+          prefill_tok_per_sec: d.summary.prefill_tok_per_sec,
+          standard_prefill_slope_ms_per_tok: d.summary.standard_prefill_slope_ms_per_tok,
+          baseline_source: d.summary.baseline_source,
+        };
+      }
+    }
     if (d.sample && d.category && perfSnapshot.series?.[d.category]) {
       const arr = perfSnapshot.series[d.category];
       arr.push(d.sample);

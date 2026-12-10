@@ -15,6 +15,7 @@ import { mountArenaPanel } from "./arena_panel.js";
 import { renderSharedVramChipsHtml } from "/viz_slot_ribbon.js";
 import { mountSigkvConsole } from "/viz_sigkv_console.js";
 import { renderVirtualAddressRuler, renderConservationSparkline } from "/viz_addr_ruler.js";
+import { createSwarmGanttController } from "/viz_swarm_gantt.js";
 
 const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
@@ -473,6 +474,7 @@ export async function mount(sdk, container, ctx) {
           </div>
         </div>
         <div class="ide-scroll-pane swarm-body">
+          <div id="swarm-gantt-strip" class="swarm-gantt-strip"></div>
           <div id="swarm-grid" class="swarm-grid"></div>
         </div>
       </div>
@@ -493,6 +495,7 @@ export async function mount(sdk, container, ctx) {
   const arenaCtrl = mountArenaPanel(sdk, container.querySelector("#ide-arena-host"), {
     onActivateArenaTab: () => sdk.ui.openTab("arena"),
   });
+  const swarmGanttCtrl = createSwarmGanttController(container.querySelector("#swarm-gantt-strip"));
 
   const sigkvCtrl = mountSigkvConsole(sdk, container.querySelector("#kv-sigkv-console-host"), {
     onAfterHotswap: async () => {
@@ -1328,6 +1331,7 @@ export async function mount(sdk, container, ctx) {
     }
     swarmRunning = true;
     swarmError = null;
+    swarmGanttCtrl.beginPending(lanes, swarmPreset);
     renderSwarmPanel(sdk.getState());
     try {
       swarmRun = await sdk.swarm.fanout({
@@ -1336,6 +1340,9 @@ export async function mount(sdk, container, ctx) {
         maxTokens: 65536,
         preset: swarmPreset,
       });
+      if (swarmRun?.gantt) {
+        swarmGanttCtrl.hydrate(swarmRun.gantt);
+      }
       await sdk.refreshState();
     } catch (err) {
       swarmError = err.message || String(err);
@@ -1357,6 +1364,9 @@ export async function mount(sdk, container, ctx) {
     }
     if (!swarmRun && st?.lastSwarmRun) {
       swarmRun = st.lastSwarmRun;
+    }
+    if (!swarmRunning) {
+      swarmGanttCtrl.hydrate(st?.lastSwarmGantt || swarmRun?.gantt || null);
     }
 
     const nonT0 = mountedNonT0Bricks(st);
@@ -2662,6 +2672,9 @@ export async function mount(sdk, container, ctx) {
       loadKvWaterfallTelemetry();
     }
   });
+  const unsubSwarmTick = sdk.onEvent("swarm_lane_tick", (tick) => {
+    swarmGanttCtrl.applyTick(tick);
+  });
   const unsubState = sdk.subscribe((st) => {
     updateEditorHeader(st);
     renderGutter();
@@ -2673,6 +2686,9 @@ export async function mount(sdk, container, ctx) {
     }
   });
 
+  if (sdk.getState()?.lastSwarmGantt) {
+    swarmGanttCtrl.hydrate(sdk.getState().lastSwarmGantt);
+  }
   renderGutter();
   if (ctx?.activeFilePath) {
     openFile(ctx.activeFilePath);
@@ -2683,6 +2699,7 @@ export async function mount(sdk, container, ctx) {
       document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
       arenaCtrl?.unmount();
       sigkvCtrl?.unmount();
+      swarmGanttCtrl?.destroy();
       closeCtxMenu();
       document.removeEventListener("click", onDocClick);
       unsubTab();
@@ -2690,6 +2707,7 @@ export async function mount(sdk, container, ctx) {
       unsubOpen();
       unsubMemOpen();
       unsubPerf();
+      unsubSwarmTick();
       unsubState();
     },
   };
