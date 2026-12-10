@@ -401,7 +401,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             while True:
                 try:
                     ev_name, payload = q.get(timeout=15.0)
-                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event"):
+                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event", "swarm_lane_tick"):
                         continue
                     self._send_sse(ev_name, payload)
                 except queue.Empty:

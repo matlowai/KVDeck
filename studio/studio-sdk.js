@@ -174,6 +174,7 @@ export function createStudioSDK() {
       "undo_event",
       "ttl_evicted",
       "perf_sample",
+      "swarm_lane_tick",
     ];
     for (const evName of watched) {
       evtSource.addEventListener(evName, (ev) => {
