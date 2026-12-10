@@ -45,8 +45,8 @@
       --rule-strong: #173329;
       --gridline: #dae7df;
 
-      --accent: #1d7a5c;         /* botanical emerald-sage */
-      --accent-deep: #155c45;    /* high-contrast text on soft surfaces */
+      --accent: #17684e;         /* botanical emerald-sage (>=4.8:1 on --accent-soft, >=6.6:1 on white) */
+      --accent-deep: #13523d;    /* high-contrast text on soft surfaces */
       --accent-soft: #daf0e6;
       --accent-border: #a3d5be;
       --accent-ink: #ffffff;
@@ -64,8 +64,8 @@
       --danger-soft: #fceeed;
       --danger-border: #e6b4b2;
 
-      --neutral-bar: #8ea39a;
-      --neutral-bar-secondary: #a8bbb3;
+      --neutral-bar: #708a7f;    /* >=3.5:1 non-text contrast on #ffffff (WCAG 1.4.11) */
+      --neutral-bar-secondary: #859e93;
 
       --code-inline-bg: rgba(15, 35, 28, 0.065);
       --code-bg: #11211b;
@@ -1408,10 +1408,137 @@
       .hero-video-head, .hero-video-footer { padding: 14px 16px; }
       .hero-replay-cta { white-space: normal; text-align: center; justify-content: center; width: 100%; }
     }
+
+    /* WCAG 2.2 AA Accessibility Primitives (Wave 0.1) */
+    html { scroll-padding-top: 64px; }
+    section[id], [id] { scroll-margin-top: 64px; }
+    .bf-skip-link {
+      position: absolute;
+      left: 14px;
+      top: -120px;
+      z-index: 10000;
+      padding: 9px 16px;
+      border-radius: 8px;
+      background: var(--ink);
+      color: var(--surface);
+      border: 2px solid var(--accent);
+      font-family: var(--sans);
+      font-weight: 600;
+      font-size: 13.5px;
+      text-decoration: none;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+    .bf-skip-link:focus,
+    .bf-skip-link:focus-visible {
+      top: 10px;
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .sr-only {
+      position: absolute !important;
+      width: 1px !important;
+      height: 1px !important;
+      padding: 0 !important;
+      margin: -1px !important;
+      overflow: hidden !important;
+      clip: rect(0, 0, 0, 0) !important;
+      white-space: nowrap !important;
+      border: 0 !important;
+    }
+    :where(a, button, input, select, textarea, summary, [role="tab"], [tabindex]):focus-visible {
+      outline: 2.5px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .tab-btn:focus:not(:focus-visible) {
+      outline: none;
+    }
+    @media (forced-colors: active) {
+      :where(a, button, input, select, textarea, summary, [role="tab"], [tabindex]):focus-visible {
+        outline: 2.5px solid Highlight !important;
+        outline-offset: 2px !important;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto !important; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+    .hero-replay-cta code {
+      background: rgba(255, 255, 255, 0.16);
+      color: inherit;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    [data-theme="dark"] .hero-replay-cta code {
+      background: rgba(11, 20, 17, 0.16);
+      color: inherit;
+    }
+    .video-transcript {
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-card);
+      font-family: var(--sans);
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--ink-body);
+    }
+    .video-transcript > summary {
+      cursor: pointer;
+      padding: 10px 14px;
+      font-weight: 600;
+      color: var(--accent-deep);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 36px;
+    }
+    .video-transcript > summary::-webkit-details-marker { display: none; }
+    .video-transcript > summary::before {
+      content: "\25B8";
+      font-size: 11px;
+      transition: transform 0.15s ease;
+    }
+    .video-transcript[open] > summary::before {
+      transform: rotate(90deg);
+    }
+    .video-transcript-body {
+      padding: 0 16px 14px 16px;
+      border-top: 1px solid var(--border);
+    }
+    .video-transcript-body ol,
+    .video-transcript-body ul {
+      margin: 10px 0 0 18px;
+      padding: 0;
+    }
+    .video-transcript-body li {
+      margin: 5px 0;
+    }
+    .video-transcript-body .cue-ts {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent-deep);
+      margin-right: 6px;
+    }
+    .footer-a11y {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 12.8px;
+      color: var(--ink-muted);
+      line-height: 1.55;
+    }
   </style>
 </head>
 <body>
-  <div id="progress-bar"></div>
+  <a class="bf-skip-link" href="#main-content">Skip to main content</a>
+  <div id="pages-live-status" class="sr-only" aria-live="polite" aria-atomic="true" role="status"></div>
+  <div id="progress-bar" aria-hidden="true"></div>
 
   <nav class="topbar" aria-label="Primary navigation">
     <div class="topbar-inner">
@@ -1481,17 +1608,18 @@
           <span class="hero-video-badge">&#9889; 26.0&times; Less Recompute &middot; 23/24 Pure-RoPE &middot; 64k Floor</span>
         </div>
         <div class="tab-bar" role="tablist" aria-label="KVLink launch videos and real Studio recordings">
-          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="hero-launch">1. Flagship Overview (2:14)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-tetris">2. Tetris &harr; Snake Swap (0:59)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-agentic">3. Agentic Race (80.5s)</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-midbus">4. Uncut Mid-Bus Studio</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-tab="hero-take5">5. Cold-Prompt Race</button>
+          <button class="tab-btn active" id="tab-hero-launch" role="tab" aria-selected="true" aria-controls="panel-hero-launch" tabindex="0" data-tab="hero-launch">1. Flagship Overview (2:14)</button>
+          <button class="tab-btn" id="tab-hero-tetris" role="tab" aria-selected="false" aria-controls="panel-hero-tetris" tabindex="-1" data-tab="hero-tetris">2. Tetris &harr; Snake Swap (0:59)</button>
+          <button class="tab-btn" id="tab-hero-agentic" role="tab" aria-selected="false" aria-controls="panel-hero-agentic" tabindex="-1" data-tab="hero-agentic">3. Agentic Race (80.5s)</button>
+          <button class="tab-btn" id="tab-hero-midbus" role="tab" aria-selected="false" aria-controls="panel-hero-midbus" tabindex="-1" data-tab="hero-midbus">4. Uncut Mid-Bus Studio</button>
+          <button class="tab-btn" id="tab-hero-take5" role="tab" aria-selected="false" aria-controls="panel-hero-take5" tabindex="-1" data-tab="hero-take5">5. Cold-Prompt Race</button>
         </div>
 
-        <div class="tab-panel active" id="panel-hero-launch">
+        <div class="tab-panel active" id="panel-hero-launch" role="tabpanel" aria-labelledby="tab-hero-launch">
           <div class="hero-video-stage">
             <video controls playsinline preload="metadata" poster="assets/kvlink_flagship_composable_memory_poster.jpg" aria-label="KVLink 1080p Flagship Composable Memory Overview: 8-agent 317.6k-token blast radius (26x less recompute), 3-issue SymPy paging race, pure-RoPE CacheBlend and EPIC comparison, single-NVMe vs RAID 0 storage pipe, and coding parity">
               <source src="assets/kvlink_flagship_composable_memory_1080p.mp4" type="video/mp4" />
+              <track kind="captions" srclang="en" label="English" src="assets/kvlink_flagship_composable_memory_1080p.en.vtt" default />
               Your browser does not support HTML5 video. Download <a href="assets/kvlink_flagship_composable_memory_1080p.mp4">kvlink_flagship_composable_memory_1080p.mp4</a> directly.
             </video>
           </div>
@@ -1512,13 +1640,34 @@
             <p class="hero-replay-note">
               Narrated 2:14 flagship demo driven strictly from committed JSON receipts: <strong>(1)</strong> 8 concurrent agents mounting overlapping 8-file subsets across a <code>317.6k</code>-token, <code>24</code>-file Python pool on Helios FP8 (<code>WARMIND-Qwen4-35B-A3B</code>) — editing 1 shared file recomputes <code>16,432</code> vs. <code>426,529</code> tokens (<code>26.0&times;</code> less; <code>21.2&times;</code> less than a best-case sorted prefix bound; honest warm-unchanged concession shown); <strong>(2)</strong> 3-issue SymPy virtual-memory paging race (<code>114,951 &rarr; 21,440</code> active tokens, <code>&minus;81%</code>, <code>3/3</code> real <code>pytest</code> PASS); <strong>(3)</strong> pure-RoPE head-to-head on <code>Qwen2.5-14B-Instruct</code> (<code>8k&rarr;30k</code>, <code>n=24/scale</code> = <code>72</code> synthetic canary probes/arm: KVLink <code>69/72</code> at <code>48 ms</code> vs. EPIC-style <code>58/72</code>, CacheBlend-style 15% <code>55/72</code> at <code>3.04 s</code>, Naive <code>55/72</code>); <strong>(4)</strong> cold <code>2 GiB</code> <code>KVB3 O_DIRECT</code> load on <code>1&times;</code> Gen5 NVMe (<code>0.25 s</code>) vs. <code>2&times;</code> RAID 0 (<code>0.14 s</code>) vs. naive <code>ifstream</code> (<code>1.36 s</code>); and <strong>(5)</strong> paired same-run coding parity at a <code>64k</code> budget across Qwen4 and Inkling 2 plus Gemma 4 &amp; Olmicro controls. Want to re-run it on your own SSD, free Colab T4, or local GPU? Follow <a href="https://github.com/matlowai/KVLink/blob/main/experiments/REPRODUCE_FLAGSHIP_VIDEO.md"><code>experiments/REPRODUCE_FLAGSHIP_VIDEO.md</code></a>. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Bookend cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
             </p>
+            <details class="video-transcript">
+              <summary>Transcript &amp; Timed Captions — Flagship Overview (2:14, English WebVTT available in player)</summary>
+              <div class="video-transcript-body">
+                <ol>
+                  <li><span class="cue-ts">[0:00&ndash;0:06]</span> Prefix caching breaks the second a middle file changes, or two agents read files in a different order.</li>
+                  <li><span class="cue-ts">[0:07&ndash;0:16]</span> Here is a real 317,000 token codebase across 24 Python files. Compile each file once in 12.6 seconds.</li>
+                  <li><span class="cue-ts">[0:16&ndash;0:24]</span> Now eight agents mount different eight file subsets. Even alphabetically sorted prefix caching gets 0.05% reuse.</li>
+                  <li><span class="cue-ts">[0:24&ndash;0:33]</span> Edit one shared file in the middle. On the same engine, standard prefix caching recomputes 426,000 tokens across the affected lanes.</li>
+                  <li><span class="cue-ts">[0:34&ndash;0:42]</span> KVLink recompiles that one file once in half a second. All eight agents finish completely before the four affected baseline lanes even start answering.</li>
+                  <li><span class="cue-ts">[0:43&ndash;0:53]</span> That is 26x less recompute, and 21x less than a best case sorted prefix bound. On warm unchanged prefixes, standard caching ties.</li>
+                  <li><span class="cue-ts">[0:54&ndash;1:03]</span> In a real three issue SymPy coding race, KVLink parks finished modules in host RAM instead of lossy summaries, cutting active attention by 81%.</li>
+                  <li><span class="cue-ts">[1:04&ndash;1:13]</span> This takes real kernel fixes: seam valid token padding, a warm anchor, and a compact symbol index so blocks compose cleanly across architectures.</li>
+                  <li><span class="cue-ts">[1:14&ndash;1:25]</span> We ran Qwen 2.5 here so CacheBlend-style recompute and EPIC can run on a pure attention model. Even on their home turf, only KVLink stays fast and accurate.</li>
+                  <li><span class="cue-ts">[1:26&ndash;1:38]</span> As context grows, partial recompute climbs linearly while KVLink stays flat. And unlike those methods, KVLink runs on modern hybrid models like Qwen 4, which powered the eight agent race you just saw.</li>
+                  <li><span class="cue-ts">[1:39&ndash;1:50]</span> Compiled blocks are plain files, so cold reloads run as fast as your SSD can read: 0.25 seconds on one Gen 5 drive, or 0.14 on RAID 0.</li>
+                  <li><span class="cue-ts">[1:51&ndash;2:01]</span> At a 64,000 token output budget, KVLink ties full prefill on SWE-bench and RepoQA across Qwen 4 and Inkling 2, plus Gemma 4 and Olmicro controls.</li>
+                  <li><span class="cue-ts">[2:02&ndash;2:09]</span> KVLink Studio, six free Colab notebooks, and the preview technical paper are open source. Go treat GPU memory like RAM.</li>
+                </ol>
+              </div>
+            </details>
           </div>
         </div>
 
-        <div class="tab-panel" id="panel-hero-tetris">
+        <div class="tab-panel" id="panel-hero-tetris" role="tabpanel" aria-labelledby="tab-hero-tetris">
           <div class="hero-video-stage">
-            <video controls playsinline preload="metadata" poster="assets/kvlink_tetris_snake_swap_poster.jpg" aria-label="KVLink 1080p Whole-Codebase Swap Demo: Replacing Mini-Tetris with longer Mini-Snake in Slot 4 in 86.2 ms with zero bleed">
+            <video controls playsinline preload="none" poster="assets/kvlink_tetris_snake_swap_poster.jpg" aria-label="KVLink 1080p Whole-Codebase Swap Demo: Replacing Mini-Tetris with longer Mini-Snake in Slot 4 in 86.2 ms with zero bleed">
               <source src="assets/kvlink_tetris_snake_swap_1080p.mp4" type="video/mp4" />
+              <track kind="captions" srclang="en" label="English" src="assets/kvlink_tetris_snake_swap_1080p.en.vtt" default />
               Your browser does not support HTML5 video. Download <a href="assets/kvlink_tetris_snake_swap_1080p.mp4">kvlink_tetris_snake_swap_1080p.mp4</a> directly.
             </video>
           </div>
@@ -1537,12 +1686,27 @@
             <p class="hero-replay-note">
               Live GPU 0 proof that KVLink handles full-file, variable-length replacements &mdash; not just single-variable edits. Inside a <code>25.9k</code>-token code-review stack, Slot #4 swaps an entire <strong>Mini-Tetris</strong> implementation (<code>1,984 tok</code>, catching <code>rotate_clockwise()</code>) for a longer <strong>Mini-Snake</strong> codebase (<code>2,048 tok</code>) in <code>86.2 ms</code> + <code>1.55 ms</code> RoPE link while <code>23.9k</code> Front &amp; Back rubric/pytest tokens stay untouched at <code>0 ms</code>; the model immediately diagnoses <code>SnakeEngine.step()</code> with zero Tetris bleed, then evicts Slot #4 to Host RAM in <code>1.37 ms</code> (<code>MeanGen = 507.7</code>, <code>MaxGen = 566</code>, <code>0</code> cutoffs). <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Cutaway steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> (<code>h3_motion +1.0</code>) + Pika H3 Flex.</em>
             </p>
+            <details class="video-transcript">
+              <summary>Transcript &amp; Timed Captions — Tetris &harr; Snake Whole-Codebase Swap (0:59, English WebVTT available in player)</summary>
+              <div class="video-transcript-body">
+                <ol>
+                  <li><span class="cue-ts">[0:01&ndash;0:07]</span> Swapping one promo code is neat. What if you swap an entire codebase in the middle of GPU memory?</li>
+                  <li><span class="cue-ts">[0:08&ndash;0:16]</span> Here we mounted a review rubric in front, a test harness in back, and a full Mini-Tetris engine in Slot Four.</li>
+                  <li><span class="cue-ts">[0:17&ndash;0:22]</span> The model catches a real rotation bug in Tetris and writes a matching regression check.</li>
+                  <li><span class="cue-ts">[0:23&ndash;0:28]</span> Now replace the entire Slot Four file with a completely different, longer Mini-Snake engine.</li>
+                  <li><span class="cue-ts">[0:29&ndash;0:34]</span> Only Slot Four updates, while RoPE shifts the back test harness cleanly in place.</li>
+                  <li><span class="cue-ts">[0:34&ndash;0:42]</span> Ask the exact same question again. It catches the tail collision bug in Snake with zero Tetris left behind.</li>
+                  <li><span class="cue-ts">[0:43&ndash;0:49]</span> Evict Snake to host RAM, and Slot Four reads None while front and back rules stay word for word.</li>
+                  <li><span class="cue-ts">[0:51&ndash;0:56]</span> Whole modules, different lengths, random-access VRAM. Go swap a codebase in KVLink Studio.</li>
+                </ol>
+              </div>
+            </details>
           </div>
         </div>
 
-        <div class="tab-panel" id="panel-hero-agentic">
+        <div class="tab-panel" id="panel-hero-agentic" role="tabpanel" aria-labelledby="tab-hero-agentic">
           <div class="hero-video-stage">
-            <video controls playsinline preload="metadata" poster="assets/kv_os_agentic_studio_poster.jpg" aria-label="1080p Real KVLink Studio recording of Context-Fair Agentic Chat vs KV-GraphRAG OS on Blackwell">
+            <video controls playsinline preload="none" poster="assets/kv_os_agentic_studio_poster.jpg" aria-label="1080p Real KVLink Studio recording of Context-Fair Agentic Chat vs KV-GraphRAG OS on Blackwell">
               <source src="assets/kv_os_agentic_studio_1080p.mp4" type="video/mp4" />
               Your browser does not support HTML5 video. Open the <a href="demo/kv_os_agentic_arena_replay.html">Interactive Agentic Flight Recorder</a> instead.
             </video>
@@ -1561,12 +1725,23 @@
             <p class="hero-replay-note">
               Captured directly inside <strong>KVLink Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> floor, <code>0/6</code> cutoffs). Left lane starts completely cold with only the GitHub issue and real <code>list_files</code>/<code>grep_code</code>/<code>read_file</code> tools (<code>20</code> steps, <code>17</code> tool calls, <code>11</code> files read); right lane hot-swaps pre-indexed <code>RAM_WARM</code> KV bricks in <code>35&ndash;100 ms</code> and micro-compacts turns into <code>W0</code>. Zero GPU required to scrub the interactive trace.
             </p>
+            <details class="video-transcript">
+              <summary>Step-by-Step Text Description (Silent Screen Capture &mdash; WCAG 1.2.1 Alternative)</summary>
+              <div class="video-transcript-body">
+                <ul>
+                  <li><strong>Setup:</strong> Side-by-side silent live capture inside KVLink Studio (Sage Light) on RTX PRO 6000 Blackwell running <code>WARMIND-Qwen4-35B-A3B</code> on Helios (<code>695086f8</code>, Optimal Trio <code>s=0.35</code>, <code>R1-0</code>, Stage 30 <code>pooled_multilang</code>, <code>65,536</code> output floor, <code>0/6</code> cutoffs).</li>
+                  <li><strong>Left Lane (Cold Agentic Chat):</strong> Starts cold with only the GitHub issue and <code>list_files</code>/<code>grep_code</code>/<code>read_file</code> tools (<code>0</code> pre-dumped distractors). Over <code>20</code> steps, <code>17</code> tool calls, and <code>11</code> files read, active context grows to <code>53.4k</code> tokens, hitting a <code>21.0 s</code> Turn-2 TTFT and finishing all <code>3/3</code> real <code>pytest</code> checks in <strong>101.2 s</strong>.</li>
+                  <li><strong>Right Lane (KV-GraphRAG OS):</strong> Hot-swaps pre-indexed <code>RAM_WARM</code> KV bricks in <code>35&ndash;100 ms</code> and micro-compacts finished turns into working memory <code>W0</code>, holding active VRAM to <strong>21.4k tokens (&minus;60%)</strong> with <code>30.0 ms</code> Turn-2 and <code>36.9 ms</code> Turn-3 TTFT, finishing all <code>3/3</code> real <code>pytest</code> checks first in <strong>80.5 s (+20.8 s faster)</strong>.</li>
+                  <li><strong>Interactive Alternative:</strong> Full keyboard-accessible step trace available in <a href="demo/kv_os_agentic_arena_replay.html"><code>demo/kv_os_agentic_arena_replay.html</code></a>.</li>
+                </ul>
+              </div>
+            </details>
           </div>
         </div>
 
-        <div class="tab-panel" id="panel-hero-midbus">
+        <div class="tab-panel" id="panel-hero-midbus" role="tabpanel" aria-labelledby="tab-hero-midbus">
           <div class="hero-video-stage">
-            <video controls playsinline preload="metadata" poster="assets/kv_studio_midbus_live_edit_poster.jpg" aria-label="1080p Real KVLink Studio recording of live mid-bus KV edit and eviction across a 36.1k-token code stack on Blackwell">
+            <video controls playsinline preload="none" poster="assets/kv_studio_midbus_live_edit_poster.jpg" aria-label="1080p Real KVLink Studio recording of live mid-bus KV edit and eviction across a 36.1k-token code stack on Blackwell">
               <source src="assets/kv_studio_midbus_live_edit_1080p.mp4" type="video/mp4" />
               Your browser does not support HTML5 video.
             </video>
@@ -1582,12 +1757,23 @@
             <p class="hero-replay-note">
               Captured live inside <strong>KVLink Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B-DUO</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code>, <code>65,536</code> floor, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token real code stack is mounted as <strong>3 FRONT (14.8kt)</strong> &vert; <strong>MIDDLE <code>config.py</code> (832t)</strong> &vert; <strong>2 BACK (20.4kt)</strong>. <strong>Act 1</strong> (<code>49.8 ms</code> TTFT) verifies all 3 zones (<code>32768</code>); <strong>Act 2</strong> edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>) in <code>56.6 ms</code> patch + <code>2.9 ms</code> RoPE link with all <code>35.3k</code> front &amp; back tokens untouched (<code>0 ms</code>, <code>49.9 ms</code> TTFT); <strong>Act 3</strong> clicks <code>&times;</code> to evict <code>config.py</code> out of the middle in <code>1.8 ms</code> (<code>44.1 ms</code> TTFT) &mdash; <code>config.py</code> reports <strong>NOT MOUNTED (0 ghosts)</strong> while FRONT &amp; BACK stay 100% intact.
             </p>
+            <details class="video-transcript">
+              <summary>Step-by-Step Text Description (Silent Screen Capture &mdash; WCAG 1.2.1 Alternative)</summary>
+              <div class="video-transcript-body">
+                <ul>
+                  <li><strong>Setup:</strong> Uncut silent capture inside KVLink Studio (Sage Light) running <code>WARMIND-Qwen4-35B-A3B-DUO</code> on Helios (<code>695086f8</code>, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token stack is mounted across <strong>3 FRONT files (14.8k tok)</strong>, <strong>MIDDLE <code>config.py</code> (832 tok)</strong>, and <strong>2 BACK files (20.4k tok)</strong>.</li>
+                  <li><strong>Act 1 (Baseline Verification):</strong> Model answers in <code>49.8 ms</code> TTFT confirming all 3 zones and reading <code>32768</code> from <code>config.py</code>.</li>
+                  <li><strong>Act 2 (Live Mid-Bus Edit):</strong> Operator edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>). KVLink patches only <code>config.py</code> in <code>56.6 ms</code> and RoPE-links in <code>2.9 ms</code> (<code>35.3k</code> front and back tokens untouched at <code>0 ms</code>). Model answers in <code>49.9 ms</code> TTFT verifying <code>98304</code> with zero stale values.</li>
+                  <li><strong>Act 3 (Live Mid-Bus Eviction):</strong> Operator clicks the eviction control (<code>&times;</code>) on <code>config.py</code>, removing it from the middle of the stack in <code>1.8 ms</code>. Model answers in <code>44.1 ms</code> TTFT reporting <code>config.py</code> as <strong>NOT MOUNTED (0 ghosts)</strong> while front and back files remain intact (<code>12/12</code> checks verified, <code>0</code> cutoffs).</li>
+                </ul>
+              </div>
+            </details>
           </div>
         </div>
 
-        <div class="tab-panel" id="panel-hero-take5">
+        <div class="tab-panel" id="panel-hero-take5" role="tabpanel" aria-labelledby="tab-hero-take5">
           <div class="hero-video-stage">
-            <video controls playsinline preload="metadata" poster="assets/kv_os_arena_showmanship_poster.jpg" aria-label="1080p KV-GraphRAG OS vs Cold Normal Chat full-speed Blackwell race recording">
+            <video controls playsinline preload="none" poster="assets/kv_os_arena_showmanship_poster.jpg" aria-label="1080p KV-GraphRAG OS vs Cold Normal Chat full-speed Blackwell race recording">
               <source src="assets/kv_os_arena_showmanship_1080p.mp4" type="video/mp4" />
               Your browser does not support HTML5 video. Open the <a href="demo/kv_os_arena_replay.html">Take 5 Interactive Flight Recorder</a> instead.
             </video>
@@ -1606,6 +1792,16 @@
             <p class="hero-replay-note">
               Full-history cold-prompt comparison on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>ed702869</code> + <code>DPOv4</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> token floor, <code>0</code> false alarms). Scrub every turn, inspect the live AST dependency graph, expand <code>W0</code> micro-compact capsules, and audit all <code>3/3</code> real <code>pytest</code> verdicts right in your browser &mdash; zero GPU required.
             </p>
+            <details class="video-transcript">
+              <summary>Step-by-Step Text Description (Silent Screen Capture &mdash; WCAG 1.2.1 Alternative)</summary>
+              <div class="video-transcript-body">
+                <ul>
+                  <li><strong>Setup:</strong> Full-speed silent side-by-side race on Blackwell (<code>WARMIND-Qwen4-35B-A3B</code>, Helios <code>ed702869</code> + <code>DPOv4</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> floor, <code>0</code> false alarms) comparing full-history cold prompts against KV-GraphRAG OS across 3 SymPy coding issues.</li>
+                  <li><strong>Outcome:</strong> Both lanes pass <code>3/3</code> real <code>pytest</code> suites. KV-GraphRAG OS finishes first in <strong>56.2 s vs. 68.7 s</strong>, holding active context to <strong>21.4k vs. 115.0k tokens (&minus;81%)</strong>, delivering <code>59.8&times;</code> Turn-2 and <code>39.8&times;</code> Turn-3 TTFT speedups, and trimming mean generated tokens by <code>&minus;31.5%</code> (<code>5,452</code> vs. <code>7,961</code>, <code>0/3</code> cutoffs).</li>
+                  <li><strong>Interactive Alternative:</strong> Full step-by-step trace, AST dependency graph, <code>W0</code> capsules, and <code>pytest</code> logs available in <a href="demo/kv_os_arena_replay.html"><code>demo/kv_os_arena_replay.html</code></a>.</li>
+                </ul>
+              </div>
+            </details>
           </div>
         </div>
       </section>
@@ -1639,7 +1835,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     <!-- Section 00: Plain-English Overview & Mental Model -->
     <section id="overview">
       <div class="prose">
@@ -1758,12 +1954,13 @@
 
             <div class="table-scroll compile-link-table">
               <table class="booktabs" aria-label="Compile once vs link speed across backends">
+                <caption class="sr-only">Compile once versus modular link speed across backends on ~30k-token SWE-bench repositories</caption>
                 <thead>
                   <tr>
-                    <th>Stage (SWE-bench ~30k-tok Repos)</th>
-                    <th>What Physically Happens</th>
-                    <th class="num">Open <code>llama.cpp</code> Daemon</th>
-                    <th class="num"><a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071" style="color: inherit;">Flare / Helios</a> <em>(SM120 Fork)</em></th>
+                    <th scope="col">Stage (SWE-bench ~30k-tok Repos)</th>
+                    <th scope="col">What Physically Happens</th>
+                    <th scope="col" class="num">Open <code>llama.cpp</code> Daemon</th>
+                    <th scope="col" class="num"><a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071" style="color: inherit;">Flare / Helios</a> <em>(SM120 Fork)</em></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2058,13 +2255,14 @@
           <div class="fig-body">
             <div class="table-wrap">
               <table class="booktabs" aria-label="Six multi-model KVLink Google Colab notebooks">
+                <caption class="sr-only">Six multi-model KVLink Google Colab notebooks and embedded GPU receipts</caption>
                 <thead>
                   <tr>
-                    <th>#</th>
-                    <th>Notebook &amp; Architecture</th>
-                    <th>Visitor Hardware Tier</th>
-                    <th>Live Proof &amp; Embedded Receipt</th>
-                    <th class="num">Launch</th>
+                    <th scope="col">#</th>
+                    <th scope="col">Notebook &amp; Architecture</th>
+                    <th scope="col">Visitor Hardware Tier</th>
+                    <th scope="col">Live Proof &amp; Embedded Receipt</th>
+                    <th scope="col" class="num">Launch</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2124,14 +2322,15 @@
           <div class="fig-body">
             <div class="table-wrap">
               <table class="booktabs" aria-label="Five-architecture KVLink substrate comparison">
+                <caption class="sr-only">Five-architecture KVLink substrate geometry and KV footprint comparison</caption>
                 <thead>
                   <tr>
-                    <th>Architecture</th>
-                    <th>Positional</th>
-                    <th>K-Rot</th>
-                    <th>Attention / State Geometry</th>
-                    <th class="num">KV / tok</th>
-                    <th>KVLink Tier &amp; Honest Verdict</th>
+                    <th scope="col">Architecture</th>
+                    <th scope="col">Positional</th>
+                    <th scope="col">K-Rot</th>
+                    <th scope="col">Attention / State Geometry</th>
+                    <th scope="col" class="num">KV / tok</th>
+                    <th scope="col">KVLink Tier &amp; Honest Verdict</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2733,15 +2932,16 @@
 
             <div class="table-scroll">
               <table class="booktabs">
+                <caption class="sr-only">SWE-bench Verified 12-task parity and link speed across Qwen4 configurations</caption>
                 <thead>
                   <tr>
-                    <th>System / Configuration</th>
-                    <th class="num">Pass@1</th>
-                    <th class="num">Apply</th>
-                    <th class="num">Cut (64k)</th>
-                    <th class="num">Mean / Med Gen</th>
-                    <th class="num">Warm Prefill / Link</th>
-                    <th class="num">Mean / Med Wall</th>
+                    <th scope="col">System / Configuration</th>
+                    <th scope="col" class="num">Pass@1</th>
+                    <th scope="col" class="num">Apply</th>
+                    <th scope="col" class="num">Cut (64k)</th>
+                    <th scope="col" class="num">Mean / Med Gen</th>
+                    <th scope="col" class="num">Warm Prefill / Link</th>
+                    <th scope="col" class="num">Mean / Med Wall</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2877,15 +3077,16 @@
 
             <div class="table-scroll">
               <table class="booktabs">
+                <caption class="sr-only">LongBench v2 Code 12-task accuracy, cutoffs, and warm prefill speed</caption>
                 <thead>
                   <tr>
-                    <th>LongBench v2 Code Arm</th>
-                    <th class="num">Accuracy</th>
-                    <th class="num">Cut (64k)</th>
-                    <th class="num">Mean / Max Gen</th>
-                    <th class="num">Warm Prefill</th>
-                    <th class="num">Effective PF Speed</th>
-                    <th class="num">Total Suite Wall</th>
+                    <th scope="col">LongBench v2 Code Arm</th>
+                    <th scope="col" class="num">Accuracy</th>
+                    <th scope="col" class="num">Cut (64k)</th>
+                    <th scope="col" class="num">Mean / Max Gen</th>
+                    <th scope="col" class="num">Warm Prefill</th>
+                    <th scope="col" class="num">Effective PF Speed</th>
+                    <th scope="col" class="num">Total Suite Wall</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2976,15 +3177,16 @@
 
             <div class="table-scroll">
               <table class="booktabs">
+                <caption class="sr-only">RepoQA 40-query accuracy up to 117.5k tokens and warm prefill speed</caption>
                 <thead>
                   <tr>
-                    <th>RepoQA Arm (40 Queries, up to 117.5k tok)</th>
-                    <th class="num">Accuracy</th>
-                    <th class="num">Cut (64k)</th>
-                    <th class="num">Mean / Max Gen</th>
-                    <th class="num">Warm Prefill</th>
-                    <th class="num">Effective PF Speed</th>
-                    <th class="num">Total Wall</th>
+                    <th scope="col">RepoQA Arm (40 Queries, up to 117.5k tok)</th>
+                    <th scope="col" class="num">Accuracy</th>
+                    <th scope="col" class="num">Cut (64k)</th>
+                    <th scope="col" class="num">Mean / Max Gen</th>
+                    <th scope="col" class="num">Warm Prefill</th>
+                    <th scope="col" class="num">Effective PF Speed</th>
+                    <th scope="col" class="num">Total Wall</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3031,16 +3233,17 @@
             </div>
             <div class="table-scroll">
               <table class="booktabs">
+                <caption class="sr-only">Disjoint SWE-bench Verified out-of-distribution splits and real pytest pass rates</caption>
                 <thead>
                   <tr>
-                    <th>Disjoint SWE-bench Verified Split</th>
-                    <th class="num">Tasks</th>
-                    <th class="num">Live Runs</th>
-                    <th class="num">Real <code>pytest</code> Pass</th>
-                    <th class="num">Verbatim Apply</th>
-                    <th class="num">Cutoffs (64k)</th>
-                    <th class="num">MeanGen / MaxGen</th>
-                    <th class="num">Warm GPU Link / Wall</th>
+                    <th scope="col">Disjoint SWE-bench Verified Split</th>
+                    <th scope="col" class="num">Tasks</th>
+                    <th scope="col" class="num">Live Runs</th>
+                    <th scope="col" class="num">Real <code>pytest</code> Pass</th>
+                    <th scope="col" class="num">Verbatim Apply</th>
+                    <th scope="col" class="num">Cutoffs (64k)</th>
+                    <th scope="col" class="num">MeanGen / MaxGen</th>
+                    <th scope="col" class="num">Warm GPU Link / Wall</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3093,15 +3296,16 @@
           <div class="fig-body tab-panel" id="panel-matrix">
             <div class="table-scroll">
               <table class="booktabs">
+                <caption class="sr-only">Cross-architecture and cross-engine coding parity summary</caption>
                 <thead>
                   <tr>
-                    <th>Suite</th>
-                    <th>Architecture &amp; Engine</th>
-                    <th class="num">Accuracy / Pass@1</th>
-                    <th class="num">Cut (64k)</th>
-                    <th class="num">Mean / Max Gen</th>
-                    <th class="num">Warm Prefill / Link</th>
-                    <th class="num">Wall Clock</th>
+                    <th scope="col">Suite</th>
+                    <th scope="col">Architecture &amp; Engine</th>
+                    <th scope="col" class="num">Accuracy / Pass@1</th>
+                    <th scope="col" class="num">Cut (64k)</th>
+                    <th scope="col" class="num">Mean / Max Gen</th>
+                    <th scope="col" class="num">Warm Prefill / Link</th>
+                    <th scope="col" class="num">Wall Clock</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3552,14 +3756,15 @@
           <div class="fig-body">
             <div class="table-scroll">
               <table class="booktabs">
+                <caption class="sr-only">5.25 KiB micro-MLP reasoning loop sensor validation across live splits</caption>
                 <thead>
                   <tr>
-                    <th>Validation Split / Live Experiment</th>
-                    <th class="num">False Alarms (&darr;)</th>
-                    <th class="num">Cutoffs Caught / Rate</th>
-                    <th class="num">Pass@1 / Apply</th>
-                    <th class="num">Tokens / Wall Impact</th>
-                    <th>Key Verified Behavior</th>
+                    <th scope="col">Validation Split / Live Experiment</th>
+                    <th scope="col" class="num">False Alarms (&darr;)</th>
+                    <th scope="col" class="num">Cutoffs Caught / Rate</th>
+                    <th scope="col" class="num">Pass@1 / Apply</th>
+                    <th scope="col" class="num">Tokens / Wall Impact</th>
+                    <th scope="col">Key Verified Behavior</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3832,7 +4037,7 @@
         <figure class="pub-fig" style="margin-bottom: 24px;">
           <div class="fig-header">
             <span class="fig-title">Figure 6. KVLink Studio — Botanical Sage Light Workspace, 3-Tier Memory &amp; Live Performance Telemetry</span>
-            <span class="fig-subtitle">Live Blackwell GPU 0 &middot; 4 Themes (Sage Light Default) &middot; KQL Catalog &amp; DMA Offload</span>
+            <span class="fig-subtitle">Live Blackwell GPU 0 &middot; 5 Themes (Sage Light Default + Archmage Dark) &middot; KQL Catalog &amp; DMA Offload</span>
           </div>
           <div class="tab-bar" role="tablist" aria-label="KVLink Studio Sage Light screenshots">
             <button class="tab-btn active" role="tab" aria-selected="true" data-tab="studio-workspace">1. Sage Light 3-Pane IDE</button>
@@ -3857,7 +4062,7 @@
               <div class="shot-kpis">
                 <span class="shot-kpi pine">Decode: 563.6 tok/s &middot; TTFT 41.7 ms</span>
                 <span class="shot-kpi amber">p_loop: 0.00 (Loop Sensor Live)</span>
-                <span class="shot-kpi">4 Built-In Themes</span>
+                <span class="shot-kpi">5 Built-In Themes</span>
               </div>
             </div>
           </div>
@@ -3954,7 +4159,7 @@
           <figcaption>
             <strong>Figure 6.</strong> Live captures of <strong>KVLink Studio</strong> (default Botanical Sage Light
             theme) connected to Helios (<code>kvlink-phase3-v071</code> <code>6cedfd33</code>) on Blackwell GPU 0. Switch
-            freely between Sage Light, Evergreen Dark, Midnight, and Manila Paper from the topbar.
+            freely between Sage Light, Evergreen Dark, Midnight, Archmage Dark, and Manila Paper from the topbar.
           </figcaption>
         </figure>
 
@@ -4070,6 +4275,14 @@ res = stream_with_loop_guard(
         <a href="https://github.com/matlowai/KVLink/discussions">Discussions</a>
       </div>
     </div>
+    <div class="wide footer-a11y" id="accessibility-statement" aria-label="Accessibility statement">
+      <strong>Accessibility Statement (v0.5.1 &middot; Updated 2026-12-10):</strong>
+      KVLink Pages targets <strong>WCAG 2.2 Level AA</strong> for keyboard navigation, skip links, focus visibility,
+      contrast, semantic tables, WebVTT video captions, and text alternatives for silent screen captures.
+      Current verification covers automated checks and keyboard/visual inspection on desktop Chromium; full third-party
+      assistive-technology certification is not claimed. Encounter a barrier or missing alternative? Please
+      <a href="https://github.com/matlowai/KVLink/issues/new?labels=accessibility&amp;title=Accessibility%3A%20">report an accessibility issue on GitHub</a>.
+    </div>
   </footer>
 
   <script>
@@ -4117,49 +4330,94 @@ res = stream_with_loop_guard(
       }
     })();
 
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const target = btn.getAttribute('data-tab');
-        const scope = btn.closest('figure.pub-fig, section.hero-video-showcase') || document;
-        scope.querySelectorAll('video').forEach(v => { try { v.pause(); } catch (e) {} });
-        scope.querySelectorAll('.tab-btn').forEach(b => {
-          b.classList.remove('active');
-          b.setAttribute('aria-selected', 'false');
-        });
-        scope.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
-        btn.setAttribute('aria-selected', 'true');
-        const panel = scope.querySelector('#panel-' + target);
-        if (panel) panel.classList.add('active');
-      });
-    });
+    (function () {
+      function announce(msg) {
+        const el = document.getElementById('pages-live-status');
+        if (!el) return;
+        el.textContent = '';
+        requestAnimationFrame(() => { el.textContent = String(msg || ''); });
+      }
 
-    document.querySelectorAll('[data-ov-wf-tab]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const key = btn.getAttribute('data-ov-wf-tab');
-        const box = btn.closest('.ov-waterfall');
-        if (!box || !key) return;
-        box.querySelectorAll('[data-ov-wf-tab]').forEach(b => {
-          b.classList.remove('active');
-          b.setAttribute('aria-selected', 'false');
+      // Wire ARIA APG keyboard navigation (ArrowLeft/Right/Home/End + roving tabindex + aria-controls) on ALL 5 tablists
+      document.querySelectorAll('[role="tablist"]').forEach((tablist, listIdx) => {
+        const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+        tabs.forEach((btn, idx) => {
+          const tabKey = btn.getAttribute('data-tab');
+          const wfKey = btn.getAttribute('data-ov-wf-tab');
+          const panelId = tabKey ? ('panel-' + tabKey) : (wfKey ? ('ov-wf-panel-' + wfKey) : '');
+          if (!btn.id) btn.id = 'tablist-' + listIdx + '-tab-' + idx;
+          if (panelId) {
+            btn.setAttribute('aria-controls', panelId);
+            const panel = document.getElementById(panelId);
+            if (panel) {
+              panel.setAttribute('role', 'tabpanel');
+              panel.setAttribute('aria-labelledby', btn.id);
+            }
+          }
+          btn.setAttribute('tabindex', btn.classList.contains('active') ? '0' : '-1');
         });
-        box.querySelectorAll('.ov-wf-panel').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
-        btn.setAttribute('aria-selected', 'true');
-        const target = box.querySelector('#ov-wf-panel-' + key);
-        if (target) target.classList.add('active');
-      });
-    });
 
-    const copyBtn = document.getElementById('copy-bibtex');
-    if (copyBtn) {
-      copyBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(document.getElementById('bibtex').innerText).then(() => {
-          copyBtn.textContent = 'Copied to clipboard';
-          setTimeout(() => { copyBtn.textContent = 'Copy BibTeX'; }, 2000);
+        function activate(btn, moveFocus) {
+          const tabKey = btn.getAttribute('data-tab');
+          const wfKey = btn.getAttribute('data-ov-wf-tab');
+          if (tabKey) {
+            const scope = btn.closest('figure.pub-fig, section.hero-video-showcase') || document;
+            scope.querySelectorAll('video').forEach(v => { try { v.pause(); } catch (e) {} });
+            tabs.forEach(b => {
+              const isAct = b === btn;
+              b.classList.toggle('active', isAct);
+              b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+              b.setAttribute('tabindex', isAct ? '0' : '-1');
+            });
+            scope.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+            const panel = scope.querySelector('#panel-' + tabKey);
+            if (panel) panel.classList.add('active');
+          } else if (wfKey) {
+            const box = btn.closest('.ov-waterfall');
+            if (!box) return;
+            tabs.forEach(b => {
+              const isAct = b === btn;
+              b.classList.toggle('active', isAct);
+              b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+              b.setAttribute('tabindex', isAct ? '0' : '-1');
+            });
+            box.querySelectorAll('.ov-wf-panel').forEach(p => p.classList.remove('active'));
+            const panel = box.querySelector('#ov-wf-panel-' + wfKey);
+            if (panel) panel.classList.add('active');
+          }
+          if (moveFocus) btn.focus();
+        }
+
+        tablist.addEventListener('click', (ev) => {
+          const btn = ev.target.closest('[role="tab"]');
+          if (btn && tablist.contains(btn)) activate(btn, false);
+        });
+        tablist.addEventListener('keydown', (ev) => {
+          const idx = tabs.indexOf(document.activeElement);
+          if (idx === -1) return;
+          let next = -1;
+          if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') next = (idx + 1) % tabs.length;
+          else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') next = (idx - 1 + tabs.length) % tabs.length;
+          else if (ev.key === 'Home') next = 0;
+          else if (ev.key === 'End') next = tabs.length - 1;
+          if (next !== -1) {
+            ev.preventDefault();
+            activate(tabs[next], true);
+          }
         });
       });
-    }
+
+      const copyBtn = document.getElementById('copy-bibtex');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', () => {
+          navigator.clipboard.writeText(document.getElementById('bibtex').innerText).then(() => {
+            copyBtn.textContent = 'Copied to clipboard';
+            announce('BibTeX citation copied to clipboard.');
+            setTimeout(() => { copyBtn.textContent = 'Copy BibTeX'; }, 2000);
+          });
+        });
+      }
+    })();
 
     const bar = document.getElementById('progress-bar');
     if (bar) {

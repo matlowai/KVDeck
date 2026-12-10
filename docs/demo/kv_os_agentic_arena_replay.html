@@ -301,13 +301,31 @@
     padding-top: 18px; border-top: 1px solid var(--border);
     font-family: var(--mono); font-size: 14px; color: #7dd3fc; font-weight: 700;
   }
+
+  button.prior-hdr {
+    width: 100%; background: transparent; border: 0; padding: 0; color: inherit;
+    font: inherit; text-align: left;
+  }
+  button.marker-pin { border: 0; padding: 0; cursor: pointer; }
+  .intro-dismiss-btn {
+    background: var(--emerald-bg); color: var(--emerald);
+    border: 1px solid rgba(52, 211, 153, 0.55); border-radius: 8px;
+    padding: 8px 16px; font-family: var(--mono); font-size: 13px; font-weight: 800;
+    cursor: pointer;
+  }
+  :where(button, a, [role="slider"], [role="tab"], [tabindex="0"]):focus-visible {
+    outline: 2.5px solid var(--cyan); outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
 </style>
 </head>
 <body>
-<div class="intro-overlay" id="intro-overlay" onclick="KVLinkArenaDirector.setIntro(false)">
+<div class="intro-overlay" id="intro-overlay" role="dialog" aria-modal="true" aria-labelledby="intro-title" onclick="if(event.target===this)KVLinkArenaDirector.setIntro(false)">
   <div class="intro-card">
     <div class="intro-kicker">⚡ Real Hardware Telemetry · 1× RTX PRO 6000 96 GiB · Qwen4-35B-A3B · Helios SM120</div>
-    <h1 class="intro-title">Why AI Coding Agents Slow Down — <span>and How KV-GraphRAG OS Fixes It</span></h1>
+    <h1 class="intro-title" id="intro-title">Why AI Coding Agents Slow Down — <span>and How KV-GraphRAG OS Fixes It</span></h1>
     <p class="intro-sub">Every time an agent pivots to a new file or bug, normal chat drags dead files &amp; stale turns forward forever. What if your workspace stayed pre-indexed as hot-swappable KV memory blocks?</p>
     <div class="intro-grid">
       <div class="intro-col bad" id="intro-col-left">
@@ -321,7 +339,7 @@
     </div>
     <div class="intro-footer">
       <span>🏁 3 Real SymPy GitHub Issues · Auto-Queued Back-to-Back · Both Lanes Full Speed Ahead</span>
-      <span style="color:var(--emerald)">WATCH THE STOPWATCHES →</span>
+      <button type="button" class="intro-dismiss-btn" id="intro-dismiss-btn" onclick="KVLinkArenaDirector.setIntro(false)">WATCH THE STOPWATCHES &rarr;</button>
     </div>
   </div>
 </div>
@@ -329,11 +347,11 @@
   <div class="topbar">
     <div class="brand"><span class="dot"></span>KV-GraphRAG OS · Flight Recorder</div>
     <span class="prov" id="prov-badge">Loading real trace...</span>
-    <div class="tabs">
-      <button class="tab active" data-director="tab-arena" onclick="KVLinkArenaDirector.selectTab('arena')">⚡ Split Arena</button>
-      <button class="tab" data-director="tab-indexing" onclick="KVLinkArenaDirector.selectTab('indexing')">🗂 File Indexing &amp; AST</button>
-      <button class="tab" data-director="tab-graph" onclick="KVLinkArenaDirector.selectTab('graph')">🕸 AST Dependency Graph</button>
-      <button class="tab" data-director="tab-grader" onclick="KVLinkArenaDirector.selectTab('grader')">✅ Real pytest Grader</button>
+    <div class="tabs" role="tablist" aria-label="Flight Recorder views">
+      <button class="tab active" role="tab" aria-selected="true" data-director="tab-arena" onclick="KVLinkArenaDirector.selectTab('arena')">⚡ Split Arena</button>
+      <button class="tab" role="tab" aria-selected="false" data-director="tab-indexing" onclick="KVLinkArenaDirector.selectTab('indexing')">🗂 File Indexing &amp; AST</button>
+      <button class="tab" role="tab" aria-selected="false" data-director="tab-graph" onclick="KVLinkArenaDirector.selectTab('graph')">🕸 AST Dependency Graph</button>
+      <button class="tab" role="tab" aria-selected="false" data-director="tab-grader" onclick="KVLinkArenaDirector.selectTab('grader')">✅ Real pytest Grader</button>
     </div>
     <span class="speed-pill" id="speed-pill">1× REAL TRACE</span>
   </div>
@@ -457,7 +475,7 @@
       <div id="turn-audit-btns" style="display:flex;gap:5px"></div>
       <span class="clock" id="clock-lbl">0.0s / 0.0s</span>
     </div>
-    <div class="track" data-director="scrubber-track" id="scrubber-track">
+    <div class="track" data-director="scrubber-track" id="scrubber-track" role="slider" tabindex="0" aria-label="Replay timeline scrubber" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0.0 seconds">
       <div class="track-fill" id="track-fill"></div>
       <div id="marker-layer"></div>
     </div>
@@ -665,10 +683,10 @@ function renderLaneStream(lane, order, turnsMap, activeTurn, grades, containerId
       ? (t.compactSummary || (t.content || '').slice(0, 180))
       : ((t.content || t.think || '').replace(/\s+/g, ' ').slice(0, 180));
     return `<div class="prior-card ${lane === 'kvos' ? 'kvos-old' : 'sprawl-old'}">
-      <div class="prior-hdr" onclick="togglePrior('${key}')">
-        <span><button class="toggle-btn">${isOpen ? '▾' : '▸'}</button> Turn ${idx} · ${esc(t.task_id)} ${d ? `<span style="color:var(--muted);font-weight:500">(${d.wall_s}s · ${d.completion_tokens.toLocaleString()}g)</span>` : ''}</span>
+      <button type="button" class="prior-hdr" aria-expanded="${isOpen ? 'true' : 'false'}" onclick="togglePrior('${key}')">
+        <span><span class="toggle-btn" aria-hidden="true">${isOpen ? '▾' : '▸'}</span> Turn ${idx} · ${esc(t.task_id)} ${d ? `<span style="color:var(--muted);font-weight:500">(${d.wall_s}s · ${d.completion_tokens.toLocaleString()}g)</span>` : ''}</span>
         ${badge}
-      </div>
+      </button>
       <div class="prior-summary">${esc(summaryLine)}</div>
       ${isOpen ? `<div class="prior-expanded">${t.think ? '💭 THINK:\n' + esc(t.think.slice(-1400)) + '\n\n' : ''}📝 OUTPUT:\n${esc(t.content)}</div>` : ''}
     </div>`;
@@ -958,7 +976,7 @@ function initChrome() {
 
   document.getElementById('marker-layer').innerHTML = (TRACE.markers || []).map(m => {
     const pct = Math.max(0, Math.min(100, (m.t_ms / totalMs) * 100));
-    return `<div class="marker-pin ${esc(m.kind)}" style="left:${pct.toFixed(2)}%" title="${esc(m.label)}" onclick="event.stopPropagation();KVLinkArenaDirector.seek(${m.t_ms})"></div>`;
+    return `<button type="button" class="marker-pin ${esc(m.kind)}" style="left:${pct.toFixed(2)}%" title="${esc(m.label)}" aria-label="Seek to ${esc(m.label)}" onclick="event.stopPropagation();KVLinkArenaDirector.seek(${m.t_ms})"></button>`;
   }).join('');
 
   const track = document.getElementById('scrubber-track');
@@ -966,6 +984,25 @@ function initChrome() {
     const r = track.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
     KVLinkArenaDirector.seek(frac * totalMs);
+  });
+  track.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 10000 : 2000;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); KVLinkArenaDirector.seek(currentMs + step); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); KVLinkArenaDirector.seek(currentMs - step); }
+    else if (e.key === 'PageUp') { e.preventDefault(); KVLinkArenaDirector.seek(currentMs + 10000); }
+    else if (e.key === 'PageDown') { e.preventDefault(); KVLinkArenaDirector.seek(currentMs - 10000); }
+    else if (e.key === 'Home') { e.preventDefault(); KVLinkArenaDirector.seek(0); }
+    else if (e.key === 'End') { e.preventDefault(); KVLinkArenaDirector.seek(totalMs); }
+    else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); togglePlay(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const ov = document.getElementById('intro-overlay');
+      if (ov && ov.classList.contains('visible')) {
+        e.preventDefault();
+        KVLinkArenaDirector.setIntro(false);
+      }
+    }
   });
 }
 
@@ -1018,18 +1055,35 @@ window.KVLinkArenaDirector = {
   },
   setIntro: (show) => {
     const el = document.getElementById('intro-overlay');
-    if (el) el.classList.toggle('visible', Boolean(show));
+    if (el) {
+      el.classList.toggle('visible', Boolean(show));
+      if (show) {
+        const db = document.getElementById('intro-dismiss-btn');
+        if (db) db.focus();
+      } else {
+        const pb = document.getElementById('btn-play');
+        if (pb) pb.focus();
+      }
+    }
     return Boolean(el);
   },
   seek: (ms) => {
-    currentMs = Math.max(0, Math.min(TRACE.total_ms || 1, Number(ms) || 0));
+    const tot = TRACE.total_ms || 1;
+    currentMs = Math.max(0, Math.min(tot, Number(ms) || 0));
+    const tr = document.getElementById('scrubber-track');
+    if (tr) {
+      tr.setAttribute('aria-valuenow', String(Math.round((currentMs / tot) * 100)));
+      tr.setAttribute('aria-valuetext', `${(currentMs / 1000).toFixed(1)} seconds of ${(tot / 1000).toFixed(1)} seconds`);
+    }
     render(currentMs);
   },
   setSpeed: (mult) => setPlaySpeed(mult),
   selectTab: (tabId) => {
     activeTab = tabId;
     document.querySelectorAll('.tab').forEach(el => {
-      el.classList.toggle('active', el.getAttribute('data-director') === 'tab-' + tabId);
+      const act = el.getAttribute('data-director') === 'tab-' + tabId;
+      el.classList.toggle('active', act);
+      el.setAttribute('aria-selected', act ? 'true' : 'false');
     });
     document.querySelectorAll('.view').forEach(el => {
       el.classList.toggle('active', el.id === 'view-' + tabId);
