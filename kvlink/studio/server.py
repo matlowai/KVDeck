@@ -1084,6 +1084,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/loop-breaker":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
             raw_mode = body.get("mode") if body.get("mode") is not None else body.get("loop_breaker_mode")
             if raw_mode is None or not str(raw_mode).strip():
                 self.send_json(400, {

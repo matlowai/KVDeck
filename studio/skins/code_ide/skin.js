@@ -495,7 +495,7 @@ export async function mount(sdk, container, ctx) {
           <div class="swarm-control-row">
             <label class="selector-group" title="Multi-View KV Swarm Preset">
               <span class="selector-label">Preset</span>
-              <select id="swarm-preset-select" class="select-compact">
+              <select id="swarm-preset-select" class="select-compact" aria-label="Multi-View KV Swarm Preset">
                 <option value="full_plus_trim">Full + Trim (Phase A Winner)</option>
                 <option value="order_permutations">4-Way Reorder</option>
                 <option value="dpo_ab">DPO Scale A/B</option>

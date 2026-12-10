@@ -809,7 +809,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
         ? st.raceFinish.order
             .map((f) => `${f.rank === 1 ? "🏁 1ST" : "#2"} ${f.lane === "kvos" ? "KV-OS" : spLabelShort} ${f.total_wall_s.toFixed(1)}s`)
             .join(" · ")
-        : `${esc(traceMeta.model_id || "Helios")} · ${events.length} trace events`;
+        : `${traceMeta.model_id || "Helios"} · ${events.length} trace events`;
 
     hudEl.innerHTML = `
       <div class="arena-hud-tile">

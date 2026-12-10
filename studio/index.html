@@ -51,15 +51,15 @@
         <span id="workspace-pill" class="pill pill-muted">workspace</span>
         <label class="selector-group" title="Active Context Lens">
           <span class="selector-label">Lens</span>
-          <select id="lens-select" class="select-compact" data-target="studio.lens_select"></select>
+          <select id="lens-select" class="select-compact" aria-label="Active Context Lens" data-target="studio.lens_select"></select>
         </label>
         <label class="selector-group" title="Active UI Skin">
           <span class="selector-label">Skin</span>
-          <select id="skin-select" class="select-compact" data-target="studio.skin_select"></select>
+          <select id="skin-select" class="select-compact" aria-label="Active UI Skin" data-target="studio.skin_select"></select>
         </label>
         <label class="selector-group" title="Studio Color Theme">
           <span class="selector-label">Theme</span>
-          <select id="theme-select" class="select-compact" data-target="studio.theme_select">
+          <select id="theme-select" class="select-compact" aria-label="Studio Color Theme" data-target="studio.theme_select">
             <option value="sage-light">Sage Light</option>
             <option value="evergreen-dark">Evergreen Dark</option>
             <option value="midnight">Midnight</option>
@@ -328,7 +328,7 @@
         />
         <kbd class="cmd-kbd">ESC</kbd>
       </div>
-      <div id="cmd-palette-results" class="cmd-palette-results" role="listbox" aria-label="Command palette results"></div>
+      <div id="cmd-palette-results" class="cmd-palette-results" role="listbox" tabindex="0" aria-label="Command palette results"></div>
       <div class="cmd-palette-footer">
         <span><kbd class="cmd-kbd">↑↓</kbd> move</span>
         <span><kbd class="cmd-kbd">↵</kbd> run / open</span>

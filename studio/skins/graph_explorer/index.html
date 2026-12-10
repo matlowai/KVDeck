@@ -415,7 +415,7 @@
       color: var(--btn-danger-ink);
       font-weight: 600;
     }
-    .btn-xs { padding: 2px 6px; font-size: 10.5px; }
+    .btn-xs { padding: 2px 6px; font-size: 10.5px; min-width: 26px; min-height: 26px; display: inline-flex; align-items: center; justify-content: center; }
     .btn.active {
       background: var(--accent-soft);
       border-color: var(--accent);
@@ -750,7 +750,7 @@
       <div class="canvas-layout">
         <div class="svg-stage" id="svg-stage" tabindex="0" aria-label="Interactive workspace knowledge graph canvas. Use arrow keys to pan, plus or minus to zoom, 0 to fit, or switch to Table View.">
           <div class="stage-note" id="stage-note">Connecting to Studio host…</div>
-          <svg id="graph-svg" viewBox="0 0 960 620" role="img" aria-label="Workspace Knowledge Graph"></svg>
+          <svg id="graph-svg" viewBox="0 0 960 620" role="group" aria-label="Workspace Knowledge Graph"></svg>
           <div class="zoom-controls" role="group" aria-label="Graph pan and zoom controls">
             <button class="btn btn-xs" id="btn-pan-left" type="button" aria-label="Pan graph left" title="Pan left">←</button>
             <button class="btn btn-xs" id="btn-pan-up" type="button" aria-label="Pan graph up" title="Pan up">↑</button>
@@ -820,7 +820,32 @@
     (function () {
       "use strict";
 
-      const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"]);
+      const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila", "hc-dark", "hc-light"]);
+      const VALID_A11Y_SCALES = new Set(["100", "115", "130", "150"]);
+      const VALID_A11Y_FONTS = new Set(["default", "atkinson", "opendyslexic"]);
+
+      function applyA11yPrefs(prefs) {
+        const p = prefs && typeof prefs === "object" ? prefs : {};
+        const r = document.documentElement;
+        const scale = VALID_A11Y_SCALES.has(String(p.scale || "100")) ? String(p.scale || "100") : "100";
+        if (scale !== "100") {
+          r.dataset.a11yScale = scale;
+          r.style.zoom = String(Number(scale) / 100);
+        } else {
+          delete r.dataset.a11yScale;
+          r.style.zoom = "";
+        }
+        const font = VALID_A11Y_FONTS.has(String(p.font || "default")) ? String(p.font || "default") : "default";
+        if (font === "atkinson") r.style.setProperty("--font-sans", '"Atkinson Hyperlegible", "Inter", system-ui, sans-serif');
+        else if (font === "opendyslexic") r.style.setProperty("--font-sans", '"OpenDyslexic", "Comic Sans MS", system-ui, sans-serif');
+        else r.style.removeProperty("--font-sans");
+        if (p.motion === "reduce") r.dataset.a11yMotion = "reduce";
+        else delete r.dataset.a11yMotion;
+        if (p.target === "large") r.dataset.a11yTarget = "large";
+        else delete r.dataset.a11yTarget;
+        if (p.patterns) r.dataset.a11yPatterns = "on";
+        else delete r.dataset.a11yPatterns;
+      }
       let hostPort = null;
       let rpcSeq = 1;
       const pendingRpc = new Map();
@@ -1663,10 +1688,7 @@
             return;
           }
           if (msg.type === "a11y_changed") {
-            const p = msg.prefs || {};
-            const r = document.documentElement;
-            if (p.scale && p.scale !== "100") r.style.fontSize = `${p.scale}%`;
-            else r.style.fontSize = "";
+            applyA11yPrefs(msg.prefs);
             return;
           }
           if (msg.type === "tab_changed") {
@@ -1799,10 +1821,12 @@
 
       // Receive host handshake + MessageChannel port2
       window.addEventListener("message", async (ev) => {
+        if (hostPort || ev.source !== window.parent) return;
         const msg = ev.data || {};
         if (msg.type !== "kvlink:studio:init" || !ev.ports || !ev.ports[0]) return;
         wirePort(ev.ports[0]);
         applyTheme(msg.theme || "sage-light");
+        if (msg.a11y) applyA11yPrefs(msg.a11y);
         setActiveTab(msg.activeTabId || "canvas");
         studioState = msg.state || null;
         await refreshGraph({ resetView: true });

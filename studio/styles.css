@@ -1110,7 +1110,7 @@ select option:hover {
   border-radius: 10px;
   padding: 16px;
 }
-.welcome-card h3 { margin: 0 0 6px; font-size: 15px; }
+.welcome-card h2, .welcome-card h3 { margin: 0 0 6px; font-size: 15px; }
 .welcome-card p { margin: 0 0 10px; color: var(--text-dim); }
 
 .hint-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -4917,10 +4917,10 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   transition-duration: 0.01ms !important;
 }
 
-/* Font scale & dyslexia-friendly fonts */
-[data-a11y-scale="115"] { font-size: 115%; }
-[data-a11y-scale="130"] { font-size: 130%; }
-[data-a11y-scale="150"] { font-size: 150%; }
+/* Font scale & dyslexia-friendly fonts (zoom scales px-based UI cleanly across all panes) */
+html[data-a11y-scale="115"] { zoom: 1.15; }
+html[data-a11y-scale="130"] { zoom: 1.3; }
+html[data-a11y-scale="150"] { zoom: 1.5; }
 [data-a11y-font="atkinson"] {
   --font-sans: "Atkinson Hyperlegible", "Inter", system-ui, sans-serif;
 }
@@ -4934,6 +4934,12 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   min-width: 44px;
   padding-left: 10px;
   padding-right: 10px;
+}
+[data-a11y-target="large"] .topbar {
+  height: auto;
+  min-height: 52px;
+  flex-wrap: wrap;
+  padding: 4px 10px;
 }
 
 /* Colorblind-safe non-color tier shapes (WCAG 1.4.1 Use of Color) */
@@ -4958,8 +4964,16 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   .topbar-left, .topbar-right {
     gap: 4px;
   }
-  .selector-label {
-    display: none;
+  .topbar .selector-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
   .selector-group .select-compact {
     max-width: 92px;
@@ -4978,10 +4992,11 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
 
 /* Responsive Reflow Breakpoints (WCAG 1.4.10 Reflow at 200-400% zoom) */
 @media (max-width: 1024px) {
-  body, .studio-root {
+  html, body, .studio-root {
     height: auto;
     min-height: 100vh;
     overflow-y: auto;
+    overflow-x: hidden;
   }
   .topbar {
     flex-wrap: wrap;

@@ -530,6 +530,7 @@ export function mountSigkvConsole(sdk, hostEl, opts = {}) {
           force_sterile_override: isSterile && sterileUnlocked.has(activeForm.agentId),
         };
 
+        const targetAgentId = activeForm.agentId;
         submitting = true;
         actionError = null;
         render();
@@ -547,7 +548,7 @@ export function mountSigkvConsole(sdk, hostEl, opts = {}) {
           if (Array.isArray(res.hotswap_history) && sigkvData) {
             sigkvData = { ...sigkvData, hotswap_history: res.hotswap_history };
           }
-          sterileUnlocked.delete(activeForm.agentId);
+          sterileUnlocked.delete(targetAgentId);
           activeForm = null;
           sdk.ui.emitLocal("toast", {
             message: `SIGKV hot-swap completed in ${fmtMs(res.total_ms)}`,
@@ -606,6 +607,10 @@ export function mountSigkvConsole(sdk, hostEl, opts = {}) {
   const unsubLocalData = sdk.ui.onLocal("sigkv_data", (payload) => {
     if (payload && payload !== sigkvData) {
       sigkvData = payload;
+      // Do not clobber inline form inputs while the operator is actively editing them
+      if (activeForm && !submitting && hostEl && hostEl.contains(document.activeElement)) {
+        return;
+      }
       render();
     }
   });

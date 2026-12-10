@@ -798,7 +798,7 @@ function renderPerfPopover() {
       <div class="perf-kpi-card">
         <div class="perf-kpi-label"><span>Context Placed</span><span>⚡</span></div>
         <div class="perf-kpi-val kv">${esc(fmtTokRate(lk?.link_tok_per_sec))}</div>
-        <div class="perf-kpi-sub" title="${lk ? `${fmtMs(lk.compose_ms)} · ${lk.total_tokens} tok · ${lk.n_bricks} bricks${lk.effective_gb_per_s ? ` · ${fmtGbRate(lk.effective_gb_per_s)}` : ""}${lk.io_mode ? ` · ${lk.io_mode}` : ""}` : "No bus mount yet"}">
+        <div class="perf-kpi-sub" title="${esc(lk ? `${fmtMs(lk.compose_ms)} · ${lk.total_tokens} tok · ${lk.n_bricks} bricks${lk.effective_gb_per_s ? ` · ${fmtGbRate(lk.effective_gb_per_s)}` : ""}${lk.io_mode ? ` · ${lk.io_mode}` : ""}` : "No bus mount yet")}">
           ${lk ? `${esc(fmtMs(lk.compose_ms))}${lk.effective_gb_per_s ? ` · ${esc(fmtGbRate(lk.effective_gb_per_s))}` : ` · ${esc(fmtTokens(lk.total_tokens))} tok`}${lk.io_mode ? ` · ${esc(lk.io_mode)}` : ""}` : "No bus mount yet"}
         </div>
       </div>
@@ -806,7 +806,7 @@ function renderPerfPopover() {
       <div class="perf-kpi-card">
         <div class="perf-kpi-label"><span>Indexing (Prefill)</span><span>🧱</span></div>
         <div class="perf-kpi-val idx">${esc(fmtTokRate(li?.tok_per_sec))}</div>
-        <div class="perf-kpi-sub" title="${li ? `${li.label} · ${fmtMs(li.elapsed_ms)}` : "No cold extract yet"}">
+        <div class="perf-kpi-sub" title="${esc(li ? `${li.label} · ${fmtMs(li.elapsed_ms)}` : "No cold extract yet")}">
           ${li ? `${esc(li.label)} · ${esc(fmtMs(li.elapsed_ms))}` : "No prefill yet"}
         </div>
       </div>
@@ -2733,6 +2733,10 @@ function wireEvents() {
 
   document.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+      const otherModalOpen =
+        !$("#a11y-drawer-overlay")?.classList.contains("hidden") ||
+        !$("#studio-prompt-overlay")?.classList.contains("hidden");
+      if (otherModalOpen && !cmdPaletteOpen) return;
       ev.preventDefault();
       toggleCommandPalette();
       return;
@@ -2854,6 +2858,8 @@ const PALETTE_THEMES = [
   { id: "midnight", title: "Midnight", sub: "Slate blue high-contrast dark mode" },
   { id: "archmage-dark", title: "Archmage Dark", sub: "Moonlit cobalt, cyan & lantern amber penguin palette" },
   { id: "manila", title: "Manila Paper", sub: "Warm editorial paper light mode" },
+  { id: "hc-dark", title: "High Contrast Dark (AAA)", sub: "WCAG AAA >=7:1 high-contrast dark theme" },
+  { id: "hc-light", title: "High Contrast Light (AAA)", sub: "WCAG AAA >=7:1 high-contrast light theme" },
 ];
 
 const PALETTE_KQL_PRESETS = [
@@ -3217,7 +3223,7 @@ function renderCommandPalette() {
             ${item.badge ? `<span class="badge ${esc(item.badgeCls || "")}">${esc(item.badge)}</span>` : ""}
             ${
               item.kind === "file"
-                ? `<button class="btn btn-xs btn-accent" data-cmd-mount="${idx}" title="Mount directly to GPU KV (T1)">+ T1</button>`
+                ? `<span class="btn btn-xs btn-accent cmd-mount-chip" data-cmd-mount="${idx}" aria-hidden="true" title="Click or press Shift+Enter to mount directly to GPU KV (T1)">+ T1</span>`
                 : ""
             }
           </div>
@@ -3253,19 +3259,30 @@ function renderCommandPalette() {
   });
 }
 
+function syncModalInert() {
+  const appRoot = $("#studio-app");
+  if (!appRoot) return;
+  const anyOpen = ["#cmd-palette-overlay", "#a11y-drawer-overlay", "#studio-prompt-overlay"].some(
+    (sel) => {
+      const el = $(sel);
+      return Boolean(el && !el.classList.contains("hidden"));
+    },
+  );
+  appRoot.inert = anyOpen;
+}
+
 let cmdPalettePrevFocus = null;
 
 function openCommandPalette() {
   const overlay = $("#cmd-palette-overlay");
   const inp = $("#cmd-palette-input");
-  const appRoot = $("#studio-app");
   if (!overlay || !inp) return;
   cmdPalettePrevFocus = document.activeElement;
   cmdPaletteOpen = true;
   cmdPaletteQuery = "";
   cmdPaletteActiveIdx = 0;
-  if (appRoot) appRoot.inert = true;
   overlay.classList.remove("hidden");
+  syncModalInert();
   inp.value = "";
   renderCommandPalette();
   inp.focus();
@@ -3273,11 +3290,10 @@ function openCommandPalette() {
 
 function closeCommandPalette() {
   const overlay = $("#cmd-palette-overlay");
-  const appRoot = $("#studio-app");
   if (!overlay) return;
   cmdPaletteOpen = false;
   overlay.classList.add("hidden");
-  if (appRoot) appRoot.inert = false;
+  syncModalInert();
   if (cmdPalettePrevFocus && typeof cmdPalettePrevFocus.focus === "function" && document.contains(cmdPalettePrevFocus)) {
     cmdPalettePrevFocus.focus();
   }
@@ -3321,14 +3337,25 @@ function announceLive(message, politeness = "polite") {
   });
 }
 
+const VALID_A11Y_SCALES = new Set(["100", "115", "130", "150"]);
+const VALID_A11Y_FONTS = new Set(["default", "atkinson", "opendyslexic"]);
+
 function applyA11yPrefs(prefs, { persist = true, broadcast = true } = {}) {
-  const p = { ...DEFAULT_A11Y_PREFS, ...(prefs || {}) };
+  const raw = { ...DEFAULT_A11Y_PREFS, ...(prefs || {}) };
+  const p = {
+    ...raw,
+    scale: VALID_A11Y_SCALES.has(String(raw.scale || "100")) ? String(raw.scale || "100") : "100",
+    font: VALID_A11Y_FONTS.has(String(raw.font || "default")) ? String(raw.font || "default") : "default",
+    target: raw.target === "large" ? "large" : "standard",
+    motion: raw.motion === "reduce" ? "reduce" : "system",
+    patterns: Boolean(raw.patterns),
+  };
   const root = document.documentElement;
   if (p.patterns) root.dataset.a11yPatterns = "on";
   else delete root.dataset.a11yPatterns;
-  if (p.scale && p.scale !== "100") root.dataset.a11yScale = String(p.scale);
+  if (p.scale !== "100") root.dataset.a11yScale = p.scale;
   else delete root.dataset.a11yScale;
-  if (p.font && p.font !== "default") root.dataset.a11yFont = String(p.font);
+  if (p.font !== "default") root.dataset.a11yFont = p.font;
   else delete root.dataset.a11yFont;
   if (p.target === "large") root.dataset.a11yTarget = "large";
   else delete root.dataset.a11yTarget;
@@ -3367,11 +3394,10 @@ let a11yDrawerPrevFocus = null;
 
 function openA11yDrawer() {
   const ov = $("#a11y-drawer-overlay");
-  const appRoot = $("#studio-app");
   if (!ov) return;
   a11yDrawerPrevFocus = document.activeElement;
-  if (appRoot) appRoot.inert = true;
   ov.classList.remove("hidden");
+  syncModalInert();
   applyA11yPrefs(loadA11yPrefs(), { persist: false, broadcast: false });
   const th = $("#a11y-theme-preset");
   if (th) th.value = document.documentElement.dataset.theme || "sage-light";
@@ -3380,10 +3406,9 @@ function openA11yDrawer() {
 
 function closeA11yDrawer() {
   const ov = $("#a11y-drawer-overlay");
-  const appRoot = $("#studio-app");
   if (!ov || ov.classList.contains("hidden")) return;
   ov.classList.add("hidden");
-  if (appRoot) appRoot.inert = false;
+  syncModalInert();
   if (a11yDrawerPrevFocus && typeof a11yDrawerPrevFocus.focus === "function" && document.contains(a11yDrawerPrevFocus)) {
     a11yDrawerPrevFocus.focus();
   }
@@ -3429,7 +3454,7 @@ function wireA11yDrawer(applyStudioTheme) {
   $("#btn-a11y-table-view")?.addEventListener("click", async () => {
     closeA11yDrawer();
     if (loadedSkinId === "graph_explorer") {
-      sdk.ui.emitLocal("tab_changed", { tabId: "matrix" });
+      sdk.ui.openTab("matrix");
       announceLive("Switched Graph Explorer to accessible Matrix table view.");
     } else {
       await ensureCodeIdeTab("kv_inspector");
@@ -3438,27 +3463,32 @@ function wireA11yDrawer(applyStudioTheme) {
   });
 }
 
+let activePromptCleanup = null;
+
 function openPromptDialog({ title = "Input", label = "Value", placeholder = "", defaultValue = "", confirmLabel = "Confirm" } = {}) {
   const ov = $("#studio-prompt-overlay");
   const form = $("#studio-prompt-form");
   const inp = $("#studio-prompt-input");
-  const appRoot = $("#studio-app");
   if (!ov || !form || !inp) return Promise.resolve(null);
+  if (typeof activePromptCleanup === "function") {
+    activePromptCleanup(null);
+  }
   const prevFocus = document.activeElement;
   $("#studio-prompt-title").textContent = title;
   $("#studio-prompt-label").textContent = label;
   $("#studio-prompt-submit").textContent = confirmLabel;
   inp.placeholder = placeholder;
   inp.value = defaultValue;
-  if (appRoot) appRoot.inert = true;
   ov.classList.remove("hidden");
+  syncModalInert();
   inp.focus();
   inp.select();
 
   return new Promise((resolve) => {
     const cleanup = (val) => {
+      if (activePromptCleanup === cleanup) activePromptCleanup = null;
       ov.classList.add("hidden");
-      if (appRoot) appRoot.inert = false;
+      syncModalInert();
       form.removeEventListener("submit", onSubmit);
       $("#studio-prompt-cancel")?.removeEventListener("click", onCancel);
       ov.removeEventListener("click", onBackdrop);
@@ -3466,6 +3496,7 @@ function openPromptDialog({ title = "Input", label = "Value", placeholder = "", 
       if (prevFocus && typeof prevFocus.focus === "function" && document.contains(prevFocus)) prevFocus.focus();
       resolve(val);
     };
+    activePromptCleanup = cleanup;
     const onSubmit = (ev) => {
       ev.preventDefault();
       cleanup(inp.value);

@@ -8817,9 +8817,18 @@ class StudioKernel:
                     "error": "splice_pages requires excise_page_start < excise_page_end",
                 }
 
-        # 4. Sterile Cockpit guard: reject if any targeted slot has thinking_open == False unless overridden
+        # 4. Sterile Cockpit guard: reject if any targeted slot has thinking_open != True unless overridden
         force_override = bool(payload.get("force_sterile_override", False))
         active_resp = self.get_sigkv_active(view=CallerView(principal="human", view_id="human"))
+        if not active_resp.get("ok") and active_resp.get("supported", True) and not force_override:
+            return 503, {
+                "ok": False,
+                "code": "STERILE_COCKPIT_UNVERIFIED",
+                "error": (
+                    "Unable to verify active slot thinking_open state; refusing SIGKV hot-swap "
+                    "without force_sterile_override=true"
+                ),
+            }
         live_slots = list(active_resp.get("active") or [])
         if all_flag:
             targeted_slots = live_slots
@@ -8827,7 +8836,7 @@ class StudioKernel:
             id_set = set(agent_ids)
             targeted_slots = [s for s in live_slots if str(s.get("agent_id") or "") in id_set]
 
-        locked_slots = [s for s in targeted_slots if s.get("thinking_open") is False]
+        locked_slots = [s for s in targeted_slots if s.get("thinking_open") is not True]
         if locked_slots and not force_override:
             locked_ids = [str(s.get("agent_id") or "") for s in locked_slots]
             return 409, {
@@ -9298,7 +9307,11 @@ class StudioKernel:
             "vramMap": vram_map_pub,
             "vramConservationHistory": vram_map_pub.get("vram_conservation_history", []),
             "vramConservationStatus": vram_map_pub.get("vram_conservation_status"),
-            "perfSummary": self.perf.summary(engine_metrics=gm),
+            "perfSummary": (
+                self.get_perf_snapshot(view=eff_view).get("summary", {})
+                if is_agent
+                else self.perf.summary(engine_metrics=gm)
+            ),
             "threads": threads_pub,
             "activeThreadId": active_tid,
             "webmcpTools": webmcp_pub,
