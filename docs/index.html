@@ -2118,7 +2118,7 @@
         <figure class="pub-fig">
           <div class="fig-header">
             <span class="fig-title">Table M2. Honest Five-Architecture KVLink Substrate Comparison (Source-Verified Geometry)</span>
-            <span class="fig-subtitle">Why Qwen4, Inkling 2 Mini &amp; Olmicro shine &mdash; and why Gemma 4 is Tier-3 (10.3&times;&ndash;41&times; heavier KV)</span>
+            <span class="fig-subtitle">Why Qwen4, Inkling 2 Mini &amp; Olmicro shine &mdash; and why Gemma 4 26B/31B is Tier-3 (10.6&times;&ndash;42.5&times; heavier KV vs. Qwen4 FP8)</span>
           </div>
           <div class="fig-body">
             <div class="table-wrap">
@@ -2172,7 +2172,7 @@
                     <td>Yes</td>
                     <td>Pure SWA + Global (<code>0</code> GDN, no QSA)</td>
                     <td class="num"><strong>8.0 KiB</strong> (E4B FP8-eq) / <strong>112.6&ndash;450.6 KiB</strong> (26B/31B)</td>
-                    <td><strong>Tier-3 Pure-Attn Control (Live GPU Verified)</strong> &mdash; Stage 34 <code>gemma-4-E4B-it</code>: exact <strong><code>8/8 == 8/8</code></strong> (<code>KL=0.021</code>, <code>5.78&times;</code> TTFT) vs. <code>40.3&times;</code> NeoX collapse (<code>6/8</code>); 26B/31B carry <code>10.3&times;&ndash;41&times;</code> heavier KV bricks &amp; no QSA selector</td>
+                    <td><strong>Tier-3 Pure-Attn Control (Live GPU Verified)</strong> &mdash; Stage 34 <code>gemma-4-E4B-it</code>: exact <strong><code>8/8 == 8/8</code></strong> (<code>KL=0.021</code>, <code>5.78&times;</code> TTFT) vs. <code>40.3&times;</code> NeoX collapse (<code>6/8</code>); 26B/31B carry <code>10.6&times;&ndash;42.5&times;</code> heavier KV bricks (vs. Qwen4 <code>10.6 KiB</code> FP8) &amp; no QSA selector</td>
                   </tr>
                 </tbody>
               </table>
@@ -2378,7 +2378,7 @@
 
         <div class="status-split">
           <div class="status-box shipped">
-            <div class="tier-tag pine" style="margin-bottom: 4px;">Working &amp; Verified Today (v0.4.3)</div>
+            <div class="tier-tag pine" style="margin-bottom: 4px;">Working &amp; Verified Today (v0.5.1)</div>
             <ul>
               <li><strong>Open <code>llama.cpp</code> daemon (in repo):</strong> <code>.kvb</code> compile, host-RAM reuse across arbitrary orders/subsets, <code>76–87 ms</code> link (<code>168 ms</code> TTFT), in-place L1 resident patch, live watcher, and multi-branch forks (<code>stage5b</code>: <code>0</code> shared re-prefills).</li>
               <li><strong>Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>):</strong> <code>1.17–1.22 ms</code> GPU-to-GPU link, CoW physical VRAM sharing on <code>/v1/kv/patch</code>, RAII ephemeral view auto-cull (<code>0</code> leaked pages), <code>/v1/kv/evict</code>, and bit-exact VRAM&harr;RAM DMA offload.</li>
@@ -3274,7 +3274,7 @@
               <code>81</code> sections, <code>12/12</code> <code>writer_hash_exact</code>), <code>173.5 ms</code> assembly (<code>254.5 ms</code> TTFT),
               <code>11/12</code> applied diffs, and <code>0/12</code> cutoffs — achieving <strong><code>6/12</code> (<code>50.0%</code> &middot; <code>75.0%</code> relative retention vs. <code>8/12</code> Native, including <code>3/3</code> exact Django parity!)</strong> zero-shot with no <code>Qwen3.8</code> LoRA
               (<a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/stage31b_qwen38_27b_arch2_modular_receipt.json">Stage 31B receipt</a>).
-              By contrast, eliminating persistent GDN matrices + RoPE on Arch #3 <strong><code>Inkling 2 Mini</code></strong> (<code>0</code> RoPE, <code>0</code> GDN, <code>0</code> LoRA) reached <strong>exact <code>9/12 == 9/12</code> (<code>100%</code> retention) SWE-bench parity</strong> at <code>16.8&times;</code> TTFT speedup and <strong><code>40/40</code> strict RepoQA</strong> up to <code>135.6k</code> tokens
+              Consistent with the zero-GDN hypothesis (note differing models, engines, and sampling), Arch #3 <strong><code>Inkling 2 Mini</code></strong> (<code>0</code> RoPE, <code>0</code> GDN, <code>0</code> LoRA, Helios, <code>T=0.0</code>) reached <strong>exact <code>9/12 == 9/12</code> (<code>100%</code> retention) SWE-bench parity</strong> at <code>16.8&times;</code> TTFT speedup (E2E wall/gen mixed: mean favors modular via one failing outlier, median favors native) and <strong><code>40/40</code> strict RepoQA</strong> up to <code>135.6k</code> tokens
               (<a href="https://github.com/matlowai/KVLink/blob/main/docs/STAGE33E_INKLING2_CODING.md">Stage 33E report</a>).
             </div>
           </div>
@@ -3731,16 +3731,19 @@
           lossy prose recap. However, modular linking is <em>not</em> mathematically bit-identical to a monolithic
           contiguous prefill: independently compiled bricks lack cross-brick causal attention during extraction, and
           Gated DeltaNet recurrent states are reconciled via <code>DECAY_BLEND</code> (<code>γ = 0.65</code>) rather than
-          replayed sequentially. KVLink's claim is therefore empirical rather than lossless-identity—under the Nine Laws
-          and <code>BpeValidPagePadder</code>, linked workspaces match or outperform Contiguous Gold on RepoQA,
+          replayed sequentially. KVLink's claim is therefore empirical rather than lossless-identity—under the Ten Laws
+          and two-sided <code>BpeValidPagePadder</code>, linked workspaces match or outperform Contiguous Gold on RepoQA,
           LongBench v2 Code, and SWE-bench Verified while making KV memory directly editable.
         </p>
         <p>
-          <strong>Architecture Generalization.</strong> All headline benchmarks are validated on
-          <code>Qwen4-35B-A3B</code> across two independent inference engines (C++/CUDA <code>llama.cpp</code> and
-          Rust/SM120 Flare/Helios). Validating the nine laws on non-Qwen architectures—particularly DeepSeek MLA+DSA
-          (which uses compressed latent KV and zero recurrent SSM state) and pure-attention GQA models—is an open
-          community track (<a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>).
+          <strong>Architecture Generalization.</strong> The Ten Laws and pluggable <code>kvlink/arch/</code> adapters
+          have now been live GPU-verified across <strong>6 distinct architectures</strong>: <code>Qwen4-35B-A3B</code>
+          (<code>llama.cpp</code> + Helios SM120), dense <code>Qwen3.8-27B</code> (<code>6/12</code>, <code>3/3</code> Django),
+          <code>Inkling 2 Mini</code> (<code>0</code> RoPE, <code>0</code> GDN, <code>0</code> LoRA: exact <code>9/12 == 9/12</code> SWE-bench
+          &amp; <code>40/40</code> RepoQA), <code>Olmicro 2.7B</code> (<code>100% NoPE</code>, <code>0.0000 nats</code>),
+          <code>Gemma 4 E4B</code> (<code>8/8 == 8/8</code> <code>D/2</code> Prop-RoPE control vs. <code>40.3&times;</code> NeoX collapse),
+          and <code>Llama-3-8B</code>. Extending validation to DeepSeek MLA+DSA remains an open community track
+          (<a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>).
         </p>
         <p>
           <strong>Long-Tail Doubt Spirals &amp; Query-Side Calibration (Early Experimental WIP).</strong> Base weights with

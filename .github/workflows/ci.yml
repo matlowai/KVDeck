@@ -24,6 +24,7 @@ jobs:
   stdlib-core:
     name: Pure-Stdlib Core & Hygiene (Py ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -66,7 +67,7 @@ jobs:
               print(f"[OK] entrypoint {ep}")
           PY
 
-      - name: Verify non-editable wheel bundles Studio UI & all 5 skins
+      - name: Verify non-editable wheel bundles Studio UI & built-in skins
         run: |
           python -m pip wheel --no-deps -w /tmp/kvlink_wheel .
           python -m venv /tmp/kvlink_wheel_venv
@@ -153,6 +154,7 @@ jobs:
   adapters-torch-cpu:
     name: Multi-Arch PyTorch Math & Notebook CI (CPU)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository

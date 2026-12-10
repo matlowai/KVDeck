@@ -10,14 +10,15 @@
 
 Receipt: [`experiments/results/stage33e_inkling2_swebench12_receipt.json`](../experiments/results/stage33e_inkling2_swebench12_receipt.json)
 
-| Arm (`eval12`, `n=12`, `65,536` floor) | Pass@1 | SymPy / Django | Apply | MeanGen (`Median`) | MaxGen | Cutoffs | Mean Compose (`Med`) | Mean TTFT | Mean Wall |
+| Arm (`eval12`, `n=12`, `65,536` floor) | Pass@1 | SymPy / Django | Apply | MeanGen (`Median`) | MaxGen | Cutoffs | Mean Compose (`Med`) | Mean TTFT | Mean Wall (`Median`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Native Gold (Contiguous Prefill)** | `9/12` (`75.0%`) | `6/6` · `3/6` | `11/12` | `16,405` (`8,121`) | `65,536` | `1` | — | `3,218.3 ms` | `167.94 s` |
-| **Zero-RoPE Modular KVLink (`0` LoRA)** | **`9/12` (`75.0%`)** | **`6/6` · `3/6`** | **`11/12`** | **`14,426` (`11,596`, `-12.1%` mean)** | `65,536` | **`1`** | **`3.36 ms` (`2.78 ms`)** | **`191.4 ms` (`16.82×`)** | **`144.77 s`** |
-| *Multi-Brick Subset (`n=10`, `5–13` files)* | **`8/10` == `8/10`** | *`0` passes lost* | `10/10` | **`9,728` vs `12,454` (`-21.9%`)** | **`18,255` vs `46,099`** | **`0` vs `0`** | **`3.85 ms` (`2.83 ms`)** | **`203.4 ms` (`15.6×`)** | **`96.29 s` vs `128.18 s` (`1.33×`)** |
+| **Native Gold (Contiguous Prefill)** | `9/12` (`75.0%`) | `6/6` · `3/6` | `11/12` | `16,405` (`8,121`) | `65,536` | `1` | — | `3,218.3 ms` | `167.94 s` (`82.2 s`) |
+| **Zero-RoPE Modular KVLink (`0` LoRA)** | **`9/12` (`75.0%`)** | **`6/6` · `3/6`** | **`11/12`** | `14,426` (`11,596` — mixed*) | `65,536` | **`1`** | **`3.36 ms` (`2.78 ms`)** | **`191.4 ms` (`16.82×`)** | `144.77 s` (`112.9 s` — mixed*) |
+| *Multi-Brick Subset (`n=10`, `5–13` files)* | **`8/10` == `8/10`** | *`0` passes lost* | `10/10` | `9,728` vs `12,454` (mean) | `18,255` vs `46,099` | **`0` vs `0`** | **`3.85 ms` (`2.83 ms`)** | **`203.4 ms` (`15.6×`)** | `96.29 s` vs `128.18 s` (mean) |
 
 - **Exact `12/12` task-for-task agreement (`0` native passes lost, `0` new passes gained).** Even the single `65,536`-token cutoff (`django__django-17084`, 1-file) occurred symmetrically on both Native and Modular.
-- **Architectural Proof vs. Stage 31B (`Qwen3.8 27B`, `48` GDN layers):** Eliminating persistent GDN recurrent matrices + RoPE relocation moved zero-shot modular retention on the identical `eval12` pack from **`75.0%`** (`8/12 → 6/12`, `3/6` Django parity, `3/6` SymPy, `+33.2%` CoT bloat on `48`-GDN `Qwen3.8-27B-Q8_0`) to **`100.0%`** (`9/12 → 9/12`, `6/6` SymPy + `3/6` Django OOD intact, `-12.1%` overall / `-21.9%` multi-brick CoT tokens).
+- **\*Mixed Wall & Generation Length (`n=12`, single run, `temperature=0.0`):** While **`9/12 == 9/12` accuracy parity** and **`16.82×` TTFT (`3.36 ms` compose)** hold consistently across all 12 tasks, end-to-end wall clock and generation length are **mixed**: **means favor Modular** (`144.77 s` vs `167.94 s`; `14,426` vs `16,405` tok), driven largely by a single mutually-failing outlier (`django__django-16950`: `477.8 s / 46,099t` Native → `184.7 s / 18,255t` Modular), whereas **medians favor Native** (`112.9 s / 11,596t` Modular vs `82.2 s / 8,121t` Native; Modular was slower on `7/12` tasks and generated more tokens on `6/12`; excluding `django-16950` and the symmetric cutoff, means are virtually tied at `87.7 s` vs `87.3 s` and `8,932t` vs `8,523t`).
+- **Consistent with Zero-GDN Hypothesis (vs. Stage 31B `Qwen3.8-27B`):** On the same `eval12` pack, `Inkling 2 Mini` (`0` GDN, `0` RoPE, Helios, `T=0.0`) achieved **`100.0%`** zero-shot modular retention (`9/12 == 9/12`, `0` LoRA), whereas `48`-GDN `Qwen3.8-27B-Q8_0` (`llama.cpp`, `T=1.0`, seeds `3000+i`) retained **`75.0%`** (`8/12 → 6/12`, `3/6` SymPy + `3/6` Django parity, `+33.2%` CoT). Because those two runs differ in model, engine, and sampling (`n=12`, Fisher exact `p ≈ 0.2`), this result is **consistent with** — not an isolated causal proof of — the zero-GDN recurrent-seam hypothesis.
 
 ### Per-Task Breakdown (`eval12`)
 

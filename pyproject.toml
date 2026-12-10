@@ -38,9 +38,16 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
+# Pinned <5.20.0 so allenai/olmicro-2.7b-base Hub auto_map works cleanly (see hf_space/Dockerfile).
 transformers = [
   "torch>=2.3.0",
   "transformers>=5.5.0,<5.20.0",
+  "accelerate>=0.33.0",
+]
+# Gemma 4 E4B (Stage 34) requires DynamicSlidingWindowLayer + Gemma4TextConfig in transformers >= 5.26.0.
+gemma4 = [
+  "torch>=2.3.0",
+  "transformers>=5.26.0",
   "accelerate>=0.33.0",
 ]
 dev = [

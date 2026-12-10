@@ -1443,7 +1443,7 @@ def make_handler(state: KVLinkServerState):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="KVLink v0.5.0 Stateful HTTP & OpenAI-Compatible Workspace Server")
+    ap = argparse.ArgumentParser(description=f"KVLink v{__version__} Stateful HTTP & OpenAI-Compatible Workspace Server")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8095)
     ap.add_argument("--gpu", type=int, default=1)
@@ -1499,7 +1499,7 @@ def main() -> None:
     )
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(state))
     print(
-        f"[kvlink-server v0.5.0] Listening on http://{args.host}:{args.port} "
+        f"[kvlink-server v{__version__}] Listening on http://{args.host}:{args.port} "
         f"(GPU {args.gpu}, kv={args.kv_type}, ssd={'ON' if use_nvme else 'OFF'}, hard_min_max_new={HARD_MIN_MAX_NEW})",
         flush=True,
     )

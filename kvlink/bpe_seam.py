@@ -8,13 +8,13 @@ Why this module exists:
      (`[" "] * r`) injects out-of-distribution unmerged token bigrams (`[nl, nl]`, `[" ", " "]`)
      that the tokenizer itself would NEVER emit on raw text (because `\n\n`, `  `, `    ` exist
      as merged vocabulary entries). On `Qwen4-35B-A3B`, just 7 unmerged `[198]` tokens trigger
-     a 47x KL spike and 16.7x reasoning bloat; on `Inkling 2 Mini`, a single unmerged right-seam
+     a 47x KL spike and 16.8x reasoning bloat; on `Inkling 2 Mini`, a single unmerged right-seam
      `[198, 198]` shocks all 48 width-4 short-convolutions (`sconv W=4`).
   2. Enforcing **two-sided seam legality**:
        encode(decode(left_ctx + pad + right_ctx)) == left_ctx + pad + right_ctx
      eliminates BOTH left-seam merges (between brick tail and pad) AND right-seam merges
      (between pad and the downstream brick's first tokens) across Qwen4 (248k), Inkling 2 (200k),
-     Qwen3 (152k), Llama-3 (128k), Olmicro (100k), and SentencePiece-style tokenizers.
+     Qwen3 (152k), Llama-3 (128k), Olmicro (100k), and simulated SentencePiece-style metaspace merges.
 """
 from __future__ import annotations
 
@@ -272,8 +272,13 @@ class BpeValidPagePadder:
         rem: int,
         *,
         right_tokens: Sequence[int] = (),
+        strict: bool = False,
     ) -> list[int]:
-        """Compute an exact `rem`-token BPE-valid pad sequence guarding left & optional right seams."""
+        """Compute an exact `rem`-token BPE-valid pad sequence guarding left & optional right seams.
+
+        When `strict=True`, only the strictest tier (`(True, True)` if `right_tokens` is provided,
+        else `(True, False)`) is permitted and `RuntimeError` is raised if no verified pad exists.
+        """
         if rem <= 0:
             return []
 
@@ -294,11 +299,14 @@ class BpeValidPagePadder:
         )
 
         # Tiered strictness: first enforce BOTH seams, then left-only, then standalone BPE-valid.
-        strict_tiers = (
-            [(True, True), (True, False), (False, False)]
-            if right_tokens
-            else [(True, False), (False, False)]
-        )
+        if strict:
+            strict_tiers = [(True, True)] if right_tokens else [(True, False)]
+        else:
+            strict_tiers = (
+                [(True, True), (True, False), (False, False)]
+                if right_tokens
+                else [(True, False), (False, False)]
+            )
 
         for enf_l, enf_r in strict_tiers:
             if rem == 1:
@@ -373,7 +381,12 @@ class BpeValidPagePadder:
                             break
                         pieces.pop()
 
-        # Absolute last-resort single-token non-nl fallback (never silently returns wrong length)
+        if strict:
+            raise RuntimeError(
+                f"BpeValidPagePadder(strict=True) could not find a verified {rem}-token seam-legal pad"
+            )
+
+        # Absolute last-resort single-token non-nl fallback (preserves exact `rem` length when strict=False)
         safe_id = next(
             (
                 tid
@@ -390,21 +403,27 @@ class BpeValidPagePadder:
         page_tokens: int,
         *,
         right_tokens: Sequence[int] = (),
+        strict: bool = False,
+        pad_empty: bool = False,
     ) -> list[int]:
-        """Pad `tokens` to a positive multiple of `page_tokens`.
+        """Pad `tokens` to a multiple of `page_tokens`.
 
-        Note: If `len(tokens)` is already an exact non-zero multiple of `page_tokens`, returns
-        `list(tokens)` unmodified without allocating an extra full page.
+        Raises `ValueError` if `page_tokens <= 0`. Returns `[]` for empty `tokens` unless
+        `pad_empty=True`, and returns `list(tokens)` unmodified if already page-aligned.
         """
-        align = max(1, int(page_tokens))
+        align = int(page_tokens)
+        if align <= 0:
+            raise ValueError(f"page_tokens must be positive, got {page_tokens!r}")
         if not tokens:
+            if not pad_empty:
+                return []
             rem = align
         else:
             r = len(tokens) % align
             if r == 0:
                 return list(tokens)
             rem = align - r
-        pad_toks = self.build_pad_tokens(tokens, rem, right_tokens=right_tokens)
+        pad_toks = self.build_pad_tokens(tokens, rem, right_tokens=right_tokens, strict=strict)
         return list(tokens) + pad_toks
 
 

@@ -137,6 +137,32 @@ class TestBpeSeamAudit(unittest.TestCase):
                 chk = check_seam_legality(tok.encode, tok.decode, ids, padded[len(ids):], right_ids)
                 self.assertTrue(chk.full_valid)
                 self.assertFalse(chk.has_unmerged_double_nl)
+                # Independent full-sequence re-encode check (not self-graded on 4-token window alone)
+                full_text = tok.decode(ids) + tok.decode(padded[len(ids):]) + tok.decode(right_ids)
+                self.assertEqual(tok.encode(full_text), list(padded) + list(right_ids))
+
+    def test_edge_guards_and_strict_mode(self) -> None:
+        tok = self._make_bpe_sim()
+        padder = BpeValidPagePadder(tok.encode, tok.decode)
+        self.assertEqual(padder.pad([], 64), [])
+        self.assertEqual(len(padder.pad([], 64, pad_empty=True)), 64)
+        with self.assertRaises(ValueError):
+            padder.pad([1, 2], 0)
+        with self.assertRaises(ValueError):
+            padder.pad([1, 2], -8)
+
+        # Pathological 1-token vocab where no candidate can round-trip: strict=True must fail closed
+        def tiny_enc(s: str) -> list[int]:
+            return [0] * len(s)
+
+        def tiny_dec(ids: list[int]) -> str:
+            return "a" * len(ids)
+
+        strict_padder = BpeValidPagePadder(tiny_enc, tiny_dec)
+        with self.assertRaises(RuntimeError):
+            strict_padder.build_pad_tokens([0], 5, right_tokens=[0], strict=True)
+        fallback = strict_padder.build_pad_tokens([0], 5, right_tokens=[0], strict=False)
+        self.assertEqual(len(fallback), 5)
 
 
 if __name__ == "__main__":

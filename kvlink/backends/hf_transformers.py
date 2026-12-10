@@ -1364,9 +1364,18 @@ class TransformersKVAdapter:
         kpool_s = int(getattr(eff_cfg_s, "indexer_compress_ratio", 1) or 1)
         if kpool_s > 1 and (len(sink_ids) % kpool_s) != 0:
             rem = kpool_s - (len(sink_ids) % kpool_s)
-            pad_cand = self._encode_ids(" ", add_special_tokens=False)
-            pad_tok = pad_cand[0] if pad_cand else int(getattr(self._tokenizer, "eos_token_id", None) or 0)
-            sink_ids = list(sink_ids) + [pad_tok] * rem
+            if callable(getattr(self._tokenizer, "decode", None)):
+                from kvlink.bpe_seam import BpeValidPagePadder
+
+                padder = BpeValidPagePadder(
+                    lambda s: self._encode_ids(s, add_special_tokens=False),
+                    lambda ids: self._tokenizer.decode(list(ids), skip_special_tokens=False),
+                )
+                sink_ids = list(sink_ids) + padder.build_pad_tokens(sink_ids, rem)
+            else:
+                pad_cand = self._encode_ids("#", add_special_tokens=False) or self._encode_ids(" ", add_special_tokens=False)
+                pad_tok = pad_cand[0] if pad_cand else int(getattr(self._tokenizer, "eos_token_id", None) or 0)
+                sink_ids = list(sink_ids) + [pad_tok] * rem
         inp = torch.tensor([sink_ids], dtype=torch.long, device=self._device)
         pos = torch.arange(len(sink_ids), dtype=torch.long, device=self._device).unsqueeze(0)
         with torch.no_grad():

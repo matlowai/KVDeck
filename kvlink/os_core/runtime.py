@@ -344,9 +344,9 @@ class KVOSRuntime:
                         self.adapter.evict_brick(old_handle)
                     except Exception:
                         pass
-                self._vram_handles.discard(old_handle)
-                self._handle_tokens.pop(old_handle, None)
-                self._handle_to_logical.pop(old_handle, None)
+                    self._vram_handles.discard(old_handle)
+                    self._handle_tokens.pop(old_handle, None)
+                    self._handle_to_logical.pop(old_handle, None)
 
         self._handles[rel_path] = new_handle
         self._content_shas[rel_path] = sha

@@ -1,7 +1,7 @@
 # Stage 34 — Live Architecture #5 (`Gemma 4 E4B`) `D/2`-Stride Proportional RoPE Control Proof
 
 **Model:** `google/gemma-4-E4B-it` (`BF16`, `14.79 GiB` VRAM, `42` layers = `24` active KV [`20` SWA + `4` Global] + `18` KV-shared reuse layers, `sliding_window = 512`, `head_dim = 256`, `global_head_dim = 512`, `partial_rotary_factor = 0.25`, `num_key_value_heads = 2`, `0` GDN recurrent layers)  
-**Engine:** `TransformersKVAdapter` + `Gemma4HybridAdapter` (`DynamicSlidingWindowLayer` + `activate_past_recording()` + exact `D/2`-stride `apply_proportional_rope_delta`)  
+**Engine:** `TransformersKVAdapter` + `Gemma4HybridAdapter` (`DynamicSlidingWindowLayer` + `activate_past_recording()` + `D/2`-stride `apply_proportional_rope_delta`, tested on `transformers 5.26.0` / `pip install -e ".[gemma4]"`)  
 **Receipt:** [`experiments/results/stage34_gemma4_e4b_proprope_control_receipt.json`](../experiments/results/stage34_gemma4_e4b_proprope_control_receipt.json) · **Script:** [`experiments/python/exp_gemma4_proprope_control.py`](../experiments/python/exp_gemma4_proprope_control.py)
 
 ---
@@ -21,7 +21,7 @@ Comparing real `Gemma4TextAttention` keys at `pos = [delta .. delta+L-1]` agains
 
 | Relocation Strategy (`4` Active Global Layers, `D=512, R=128`) | `delta = +256` Max Err / Cosine | `delta = +1024` Max Err / Cosine | Interpretation |
 | :--- | :---: | :---: | :--- |
-| **`Gemma4HybridAdapter` (`D/2`-stride `x[p] <-> x[p+256]`)** | **`0.0178` / `0.999739`** | **`0.0318` / `0.999631`** | Exact orthogonal rotation (BF16 rounding floor) |
+| **`Gemma4HybridAdapter` (`D/2`-stride `x[p] <-> x[p+256]`)** | **`0.0178` / `0.999739`** | **`0.0318` / `0.999631`** | Near-exact orthogonal rotation (BF16 rounding floor; `cos >= 0.9996`) |
 | Ugly-Twin #2: No Relocation (`delta = 0`) | `0.5801` / `0.783019` | `0.4863` / `0.805734` | Preserves `75%` passive NoPE dims, drifts on `25%` rotary dims |
 | **Ugly-Twin #1: Naive `[0..2R)` Contiguous NeoX Partial-RoPE** | **`0.4580` / `0.735115`** | **`0.4863` / `0.736400`** | **Strictly worse than zero relocation** — mixes passive NoPE dims `[64..128)` into active rotary dims `[0..64)` |
 
