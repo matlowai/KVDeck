@@ -373,8 +373,11 @@
 
     <!-- Non-Blocking Interactive Penguin Tutorial Coach Dock + Built-In UI Helper Agent -->
     <aside id="tutorial-coach-dock" class="tut-coach-dock hidden" aria-label="Interactive tutorial step guide and Helper Agent">
-      <div class="tut-coach-hdr">
-        <span id="tut-coach-kicker" class="tut-coach-kicker">Tutorial · Step 1 of 5</span>
+      <div class="tut-coach-hdr" id="tut-coach-hdr" title="Drag to reposition — automatically hops clear of glowing widgets">
+        <div class="tut-coach-hdr-left">
+          <span class="tut-coach-drag-grip" aria-hidden="true">⋮⋮</span>
+          <span id="tut-coach-kicker" class="tut-coach-kicker">Tutorial · Step 1 of 5</span>
+        </div>
         <div class="tut-coach-hdr-actions">
           <button id="btn-tut-toggle-helper" type="button" class="btn btn-xs" aria-expanded="false" aria-controls="tut-helper-box" title="Ask the built-in Studio Helper Agent (works in any browser without WebMCP)">🤖 Ask Helper</button>
           <button id="btn-tut-exit" type="button" class="btn btn-xs" aria-label="Pause or exit tutorial and view recovery options" title="Pause or exit tutorial (Esc)">Exit / Options</button>

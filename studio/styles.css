@@ -3483,7 +3483,7 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
 .loop-osc-popover {
   position: absolute;
   bottom: calc(100% + 8px);
-  right: 0;
+  left: 0;
   width: 404px;
   max-width: min(404px, calc(100vw - 24px));
   background: var(--bg-elev);

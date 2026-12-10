@@ -403,10 +403,15 @@ export function initTutorials(deps) {
   let activeTutorial = null;
   let activeStepIdx = 0;
   let glowingElements = [];
-  let targetClickListeners = [];
+  let targetCleanupListeners = [];
+  let reachedTargets = new Set();
+  let pointerWatchActive = false;
   let lastTriggerEl = null;
   let lastGlowSpecs = [];
   let glowClearTimer = null;
+  let dockSettleTimer = null;
+  let userDraggedThisStep = false;
+  let lastDockTargetRect = null;
 
   const glowLayer = document.getElementById("tutorial-glow-layer");
   const hubOverlay = document.getElementById("tutorial-hub-overlay");
@@ -422,6 +427,7 @@ export function initTutorials(deps) {
   const completeCloseBtn = document.getElementById("btn-close-tutorial-complete");
 
   const coachDock = document.getElementById("tutorial-coach-dock");
+  const coachHdr = document.getElementById("tut-coach-hdr") || coachDock?.querySelector(".tut-coach-hdr");
   const coachKicker = document.getElementById("tut-coach-kicker");
   const coachProgressFill = document.getElementById("tut-coach-progress-fill");
   const coachStepTitle = document.getElementById("tut-coach-step-title");
@@ -445,49 +451,422 @@ export function initTutorials(deps) {
   const btnClearGlow = document.getElementById("btn-tut-clear-glow");
 
   // -------------------------------------------------------------------------
-  // Multi-Widget Luminous Glow Beacon Engine (works in every browser!)
+  // 2D Collision-Free Geometry + Glowing Theme-Matched Directional Arrows
+  // + Cursor-Proximity Auto-Retire + Hopping Coach Box (Snap-inspired!)
   // -------------------------------------------------------------------------
+
+  const CURSOR_RETIRE_PAD = 18;
+
+  function rectOverlapArea(a, b) {
+    if (!a || !b) return 0;
+    const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    return x > 0 && y > 0 ? x * y : 0;
+  }
+
+  function inflateRect(r, pad) {
+    return {
+      left: r.left - pad,
+      top: r.top - pad,
+      right: r.right + pad,
+      bottom: r.bottom + pad,
+    };
+  }
+
+  function rectGapDist(a, b) {
+    const dx = Math.max(0, b.left - a.right, a.left - b.right);
+    const dy = Math.max(0, b.top - a.bottom, a.top - b.bottom);
+    return Math.hypot(dx, dy);
+  }
+
+  function visibleRect(el) {
+    if (!el || !document.contains(el)) return null;
+    if (el.classList?.contains("hidden")) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  }
+
+  function getOpenPopoverRects() {
+    const rects = [];
+    for (const sel of ["#perf-popover", "#loop-osc-popover"]) {
+      const r = visibleRect(document.querySelector(sel));
+      if (r) rects.push(r);
+    }
+    return rects;
+  }
+
+  function buildPointerArrowSvg(dir) {
+    const rot = dir === "up" ? 180 : dir === "left" ? 90 : dir === "right" ? -90 : 0;
+    return (
+      `<svg class="tut-pointer-arrow" viewBox="0 0 38 38" aria-hidden="true" focusable="false">` +
+      `<g transform="rotate(${rot} 19 19)">` +
+      `<path class="tut-pointer-arrow-body" d="M19 34 L7.2 20.6 C6.2 19.5 7 17.8 8.5 17.8 L13.6 17.8 L13.6 7.4 C13.6 5.7 15.2 4.7 16.6 5.5 L19 7.1 L21.4 5.5 C22.8 4.7 24.4 5.7 24.4 7.4 L24.4 17.8 L29.5 17.8 C31 17.8 31.8 19.5 30.8 20.6 Z" />` +
+      `<path class="tut-pointer-arrow-glint" d="M19 28.4 L14.6 22.3 L19 24.1 L23.4 22.3 Z" />` +
+      `</g></svg>`
+    );
+  }
+
+  function markTargetReached(tid) {
+    if (!tid || reachedTargets.has(tid)) return;
+    reachedTargets.add(tid);
+    const spec = lastGlowSpecs.find((s) => s.id === tid);
+    if (spec?.el) {
+      spec.el.classList.add("tut-spotlight-reached");
+    }
+    if (spec?.arrowWrap) {
+      spec.arrowWrap.classList.add("tut-arrow-reached");
+      spec.arrowWrap.setAttribute("data-reached", "true");
+    }
+  }
+
+  function onGlobalPointerMove(ev) {
+    if (!lastGlowSpecs.length) return;
+    const px = ev.clientX;
+    const py = ev.clientY;
+    for (const spec of lastGlowSpecs) {
+      if (reachedTargets.has(spec.id)) continue;
+      const r = visibleRect(spec.el);
+      if (!r) continue;
+      if (
+        px >= r.left - CURSOR_RETIRE_PAD &&
+        px <= r.right + CURSOR_RETIRE_PAD &&
+        py >= r.top - CURSOR_RETIRE_PAD &&
+        py <= r.bottom + CURSOR_RETIRE_PAD
+      ) {
+        markTargetReached(spec.id);
+      }
+    }
+  }
+
+  function setPointerWatch(active) {
+    if (active && !pointerWatchActive) {
+      document.addEventListener("pointermove", onGlobalPointerMove, { passive: true });
+      pointerWatchActive = true;
+    } else if (!active && pointerWatchActive) {
+      document.removeEventListener("pointermove", onGlobalPointerMove);
+      pointerWatchActive = false;
+    }
+  }
 
   function clearSpotlight() {
     if (glowClearTimer) {
       clearTimeout(glowClearTimer);
       glowClearTimer = null;
     }
-    for (const { el, fn } of targetClickListeners) {
+    if (dockSettleTimer) {
+      clearTimeout(dockSettleTimer);
+      dockSettleTimer = null;
+    }
+    setPointerWatch(false);
+    for (const { el, evt, fn } of targetCleanupListeners) {
       try {
-        el.removeEventListener("click", fn);
+        el.removeEventListener(evt, fn);
       } catch {}
     }
-    targetClickListeners = [];
+    targetCleanupListeners = [];
     for (const el of glowingElements) {
-      el.classList.remove("tut-spotlight-ring");
+      el.classList.remove("tut-spotlight-ring", "tut-spotlight-reached");
     }
     glowingElements = [];
     lastGlowSpecs = [];
+    reachedTargets = new Set();
     if (glowLayer) glowLayer.innerHTML = "";
+  }
+
+  function positionCoachDockNoOverlap({ instant = false, repositionArrows = true } = {}) {
+    if (!coachDock || coachDock.classList.contains("hidden")) {
+      lastDockTargetRect = null;
+      return null;
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 14;
+    const dockW = Math.min(coachDock.offsetWidth || 444, Math.max(240, vw - margin * 2));
+    const dockH = Math.min(coachDock.offsetHeight || 330, Math.max(180, vh - margin * 2));
+    const minX = margin;
+    const maxX = Math.max(minX, vw - dockW - margin);
+    const minYTopbar = Math.min(56, Math.max(margin, vh - dockH - margin));
+    const minYHard = margin;
+    const maxY = Math.max(minYHard, vh - dockH - margin);
+
+    if (userDraggedThisStep && !instant) {
+      const curLeft = parseFloat(coachDock.style.left);
+      const curTop = parseFloat(coachDock.style.top);
+      if (Number.isFinite(curLeft) && Number.isFinite(curTop)) {
+        const clampedL = Math.round(Math.max(minX, Math.min(maxX, curLeft)));
+        const clampedT = Math.round(Math.max(minYHard, Math.min(maxY, curTop)));
+        coachDock.style.left = `${clampedL}px`;
+        coachDock.style.top = `${clampedT}px`;
+        lastDockTargetRect = {
+          left: clampedL,
+          top: clampedT,
+          right: clampedL + dockW,
+          bottom: clampedT + dockH,
+          width: dockW,
+          height: dockH,
+        };
+        if (repositionArrows && lastGlowSpecs.length) positionGlowTags();
+        return lastDockTargetRect;
+      }
+    }
+
+    const glowRects = [];
+    const obstacles = [];
+    for (const spec of lastGlowSpecs) {
+      const r = visibleRect(spec.el);
+      if (!r) continue;
+      glowRects.push(r);
+      obstacles.push({ rect: inflateRect(r, 20), weight: 5 });
+    }
+    for (const pr of getOpenPopoverRects()) {
+      obstacles.push({ rect: inflateRect(pr, 14), weight: 4 });
+    }
+    const topbarSoft = { left: 0, top: 0, right: vw, bottom: 52 };
+
+    const primaryRect = glowRects[0] || null;
+    let unionRect = null;
+    if (glowRects.length) {
+      unionRect = {
+        left: Math.min(...glowRects.map((r) => r.left)),
+        top: Math.min(...glowRects.map((r) => r.top)),
+        right: Math.max(...glowRects.map((r) => r.right)),
+        bottom: Math.max(...glowRects.map((r) => r.bottom)),
+      };
+    }
+
+    const candidates = [];
+    const seen = new Set();
+    const pushCand = (x, y) => {
+      const cx = Math.round(Math.max(minX, Math.min(maxX, x)));
+      const cy = Math.round(Math.max(minYHard, Math.min(maxY, y)));
+      const key = `${cx},${cy}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push({ left: cx, top: cy });
+      }
+    };
+
+    const addOrbitAround = (r) => {
+      if (!r) return;
+      const gap = 28;
+      const midX = (r.left + r.right) / 2 - dockW / 2;
+      const midY = (r.top + r.bottom) / 2 - dockH / 2;
+      // Right of target
+      pushCand(r.right + gap, r.top);
+      pushCand(r.right + gap, midY);
+      pushCand(r.right + gap, r.bottom - dockH);
+      // Left of target
+      pushCand(r.left - dockW - gap, r.top);
+      pushCand(r.left - dockW - gap, midY);
+      pushCand(r.left - dockW - gap, r.bottom - dockH);
+      // Below target
+      pushCand(r.left, r.bottom + gap);
+      pushCand(midX, r.bottom + gap);
+      pushCand(r.right - dockW, r.bottom + gap);
+      // Above target
+      pushCand(r.left, r.top - dockH - gap);
+      pushCand(midX, r.top - dockH - gap);
+      pushCand(r.right - dockW, r.top - dockH - gap);
+    };
+
+    addOrbitAround(primaryRect);
+    if (unionRect && glowRects.length > 1) addOrbitAround(unionRect);
+
+    const midScreenX = Math.round((minX + maxX) / 2);
+    const midScreenY = Math.round((minYTopbar + maxY) / 2);
+    // Clean viewport anchors (below topbar)
+    pushCand(maxX, maxY);
+    pushCand(maxX, minYTopbar);
+    pushCand(maxX, midScreenY);
+    pushCand(minX, maxY);
+    pushCand(minX, minYTopbar);
+    pushCand(minX, midScreenY);
+    pushCand(midScreenX, maxY);
+    pushCand(midScreenX, minYTopbar);
+    pushCand(midScreenX, midScreenY);
+
+    // Uniform 6x5 sweep so any zero-overlap pocket on screen is guaranteed to be found!
+    for (let ix = 0; ix <= 5; ix++) {
+      const gx = minX + ((maxX - minX) * ix) / 5;
+      for (let iy = 0; iy <= 4; iy++) {
+        const gy = minYTopbar + ((maxY - minYTopbar) * iy) / 4;
+        pushCand(gx, gy);
+      }
+    }
+
+    let best = { left: maxX, top: maxY };
+    let bestScore = Infinity;
+
+    for (const c of candidates) {
+      const box = { left: c.left, top: c.top, right: c.left + dockW, bottom: c.top + dockH };
+      let hardOverlap = 0;
+      for (const obs of obstacles) {
+        hardOverlap += rectOverlapArea(box, obs.rect) * obs.weight;
+      }
+      const topbarPenalty = rectOverlapArea(box, topbarSoft) * 0.6;
+      let proxScore = 0;
+      if (primaryRect) {
+        const gap = rectGapDist(box, primaryRect);
+        proxScore = gap < 34 ? (34 - gap) * 12 : Math.abs(gap - 135) * 0.5;
+        if (unionRect) {
+          proxScore += rectGapDist(box, unionRect) * 0.12;
+        }
+      } else {
+        // Standalone helper without glowing targets: favor clean bottom-right corner
+        proxScore = Math.hypot(c.left - maxX, c.top - maxY) * 0.35;
+      }
+      const continuity = lastDockTargetRect
+        ? Math.hypot(c.left - lastDockTargetRect.left, c.top - lastDockTargetRect.top) * 0.03
+        : 0;
+      const total = hardOverlap * 10000 + topbarPenalty + proxScore + continuity;
+      if (total < bestScore) {
+        bestScore = total;
+        best = c;
+      }
+    }
+
+    const targetLeft = Math.round(best.left);
+    const targetTop = Math.round(best.top);
+
+    if (instant) {
+      coachDock.classList.add("tut-no-hop");
+      coachDock.style.left = `${targetLeft}px`;
+      coachDock.style.top = `${targetTop}px`;
+      void coachDock.offsetWidth;
+      requestAnimationFrame(() => coachDock.classList.remove("tut-no-hop"));
+    } else {
+      coachDock.style.left = `${targetLeft}px`;
+      coachDock.style.top = `${targetTop}px`;
+    }
+
+    lastDockTargetRect = {
+      left: targetLeft,
+      top: targetTop,
+      right: targetLeft + dockW,
+      bottom: targetTop + dockH,
+      width: dockW,
+      height: dockH,
+    };
+
+    if (repositionArrows && lastGlowSpecs.length) {
+      positionGlowTags();
+    }
+    return lastDockTargetRect;
+  }
+
+  function scheduleDockSettle(delayMs = 80) {
+    if (dockSettleTimer) clearTimeout(dockSettleTimer);
+    requestAnimationFrame(() => positionCoachDockNoOverlap());
+    dockSettleTimer = setTimeout(() => {
+      dockSettleTimer = null;
+      positionCoachDockNoOverlap();
+    }, delayMs);
   }
 
   function positionGlowTags() {
     if (!glowLayer) return;
     glowLayer.innerHTML = "";
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const dockBox =
+      coachDock && !coachDock.classList.contains("hidden")
+        ? lastDockTargetRect || visibleRect(coachDock)
+        : null;
+    const popoverBoxes = getOpenPopoverRects();
+    const targetBoxes = lastGlowSpecs.map((s) => visibleRect(s.el));
+    const placedBoxes = [];
+
     lastGlowSpecs.forEach((spec, idx) => {
-      const el = spec.el;
-      if (!el || !document.contains(el)) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      const rect = targetBoxes[idx];
+      if (!rect) return;
+
+      const wrap = document.createElement("div");
+      wrap.className = "tut-arrow-wrap tut-dir-down";
+      wrap.setAttribute("data-arrow-target", spec.id);
+      if (reachedTargets.has(spec.id)) {
+        wrap.classList.add("tut-arrow-reached");
+        wrap.setAttribute("data-reached", "true");
+      }
+
       const tag = document.createElement("div");
       tag.className = "tut-glow-tag";
       const num = lastGlowSpecs.length > 1 ? `${idx + 1}. ` : "✨ ";
       tag.textContent = `${num}${spec.label}`;
-      const left = Math.max(8, Math.min(window.innerWidth - 220, rect.left));
-      const top = rect.top > 34 ? rect.top - 6 : rect.bottom + 26;
-      tag.style.left = `${Math.round(left)}px`;
-      tag.style.top = `${Math.round(top)}px`;
-      glowLayer.appendChild(tag);
+
+      const bob = document.createElement("span");
+      bob.className = "tut-arrow-bob";
+      bob.innerHTML = buildPointerArrowSvg("down");
+
+      wrap.appendChild(tag);
+      wrap.appendChild(bob);
+      wrap.style.left = "-9999px";
+      wrap.style.top = "-9999px";
+      glowLayer.appendChild(wrap);
+
+      // Measure pill dimensions to compute exact vertical vs horizontal wrapper bounding boxes
+      const tagRect = tag.getBoundingClientRect();
+      const pillW = Math.ceil(tagRect.width || 130);
+      const pillH = Math.ceil(tagRect.height || 26);
+      const arrowSize = 34;
+      const flexGap = 5;
+      const offset = 8;
+
+      const vertW = Math.max(pillW, arrowSize);
+      const vertH = pillH + flexGap + arrowSize;
+      const horizW = pillW + flexGap + arrowSize;
+      const horizH = Math.max(pillH, arrowSize);
+
+      const cx = (rect.left + rect.right) / 2;
+      const cy = (rect.top + rect.bottom) / 2;
+
+      const sideChoices = [
+        { dir: "up", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.bottom + offset, pref: 0 },
+        { dir: "down", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.top - offset - vertH, pref: 1 },
+        { dir: "left", w: horizW, h: horizH, left: rect.right + offset, top: cy - horizH / 2, pref: 2 },
+        { dir: "right", w: horizW, h: horizH, left: rect.left - offset - horizW, top: cy - horizH / 2, pref: 3 },
+      ];
+
+      let chosen = sideChoices[0];
+      let chosenScore = Infinity;
+
+      for (const cand of sideChoices) {
+        const clampedL = Math.max(8, Math.min(vw - cand.w - 8, cand.left));
+        const clampedT = Math.max(8, Math.min(vh - cand.h - 8, cand.top));
+        const shiftPenalty = Math.hypot(clampedL - cand.left, clampedT - cand.top) * 24;
+        const box = { left: clampedL, top: clampedT, right: clampedL + cand.w, bottom: clampedT + cand.h };
+
+        let overlap = 0;
+        // Must not sit on top of its own glowing target
+        overlap += rectOverlapArea(box, rect) * 60;
+        // Must not overlap other glowing targets
+        targetBoxes.forEach((tb, j) => {
+          if (tb && j !== idx) overlap += rectOverlapArea(box, tb) * 35;
+        });
+        // Must not overlap the hopping Coach Dock
+        if (dockBox) overlap += rectOverlapArea(box, inflateRect(dockBox, 6)) * 50;
+        // Must not overlap open popovers
+        for (const pb of popoverBoxes) overlap += rectOverlapArea(box, pb) * 30;
+        // Must not overlap already-placed glowing arrows
+        for (const prev of placedBoxes) overlap += rectOverlapArea(box, inflateRect(prev, 6)) * 45;
+
+        const score = overlap + shiftPenalty + cand.pref * 15;
+        if (score < chosenScore) {
+          chosenScore = score;
+          chosen = { ...cand, left: clampedL, top: clampedT, box };
+        }
+      }
+
+      wrap.className = `tut-arrow-wrap tut-dir-${chosen.dir}${reachedTargets.has(spec.id) ? " tut-arrow-reached" : ""}`;
+      bob.innerHTML = buildPointerArrowSvg(chosen.dir);
+      wrap.style.left = `${Math.round(chosen.left)}px`;
+      wrap.style.top = `${Math.round(chosen.top)}px`;
+      spec.arrowWrap = wrap;
+      placedBoxes.push(chosen.box);
     });
   }
 
-  function glowTargets(targetIds, { note = "", onInteract = null, autoClearMs = 0 } = {}) {
+  function glowTargets(targetIds, { note = "", onInteract = null, autoClearMs = 0, instantDock = false } = {}) {
     clearSpotlight();
     const list = Array.isArray(targetIds) ? targetIds : targetIds ? [targetIds] : [];
     const litLabels = [];
@@ -503,22 +882,36 @@ export function initTutorials(deps) {
       glowingElements.push(el);
       const label = TARGET_LABELS[tid] || el.getAttribute("aria-label") || tid;
       litLabels.push(label);
-      lastGlowSpecs.push({ id: tid, el, label });
+      lastGlowSpecs.push({ id: tid, el, label, arrowWrap: null });
 
-      if (typeof onInteract === "function") {
-        const fn = () => onInteract(tid, label);
-        el.addEventListener("click", fn, { once: true });
-        targetClickListeners.push({ el, fn });
-      }
+      const onReach = () => markTargetReached(tid);
+      el.addEventListener("mouseenter", onReach, { passive: true });
+      el.addEventListener("focusin", onReach, { passive: true });
+      targetCleanupListeners.push({ el, evt: "mouseenter", fn: onReach });
+      targetCleanupListeners.push({ el, evt: "focusin", fn: onReach });
+
+      const onClick = () => {
+        markTargetReached(tid);
+        if (typeof onInteract === "function") onInteract(tid, label);
+      };
+      el.addEventListener("click", onClick, { once: true });
+      targetCleanupListeners.push({ el, evt: "click", fn: onClick });
     }
 
     if (glowingElements.length > 0) {
       glowingElements[0].scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
-      positionGlowTags();
+      setPointerWatch(true);
+      if (coachDock && !coachDock.classList.contains("hidden")) {
+        positionCoachDockNoOverlap({ instant: instantDock, repositionArrows: true });
+      } else {
+        positionGlowTags();
+      }
       announceLive(
         `Highlighted ${litLabels.join(", ")}${note ? `: ${note}` : ""}.`,
         "polite"
       );
+    } else if (coachDock && !coachDock.classList.contains("hidden")) {
+      positionCoachDockNoOverlap({ instant: instantDock, repositionArrows: false });
     }
 
     if (autoClearMs > 0) {
@@ -527,8 +920,47 @@ export function initTutorials(deps) {
     return litLabels;
   }
 
+  // Optional drag-by-header on the Coach Dock (clamped cleanly; resets on next step!)
+  if (coachHdr && coachDock) {
+    coachHdr.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || ev.target.closest("button, a, input, select")) return;
+      ev.preventDefault();
+      const rect = coachDock.getBoundingClientRect();
+      const offsetX = ev.clientX - rect.left;
+      const offsetY = ev.clientY - rect.top;
+      coachDock.classList.add("tut-dragging");
+      userDraggedThisStep = true;
+
+      const onMove = (moveEv) => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const w = coachDock.offsetWidth || rect.width;
+        const h = coachDock.offsetHeight || rect.height;
+        const nextL = Math.round(Math.max(8, Math.min(vw - w - 8, moveEv.clientX - offsetX)));
+        const nextT = Math.round(Math.max(8, Math.min(vh - h - 8, moveEv.clientY - offsetY)));
+        coachDock.style.left = `${nextL}px`;
+        coachDock.style.top = `${nextT}px`;
+        lastDockTargetRect = { left: nextL, top: nextT, right: nextL + w, bottom: nextT + h, width: w, height: h };
+        if (lastGlowSpecs.length) positionGlowTags();
+      };
+      const onUp = () => {
+        coachDock.classList.remove("tut-dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+  }
+
   window.addEventListener("resize", () => {
-    if (lastGlowSpecs.length) positionGlowTags();
+    if (coachDock && !coachDock.classList.contains("hidden")) {
+      positionCoachDockNoOverlap({ instant: true, repositionArrows: true });
+    } else if (lastGlowSpecs.length) {
+      positionGlowTags();
+    }
   });
   window.addEventListener(
     "scroll",
@@ -635,6 +1067,10 @@ export function initTutorials(deps) {
         performed.push(`⚠ ${act.type}: ${e?.message || e}`);
       }
     }
+    if (performed.length) {
+      userDraggedThisStep = false;
+      scheduleDockSettle(90);
+    }
     return performed;
   }
 
@@ -658,6 +1094,7 @@ export function initTutorials(deps) {
     }
     helperLog.appendChild(div);
     helperLog.scrollTop = helperLog.scrollHeight;
+    scheduleDockSettle(60);
   }
 
   async function askHelperQuestion(question) {
@@ -729,6 +1166,8 @@ export function initTutorials(deps) {
     closeHubModal(false);
     closeCompleteModal(false);
     if (!coachDock) return;
+    const wasHidden = coachDock.classList.contains("hidden");
+    userDraggedThisStep = false;
     if (coachKicker) coachKicker.textContent = "🤖 KVLink Studio Helper Agent · Works in Any Browser";
     if (coachProgressFill) coachProgressFill.style.width = "100%";
     if (coachStepTitle) coachStepTitle.textContent = "Ask Me Anything About Studio — I Can Explain, Glow Widgets & Drive UI!";
@@ -747,6 +1186,7 @@ export function initTutorials(deps) {
     if (btnCoachNext) btnCoachNext.textContent = "Done / Close";
     helperBox?.classList.remove("hidden");
     coachDock.classList.remove("hidden");
+    positionCoachDockNoOverlap({ instant: wasHidden, repositionArrows: true });
     helperInput?.focus();
     announceLive("Opened KVLink Studio Helper Agent.", "polite");
   }
@@ -969,6 +1409,8 @@ export function initTutorials(deps) {
 
   function renderCoachStep() {
     if (!activeTutorial || !coachDock) return;
+    const wasHidden = coachDock.classList.contains("hidden");
+    userDraggedThisStep = false;
     clearSpotlight();
     const step = activeTutorial.steps[activeStepIdx];
     const total = activeTutorial.steps.length;
@@ -1001,10 +1443,14 @@ export function initTutorials(deps) {
       btnCoachNext.textContent = activeStepIdx === total - 1 ? "Finish ✓" : "Next →";
     }
 
+    // Reveal coach dock first so offsetWidth/offsetHeight are real for collision-free hopping!
+    coachDock.classList.remove("hidden");
+
     const targets = step.targets || (step.target ? [step.target] : []);
     if (targets.length) {
       glowTargets(targets, {
         note: step.title,
+        instantDock: wasHidden,
         onInteract: (_tid, label) => {
           if (coachStatus) {
             coachStatus.textContent = `✓ Nice! You interacted with ${label} — click Next or run the step action when ready.`;
@@ -1012,9 +1458,11 @@ export function initTutorials(deps) {
           announceLive(`Detected interaction with ${label}.`, "polite");
         },
       });
+    } else {
+      positionCoachDockNoOverlap({ instant: wasHidden, repositionArrows: false });
     }
 
-    coachDock.classList.remove("hidden");
+    scheduleDockSettle(70);
     announceLive(`Tutorial step ${activeStepIdx + 1} of ${total}: ${step.title}.`, "polite");
   }
 
@@ -1033,6 +1481,8 @@ export function initTutorials(deps) {
   function openCompletionHub({ finished = true } = {}) {
     clearSpotlight();
     coachDock?.classList.add("hidden");
+    lastDockTargetRect = null;
+    userDraggedThisStep = false;
     const tut = activeTutorial;
     activeTutorial = null;
     if (finished && tut) {
@@ -1173,6 +1623,7 @@ export function initTutorials(deps) {
     try {
       const msg = await step.perform();
       if (coachStatus) coachStatus.textContent = `✓ ${msg || "Done!"}`;
+      scheduleDockSettle(60);
       announceLive(msg || "Step completed.", "polite");
     } catch (e) {
       if (coachStatus) coachStatus.textContent = `Note: ${e?.message || e}`;
@@ -1216,6 +1667,7 @@ export function initTutorials(deps) {
     helperBox.classList.toggle("hidden");
     const isOpen = !helperBox.classList.contains("hidden");
     btnCoachToggleHelper.setAttribute("aria-expanded", String(isOpen));
+    scheduleDockSettle(60);
     if (isOpen) helperInput?.focus();
   });
 
@@ -1323,6 +1775,9 @@ export function initTutorials(deps) {
       stepIndex: activeStepIdx,
       hasPriorSession: priorSession !== null,
       glowingCount: glowingElements.length,
+      activeArrowCount: lastGlowSpecs.filter((s) => !reachedTargets.has(s.id)).length,
+      reachedCount: reachedTargets.size,
+      dockRect: lastDockTargetRect ? { ...lastDockTargetRect } : null,
       completed: [...completed],
     }),
   };
