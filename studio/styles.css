@@ -3289,3 +3289,587 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   font-weight: 600;
   white-space: nowrap;
 }
+
+/* === WAVE 2: SIGKV CONSOLE + ADDR RULER === */
+.pill-sigkv {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  transition: background 0.14s, border-color 0.14s, color 0.14s, box-shadow 0.14s;
+}
+.pill-sigkv:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.pill-sigkv.is-offline {
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+.pill-sigkv.has-active {
+  border-color: var(--t2);
+  background: color-mix(in srgb, var(--t2) 15%, var(--bg-panel));
+  color: var(--t2);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--t2) 25%, transparent);
+}
+.pill-sigkv.has-sterile {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 16%, var(--bg-panel));
+  color: var(--warn);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--warn) 25%, transparent);
+}
+
+/* Item #4: Collapsible Live Decoding Agents (SIGKV) Console */
+.sigkv-card {
+  border-color: var(--border-strong);
+}
+.sigkv-card-hdr {
+  margin-bottom: 0;
+}
+.sigkv-card:not(.is-collapsed) .sigkv-card-hdr {
+  margin-bottom: 8px;
+}
+.sigkv-collapse-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.sigkv-collapse-btn:hover {
+  color: var(--accent);
+}
+.sigkv-chevron {
+  font-size: 11px;
+  color: var(--text-muted);
+  width: 10px;
+  text-align: center;
+}
+.sigkv-mono {
+  font-family: var(--font-mono);
+}
+.sigkv-empty {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px dashed var(--border);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.sigkv-empty-title {
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 3px;
+}
+.sigkv-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sigkv-slot-row {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--t2);
+  border-radius: 7px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sigkv-slot-row.is-sterile {
+  border-left-color: var(--warn);
+}
+.sigkv-slot-row.is-editing {
+  border-color: var(--accent);
+}
+.sigkv-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sigkv-slot-id-group,
+.sigkv-slot-state-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.sigkv-badge-interruptible {
+  color: var(--t2);
+  border-color: color-mix(in srgb, var(--t2) 55%, var(--border));
+  background: color-mix(in srgb, var(--t2) 14%, var(--bg-panel));
+  font-weight: 600;
+}
+.sigkv-badge-sterile {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--border));
+  background: color-mix(in srgb, var(--warn) 16%, var(--bg-panel));
+  font-weight: 600;
+}
+.sigkv-slot-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+}
+.sigkv-slot-metrics strong {
+  color: var(--text);
+}
+.sigkv-page-split-bar {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--bar-track);
+  border: 1px solid var(--border);
+}
+.sigkv-split-shared {
+  background: var(--t1);
+  height: 100%;
+}
+.sigkv-split-private {
+  background: var(--t2);
+  height: 100%;
+}
+.sigkv-slot-row.is-sterile .sigkv-split-private {
+  background: var(--warn);
+}
+.sigkv-slot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sigkv-confirm-strip {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sigkv-confirm-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.sigkv-sterile-warn {
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+.sigkv-confirm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+.sigkv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.sigkv-field-sm input {
+  font-family: var(--font-mono);
+}
+.sigkv-inject-input {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.sigkv-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.sigkv-history-wrap {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sigkv-history-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.sigkv-rcpt-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sigkv-rcpt-card.is-latest.is-ok {
+  border-color: color-mix(in srgb, var(--t2) 55%, var(--border));
+}
+.sigkv-rcpt-card.is-err {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+.sigkv-rcpt-hdr,
+.sigkv-rcpt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sigkv-rcpt-agent {
+  padding-top: 3px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sigkv-rcpt-meta {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.sigkv-rcpt-err {
+  color: var(--danger);
+  font-size: 11px;
+}
+
+/* Item #5: 4-Zone Virtual KV Address Ruler */
+.addr-ruler-card {
+  margin-bottom: 10px;
+}
+.addr-ruler-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.addr-readout-main,
+.addr-readout-fill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+.addr-ruler-empty {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px dashed var(--border);
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+.addr-ruler-track {
+  display: flex;
+  width: 100%;
+  height: 26px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bar-track);
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+  gap: 1px;
+}
+.addr-ruler-seg {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  border: none;
+  padding: 0 4px;
+  height: 100%;
+  min-width: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  transition: filter 0.12s, transform 0.12s;
+}
+.addr-ruler-seg:hover,
+.addr-ruler-seg:focus-visible {
+  filter: brightness(1.12);
+  outline: 1px solid var(--text);
+  outline-offset: -1px;
+}
+.addr-ruler-seg.addr-z0 {
+  background: color-mix(in srgb, var(--t0) 32%, var(--bg-panel));
+  border-bottom: 2px solid var(--t0);
+}
+.addr-ruler-seg.addr-z1 {
+  background: color-mix(in srgb, var(--t1) 28%, var(--bg-panel));
+  border-bottom: 2px solid var(--t1);
+}
+.addr-ruler-seg.addr-z2 {
+  background: color-mix(in srgb, var(--warn) 30%, var(--bg-panel));
+  border-bottom: 2px solid var(--warn);
+}
+.addr-ruler-seg.addr-z3 {
+  background: color-mix(in srgb, var(--t2) 28%, var(--bg-panel));
+  border-bottom: 2px solid var(--t2);
+}
+.addr-ruler-seg.is-decode-tail {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--t2) 32%, var(--bg-panel)),
+    color-mix(in srgb, var(--t2) 32%, var(--bg-panel)) 4px,
+    color-mix(in srgb, var(--accent) 22%, var(--bg-panel)) 4px,
+    color-mix(in srgb, var(--accent) 22%, var(--bg-panel)) 8px
+  );
+}
+.addr-seg-label {
+  position: relative;
+  z-index: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.addr-seg-fill-meter {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+  opacity: 0.9;
+  pointer-events: none;
+}
+.addr-ruler-seg.addr-z0 .addr-seg-fill-meter { background: var(--t0); }
+.addr-ruler-seg.addr-z1 .addr-seg-fill-meter { background: var(--t1); }
+.addr-ruler-seg.addr-z2 .addr-seg-fill-meter { background: var(--warn); }
+.addr-ruler-seg.addr-z3 .addr-seg-fill-meter { background: var(--t2); }
+
+.addr-zone-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (max-width: 1180px) {
+  .addr-zone-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.addr-zone-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  cursor: default;
+}
+.addr-zone-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+.addr-zone-card.is-empty {
+  opacity: 0.7;
+}
+.addr-zone-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.addr-zone-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+.addr-zone-dot.addr-z0 { background: var(--t0); }
+.addr-zone-dot.addr-z1 { background: var(--t1); }
+.addr-zone-dot.addr-z2 { background: var(--warn); }
+.addr-zone-dot.addr-z3 { background: var(--t2); }
+
+.addr-zone-name {
+  font-size: 10.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.addr-zone-range {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.addr-zone-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+.addr-fill-track {
+  display: inline-block;
+  width: 100%;
+  min-width: 56px;
+  max-width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bar-track);
+  overflow: hidden;
+}
+.addr-readout-fill .addr-fill-track {
+  width: 72px;
+}
+.addr-fill-used {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.addr-fill-used.addr-z0 { background: var(--t0); }
+.addr-fill-used.addr-z1 { background: var(--t1); }
+.addr-fill-used.addr-z2 { background: var(--warn); }
+.addr-fill-used.addr-z3 { background: var(--t2); }
+
+/* Item #5: FreePages / SnapSlots Leak-Watch Sparkline inside Bar 1 */
+.conservation-spark-box {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.conservation-spark-box.is-watch {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, var(--bg));
+}
+.conservation-spark-box.is-leak-alert {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+}
+.conservation-spark-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+}
+.conservation-spark-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.conservation-spark-svg {
+  width: 100%;
+  height: 48px;
+  display: block;
+}
+.conservation-spark-empty {
+  padding: 6px 2px;
+  font-size: 10.5px;
+}
+.conservation-spark-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.conservation-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.conservation-leg-item strong {
+  color: var(--text);
+}
+.conservation-swatch {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.conservation-swatch.is-free {
+  background: var(--chart-kv);
+}
+.conservation-spark-box.is-watch .conservation-swatch.is-free {
+  background: var(--warn);
+}
+.conservation-spark-box.is-leak-alert .conservation-swatch.is-free {
+  background: var(--danger);
+}
+.conservation-swatch.is-snaps {
+  background: var(--chart-dec);
+}
+.conservation-drift {
+  font-style: normal;
+  color: var(--warn);
+  font-weight: 600;
+}
+.conservation-spark-box.is-leak-alert .conservation-drift {
+  color: var(--danger);
+}
+.conservation-reason {
+  font-size: 10px;
+  color: var(--warn);
+  font-family: var(--font-mono);
+}
+.conservation-spark-box.is-leak-alert .conservation-reason {
+  color: var(--danger);
+}
+/* === END WAVE 2 === */

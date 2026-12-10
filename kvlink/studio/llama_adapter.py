@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
@@ -112,6 +112,7 @@ class LlamaCppAdapter:
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
             "supports_kv_bricks_list": True,
             "supports_kv_offload": True,
+            "supports_sigkv": False,
             "ram_warm_supported": True,
             "nvme_cold_supported": self._ssd_offload_enabled,
             "supports_loop_telemetry": True,
@@ -292,6 +293,26 @@ class LlamaCppAdapter:
             "supported": code not in (404, 501),
             "elapsed_ms": elapsed_ms,
             "error": data.get("error", f"HTTP {code}"),
+        }
+
+    def list_active_slots(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "supported": False,
+            "status": 404,
+            "active": [],
+            "reason": "llama.cpp adapter does not expose Helios SIGKV live decoding slots",
+            "error": None,
+        }
+
+    def hotswap_slot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "supported": False,
+            "status": 404,
+            "results": [],
+            "total_ms": 0.0,
+            "error": "SIGKV mid-decode hot-swap requires live Helios backend",
         }
 
     def vram_map(self) -> dict[str, Any]:

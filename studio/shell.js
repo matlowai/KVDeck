@@ -8,6 +8,7 @@
  */
 
 import { createStudioSDK } from "/studio-sdk.js";
+import { updateSigkvTopbarPill } from "/viz_sigkv_console.js";
 
 const sdk = createStudioSDK();
 
@@ -28,6 +29,11 @@ let perfPopoverOpen = false;
 let perfActiveTab = "kvlink"; // "kvlink" | "indexing" | "decode" | "dma"
 let perfActiveBaselineId = null;
 let perfLoading = false;
+
+// Wave 2: Live SIGKV Active-Streams Topbar Pill State
+let sigkvPollTimer = null;
+let sigkvInFlightPoll = false;
+let lastSigkvInflightCount = -1;
 
 // UX-4: Snapshots Diff, Fork-Tree Inline Rename & Command Palette State
 const openSnapshotDiffs = new Map(); // snapshotId -> diff payload
@@ -2169,11 +2175,48 @@ function renderShell(st) {
   if (st.perfSummary) {
     perfSummary = st.perfSummary;
     renderPerfPill(perfSummary);
+    const curInf = Math.max(
+      Number(perfSummary.inflight_studio || 0),
+      Number(perfSummary.inflight_engine || 0)
+    );
+    if (curInf !== lastSigkvInflightCount) {
+      lastSigkvInflightCount = curInf;
+      refreshSigkvPill().catch(() => {});
+    }
     if (perfPopoverOpen && perfSnapshot) {
       perfSnapshot.summary = st.perfSummary;
       renderPerfPopover();
     }
   }
+}
+
+async function refreshSigkvPill() {
+  if (sigkvInFlightPoll) return null;
+  sigkvInFlightPoll = true;
+  if (sigkvPollTimer) {
+    clearTimeout(sigkvPollTimer);
+    sigkvPollTimer = null;
+  }
+  let payload = null;
+  try {
+    payload = await sdk.sigkv.active();
+    updateSigkvTopbarPill($("#sigkv-active-pill"), payload);
+    sdk.ui.emitLocal("sigkv_data", payload);
+  } catch {
+    updateSigkvTopbarPill($("#sigkv-active-pill"), { supported: false, active: [] });
+  } finally {
+    sigkvInFlightPoll = false;
+    const hasActive = Boolean(payload?.supported && Array.isArray(payload.active) && payload.active.length > 0);
+    const delayMs = hasActive ? 4000 : 15000;
+    sigkvPollTimer = setTimeout(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        sigkvPollTimer = setTimeout(() => refreshSigkvPill().catch(() => {}), 15000);
+        return;
+      }
+      refreshSigkvPill().catch(() => {});
+    }, delayMs);
+  }
+  return payload;
 }
 
 function wireEvents() {
@@ -2434,6 +2477,19 @@ function wireEvents() {
   });
 
   // Topbar Performance Monitor Pill + Popover toggle & outside/Escape close
+  $("#sigkv-active-pill")?.addEventListener("click", async () => {
+    await ensureCodeIdeTab("kv_inspector");
+    setTimeout(() => sdk.ui.emitLocal("sigkv_focus", {}), 30);
+  });
+
+  sdk.ui.onLocal("sigkv_data", (payload) => {
+    updateSigkvTopbarPill($("#sigkv-active-pill"), payload);
+  });
+
+  sdk.onEvent("sigkv_hotswap", () => {
+    refreshSigkvPill().catch(() => {});
+  });
+
   $("#perf-meter-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     perfPopoverOpen = !perfPopoverOpen;
@@ -2704,6 +2760,17 @@ function buildCommandPaletteItems(rawQuery) {
       sub: "3-tier VRAM hierarchy, KQL catalog & 64-tok page explorer",
       keywords: "inspector vram pages kql memory",
       run: () => ensureCodeIdeTab("kv_inspector"),
+    },
+    {
+      id: "act_open_sigkv",
+      icon: "🧬",
+      title: "Open Live Decoding Agents (SIGKV)",
+      sub: "Inspect active <think> streams, Sterile Cockpit locks & mid-decode hot-swaps",
+      keywords: "sigkv hotswap neurosurgery decoding agents sterile cockpit think",
+      run: async () => {
+        await ensureCodeIdeTab("kv_inspector");
+        setTimeout(() => sdk.ui.emitLocal("sigkv_focus", {}), 30);
+      },
     },
     {
       id: "act_open_arena",
@@ -3003,6 +3070,7 @@ async function boot() {
   sdk.connectEvents();
   await sdk.refreshState();
   await loadFilesList();
+  refreshSigkvPill().catch(() => {});
 }
 
 boot().catch((err) => console.error("[KVLink Studio] boot error:", err));

@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator, Optional, Protocol, runtime_checkable
+from typing import Any, Iterator, Mapping, Optional, Protocol, runtime_checkable
 
 # Hard Standing Order: 64k minimum output token floor for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
@@ -118,6 +118,60 @@ def validate_loop_detector_profile(profile: str) -> str:
             f"loop_detector_profile must be one of {list(VALID_LOOP_DETECTOR_PROFILES)} (got {profile!r})"
         )
     return val
+
+
+# Valid Helios SIGKV live mid-decode hot-swap <think> excision modes (`helios/src/kvlink.rs`)
+VALID_SIGKV_EXCISE_MODES: tuple[str, ...] = (
+    "none",
+    "rewind_to_prompt",
+    "splice_pages",
+)
+
+
+def validate_sigkv_excise_mode(mode: str) -> str:
+    """Validate Helios `SIGKV` `excise_think_mode` (`none | rewind_to_prompt | splice_pages`)."""
+    val = str(mode or "").strip()
+    if val not in VALID_SIGKV_EXCISE_MODES:
+        raise ValueError(
+            f"excise_think_mode must be one of {list(VALID_SIGKV_EXCISE_MODES)} (got {mode!r})"
+        )
+    return val
+
+
+def _normalize_sigkv_active_slot(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize a Helios `GET /v1/kv/active` slot entry preserving exact contract fields."""
+    out = dict(raw)
+    out["agent_id"] = str(raw.get("agent_id") or "")
+    out["slot"] = int(raw.get("slot") or 0)
+    out["phase"] = str(raw.get("phase") or "unknown")
+    out["prompt_tokens"] = int(raw.get("prompt_tokens") or 0)
+    out["consumed_tokens"] = int(raw.get("consumed_tokens") or 0)
+    out["generated_tokens"] = int(raw.get("generated_tokens") or 0)
+    # Fail-closed to Sterile Cockpit (`thinking_open=False`) unless Helios explicitly reports True
+    out["thinking_open"] = bool(raw.get("thinking_open", False))
+    out["checkpoint_id"] = str(raw["checkpoint_id"]) if raw.get("checkpoint_id") is not None else None
+    out["shared_pages_count"] = int(raw.get("shared_pages_count") or 0)
+    out["private_pages_count"] = int(raw.get("private_pages_count") or 0)
+    out["hotswap_count"] = int(raw.get("hotswap_count") or 0)
+    return out
+
+
+def _normalize_sigkv_hotswap_result(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize a Helios `POST /v1/kv/hotswap` per-agent result preserving exact contract fields."""
+    out = dict(raw)
+    out["agent_id"] = str(raw.get("agent_id") or "")
+    out["status"] = str(raw.get("status") or "error")
+    out["paused_at_consumed_tokens"] = int(raw.get("paused_at_consumed_tokens") or 0)
+    out["paused_at_generated_tokens"] = int(raw.get("paused_at_generated_tokens") or 0)
+    out["new_checkpoint_id"] = str(raw["new_checkpoint_id"]) if raw.get("new_checkpoint_id") is not None else None
+    out["new_consumed_tokens"] = int(raw.get("new_consumed_tokens") or 0)
+    out["injected_tokens"] = int(raw.get("injected_tokens") or 0)
+    out["excised_pages"] = int(raw.get("excised_pages") or 0)
+    out["shared_pages_reused"] = int(raw.get("shared_pages_reused") or 0)
+    out["allocated_pages"] = int(raw.get("allocated_pages") or 0)
+    out["hotswap_ms"] = round(float(raw.get("hotswap_ms") or 0.0), 3)
+    out["error"] = str(raw["error"]) if raw.get("error") is not None else None
+    return out
 
 
 def sha12(text: str) -> str:
@@ -700,6 +754,7 @@ class HeliosAdapter:
         # Runtime capabilities detected live against Helios
         self._supports_kv_bricks_list: bool = False
         self._supports_kv_offload: bool = False
+        self._supports_sigkv: bool = False
         self._offload_status_reason: str = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
         self._last_engine_bricks: list[dict[str, Any]] = []
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
@@ -774,6 +829,7 @@ class HeliosAdapter:
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
             "supports_kv_bricks_list": self._supports_kv_bricks_list,
             "supports_kv_offload": self._supports_kv_offload,
+            "supports_sigkv": self._supports_sigkv,
             "ram_warm_supported": self._supports_kv_offload,
             "nvme_cold_supported": self._supports_kv_offload,
             "supports_loop_telemetry": True,
@@ -929,6 +985,127 @@ class HeliosAdapter:
             "state_stripped": bool(state_stripped),
             "snapshot_slots": 0 if state_stripped else 1,
             "result": res,
+        }
+
+    def list_active_slots(self) -> dict[str, Any]:
+        """Query Helios `GET /v1/kv/active` (`KvActiveResponse`) for live decoding SIGKV slots."""
+        st, data = self._get_json("/v1/kv/active", timeout=2.0)
+        if st == 200 and isinstance(data, dict) and isinstance(data.get("active"), list):
+            active_slots = [
+                _normalize_sigkv_active_slot(item)
+                for item in data["active"]
+                if isinstance(item, Mapping)
+            ]
+            with self._cache_lock:
+                self._supports_sigkv = True
+            return {
+                "ok": True,
+                "supported": True,
+                "status": 200,
+                "active": active_slots,
+                "error": None,
+            }
+        if st in (404, 405, 501):
+            with self._cache_lock:
+                self._supports_sigkv = False
+            return {
+                "ok": True,
+                "supported": False,
+                "status": st,
+                "active": [],
+                "reason": "Helios build does not expose GET /v1/kv/active (SIGKV awaits live-hotswap build)",
+                "error": None,
+            }
+        return {
+            "ok": False,
+            "supported": False,
+            "status": st,
+            "active": [],
+            "reason": "Helios backend offline or unreachable",
+            "error": data.get("error", f"HTTP {st}") if isinstance(data, dict) else f"HTTP {st}",
+        }
+
+    def hotswap_slot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Proxy a validated `KvHotSwapRequest` to Helios `POST /v1/kv/hotswap` (`KvHotSwapResponse`)."""
+        raw_mode = payload.get("excise_think_mode")
+        mode = validate_sigkv_excise_mode("none" if raw_mode is None else str(raw_mode))
+        raw_ids = payload.get("agent_ids")
+        agent_ids = [str(a) for a in raw_ids] if isinstance(raw_ids, (list, tuple)) else []
+        wire_payload: dict[str, Any] = {
+            "agent_ids": agent_ids,
+            "all": bool(payload.get("all", False)),
+            "page_start": int(payload["page_start"]) if payload.get("page_start") is not None else None,
+            "page_end": int(payload["page_end"]) if payload.get("page_end") is not None else None,
+            "replacement_brick_id": (
+                str(payload["replacement_brick_id"])
+                if payload.get("replacement_brick_id") is not None
+                else None
+            ),
+            "inject_text": (
+                str(payload["inject_text"])
+                if payload.get("inject_text") is not None
+                else None
+            ),
+            "excise_think_mode": mode,
+            "excise_page_start": (
+                int(payload["excise_page_start"])
+                if payload.get("excise_page_start") is not None
+                else None
+            ),
+            "excise_page_end": (
+                int(payload["excise_page_end"])
+                if payload.get("excise_page_end") is not None
+                else None
+            ),
+        }
+        t0 = time.perf_counter()
+        st, res = self._post("/v1/kv/hotswap", wire_payload, timeout=30)
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        if st in (404, 405, 501):
+            with self._cache_lock:
+                self._supports_sigkv = False
+            return {
+                "ok": False,
+                "supported": False,
+                "status": st,
+                "results": [],
+                "total_ms": wall_ms,
+                "wall_ms": wall_ms,
+                "error": "Helios build does not expose POST /v1/kv/hotswap (SIGKV awaits live-hotswap build)",
+            }
+        if st == 200 and isinstance(res, dict):
+            with self._cache_lock:
+                self._supports_sigkv = True
+            raw_results = res.get("results") if isinstance(res.get("results"), list) else []
+            results = [
+                _normalize_sigkv_hotswap_result(item)
+                for item in raw_results
+                if isinstance(item, Mapping)
+            ]
+            all_ok = all(r.get("status") == "ok" and not r.get("error") for r in results) if results else True
+            first_err = next((r.get("error") for r in results if r.get("error")), None)
+            total_ms = round(float(res.get("total_ms", wall_ms)), 3)
+            return {
+                "ok": all_ok,
+                "supported": True,
+                "status": 200,
+                "results": results,
+                "total_ms": total_ms,
+                "wall_ms": wall_ms,
+                "error": first_err if not all_ok else None,
+            }
+        return {
+            "ok": False,
+            "supported": st != 503,
+            "status": st,
+            "results": (
+                [_normalize_sigkv_hotswap_result(item) for item in res.get("results", []) if isinstance(item, Mapping)]
+                if isinstance(res, dict) and isinstance(res.get("results"), list)
+                else []
+            ),
+            "total_ms": wall_ms,
+            "wall_ms": wall_ms,
+            "error": res.get("error", f"HTTP {st}") if isinstance(res, dict) else f"HTTP {st}",
         }
 
     def metrics(self) -> dict[str, Any]:
@@ -1679,6 +1856,7 @@ class OpenAIFallbackAdapter:
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
             "supports_kv_bricks_list": False,
             "supports_kv_offload": False,
+            "supports_sigkv": False,
             "ram_warm_supported": False,
             "nvme_cold_supported": False,
             "supports_loop_telemetry": False,
@@ -1727,6 +1905,26 @@ class OpenAIFallbackAdapter:
             "status": 501,
             "supported": False,
             "error": "KVB3 binary registration requires Helios P0-3 or kvlink-daemon",
+        }
+
+    def list_active_slots(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "supported": False,
+            "status": 404,
+            "active": [],
+            "reason": "OpenAI fallback adapter does not support Helios SIGKV live decoding slots",
+            "error": None,
+        }
+
+    def hotswap_slot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "supported": False,
+            "status": 404,
+            "results": [],
+            "total_ms": 0.0,
+            "error": "SIGKV mid-decode hot-swap requires live Helios backend",
         }
 
     def health(self) -> dict[str, Any]:

@@ -174,6 +174,7 @@ export function createStudioSDK() {
       "undo_event",
       "ttl_evicted",
       "perf_sample",
+      "sigkv_hotswap",
     ];
     for (const evName of watched) {
       evtSource.addEventListener(evName, (ev) => {
@@ -627,6 +628,15 @@ export function createStudioSDK() {
     perf: {
       get: () => apiFetch("/api/studio/perf"),
       clear: () => apiFetch("/api/studio/perf/clear", { method: "POST", body: {} }),
+    },
+
+    sigkv: {
+      active: () => apiFetch("/api/studio/sigkv/active"),
+      hotswap: (payload = {}) =>
+        apiFetch("/api/studio/sigkv/hotswap", {
+          method: "POST",
+          body: payload,
+        }),
     },
 
     lenses: {

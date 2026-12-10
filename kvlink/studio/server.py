@@ -308,7 +308,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/kv/vram_map":
-            self.send_json(200, self.kernel.adapter.vram_map())
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.get_vram_map_snapshot(view=view, include_zones=True))
+            return
+
+        if path == "/api/studio/sigkv/active":
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.get_sigkv_active(view=view))
             return
 
         if path == "/api/studio/kv/pinned_libraries":
@@ -401,7 +407,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             while True:
                 try:
                     ev_name, payload = q.get(timeout=15.0)
-                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event"):
+                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event", "sigkv_hotswap"):
                         continue
                     self._send_sse(ev_name, payload)
                 except queue.Empty:
@@ -897,6 +903,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/kv/pin":
             res = self.kernel.pin_brick(str(body.get("brick_id") or ""), pinned=bool(body.get("pinned", True)))
             self.send_json(200, res)
+            return
+
+        if path == "/api/studio/sigkv/hotswap":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            code, res = self.kernel.sigkv_hotswap(body)
+            self.send_json(code, res)
             return
 
         if path == "/api/studio/catalog/query":
