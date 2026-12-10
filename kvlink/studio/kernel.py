@@ -14,11 +14,13 @@ from collections import deque
 import concurrent.futures
 import copy
 import hashlib
+import hmac
 import inspect
 import json
 import os
 import queue
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -40,12 +42,14 @@ from kvlink.studio.adapters import (
     MIN_THINKING_MAX_TOKENS,
     VALID_LOOP_BREAKER_MODES,
     VALID_LOOP_DETECTOR_PROFILES,
+    VALID_SIGKV_EXCISE_MODES,
     HeliosAdapter,
     KVBackendAdapter,
     enforce_thinking_max_tokens,
     validate_dpo_scale,
     validate_loop_breaker_mode,
     validate_loop_detector_profile,
+    validate_sigkv_excise_mode,
 )
 from kvlink.studio.arena import ArenaEngine
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
@@ -308,6 +312,13 @@ class StudioKernel:
             "view_cache_hits": 0,
             "tokens_recompute_avoided": 0,
         }
+
+        # Wave 2: Live SIGKV multi-agent operator console state
+        self._sigkv_lock = threading.RLock()
+        self._sigkv_confirm_token: str = f"sigkv_{secrets.token_hex(16)}"
+        self._sigkv_hotswap_history: deque[dict[str, Any]] = deque(maxlen=40)
+        self._sigkv_swapped_brick_ids: set[str] = set()
+        self._sigkv_last_active: list[dict[str, Any]] = []
 
         # Live SSE event subscribers (initialized before PerfMonitor so callbacks can emit)
         self._sse_lock = threading.Lock()
@@ -1824,6 +1835,13 @@ class StudioKernel:
                 filtered_baselines.append(b)
             baselines = filtered_baselines
 
+        if gm:
+            with self._lock:
+                pinned_cnt = len(self.brick_page_map) if self.brick_page_map else sum(
+                    1 for b in self.active_bricks if b.get("tier") != "T4"
+                )
+            self.perf.record_vram_conservation_from_metrics(gm, pinned_bricks=pinned_cnt)
+
         prelim_summary = self.perf.summary(engine_metrics=gm)
         kvb3_contract = self._build_kvb3_contract(prelim_summary)
         snap = self.perf.snapshot(
@@ -1831,6 +1849,7 @@ class StudioKernel:
             baselines=baselines,
             kvb3_contract=kvb3_contract,
         )
+        snap["virtual_address_zones"] = self.build_virtual_address_zones(view=view)
 
         if is_agent:
             def _redact_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -4539,11 +4558,12 @@ class StudioKernel:
             except Exception:
                 pass
 
-        vmap = self.adapter.vram_map()
+        vmap = self.get_vram_map_snapshot(view=view, include_zones=True)
         res = {
             **mount_summary,
             "brick_meta": brick_meta,
             "vram_map": vmap,
+            "virtual_address_zones": vmap.get("virtual_address_zones", []),
         }
         if not is_narrowed_view:
             self.emit("kv_mount", {
@@ -8278,6 +8298,488 @@ class StudioKernel:
         }
 
     # ------------------------------------------------------------------
+    # Wave 2: SIGKV Live Slot Monitor & Hot-Swap Console + 4-Zone Virtual KV Address Map
+    # ------------------------------------------------------------------
+
+    def get_sigkv_active(self, view: Optional[CallerView] = None) -> dict[str, Any]:
+        """Query active Helios SIGKV decoding slots and return operator confirm token + history."""
+        eff_view = self.resolve_view(view)
+        is_agent = eff_view.principal != "human"
+        fn = getattr(self.adapter, "list_active_slots", None)
+        if callable(fn):
+            try:
+                raw = fn()
+            except Exception as e:
+                raw = {
+                    "ok": False,
+                    "supported": False,
+                    "status": 503,
+                    "active": [],
+                    "reason": "Helios SIGKV query failed",
+                    "error": str(e),
+                }
+        else:
+            raw = {
+                "ok": True,
+                "supported": False,
+                "status": 404,
+                "active": [],
+                "reason": "Active backend adapter does not support SIGKV slot inspection",
+                "error": None,
+            }
+
+        active_list = list(raw.get("active") or []) if isinstance(raw, Mapping) else []
+        with self._sigkv_lock:
+            self._sigkv_last_active = copy.deepcopy(active_list)
+            history_pub = [] if is_agent else [copy.deepcopy(h) for h in self._sigkv_hotswap_history]
+            confirm_tok = None if is_agent else self._sigkv_confirm_token
+
+        return {
+            "ok": bool(raw.get("ok", True)) if isinstance(raw, Mapping) else False,
+            "supported": bool(raw.get("supported", False)) if isinstance(raw, Mapping) else False,
+            "status": int(raw.get("status", 200)) if isinstance(raw, Mapping) else 503,
+            "active": active_list,
+            "active_count": len(active_list),
+            "confirm_token": confirm_tok,
+            "hotswap_history": history_pub,
+            "reason": raw.get("reason") if isinstance(raw, Mapping) else None,
+            "error": raw.get("error") if isinstance(raw, Mapping) else None,
+        }
+
+    def sigkv_hotswap(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Validate confirm token, excise mode, and Sterile Cockpit guard, then proxy to Helios `POST /v1/kv/hotswap`."""
+        if not isinstance(payload, Mapping):
+            return 400, {"ok": False, "code": "INVALID_PAYLOAD", "error": "JSON object body required"}
+
+        # 1. Server-issued per-session operator confirmation token check
+        supplied_tok = str(payload.get("confirm_token") or "")
+        with self._sigkv_lock:
+            expected_tok = self._sigkv_confirm_token
+        if not supplied_tok or not hmac.compare_digest(supplied_tok, expected_tok):
+            return 403, {
+                "ok": False,
+                "code": "INVALID_CONFIRM_TOKEN",
+                "error": "Missing or invalid SIGKV operator confirm_token (refresh GET /api/studio/sigkv/active)",
+            }
+
+        # 2. Validate excise_think_mode strictly against exact Helios enum
+        raw_mode = payload.get("excise_think_mode")
+        if raw_mode is None:
+            mode = "none"
+        else:
+            try:
+                mode = validate_sigkv_excise_mode(str(raw_mode))
+            except ValueError as e:
+                return 400, {
+                    "ok": False,
+                    "code": "INVALID_EXCISE_THINK_MODE",
+                    "error": str(e),
+                    "valid_modes": list(VALID_SIGKV_EXCISE_MODES),
+                }
+
+        # 3. Validate targets and optional integer page ranges
+        all_flag = bool(payload.get("all", False))
+        raw_ids = payload.get("agent_ids")
+        if raw_ids is None:
+            agent_ids: list[str] = []
+        elif isinstance(raw_ids, (list, tuple)):
+            agent_ids = [str(a).strip() for a in raw_ids if str(a).strip()]
+        else:
+            return 400, {"ok": False, "code": "INVALID_AGENT_IDS", "error": "'agent_ids' must be a list of strings"}
+
+        if not all_flag and not agent_ids:
+            return 400, {
+                "ok": False,
+                "code": "MISSING_TARGET_AGENTS",
+                "error": "Provide at least one target in 'agent_ids' or set 'all': true",
+            }
+
+        def _parse_opt_nonneg_int(key: str) -> Optional[int]:
+            val = payload.get(key)
+            if val is None or val == "":
+                return None
+            if isinstance(val, bool):
+                raise ValueError(f"'{key}' must be a non-negative integer")
+            n = int(val)
+            if n < 0:
+                raise ValueError(f"'{key}' must be >= 0")
+            return n
+
+        try:
+            page_start = _parse_opt_nonneg_int("page_start")
+            page_end = _parse_opt_nonneg_int("page_end")
+            excise_page_start = _parse_opt_nonneg_int("excise_page_start")
+            excise_page_end = _parse_opt_nonneg_int("excise_page_end")
+        except (TypeError, ValueError) as e:
+            return 400, {"ok": False, "code": "INVALID_PAGE_BOUNDS", "error": str(e)}
+
+        if page_start is not None and page_end is not None and page_end < page_start:
+            return 400, {
+                "ok": False,
+                "code": "INVALID_PAGE_BOUNDS",
+                "error": f"page_end ({page_end}) must be >= page_start ({page_start})",
+            }
+        if excise_page_start is not None and excise_page_end is not None and excise_page_end < excise_page_start:
+            return 400, {
+                "ok": False,
+                "code": "INVALID_EXCISE_BOUNDS",
+                "error": f"excise_page_end ({excise_page_end}) must be >= excise_page_start ({excise_page_start})",
+            }
+        if mode == "splice_pages":
+            if excise_page_start is None or excise_page_end is None or excise_page_end <= excise_page_start:
+                return 400, {
+                    "ok": False,
+                    "code": "INVALID_EXCISE_BOUNDS",
+                    "error": "splice_pages requires excise_page_start < excise_page_end",
+                }
+
+        # 4. Sterile Cockpit guard: reject if any targeted slot has thinking_open == False unless overridden
+        force_override = bool(payload.get("force_sterile_override", False))
+        active_resp = self.get_sigkv_active(view=CallerView(principal="human", view_id="human"))
+        live_slots = list(active_resp.get("active") or [])
+        if all_flag:
+            targeted_slots = live_slots
+        else:
+            id_set = set(agent_ids)
+            targeted_slots = [s for s in live_slots if str(s.get("agent_id") or "") in id_set]
+
+        locked_slots = [s for s in targeted_slots if s.get("thinking_open") is False]
+        if locked_slots and not force_override:
+            locked_ids = [str(s.get("agent_id") or "") for s in locked_slots]
+            return 409, {
+                "ok": False,
+                "code": "STERILE_COCKPIT_LOCKED",
+                "error": (
+                    f"Sterile Cockpit lock prevented SIGKV hot-swap on {locked_ids} "
+                    f"(thinking_open=false: visible answer stream active). "
+                    "Pass force_sterile_override=true only if you explicitly intend to override."
+                ),
+                "locked_agents": locked_ids,
+            }
+
+        # 5. Proxy exact KvHotSwapRequest payload to adapter
+        hotswap_fn = getattr(self.adapter, "hotswap_slot", None)
+        if not callable(hotswap_fn):
+            return 501, {
+                "ok": False,
+                "supported": False,
+                "code": "SIGKV_UNSUPPORTED",
+                "error": "Active backend adapter does not support POST /v1/kv/hotswap",
+                "results": [],
+                "total_ms": 0.0,
+            }
+
+        rep_brick_raw = payload.get("replacement_brick_id")
+        replacement_brick_id = (
+            str(rep_brick_raw).strip()
+            if (rep_brick_raw is not None and str(rep_brick_raw).strip() != "")
+            else None
+        )
+        inject_raw = payload.get("inject_text")
+        inject_text = str(inject_raw) if (inject_raw is not None and str(inject_raw) != "") else None
+
+        wire_req: dict[str, Any] = {
+            "agent_ids": agent_ids,
+            "all": all_flag,
+            "page_start": page_start,
+            "page_end": page_end,
+            "replacement_brick_id": replacement_brick_id,
+            "inject_text": inject_text,
+            "excise_think_mode": mode,
+            "excise_page_start": excise_page_start,
+            "excise_page_end": excise_page_end,
+        }
+
+        try:
+            res = hotswap_fn(wire_req)
+        except ValueError as e:
+            return 400, {"ok": False, "code": "INVALID_HOTSWAP_REQUEST", "error": str(e)}
+        except Exception as e:
+            return 503, {"ok": False, "supported": False, "code": "SIGKV_PROXY_ERROR", "error": str(e), "results": []}
+
+        if not isinstance(res, Mapping):
+            return 502, {"ok": False, "code": "SIGKV_BAD_RESPONSE", "error": "Invalid adapter response", "results": []}
+
+        res_dict = dict(res)
+        if not res_dict.get("supported", True) and int(res_dict.get("status") or 0) in (404, 405, 501):
+            return 501, {**res_dict, "code": "SIGKV_UNSUPPORTED"}
+
+        receipt: dict[str, Any] = {
+            "id": f"hs_{uuid.uuid4().hex[:8]}",
+            "ts": round(time.time(), 3),
+            "agent_ids": agent_ids,
+            "all": all_flag,
+            "page_start": page_start,
+            "page_end": page_end,
+            "replacement_brick_id": replacement_brick_id,
+            "inject_text": inject_text,
+            "excise_think_mode": mode,
+            "excise_page_start": excise_page_start,
+            "excise_page_end": excise_page_end,
+            "force_sterile_override": force_override,
+            "ok": bool(res_dict.get("ok")),
+            "results": list(res_dict.get("results") or []),
+            "total_ms": res_dict.get("total_ms"),
+            "error": res_dict.get("error"),
+        }
+
+        with self._sigkv_lock:
+            self._sigkv_hotswap_history.append(receipt)
+            if receipt["ok"] and replacement_brick_id:
+                self._sigkv_swapped_brick_ids.add(replacement_brick_id)
+            history_pub = [copy.deepcopy(h) for h in self._sigkv_hotswap_history]
+
+        self.emit("sigkv_hotswap", receipt)
+        status_code = 200 if res_dict.get("ok") else (
+            int(res_dict["status"])
+            if isinstance(res_dict.get("status"), int) and 400 <= int(res_dict["status"]) < 600
+            else 502
+        )
+        return status_code, {
+            **res_dict,
+            "receipt": receipt,
+            "hotswap_history": history_pub,
+        }
+
+    def build_virtual_address_zones(
+        self,
+        *,
+        view: Optional[CallerView] = None,
+        vram_map: Optional[Mapping[str, Any]] = None,
+        active_slots: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> list[dict[str, Any]]:
+        """Build the structured 4-Zone Virtual KV Address Map (`[Zone 0..Zone 3]`) with ΔL==0 slab fill %.
+
+        Zones:
+          - Zone 0: `T0` Anchor (`[0..t0_pages)`, immutable shared)
+          - Zone 1: Shared Static / Brick Pool (`[page_start..page_end)` per mounted brick + ΔL==0 slab fill %)
+          - Zone 2: Dynamic / Hot-Patched Slots (mutated, W0/T3, or SIGKV-swapped bricks + slab slack %)
+          - Zone 3: Private Ephemeral Tail (`T2` Hot Dock + active `<think>` decode tail pages)
+        """
+        eff_view = self.resolve_view(view)
+        page_tokens = int((vram_map or {}).get("kv_page_tokens") or 64)
+        if page_tokens <= 0:
+            page_tokens = 64
+
+        with self._lock:
+            filtered = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=True)
+            ordered = self._order_bricks_by_laws(filtered)
+            page_map = copy.deepcopy(self.brick_page_map)
+            last_mut = copy.deepcopy(self.last_bus_mutation) if self.last_bus_mutation else None
+            pending_patches = set(self._pending_patch_ids)
+        with self._sigkv_lock:
+            swapped_ids = set(self._sigkv_swapped_brick_ids)
+            slots_src = list(active_slots) if active_slots is not None else list(self._sigkv_last_active)
+
+        last_patched_id = (
+            str(last_mut.get("brick_id") or "")
+            if (isinstance(last_mut, dict) and str(last_mut.get("action") or "") in ("patch", "mid_bus_patch"))
+            else ""
+        )
+
+        zone_items: dict[int, list[dict[str, Any]]] = {0: [], 1: [], 2: [], 3: []}
+        cursor = 0
+
+        for b in ordered:
+            bid = str(b.get("id") or "")
+            tier = str(b.get("tier") or "T1")
+            pm = page_map.get(bid)
+            if isinstance(pm, dict):
+                tokens = max(0, int(pm.get("tokens") or 0))
+                pages = max(0, int(pm.get("pages") or 0))
+                p_start = int(pm.get("page_start", cursor))
+                p_end = int(pm.get("page_end", p_start + pages))
+                synced = True
+            else:
+                tokens = max(0, int(b.get("tokens") or 0))
+                raw_pages = b.get("pages")
+                if raw_pages is not None and int(raw_pages) > 0:
+                    pages = int(raw_pages)
+                else:
+                    pages = ((tokens + page_tokens - 1) // page_tokens) if tokens > 0 else 0
+                p_start = cursor
+                p_end = cursor + pages
+                synced = False
+            cursor = max(cursor, p_end)
+
+            slab_cap = pages * page_tokens
+            fill_pct = round(min(100.0, (tokens / float(slab_cap)) * 100.0), 1) if slab_cap > 0 else 0.0
+            slack_tokens = max(0, slab_cap - tokens)
+            slack_pct = round(max(0.0, 100.0 - fill_pct), 1) if slab_cap > 0 else 0.0
+            rev = int(b.get("rev") or 1)
+            hid = str(b.get("helios_brick_id") or (pm.get("helios_brick_id") if isinstance(pm, dict) else "") or "")
+
+            is_mutated = bool(
+                tier in ("W0", "T3")
+                or (tier != "T0" and tier != "T2" and rev > 1)
+                or (tier != "T0" and tier != "T2" and bid and bid == last_patched_id)
+                or bool(b.get("hot_patched"))
+                or bid in pending_patches
+                or (bid and bid in swapped_ids)
+                or (hid and hid in swapped_ids)
+            )
+
+            if tier == "T0" or bid == "t0_repo_anchor":
+                z_idx = 0
+            elif tier == "T2":
+                z_idx = 3
+            elif is_mutated:
+                z_idx = 2
+            else:
+                z_idx = 1
+
+            zone_items[z_idx].append({
+                "id": bid,
+                "title": str(b.get("title") or b.get("file") or bid),
+                "file": b.get("file"),
+                "tier": tier,
+                "page_start": p_start,
+                "page_end": p_end,
+                "pages": pages,
+                "tokens": tokens,
+                "slab_capacity_tokens": slab_cap,
+                "fill_pct": fill_pct,
+                "slack_tokens": slack_tokens,
+                "slack_pct": slack_pct,
+                "rev": rev,
+                "synced": synced,
+                "mutated": is_mutated,
+                "kind": "brick",
+            })
+
+        # Append live private ephemeral decode tail (SIGKV private pages or in-flight arena pages) into Zone 3
+        added_decode_tail = False
+        if eff_view.principal == "human" and slots_src:
+            for sl in slots_src:
+                priv_p = max(0, int(sl.get("private_pages_count") or 0))
+                gen_t = max(0, int(sl.get("generated_tokens") or 0))
+                if priv_p <= 0 and gen_t <= 0:
+                    continue
+                if priv_p <= 0 and gen_t > 0:
+                    priv_p = (gen_t + page_tokens - 1) // page_tokens
+                slab_cap = priv_p * page_tokens
+                fill_pct = round(min(100.0, (gen_t / float(slab_cap)) * 100.0), 1) if slab_cap > 0 else 0.0
+                slack_tokens = max(0, slab_cap - gen_t)
+                slack_pct = round(max(0.0, 100.0 - fill_pct), 1) if slab_cap > 0 else 0.0
+                p_start = cursor
+                p_end = cursor + priv_p
+                cursor = p_end
+                added_decode_tail = True
+                aid = str(sl.get("agent_id") or f"slot_{sl.get('slot', 0)}")
+                zone_items[3].append({
+                    "id": f"decode_tail:{aid}",
+                    "title": f"<think> tail · {aid}",
+                    "file": None,
+                    "tier": "T2",
+                    "page_start": p_start,
+                    "page_end": p_end,
+                    "pages": priv_p,
+                    "tokens": gen_t,
+                    "slab_capacity_tokens": slab_cap,
+                    "fill_pct": fill_pct,
+                    "slack_tokens": slack_tokens,
+                    "slack_pct": slack_pct,
+                    "rev": int(sl.get("hotswap_count") or 0) + 1,
+                    "synced": True,
+                    "mutated": False,
+                    "thinking_open": bool(sl.get("thinking_open", False)),
+                    "agent_id": aid,
+                    "kind": "decode_tail",
+                })
+
+        if not added_decode_tail and isinstance(vram_map, Mapping):
+            inflight_p = vram_map.get("active_inflight_pages")
+            if isinstance(inflight_p, int) and inflight_p > 0:
+                slab_cap = inflight_p * page_tokens
+                p_start = cursor
+                p_end = cursor + inflight_p
+                cursor = p_end
+                zone_items[3].append({
+                    "id": "decode_tail:inflight",
+                    "title": "Active Decode Tail (In-Flight)",
+                    "file": None,
+                    "tier": "T2",
+                    "page_start": p_start,
+                    "page_end": p_end,
+                    "pages": inflight_p,
+                    "tokens": slab_cap,
+                    "slab_capacity_tokens": slab_cap,
+                    "fill_pct": 100.0,
+                    "slack_tokens": 0,
+                    "slack_pct": 0.0,
+                    "rev": 1,
+                    "synced": True,
+                    "mutated": False,
+                    "kind": "decode_tail",
+                })
+
+        zone_specs = (
+            (0, "zone0_t0_anchor", "Zone 0 · T0 Anchor", "Z0 T0", "immutable_shared"),
+            (1, "zone1_shared_pool", "Zone 1 · Shared Static Pool", "Z1 Static", "shared_static"),
+            (2, "zone2_dynamic_patched", "Zone 2 · Dynamic / Hot-Patched", "Z2 Dynamic", "dynamic_patched"),
+            (3, "zone3_private_tail", "Zone 3 · Private Ephemeral Tail", "Z3 Tail", "private_ephemeral"),
+        )
+
+        zones_out: list[dict[str, Any]] = []
+        running_end = 0
+        for z_num, zid, zname, zshort, zmut in zone_specs:
+            items = zone_items[z_num]
+            pages = sum(int(it["pages"]) for it in items)
+            tokens = sum(int(it["tokens"]) for it in items)
+            slab_cap = pages * page_tokens
+            fill_pct = round(min(100.0, (tokens / float(slab_cap)) * 100.0), 1) if slab_cap > 0 else 0.0
+            slack_tokens = max(0, slab_cap - tokens)
+            slack_pct = round(max(0.0, 100.0 - fill_pct), 1) if slab_cap > 0 else 0.0
+            if items:
+                z_start = min(int(it["page_start"]) for it in items)
+                z_end = max(int(it["page_end"]) for it in items)
+                running_end = max(running_end, z_end)
+            else:
+                z_start = running_end
+                z_end = running_end
+
+            zones_out.append({
+                "zone": z_num,
+                "id": zid,
+                "name": zname,
+                "short_label": zshort,
+                "mutability": zmut,
+                "page_start": z_start,
+                "page_end": z_end,
+                "pages": pages,
+                "tokens": tokens,
+                "slab_capacity_tokens": slab_cap,
+                "fill_pct": fill_pct,
+                "slack_tokens": slack_tokens,
+                "slack_pct": slack_pct,
+                "page_tokens": page_tokens,
+                "brick_count": len(items),
+                "items": items,
+            })
+
+        return zones_out
+
+    def get_vram_map_snapshot(
+        self,
+        *,
+        view: Optional[CallerView] = None,
+        include_zones: bool = True,
+    ) -> dict[str, Any]:
+        """Query `adapter.vram_map()`, append a conservation sample, and attach history + 4-zone address map."""
+        raw_vm = self.adapter.vram_map()
+        vmap = dict(raw_vm) if isinstance(raw_vm, Mapping) else {}
+        with self._lock:
+            pinned_cnt = len(self.brick_page_map) if self.brick_page_map else sum(
+                1 for b in self.active_bricks if b.get("tier") != "T4"
+            )
+        self.perf.record_vram_conservation_from_vram_map(vmap, pinned_bricks=pinned_cnt)
+        vmap["vram_conservation_history"] = self.perf.get_vram_conservation_history()
+        vmap["vram_conservation_status"] = self.perf.get_vram_conservation_status()
+        if include_zones:
+            vmap["virtual_address_zones"] = self.build_virtual_address_zones(view=view, vram_map=vmap)
+        return vmap
+
+    # ------------------------------------------------------------------
     # Hydrated State Snapshot
     # ------------------------------------------------------------------
 
@@ -8380,6 +8882,8 @@ class StudioKernel:
             shared_vram_pub=shared_vram_pub,
             bus_rev=bus_rev,
         )
+        vram_map_pub = self.get_vram_map_snapshot(view=eff_view, include_zones=True)
+        zones_pub = vram_map_pub.get("virtual_address_zones", [])
         state: dict[str, Any] = {
             "workspace": str(self.workspace_root),
             "workspace_name": self.workspace_root.name,
@@ -8404,8 +8908,11 @@ class StudioKernel:
             "workingMemory": self.working_memory.snapshot(),
             "autonomousKvOs": self.autonomous_kv_os,
             "brickPageMap": page_map_pub,
+            "virtualAddressZones": zones_pub,
             "lastMount": last_mount_pub,
-            "vramMap": self.adapter.vram_map(),
+            "vramMap": vram_map_pub,
+            "vramConservationHistory": vram_map_pub.get("vram_conservation_history", []),
+            "vramConservationStatus": vram_map_pub.get("vram_conservation_status"),
             "perfSummary": self.perf.summary(engine_metrics=gm),
             "threads": threads_pub,
             "activeThreadId": active_tid,

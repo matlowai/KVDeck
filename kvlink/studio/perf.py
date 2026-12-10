@@ -24,6 +24,7 @@ import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 MAX_PERF_SAMPLES: int = 120
+MAX_CONSERVATION_SAMPLES: int = 60
 DECODE_AVG_WINDOW: int = 20
 LIVE_SSE_THROTTLE_S: float = 0.25
 
@@ -496,10 +497,12 @@ class PerfMonitor:
     def __init__(
         self,
         max_samples: int = MAX_PERF_SAMPLES,
+        conservation_max_samples: int = MAX_CONSERVATION_SAMPLES,
         on_sample: Optional[Callable[[str, Optional[dict[str, Any]], dict[str, Any]], None]] = None,
         metrics_getter: Optional[Callable[[], Mapping[str, Any]]] = None,
     ) -> None:
         self.max_samples = max(1, int(max_samples))
+        self.conservation_max_samples = max(1, int(conservation_max_samples))
         self._on_sample = on_sample
         self._metrics_getter = metrics_getter
         self._lock = threading.RLock()
@@ -509,6 +512,7 @@ class PerfMonitor:
         self._decode: deque[dict[str, Any]] = deque(maxlen=self.max_samples)
         self._dma: deque[dict[str, Any]] = deque(maxlen=self.max_samples)
         self._recent: deque[dict[str, Any]] = deque(maxlen=self.max_samples)
+        self._vram_conservation: deque[dict[str, Any]] = deque(maxlen=self.conservation_max_samples)
 
         # Active in-flight Studio streams: req_id -> state dict
         self.active_streams: dict[str, dict[str, Any]] = {}
@@ -751,6 +755,211 @@ class PerfMonitor:
         return sample
 
     # ------------------------------------------------------------------
+    # VRAM Conservation & Leak-Watch Time Series (Item #5)
+    # ------------------------------------------------------------------
+
+    def record_vram_conservation(
+        self,
+        *,
+        free_kv_pages: Optional[int] = None,
+        total_kv_pages: Optional[int] = None,
+        free_snapshots: Optional[int] = None,
+        total_snapshots: Optional[int] = None,
+        pinned_bricks: int = 0,
+        active_requests: Optional[int] = None,
+        ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Append a bounded VRAM page & snapshot-slot conservation sample and run leak-drift detection.
+
+        Returns `None` when neither `free_kv_pages` nor `free_snapshots` is available (no fabricated samples).
+        """
+        f_pages = _opt_nonneg_int(free_kv_pages)
+        t_pages = _opt_nonneg_int(total_kv_pages)
+        f_snaps = _opt_nonneg_int(free_snapshots)
+        t_snaps = _opt_nonneg_int(total_snapshots)
+        act_reqs = _opt_nonneg_int(active_requests)
+        pinned_cnt = max(0, int(pinned_bricks or 0))
+
+        if f_pages is None and f_snaps is None:
+            return None
+
+        with self._lock:
+            is_idle = (act_reqs is None or act_reqs == 0) and (len(self.active_streams) == 0)
+            drift_pages = 0
+            mono_drops = 0
+            leak_status = "ok"
+            reasons: list[str] = []
+
+            if is_idle and f_pages is not None:
+                prior_idle = [
+                    s
+                    for s in self._vram_conservation
+                    if (s.get("active_requests") is None or int(s.get("active_requests") or 0) == 0)
+                    and s.get("free_kv_pages") is not None
+                ]
+                comparable_idle = [
+                    s for s in prior_idle if int(s.get("pinned_bricks") or 0) >= pinned_cnt
+                ]
+                if comparable_idle:
+                    baseline_free = max(int(s["free_kv_pages"]) for s in comparable_idle)
+                    if f_pages < baseline_free:
+                        drift_pages = baseline_free - f_pages
+
+                # Count trailing strict drop levels across idle snapshots (flat plateaus at
+                # a leaked level preserve the alert until free_kv_pages actually recovers).
+                cur_f = f_pages
+                cur_p = pinned_cnt
+                for prev in reversed(prior_idle):
+                    prev_f = int(prev["free_kv_pages"])
+                    prev_p = int(prev.get("pinned_bricks") or 0)
+                    if cur_p > prev_p:
+                        break
+                    if cur_f < prev_f:
+                        mono_drops += 1
+                        cur_f = prev_f
+                        cur_p = prev_p
+                    elif cur_f == prev_f:
+                        cur_p = min(cur_p, prev_p)
+                        continue
+                    else:
+                        break
+
+                if mono_drops >= 3:
+                    leak_status = "leak_alert"
+                    reasons.append(
+                        f"free_kv_pages dropped monotonically across {mono_drops + 1} idle snapshots (-{drift_pages}p)"
+                    )
+                elif drift_pages >= 64:
+                    leak_status = "leak_alert"
+                    reasons.append(f"idle free_kv_pages drifted -{drift_pages}p below baseline")
+                elif mono_drops >= 2 or drift_pages >= 16:
+                    leak_status = "watch"
+                    reasons.append(f"idle free_kv_pages drift -{drift_pages}p (streak {mono_drops})")
+
+            if f_pages is not None and t_pages is not None and t_pages > 0:
+                free_ratio = f_pages / float(t_pages)
+                if free_ratio < 0.05:
+                    leak_status = "leak_alert"
+                    reasons.append(f"free_kv_pages critical ({f_pages}/{t_pages})")
+                elif free_ratio < 0.12 and leak_status == "ok":
+                    leak_status = "watch"
+                    reasons.append(f"free_kv_pages low ({f_pages}/{t_pages})")
+
+            if f_snaps is not None:
+                if t_snaps is not None and t_snaps > 0:
+                    alert_floor = max(1, int(t_snaps * 0.10))
+                    watch_floor = max(2, int(t_snaps * 0.25))
+                    if f_snaps == 0 or f_snaps <= alert_floor:
+                        leak_status = "leak_alert"
+                        reasons.append(f"free_snapshots below low-water mark ({f_snaps}/{t_snaps})")
+                    elif f_snaps <= watch_floor and leak_status == "ok":
+                        leak_status = "watch"
+                        reasons.append(f"free_snapshots approaching low-water ({f_snaps}/{t_snaps})")
+                else:
+                    if f_snaps <= 1:
+                        leak_status = "leak_alert"
+                        reasons.append(f"free_snapshots critical ({f_snaps})")
+                    elif f_snaps <= 2 and leak_status == "ok":
+                        leak_status = "watch"
+                        reasons.append(f"free_snapshots low ({f_snaps})")
+
+            sample: dict[str, Any] = {
+                "ts": round(float(ts) if ts is not None else time.time(), 3),
+                "free_kv_pages": f_pages,
+                "total_kv_pages": t_pages,
+                "free_snapshots": f_snaps,
+                "total_snapshots": t_snaps,
+                "pinned_bricks": pinned_cnt,
+                "active_requests": act_reqs,
+                "drift_pages": int(drift_pages),
+                "monotonic_drop_streak": int(mono_drops),
+                "leak_status": leak_status,
+                "leak_reason": "; ".join(reasons) if reasons else None,
+            }
+            self._vram_conservation.append(sample)
+            return dict(sample)
+
+    def record_vram_conservation_from_vram_map(
+        self,
+        vram_map: Mapping[str, Any],
+        *,
+        pinned_bricks: int = 0,
+        ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Extract `FreePages` / `SnapshotSlots` from an adapter `vram_map()` payload and record it."""
+        if not isinstance(vram_map, Mapping):
+            return None
+        snap_slots = vram_map.get("snapshot_slots") if isinstance(vram_map.get("snapshot_slots"), Mapping) else {}
+        f_snaps = vram_map.get("free_snapshots")
+        if f_snaps is None:
+            f_snaps = snap_slots.get("free")
+        t_snaps = vram_map.get("snapshot_capacity")
+        if t_snaps is None:
+            t_snaps = snap_slots.get("capacity")
+        return self.record_vram_conservation(
+            free_kv_pages=vram_map.get("free_kv_pages"),
+            total_kv_pages=vram_map.get("total_kv_pages"),
+            free_snapshots=f_snaps,
+            total_snapshots=t_snaps,
+            pinned_bricks=pinned_bricks,
+            active_requests=vram_map.get("active_requests"),
+            ts=ts,
+        )
+
+    def record_vram_conservation_from_metrics(
+        self,
+        engine_metrics: Mapping[str, Any],
+        *,
+        pinned_bricks: int = 0,
+        ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Extract `flare_*` conservation counters from engine `/metrics` and record them."""
+        if not isinstance(engine_metrics, Mapping) or not engine_metrics:
+            return None
+        return self.record_vram_conservation(
+            free_kv_pages=engine_metrics.get("flare_free_kv_pages"),
+            total_kv_pages=engine_metrics.get("flare_total_kv_pages"),
+            free_snapshots=engine_metrics.get("flare_free_snapshots"),
+            total_snapshots=engine_metrics.get("flare_snapshot_capacity"),
+            pinned_bricks=pinned_bricks,
+            active_requests=engine_metrics.get("flare_active_requests"),
+            ts=ts,
+        )
+
+    def get_vram_conservation_history(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(s) for s in self._vram_conservation]
+
+    def get_vram_conservation_status(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._vram_conservation:
+                return {
+                    "leak_status": "ok",
+                    "drift_pages": 0,
+                    "monotonic_drop_streak": 0,
+                    "free_kv_pages": None,
+                    "total_kv_pages": None,
+                    "free_snapshots": None,
+                    "total_snapshots": None,
+                    "pinned_bricks": 0,
+                    "sample_count": 0,
+                    "leak_reason": None,
+                }
+            latest = self._vram_conservation[-1]
+            return {
+                "leak_status": latest["leak_status"],
+                "drift_pages": latest["drift_pages"],
+                "monotonic_drop_streak": latest["monotonic_drop_streak"],
+                "free_kv_pages": latest["free_kv_pages"],
+                "total_kv_pages": latest["total_kv_pages"],
+                "free_snapshots": latest["free_snapshots"],
+                "total_snapshots": latest["total_snapshots"],
+                "pinned_bricks": latest["pinned_bricks"],
+                "sample_count": len(self._vram_conservation),
+                "leak_reason": latest.get("leak_reason"),
+            }
+
+    # ------------------------------------------------------------------
     # Live In-Flight Decode Tracking & Completion Recording
     # ------------------------------------------------------------------
 
@@ -888,6 +1097,7 @@ class PerfMonitor:
             self._decode.clear()
             self._dma.clear()
             self._recent.clear()
+            self._vram_conservation.clear()
             self._decode_peak_aggregate_tps = None
         self._emit_sample("cleared", None)
         return {"ok": True, "summary": self.summary()}
@@ -1008,6 +1218,7 @@ class PerfMonitor:
                 "mode": spark_mode,
                 "values": spark_vals,
             },
+            "vram_conservation": self.get_vram_conservation_status(),
             "counts": counts,
         }
 
@@ -1028,10 +1239,13 @@ class PerfMonitor:
                 "dma": list(self._dma),
             }
             recent = list(self._recent)[-30:]
+            conservation_history = [dict(s) for s in self._vram_conservation]
         out: dict[str, Any] = {
             "summary": summ,
             "series": series,
             "recent": recent,
+            "vram_conservation_history": conservation_history,
+            "vram_conservation_status": summ.get("vram_conservation"),
             "baselines": list(baselines) if baselines is not None else [],
         }
         if kvb3_contract is not None:

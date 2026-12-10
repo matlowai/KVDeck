@@ -12,7 +12,9 @@
  */
 
 import { mountArenaPanel } from "./arena_panel.js";
-import { renderSharedVramChipsHtml } from "../../viz_slot_ribbon.js";
+import { renderSharedVramChipsHtml } from "/viz_slot_ribbon.js";
+import { mountSigkvConsole } from "/viz_sigkv_console.js";
+import { renderVirtualAddressRuler, renderConservationSparkline } from "/viz_addr_ruler.js";
 
 const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
@@ -330,9 +332,11 @@ export async function mount(sdk, container, ctx) {
         </div>
       </div>
 
-      <!-- Tab 4: Docked KV Inspector (3-Bar Memory Hierarchy + Interactive KQL + 64-tok Page Explorer) -->
+      <!-- Tab 4: Docked KV Inspector (SIGKV Console + 3-Bar Memory Hierarchy + Interactive KQL + 4-Zone Ruler + 64-tok Page Explorer) -->
       <div class="ide-panel ${activeTab === "kv_inspector" ? "active" : ""}" data-ide-panel="kv_inspector">
         <div class="ide-scroll-pane">
+          <div id="kv-sigkv-console-host"></div>
+
           <div class="vram-card">
             <div class="section-hdr">
               <span>Memory Hierarchy Telemetry (3-Tier)</span>
@@ -431,6 +435,8 @@ export async function mount(sdk, container, ctx) {
             </div>
           </div>
 
+          <div id="kv-addr-ruler-host"></div>
+
           <div>
             <div class="section-hdr">
               <span>64-Token GPU Page Explorer (Click a Page to Inspect / Excise)</span>
@@ -488,6 +494,12 @@ export async function mount(sdk, container, ctx) {
     onActivateArenaTab: () => sdk.ui.openTab("arena"),
   });
 
+  const sigkvCtrl = mountSigkvConsole(sdk, container.querySelector("#kv-sigkv-console-host"), {
+    onAfterHotswap: async () => {
+      await sdk.refreshState();
+    },
+  });
+
   function switchPanel(tabId) {
     activeTab = tabId;
     document.body.classList.toggle("arena-cinema-mode", tabId === "arena");
@@ -499,7 +511,10 @@ export async function mount(sdk, container, ctx) {
     });
     if (tabId === "preview") refreshPreview();
     if (tabId === "diff_tools") renderDiffAndT3(sdk.getState());
-    if (tabId === "kv_inspector") renderKVInspector(sdk.getState());
+    if (tabId === "kv_inspector") {
+      renderKVInspector(sdk.getState());
+      sigkvCtrl?.refresh();
+    }
     if (tabId === "swarm") {
       renderSwarmPanel(sdk.getState());
       refreshSwarmPlan({ silent: true });
@@ -1059,6 +1074,7 @@ export async function mount(sdk, container, ctx) {
           <div class="vram-stat"><div class="vram-stat-label">Active Requests</div><div class="vram-stat-val">${vm.active_requests ?? "N/A"}</div></div>
         </div>
         ${renderSharedVramChipsHtml(st)}
+        <div id="kv-conservation-sparkline-host"></div>
       </div>
 
       <!-- Bar 2: Host DDR5 RAM & Helios Cgroup -->
@@ -1108,6 +1124,9 @@ export async function mount(sdk, container, ctx) {
       });
     });
 
+    renderConservationSparkline(vramEl.querySelector("#kv-conservation-sparkline-host"), vm, st);
+    sigkvCtrl?.render(st);
+
     renderKvWaterfallCard();
     if (!kvPerfSnap && !kvPerfLoading) {
       loadKvWaterfallTelemetry();
@@ -1125,6 +1144,26 @@ export async function mount(sdk, container, ctx) {
     if (lastKqlResult || kqlMode === "coverage") {
       renderKqlResults(st);
     }
+
+    renderVirtualAddressRuler(container.querySelector("#kv-addr-ruler-host"), st, {
+      onSelectBrick: (seg) => {
+        const info = st?.brickPageMap?.[seg.id];
+        if (info?.page_spans?.length) {
+          highlightedPages = new Set(info.page_spans.map((s) => s.page_index));
+          const first = info.page_spans[0];
+          selectedPageDetail = {
+            brickId: seg.id,
+            pageIndex: first.page_index,
+            c0: Number(first.char_start),
+            c1: Number(first.char_end),
+            l0: Number(first.line_start),
+            l1: Number(first.line_end),
+            preview: first.preview || "",
+          };
+          renderKVInspector(sdk.getState());
+        }
+      },
+    });
 
     const expEl = container.querySelector("#kv-page-explorer");
     const pageMap = st?.brickPageMap || {};
@@ -2451,7 +2490,7 @@ export async function mount(sdk, container, ctx) {
 
   container.querySelector("#kv-btn-refresh-vram").addEventListener("click", async () => {
     await sdk.refreshState();
-    await Promise.all([loadKvWaterfallTelemetry(), loadPinnedLibraries(), loadHeadroomStaged()]);
+    await Promise.all([loadKvWaterfallTelemetry(), loadPinnedLibraries(), loadHeadroomStaged(), sigkvCtrl?.refresh()]);
   });
 
   container.querySelectorAll(".kql-preset-btn").forEach((btn) => {
@@ -2643,6 +2682,7 @@ export async function mount(sdk, container, ctx) {
     unmount() {
       document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
       arenaCtrl?.unmount();
+      sigkvCtrl?.unmount();
       closeCtxMenu();
       document.removeEventListener("click", onDocClick);
       unsubTab();
