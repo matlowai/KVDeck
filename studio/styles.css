@@ -406,6 +406,22 @@ html, body {
   letter-spacing: 0.04em;
 }
 
+select {
+  color-scheme: inherit;
+}
+
+select option,
+select optgroup {
+  background-color: var(--bg-elev);
+  color: var(--text);
+}
+
+select option:checked,
+select option:hover {
+  background-color: var(--bg-hover);
+  color: var(--text);
+}
+
 .select-compact, .input-compact {
   background: var(--bg);
   color: var(--text);
@@ -419,8 +435,10 @@ html, body {
 
 .selector-group .select-compact {
   border: none;
-  background: transparent;
+  background-color: var(--bg-panel);
+  color: var(--text);
   padding: 2px 4px;
+  cursor: pointer;
 }
 
 .input-compact:focus, .select-compact:focus {
