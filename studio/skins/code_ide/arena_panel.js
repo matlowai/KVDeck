@@ -107,21 +107,23 @@ export function reduceArenaState(events, targetMs = Infinity) {
     isAgenticMode: false,
     turns: [], // [{ turn_index, t_ms, message }]
     sprawl: {
-      turns: [], // [{ turn_index, user, tools: [], think, content, prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff }]
+      turns: [], // [{ turn_index, user, tools: [], think, content, prompt_tokens, est_prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff, paged_out, wfg_applied, wfg_spared, nov8_hits, nov8_window, p_loop, h_top20 }]
       promptTokens: 0,
       ttftMs: 0,
       decodeTps: 0,
       cutoffs: 0,
       toolCalls: 0,
       filesRead: new Set(),
+      stepTokenBurn: [],
     },
     kvos: {
-      turns: [], // [{ turn_index, user, tools: [], think, content, prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff }]
+      turns: [], // [{ turn_index, user, tools: [], think, content, prompt_tokens, est_prompt_tokens, completion_tokens, ttft_ms, decode_tps, cutoff, paged_out, wfg_applied, wfg_spared, nov8_hits, nov8_window, p_loop, h_top20 }]
       activeTokens: 0,
       promptTokens: 0,
       ttftMs: 0,
       decodeTps: 0,
       cutoffs: 0,
+      stepTokenBurn: [],
     },
     grade: null,
     appliedCount: 0,
@@ -130,10 +132,54 @@ export function reduceArenaState(events, targetMs = Infinity) {
   const ensureLaneTurn = (laneObj, turnIdx) => {
     let t = laneObj.turns.find((x) => x.turn_index === turnIdx);
     if (!t) {
-      t = { turn_index: turnIdx, user: "", tools: [], think: "", content: "", prompt_tokens: 0, completion_tokens: 0, ttft_ms: 0, decode_tps: 0, cutoff: false };
+      t = {
+        turn_index: turnIdx,
+        user: "",
+        tools: [],
+        think: "",
+        content: "",
+        prompt_tokens: 0,
+        est_prompt_tokens: 0,
+        completion_tokens: 0,
+        ttft_ms: 0,
+        decode_tps: 0,
+        cutoff: false,
+        paged_out: false,
+        wfg_applied: 0,
+        wfg_spared: 0,
+        nov8_hits: 0,
+        nov8_window: 12,
+        p_loop: null,
+        h_top20: null,
+      };
       laneObj.turns.push(t);
     }
     return t;
+  };
+
+  const mergeWfgTelemetry = (lt, src) => {
+    if (!lt || !src || typeof src !== "object") return;
+    const nested = src.kvlink_loop && typeof src.kvlink_loop === "object" ? src.kvlink_loop : {};
+    const app = Number(src.wait_governor_applied ?? nested.wait_governor_applied ?? 0);
+    const spr = Number(src.wait_governor_spared_high_conf ?? nested.wait_governor_spared_high_conf ?? 0);
+    const hits = Number(
+      src.phase1_nov8_hits ??
+        nested.phase1_nov8_hits ??
+        src.loop_hits ??
+        nested.loop_hits ??
+        src.consec_hits ??
+        nested.consec_hits ??
+        0
+    );
+    const win = Number(src.phase1_nov8_window ?? nested.phase1_nov8_window ?? lt.nov8_window ?? 12) || 12;
+    const pVal = src.p_loop ?? nested.p_loop;
+    const hVal = src.h_top20 ?? nested.h_top20 ?? src.h20;
+    if (app > lt.wfg_applied) lt.wfg_applied = app;
+    if (spr > lt.wfg_spared) lt.wfg_spared = spr;
+    if (hits > lt.nov8_hits) lt.nov8_hits = hits;
+    lt.nov8_window = win;
+    if (pVal !== undefined && pVal !== null && !Number.isNaN(Number(pVal))) lt.p_loop = Number(pVal);
+    if (hVal !== undefined && hVal !== null && !Number.isNaN(Number(hVal))) lt.h_top20 = Number(hVal);
   };
 
   for (const ev of events || []) {
@@ -171,7 +217,13 @@ export function reduceArenaState(events, targetMs = Infinity) {
         st.turns.push({ turn_index: turnIdx, t_ms: tMs, message: m });
       }
       if (!lane || lane === "sprawl") ensureLaneTurn(st.sprawl, turnIdx).user = m;
-      if (!lane || lane === "kvos") ensureLaneTurn(st.kvos, turnIdx).user = m;
+      if (!lane || lane === "kvos") {
+        // Prior KV-OS turns are paged out to Audit DB / RAM once a new turn begins
+        for (const prevT of st.kvos.turns) {
+          if (prevT.turn_index < turnIdx) prevT.paged_out = true;
+        }
+        ensureLaneTurn(st.kvos, turnIdx).user = m;
+      }
     } else if (type === "race_finish") {
       const fin = {
         lane: lane || ev.lane || "kvos",
@@ -269,8 +321,17 @@ export function reduceArenaState(events, targetMs = Infinity) {
         });
         if (ev.est_prompt_tokens) {
           const est = Number(ev.est_prompt_tokens);
+          lt.est_prompt_tokens = Math.max(lt.est_prompt_tokens || 0, est);
           lt.prompt_tokens = Math.max(lt.prompt_tokens, est);
           st.sprawl.promptTokens = Math.max(st.sprawl.promptTokens, est);
+          st.sprawl.stepTokenBurn.push({
+            label: `T${turnIdx}·S${Number(ev.step_index || lt.tools.length)}`,
+            tool: String(ev.name || ev.tool_name || "tool"),
+            turn_index: turnIdx,
+            step_index: Number(ev.step_index || lt.tools.length),
+            tokens: est,
+            kind: "tool_step",
+          });
         }
         st.sprawl.toolCalls += 1;
         if (Array.isArray(ev.files_read)) {
@@ -299,6 +360,10 @@ export function reduceArenaState(events, targetMs = Infinity) {
         lt.prompt_tokens = Number(ev.prompt_tokens);
         target.promptTokens = Number(ev.prompt_tokens);
       }
+    } else if (type === "loop_telemetry" || type === "entropy") {
+      const target = lane === "sprawl" ? st.sprawl : st.kvos;
+      const lt = ensureLaneTurn(target, turnIdx);
+      mergeWfgTelemetry(lt, ev);
     } else if (type === "think") {
       const target = lane === "sprawl" ? st.sprawl : st.kvos;
       ensureLaneTurn(target, turnIdx).think += String(ev.delta || "");
@@ -308,9 +373,28 @@ export function reduceArenaState(events, targetMs = Infinity) {
     } else if (type === "done") {
       const target = lane === "sprawl" ? st.sprawl : st.kvos;
       const lt = ensureLaneTurn(target, turnIdx);
+      mergeWfgTelemetry(lt, ev);
+      if (ev.paged_out !== undefined) {
+        lt.paged_out = Boolean(ev.paged_out);
+      }
       if (ev.prompt_tokens) {
-        lt.prompt_tokens = Number(ev.prompt_tokens);
-        target.promptTokens = Number(ev.prompt_tokens);
+        const pt = Number(ev.prompt_tokens);
+        lt.prompt_tokens = pt;
+        lt.est_prompt_tokens = Math.max(lt.est_prompt_tokens || 0, pt);
+        target.promptTokens = pt;
+        const alreadyHasTurnBurn = target.stepTokenBurn.some(
+          (b) => b.turn_index === turnIdx && b.kind === "turn_done"
+        );
+        if (!alreadyHasTurnBurn) {
+          target.stepTokenBurn.push({
+            label: `T${turnIdx}`,
+            tool: lane === "kvos" ? "kv-os" : "prompt",
+            turn_index: turnIdx,
+            step_index: target.stepTokenBurn.length + 1,
+            tokens: lane === "kvos" ? Math.max(st.kvos.activeTokens || 0, pt) : pt,
+            kind: "turn_done",
+          });
+        }
       }
       if (ev.completion_tokens !== undefined) lt.completion_tokens = Number(ev.completion_tokens || 0);
       if (ev.ttft_ms !== undefined && ev.ttft_ms !== null) {
@@ -725,7 +809,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
         ? st.raceFinish.order
             .map((f) => `${f.rank === 1 ? "🏁 1ST" : "#2"} ${f.lane === "kvos" ? "KV-OS" : spLabelShort} ${f.total_wall_s.toFixed(1)}s`)
             .join(" · ")
-        : `${esc(traceMeta.model_id || "Helios")} · ${events.length} trace events`;
+        : `${traceMeta.model_id || "Helios"} · ${events.length} trace events`;
 
     hudEl.innerHTML = `
       <div class="arena-hud-tile">
@@ -774,6 +858,141 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
         `;
       };
 
+      const renderWfgTurnBadge = (t) => {
+        const app = Number(t?.wfg_applied || 0);
+        const spr = Number(t?.wfg_spared || 0);
+        const hits = Number(t?.nov8_hits || 0);
+        const win = Number(t?.nov8_window || 12);
+        if (!app && !spr && !hits) return "";
+        const bits = [];
+        if (app > 0) bits.push(`${app} applied`);
+        if (spr > 0) bits.push(`${spr} spared`);
+        if (hits > 0) bits.push(`${hits}/${win}`);
+        const cls = app > 0 ? "badge-warn" : spr > 0 ? "badge-emerald" : "badge-T1";
+        const tip = `R1-0 Wait-Frequency Governor · applied=${app} · spared_high_conf=${spr} · hits=${hits}/${win}${t.p_loop !== null && t.p_loop !== undefined ? ` · p_loop=${Number(t.p_loop).toFixed(2)}` : ""}`;
+        return `<span class="badge ${cls} arena-wfg-pill" title="${esc(tip)}">R1-0 WFG${bits.length ? ` · ${esc(bits.join(" · "))}` : ""}</span>`;
+      };
+
+      const renderSprawlTapeHtml = (state) => {
+        const spTurns = state.sprawl.turns || [];
+        const kvTurns = state.kvos.turns || [];
+        const vramBricks = state.vramBricks || [];
+        const ramBricks = state.ramWarmBricks || [];
+        const spSteps = state.sprawl.stepTokenBurn || [];
+        const kvSteps = state.kvos.stepTokenBurn || [];
+
+        const spTapeBlocks = spTurns.length
+          ? spTurns
+              .map((t, idx) => {
+                const toks = Number(t.prompt_tokens || t.est_prompt_tokens || 0);
+                const isDeadStacked = idx < spTurns.length - 1;
+                const cls = isDeadStacked ? "tape-seg-sprawl-dead" : "tape-seg-sprawl-live";
+                const grow = Math.max(400, toks || 1000);
+                const tip = `Standard Turn ${t.turn_index} · ${toks.toLocaleString()}t prompt (${isDeadStacked ? "dead turn STILL IN PROMPT" : "active turn"})`;
+                return `<span class="tape-seg ${cls}" style="flex:${grow} 1 54px;" title="${esc(tip)}">T${esc(t.turn_index)} ${toks ? `· ${esc(fmtTok(toks))}` : ""}</span>`;
+              })
+              .join("")
+          : `<span class="tape-seg-idle">Awaiting turns…</span>`;
+
+        const kvBlocks = [];
+        kvTurns.forEach((t, idx) => {
+          const isPaged = Boolean(t.paged_out || idx < kvTurns.length - 1);
+          if (isPaged) {
+            const rawT = Number(t.microCompact?.raw_turn_tokens || t.prompt_tokens || 0);
+            const tip = `KV-OS Turn ${t.turn_index} paged_out=true → Audit DB / RAM (0 VRAM tok${rawT ? `, reclaimed ${rawT.toLocaleString()}t` : ""})`;
+            kvBlocks.push(
+              `<span class="tape-seg tape-seg-paged" style="flex:1 0 56px;" title="${esc(tip)}">☁ T${esc(t.turn_index)} RAM</span>`
+            );
+          }
+        });
+        if (state.w0.tokens > 0 || state.w0.revision > 0) {
+          kvBlocks.push(
+            `<span class="tape-seg tape-seg-w0" style="flex:${Math.max(400, state.w0.tokens)} 1 56px;" title="${esc(`W0 Working Memory · rev ${state.w0.revision} · ${state.w0.tokens}t`)}">🧠 W0 ${esc(state.w0.tokens)}t</span>`
+          );
+        }
+        vramBricks.slice(0, 6).forEach((b) => {
+          const bt = Number(b.tokens || 0);
+          const lbl = String(b.title || b.id).replace(/\.[^.]+$/, "").slice(0, 10);
+          kvBlocks.push(
+            `<span class="tape-seg tape-seg-brick" style="flex:${Math.max(500, bt)} 1 54px;" title="${esc(`Live VRAM Brick: ${b.title || b.id} (${bt.toLocaleString()}t)`)}">⚡ ${esc(lbl)}</span>`
+          );
+        });
+        ramBricks.slice(0, 3).forEach((b) => {
+          const bt = Number(b.tokens || 0);
+          const lbl = String(b.title || b.id).replace(/\.[^.]+$/, "").slice(0, 9);
+          kvBlocks.push(
+            `<span class="tape-seg tape-seg-paged" style="flex:1 0 50px;" title="${esc(`RAM Warm Brick (0 Attn): ${b.title || b.id} (${bt.toLocaleString()}t)`)}">🧊 ${esc(lbl)}</span>`
+          );
+        });
+        const kvTapeBlocks = kvBlocks.length ? kvBlocks.join("") : `<span class="tape-seg-idle">Awaiting live bricks…</span>`;
+
+        // Per-step token burn bar (driven by est_prompt_tokens & turn prompt tokens)
+        const spBurnSeries = spSteps.slice(-16);
+        const kvBurnSeries = kvSteps.slice(-16);
+        const allVals = [
+          ...spBurnSeries.map((s) => Number(s.tokens || 0)),
+          ...kvBurnSeries.map((s) => Number(s.tokens || 0)),
+          1000,
+        ];
+        const maxBurn = Math.max(...allVals);
+        const peakSprawlBurn = spBurnSeries.length ? Math.max(...spBurnSeries.map((s) => Number(s.tokens || 0))) : spTok;
+        const peakKvBurn = kvBurnSeries.length ? Math.max(...kvBurnSeries.map((s) => Number(s.tokens || 0))) : kvTok;
+
+        const burnBarsHtml = spBurnSeries.length
+          ? spBurnSeries
+              .map((step, i) => {
+                const sv = Number(step.tokens || 0);
+                const hPct = Math.max(10, Math.round((sv / maxBurn) * 100));
+                const kvMatch = kvBurnSeries[Math.min(i, kvBurnSeries.length - 1)] || null;
+                const kvVal = kvMatch ? Number(kvMatch.tokens || 0) : kvTok;
+                const kvPct = kvVal > 0 ? Math.max(8, Math.round((kvVal / maxBurn) * 100)) : 0;
+                const tip = `${step.label} (${step.tool}): Sprawl ~${sv.toLocaleString()}t vs KV-OS ~${kvVal.toLocaleString()}t`;
+                return `
+                  <div class="burn-step-col" title="${esc(tip)}">
+                    <div class="burn-step-bars">
+                      <div class="burn-bar burn-bar-sprawl" style="height:${hPct}%"></div>
+                      ${kvPct > 0 ? `<div class="burn-bar burn-bar-kvos" style="height:${kvPct}%"></div>` : ""}
+                    </div>
+                    <span class="burn-step-lbl">${esc(step.label)}</span>
+                  </div>
+                `;
+              })
+              .join("")
+          : `<div class="muted-label" style="font-size:10.5px;">Per-step token burn populates live from tool <code>est_prompt_tokens</code> &amp; turn prompts.</div>`;
+
+        const pagedCount = kvTurns.filter((t, idx) => Boolean(t.paged_out || idx < kvTurns.length - 1)).length;
+        return `
+          <div id="sprawl-tape" class="sprawl-tape-card" data-director="sprawl-tape">
+            <div class="sprawl-tape-hdr">
+              <span>🎞 <strong>Sprawl Tape vs Live KV Bricks</strong> (Dead Turns Paged Out vs Active VRAM)</span>
+              <span class="sprawl-tape-badges">
+                <span class="badge badge-danger">${spTurns.length} stacked · peak ${esc(fmtTok(peakSprawlBurn))}t</span>
+                <span class="badge badge-emerald">${pagedCount} paged→RAM · ${vramBricks.length} live VRAM · ${esc(fmtTok(peakKvBurn))}t</span>
+              </span>
+            </div>
+            <div class="sprawl-tape-grid">
+              <div class="sprawl-tape-tracks">
+                <div class="tape-row">
+                  <span class="tape-row-lbl tape-lbl-sprawl">${esc(spLabelShort)}</span>
+                  <div class="tape-track">${spTapeBlocks}</div>
+                </div>
+                <div class="tape-row">
+                  <span class="tape-row-lbl tape-lbl-kvos">KV-OS</span>
+                  <div class="tape-track">${kvTapeBlocks}</div>
+                </div>
+              </div>
+              <div class="sprawl-burn-box">
+                <div class="sprawl-burn-hdr">
+                  <span>Per-Step Token Burn</span>
+                  <span class="muted-label">${spBurnSeries.length} step(s)</span>
+                </div>
+                <div class="sprawl-burn-chart">${burnBarsHtml}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
       const renderTurns = (laneTurns, isKvos) => {
         if (!laneTurns.length) {
           return `<div class="muted-label" style="font-size:11px;padding:10px;">Send a prompt below, click <strong>🏁 Race</strong>, or load a real Flight Recorder trace.</div>`;
@@ -786,6 +1005,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
             const tKey = `${laneKey}:${t.turn_index}`;
             const isExp = expandedTurns.has(tKey);
             const mc = t.microCompact;
+            const wfgPill = renderWfgTurnBadge(t);
             if (isPrior) {
               const statusBadge = isKvos
                 ? mc
@@ -803,7 +1023,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
                       <strong>Turn ${esc(t.turn_index)}</strong>
                       <span class="muted-label">${t.ttft_ms ? `${Math.round(t.ttft_ms)}ms TTFT` : ""}</span>
                     </div>
-                    <div class="arena-turn-badges">${statusBadge}</div>
+                    <div class="arena-turn-badges">${wfgPill}${statusBadge}</div>
                   </div>
                   <div class="arena-turn-summary-line">${esc(previewText)}</div>
                   ${
@@ -829,7 +1049,10 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
             return `
               <div class="arena-turn-bubble active-turn">
                 <div class="arena-turn-hdr">
-                  <strong>Turn ${esc(t.turn_index)} (Active)</strong>
+                  <div class="arena-turn-hdr-left">
+                    <strong>Turn ${esc(t.turn_index)} (Active)</strong>
+                    ${wfgPill}
+                  </div>
                   <span class="muted-label">${t.prompt_tokens ? `${fmtTok(t.prompt_tokens)}t prompt` : ""}${t.ttft_ms ? ` · ${Math.round(t.ttft_ms)}ms TTFT` : ""}${t.cutoff ? " · ⚠ CUTOFF" : ""}</span>
                 </div>
                 <div class="arena-turn-user">${esc(t.user)}</div>
@@ -915,6 +1138,7 @@ export function mountArenaPanel(sdk, hostEl, { onActivateArenaTab } = {}) {
           ${renderRackCardHtml(st, true)}
           ${renderW0CardHtml(st.w0, true)}
         </div>
+        ${renderSprawlTapeHtml(st)}
         <div class="arena-split-lanes">
           <div class="arena-lane arena-lane-sprawl" data-director="lane-sprawl">
             <div class="arena-lane-hdr">

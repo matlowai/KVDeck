@@ -1,0 +1,876 @@
+"""Unified Coding Agent Toolbox routed strictly through StudioKernel (Single State Owner).
+
+Both `LegacyLinearPolicy` and `KVOSPolicy` share this exact toolbox so head-to-head
+dogfooding is 100% fair and all writes obey Studio Layer-1 Guardrails, atomic CAS
+(`expected_hash`), Undo log, and `OMP_NUM_THREADS=8` / `PYTEST_XDIST_AUTO_NUM_WORKERS=8`.
+
+Key Mythos 5.2 fixes built in from Day 1:
+- Process-group isolation (`start_new_session=True` + `os.killpg` on timeout) so
+  orphaned child processes cannot keep mutating the workspace after timeout.
+- `try/finally` workspace `(mtime_ns, size)` sweep on every `run_command` (even on
+  timeout!) detecting modified, newly created, and deleted files, bumping
+  `StudioKernel._file_revisions`, and classifying deltas via 3-hash
+  `behavioral_digest.classify_file_change` (silent cosmetic swap vs Law #15 SBAR notice).
+- Head + tail output truncation so pytest failure summaries & tracebacks at the end
+  of stdout/stderr are preserved.
+"""
+from __future__ import annotations
+
+import difflib
+import fnmatch
+import hashlib
+import os
+import re
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+from kvlink.os_core.behavioral_digest import (
+    FileDigest,
+    classify_file_change,
+    compute_file_digest,
+)
+from kvlink.os_core.coherency_kernel import (
+    extract_changed_ast_signature,
+    format_declarative_tool_notice,
+)
+
+_SCAN_SKIP_DIRS = frozenset({
+    ".git",
+    ".hg",
+    ".svn",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".venv",
+    "venv",
+    ".kv_os",
+    ".kvstudio",
+    "target",
+    "dist",
+    "build",
+})
+
+_DENY_PREFIXES = (".git/", ".kvstudio/", ".kv_os/")
+_DENY_NAMES = (".env", ".npmrc", ".kvstudio", ".kv_os", ".git")
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def format_head_tail(text: str, *, max_chars: int = 4000, head_ratio: float = 0.35) -> str:
+    """Keep both head AND tail so pytest failure summaries & tracebacks are never lost."""
+    s = str(text or "")
+    if len(s) <= max_chars:
+        return s
+    head_n = max(256, int(max_chars * head_ratio))
+    tail_n = max(256, max_chars - head_n - 80)
+    omitted = len(s) - head_n - tail_n
+    return f"{s[:head_n]}\n... [{omitted} chars omitted; total={len(s)}] ...\n{s[-tail_n:]}"
+
+
+def _number_lines(text: str, start_line: int = 1) -> str:
+    lines = text.splitlines()
+    return "\n".join(f"{start_line + idx:4d} | {ln}" for idx, ln in enumerate(lines))
+
+
+def _is_binary_bytes(raw: bytes) -> bool:
+    return b"\x00" in raw[:4096]
+
+
+def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
+    lines = content.splitlines()
+    if digest.symbols:
+        syms = [
+            f"{qn.split('::', 1)[-1]} (L{sd.lineno}-{sd.end_lineno})"
+            for qn, sd in sorted(digest.symbols.items(), key=lambda kv: (kv[1].lineno, kv[0]))[:24]
+        ]
+        more = f" (+{len(digest.symbols) - 24} more)" if len(digest.symbols) > 24 else ""
+        return f"{rel_path} ({len(lines)} lines, {len(digest.symbols)} symbols): " + ", ".join(syms) + more
+    return f"{rel_path} ({len(lines)} lines, {len(content)} chars)"
+
+
+def _scrubbed_shell_env() -> dict[str, str]:
+    """Build deterministic thread-capped env (`OMP=8`, `PYTEST_XDIST_AUTO_NUM_WORKERS=8`)."""
+    env: dict[str, str] = {}
+    safe_keys = (
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "TMPDIR",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "PYTHONDONTWRITEBYTECODE",
+    )
+    for k in safe_keys:
+        if k in os.environ:
+            env[k] = os.environ[k]
+    for tk in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    ):
+        try:
+            cur = int(os.environ.get(tk, "8"))
+        except ValueError:
+            cur = 8
+        env[tk] = str(max(1, min(cur, 8)))
+    return env
+
+
+class CodingToolbox:
+    """Shared workspace coding toolbox backed directly by `StudioKernel`."""
+
+    def __init__(
+        self,
+        kernel: Any,
+        *,
+        mode: str = "kv_os",
+        actor: str = "agent",
+        auto_approve_writes: bool = False,
+        auto_approve_commands: bool = False,
+    ) -> None:
+        self.kernel = kernel
+        self.mode = "legacy" if str(mode).strip().lower() == "legacy" else "kv_os"
+        self.actor = actor
+        self.auto_approve_writes = bool(auto_approve_writes)
+        self.auto_approve_commands = bool(auto_approve_commands)
+        self.workspace_root: Path = Path(kernel.workspace_root).resolve()
+
+        # Per-session read-set hashes & 3-hash FileDigests for CAS + behavioral classification
+        self.last_read_hashes: dict[str, str] = {}
+        self.file_digests: dict[str, FileDigest] = {}
+        self.stale_edit_count: int = 0
+        self.bash_refreshed_files: list[str] = []
+        self.command_run_count: int = 0
+        self.mutated_paths_since_last_test: set[str] = set()
+
+    def tool_specs(self, *, include_kv_tools: bool = False) -> list[dict[str, Any]]:
+        """Return canonical tool specs; Legacy hides `kv_*` tools while sharing identical coding tools."""
+        specs: list[dict[str, Any]] = [
+            {
+                "name": "list_files",
+                "description": "List visible workspace files (optionally filtered by subdir or glob pattern).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "subdir": {"type": "string"},
+                        "pattern": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": [],
+                },
+            },
+            {
+                "name": "grep_code",
+                "description": "Regex search across visible workspace files; returns matching file:line snippets.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string"},
+                        "subdir": {"type": "string"},
+                        "max_matches": {"type": "integer"},
+                    },
+                    "required": ["pattern"],
+                },
+            },
+            {
+                "name": "read_file",
+                "description": "Read a workspace file (optionally bounded by 1-based start_line..end_line).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "start_line": {"type": "integer"},
+                        "end_line": {"type": "integer"},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "edit_file",
+                "description": "Replace an exact unique old_text span in a workspace file (atomic CAS + undo).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "old_text": {"type": "string"},
+                        "new_text": {"type": "string"},
+                    },
+                    "required": ["path", "old_text", "new_text"],
+                },
+            },
+            {
+                "name": "write_file",
+                "description": "Create or overwrite a workspace file atomically through Studio guardrails & undo.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+            {
+                "name": "run_command",
+                "description": "Run a workspace shell/test command (thread-capped at 8, auto-rescans mutated files).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "timeout": {"type": "integer"},
+                    },
+                    "required": ["command"],
+                },
+            },
+        ]
+        if include_kv_tools:
+            specs.extend([
+                {
+                    "name": "kv_w0_pin",
+                    "description": "Pin a concise verified fact or constraint into W0 working memory.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"},
+                            "value": {"type": "string"},
+                            "kind": {"type": "string"},
+                        },
+                        "required": ["key", "value"],
+                    },
+                },
+                {
+                    "name": "kv_offload",
+                    "description": "Offload an unused file brick to RAM Warm (0 attention tokens, reloadable).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                    },
+                },
+            ])
+        return specs
+
+    # ------------------------------------------------------------------
+    # Workspace snapshot / rescan helpers (Mythos 5.2 bash-blindness fix)
+    # ------------------------------------------------------------------
+
+    def _is_path_allowed_read(self, rel_posix: str) -> bool:
+        norm = rel_posix.lstrip("./")
+        if not norm or norm.startswith(_DENY_PREFIXES):
+            return False
+        for part in Path(norm).parts:
+            if part in _DENY_NAMES or part.startswith(".env") or part.endswith((".pem", ".key")):
+                return False
+        try:
+            self.kernel.guardrails.check_file_access(norm, op="read", actor=self.actor)
+            return True
+        except Exception:
+            return False
+
+    def _snapshot_stat(self, max_files: int = 2500) -> dict[str, tuple[int, int]]:
+        """Fast `(mtime_ns, size)` sweep across visible workspace files."""
+        snap: dict[str, tuple[int, int]] = {}
+        count = 0
+        for dirpath, dirnames, filenames in os.walk(self.workspace_root):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in _SCAN_SKIP_DIRS and not d.startswith(".kv")
+            )
+            for fname in sorted(filenames):
+                if count >= max_files:
+                    return snap
+                full = Path(dirpath) / fname
+                try:
+                    rel_posix = full.relative_to(self.workspace_root).as_posix()
+                except ValueError:
+                    continue
+                if not self._is_path_allowed_read(rel_posix):
+                    continue
+                try:
+                    st = full.stat()
+                except OSError:
+                    continue
+                snap[rel_posix] = (int(st.st_mtime_ns), int(st.st_size))
+                count += 1
+        return snap
+
+    def _sync_external_mutations(
+        self,
+        before_snap: Mapping[str, tuple[int, int]],
+        after_snap: Mapping[str, tuple[int, int]],
+    ) -> dict[str, Any]:
+        """Reconcile bash-mutated/created/deleted files into StudioKernel + 3-hash classifier."""
+        changed: list[dict[str, Any]] = []
+        created: list[str] = []
+        deleted: list[str] = []
+        notices: list[str] = []
+
+        all_paths = sorted(set(before_snap.keys()) | set(after_snap.keys()))
+        for rel_posix in all_paths:
+            old_st = before_snap.get(rel_posix)
+            new_st = after_snap.get(rel_posix)
+            if old_st == new_st:
+                continue
+
+            if new_st is None:
+                deleted.append(rel_posix)
+                self.file_digests.pop(rel_posix, None)
+                self.mutated_paths_since_last_test.add(rel_posix)
+                with self.kernel._lock:
+                    self.kernel._file_revisions[rel_posix] = self.kernel._file_revisions.get(rel_posix, 1) + 1
+                    self.kernel.bus_revision += 1
+                continue
+
+            full = self.workspace_root / rel_posix
+            try:
+                raw = full.read_bytes()
+            except OSError:
+                continue
+            if _is_binary_bytes(raw):
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            new_hash = _sha256_text(text)
+
+            # Bump StudioKernel revision so human editor CAS never clobbers bash edits!
+            with self.kernel._lock:
+                new_rev = self.kernel._file_revisions.get(rel_posix, 1) + 1
+                self.kernel._file_revisions[rel_posix] = new_rev
+                self.kernel.bus_revision += 1
+
+            prev_digest = self.file_digests.get(rel_posix)
+            new_digest = compute_file_digest(rel_posix, text)
+            self.file_digests[rel_posix] = new_digest
+            self.mutated_paths_since_last_test.add(rel_posix)
+
+            classification = "CREATED" if old_st is None else "BODY_UNKNOWN"
+            should_silent = False
+            changed_syms: list[str] = []
+            if old_st is None:
+                created.append(rel_posix)
+            elif prev_digest is not None:
+                delta = classify_file_change(prev_digest, new_digest)
+                classification = str(delta["classification"])
+                should_silent = bool(delta["should_silent_swap"])
+                changed_syms = list((delta.get("symbol_changes") or {}).keys())
+
+            ast_sig = (
+                extract_changed_ast_signature(text, changed_syms)
+                if rel_posix.endswith(".py") and not should_silent
+                else None
+            )
+
+            # Refresh Studio graph & any already-mounted brick (without inflating slices or mounting unread files)
+            try:
+                ent = self.kernel.graph.ensure_file_entity(rel_posix, content=text)
+                if self.mode == "kv_os":
+                    self.kernel._refresh_mounted_file_brick(
+                        rel_posix,
+                        text,
+                        promote_hot=False,
+                        entity_id=ent["id"],
+                    )
+            except Exception:
+                pass
+
+            changed.append({
+                "path": rel_posix,
+                "rev": new_rev,
+                "hash": new_hash,
+                "classification": classification,
+                "silent_swap": should_silent,
+                "new_signature": ast_sig,
+                "was_read": rel_posix in self.last_read_hashes,
+            })
+            if rel_posix not in self.bash_refreshed_files:
+                self.bash_refreshed_files.append(rel_posix)
+
+            # Emit calm Wave 1-A A3_new_notice_sig declarative notice when an already-read file changes non-cosmetically
+            if rel_posix in self.last_read_hashes and not should_silent:
+                self.last_read_hashes[rel_posix] = new_hash
+                notices.append(
+                    format_declarative_tool_notice(
+                        path=rel_posix,
+                        rev=new_rev,
+                        committer="run_command",
+                        new_signature=ast_sig or f"classification={classification} hash={new_hash}",
+                        blind_mode=False,
+                        preserved_work_note="Your orthogonal work stands. Re-read changed spans if needed.",
+                    )
+                )
+
+        return {
+            "changed": changed,
+            "created": created,
+            "deleted": deleted,
+            "notices": notices,
+        }
+
+    # ------------------------------------------------------------------
+    # Tool Executors
+    # ------------------------------------------------------------------
+
+    def execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
+        tname = str(name or "").strip()
+        a = dict(args or {})
+        try:
+            if tname == "list_files":
+                return self.list_files(
+                    subdir=str(a.get("subdir") or ""),
+                    pattern=str(a.get("pattern") or ""),
+                    limit=int(a.get("limit") or 200),
+                )
+            if tname == "grep_code":
+                return self.grep_code(
+                    pattern=str(a.get("pattern") or ""),
+                    subdir=str(a.get("subdir") or ""),
+                    max_matches=int(a.get("max_matches") or 40),
+                )
+            if tname == "read_file":
+                return self.read_file(
+                    path=str(a.get("path") or ""),
+                    start_line=int(a["start_line"]) if a.get("start_line") is not None else None,
+                    end_line=int(a["end_line"]) if a.get("end_line") is not None else None,
+                )
+            if tname == "edit_file":
+                return self.edit_file(
+                    path=str(a.get("path") or ""),
+                    old_text=str(a.get("old_text") or ""),
+                    new_text=str(a.get("new_text") or ""),
+                )
+            if tname == "write_file":
+                return self.write_file(
+                    path=str(a.get("path") or ""),
+                    content=str(a.get("content") or ""),
+                )
+            if tname == "run_command":
+                return self.run_command(
+                    command=str(a.get("command") or ""),
+                    timeout=int(a.get("timeout") or 30),
+                )
+            if tname == "kv_w0_pin":
+                if self.mode != "kv_os":
+                    return {"ok": False, "tool": tname, "error": "kv_w0_pin is unavailable in Legacy Turn-Based mode."}
+                return self.kv_w0_pin(
+                    key=str(a.get("key") or ""),
+                    value=str(a.get("value") or ""),
+                    kind=str(a.get("kind") or "fact"),
+                )
+            if tname == "kv_offload":
+                if self.mode != "kv_os":
+                    return {"ok": False, "tool": tname, "error": "kv_offload is unavailable in Legacy Turn-Based mode."}
+                return self.kv_offload(path=str(a.get("path") or ""))
+            return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}
+        except Exception as exc:
+            return {"ok": False, "tool": tname, "error": str(exc)}
+
+    def list_files(self, *, subdir: str = "", pattern: str = "", limit: int = 200) -> dict[str, Any]:
+        snap = self._snapshot_stat(max_files=max(1, min(limit * 4, 2500)))
+        sub = subdir.strip().strip("/")
+        matched: list[str] = []
+        for rel in sorted(snap.keys()):
+            if sub and not (rel == sub or rel.startswith(sub + "/")):
+                continue
+            if pattern and not (fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(Path(rel).name, pattern)):
+                continue
+            matched.append(rel)
+            if len(matched) >= max(1, min(limit, 500)):
+                break
+        summary = f"Found {len(matched)} file(s)" + (f" in {sub}" if sub else "")
+        return {
+            "ok": True,
+            "tool": "list_files",
+            "files": matched,
+            "raw_text": "\n".join(matched) if matched else "(no matching files)",
+            "summary": summary,
+            "mutated_paths": [],
+        }
+
+    def grep_code(self, *, pattern: str, subdir: str = "", max_matches: int = 40) -> dict[str, Any]:
+        if not pattern:
+            return {"ok": False, "tool": "grep_code", "error": "pattern is required", "mutated_paths": []}
+        try:
+            rx = re.compile(pattern)
+        except re.error as exc:
+            return {"ok": False, "tool": "grep_code", "error": f"Invalid regex: {exc}", "mutated_paths": []}
+
+        snap = self._snapshot_stat()
+        sub = subdir.strip().strip("/")
+        hits: list[str] = []
+        cap = max(1, min(max_matches, 200))
+        for rel in sorted(snap.keys()):
+            if sub and not (rel == sub or rel.startswith(sub + "/")):
+                continue
+            full = self.workspace_root / rel
+            try:
+                raw = full.read_bytes()
+            except OSError:
+                continue
+            if _is_binary_bytes(raw):
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            for idx, ln in enumerate(text.splitlines(), start=1):
+                if rx.search(ln):
+                    hits.append(f"{rel}:{idx}: {ln.strip()[:220]}")
+                    if len(hits) >= cap:
+                        break
+            if len(hits) >= cap:
+                break
+        raw_out = "\n".join(hits) if hits else f"(0 matches for {pattern!r})"
+        return {
+            "ok": True,
+            "tool": "grep_code",
+            "pattern": pattern,
+            "match_count": len(hits),
+            "raw_text": raw_out,
+            "summary": f"grep {pattern!r}: {len(hits)} match(es)",
+            "mutated_paths": [],
+        }
+
+    def read_file(
+        self,
+        *,
+        path: str,
+        start_line: Optional[int] = None,
+        end_line: Optional[int] = None,
+    ) -> dict[str, Any]:
+        resolved, rel_posix, _mode = self.kernel.guardrails.check_file_access(
+            path,
+            op="read",
+            actor=self.actor,
+        )
+        if not resolved.exists() or not resolved.is_file():
+            return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"File not found: {rel_posix}", "mutated_paths": []}
+        raw = resolved.read_bytes()
+        if _is_binary_bytes(raw):
+            return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"Binary file not readable as text: {rel_posix}", "mutated_paths": []}
+        content = raw.decode("utf-8", errors="replace")
+        chash = _sha256_text(content)
+        self.last_read_hashes[rel_posix] = chash
+        digest = compute_file_digest(rel_posix, content)
+        self.file_digests[rel_posix] = digest
+
+        all_lines = content.splitlines()
+        lo = max(1, int(start_line)) if start_line is not None else 1
+        hi = min(len(all_lines), int(end_line)) if end_line is not None else len(all_lines)
+        window_text = "\n".join(all_lines[lo - 1 : hi]) if all_lines else ""
+        numbered = _number_lines(window_text, start_line=lo) if window_text else ""
+        outline = _build_outline(rel_posix, content, digest)
+        return {
+            "ok": True,
+            "tool": "read_file",
+            "path": rel_posix,
+            "content": content,
+            "window_text": window_text,
+            "raw_text": f"### FILE: {rel_posix} (lines {lo}..{hi} of {len(all_lines)}, hash={chash})\n{numbered}",
+            "outline": outline,
+            "summary": outline,
+            "content_hash": chash,
+            "total_lines": len(all_lines),
+            "start_line": lo,
+            "end_line": hi,
+            "est_tokens": max(1, len(content) // 4),
+            "mutated_paths": [],
+        }
+
+    def _check_write_access(self, path: str) -> tuple[Path, str, str]:
+        """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes`."""
+        # Always run agent-level read check first so denied/hidden paths (.env, .kv_os, .git) stay 100% invisible & blocked!
+        self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
+        write_actor = "human" if self.auto_approve_writes else self.actor
+        return self.kernel.guardrails.check_file_access(
+            path,
+            op="write",
+            actor=write_actor,
+            approval_granted=self.auto_approve_writes,
+        )
+
+    def edit_file(self, *, path: str, old_text: str, new_text: str) -> dict[str, Any]:
+        resolved, rel_posix, _mode = self._check_write_access(path)
+        write_actor = "human" if self.auto_approve_writes else self.actor
+        if not resolved.exists() or not resolved.is_file():
+            return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": f"File not found: {rel_posix}", "mutated_paths": []}
+        if not old_text:
+            return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": "old_text must be non-empty", "mutated_paths": []}
+
+        cur_content = resolved.read_text(encoding="utf-8", errors="replace")
+        cur_hash = _sha256_text(cur_content)
+        count = cur_content.count(old_text)
+        if count == 0:
+            self.stale_edit_count += 1
+            return {
+                "ok": False,
+                "tool": "edit_file",
+                "path": rel_posix,
+                "stale_edit": True,
+                "error": f"old_text not found in {rel_posix} (current hash={cur_hash}); re-read the file first.",
+                "mutated_paths": [],
+            }
+        if count > 1:
+            return {
+                "ok": False,
+                "tool": "edit_file",
+                "path": rel_posix,
+                "error": f"old_text matched {count} times in {rel_posix}; provide more surrounding lines to make it unique.",
+                "mutated_paths": [],
+            }
+
+        prev_digest = self.file_digests.get(rel_posix) or compute_file_digest(rel_posix, cur_content)
+        updated = cur_content.replace(old_text, new_text, 1)
+        expected_hash = cur_hash
+        res = self.kernel.write_file(
+            rel_posix,
+            updated,
+            actor=write_actor,
+            approval_granted=self.auto_approve_writes,
+            auto_mount_hot=(self.mode == "kv_os"),
+            expected_hash=expected_hash,
+        )
+        new_digest = compute_file_digest(rel_posix, updated)
+        delta = classify_file_change(prev_digest, new_digest)
+        changed_syms = list((delta.get("symbol_changes") or {}).keys())
+        ast_sig = (
+            extract_changed_ast_signature(updated, changed_syms)
+            if rel_posix.endswith(".py") and not delta.get("should_silent_swap")
+            else None
+        )
+        self.file_digests[rel_posix] = new_digest
+        self.last_read_hashes[rel_posix] = _sha256_text(updated)
+        self.mutated_paths_since_last_test.add(rel_posix)
+
+        diff_lines = list(
+            difflib.unified_diff(
+                cur_content.splitlines(),
+                updated.splitlines(),
+                fromfile=f"a/{rel_posix}",
+                tofile=f"b/{rel_posix}",
+                lineterm="",
+                n=2,
+            )
+        )
+        diff_txt = "\n".join(diff_lines[:60])
+        summary = (
+            f"Edited {rel_posix} (rev {res.get('revision')}, "
+            f"class={delta['classification']}, silent={delta['should_silent_swap']})"
+        )
+        a3_notice = (
+            format_declarative_tool_notice(
+                path=rel_posix,
+                rev=int(res.get("revision") or 1),
+                committer="edit_file",
+                new_signature=ast_sig,
+                blind_mode=False,
+                preserved_work_note="Your orthogonal work stands.",
+            )
+            if ast_sig
+            else None
+        )
+        return {
+            "ok": True,
+            "tool": "edit_file",
+            "path": rel_posix,
+            "revision": res.get("revision"),
+            "classification": delta["classification"],
+            "should_silent_swap": bool(delta["should_silent_swap"]),
+            "new_signature": ast_sig,
+            "a3_notice": a3_notice,
+            "diff": diff_txt,
+            "raw_text": f"{summary}\n```diff\n{diff_txt}\n```",
+            "summary": summary,
+            "mutated_paths": [rel_posix],
+            "updated_content": updated,
+        }
+
+    def write_file(self, *, path: str, content: str) -> dict[str, Any]:
+        resolved, rel_posix, _mode = self._check_write_access(path)
+        write_actor = "human" if self.auto_approve_writes else self.actor
+        prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+        prev_digest = compute_file_digest(rel_posix, prev_content) if prev_content is not None else None
+        expected_hash = (
+            _sha256_text(prev_content)
+            if prev_content is not None
+            else None
+        )
+        res = self.kernel.write_file(
+            rel_posix,
+            content,
+            actor=write_actor,
+            approval_granted=self.auto_approve_writes,
+            auto_mount_hot=(self.mode == "kv_os"),
+            expected_hash=expected_hash,
+        )
+        new_digest = compute_file_digest(rel_posix, content)
+        classification = "CREATED" if prev_digest is None else classify_file_change(prev_digest, new_digest)["classification"]
+        self.file_digests[rel_posix] = new_digest
+        self.last_read_hashes[rel_posix] = _sha256_text(content)
+        self.mutated_paths_since_last_test.add(rel_posix)
+        summary = f"Wrote {rel_posix} ({len(content.splitlines())} lines, rev {res.get('revision')}, class={classification})"
+        return {
+            "ok": True,
+            "tool": "write_file",
+            "path": rel_posix,
+            "revision": res.get("revision"),
+            "classification": classification,
+            "raw_text": summary,
+            "summary": summary,
+            "mutated_paths": [rel_posix],
+            "updated_content": content,
+        }
+
+    def run_command(self, *, command: str, timeout: int = 30) -> dict[str, Any]:
+        cmd_str = str(command or "").strip()
+        if not cmd_str:
+            return {"ok": False, "tool": "run_command", "error": "command is required", "mutated_paths": []}
+
+        # Respect Studio Layer-1 Guardrails webmcp policy for `term.run_command`
+        if not self.auto_approve_commands:
+            pol = self.kernel.guardrails.check_webmcp_tool("term.run_command", actor=self.actor)
+            if pol == "deny":
+                return {"ok": False, "tool": "run_command", "error": "term.run_command denied by Studio guardrails", "mutated_paths": []}
+            if pol == "confirm":
+                return {
+                    "ok": False,
+                    "tool": "run_command",
+                    "approval_required": True,
+                    "error": "term.run_command requires human approval in Studio guardrails (enable auto_approve_commands or approve in UI).",
+                    "mutated_paths": [],
+                }
+
+        before_snap = self._snapshot_stat()
+        env = _scrubbed_shell_env()
+        t0 = time.perf_counter()
+        timed_out = False
+        exit_code = -1
+        stdout_txt = ""
+        stderr_txt = ""
+        proc: Optional[subprocess.Popen[str]] = None
+        try:
+            proc = subprocess.Popen(
+                ["bash", "-lc", cmd_str],
+                cwd=str(self.workspace_root),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                stdout_txt, stderr_txt = proc.communicate(timeout=max(1, int(timeout)))
+                exit_code = int(proc.returncode or 0)
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                out_p, err_p = proc.communicate(timeout=5)
+                stdout_txt = (exc.stdout or "") + (out_p or "")
+                stderr_txt = (exc.stderr or "") + (err_p or "")
+                exit_code = 124
+        finally:
+            after_snap = self._snapshot_stat()
+            rescan = self._sync_external_mutations(before_snap, after_snap)
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.command_run_count += 1
+        is_test_cmd = bool(re.search(r"\b(pytest|unittest|cargo\s+test|npm\s+test|vitest)\b", cmd_str))
+        if is_test_cmd and exit_code == 0 and not timed_out:
+            self.mutated_paths_since_last_test.clear()
+
+        combined_out = []
+        if stdout_txt:
+            combined_out.append("STDOUT:\n" + format_head_tail(stdout_txt, max_chars=3200))
+        if stderr_txt:
+            combined_out.append("STDERR:\n" + format_head_tail(stderr_txt, max_chars=1600))
+        if rescan["notices"]:
+            combined_out.append("WORKSPACE MUTATION NOTICES:\n" + "\n".join(rescan["notices"]))
+        raw_out = (
+            f"$ {cmd_str}\nexit={exit_code} elapsed={elapsed_ms:.1f}ms"
+            + (" [TIMEOUT KILLED PROCESS GROUP]" if timed_out else "")
+            + ("\n" + "\n\n".join(combined_out) if combined_out else "\n(no output)")
+        )
+        mutated_paths = [c["path"] for c in rescan["changed"]] + list(rescan["deleted"])
+        summary = (
+            f"cmd exit={exit_code} ({elapsed_ms:.0f}ms)"
+            + (f" · {len(mutated_paths)} file(s) mutated" if mutated_paths else "")
+        )
+        return {
+            "ok": exit_code == 0 and not timed_out,
+            "tool": "run_command",
+            "command": cmd_str,
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "elapsed_ms": elapsed_ms,
+            "stdout": format_head_tail(stdout_txt, max_chars=3200),
+            "stderr": format_head_tail(stderr_txt, max_chars=1600),
+            "raw_text": raw_out,
+            "summary": summary,
+            "mutated_paths": mutated_paths,
+            "rescan": rescan,
+        }
+
+    def kv_w0_pin(self, *, key: str, value: str, kind: str = "fact") -> dict[str, Any]:
+        clean_key = str(key or "").strip()
+        clean_val = str(value or "").strip()
+        if not clean_key or not clean_val:
+            return {"ok": False, "tool": "kv_w0_pin", "error": "key and value are required", "mutated_paths": []}
+        sec_map = {
+            "fact": "verified_facts",
+            "decision": "decisions_made",
+            "hypothesis": "active_hypotheses",
+            "open_question": "open_questions",
+        }
+        sec = sec_map.get(str(kind or "fact").strip().lower(), "verified_facts")
+        diff = self.kernel.working_memory.apply_ops(
+            [{"op": "add", "section": sec, "id": clean_key, "text": clean_val}]
+        )
+        snap = diff.get("snapshot") or self.kernel.working_memory.snapshot()
+        return {
+            "ok": True,
+            "tool": "kv_w0_pin",
+            "key": clean_key,
+            "w0_revision": snap.get("revision", 0),
+            "raw_text": f"Pinned W0[{clean_key}] (rev {snap.get('revision', 0)}): {clean_val}",
+            "summary": f"W0[{clean_key}] pinned",
+            "mutated_paths": [],
+        }
+
+    def kv_offload(self, *, path: str) -> dict[str, Any]:
+        rel = str(path or "").strip().lstrip("./")
+        if not rel:
+            return {"ok": False, "tool": "kv_offload", "error": "path is required", "mutated_paths": []}
+        target_bid = None
+        for b in list(self.kernel.active_bricks):
+            if b.get("file") == rel or b.get("id") == rel:
+                target_bid = b["id"]
+                break
+        if not target_bid:
+            return {"ok": False, "tool": "kv_offload", "path": rel, "error": f"No active brick mounted for {rel}", "mutated_paths": []}
+        supports_offload = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
+        self.kernel.evict_brick(target_bid, to_vault=True)
+        action_label = "offloaded to RAM Warm (0 attention tokens)" if supports_offload else "evicted to Vault (fallback adapter: will re-extract on reload)"
+        return {
+            "ok": True,
+            "tool": "kv_offload",
+            "path": rel,
+            "brick_id": target_bid,
+            "supports_offload": supports_offload,
+            "raw_text": f"Brick {rel} {action_label}.",
+            "summary": f"Offloaded {rel}",
+            "mutated_paths": [],
+        }

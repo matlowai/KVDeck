@@ -12,6 +12,11 @@
  */
 
 import { mountArenaPanel } from "./arena_panel.js";
+import { mountCodingABPanel } from "./coding_ab_panel.js";
+import { renderSharedVramChipsHtml } from "/viz_slot_ribbon.js";
+import { mountSigkvConsole } from "/viz_sigkv_console.js";
+import { renderVirtualAddressRuler, renderConservationSparkline } from "/viz_addr_ruler.js";
+import { createSwarmGanttController } from "/viz_swarm_gantt.js";
 
 const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
@@ -80,6 +85,48 @@ const PREVIEW_THEME_PALETTES = {
     accent: "#58a6ff",
     quoteBg: "rgba(56, 189, 248, 0.08)",
     rowStripe: "rgba(255, 255, 255, 0.02)",
+  },
+  "archmage-dark": {
+    bg: "#070b18",
+    surface: "#0e162b",
+    codeBg: "#15213d",
+    inlineCodeBg: "rgba(167, 242, 235, 0.12)",
+    border: "#2a4576",
+    text: "#e6f0fa",
+    heading: "#f2f8ff",
+    dim: "#b8c7e0",
+    muted: "#8ea6cc",
+    accent: "#50a7f2",
+    quoteBg: "rgba(80, 167, 242, 0.12)",
+    rowStripe: "rgba(80, 167, 242, 0.05)",
+  },
+  "hc-dark": {
+    bg: "#000000",
+    surface: "#0b0f17",
+    codeBg: "#141b26",
+    inlineCodeBg: "rgba(255, 255, 255, 0.18)",
+    border: "#94a3b8",
+    text: "#ffffff",
+    heading: "#ffffff",
+    dim: "#f1f5f9",
+    muted: "#dbe5f1",
+    accent: "#7dd3fc",
+    quoteBg: "rgba(125, 211, 252, 0.16)",
+    rowStripe: "rgba(255, 255, 255, 0.07)",
+  },
+  "hc-light": {
+    bg: "#ffffff",
+    surface: "#ffffff",
+    codeBg: "#f1f5f9",
+    inlineCodeBg: "rgba(0, 0, 0, 0.10)",
+    border: "#1e293b",
+    text: "#000000",
+    heading: "#000000",
+    dim: "#0f172a",
+    muted: "#1e293b",
+    accent: "#00449e",
+    quoteBg: "rgba(0, 68, 158, 0.10)",
+    rowStripe: "rgba(0, 0, 0, 0.04)",
   },
 };
 
@@ -308,7 +355,7 @@ export async function mount(sdk, container, ctx) {
             <button id="preview-btn-demo" class="btn btn-xs btn-accent">HTML Demo</button>
           </div>
         </div>
-        <iframe id="preview-iframe" class="preview-frame" sandbox="allow-scripts"></iframe>
+        <iframe id="preview-iframe" class="preview-frame" title="Live sandboxed HTML and Markdown preview" sandbox="allow-scripts"></iframe>
       </div>
 
       <!-- Tab 3: Diff & Ephemeral T3 Tool Output -->
@@ -329,9 +376,11 @@ export async function mount(sdk, container, ctx) {
         </div>
       </div>
 
-      <!-- Tab 4: Docked KV Inspector (3-Bar Memory Hierarchy + Interactive KQL + 64-tok Page Explorer) -->
+      <!-- Tab 4: Docked KV Inspector (SIGKV Console + 3-Bar Memory Hierarchy + Interactive KQL + 4-Zone Ruler + 64-tok Page Explorer) -->
       <div class="ide-panel ${activeTab === "kv_inspector" ? "active" : ""}" data-ide-panel="kv_inspector">
         <div class="ide-scroll-pane">
+          <div id="kv-sigkv-console-host"></div>
+
           <div class="vram-card">
             <div class="section-hdr">
               <span>Memory Hierarchy Telemetry (3-Tier)</span>
@@ -430,6 +479,8 @@ export async function mount(sdk, container, ctx) {
             </div>
           </div>
 
+          <div id="kv-addr-ruler-host"></div>
+
           <div>
             <div class="section-hdr">
               <span>64-Token GPU Page Explorer (Click a Page to Inspect / Excise)</span>
@@ -445,7 +496,7 @@ export async function mount(sdk, container, ctx) {
           <div class="swarm-control-row">
             <label class="selector-group" title="Multi-View KV Swarm Preset">
               <span class="selector-label">Preset</span>
-              <select id="swarm-preset-select" class="select-compact">
+              <select id="swarm-preset-select" class="select-compact" aria-label="Multi-View KV Swarm Preset">
                 <option value="full_plus_trim">Full + Trim (Phase A Winner)</option>
                 <option value="order_permutations">4-Way Reorder</option>
                 <option value="dpo_ab">DPO Scale A/B</option>
@@ -466,6 +517,7 @@ export async function mount(sdk, container, ctx) {
           </div>
         </div>
         <div class="ide-scroll-pane swarm-body">
+          <div id="swarm-gantt-strip" class="swarm-gantt-strip"></div>
           <div id="swarm-grid" class="swarm-grid"></div>
         </div>
       </div>
@@ -473,6 +525,11 @@ export async function mount(sdk, container, ctx) {
       <!-- Tab 6: Live KV-GraphRAG OS Split-Screen Arena & Flight Recorder (Wave U4) -->
       <div class="ide-panel ${activeTab === "arena" ? "active" : ""}" data-ide-panel="arena">
         <div id="ide-arena-host" class="arena-host"></div>
+      </div>
+
+      <!-- Tab 7: Side-by-Side Real Coding A/B Workbench (KVLink-OS vs Pi / Classic KV Chain) -->
+      <div class="ide-panel ${activeTab === "coding_ab" ? "active" : ""}" data-ide-panel="coding_ab">
+        <div id="ide-coding-ab-host" class="arena-host"></div>
       </div>
     </div>
   `;
@@ -486,11 +543,21 @@ export async function mount(sdk, container, ctx) {
   const arenaCtrl = mountArenaPanel(sdk, container.querySelector("#ide-arena-host"), {
     onActivateArenaTab: () => sdk.ui.openTab("arena"),
   });
+  const codingAbCtrl = mountCodingABPanel(sdk, container.querySelector("#ide-coding-ab-host"), {
+    onActivateTab: () => sdk.ui.openTab("coding_ab"),
+  });
+  const swarmGanttCtrl = createSwarmGanttController(container.querySelector("#swarm-gantt-strip"));
+
+  const sigkvCtrl = mountSigkvConsole(sdk, container.querySelector("#kv-sigkv-console-host"), {
+    onAfterHotswap: async () => {
+      await sdk.refreshState();
+    },
+  });
 
   function switchPanel(tabId) {
     activeTab = tabId;
-    document.body.classList.toggle("arena-cinema-mode", tabId === "arena");
-    if (tabId !== "arena") {
+    document.body.classList.toggle("arena-cinema-mode", tabId === "arena" || tabId === "coding_ab");
+    if (tabId !== "arena" && tabId !== "coding_ab") {
       document.body.classList.remove("arena-fullscreen-mode");
     }
     container.querySelectorAll(".ide-panel").forEach((p) => {
@@ -498,13 +565,19 @@ export async function mount(sdk, container, ctx) {
     });
     if (tabId === "preview") refreshPreview();
     if (tabId === "diff_tools") renderDiffAndT3(sdk.getState());
-    if (tabId === "kv_inspector") renderKVInspector(sdk.getState());
+    if (tabId === "kv_inspector") {
+      renderKVInspector(sdk.getState());
+      sigkvCtrl?.refresh();
+    }
     if (tabId === "swarm") {
       renderSwarmPanel(sdk.getState());
       refreshSwarmPlan({ silent: true });
     }
     if (tabId === "arena") {
       arenaCtrl.refresh();
+    }
+    if (tabId === "coding_ab") {
+      codingAbCtrl.refresh();
     }
   }
 
@@ -877,7 +950,15 @@ export async function mount(sdk, container, ctx) {
     });
     host.querySelectorAll("[data-kql-subdoc]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const sliceKey = window.prompt(`Slice/task key inside ${btn.dataset.kqlSubdoc} (e.g. django-17087 or summary):`);
+        const promptFn = typeof window.KVLinkStudioPrompt === "function" ? window.KVLinkStudioPrompt : null;
+        const sliceKey = promptFn
+          ? await promptFn({
+              title: "Mount Sub-Document Slice",
+              label: `Slice/task key inside ${btn.dataset.kqlSubdoc}`,
+              placeholder: "e.g. django-17087 or summary",
+              confirmLabel: "Mount Slice",
+            })
+          : "";
         if (!sliceKey) return;
         await sdk.kv.mountSubdoc({ path: btn.dataset.kqlSubdoc, sliceKey, tier: "T1" });
         await refreshKqlAfterAction();
@@ -1057,6 +1138,8 @@ export async function mount(sdk, container, ctx) {
           <div class="vram-stat"><div class="vram-stat-label">Snapshot Slots</div><div class="vram-stat-val">${escHtml(snapText)} ${provBadge(snapSlots.provenance)}</div></div>
           <div class="vram-stat"><div class="vram-stat-label">Active Requests</div><div class="vram-stat-val">${vm.active_requests ?? "N/A"}</div></div>
         </div>
+        ${renderSharedVramChipsHtml(st)}
+        <div id="kv-conservation-sparkline-host"></div>
       </div>
 
       <!-- Bar 2: Host DDR5 RAM & Helios Cgroup -->
@@ -1106,6 +1189,9 @@ export async function mount(sdk, container, ctx) {
       });
     });
 
+    renderConservationSparkline(vramEl.querySelector("#kv-conservation-sparkline-host"), vm, st);
+    sigkvCtrl?.render(st);
+
     renderKvWaterfallCard();
     if (!kvPerfSnap && !kvPerfLoading) {
       loadKvWaterfallTelemetry();
@@ -1123,6 +1209,26 @@ export async function mount(sdk, container, ctx) {
     if (lastKqlResult || kqlMode === "coverage") {
       renderKqlResults(st);
     }
+
+    renderVirtualAddressRuler(container.querySelector("#kv-addr-ruler-host"), st, {
+      onSelectBrick: (seg) => {
+        const info = st?.brickPageMap?.[seg.id];
+        if (info?.page_spans?.length) {
+          highlightedPages = new Set(info.page_spans.map((s) => s.page_index));
+          const first = info.page_spans[0];
+          selectedPageDetail = {
+            brickId: seg.id,
+            pageIndex: first.page_index,
+            c0: Number(first.char_start),
+            c1: Number(first.char_end),
+            l0: Number(first.line_start),
+            l1: Number(first.line_end),
+            preview: first.preview || "",
+          };
+          renderKVInspector(sdk.getState());
+        }
+      },
+    });
 
     const expEl = container.querySelector("#kv-page-explorer");
     const pageMap = st?.brickPageMap || {};
@@ -1287,6 +1393,7 @@ export async function mount(sdk, container, ctx) {
     }
     swarmRunning = true;
     swarmError = null;
+    swarmGanttCtrl.beginPending(lanes, swarmPreset);
     renderSwarmPanel(sdk.getState());
     try {
       swarmRun = await sdk.swarm.fanout({
@@ -1295,6 +1402,9 @@ export async function mount(sdk, container, ctx) {
         maxTokens: 65536,
         preset: swarmPreset,
       });
+      if (swarmRun?.gantt) {
+        swarmGanttCtrl.hydrate(swarmRun.gantt);
+      }
       await sdk.refreshState();
     } catch (err) {
       swarmError = err.message || String(err);
@@ -1316,6 +1426,9 @@ export async function mount(sdk, container, ctx) {
     }
     if (!swarmRun && st?.lastSwarmRun) {
       swarmRun = st.lastSwarmRun;
+    }
+    if (!swarmRunning) {
+      swarmGanttCtrl.hydrate(st?.lastSwarmGantt || swarmRun?.gantt || null);
     }
 
     const nonT0 = mountedNonT0Bricks(st);
@@ -2449,7 +2562,7 @@ export async function mount(sdk, container, ctx) {
 
   container.querySelector("#kv-btn-refresh-vram").addEventListener("click", async () => {
     await sdk.refreshState();
-    await Promise.all([loadKvWaterfallTelemetry(), loadPinnedLibraries(), loadHeadroomStaged()]);
+    await Promise.all([loadKvWaterfallTelemetry(), loadPinnedLibraries(), loadHeadroomStaged(), sigkvCtrl?.refresh()]);
   });
 
   container.querySelectorAll(".kql-preset-btn").forEach((btn) => {
@@ -2621,6 +2734,9 @@ export async function mount(sdk, container, ctx) {
       loadKvWaterfallTelemetry();
     }
   });
+  const unsubSwarmTick = sdk.onEvent("swarm_lane_tick", (tick) => {
+    swarmGanttCtrl.applyTick(tick);
+  });
   const unsubState = sdk.subscribe((st) => {
     updateEditorHeader(st);
     renderGutter();
@@ -2632,6 +2748,9 @@ export async function mount(sdk, container, ctx) {
     }
   });
 
+  if (sdk.getState()?.lastSwarmGantt) {
+    swarmGanttCtrl.hydrate(sdk.getState().lastSwarmGantt);
+  }
   renderGutter();
   if (ctx?.activeFilePath) {
     openFile(ctx.activeFilePath);
@@ -2641,6 +2760,9 @@ export async function mount(sdk, container, ctx) {
     unmount() {
       document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
       arenaCtrl?.unmount();
+      codingAbCtrl?.unmount();
+      sigkvCtrl?.unmount();
+      swarmGanttCtrl?.destroy();
       closeCtxMenu();
       document.removeEventListener("click", onDocClick);
       unsubTab();
@@ -2648,6 +2770,7 @@ export async function mount(sdk, container, ctx) {
       unsubOpen();
       unsubMemOpen();
       unsubPerf();
+      unsubSwarmTick();
       unsubState();
     },
   };

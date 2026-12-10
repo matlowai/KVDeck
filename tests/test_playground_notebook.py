@@ -19,15 +19,22 @@ LLAMA_FAIL_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "why_nai
 OLMICRO_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_olmicro_nope_zero_rotation.ipynb"
 INKLING_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_inkling2_relpos_local_rings.ipynb"
 QWEN4_KVOS_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_qwen4_qsa_and_kvos_watcher.ipynb"
+BLAST_RADIUS_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_multi_agent_blast_radius.ipynb"
+HOTSWAP_3REGIME_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_live_hotswap_and_3regime_router.ipynb"
+KVOS3_CODING_AB_NB_PATH = Path(__file__).resolve().parents[1] / "examples" / "kvlink_kvos_v3_coding_agent_ab.ipynb"
 
-ALL_SIX_NOTEBOOKS = (
+ALL_NOTEBOOKS = (
     (NB_PATH, 6),
     (REMIX_NB_PATH, 4),
     (LLAMA_FAIL_NB_PATH, 7),
     (OLMICRO_NB_PATH, 6),
     (INKLING_NB_PATH, 6),
     (QWEN4_KVOS_NB_PATH, 6),
+    (BLAST_RADIUS_NB_PATH, 6),
+    (HOTSWAP_3REGIME_NB_PATH, 6),
+    (KVOS3_CODING_AB_NB_PATH, 6),
 )
+ALL_SIX_NOTEBOOKS = ALL_NOTEBOOKS
 
 
 class _TinyTok:
@@ -266,6 +273,35 @@ class TestMidBusYoinkNotebook(unittest.TestCase):
         self.assertEqual(len(ns["remix_results"]), 6)
         self.assertEqual(len(ns["normal_results"]), 6)
         self.assertGreater(sum(r["linked_tok"] for r in ns["remix_results"]), 0)
+
+    def test_execute_three_new_concept_notebooks_on_cpu(self) -> None:
+        """All 3 new KV-OS v3 / Multi-Agent concept notebooks execute end-to-end on pure CPU with zero torch required."""
+        import os
+
+        old_url = os.environ.get("KVLINK_HELIOS_URL")
+        os.environ["KVLINK_HELIOS_URL"] = "http://127.0.0.1:1"
+        try:
+            for nb_file in (BLAST_RADIUS_NB_PATH, HOTSWAP_3REGIME_NB_PATH, KVOS3_CODING_AB_NB_PATH):
+                nb = json.loads(nb_file.read_text(encoding="utf-8"))
+                ns: dict = {}
+                for idx, cell in enumerate(nb["cells"]):
+                    if cell.get("cell_type") != "code":
+                        continue
+                    exec(compile("".join(cell["source"]), f"{nb_file.name}#cell_{idx+1}", "exec"), ns, ns)
+                if nb_file == BLAST_RADIUS_NB_PATH:
+                    self.assertGreater(ns["reduction_x"], 10.0)
+                    self.assertEqual(ns["summary"]["hard_output_floor"], 65536)
+                elif nb_file == HOTSWAP_3REGIME_NB_PATH:
+                    self.assertEqual(ns["act_read"], "A3_new_notice_sig")
+                    self.assertEqual(ns["act_unread"], "SILENT_SWAP")
+                elif nb_file == KVOS3_CODING_AB_NB_PATH:
+                    self.assertFalse(ns["worktrees_created"])
+                    self.assertTrue(ns["r_switch"].cached)
+        finally:
+            if old_url is None:
+                os.environ.pop("KVLINK_HELIOS_URL", None)
+            else:
+                os.environ["KVLINK_HELIOS_URL"] = old_url
 
 
 if __name__ == "__main__":

@@ -1,0 +1,101 @@
+# KVLink Studio Companion Knowledge Base (`studio_help_kb.md`)
+
+> Canonical Primer: `canon:docs_md:v1` · Read-Only `.kvb3` Pin Target (`0 B` SSD wear, `<50 ms` mount contract) · Updated `2026-12-10`
+
+---
+
+## 1. Quick Start & Standing Orders
+
+KVLink Studio is a 3-pane local-first virtual-memory workbench for modular KV-Cache Bricks (`T0–T4`), live mid-bus edits, Layer-1 security guardrails, and dual WebMCP/MCP agent orchestration.
+
+- **Hard `64k` (`65,536`) Thinking Output Floor:** Every thinking/reasoning inference request and live adapter hot-swap enforces `max_tokens >= 65536`. Requests below `65536` are automatically clamped upward so reasoning models never truncate mid-thought.
+- **Localhost Security Boundary:** Studio validates `Host`, rejects non-localhost `Origin`, enforces per-boot `X-Studio-Human-Token` on privileged writes, locks `SHELL_CSP` to `connect-src 'self'` (allowing local `media-src 'self' blob: data:` and `worker-src 'self' blob:`), and isolates external/iframe skins under `sandbox="allow-scripts"`.
+- **Human-Press-Only Weight Installs (`SNAP-R301`):** Hardware Quick-Setup probes local GPUs/RAM and loopback ports (`:8010`, `:18095`, `:8095`, `:8080`, `:11434`, `:1234`) and generates transparent `sha256`-verified install proposals. Studio **never** auto-downloads weights and **never** lets agents or voice trigger model installs.
+
+---
+
+## 2. Keyboard Shortcuts & Accessibility (WCAG 2.2 AA / AAA)
+
+KVLink Studio supports full keyboard navigation, screen readers (Orca, NVDA, JAWS, VoiceOver), and motor/vision accommodations:
+
+- **`Ctrl+K` / `Cmd+K`**: Open Command Palette (actions, themes, skins, lenses, snapshots, files). `Esc` closes and restores focus.
+- **`Alt+D`**: **Describe Current View** — announces a concise canonical summary of active theme, skin, backend status, mounted KV bricks, token budget, and editor state.
+- **`Alt+Shift+S`**: **Toggle Screen-Reader Pass-Through** — immediately mutes browser SpeechSynthesis so Orca/NVDA/JAWS has exclusive speech priority.
+- **`Alt+V`**: **Push-to-Talk Voice Draft** — half-duplex dictation into the editable chat composer (mic OFF by default, never auto-sends, voice is NEVER auth/confirmation/authority).
+- **`Ctrl+S` / `Cmd+S`**: Save active file and trigger live Hot `T2` GPU KV patch.
+- **Arrow Keys / `Home` / `End`**: Navigate Left Rail tabs, Workbench tabs, File Tree (`role="treeitem"`), and Flight Recorder timeline sliders.
+- **Accessibility Settings Drawer (`♿` topbar button)**:
+  - **Themes:** `sage-light`, `evergreen-dark`, `midnight`, `archmage-dark`, `manila`, plus **`hc-dark` (≥7:1 AAA)** and **`hc-light` (≥7:1 AAA)**.
+  - **Colorblind Tier Shapes:** Adds distinct symbols (`T0 ◆ · T1 ■ · T2 ▲ · T3 ● · T4 ◇`) alongside tier colors (WCAG 1.4.1).
+  - **Text Scale & Fonts:** `100%–150%` scale, Atkinson Hyperlegible, OpenDyslexic, `44×44px` large targets, Reduced Motion, `Enter` vs `Ctrl+Enter` send, and 1-click **Accessible Table / Outline View Twin** for Graph Explorer & KV Inspector.
+
+---
+
+## 3. Enabling Native Browser WebMCP (`chrome://flags/#enable-webmcp-testing`)
+
+KVLink Studio mirrors its unified tool table directly onto the browser's native **`document.modelContext ?? navigator.modelContext`** API whenever available in a secure context (`https://` or `http://127.0.0.1` / `localhost`).
+
+### Step-by-Step Chrome / Chromium Setup
+1. Open **`chrome://flags/#enable-webmcp-testing`** in Chrome or Chromium (`v136+` / Chromium Canary / Playwright Chromium 1234+).
+2. Set **WebMCP for testing** (`#enable-webmcp-testing`) to **Enabled**.
+3. Click **Relaunch** to restart the browser.
+4. Open KVLink Studio on loopback **`http://127.0.0.1:8765/`** (loopback qualifies as a `window.isSecureContext === true` origin).
+5. Open the Left Rail **MCP** tab — the **WebMCP Status Pill** will display **`● Native WebMCP Active`** with the exact mirrored tool count.
+
+### Fallback & External MCP Clients
+- When the Chrome flag is off, Studio stays 100% functional via its built-in **Local Bridge Mode** and exposes the identical tool catalog over **Streamable HTTP (`POST /api/studio/mcp`)** and **Stdio (`python3 -m kvlink.studio.mcp_bridge`)**.
+- **Split Authority:** `kvlink-kb-mcp` is read-only by default; workspace mutations require opt-in `kvlink-workspace-mcp`, honor Layer-1 Guardrails, support `if_revision`, `propose`, and `dry_run`, and enforce `Idempotency-Key` deduplication.
+
+---
+
+## 4. Settings & Provenance Reference
+
+| Control | Range / Values | Provenance & Enforcement |
+| :--- | :--- | :--- |
+| `max_tokens` (Thinking Models) | `>= 65536` (`64k` hard floor) | Clamped server-side in `StudioKernel` & `adapters.py` |
+| `dpo_scale` | `0.00 – 0.60` (default `0.35`) | Gate-1 base-KV isolated query adapter (`baked core` or `live`) |
+| `loop_detector_profile` | `auto`, `pooled_multilang`, `python`, `js-ts`, `rust`, `v1` | `5.25 KiB` per-language over-thinking sensor (`<50 µs` swap) |
+| `loop_breaker_mode` | `off`, `monitor`, `nudge` | Human-only `POST /api/studio/loop-breaker` |
+| `kvlink-studio-a11y` | `localStorage` JSON | Pre-paint boot + `MessageChannel` sync to sandboxed iframes |
+| `kvlink-studio-voice` | `localStorage` JSON | Mic OFF by default; zero silent cloud fallback |
+
+---
+
+## 5. The 7 Thought Arcs of KVLink Studio
+
+1. **Virtual-Memory Attention Bus (`T0–T4`):** Treat context as addressable, immutable-or-hot GPU KV pages (`T0` anchor, `T1` cached bricks, `T2` live-editable hot slot, `T3` ephemeral outputs, `T4` paged RAM/NVMe vault).
+2. **Mid-Bus Hot-Swap & Zero-Recompute RoPE Shift:** Editing a file in the middle of the bus re-extracts ONLY the dirty slot (`FRONT 0ms` untouched, `BACK 0ms` RoPE-shifted in place).
+3. **Over-Thinking Detection & Anti-Spiral DPO:** Lightweight `5.25 KiB` loop sensors + Gate-1 DPO scale detect reasoning spirals early while sparing healthy high-confidence derivations.
+4. **SIGKV Mid-Decode Sterile Cockpit:** Inspect live decoding agents, honor `<think>` Sterile Cockpit locks, and inject verified mid-decode patches cleanly without corrupting shared prefix pages.
+5. **Layer-1 Guardrails & Two-View Noninterference:** Denied or spoiler-locked paths never enter agent SQLite indexes, file listings, or graphs (uniform 404 eliminates existence oracles).
+6. **Inclusive Accessibility & Blind-Friendly Voice:** WCAG 2.2 AA/AAA contrast, keyboard-first semantics, `Alt+D` view narration, `Alt+Shift+S` screen-reader pass-through, earcons, and smart `<think>` speech filtering.
+7. **Unified Dual WebMCP + MCP Companion Bridge:** One canonical schema-checked tool table mirrored across native browser `modelContext`, local Studio skins, and split-authority MCP (`kb` read-only + opt-in `workspace`).
+
+---
+
+## 6. 7-Layer Scoped Instruction Stack
+
+When assisting inside KVLink Studio, agents compose context in strict precedence order:
+1. **L1 Global Standing Orders** (`>= 65,536` output floor, zero silent fallbacks, local privacy).
+2. **L2 Kernel Guardrails Floor** (`deny`/`ro`/`confirm_write` rules, uniform 404 noninterference).
+3. **L3 Active Workspace Lens** (ordered entities, horizon rank, graph neighborhoods).
+4. **L4 Active Skin Contract** (`code_ide`, `chronicler`, `graph_explorer`, namespace isolation).
+5. **L5 Mounted Brick Provenance** (`T0` static anchor + `T1`/`T2` content hashes & revisions).
+6. **L6 Companion KB (`canon:docs_md:v1`)** (grounded Studio docs, shortcuts, WebMCP setup).
+7. **L7 Touch-Following Focus Context** (currently focused file, cursor selection, active tab).
+
+## Interactive Studio Tutorials & Post-Tutorial Recovery
+
+- Launch via **🎓 Tutorials** in the top bar, **Start Interactive Tutorial** on the welcome card, or **Ctrl+K → Open Interactive Studio Tutorials**.
+- **5 Hands-On Tracks:** (1) Mid-Bus Swap & Object-File Linking, (2) Multi-Agent Shared Bricks & Blast Radius, (3) Live Mid-Decode Hot-Swap & 3-Regime Router (`SIGKV`), (4) KV-OS Coding Agent vs Legacy A/B & Amend-in-Place, and (5) Accessibility, Local Voice & Companion KB.
+- **Zero-Risk Session Restore:** Starting any tutorial automatically snapshots your active bricks, active thread, skin, right-pane tab, `[KV-OS | Legacy]` mode, and Coding Agent toggle — and NEVER modifies workspace files on disk.
+- **Completion & Exit Hub:** Finishing or exiting (`Esc`) opens a 4-option hub: **Return to Prior State**, **Try Another Tutorial** (preserves your original prior snapshot), **Load a Project**, or **Start Fresh Session**.
+- **Shortcuts:** `Alt+ArrowRight` (next step), `Alt+ArrowLeft` (previous step), `Esc` (pause & open recovery hub).
+
+## KV-OS v3 Coding Agent, `[KV-OS | Legacy]` A/B & Live Hot-Swap Laws
+
+- **Memory Mode Toggle:** Flip `[KV-OS | Legacy]` in the composer bar to compare composable KV bricks + W0 + AST slicing + Semantic Channel 3 against append-only linear history on the same model and hard `64k` (`65,536`) output floor.
+- **⚔ Coding A/B Workbench:** Compare KV-OS (Left) against real `pi --mode rpc` or Legacy Linear (Right) across two project directories (with 1-click Dir A → sandbox Dir B cloning and paired JSON export).
+- **Locked 3-Regime Hot-Swap Router (`route_hotswap_regime`):** Unread/cosmetic → `SILENT_SWAP`; read + shallow (`<1500t`, `<64k`) → `CANCEL_RESTART`; read + deep → declarative `A3_new_notice_sig` with verbatim AST `new_signature=`; final answer open → `DEFER_STERILE_COCKPIT`.
+- **Law #15 & Channel 2 `flag_only`:** Never bake volatile v1 symbols from mutable files into immutable `t0_anchor`; keep `KernelChannel2Board.render_canonical(flag_only=True)` so unverified draft shapes never leak to peers.
+- **Compose Mode Guard:** Unstripped primer-conditioned `[b0, f1]` (`len <= 2`) defaults to `naive_last`; `decay_blend` activates for `>= 3` bricks or reloaded `STRIPPED` bricks.

@@ -21,7 +21,35 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .extensions import GateDecision
 
-_SECRET_PATTERNS = (".env", ".env.*", "*.pem", "*.key", ".npmrc", ".kvstudio", ".kvstudio/*")
+_SECRET_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    ".npmrc",
+    ".kvstudio",
+    ".kvstudio/*",
+    ".kv_os",
+    ".kv_os/*",
+)
+
+_BASH_SCAN_SKIP_DIRS = frozenset({
+    ".git",
+    ".hg",
+    ".svn",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".venv",
+    "venv",
+    ".kv_os",
+    ".kvstudio",
+    "target",
+    "dist",
+    "build",
+})
 
 
 class WorkspaceSecurityError(PermissionError):
@@ -235,17 +263,36 @@ class WorkspaceKVTools:
                 continue
         return safe_paths
 
+    def _snapshot_workspace_hashes(self, max_files: int = 2000) -> dict[str, Optional[str]]:
+        """Hash tracked files plus safe workspace text files so bash edits AND newly created files never go stale."""
+        tracked = set(self._collect_tracked_rel_paths())
+        hashes: dict[str, Optional[str]] = {
+            rel: _hash_file_bytes(self.workspace_root / rel) for rel in tracked
+        }
+        scanned = 0
+        for dirpath, dirnames, filenames in os.walk(self.workspace_root):
+            dirnames[:] = [d for d in dirnames if d not in _BASH_SCAN_SKIP_DIRS and not d.startswith(".kv")]
+            for fname in filenames:
+                if scanned >= max_files:
+                    return hashes
+                full = Path(dirpath) / fname
+                try:
+                    rel_str, safe_path = self.resolve_safe_path(str(full.relative_to(self.workspace_root)))
+                except (ValueError, WorkspaceSecurityError):
+                    continue
+                scanned += 1
+                if rel_str not in hashes:
+                    hashes[rel_str] = _hash_file_bytes(safe_path)
+        return hashes
+
     def bash(self, command: str, *, timeout: int = 30) -> dict[str, Any]:
-        """Run a synchronous workspace shell command, hashing tracked files before/after to auto-refresh KV bricks."""
+        """Run a synchronous workspace shell command, hashing workspace files before/after to auto-refresh KV bricks."""
         if self._on_before_bash is not None:
             veto = _extract_veto(self._on_before_bash(command), "bash", {"command": command})
             if veto is not None:
                 return veto
 
-        tracked = self._collect_tracked_rel_paths()
-        before_hashes: dict[str, Optional[str]] = {
-            rel: _hash_file_bytes(self.workspace_root / rel) for rel in tracked
-        }
+        before_hashes = self._snapshot_workspace_hashes()
 
         env = dict(os.environ)
         for _tk in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -263,11 +310,14 @@ class WorkspaceKVTools:
             timeout=max(1, int(timeout)),
         )
 
+        after_hashes = self._snapshot_workspace_hashes()
+        all_rels = sorted(set(before_hashes.keys()) | set(after_hashes.keys()))
         refreshed_files: list[str] = []
+        created_files: list[str] = []
         deleted_files: list[str] = []
-        for rel, old_sha in before_hashes.items():
-            fpath = self.workspace_root / rel
-            new_sha = _hash_file_bytes(fpath)
+        for rel in all_rels:
+            old_sha = before_hashes.get(rel)
+            new_sha = after_hashes.get(rel)
             if new_sha == old_sha:
                 continue
             if new_sha is None:
@@ -275,6 +325,7 @@ class WorkspaceKVTools:
                 if self._on_file_deleted is not None:
                     self._on_file_deleted(rel)
                 continue
+            fpath = self.workspace_root / rel
             try:
                 raw_bytes = fpath.read_bytes()
             except OSError:
@@ -282,8 +333,13 @@ class WorkspaceKVTools:
             if b"\x00" in raw_bytes[:4096]:
                 continue
             text = raw_bytes.decode("utf-8", errors="replace")
-            self._on_patch_file(rel, text)
-            refreshed_files.append(rel)
+            self._touched_files.add(rel)
+            if old_sha is None:
+                self._on_mount_file(rel, text)
+                created_files.append(rel)
+            else:
+                self._on_patch_file(rel, text)
+                refreshed_files.append(rel)
 
         return {
             "ok": proc.returncode == 0,
@@ -293,5 +349,6 @@ class WorkspaceKVTools:
             "stdout": proc.stdout,
             "stderr": proc.stderr,
             "refreshed_files": refreshed_files,
+            "created_files": created_files,
             "deleted_files": deleted_files,
         }

@@ -22,10 +22,11 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
+    DEFAULT_LOOP_BREAKER_MODE,
     DEFAULT_LOOP_DETECTOR_PROFILE,
     DEFAULT_TBW_24H_CAP_BYTES,
     MIN_THINKING_MAX_TOKENS,
@@ -36,6 +37,7 @@ from kvlink.studio.adapters import (
     extract_loop_telemetry_event,
     helios_loop_breaker_profile,
     validate_dpo_scale,
+    validate_loop_breaker_mode,
     validate_loop_detector_profile,
 )
 
@@ -53,6 +55,7 @@ class LlamaCppAdapter:
         lora_path: str = "",
         dpo_scale: float = DEFAULT_DPO_SCALE,
         loop_detector_profile: str = DEFAULT_LOOP_DETECTOR_PROFILE,
+        loop_breaker_mode: str = DEFAULT_LOOP_BREAKER_MODE,
         wait_governor: Optional[dict[str, Any]] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -61,6 +64,7 @@ class LlamaCppAdapter:
         self.lora_path = lora_path
         self.dpo_scale = validate_dpo_scale(dpo_scale)
         self.loop_detector_profile = validate_loop_detector_profile(loop_detector_profile)
+        self.loop_breaker_mode = validate_loop_breaker_mode(loop_breaker_mode)
         self.wait_governor = dict(wait_governor) if wait_governor else None
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
         self._ssd_offload_enabled = False
@@ -81,6 +85,10 @@ class LlamaCppAdapter:
     def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
         self.loop_detector_profile = validate_loop_detector_profile(profile)
         return {"loop_detector_profile": self.loop_detector_profile}
+
+    def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
+        self.loop_breaker_mode = validate_loop_breaker_mode(mode)
+        return {"loop_breaker_mode": self.loop_breaker_mode}
 
     def set_dpo_scale(self, scale: float) -> dict[str, Any]:
         val = validate_dpo_scale(scale)
@@ -112,6 +120,7 @@ class LlamaCppAdapter:
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
             "supports_kv_bricks_list": True,
             "supports_kv_offload": True,
+            "supports_sigkv": False,
             "ram_warm_supported": True,
             "nvme_cold_supported": self._ssd_offload_enabled,
             "supports_loop_telemetry": True,
@@ -294,6 +303,26 @@ class LlamaCppAdapter:
             "error": data.get("error", f"HTTP {code}"),
         }
 
+    def list_active_slots(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "supported": False,
+            "status": 404,
+            "active": [],
+            "reason": "llama.cpp adapter does not expose Helios SIGKV live decoding slots",
+            "error": None,
+        }
+
+    def hotswap_slot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "supported": False,
+            "status": 404,
+            "results": [],
+            "total_ms": 0.0,
+            "error": "SIGKV mid-decode hot-swap requires live Helios backend",
+        }
+
     def vram_map(self) -> dict[str, Any]:
         eng = self.list_engine_bricks()
         arena = eng.get("arena") or {}
@@ -471,6 +500,9 @@ class LlamaCppAdapter:
             "total_tokens": total_tokens,
             "n_pages": total_pages,
             "total_pages": total_pages,
+            "shared_pages_reused": int(data.get("shared_pages_reused") or 0),
+            "allocated_pages": int(data.get("allocated_pages") or 0),
+            "view_cache_hit": bool(data.get("view_cache_hit", False)),
             "compose_ms": float(data.get("compose_ms", 0.0)),
             "wall_ms": wall_ms,
             "io_mode": str(data.get("io_mode") or "pcie-ram-cached"),
@@ -509,6 +541,7 @@ class LlamaCppAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -516,6 +549,9 @@ class LlamaCppAdapter:
         eff_scale = validate_dpo_scale(self.dpo_scale if dpo_scale is None else dpo_scale)
         eff_prof = validate_loop_detector_profile(
             self.loop_detector_profile if loop_detector_profile is None else loop_detector_profile
+        )
+        eff_mode = validate_loop_breaker_mode(
+            self.loop_breaker_mode if loop_breaker_mode is None else loop_breaker_mode
         )
         wire_prof = helios_loop_breaker_profile(eff_prof)
         payload: dict[str, Any] = {
@@ -530,15 +566,18 @@ class LlamaCppAdapter:
             "lora_path": self.lora_path,
             "lora_scale": eff_scale,
             "dpo_scale": eff_scale,
+            "loop_breaker_mode": eff_mode,
             "loop_breaker_profile": wire_prof,
             "loop_detector_profile": eff_prof,
-            "micro_loop_mode": "monitor_only" if eff_prof != "off" else "off",
+            "micro_loop_mode": "off" if eff_mode == "off" else ("nudge" if eff_mode == "nudge" else "monitor_only"),
             "include_loop_telemetry": True,
         }
         # Wave U6.3: prefer atomic inline modular brick list (`kvlink_brick_ids`) when supplied
         if brick_ids:
-            payload["kvlink_brick_ids"] = [self._resolve_bid(str(bid)) for bid in brick_ids]
-            payload["kvlink_compose_mode"] = str(compose_mode or "decay_blend")
+            resolved_ids = [self._resolve_bid(str(bid)) for bid in brick_ids]
+            eff_compose = str(compose_mode) if compose_mode else ("naive_last" if len(resolved_ids) <= 2 else "decay_blend")
+            payload["kvlink_brick_ids"] = resolved_ids
+            payload["kvlink_compose_mode"] = eff_compose
             payload["kvlink_tail_only"] = bool(tail_only)
         elif checkpoint_id:
             payload["kvlink_checkpoint_id"] = checkpoint_id
@@ -556,6 +595,7 @@ class LlamaCppAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
     ) -> Iterator[dict[str, Any]]:
@@ -567,6 +607,7 @@ class LlamaCppAdapter:
             max_tokens=max_tokens,
             dpo_scale=dpo_scale,
             loop_detector_profile=loop_detector_profile,
+            loop_breaker_mode=loop_breaker_mode,
             brick_ids=brick_ids,
             compose_mode=compose_mode,
         )

@@ -174,6 +174,10 @@ export function createStudioSDK() {
       "undo_event",
       "ttl_evicted",
       "perf_sample",
+      "loop_telemetry",
+      "memory_diff",
+      "sigkv_hotswap",
+      "swarm_lane_tick",
     ];
     for (const evName of watched) {
       evtSource.addEventListener(evName, (ev) => {
@@ -470,8 +474,8 @@ export function createStudioSDK() {
         handlers = {}
       ) => {
         const hdrs = { "Content-Type": "application/json" };
-        if (window.__STUDIO_HUMAN_TOKEN__) {
-          hdrs["X-Studio-Human-Token"] = window.__STUDIO_HUMAN_TOKEN__;
+        if (_humanToken) {
+          hdrs["X-Studio-Human-Token"] = _humanToken;
         }
         const resp = await fetch("/api/studio/arena/turn", {
           method: "POST",
@@ -532,8 +536,8 @@ export function createStudioSDK() {
         handlers = {}
       ) => {
         const hdrs = { "Content-Type": "application/json" };
-        if (window.__STUDIO_HUMAN_TOKEN__) {
-          hdrs["X-Studio-Human-Token"] = window.__STUDIO_HUMAN_TOKEN__;
+        if (_humanToken) {
+          hdrs["X-Studio-Human-Token"] = _humanToken;
         }
         const resp = await fetch("/api/studio/arena/race", {
           method: "POST",
@@ -590,10 +594,184 @@ export function createStudioSDK() {
         if (params.loop_detector_profile !== undefined) {
           body.loop_detector_profile = params.loop_detector_profile;
         }
+        if (params.loop_breaker_mode !== undefined) {
+          body.loop_breaker_mode = params.loop_breaker_mode;
+        }
+        if (params.context_mode !== undefined) {
+          body.context_mode = params.context_mode;
+        }
         return apiFetch("/api/studio/runtime_params", {
           method: "PUT",
           body,
         });
+      },
+      setLoopBreakerMode: (mode) =>
+        apiFetch("/api/studio/loop-breaker", {
+          method: "POST",
+          body: { mode },
+        }),
+    },
+
+    agent: {
+      setContextMode: (contextMode, { threadId = null } = {}) =>
+        apiFetch("/api/studio/context-mode", {
+          method: "POST",
+          body: { context_mode: contextMode, thread_id: threadId },
+        }),
+      amend: (threadId, newRequest, note = "") =>
+        apiFetch("/api/studio/agent/amend", {
+          method: "POST",
+          body: { thread_id: threadId, new_request: newRequest, note },
+        }),
+      run: async (
+        message,
+        handlers = {},
+        {
+          contextMode = null,
+          threadId = null,
+          maxRounds = 24,
+          maxTokens = 65536,
+          autoApproveWrites = false,
+          autoApproveCommands = false,
+        } = {}
+      ) => {
+        const hdrs = { "Content-Type": "application/json" };
+        if (_humanToken) hdrs["X-Studio-Human-Token"] = _humanToken;
+        const resp = await fetch("/api/studio/agent/run", {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({
+            message,
+            context_mode: contextMode,
+            thread_id: threadId,
+            max_rounds: maxRounds,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+            auto_approve_writes: Boolean(autoApproveWrites),
+            auto_approve_commands: Boolean(autoApproveCommands),
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          let errTxt = `HTTP ${resp.status}`;
+          try {
+            const j = await resp.json();
+            if (j?.error) errTxt = j.error;
+          } catch (_) {}
+          throw new Error(errTxt);
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let buf = "";
+        let curEvent = "message";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              try {
+                const payload = JSON.parse(line.slice(5).trim());
+                if (typeof handlers.onEvent === "function") handlers.onEvent(curEvent, payload);
+                if (typeof handlers[curEvent] === "function") handlers[curEvent](payload);
+              } catch (_) {}
+            } else if (!line) {
+              curEvent = "message";
+            }
+          }
+        }
+      },
+    },
+
+    ab: {
+      status: () => apiFetch("/api/studio/ab/status"),
+      configure: (cfg = {}) =>
+        apiFetch("/api/studio/ab/configure", {
+          method: "POST",
+          body: cfg,
+        }),
+      cloneDirB: (label = "pi_sandbox") =>
+        apiFetch("/api/studio/ab/clone-dir-b", {
+          method: "POST",
+          body: { label },
+        }),
+      steer: (lane, message) =>
+        apiFetch("/api/studio/ab/steer", {
+          method: "POST",
+          body: { lane, message },
+        }),
+      saveNote: ({ turnIdx, winner = "", tags = [], whyBetter = "", harnessIdea = "" }) =>
+        apiFetch("/api/studio/ab/note", {
+          method: "POST",
+          body: {
+            turn_idx: Number(turnIdx),
+            winner,
+            tags,
+            why_better: whyBetter,
+            harness_idea: harnessIdea,
+          },
+        }),
+      diff: () => apiFetch("/api/studio/ab/diff"),
+      exportMarkdown: () => apiFetch("/api/studio/ab/export"),
+      run: async (
+        {
+          prompt,
+          target = "both",
+          executionMode = null,
+          maxRounds = 16,
+          maxTokens = 65536,
+        } = {},
+        handlers = {}
+      ) => {
+        const hdrs = { "Content-Type": "application/json" };
+        if (_humanToken) hdrs["X-Studio-Human-Token"] = _humanToken;
+        const resp = await fetch("/api/studio/ab/run", {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({
+            prompt,
+            target,
+            execution_mode: executionMode,
+            max_rounds: maxRounds,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          let errTxt = `HTTP ${resp.status}`;
+          try {
+            const j = await resp.json();
+            if (j?.error) errTxt = j.error;
+          } catch (_) {}
+          throw new Error(errTxt);
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let buf = "";
+        let curEvent = "message";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              try {
+                const payload = JSON.parse(line.slice(5).trim());
+                if (typeof handlers.onEvent === "function") handlers.onEvent(curEvent, payload);
+                if (typeof handlers[curEvent] === "function") handlers[curEvent](payload);
+              } catch (_) {}
+            } else if (!line) {
+              curEvent = "message";
+            }
+          }
+        }
       },
     },
 
@@ -627,6 +805,15 @@ export function createStudioSDK() {
     perf: {
       get: () => apiFetch("/api/studio/perf"),
       clear: () => apiFetch("/api/studio/perf/clear", { method: "POST", body: {} }),
+    },
+
+    sigkv: {
+      active: () => apiFetch("/api/studio/sigkv/active"),
+      hotswap: (payload = {}) =>
+        apiFetch("/api/studio/sigkv/hotswap", {
+          method: "POST",
+          body: payload,
+        }),
     },
 
     lenses: {
@@ -831,6 +1018,7 @@ export function createStudioSDK() {
 
         const iframe = document.createElement("iframe");
         iframe.className = "skin-iframe iframe-skin-frame";
+        iframe.title = `${safeManifest.name || safeManifest.id || "Studio"} sandboxed skin`;
         iframe.setAttribute("sandbox", "allow-scripts");
         iframe.setAttribute("referrerpolicy", "no-referrer");
         iframe.style.width = "100%";
@@ -1001,6 +1189,10 @@ export function createStudioSDK() {
           if (!portTransferred) return;
           postToIframe({ type: "theme_changed", theme: theme || getCurrentTheme() });
         });
+        const unsubA11y = sdk.ui.onLocal("a11y_changed", ({ prefs }) => {
+          if (!portTransferred) return;
+          postToIframe({ type: "a11y_changed", prefs: prefs || {} });
+        });
         const unsubTab = sdk.ui.onLocal("tab_changed", ({ tabId }) => {
           currentTabId = tabId || currentTabId;
           if (!portTransferred) return;
@@ -1014,12 +1206,17 @@ export function createStudioSDK() {
         iframe.addEventListener("load", () => {
           if (unmounted || portTransferred) return;
           portTransferred = true;
+          let initA11y = {};
+          try {
+            initA11y = JSON.parse(localStorage.getItem("kvlink-studio-a11y") || "{}") || {};
+          } catch (_) {}
           try {
             iframe.contentWindow?.postMessage(
               {
                 type: "kvlink:studio:init",
                 manifest: safeManifest,
                 theme: getCurrentTheme(),
+                a11y: initA11y,
                 activeTabId: currentTabId,
                 activeFilePath: opts.activeFilePath || null,
                 state: sanitizeStateForIframe(state),
@@ -1046,6 +1243,7 @@ export function createStudioSDK() {
             pendingWebMCP.clear();
             unsubState();
             unsubTheme();
+            unsubA11y();
             unsubTab();
             unsubOpen();
             sdk.webmcp.clearSkinTools(manifest.id);
@@ -1059,6 +1257,55 @@ export function createStudioSDK() {
           },
         };
       },
+    },
+
+    hardware: {
+      async probe({ probePorts = true } = {}) {
+        return apiFetch(`/api/studio/hardware/probe?ports=${probePorts ? "1" : "0"}`);
+      },
+      async reconfigureAdapter({ adapterType, baseUrl, defaultModel = null, maxTokens = 65536, apiKey = "" }) {
+        const res = await apiFetch("/api/studio/adapter/reconfigure", {
+          method: "POST",
+          body: {
+            adapter_type: adapterType,
+            base_url: baseUrl,
+            default_model: defaultModel,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+            api_key: apiKey,
+          },
+        });
+        await refreshState().catch(() => {});
+        return res;
+      },
+      async installProposal({ tierId = null, repoId = null, filename = null, expectedSha256 = null } = {}) {
+        return apiFetch("/api/studio/hardware/install_proposal", {
+          method: "POST",
+          body: {
+            tier_id: tierId,
+            repo_id: repoId,
+            filename,
+            expected_sha256: expectedSha256,
+          },
+        });
+      },
+    },
+
+    kb: {
+      search: (q, topK = 6) =>
+        apiFetch(`/api/studio/kb/search?q=${encodeURIComponent(String(q || ""))}&top_k=${encodeURIComponent(String(topK || 6))}`),
+      doc: (slug = "") =>
+        apiFetch(slug ? `/api/studio/kb/doc?slug=${encodeURIComponent(slug)}` : "/api/studio/kb/doc"),
+      webmcpGuide: () => apiFetch("/api/studio/kb/webmcp_guide"),
+      instructionStack: () => apiFetch("/api/studio/kb/instruction_stack"),
+      pinBrick: () => apiFetch("/api/studio/kb/pin_brick", { method: "POST", body: {} }),
+    },
+
+    mcp: {
+      rpc: (method, params = {}, { mode = "kb", id = 1 } = {}) =>
+        apiFetch(`/api/studio/mcp?mode=${encodeURIComponent(mode)}`, {
+          method: "POST",
+          body: { jsonrpc: "2.0", id, method, params },
+        }),
     },
   };
 

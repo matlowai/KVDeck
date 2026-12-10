@@ -1,0 +1,70 @@
+WEBVTT
+Kind: captions
+Language: en
+
+NOTE KVLink — Smug Penguin Video #2: Whole-Codebase Mid-Context Swap (Mini-Tetris <-> Mini-Snake)
+
+v2_01_hook_1
+00:00:01.400 --> 00:00:03.331
+Swapping one promo code is neat.
+
+v2_01_hook_2
+00:00:03.331 --> 00:00:07.194
+What if you swap an entire codebase
+in the middle of GPU memory?
+
+v2_02_tetris_1
+00:00:08.444 --> 00:00:11.389
+Here we mounted a review rubric in front,
+
+v2_02_tetris_2
+00:00:11.389 --> 00:00:16.202
+a test harness in back, and a full
+Mini-Tetris engine in Slot Four.
+
+v2_03_bug1
+00:00:16.752 --> 00:00:21.815
+The model catches a real rotation bug in
+Tetris and writes a matching regression
+check.
+
+v2_04a_swap_1
+00:00:23.165 --> 00:00:26.853
+Now replace the entire Slot Four
+file with a completely different,
+
+v2_04a_swap_2
+00:00:26.853 --> 00:00:28.250
+longer Mini-Snake engine.
+
+v2_04b_shift
+00:00:28.700 --> 00:00:33.800
+Only Slot Four updates, while RoPE shifts
+the back test harness cleanly in place.
+
+v2_05_bug2_1
+00:00:34.450 --> 00:00:36.792
+Ask the exact same question again.
+
+v2_05_bug2_2
+00:00:36.792 --> 00:00:41.750
+It catches the tail collision bug in
+Snake with zero Tetris left behind.
+
+v2_06_evict_1
+00:00:43.300 --> 00:00:44.777
+Evict Snake to host RAM,
+
+v2_06_evict_2
+00:00:44.777 --> 00:00:49.146
+and Slot Four reads None while front
+and back rules stay word for word.
+
+v2_07_signoff_1
+00:00:50.596 --> 00:00:53.678
+Whole modules, different
+lengths, random-access VRAM.
+
+v2_07_signoff_2
+00:00:53.678 --> 00:00:55.771
+Go swap a codebase in KVLink Studio.

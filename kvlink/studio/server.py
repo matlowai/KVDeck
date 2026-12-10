@@ -33,6 +33,8 @@ SHELL_CSP = (
     "style-src 'self' 'unsafe-inline'; "
     "connect-src 'self'; "
     "img-src 'self' data: blob:; "
+    "media-src 'self' blob: data:; "
+    "worker-src 'self' blob:; "
     "frame-src 'self' blob:;"
 )
 
@@ -308,7 +310,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/kv/vram_map":
-            self.send_json(200, self.kernel.adapter.vram_map())
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.get_vram_map_snapshot(view=view, include_zones=True))
+            return
+
+        if path == "/api/studio/sigkv/active":
+            view = self._resolve_caller_view(qs)
+            self.send_json(200, self.kernel.get_sigkv_active(view=view))
             return
 
         if path == "/api/studio/kv/pinned_libraries":
@@ -355,6 +363,55 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.get_perf_snapshot(view=view))
             return
 
+        if path == "/api/studio/hardware/probe":
+            probe_ports = (qs.get("ports", ["1"])[0] or "1").lower() not in ("0", "false", "no")
+            try:
+                self.send_json(200, self.kernel.probe_hardware(probe_ports=probe_ports))
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path in ("/llms.txt", "/llms-full.txt"):
+            txt = self.kernel.docs_kb.get_llms_txt(full=(path == "/llms-full.txt")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(txt)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(txt)
+            return
+
+        if path == "/api/studio/kb/search":
+            q = (qs.get("q", [""])[0] or "").strip()
+            top_k = int((qs.get("top_k", ["6"])[0] or "6"))
+            self.send_json(200, self.kernel.docs_kb.search(q, top_k=top_k))
+            return
+
+        if path == "/api/studio/kb/doc":
+            slug = (qs.get("slug", [""])[0] or "").strip()
+            if slug:
+                sec = self.kernel.docs_kb.get_section(slug)
+                if not sec:
+                    self.send_json(404, {"ok": False, "error": f"Section not found: {slug}"})
+                else:
+                    self.send_json(200, {"ok": True, "section": sec})
+            else:
+                self.send_json(200, self.kernel.docs_kb.get_full_markdown())
+            return
+
+        if path == "/api/studio/kb/webmcp_guide":
+            self.send_json(200, self.kernel.docs_kb.get_webmcp_guide())
+            return
+
+        if path == "/api/studio/kb/instruction_stack":
+            view = self._resolve_caller_view(qs)
+            self.send_json(
+                200,
+                self.kernel.docs_kb.build_7layer_instruction_stack(self.kernel.get_state(view=view)),
+            )
+            return
+
         if path == "/api/studio/skins":
             self.send_json(200, {"active": self.kernel.active_skin_id, "skins": self.kernel.discover_skins()})
             return
@@ -365,6 +422,41 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/arena/traces":
             self.send_json(200, {"ok": True, "traces": self.kernel.arena.list_traces()})
+            return
+
+        if path == "/api/studio/ab/status":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, self.kernel.coding_ab.get_status())
+            return
+
+        if path == "/api/studio/ab/diff":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, self.kernel.coding_ab.get_diffs())
+            return
+
+        if path == "/api/studio/ab/export":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            md = self.kernel.coding_ab.export_markdown()
+            sid = self.kernel.coding_ab.get_status().get("session", {}).get("session_id", "ab_session")
+            if (qs.get("format") or [""])[0] == "md":
+                raw = md.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{sid}_lab_notes.md"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_json(200, {"ok": True, "filename": f"{sid}_lab_notes.md", "markdown": md})
             return
 
         if path.startswith("/api/studio/arena/traces/"):
@@ -401,7 +493,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             while True:
                 try:
                     ev_name, payload = q.get(timeout=15.0)
-                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event"):
+                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event", "sigkv_hotswap", "swarm_lane_tick"):
                         continue
                     self._send_sse(ev_name, payload)
                 except queue.Empty:
@@ -582,9 +674,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             try:
                 raw_dpo = body.get("dpo_scale")
                 raw_prof = body.get("loop_detector_profile")
+                raw_mode = body.get("loop_breaker_mode")
+                raw_ctx = body.get("context_mode")
                 res = self.kernel.set_runtime_params(
                     dpo_scale=float(raw_dpo) if raw_dpo is not None else None,
                     loop_detector_profile=str(raw_prof) if raw_prof is not None else None,
+                    loop_breaker_mode=str(raw_mode) if raw_mode is not None else None,
+                    context_mode=str(raw_ctx) if raw_ctx is not None else None,
                 )
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
@@ -899,6 +995,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, res)
             return
 
+        if path == "/api/studio/sigkv/hotswap":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            code, res = self.kernel.sigkv_hotswap(body)
+            self.send_json(code, res)
+            return
+
         if path == "/api/studio/catalog/query":
             try:
                 res = self.kernel.query_catalog(
@@ -1067,8 +1171,89 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, res)
             return
 
+        if path == "/api/studio/loop-breaker":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            raw_mode = body.get("mode") if body.get("mode") is not None else body.get("loop_breaker_mode")
+            if raw_mode is None or not str(raw_mode).strip():
+                self.send_json(400, {
+                    "ok": False,
+                    "error": "'mode' is required (allowed: off, monitor, nudge)",
+                    "code": "INVALID_LOOP_BREAKER_MODE",
+                })
+                return
+            try:
+                res = self.kernel.set_loop_breaker_mode(str(raw_mode))
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_LOOP_BREAKER_MODE"})
+            return
+
         if path == "/api/studio/perf/clear":
             self.send_json(200, self.kernel.clear_perf())
+            return
+
+        if path == "/api/studio/adapter/reconfigure":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.reconfigure_adapter(
+                    adapter_type=str(body.get("adapter_type") or body.get("adapter") or ""),
+                    base_url=str(body.get("base_url") or ""),
+                    default_model=body.get("default_model"),
+                    max_tokens=body.get("max_tokens"),
+                    api_key=body.get("api_key"),
+                    actor=view.principal,
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ADAPTER_CONFIG"})
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            return
+
+        if path == "/api/studio/hardware/install_proposal":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.build_install_proposal(
+                    tier_id=body.get("tier_id"),
+                    repo_id=body.get("repo_id"),
+                    filename=body.get("filename"),
+                    expected_sha256=body.get("expected_sha256"),
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_INSTALL_PROPOSAL"})
+            return
+
+        if path == "/api/studio/kb/pin_brick":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.send_json(200, self.kernel.pin_companion_kb_brick(actor=view.principal))
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mcp":
+            want_mode = (
+                self.headers.get("X-KVLink-MCP-Mode")
+                or (qs.get("mode", ["kb"])[0] if qs.get("mode") else "kb")
+                or "kb"
+            ).strip().lower()
+            allow_ws = want_mode == "workspace" and view.principal == "human"
+            idem_key = self.headers.get("Idempotency-Key") or body.get("idempotency_key")
+            http_code, rpc_resp = self.kernel.mcp_bridge.handle_jsonrpc(
+                body,
+                allow_workspace=allow_ws,
+                idempotency_key=str(idem_key) if idem_key else None,
+            )
+            self.send_json(http_code, rpc_resp)
             return
 
         if path == "/api/studio/skin":
@@ -1294,6 +1479,106 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._handle_streaming_arena_race(body, view=view)
             return
 
+        if path == "/api/studio/context-mode":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            raw_cm = body.get("mode") if body.get("mode") is not None else body.get("context_mode")
+            if raw_cm is None or not str(raw_cm).strip():
+                self.send_json(400, {"ok": False, "error": "'mode' is required (allowed: kv_os, legacy)", "code": "INVALID_CONTEXT_MODE"})
+                return
+            try:
+                res = self.kernel.set_context_mode(str(raw_cm), thread_id=body.get("thread_id"))
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CONTEXT_MODE"})
+            return
+
+        if path == "/api/studio/agent/amend":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.amend_coding_agent(
+                thread_id=body.get("thread_id"),
+                new_request=str(body.get("new_request") or ""),
+                note=str(body.get("note") or ""),
+            )
+            self.send_json(200 if res.get("ok") else (400 if res.get("code") == "EMPTY_AMENDMENT" else 409), res)
+            return
+
+        if path == "/api/studio/agent/run":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self._handle_streaming_coding_agent(body)
+            return
+
+        if path == "/api/studio/ab/configure":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.configure(body)
+                self.send_json(200, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except (ValueError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/clone-dir-b":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.clone_dir_a_to_b(label=str(body.get("label") or "pi_sandbox"))
+                self.send_json(200, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except (ValueError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/steer":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.steer_lane(
+                    lane=str(body.get("lane") or ""),
+                    message=str(body.get("message") or ""),
+                )
+                self.send_json(200 if res.get("ok") else 409, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/note":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.coding_ab.save_turn_note(
+                    turn_idx=int(body.get("turn_idx") or 0),
+                    winner=str(body.get("winner") or ""),
+                    tags=body.get("tags") if isinstance(body.get("tags"), list) else [],
+                    why_better=str(body.get("why_better") or ""),
+                    harness_idea=str(body.get("harness_idea") or ""),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/ab/run":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self._handle_streaming_ab_run(body)
+            return
+
         if path == "/api/studio/chat":
             self._handle_streaming_chat(body, view=view)
             return
@@ -1392,6 +1677,49 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         except Exception as e:
             self._send_sse("error", {"error": str(e)})
             self._send_sse("done", {"ok": False})
+
+    def _handle_streaming_coding_agent(self, body: dict[str, Any]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            for ev_name, payload in self.kernel.run_coding_agent_turn(
+                message=str(body.get("message") or ""),
+                thread_id=body.get("thread_id"),
+                context_mode=body.get("context_mode"),
+                max_rounds=int(body.get("max_rounds") or 24),
+                max_tokens=int(body.get("max_tokens") or 65536),
+                n_ctx=int(body.get("n_ctx") or 196608),
+                auto_approve_writes=bool(body.get("auto_approve_writes", False)),
+                auto_approve_commands=bool(body.get("auto_approve_commands", False)),
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            self._send_sse("error", {"error": str(e)})
+            self._send_sse("done", {"ok": False})
+
+    def _handle_streaming_ab_run(self, body: dict[str, Any]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            for ev_name, payload in self.kernel.coding_ab.run_ab_turn(
+                prompt=str(body.get("prompt") or body.get("message") or ""),
+                target=str(body.get("target") or "both"),
+                execution_mode=body.get("execution_mode"),
+                max_rounds=int(body.get("max_rounds") or 16),
+                max_tokens=int(body.get("max_tokens") or 65536),
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            self._send_sse("error", {"error": str(e)})
+            self._send_sse("ab_done", {"ok": False, "error": str(e)})
 
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
         self.send_response(200)

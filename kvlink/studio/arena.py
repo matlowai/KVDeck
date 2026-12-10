@@ -757,6 +757,10 @@ class ArenaEngine:
                         delta = str(ev.get("delta") or "")
                         sprawl_acc.append(delta)
                         out_q.put(("content", self._record_event("content", {"delta": delta}, lane="sprawl")))
+                    elif et == "entropy":
+                        out_q.put(("entropy", self._record_event("entropy", {"h20": ev.get("h20"), "h_top20": ev.get("h_top20", ev.get("h20"))}, lane="sprawl")))
+                    elif et == "loop_telemetry":
+                        out_q.put(("loop_telemetry", self._record_event("loop_telemetry", {k: v for k, v in ev.items() if k != "type"}, lane="sprawl")))
                     elif et == "done":
                         ans = "".join(sprawl_acc)
                         with self._lock:
@@ -772,6 +776,13 @@ class ArenaEngine:
                             "decode_tps": float(ev.get("decode_tps") or 0.0),
                             "cutoff": bool(ev.get("cutoff", False)),
                             "max_tokens": eff_max_tokens,
+                            "p_loop": ev.get("p_loop"),
+                            "h_top20": ev.get("h_top20"),
+                            "wait_governor_applied": int(ev.get("wait_governor_applied") or 0),
+                            "wait_governor_spared_high_conf": int(ev.get("wait_governor_spared_high_conf") or 0),
+                            "phase1_nov8_hits": int(ev.get("phase1_nov8_hits") or 0),
+                            "phase1_nov8_window": int(ev.get("phase1_nov8_window") or 12),
+                            "kvlink_loop": ev.get("kvlink_loop"),
                         }, lane="sprawl")
                         out_q.put(("done", done_rec))
             except Exception as exc:
@@ -810,10 +821,16 @@ class ArenaEngine:
                             delta = str(payload.get("delta") or "")
                             kvos_acc.append(delta)
                             out_q.put(("content", self._record_event("content", {"delta": delta}, lane="kvos")))
+                        elif ev_name == "entropy":
+                            out_q.put(("entropy", self._record_event("entropy", payload, lane="kvos")))
+                        elif ev_name == "loop_telemetry":
+                            out_q.put(("loop_telemetry", self._record_event("loop_telemetry", payload, lane="kvos")))
                         elif ev_name == "done":
                             raw_kvos_ans = "".join(kvos_acc)
                             clean_ans, kv_commit_obj = parse_kv_commit_block(raw_kvos_ans)
-                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else payload
+                            turn_obj = payload.get("turn") if isinstance(payload.get("turn"), dict) else {}
+                            receipt_obj = turn_obj.get("receipt") if isinstance(turn_obj.get("receipt"), dict) else {}
+                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else (receipt_obj or payload)
                             raw_turn_toks = int(stats.get("prompt_tokens") or 0) + int(stats.get("completion_tokens") or 0)
                             with self._lock:
                                 self.last_kvos_answer = clean_ans
@@ -843,6 +860,14 @@ class ArenaEngine:
                                 "decode_tps": float(stats.get("decode_tps") or 0.0),
                                 "cutoff": bool(stats.get("cutoff", False)),
                                 "max_tokens": eff_max_tokens,
+                                "paged_out": bool(turn_obj.get("paged_out", True)),
+                                "p_loop": stats.get("p_loop"),
+                                "h_top20": stats.get("h_top20"),
+                                "wait_governor_applied": int(stats.get("wait_governor_applied") or 0),
+                                "wait_governor_spared_high_conf": int(stats.get("wait_governor_spared_high_conf") or 0),
+                                "phase1_nov8_hits": int(stats.get("phase1_nov8_hits") or 0),
+                                "phase1_nov8_window": int(stats.get("phase1_nov8_window") or 12),
+                                "kvlink_loop": stats.get("kvlink_loop"),
                             }, lane="kvos")
                             out_q.put(("done", d_ev))
                         elif ev_name == "error":
@@ -1033,6 +1058,10 @@ class ArenaEngine:
                             delta = str(ev.get("delta") or "")
                             ans_acc.append(delta)
                             out_q.put(("content", self._record_event("content", {"turn_index": tidx, "delta": delta}, lane="sprawl")))
+                        elif et == "entropy":
+                            out_q.put(("entropy", self._record_event("entropy", {"turn_index": tidx, "h20": ev.get("h20"), "h_top20": ev.get("h_top20", ev.get("h20"))}, lane="sprawl")))
+                        elif et == "loop_telemetry":
+                            out_q.put(("loop_telemetry", self._record_event("loop_telemetry", {**{k: v for k, v in ev.items() if k != "type"}, "turn_index": tidx}, lane="sprawl")))
                         elif et == "done":
                             ans = "".join(ans_acc)
                             sprawl_msgs.append({"role": "assistant", "content": ans})
@@ -1050,6 +1079,13 @@ class ArenaEngine:
                                 "decode_tps": float(ev.get("decode_tps") or 0.0),
                                 "cutoff": bool(ev.get("cutoff", False)),
                                 "max_tokens": eff_max_tokens,
+                                "p_loop": ev.get("p_loop"),
+                                "h_top20": ev.get("h_top20"),
+                                "wait_governor_applied": int(ev.get("wait_governor_applied") or 0),
+                                "wait_governor_spared_high_conf": int(ev.get("wait_governor_spared_high_conf") or 0),
+                                "phase1_nov8_hits": int(ev.get("phase1_nov8_hits") or 0),
+                                "phase1_nov8_window": int(ev.get("phase1_nov8_window") or 12),
+                                "kvlink_loop": ev.get("kvlink_loop"),
                             }, lane="sprawl")))
                 _record_lane_finish("sprawl")
             except Exception as exc:
@@ -1109,10 +1145,16 @@ class ArenaEngine:
                             delta = str(payload.get("delta") or "")
                             ans_acc.append(delta)
                             out_q.put(("content", self._record_event("content", {"turn_index": tidx, "delta": delta}, lane="kvos")))
+                        elif ev_name == "entropy":
+                            out_q.put(("entropy", self._record_event("entropy", {**payload, "turn_index": tidx}, lane="kvos")))
+                        elif ev_name == "loop_telemetry":
+                            out_q.put(("loop_telemetry", self._record_event("loop_telemetry", {**payload, "turn_index": tidx}, lane="kvos")))
                         elif ev_name == "done":
                             raw_ans = "".join(ans_acc)
                             clean_ans, kv_commit_obj = parse_kv_commit_block(raw_ans)
-                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else payload
+                            turn_obj = payload.get("turn") if isinstance(payload.get("turn"), dict) else {}
+                            receipt_obj = turn_obj.get("receipt") if isinstance(turn_obj.get("receipt"), dict) else {}
+                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else (receipt_obj or payload)
                             raw_turn_toks = int(stats.get("prompt_tokens") or 0) + int(stats.get("completion_tokens") or 0)
                             with self._lock:
                                 self.last_kvos_answer = clean_ans
@@ -1143,6 +1185,14 @@ class ArenaEngine:
                                 "decode_tps": float(stats.get("decode_tps") or 0.0),
                                 "cutoff": bool(stats.get("cutoff", False)),
                                 "max_tokens": eff_max_tokens,
+                                "paged_out": bool(turn_obj.get("paged_out", True)),
+                                "p_loop": stats.get("p_loop"),
+                                "h_top20": stats.get("h_top20"),
+                                "wait_governor_applied": int(stats.get("wait_governor_applied") or 0),
+                                "wait_governor_spared_high_conf": int(stats.get("wait_governor_spared_high_conf") or 0),
+                                "phase1_nov8_hits": int(stats.get("phase1_nov8_hits") or 0),
+                                "phase1_nov8_window": int(stats.get("phase1_nov8_window") or 12),
+                                "kvlink_loop": stats.get("kvlink_loop"),
                             }, lane="kvos")))
                         elif ev_name == "error":
                             out_q.put(("error", self._record_event("error", {**payload, "turn_index": tidx}, lane="kvos")))

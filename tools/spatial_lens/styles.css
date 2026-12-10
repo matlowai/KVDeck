@@ -6,8 +6,8 @@
   --border: rgba(255, 255, 255, 0.085);
   --border-strong: rgba(255, 255, 255, 0.16);
   --text: #e9edf5;
-  --muted: #8b96ad;
-  --dim: #5d677c;
+  --muted: #9aa7bf;
+  --dim: #8290ab;
 
   --amber: #f5a524;
   --amber-soft: rgba(245, 165, 36, 0.16);
@@ -27,6 +27,13 @@
 }
 
 * { box-sizing: border-box; }
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2.5px solid var(--cyan);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
 html, body {
   margin: 0;
   padding: 0;

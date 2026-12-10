@@ -87,6 +87,7 @@ class WorkingMemoryBoard:
         self.max_w0_tokens: Optional[int] = max_w0_tokens
         self.revision: int = 0
         self.updated_at: float = round(time.time(), 3)
+        self._recent_events: list[dict[str, Any]] = []
 
     def _clip_item_text(self, raw: Any) -> str:
         txt = " ".join(str(raw or "").split())
@@ -100,6 +101,7 @@ class WorkingMemoryBoard:
             self._counters = {s: 0 for s in SECTIONS}
             self.revision = 0
             self.updated_at = round(time.time(), 3)
+            self._recent_events = []
             return self.snapshot()
 
     def is_empty(self) -> bool:
@@ -109,10 +111,21 @@ class WorkingMemoryBoard:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             text = self.render_markdown()
+            pinned_items: list[dict[str, Any]] = []
+            for sec in SECTIONS:
+                for it in self._sections[sec]:
+                    pinned_items.append(copy.deepcopy(it))
+            toks = estimate_tokens(text) if pinned_items else 0
+            budget = int(self.max_w0_tokens) if (self.max_w0_tokens is not None and self.max_w0_tokens > 0) else 600
             return {
                 "revision": self.revision,
                 "updated_at": self.updated_at,
-                "tokens": estimate_tokens(text) if text else 0,
+                "tokens": toks,
+                "budget_tokens": budget,
+                "hard_cap_tokens": self.max_w0_tokens,
+                "item_count": len(pinned_items),
+                "pinned_items": pinned_items,
+                "recent_events": copy.deepcopy(self._recent_events[-12:]),
                 "sections": copy.deepcopy(self._sections),
                 "markdown": text,
             }
@@ -238,6 +251,47 @@ class WorkingMemoryBoard:
 
             self.revision += 1
             self.updated_at = round(time.time(), 3)
+            ev_ts = self.updated_at
+            for it in added:
+                self._recent_events.append({
+                    "kind": "promote",
+                    "id": it.get("id"),
+                    "section": it.get("section"),
+                    "text": str(it.get("text") or "")[:120],
+                    "revision": self.revision,
+                    "ts": ev_ts,
+                })
+            for pair in updated:
+                aft = pair.get("after") or {}
+                self._recent_events.append({
+                    "kind": "update",
+                    "id": aft.get("id"),
+                    "section": aft.get("section"),
+                    "text": str(aft.get("text") or "")[:120],
+                    "revision": self.revision,
+                    "ts": ev_ts,
+                })
+            for pair in resolved:
+                to_it = pair.get("to") or {}
+                self._recent_events.append({
+                    "kind": "resolve",
+                    "id": to_it.get("id"),
+                    "section": to_it.get("section"),
+                    "text": str(to_it.get("text") or "")[:120],
+                    "revision": self.revision,
+                    "ts": ev_ts,
+                })
+            for it in removed:
+                self._recent_events.append({
+                    "kind": "evict",
+                    "id": it.get("id"),
+                    "section": it.get("section"),
+                    "text": str(it.get("text") or "")[:120],
+                    "revision": self.revision,
+                    "ts": ev_ts,
+                })
+            if len(self._recent_events) > 24:
+                self._recent_events = self._recent_events[-24:]
             snap = self.snapshot()
 
         return {

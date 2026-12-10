@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Set, Tuple
+
+from .os_core.behavioral_digest import FileDigest, compute_file_digest
 
 
 class TableKind(str, Enum):
@@ -21,34 +24,21 @@ def sha256_short(text: str) -> str:
 
 
 def extract_ast_signature(path: str, source: str) -> str:
-    """Extract public structural AST signature (classes, functions, top-level constants).
+    """Extract canonical 3-hash structural/behavioral digest (Law #18 / BUG-21 fix).
 
-    Used for Salsa-style early cutoff: edits inside function bodies do NOT change
-    the structural digest, so Brick 0 (T0 Schema) stays valid without recompilation.
+    Uses single-pass canonical `compute_file_digest()` (`D_sig` + `D_contract`)
+    so edits to defaults, annotations, return types, constant values, dict keys,
+    comparison operators, exceptions, method signatures, and non-Python files
+    are never missed, while cosmetic formatting/comments still early-cutoff cleanly.
     """
-    if not path.endswith(".py"):
-        lines = [ln.strip() for ln in source.splitlines() if ln.strip().startswith("#")]
-        return "; ".join(lines) or path
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return f"syntax_err:{sha256_short(source)}"
-    items: List[str] = []
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            methods = [
-                n.name for n in node.body
-                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            ]
-            items.append(f"class {node.name}({', '.join(methods)})")
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            args = [a.arg for a in node.args.args]
-            items.append(f"def {node.name}({', '.join(args)})")
-        elif isinstance(node, ast.Assign):
-            for t in node.targets:
-                if isinstance(t, ast.Name) and t.id.isupper():
-                    items.append(f"const {t.id}")
-    return "; ".join(items) or f"module:{path}"
+    fd = compute_file_digest(path, source)
+    if fd.language == "python":
+        syms = [
+            f"{qn}:{sd.d_sig}:{sd.d_contract}"
+            for qn, sd in sorted(fd.symbols.items())
+        ]
+        return f"py:{fd.file_sig}:{fd.file_contract}:" + ";".join(syms)
+    return f"{fd.language}:{fd.file_sig}:{fd.file_contract}"
 
 
 @dataclass
@@ -78,8 +68,13 @@ class Entity:
     content_hash: str = ""
     ast_signature: str = ""
     ast_hash: str = ""
+    file_digest: Optional[FileDigest] = None
+    d_sig: str = ""
+    d_contract: str = ""
+    d_body: str = ""
     compiled_brick_id: Optional[str] = None
     compiled_hash: Optional[str] = None
+    compiled_t0_hash: Optional[str] = None
     compiled_tokens: int = 0
     heat: float = 1.0
     pinned: bool = False
@@ -87,9 +82,24 @@ class Entity:
     stale_reason: str = ""
 
     def __post_init__(self) -> None:
+        self._recompute_digests()
+
+    def _recompute_digests(self) -> None:
         self.content_hash = sha256_short(self.content)
+        fd = compute_file_digest(self.title, self.content)
+        self.file_digest = fd
+        self.d_sig = fd.file_sig
+        self.d_contract = fd.file_contract
+        self.d_body = fd.file_body
         self.ast_signature = extract_ast_signature(self.title, self.content)
         self.ast_hash = sha256_short(self.ast_signature)
+
+    def is_dirty_for_t0(self, current_t0_hash: Optional[str] = None) -> bool:
+        if self.compiled_hash != self.content_hash:
+            return True
+        if current_t0_hash is not None and self.compiled_t0_hash != current_t0_hash:
+            return True
+        return False
 
     @property
     def is_dirty(self) -> bool:
@@ -151,19 +161,18 @@ class WorldKernel:
         ent.title = title
         ent.table = table
         ent.rev = self.rev
-        ent.content_hash = new_hash
-        ent.ast_signature = new_sig
-        ent.ast_hash = new_ast_hash
+        ent._recompute_digests()
         ent.stale_since_rev = None
         ent.stale_reason = ""
         ent.heat = max(ent.heat, heat)
 
-        # Salsa-style early cutoff: body-only edits do NOT dirty Brick 0 (T0 Schema)!
+        # Salsa-style early cutoff: cosmetic/body-only edits with unchanged 3-hash sig+contract
+        # do NOT dirty Brick 0 (T0 Schema), whereas behavioral/contract/signature edits DO!
         if not use_salsa_early_cutoff:
             schema_invalidated = True
             self.schema_dirty = True
         else:
-            schema_invalidated = (old_ast_hash != new_ast_hash) and (
+            schema_invalidated = (old_ast_hash != ent.ast_hash) and (
                 table in (TableKind.T1_REFERENCE, TableKind.T2_LIVE_CODE)
             )
             if schema_invalidated:
@@ -171,21 +180,33 @@ class WorldKernel:
             else:
                 self.early_cutoffs += 1
 
-        # Dirty-propagate to dependent edges & entities when enabled!
+        # Dirty-propagate transitively to dependent edges & entities when enabled!
         if use_stale_flags:
             self._propagate_staleness(entity_id, self.rev)
         return ent, schema_invalidated
 
     def _propagate_staleness(self, changed_id: str, rev: int) -> None:
-        for edge in self.edges:
-            if edge.dst == changed_id and edge.rel in ("tests", "verifies", "depends_on", "tracks", "must_match"):
-                edge.stale_since_rev = rev
-                src_ent = self.entities.get(edge.src)
-                if src_ent and src_ent.id != changed_id:
-                    src_ent.stale_since_rev = rev
-                    src_ent.stale_reason = f"{edge.rel} {changed_id} (mutated @ rev {rev})"
-            elif edge.src == changed_id and edge.rel in ("implements", "must_match"):
-                edge.stale_since_rev = rev
+        visited: Set[str] = {changed_id}
+        queue: deque[str] = deque([changed_id])
+        while queue:
+            cur = queue.popleft()
+            for edge in self.edges:
+                if edge.dst == cur and edge.rel in ("tests", "verifies", "depends_on", "tracks", "must_match"):
+                    edge.stale_since_rev = rev
+                    src_ent = self.entities.get(edge.src)
+                    if src_ent and src_ent.id not in visited:
+                        src_ent.stale_since_rev = rev
+                        src_ent.stale_reason = f"{edge.rel} {cur} (mutated @ rev {rev})"
+                        visited.add(src_ent.id)
+                        queue.append(src_ent.id)
+                elif edge.src == cur and edge.rel in ("implements", "must_match"):
+                    edge.stale_since_rev = rev
+                    dst_ent = self.entities.get(edge.dst)
+                    if dst_ent and dst_ent.id not in visited:
+                        dst_ent.stale_since_rev = rev
+                        dst_ent.stale_reason = f"{cur} {edge.rel} {dst_ent.id} (mutated @ rev {rev})"
+                        visited.add(dst_ent.id)
+                        queue.append(dst_ent.id)
 
     def link(self, src: str, rel: str, dst: str, note: str = "") -> Edge:
         for e in self.edges:

@@ -114,6 +114,11 @@ def validate_skin_dir(skin_dir: Path) -> tuple[bool, list[str], list[str]]:
                 errors.append(f"{entry_name} must export a `mount(sdk, container, ctx)` function")
             if "__STUDIO_HUMAN_TOKEN__" in js_src:
                 errors.append(f"{entry_name} must NEVER reference __STUDIO_HUMAN_TOKEN__")
+            if "window.prompt(" in js_src:
+                errors.append(f"{entry_name} must use accessible modal dialogs instead of blocking window.prompt()")
+            for m_if in re.finditer(r"<iframe\b([^>]*)>", js_src, re.I):
+                if not re.search(r"\btitle\s*=", m_if.group(1), re.I):
+                    errors.append(f"{entry_name} contains <iframe> missing accessible title='...' attribute (WCAG 4.1.2)")
             for m in re.finditer(r'registerTool\s*\(\s*\{[^}]*?name\s*:\s*["\']([^"\']+)["\']', js_src, re.S):
                 tname = m.group(1)
                 tns = tname.split(".", 1)[0] if "." in tname else ""
@@ -130,6 +135,10 @@ def validate_skin_dir(skin_dir: Path) -> tuple[bool, list[str], list[str]]:
                     errors.append(f"node --check failed on {entry_name}: {proc.stderr.strip()}")
         if not styles_css.exists():
             warnings.append(f"Missing {styles_name}")
+        else:
+            css_src = styles_css.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"\boutline\s*:\s*none\b", css_src, re.I) and ":focus-visible" not in css_src:
+                errors.append(f"{styles_name} uses 'outline: none' without :focus-visible recovery (WCAG 2.4.7)")
     else:
         raw_entry = str(manifest.get("iframe_entry") or "").strip()
         if not raw_entry:

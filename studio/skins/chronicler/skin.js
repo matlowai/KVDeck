@@ -763,7 +763,7 @@ export async function mount(sdk, container, ctx) {
                   <button id="scriv-typeset-sync" class="btn btn-xs">↻ Sync</button>
                 </div>
               </div>
-              <iframe id="scriv-typeset-frame" class="scriv-typeset-frame" sandbox="allow-scripts"></iframe>
+              <iframe id="scriv-typeset-frame" class="scriv-typeset-frame" title="Manuscript typeset preview" sandbox="allow-scripts"></iframe>
             </div>
 
             <!-- Inspector Strip (Frontmatter | Margin Comments) -->

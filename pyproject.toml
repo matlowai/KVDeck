@@ -74,11 +74,13 @@ packages = [
   "kvlink.os_core",
   "kvlink.studio",
   "kvlink._studio_assets",
+  "kvlink._docs_assets",
 ]
 
 [tool.setuptools.package-dir]
 kvlink = "kvlink"
 "kvlink._studio_assets" = "studio"
+"kvlink._docs_assets" = "docs"
 
 [tool.setuptools.package-data]
 "kvlink._studio_assets" = [
@@ -88,5 +90,11 @@ kvlink = "kvlink"
   "*.py",
   "*.md",
   "*.ts",
+  "assets/*",
   "skins/*/*",
+]
+"kvlink._docs_assets" = [
+  "studio_help_kb.md",
+  "llms.txt",
+  "llms-full.txt",
 ]

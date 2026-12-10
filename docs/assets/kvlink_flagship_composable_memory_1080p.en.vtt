@@ -1,0 +1,147 @@
+WEBVTT
+Kind: captions
+Language: en
+
+NOTE KVLink — Flagship Composable Memory Demo v4.1
+
+v4_01_hook_1
+00:00:00.450 --> 00:00:03.684
+Prefix caching breaks the
+second a middle file changes,
+
+v4_01_hook_2
+00:00:03.684 --> 00:00:06.389
+or two agents read files
+in a different order.
+
+v4_02_pool_1
+00:00:07.039 --> 00:00:12.325
+Here is a real 317,000 token
+codebase across 24 Python files.
+
+v4_02_pool_2
+00:00:12.325 --> 00:00:15.704
+Compile each file once in 12.6 seconds.
+
+v4_03_fanout_1
+00:00:16.404 --> 00:00:19.824
+Now eight agents mount
+different eight file subsets.
+
+v4_03_fanout_2
+00:00:19.824 --> 00:00:23.704
+Even alphabetically sorted
+prefix caching gets 0.05% reuse.
+
+v4_04_race_a_1
+00:00:24.454 --> 00:00:28.107
+Edit one shared file in the
+middle. On the same engine,
+
+v4_04_race_a_2
+00:00:28.107 --> 00:00:33.154
+standard prefix caching recomputes
+426,000 tokens across the affected lanes.
+
+v4_05_race_b_1
+00:00:33.704 --> 00:00:36.857
+KVLink recompiles that one
+file once in half a second.
+
+v4_05_race_b_2
+00:00:36.857 --> 00:00:39.485
+All eight agents finish
+completely before the
+
+v4_05_race_b_3
+00:00:39.485 --> 00:00:42.404
+four affected baseline
+lanes even start answering.
+
+v4_06_tally_1
+00:00:43.304 --> 00:00:49.044
+That is 26x less recompute, and 21x less
+than a best case sorted prefix bound.
+
+v4_06_tally_2
+00:00:49.044 --> 00:00:52.723
+On warm unchanged prefixes,
+standard caching ties.
+
+v4_07_sympy_1
+00:00:53.823 --> 00:00:58.465
+In a real three issue SymPy coding
+race, KVLink parks finished modules
+
+v4_07_sympy_2
+00:00:58.465 --> 00:01:03.240
+in host RAM instead of lossy summaries,
+cutting active attention by 81%.
+
+v4_08_scars_1
+00:01:04.140 --> 00:01:08.369
+This takes real kernel fixes: seam
+valid token padding, a warm anchor,
+
+v4_08_scars_2
+00:01:08.369 --> 00:01:12.840
+and a compact symbol index so blocks
+compose cleanly across architectures.
+
+v4_09_compare_1
+00:01:13.790 --> 00:01:17.425
+We ran Qwen 2.5 here so
+CacheBlend-style recompute
+
+v4_09_compare_2
+00:01:17.425 --> 00:01:20.551
+and EPIC can run on a pure attention model.
+
+v4_09_compare_3
+00:01:20.551 --> 00:01:24.985
+Even on their home turf, only
+KVLink stays fast and accurate.
+
+v4_10_scale_1
+00:01:26.085 --> 00:01:30.518
+As context grows, partial recompute
+climbs linearly while KVLink stays flat.
+
+v4_10_scale_2
+00:01:30.518 --> 00:01:34.835
+And unlike those methods, KVLink runs
+on modern hybrid models like Qwen 4,
+
+v4_10_scale_3
+00:01:34.835 --> 00:01:37.635
+which powered the eight
+agent race you just saw.
+
+v4_11_storage_1
+00:01:38.785 --> 00:01:45.459
+Compiled blocks are plain files, so cold
+reloads run as fast as your SSD can read:
+
+v4_11_storage_2
+00:01:45.459 --> 00:01:49.610
+0.25 seconds on one Gen 5
+drive, or 0.14 on RAID 0.
+
+v4_12_parity_1
+00:01:50.610 --> 00:01:55.532
+At a 64,000 token output budget,
+KVLink ties full prefill on SWE-bench
+
+v4_12_parity_2
+00:01:55.532 --> 00:02:00.735
+and RepoQA across Qwen 4 and Inkling
+2, plus Gemma 4 and Olmicro controls.
+
+v4_13_close_1
+00:02:01.685 --> 00:02:04.160
+KVLink Studio, six free Colab notebooks,
+
+v4_13_close_2
+00:02:04.160 --> 00:02:08.985
+and the preview technical paper are open
+source. Go treat GPU memory like RAM.

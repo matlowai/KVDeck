@@ -8,8 +8,23 @@
  */
 
 import { createStudioSDK } from "/studio-sdk.js";
+import { createOscilloscopeController } from "/viz_oscilloscope.js";
+import { renderSlotRibbon } from "/viz_slot_ribbon.js";
+import { createW0RailController } from "/viz_w0_memory.js";
+import { updateSigkvTopbarPill } from "/viz_sigkv_console.js";
+import { renderPerfScatterPanel, formatScatterHoverHtml } from "/viz_perf_scatter.js";
+import { initVoiceAndWizard } from "/voice_wizard.js";
+import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
+import { createCodingAgentController } from "/viz_coding_agent.js";
+import { initTutorials } from "/tutorials.js";
 
 const sdk = createStudioSDK();
+let oscilloscopeCtrl = null;
+let w0RailCtrl = null;
+let voiceWizardCtrl = null;
+let webmcpBridgeCtrl = null;
+let codingAgentCtrl = null;
+let tutorialsCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -26,8 +41,15 @@ let perfSummary = null;
 let perfSnapshot = null;
 let perfPopoverOpen = false;
 let perfActiveTab = "kvlink"; // "kvlink" | "indexing" | "decode" | "dma"
+let perfKvChartMode = "bars"; // "bars" | "scatter"
+let perfScatterXAxis = "edit_pos"; // "edit_pos" | "context_size"
 let perfActiveBaselineId = null;
 let perfLoading = false;
+
+// Wave 2: Live SIGKV Active-Streams Topbar Pill State
+let sigkvPollTimer = null;
+let sigkvInFlightPoll = false;
+let lastSigkvInflightCount = -1;
 
 // UX-4: Snapshots Diff, Fork-Tree Inline Rename & Command Palette State
 const openSnapshotDiffs = new Map(); // snapshotId -> diff payload
@@ -737,6 +759,36 @@ function renderPerfPopover() {
   const freeSlots = s.free_request_slots;
   const totalActive = Math.max(infStudio, Number(infEngine || 0));
 
+  const isKvScatter = perfActiveTab === "kvlink" && perfKvChartMode === "scatter";
+  const scatterRes = isKvScatter
+    ? renderPerfScatterPanel({
+        items: kvItems,
+        summary: s,
+        scalingBaseline: snap.scaling_baseline || null,
+        xAxisMode: perfScatterXAxis,
+      })
+    : null;
+
+  const kvChartModeBar =
+    perfActiveTab === "kvlink"
+      ? `
+        <div class="perf-chart-mode-bar">
+          <span class="perf-chart-mode-title">${isKvScatter ? "Off-the-Curve Scaling &amp; Regression" : "Link Throughput &amp; Latency"}</span>
+          <div id="perf-mode-toggle" class="perf-seg-toggle" role="group" aria-label="Link chart view mode">
+            <button class="perf-seg-btn ${perfKvChartMode === "bars" ? "active" : ""}" type="button" data-perf-chart-mode="bars">Bars</button>
+            <button class="perf-seg-btn ${perfKvChartMode === "scatter" ? "active" : ""}" type="button" data-perf-chart-mode="scatter">Scatter</button>
+          </div>
+        </div>
+      `
+      : "";
+
+  const chartReadoutHtml = isKvScatter
+    ? scatterRes.defaultHoverHtml
+    : formatPerfHoverHtml(perfActiveTab, defaultHover);
+  const chartBodyHtml = isKvScatter
+    ? scatterRes.html
+    : buildPerfChartSvg(perfActiveTab, activeItems, s);
+
   pop.innerHTML = `
     <div class="perf-pop-hdr">
       <div class="perf-pop-title">
@@ -754,7 +806,7 @@ function renderPerfPopover() {
       <div class="perf-kpi-card">
         <div class="perf-kpi-label"><span>Context Placed</span><span>⚡</span></div>
         <div class="perf-kpi-val kv">${esc(fmtTokRate(lk?.link_tok_per_sec))}</div>
-        <div class="perf-kpi-sub" title="${lk ? `${fmtMs(lk.compose_ms)} · ${lk.total_tokens} tok · ${lk.n_bricks} bricks${lk.effective_gb_per_s ? ` · ${fmtGbRate(lk.effective_gb_per_s)}` : ""}${lk.io_mode ? ` · ${lk.io_mode}` : ""}` : "No bus mount yet"}">
+        <div class="perf-kpi-sub" title="${esc(lk ? `${fmtMs(lk.compose_ms)} · ${lk.total_tokens} tok · ${lk.n_bricks} bricks${lk.effective_gb_per_s ? ` · ${fmtGbRate(lk.effective_gb_per_s)}` : ""}${lk.io_mode ? ` · ${lk.io_mode}` : ""}` : "No bus mount yet")}">
           ${lk ? `${esc(fmtMs(lk.compose_ms))}${lk.effective_gb_per_s ? ` · ${esc(fmtGbRate(lk.effective_gb_per_s))}` : ` · ${esc(fmtTokens(lk.total_tokens))} tok`}${lk.io_mode ? ` · ${esc(lk.io_mode)}` : ""}` : "No bus mount yet"}
         </div>
       </div>
@@ -762,7 +814,7 @@ function renderPerfPopover() {
       <div class="perf-kpi-card">
         <div class="perf-kpi-label"><span>Indexing (Prefill)</span><span>🧱</span></div>
         <div class="perf-kpi-val idx">${esc(fmtTokRate(li?.tok_per_sec))}</div>
-        <div class="perf-kpi-sub" title="${li ? `${li.label} · ${fmtMs(li.elapsed_ms)}` : "No cold extract yet"}">
+        <div class="perf-kpi-sub" title="${esc(li ? `${li.label} · ${fmtMs(li.elapsed_ms)}` : "No cold extract yet")}">
           ${li ? `${esc(li.label)} · ${esc(fmtMs(li.elapsed_ms))}` : "No prefill yet"}
         </div>
       </div>
@@ -797,8 +849,9 @@ function renderPerfPopover() {
     ${perfActiveTab === "kvlink" ? renderPerfWaterfallPanel(snap) : ""}
 
     <div class="perf-chart-card">
-      <div id="perf-hover-readout" class="perf-hover-card">${formatPerfHoverHtml(perfActiveTab, defaultHover)}</div>
-      ${buildPerfChartSvg(perfActiveTab, activeItems, s)}
+      ${kvChartModeBar}
+      <div id="perf-hover-readout" class="perf-hover-card">${chartReadoutHtml}</div>
+      ${chartBodyHtml}
     </div>
 
     <div class="perf-history-wrap">
@@ -862,6 +915,28 @@ function renderPerfPopover() {
     });
   });
 
+  pop.querySelectorAll("[data-perf-chart-mode]").forEach((mBtn) => {
+    mBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const nextMode = mBtn.dataset.perfChartMode === "scatter" ? "scatter" : "bars";
+      if (perfKvChartMode !== nextMode) {
+        perfKvChartMode = nextMode;
+        renderPerfPopover();
+      }
+    });
+  });
+
+  pop.querySelectorAll("[data-scatter-xaxis]").forEach((xBtn) => {
+    xBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const nextAxis = xBtn.dataset.scatterXaxis === "context_size" ? "context_size" : "edit_pos";
+      if (perfScatterXAxis !== nextAxis) {
+        perfScatterXAxis = nextAxis;
+        renderPerfPopover();
+      }
+    });
+  });
+
   const readoutEl = pop.querySelector("#perf-hover-readout");
   pop.querySelectorAll("[data-perf-idx]").forEach((gEl) => {
     const idx = Number(gEl.dataset.perfIdx);
@@ -872,6 +947,24 @@ function renderPerfPopover() {
       if (readoutEl) readoutEl.innerHTML = formatPerfHoverHtml(perfActiveTab, item);
     });
   });
+
+  if (isKvScatter && scatterRes) {
+    pop.querySelectorAll("[data-scatter-idx]").forEach((gEl) => {
+      const idx = Number(gEl.dataset.scatterIdx);
+      const pt = scatterRes.points[idx];
+      if (!pt) return;
+      gEl.addEventListener("mouseenter", () => {
+        pop.querySelectorAll(".ps-point-hit.hovered").forEach((h) => h.classList.remove("hovered"));
+        gEl.classList.add("hovered");
+        if (readoutEl) {
+          readoutEl.innerHTML = formatScatterHoverHtml(pt.item, {
+            regression: pt.regression,
+            expectedStdMs: pt.expectedStdMs,
+          });
+        }
+      });
+    });
+  }
 }
 
 async function loadPerfSnapshot() {
@@ -904,12 +997,29 @@ function handlePerfSampleEvent(d) {
       recent: [],
       baselines: perfSnapshot?.baselines || [],
       kvb3_contract: perfSnapshot?.kvb3_contract || null,
+      scaling_baseline: d.summary
+        ? {
+            prefill_tok_per_sec: d.summary.prefill_tok_per_sec,
+            standard_prefill_slope_ms_per_tok: d.summary.standard_prefill_slope_ms_per_tok,
+            baseline_source: d.summary.baseline_source,
+          }
+        : null,
     };
     if (perfPopoverOpen) renderPerfPopover();
     return;
   }
   if (perfSnapshot) {
-    if (d.summary) perfSnapshot.summary = d.summary;
+    if (d.summary) {
+      perfSnapshot.summary = d.summary;
+      if (d.summary.standard_prefill_slope_ms_per_tok !== undefined) {
+        perfSnapshot.scaling_baseline = {
+          ...(perfSnapshot.scaling_baseline || {}),
+          prefill_tok_per_sec: d.summary.prefill_tok_per_sec,
+          standard_prefill_slope_ms_per_tok: d.summary.standard_prefill_slope_ms_per_tok,
+          baseline_source: d.summary.baseline_source,
+        };
+      }
+    }
     if (d.sample && d.category && perfSnapshot.series?.[d.category]) {
       const arr = perfSnapshot.series[d.category];
       arr.push(d.sample);
@@ -921,9 +1031,14 @@ function handlePerfSampleEvent(d) {
 }
 
 function updateLoopPill(loop) {
+  if (!loop) return;
+  if (oscilloscopeCtrl) {
+    oscilloscopeCtrl.pushLiveSample(loop);
+    return;
+  }
   const lp = $("#loop-pill");
   if (!lp) return;
-  if (!loop || (loop.p_loop === undefined && loop.p_loop === null && !loop.triggered)) {
+  if (loop.p_loop === undefined && loop.p_loop === null && !loop.triggered) {
     return;
   }
   lp.classList.remove("hidden");
@@ -931,8 +1046,7 @@ function updateLoopPill(loop) {
   const triggered = Boolean(loop.triggered || loop.nudge_close_think);
   const profTag = loop.profile ? ` · ${loop.profile}` : "";
   lp.textContent = triggered ? `⚠ p_loop ${pVal}${profTag} · nudge_close_think` : `p_loop ${pVal}${profTag}`;
-  lp.className = `pill ${triggered ? "pill-loop-alert" : "pill-loop-ok"}`;
-  lp.title = `Over-Thinking Sensor (5.25 KiB) · profile=${loop.profile || "default"} · peak=${loop.peak_p_loop ?? pVal} · hits=${loop.consec_hits ?? 0} · mode=${loop.mode || "monitor"}`;
+  lp.className = `pill loop-pill-btn ${triggered ? "pill-loop-alert" : "pill-loop-ok"}`;
 }
 
 function showBreadcrumb(text, undoEventId = null) {
@@ -1080,11 +1194,11 @@ function renderFilesList() {
         ? `<span class="badge ${d.hasHot ? "badge-T2" : "badge-T1"}" title="${d.mountedCount} mounted KV brick(s)">${d.mountedCount} KV</span>`
         : "";
       rows.push(`
-        <div class="tree-folder-row" role="treeitem" aria-expanded="${isOpen ? "true" : "false"}" data-dir="${esc(d.path)}" style="padding-left:${padLeft}px;">
+        <div class="tree-folder-row" role="treeitem" tabindex="0" aria-expanded="${isOpen ? "true" : "false"}" data-dir="${esc(d.path)}" style="padding-left:${padLeft}px;">
           ${renderIndentGuides(depth)}
           <div class="file-row-main">
-            <span class="tree-chevron">${isOpen ? "▾" : "▸"}</span>
-            <span class="tree-folder-icon">${isOpen ? "📂" : "📁"}</span>
+            <span class="tree-chevron" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
+            <span class="tree-folder-icon" aria-hidden="true">${isOpen ? "📂" : "📁"}</span>
             <span class="tree-folder-name" title="${esc(d.path)}">${esc(d.name)}</span>
           </div>
           <span class="tree-folder-meta">
@@ -1106,10 +1220,10 @@ function renderFilesList() {
       const padLeft = 18 + depth * 14;
       const isActive = activeFilePath === f.path;
       rows.push(`
-        <div class="file-row ${isActive ? "active" : ""}" role="treeitem" data-path="${esc(f.path)}" style="padding-left:${padLeft}px;">
+        <div class="file-row ${isActive ? "active" : ""}" role="treeitem" tabindex="0" aria-selected="${isActive ? "true" : "false"}" data-path="${esc(f.path)}" style="padding-left:${padLeft}px;">
           ${renderIndentGuides(depth)}
           <div class="file-row-main">
-            <span class="tier-dot ${esc(tier)}" title="${tier ? `Mounted ${tier}` : "Not mounted"}"></span>
+            <span class="tier-dot ${esc(tier)}" aria-hidden="true" title="${tier ? `Mounted ${tier}` : "Not mounted"}"></span>
             <span class="file-path" title="${esc(f.path)}">${esc(entry.name)}</span>
           </div>
           <span style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
@@ -1117,7 +1231,7 @@ function renderFilesList() {
             ${
               b
                 ? `<span class="badge badge-${esc(tier)}">${esc(tier)}</span>`
-                : `<button class="btn btn-xs file-mount-btn" data-mount="${esc(f.path)}" title="Mount to GPU KV">+</button>`
+                : `<button type="button" class="btn btn-xs file-mount-btn" data-mount="${esc(f.path)}" aria-label="Mount ${esc(f.path)} to GPU KV" title="Mount to GPU KV">+</button>`
             }
           </span>
         </div>
@@ -1128,19 +1242,54 @@ function renderFilesList() {
   renderNode(tree, 0);
   host.innerHTML = rows.join("");
 
+  const toggleDir = (dir) => {
+    if (expandedDirs.has(dir)) expandedDirs.delete(dir);
+    else expandedDirs.add(dir);
+    renderFilesList();
+    const refocus = host.querySelector(`.tree-folder-row[data-dir="${CSS.escape(dir)}"]`);
+    if (refocus) refocus.focus();
+  };
+
   host.querySelectorAll(".tree-folder-row").forEach((row) => {
-    row.addEventListener("click", () => {
-      const dir = row.dataset.dir;
-      if (expandedDirs.has(dir)) {
-        expandedDirs.delete(dir);
-      } else {
-        expandedDirs.add(dir);
+    row.addEventListener("click", () => toggleDir(row.dataset.dir));
+    row.addEventListener("keydown", (ev) => {
+      const items = Array.from(host.querySelectorAll('[role="treeitem"]'));
+      const idx = items.indexOf(row);
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggleDir(row.dataset.dir);
+      } else if (ev.key === "ArrowRight" && !expandedDirs.has(row.dataset.dir)) {
+        ev.preventDefault();
+        toggleDir(row.dataset.dir);
+      } else if (ev.key === "ArrowLeft" && expandedDirs.has(row.dataset.dir)) {
+        ev.preventDefault();
+        toggleDir(row.dataset.dir);
+      } else if (ev.key === "ArrowDown" && idx >= 0 && idx + 1 < items.length) {
+        ev.preventDefault();
+        items[idx + 1].focus();
+      } else if (ev.key === "ArrowUp" && idx > 0) {
+        ev.preventDefault();
+        items[idx - 1].focus();
       }
-      renderFilesList();
     });
   });
 
   host.querySelectorAll(".file-row").forEach((row) => {
+    row.addEventListener("keydown", (ev) => {
+      if (ev.target.closest(".file-mount-btn")) return;
+      const items = Array.from(host.querySelectorAll('[role="treeitem"]'));
+      const idx = items.indexOf(row);
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        row.click();
+      } else if (ev.key === "ArrowDown" && idx >= 0 && idx + 1 < items.length) {
+        ev.preventDefault();
+        items[idx + 1].focus();
+      } else if (ev.key === "ArrowUp" && idx > 0) {
+        ev.preventDefault();
+        items[idx - 1].focus();
+      }
+    });
     row.addEventListener("click", (ev) => {
       if (ev.target.closest(".file-mount-btn")) return;
       const p = row.dataset.path;
@@ -1276,6 +1425,10 @@ function renderLensesAndBricks(st) {
       await sdk.refreshState();
     });
   });
+
+  if (w0RailCtrl) {
+    w0RailCtrl.render(st.workingMemory);
+  }
 
   // T4 Vault
   const vault = st.vaultBricks || [];
@@ -1495,7 +1648,13 @@ function renderSnapshots(st) {
 async function saveNamedSnapshot() {
   const st = sdk.getState();
   const defaultName = `Snapshot #${(st?.snapshots?.length || 0) + 1}`;
-  const rawName = window.prompt("Save Context Snapshot name:", defaultName);
+  const rawName = await openPromptDialog({
+    title: "Save Context Snapshot",
+    label: "Snapshot name",
+    defaultValue: defaultName,
+    placeholder: defaultName,
+    confirmLabel: "Save Snapshot",
+  });
   if (rawName === null) return;
   const name = rawName.trim() || defaultName;
   try {
@@ -1732,18 +1891,20 @@ function renderToolsList(st) {
 // ---------------------------------------------------------------------------
 
 function renderContextRibbon(st) {
-  const bricks = st.activeBricks || [];
-  const hasT0 = bricks.some((b) => b.tier === "T0");
-  const hot = bricks.find((b) => b.tier === "T2");
-  const lm = st.lastMount || {};
-  const parts = [];
-  if (hasT0) parts.push("🗺 Anchor");
-  parts.push(`${bricks.length} Brick${bricks.length === 1 ? "" : "s"}`);
-  if (hot) parts.push(`🔥 ${hot.title}`);
-  $("#ribbon-text").textContent = parts.join(" · ");
-  const activeTokSum = bricks.reduce((acc, b) => acc + (Number(b.tokens) || 0), 0);
-  const displayToks = Number(lm.total_tokens) > 0 ? Number(lm.total_tokens) : activeTokSum;
-  $("#ribbon-metrics").textContent = `${fmtTokens(displayToks)} / 196k · ${Number(lm.compose_ms || 0).toFixed(1)}ms`;
+  const ribbonEl = $("#context-ribbon");
+  if (!ribbonEl) return;
+  renderSlotRibbon(ribbonEl, st, {
+    onSelectSlot({ file }) {
+      if (file) {
+        activeFilePath = file;
+        expandAncestors(file);
+        renderFilesList();
+        sdk.ui.emitLocal("open_file", { path: file, switchToIde: true });
+      } else {
+        sdk.ui.openTab("kv_inspector");
+      }
+    },
+  });
 }
 
 function renderApprovalsChrome(st) {
@@ -1918,8 +2079,18 @@ async function sendChatMessage() {
   const metaEl = turnEl.querySelector(".stream-meta");
   let startedContent = false;
   let contentAcc = "";
+  let lastThinkTokens = 0;
 
   try {
+    if (codingAgentCtrl && codingAgentCtrl.isCodingAgentEnabled() && !msg.startsWith("/")) {
+      await codingAgentCtrl.runTurn(msg, {
+        userBubbleEl: turnEl.querySelector(".msg-user"),
+        contentEl,
+        metaEl,
+        thinkEl: thinkDetails,
+      });
+      return;
+    }
     await sdk.chat.send(
       msg,
       {
@@ -1950,11 +2121,13 @@ async function sendChatMessage() {
         },
         mount(d) {
           metaEl.textContent = `Mounted ${fmtTokens(d.total_tokens)}t (${d.total_pages}p) in ${Number(d.compose_ms || 0).toFixed(1)}ms`;
+          if (voiceWizardCtrl) voiceWizardCtrl.playEarcon("mount_ok");
         },
         think(d) {
           thinkDetails.classList.remove("hidden");
           thinkBody.textContent += d.delta || "";
-          thinkCount.textContent = String(d.tokens || 0);
+          lastThinkTokens = Number(d.tokens || 0);
+          thinkCount.textContent = String(lastThinkTokens);
           host.scrollTop = host.scrollHeight;
         },
         content(d) {
@@ -1967,7 +2140,11 @@ async function sendChatMessage() {
           host.scrollTop = host.scrollHeight;
         },
         entropy(d) {
-          $("#entropy-pill").textContent = `H20 ${d.h20}`;
+          const hVal = d.h_top20 ?? d.h20;
+          $("#entropy-pill").textContent = `H20 ${hVal}`;
+          if (oscilloscopeCtrl && hVal !== undefined && hVal !== null) {
+            oscilloscopeCtrl.pushLiveSample({ h_top20: hVal });
+          }
         },
         loop_telemetry(d) {
           updateLoopPill(d);
@@ -1977,6 +2154,7 @@ async function sendChatMessage() {
         },
         error(d) {
           contentEl.textContent = `Error: ${d.error}`;
+          if (voiceWizardCtrl) voiceWizardCtrl.playEarcon("error");
         },
         done(d) {
           if (d.inline_only) {
@@ -1990,6 +2168,9 @@ async function sendChatMessage() {
           } else if (contentAcc.trim()) {
             contentEl.classList.add("assistant-md");
             contentEl.innerHTML = renderChatMarkdown(contentAcc);
+            if (voiceWizardCtrl) {
+              voiceWizardCtrl.onAssistantDone({ content: contentAcc, thinkTokens: lastThinkTokens });
+            }
           }
           const r = d.turn?.receipt;
           if (r) {
@@ -2038,20 +2219,36 @@ async function mountSkin(skinManifest) {
   tabbarEl.innerHTML = tabs
     .map(
       (t, idx) =>
-        `<button class="wb-tab ${idx === 0 ? "active" : ""}" data-wb-tab="${esc(t.id)}">${esc(t.icon || "")} ${esc(t.label)}</button>`
+        `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" tabindex="${idx === 0 ? "0" : "-1"}" class="wb-tab ${idx === 0 ? "active" : ""}" data-wb-tab="${esc(t.id)}">${esc(t.icon || "")} ${esc(t.label)}</button>`
     )
     .join("");
 
-  const selectTab = (tabId) => {
+  const selectTab = (tabId, { focus = false } = {}) => {
     activeTabId = tabId;
     tabbarEl.querySelectorAll(".wb-tab").forEach((el) => {
-      el.classList.toggle("active", el.dataset.wbTab === tabId);
+      const isAct = el.dataset.wbTab === tabId;
+      el.classList.toggle("active", isAct);
+      el.setAttribute("aria-selected", isAct ? "true" : "false");
+      el.setAttribute("tabindex", isAct ? "0" : "-1");
+      if (isAct && focus) el.focus();
     });
     sdk.ui.emitLocal("tab_changed", { tabId });
   };
 
-  tabbarEl.querySelectorAll(".wb-tab").forEach((el) => {
+  const tabButtons = Array.from(tabbarEl.querySelectorAll(".wb-tab"));
+  tabButtons.forEach((el, idx) => {
     el.addEventListener("click", () => selectTab(el.dataset.wbTab));
+    el.addEventListener("keydown", (ev) => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabButtons.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabButtons.length - 1;
+      if (nextIdx >= 0 && tabButtons[nextIdx]) {
+        ev.preventDefault();
+        selectTab(tabButtons[nextIdx].dataset.wbTab, { focus: true });
+      }
+    });
   });
 
   unsubSkinOpenTab = sdk.ui.onLocal("open_tab", ({ tabId }) => {
@@ -2093,6 +2290,9 @@ function renderShell(st) {
   } else {
     bp.className = "pill pill-status offline";
     bp.textContent = `○ ${st.adapter?.adapter || "backend"} offline`;
+  }
+  if (voiceWizardCtrl) {
+    voiceWizardCtrl.renderOfflineBanner(st);
   }
 
   const rp = st.runtimeParams || {};
@@ -2166,9 +2366,23 @@ function renderShell(st) {
   renderContextRibbon(st);
   renderApprovalsChrome(st);
   renderChatHistory(st);
+  if (codingAgentCtrl) {
+    codingAgentCtrl.hydrateFromState(st);
+  }
+  if (oscilloscopeCtrl) {
+    oscilloscopeCtrl.syncFromServerState(st);
+  }
   if (st.perfSummary) {
     perfSummary = st.perfSummary;
     renderPerfPill(perfSummary);
+    const curInf = Math.max(
+      Number(perfSummary.inflight_studio || 0),
+      Number(perfSummary.inflight_engine || 0)
+    );
+    if (curInf !== lastSigkvInflightCount) {
+      lastSigkvInflightCount = curInf;
+      refreshSigkvPill().catch(() => {});
+    }
     if (perfPopoverOpen && perfSnapshot) {
       perfSnapshot.summary = st.perfSummary;
       renderPerfPopover();
@@ -2176,13 +2390,61 @@ function renderShell(st) {
   }
 }
 
+async function refreshSigkvPill() {
+  if (sigkvInFlightPoll) return null;
+  sigkvInFlightPoll = true;
+  if (sigkvPollTimer) {
+    clearTimeout(sigkvPollTimer);
+    sigkvPollTimer = null;
+  }
+  let payload = null;
+  try {
+    payload = await sdk.sigkv.active();
+    updateSigkvTopbarPill($("#sigkv-active-pill"), payload);
+    sdk.ui.emitLocal("sigkv_data", payload);
+  } catch {
+    updateSigkvTopbarPill($("#sigkv-active-pill"), { supported: false, active: [] });
+  } finally {
+    sigkvInFlightPoll = false;
+    const hasActive = Boolean(payload?.supported && Array.isArray(payload.active) && payload.active.length > 0);
+    const delayMs = hasActive ? 4000 : 15000;
+    sigkvPollTimer = setTimeout(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        sigkvPollTimer = setTimeout(() => refreshSigkvPill().catch(() => {}), 15000);
+        return;
+      }
+      refreshSigkvPill().catch(() => {});
+    }, delayMs);
+  }
+  return payload;
+}
+
 function wireEvents() {
-  // Left rail tabs
-  $$(".rail-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.rail;
-      $$(".rail-tab").forEach((b) => b.classList.toggle("active", b.dataset.rail === target));
-      $$(".rail-panel").forEach((p) => p.classList.toggle("active", p.dataset.railPanel === target));
+  // Left rail tabs (click + ARIA APG ArrowLeft/ArrowRight/Home/End roving tabindex)
+  const railTabs = $$(".rail-tab");
+  const activateRailTab = (btn, moveFocus = false) => {
+    const target = btn.dataset.rail;
+    railTabs.forEach((b) => {
+      const act = b.dataset.rail === target;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-selected", act ? "true" : "false");
+      b.setAttribute("tabindex", act ? "0" : "-1");
+    });
+    $$(".rail-panel").forEach((p) => p.classList.toggle("active", p.dataset.railPanel === target));
+    if (moveFocus) btn.focus();
+  };
+  railTabs.forEach((btn, idx) => {
+    btn.addEventListener("click", () => activateRailTab(btn, false));
+    btn.addEventListener("keydown", (ev) => {
+      let next = -1;
+      if (ev.key === "ArrowRight") next = (idx + 1) % railTabs.length;
+      else if (ev.key === "ArrowLeft") next = (idx - 1 + railTabs.length) % railTabs.length;
+      else if (ev.key === "Home") next = 0;
+      else if (ev.key === "End") next = railTabs.length - 1;
+      if (next !== -1) {
+        ev.preventDefault();
+        activateRailTab(railTabs[next], true);
+      }
     });
   });
 
@@ -2232,8 +2494,8 @@ function wireEvents() {
     await sdk.refreshState();
   });
 
-  // 5-Theme Color Selector (persisted in localStorage, default "sage-light")
-  const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"]);
+  // 7-Theme Color Selector (5 standard + 2 AAA high-contrast, persisted in localStorage, default "sage-light")
+  const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila", "hc-dark", "hc-light"]);
   const themeSelect = $("#theme-select");
   const applyStudioTheme = (rawTheme, { persist = true, broadcast = true } = {}) => {
     const normalized = rawTheme === "archmage" ? "archmage-dark" : rawTheme;
@@ -2241,6 +2503,10 @@ function wireEvents() {
     document.documentElement.dataset.theme = theme;
     if (themeSelect && themeSelect.value !== theme) {
       themeSelect.value = theme;
+    }
+    const a11yThemeSel = $("#a11y-theme-preset");
+    if (a11yThemeSel && a11yThemeSel.value !== theme) {
+      a11yThemeSel.value = theme;
     }
     if (persist) {
       try {
@@ -2253,6 +2519,7 @@ function wireEvents() {
     if (perfPopoverOpen) renderPerfPopover();
     if (broadcast) {
       sdk.ui.emitLocal("theme_changed", { theme });
+      announceLive(`Theme switched to ${theme}`);
     }
   };
   applyThemeFn = applyStudioTheme;
@@ -2260,6 +2527,7 @@ function wireEvents() {
   themeSelect?.addEventListener("change", (ev) => {
     applyStudioTheme(ev.target.value, { persist: true, broadcast: true });
   });
+  wireA11yDrawer(applyStudioTheme);
 
   const dpoSlider = $("#dpo-scale-slider");
   const dpoVal = $("#dpo-scale-val");
@@ -2311,7 +2579,12 @@ function wireEvents() {
   });
 
   $("#btn-new-lens")?.addEventListener("click", async () => {
-    const name = window.prompt("New Context Lens name:");
+    const name = await openPromptDialog({
+      title: "New Context Lens",
+      label: "Lens name",
+      placeholder: "e.g. Architecture Review",
+      confirmLabel: "Create Lens",
+    });
     if (!name) return;
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
     const st = sdk.getState();
@@ -2386,13 +2659,24 @@ function wireEvents() {
   $("#context-ribbon")?.addEventListener("click", () => {
     sdk.ui.openTab("kv_inspector");
   });
+  $("#context-ribbon")?.addEventListener("keydown", (ev) => {
+    if (ev.target && ev.target.closest && ev.target.closest("button")) return;
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      sdk.ui.openTab("kv_inspector");
+    }
+  });
 
-  // Composer submit & @file autocomplete
+  // Composer submit & @file autocomplete (honors Accessibility sendKey: enter vs ctrl+enter)
   const input = $("#chat-input");
   input?.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
-      ev.preventDefault();
-      sendChatMessage();
+    const prefs = loadA11yPrefs();
+    const wantCtrl = prefs.sendKey === "ctrl+enter";
+    if (ev.key === "Enter") {
+      if (wantCtrl ? (ev.ctrlKey || ev.metaKey) : !ev.shiftKey) {
+        ev.preventDefault();
+        sendChatMessage();
+      }
     }
   });
 
@@ -2412,13 +2696,23 @@ function wireEvents() {
     }
     pop.classList.remove("hidden");
     pop.innerHTML = matches
-      .map((f) => `<div class="ac-item" data-ac="${esc(f.path)}"><span>@${esc(f.path)}</span><span class="muted-label">${f.est_tokens}t</span></div>`)
+      .map((f) => `<div class="ac-item" role="option" tabindex="0" data-ac="${esc(f.path)}"><span>@${esc(f.path)}</span><span class="muted-label">${f.est_tokens}t</span></div>`)
       .join("");
     pop.querySelectorAll(".ac-item").forEach((el) => {
-      el.addEventListener("click", () => {
+      const pick = () => {
         input.value = val.replace(/@([a-zA-Z0-9_./-]*)$/, `@${el.dataset.ac} `);
         pop.classList.add("hidden");
         input.focus();
+      };
+      el.addEventListener("click", pick);
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          pick();
+        } else if (ev.key === "Escape") {
+          pop.classList.add("hidden");
+          input.focus();
+        }
       });
     });
   });
@@ -2434,6 +2728,19 @@ function wireEvents() {
   });
 
   // Topbar Performance Monitor Pill + Popover toggle & outside/Escape close
+  $("#sigkv-active-pill")?.addEventListener("click", async () => {
+    await ensureCodeIdeTab("kv_inspector");
+    setTimeout(() => sdk.ui.emitLocal("sigkv_focus", {}), 30);
+  });
+
+  sdk.ui.onLocal("sigkv_data", (payload) => {
+    updateSigkvTopbarPill($("#sigkv-active-pill"), payload);
+  });
+
+  sdk.onEvent("sigkv_hotswap", () => {
+    refreshSigkvPill().catch(() => {});
+  });
+
   $("#perf-meter-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     perfPopoverOpen = !perfPopoverOpen;
@@ -2456,6 +2763,12 @@ function wireEvents() {
 
   document.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+      const otherModalOpen =
+        !$("#a11y-drawer-overlay")?.classList.contains("hidden") ||
+        !$("#studio-prompt-overlay")?.classList.contains("hidden") ||
+        !$("#tutorial-hub-overlay")?.classList.contains("hidden") ||
+        !$("#tutorial-complete-overlay")?.classList.contains("hidden");
+      if (otherModalOpen && !cmdPaletteOpen) return;
       ev.preventDefault();
       toggleCommandPalette();
       return;
@@ -2487,10 +2800,41 @@ function wireEvents() {
       perfPopoverOpen = false;
       renderPerfPill();
       renderPerfPopover();
+      $("#perf-meter-btn")?.focus();
     }
   });
 
   sdk.onEvent("perf_sample", handlePerfSampleEvent);
+
+  // Wave 1: Initialize Reasoning Oscilloscope & Left-Rail W0 Working Memory controllers
+  oscilloscopeCtrl = createOscilloscopeController(sdk, {
+    pillEl: $("#loop-pill"),
+    popoverEl: $("#loop-osc-popover"),
+    showBreadcrumb,
+  });
+  w0RailCtrl = createW0RailController(sdk, $("#w0-memory-rail-card"), {
+    showBreadcrumb,
+  });
+  codingAgentCtrl = createCodingAgentController({
+    sdk,
+    toggleRootEl: $("#context-mode-toggle"),
+    agentChkEl: $("#chk-coding-agent"),
+    ribbonEl: $("#context-ribbon"),
+    onStatusBanner: showBreadcrumb,
+    openPrompt: ({ title, label, defaultValue }) =>
+      Promise.resolve(window.prompt(`${title}\n${label}`, defaultValue || "")),
+    renderMarkdown: renderChatMarkdown,
+    refreshState: async () => {
+      const st = await sdk.refreshState();
+      if (st) renderShell(st);
+    },
+  });
+  sdk.onEvent("loop_telemetry", (d) => {
+    oscilloscopeCtrl?.pushLiveSample(d);
+  });
+  sdk.onEvent("memory_diff", (d) => {
+    if (d?.snapshot) w0RailCtrl?.render(d.snapshot);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2560,6 +2904,8 @@ const PALETTE_THEMES = [
   { id: "midnight", title: "Midnight", sub: "Slate blue high-contrast dark mode" },
   { id: "archmage-dark", title: "Archmage Dark", sub: "Moonlit cobalt, cyan & lantern amber penguin palette" },
   { id: "manila", title: "Manila Paper", sub: "Warm editorial paper light mode" },
+  { id: "hc-dark", title: "High Contrast Dark (AAA)", sub: "WCAG AAA >=7:1 high-contrast dark theme" },
+  { id: "hc-light", title: "High Contrast Light (AAA)", sub: "WCAG AAA >=7:1 high-contrast light theme" },
 ];
 
 const PALETTE_KQL_PRESETS = [
@@ -2706,12 +3052,87 @@ function buildCommandPaletteItems(rawQuery) {
       run: () => ensureCodeIdeTab("kv_inspector"),
     },
     {
+      id: "act_open_sigkv",
+      icon: "🧬",
+      title: "Open Live Decoding Agents (SIGKV)",
+      sub: "Inspect active <think> streams, Sterile Cockpit locks & mid-decode hot-swaps",
+      keywords: "sigkv hotswap neurosurgery decoding agents sterile cockpit think",
+      run: async () => {
+        await ensureCodeIdeTab("kv_inspector");
+        setTimeout(() => sdk.ui.emitLocal("sigkv_focus", {}), 30);
+      },
+    },
+    {
+      id: "act_open_tutorials",
+      icon: "🎓",
+      title: "Open Interactive Studio Tutorials",
+      sub: "5 hands-on guides (Mid-Bus Swap, Swarm Blast Radius, Live SIGKV Hot-Swap, Coding A/B, A11y)",
+      keywords: "tutorial interactive guide walkthrough onboarding learn midbus hotswap coding ab",
+      run: () => tutorialsCtrl?.openHub(),
+    },
+    {
+      id: "act_open_setup_wizard",
+      icon: "⚙",
+      title: "Open Hardware Quick-Setup Wizard",
+      sub: "Probe local GPUs/ports, hot-swap Helios/llama.cpp/OpenAI adapter (≥64k floor)",
+      keywords: "hardware setup wizard backend adapter helios llama ollama model",
+      run: () => voiceWizardCtrl?.openSetupWizard(),
+    },
+    {
+      id: "act_describe_view",
+      icon: "🔊",
+      title: "Describe Current View (Alt+D)",
+      sub: "Blind-friendly canonical summary of theme, backend, mounted bricks & focus",
+      keywords: "describe view narrator blind screen reader alt+d voice",
+      run: () => voiceWizardCtrl?.describeCurrentView(),
+    },
+    {
+      id: "act_toggle_sr_passthrough",
+      icon: "♿",
+      title: "Toggle Screen-Reader Pass-Through (Alt+Shift+S)",
+      sub: "Mute browser TTS so Orca/NVDA/JAWS has exclusive speech priority",
+      keywords: "screen reader passthrough orca nvda jaws mute tts voice",
+      run: () => voiceWizardCtrl?.toggleSrPassThrough(),
+    },
+    {
+      id: "act_voice_ptt",
+      icon: "🎙",
+      title: "Push-to-Talk Voice Draft (Alt+V)",
+      sub: "Half-duplex voice draft into message composer (never auto-sends)",
+      keywords: "voice mic microphone push to talk ptt dictate",
+      run: () => voiceWizardCtrl?.startPTT(),
+    },
+    {
+      id: "act_open_webmcp_guide",
+      icon: "🌐",
+      title: "Chrome WebMCP Flag Setup Guide",
+      sub: "Enable chrome://flags/#enable-webmcp-testing & inspect Split-Authority MCP",
+      keywords: "webmcp mcp chrome flag modelContext bridge kb",
+      run: () => webmcpBridgeCtrl?.openWebMCPGuide(),
+    },
+    {
+      id: "act_pin_kb_brick",
+      icon: "📚",
+      title: "Pin Companion KB Brick (canon:docs_md:v1)",
+      sub: "1-click read-only Studio Companion KB pin (0 B SSD wear)",
+      keywords: "kb companion docs brick pin kvb3 canon",
+      run: () => webmcpBridgeCtrl?.pinCompanionKbBrick(),
+    },
+    {
       id: "act_open_arena",
       icon: "⚡",
       title: "Open KV-OS Arena & Flight Recorder",
       sub: "Live side-by-side Standard Chat vs KV-GraphRAG OS, W0 memory & timeline scrubber",
       keywords: "arena flight recorder scrubber w0 sprawl kvos demo",
       run: () => ensureCodeIdeTab("arena"),
+    },
+    {
+      id: "act_open_a11y",
+      icon: "♿",
+      title: "Accessibility Settings",
+      sub: "High contrast (AAA), colorblind tier shapes, font scale, target size & send shortcut",
+      keywords: "a11y accessibility contrast dyslexic font size keyboard screen reader",
+      run: () => openA11yDrawer(),
     },
   ]);
 
@@ -2904,7 +3325,7 @@ function renderCommandPalette() {
             ${item.badge ? `<span class="badge ${esc(item.badgeCls || "")}">${esc(item.badge)}</span>` : ""}
             ${
               item.kind === "file"
-                ? `<button class="btn btn-xs btn-accent" data-cmd-mount="${idx}" title="Mount directly to GPU KV (T1)">+ T1</button>`
+                ? `<span class="btn btn-xs btn-accent cmd-mount-chip" data-cmd-mount="${idx}" aria-hidden="true" title="Click or press Shift+Enter to mount directly to GPU KV (T1)">+ T1</span>`
                 : ""
             }
           </div>
@@ -2940,14 +3361,55 @@ function renderCommandPalette() {
   });
 }
 
+function trapModalFocus(container, ev) {
+  if (!container || ev.key !== "Tab") return;
+  const focusable = Array.from(
+    container.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (ev.shiftKey && document.activeElement === first) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+function syncModalInert() {
+  const appRoot = $("#studio-app");
+  if (!appRoot) return;
+  const anyOpen = [
+    "#cmd-palette-overlay",
+    "#a11y-drawer-overlay",
+    "#studio-prompt-overlay",
+    "#setup-wizard-overlay",
+    "#webmcp-guide-overlay",
+    "#tutorial-hub-overlay",
+    "#tutorial-complete-overlay",
+  ].some((sel) => {
+    const el = $(sel);
+    return Boolean(el && !el.classList.contains("hidden"));
+  });
+  appRoot.inert = anyOpen;
+}
+
+let cmdPalettePrevFocus = null;
+
 function openCommandPalette() {
   const overlay = $("#cmd-palette-overlay");
   const inp = $("#cmd-palette-input");
   if (!overlay || !inp) return;
+  cmdPalettePrevFocus = document.activeElement;
   cmdPaletteOpen = true;
   cmdPaletteQuery = "";
   cmdPaletteActiveIdx = 0;
   overlay.classList.remove("hidden");
+  syncModalInert();
   inp.value = "";
   renderCommandPalette();
   inp.focus();
@@ -2958,6 +3420,11 @@ function closeCommandPalette() {
   if (!overlay) return;
   cmdPaletteOpen = false;
   overlay.classList.add("hidden");
+  syncModalInert();
+  if (cmdPalettePrevFocus && typeof cmdPalettePrevFocus.focus === "function" && document.contains(cmdPalettePrevFocus)) {
+    cmdPalettePrevFocus.focus();
+  }
+  cmdPalettePrevFocus = null;
 }
 
 function toggleCommandPalette() {
@@ -2965,10 +3432,224 @@ function toggleCommandPalette() {
   else openCommandPalette();
 }
 
+// ---------------------------------------------------------------------------
+// WCAG 2.2 AA/AAA Live Announcer, Accessibility Settings Drawer & Prompt Modal
+// ---------------------------------------------------------------------------
+
+const DEFAULT_A11Y_PREFS = {
+  patterns: false,
+  scale: "100",
+  font: "default",
+  target: "standard",
+  motion: "system",
+  sendKey: "enter",
+  verbosity: "concise",
+};
+
+function loadA11yPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("kvlink-studio-a11y") || "{}");
+    return { ...DEFAULT_A11Y_PREFS, ...(raw && typeof raw === "object" ? raw : {}) };
+  } catch {
+    return { ...DEFAULT_A11Y_PREFS };
+  }
+}
+
+function announceLive(message, politeness = "polite") {
+  const target = document.getElementById(politeness === "assertive" ? "studio-live-assertive" : "studio-live-polite");
+  if (!target) return;
+  target.textContent = "";
+  requestAnimationFrame(() => {
+    target.textContent = String(message || "");
+  });
+}
+
+const VALID_A11Y_SCALES = new Set(["100", "115", "130", "150"]);
+const VALID_A11Y_FONTS = new Set(["default", "atkinson", "opendyslexic"]);
+
+function applyA11yPrefs(prefs, { persist = true, broadcast = true } = {}) {
+  const raw = { ...DEFAULT_A11Y_PREFS, ...(prefs || {}) };
+  const p = {
+    ...raw,
+    scale: VALID_A11Y_SCALES.has(String(raw.scale || "100")) ? String(raw.scale || "100") : "100",
+    font: VALID_A11Y_FONTS.has(String(raw.font || "default")) ? String(raw.font || "default") : "default",
+    target: raw.target === "large" ? "large" : "standard",
+    motion: raw.motion === "reduce" ? "reduce" : "system",
+    patterns: Boolean(raw.patterns),
+  };
+  const root = document.documentElement;
+  if (p.patterns) root.dataset.a11yPatterns = "on";
+  else delete root.dataset.a11yPatterns;
+  if (p.scale !== "100") root.dataset.a11yScale = p.scale;
+  else delete root.dataset.a11yScale;
+  if (p.font !== "default") root.dataset.a11yFont = p.font;
+  else delete root.dataset.a11yFont;
+  if (p.target === "large") root.dataset.a11yTarget = "large";
+  else delete root.dataset.a11yTarget;
+  if (p.motion === "reduce") root.dataset.a11yMotion = "reduce";
+  else delete root.dataset.a11yMotion;
+
+  const chkPat = $("#a11y-patterns-chk");
+  if (chkPat) chkPat.checked = Boolean(p.patterns);
+  const selScale = $("#a11y-scale-select");
+  if (selScale) selScale.value = String(p.scale || "100");
+  const selFont = $("#a11y-font-select");
+  if (selFont) selFont.value = String(p.font || "default");
+  const selTarget = $("#a11y-target-select");
+  if (selTarget) selTarget.value = String(p.target || "standard");
+  const selMotion = $("#a11y-motion-select");
+  if (selMotion) selMotion.value = String(p.motion || "system");
+  const selSend = $("#a11y-sendkey-select");
+  if (selSend) selSend.value = String(p.sendKey || "enter");
+  const selVerb = $("#a11y-verbosity-select");
+  if (selVerb) selVerb.value = String(p.verbosity || "concise");
+
+  if (persist) {
+    try {
+      localStorage.setItem("kvlink-studio-a11y", JSON.stringify(p));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  if (broadcast) {
+    sdk.ui.emitLocal("a11y_changed", { prefs: p });
+  }
+  return p;
+}
+
+let a11yDrawerPrevFocus = null;
+
+function openA11yDrawer() {
+  const ov = $("#a11y-drawer-overlay");
+  if (!ov) return;
+  a11yDrawerPrevFocus = document.activeElement;
+  ov.classList.remove("hidden");
+  syncModalInert();
+  applyA11yPrefs(loadA11yPrefs(), { persist: false, broadcast: false });
+  const th = $("#a11y-theme-preset");
+  if (th) th.value = document.documentElement.dataset.theme || "sage-light";
+  (th || $("#btn-close-a11y"))?.focus();
+}
+
+function closeA11yDrawer() {
+  const ov = $("#a11y-drawer-overlay");
+  if (!ov || ov.classList.contains("hidden")) return;
+  ov.classList.add("hidden");
+  syncModalInert();
+  if (a11yDrawerPrevFocus && typeof a11yDrawerPrevFocus.focus === "function" && document.contains(a11yDrawerPrevFocus)) {
+    a11yDrawerPrevFocus.focus();
+  }
+  a11yDrawerPrevFocus = null;
+}
+
+function wireA11yDrawer(applyStudioTheme) {
+  applyA11yPrefs(loadA11yPrefs(), { persist: false, broadcast: false });
+  $("#btn-a11y-drawer")?.addEventListener("click", () => openA11yDrawer());
+  $("#btn-close-a11y")?.addEventListener("click", () => closeA11yDrawer());
+  $("#btn-a11y-done")?.addEventListener("click", () => closeA11yDrawer());
+  $("#a11y-drawer-overlay")?.addEventListener("click", (ev) => {
+    if (ev.target === $("#a11y-drawer-overlay")) closeA11yDrawer();
+  });
+  $("#a11y-drawer-overlay")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeA11yDrawer();
+    }
+  });
+  $("#a11y-theme-preset")?.addEventListener("change", (ev) => {
+    applyStudioTheme(ev.target.value, { persist: true, broadcast: true });
+  });
+  const bindPref = (sel, key, transform = (v) => v) => {
+    $(sel)?.addEventListener("change", (ev) => {
+      const next = { ...loadA11yPrefs(), [key]: transform(ev.target.type === "checkbox" ? ev.target.checked : ev.target.value) };
+      applyA11yPrefs(next, { persist: true, broadcast: true });
+      announceLive(`Accessibility setting ${key} updated.`);
+    });
+  };
+  bindPref("#a11y-patterns-chk", "patterns", Boolean);
+  bindPref("#a11y-scale-select", "scale");
+  bindPref("#a11y-font-select", "font");
+  bindPref("#a11y-target-select", "target");
+  bindPref("#a11y-motion-select", "motion");
+  bindPref("#a11y-sendkey-select", "sendKey");
+  bindPref("#a11y-verbosity-select", "verbosity");
+  $("#btn-a11y-reset")?.addEventListener("click", () => {
+    applyA11yPrefs(DEFAULT_A11Y_PREFS, { persist: true, broadcast: true });
+    applyStudioTheme("sage-light", { persist: true, broadcast: true });
+    announceLive("Accessibility settings reset to defaults.");
+  });
+  $("#btn-a11y-table-view")?.addEventListener("click", async () => {
+    closeA11yDrawer();
+    if (loadedSkinId === "graph_explorer") {
+      sdk.ui.openTab("matrix");
+      announceLive("Switched Graph Explorer to accessible Matrix table view.");
+    } else {
+      await ensureCodeIdeTab("kv_inspector");
+      announceLive("Opened KV Inspector accessible table view.");
+    }
+  });
+}
+
+let activePromptCleanup = null;
+
+function openPromptDialog({ title = "Input", label = "Value", placeholder = "", defaultValue = "", confirmLabel = "Confirm" } = {}) {
+  const ov = $("#studio-prompt-overlay");
+  const form = $("#studio-prompt-form");
+  const inp = $("#studio-prompt-input");
+  if (!ov || !form || !inp) return Promise.resolve(null);
+  if (typeof activePromptCleanup === "function") {
+    activePromptCleanup(null);
+  }
+  const prevFocus = document.activeElement;
+  $("#studio-prompt-title").textContent = title;
+  $("#studio-prompt-label").textContent = label;
+  $("#studio-prompt-submit").textContent = confirmLabel;
+  inp.placeholder = placeholder;
+  inp.value = defaultValue;
+  ov.classList.remove("hidden");
+  syncModalInert();
+  inp.focus();
+  inp.select();
+
+  return new Promise((resolve) => {
+    const cleanup = (val) => {
+      if (activePromptCleanup === cleanup) activePromptCleanup = null;
+      ov.classList.add("hidden");
+      syncModalInert();
+      form.removeEventListener("submit", onSubmit);
+      $("#studio-prompt-cancel")?.removeEventListener("click", onCancel);
+      ov.removeEventListener("click", onBackdrop);
+      ov.removeEventListener("keydown", onKey);
+      if (prevFocus && typeof prevFocus.focus === "function" && document.contains(prevFocus)) prevFocus.focus();
+      resolve(val);
+    };
+    activePromptCleanup = cleanup;
+    const onSubmit = (ev) => {
+      ev.preventDefault();
+      cleanup(inp.value);
+    };
+    const onCancel = () => cleanup(null);
+    const onBackdrop = (ev) => {
+      if (ev.target === ov) cleanup(null);
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cleanup(null);
+      }
+    };
+    form.addEventListener("submit", onSubmit);
+    $("#studio-prompt-cancel")?.addEventListener("click", onCancel);
+    ov.addEventListener("click", onBackdrop);
+    ov.addEventListener("keydown", onKey);
+  });
+}
+window.KVLinkStudioPrompt = openPromptDialog;
+
 // Expose real Studio automation & director handle for live mid-bus edit/evict recordings
 window.KVLinkStudioDirector = {
   openLeftTab(tabName) {
-    const btn = document.querySelector(`.left-tab[data-left-tab="${tabName}"]`);
+    const btn = document.querySelector(`.rail-tab[data-rail="${tabName}"]`);
     if (btn) btn.click();
     return Boolean(btn);
   },
@@ -2999,10 +3680,39 @@ window.KVLinkStudioDirector = {
 
 async function boot() {
   wireEvents();
+  voiceWizardCtrl = initVoiceAndWizard({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
+    getState: () => sdk.getState(),
+    refreshShell: () => sdk.refreshState(),
+  });
+  webmcpBridgeCtrl = initWebMCPAndCompanionKB({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
+    getState: () => sdk.getState(),
+    voiceWizardCtrl,
+  });
+  tutorialsCtrl = initTutorials({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
+    ensureCodeIdeTab,
+    openA11yDrawer,
+    voiceWizardCtrl,
+  });
   sdk.subscribe(renderShell);
   sdk.connectEvents();
   await sdk.refreshState();
   await loadFilesList();
+  refreshSigkvPill().catch(() => {});
 }
 
 boot().catch((err) => console.error("[KVLink Studio] boot error:", err));

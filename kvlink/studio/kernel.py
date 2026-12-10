@@ -10,14 +10,17 @@ Includes Mythos 5.2 production hardening:
 """
 from __future__ import annotations
 
+from collections import deque
 import concurrent.futures
 import copy
 import hashlib
+import hmac
 import inspect
 import json
 import os
 import queue
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -33,15 +36,21 @@ from kvlink.join_table import (
 )
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
+    DEFAULT_LOOP_BREAKER_MODE,
     DEFAULT_LOOP_DETECTOR_PROFILE,
     KV_BYTES_PER_PAGE,
     MIN_THINKING_MAX_TOKENS,
+    VALID_LOOP_BREAKER_MODES,
     VALID_LOOP_DETECTOR_PROFILES,
+    VALID_SIGKV_EXCISE_MODES,
     HeliosAdapter,
     KVBackendAdapter,
+    OpenAIFallbackAdapter,
     enforce_thinking_max_tokens,
     validate_dpo_scale,
+    validate_loop_breaker_mode,
     validate_loop_detector_profile,
+    validate_sigkv_excise_mode,
 )
 from kvlink.studio.arena import ArenaEngine
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
@@ -52,6 +61,14 @@ from kvlink.studio.guardrails import (
     GuardrailsEngine,
     canonical_args_sha256,
 )
+from kvlink.studio.docs_kb import CompanionKBIndex
+from kvlink.studio.hardware import (
+    build_hf_install_proposal,
+    probe_hardware as _probe_hardware_system,
+    validate_backend_url,
+)
+from kvlink.studio.llama_adapter import LlamaCppAdapter
+from kvlink.studio.mcp_bridge import StudioMCPBridge
 from kvlink.studio.mem_search import StudioMemSearchIndex
 from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines, load_exp_f3_gate_summary
 from kvlink.studio.primers import (
@@ -60,6 +77,12 @@ from kvlink.studio.primers import (
     recommend_canonical_primer_for_files,
 )
 from kvlink.studio.working_memory import WorkingMemoryBoard
+from kvlink.studio.agent_policy import (
+    CodingAgentRunner,
+    DEFAULT_CONTEXT_MODE,
+    VALID_CONTEXT_MODES,
+    validate_context_mode,
+)
 
 MAX_APPLY_IDS: int = 12
 MAX_SUBDOC_READ_BYTES: Optional[int] = None
@@ -247,6 +270,8 @@ class StudioKernel:
         self.pinned_libraries_path = self.state_dir / f"pinned_libraries_{ws_sha}.json"
         self.comments_dir = self.state_dir / "comments"
         self._comments_lock = threading.RLock()
+        self._docs_kb: Optional[CompanionKBIndex] = None
+        self._mcp_bridge: Optional[StudioMCPBridge] = None
         eff_catalog_path = (
             Path(catalog_path)
             if catalog_path is not None
@@ -269,6 +294,9 @@ class StudioKernel:
         self._active_brick_keys: dict[str, tuple[str, str]] = {}
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._pending_patch_ids: set[str] = set()
+        self._last_mounted_brick_ids: list[str] = []
+        self._pending_edit_context: Optional[dict[str, Any]] = None
+        self._last_kvlink_sample: Optional[dict[str, Any]] = None
         self.t3_tombstones: list[str] = []
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
@@ -276,9 +304,44 @@ class StudioKernel:
         self.runtime_params: dict[str, Any] = {
             "dpo_scale": DEFAULT_DPO_SCALE,
             "loop_detector_profile": DEFAULT_LOOP_DETECTOR_PROFILE,
+            "loop_breaker_mode": DEFAULT_LOOP_BREAKER_MODE,
+            "context_mode": DEFAULT_CONTEXT_MODE,
         }
+        self._active_coding_runners: dict[str, CodingAgentRunner] = {}
+        self._coding_ab: Optional[Any] = None
         self.last_swarm_run: Optional[dict[str, Any]] = None
         self.last_bus_mutation: Optional[dict[str, Any]] = None
+
+        # Wave 1: Bounded 64-sample Reasoning Oscilloscope telemetry ring buffer & totals
+        self._reasoning_telemetry: deque[dict[str, Any]] = deque(maxlen=64)
+        self._reasoning_totals: dict[str, Any] = {
+            "samples_recorded": 0,
+            "wait_governor_applied": 0,
+            "wait_governor_spared_high_conf": 0,
+            "triggers": 0,
+            "peak_p_loop": None,
+            "last_h_top20": None,
+            "nov8_window": 12,
+        }
+
+        # Wave 1: Shared-VRAM page reuse & recompute avoidance stats
+        self._shared_vram_stats: dict[str, Any] = {
+            "mount_count": 0,
+            "last_shared_pages_reused": 0,
+            "last_allocated_pages": 0,
+            "last_view_cache_hit": False,
+            "cumulative_shared_pages_reused": 0,
+            "cumulative_allocated_pages": 0,
+            "view_cache_hits": 0,
+            "tokens_recompute_avoided": 0,
+        }
+
+        # Wave 2: Live SIGKV multi-agent operator console state
+        self._sigkv_lock = threading.RLock()
+        self._sigkv_confirm_token: str = f"sigkv_{secrets.token_hex(16)}"
+        self._sigkv_hotswap_history: deque[dict[str, Any]] = deque(maxlen=40)
+        self._sigkv_swapped_brick_ids: set[str] = set()
+        self._sigkv_last_active: list[dict[str, Any]] = []
 
         # Live SSE event subscribers (initialized before PerfMonitor so callbacks can emit)
         self._sse_lock = threading.Lock()
@@ -301,6 +364,9 @@ class StudioKernel:
             "compose_ms": 0.0,
             "total_tokens": 0,
             "total_pages": 0,
+            "shared_pages_reused": 0,
+            "allocated_pages": 0,
+            "view_cache_hit": False,
             "inline_count": 0,
             "synced_at": None,
         }
@@ -422,6 +488,13 @@ class StudioKernel:
                 if raw.get("loop_detector_profile") is not None:
                     prof = validate_loop_detector_profile(str(raw["loop_detector_profile"]))
                     self.runtime_params["loop_detector_profile"] = prof
+                if raw.get("loop_breaker_mode") is not None:
+                    lbm = validate_loop_breaker_mode(str(raw["loop_breaker_mode"]))
+                    self.runtime_params["loop_breaker_mode"] = lbm
+                    if hasattr(self.adapter, "set_loop_breaker_mode"):
+                        self.adapter.set_loop_breaker_mode(lbm)
+                if raw.get("context_mode") is not None:
+                    self.runtime_params["context_mode"] = validate_context_mode(str(raw["context_mode"]))
         except Exception:
             pass
 
@@ -900,6 +973,19 @@ class StudioKernel:
             telem = updated_pack.get("last_kvb3_telemetry") or {}
             try:
                 est_toks = int(updated_pack.get("kvb3_tokens") or updated_pack.get("est_tokens") or 0)
+                with self._lock:
+                    ordered_now = self._order_bricks_by_laws(list(self.active_bricks))
+                lib_prefix_toks = 0
+                lib_total_toks = sum(int(b.get("tokens") or 0) for b in ordered_now)
+                for b in ordered_now:
+                    if b.get("pinned_library_id") == pid:
+                        break
+                    lib_prefix_toks += int(b.get("tokens") or 0)
+                lib_edit_pos = (
+                    round((lib_prefix_toks / float(lib_total_toks)) * 100.0, 2)
+                    if lib_total_toks > 0
+                    else 0.0
+                )
                 self.perf.record_kvlink(
                     rev=self.bus_revision,
                     n_bricks=max(1, len(mounted)),
@@ -912,6 +998,9 @@ class StudioKernel:
                     brick_format="kvb3",
                     crc_verified=True,
                     identity_verified=True,
+                    edit_position_pct=lib_edit_pos,
+                    edit_tokens=est_toks,
+                    backend_mode=getattr(self.adapter, "name", None),
                     provenance="measured",
                 )
             except Exception:
@@ -1306,6 +1395,8 @@ class StudioKernel:
     def get_runtime_params(self) -> dict[str, Any]:
         caps = self.adapter.capabilities()
         loop_prof = self.resolve_loop_detector_profile()
+        lbm = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+        ctx_mode = str(self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE))
         return {
             "dpo_scale": self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE),
             "supports_live_dpo_scale": bool(caps.get("supports_live_dpo_scale", False)),
@@ -1313,14 +1404,368 @@ class StudioKernel:
             "dpo_scale_note": caps.get("dpo_scale_note", "baked core · v4 pending"),
             "loop_detector_profile": loop_prof,
             "valid_loop_detector_profiles": list(VALID_LOOP_DETECTOR_PROFILES),
+            "loop_breaker_mode": lbm,
+            "valid_loop_breaker_modes": list(VALID_LOOP_BREAKER_MODES),
+            "context_mode": ctx_mode,
+            "valid_context_modes": list(VALID_CONTEXT_MODES),
+        }
+
+    @property
+    def coding_ab(self) -> Any:
+        if self._coding_ab is None:
+            from kvlink.studio.coding_ab import CodingABCoordinator
+            self._coding_ab = CodingABCoordinator(self)
+        return self._coding_ab
+
+    def set_context_mode(self, mode: str, *, thread_id: Optional[str] = None) -> dict[str, Any]:
+        """Switch Studio memory policy (`kv_os` | `legacy`); immutable per thread once turns exist."""
+        val = validate_context_mode(mode)
+        opened_sibling = False
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            self.runtime_params["context_mode"] = val
+            thr = self.threads.get(tid) if tid else None
+            if thr is not None:
+                cur_tmode = thr.get("mode")
+                if not thr.get("turns"):
+                    thr["mode"] = val
+                elif cur_tmode != val:
+                    opened_sibling = True
+        if opened_sibling:
+            lbl = "KV-OS Agentic" if val == "kv_os" else "Legacy Turn-Based"
+            new_thr = self.create_thread(title=f"{lbl} Session", select=True)
+            with self._lock:
+                self.threads[new_thr["id"]]["mode"] = val
+            tid = new_thr["id"]
+        self._save_runtime_params()
+        self.emit("state_sync", {"reason": "context_mode_updated", "context_mode": val, "thread_id": tid})
+        return {
+            "ok": True,
+            "context_mode": val,
+            "thread_id": tid,
+            "opened_sibling_thread": opened_sibling,
+            "runtime_params": self.get_runtime_params(),
+        }
+
+    def amend_coding_agent(self, thread_id: Optional[str], new_request: str, note: str = "") -> dict[str, Any]:
+        """Queue a round-boundary Amend-in-Place steering update onto a running coding agent turn."""
+        clean_req = str(new_request or "").strip()
+        if not clean_req:
+            return {"ok": False, "code": "EMPTY_AMENDMENT", "error": "new_request must be non-empty"}
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            runner = self._active_coding_runners.get(tid) if tid else None
+        if runner is None:
+            return {
+                "ok": False,
+                "code": "NO_ACTIVE_RUNNER",
+                "error": f"No active coding agent turn running on thread {tid!r}",
+            }
+        runner.queue_amendment(clean_req, note=str(note or ""))
+        self.emit("agent_amendment_queued", {"thread_id": tid, "mode": runner.mode, "new_request": clean_req})
+        return {"ok": True, "thread_id": tid, "mode": runner.mode, "queued": True}
+
+    def run_coding_agent_turn(
+        self,
+        message: str,
+        *,
+        thread_id: Optional[str] = None,
+        context_mode: Optional[str] = None,
+        max_rounds: int = 24,
+        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        n_ctx: int = 196608,
+        auto_approve_writes: bool = False,
+        auto_approve_commands: bool = False,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode."""
+        eff_mode = validate_context_mode(context_mode or self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE))
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            thr = self.threads.get(tid) if tid else None
+            if thr is None:
+                thr_created = self.create_thread(title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session", select=True)
+                tid = thr_created["id"]
+                thr = self.threads[tid]
+                thr["mode"] = eff_mode
+            elif not thr.get("turns"):
+                thr["mode"] = eff_mode
+            elif thr.get("mode") and thr.get("mode") != eff_mode:
+                # Honor immutable per-thread mode by opening a clean sibling thread
+                thr_created = self.create_thread(title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session", select=True)
+                tid = thr_created["id"]
+                thr = self.threads[tid]
+                thr["mode"] = eff_mode
+            prior_turns = copy.deepcopy(thr.get("turns") or [])
+
+        runner = CodingAgentRunner(
+            self,
+            mode=eff_mode,
+            max_rounds=max_rounds,
+            n_ctx=n_ctx,
+            max_tokens=max_tokens,
+            auto_approve_writes=auto_approve_writes,
+            auto_approve_commands=auto_approve_commands,
+            dpo_scale=self.runtime_params.get("dpo_scale"),
+            loop_detector_profile=self.runtime_params.get("loop_detector_profile"),
+            loop_breaker_mode=self.runtime_params.get("loop_breaker_mode"),
+        )
+        with self._lock:
+            self._active_coding_runners[tid] = runner
+
+        final_receipt: dict[str, Any] = {}
+        try:
+            for ev_name, payload in runner.run(message, prior_turns=prior_turns):
+                if ev_name == "done":
+                    final_receipt = dict(payload)
+                    final_receipt["thread_id"] = tid
+                yield (ev_name, {**payload, "thread_id": tid})
+        finally:
+            with self._lock:
+                if self._active_coding_runners.get(tid) is runner:
+                    self._active_coding_runners.pop(tid, None)
+
+        if final_receipt:
+            turn_rec = {
+                "id": f"turn_{uuid.uuid4().hex[:8]}",
+                "user": str(message or ""),
+                "assistant": str(final_receipt.get("final_text") or ""),
+                "timestamp": round(time.time(), 3),
+                "paged_out": False,
+                "receipt": {
+                    "context_mode": eff_mode,
+                    "coding_agent": True,
+                    "rounds": final_receipt.get("rounds", 1),
+                    "mean_gen": final_receipt.get("mean_gen", 0),
+                    "max_gen": final_receipt.get("max_gen", 0),
+                    "cutoffs": final_receipt.get("cutoffs", 0),
+                    "wall_s": final_receipt.get("wall_s", 0.0),
+                    "cumulative_prompt_tokens": final_receipt.get("cumulative_prompt_tokens", 0),
+                    "uncached_prompt_tokens": final_receipt.get("uncached_prompt_tokens", 0),
+                    "stale_edits": final_receipt.get("stale_edits", 0),
+                    "compactions": final_receipt.get("compactions", 0),
+                    "offloads": final_receipt.get("offloads", 0),
+                    "shadow_ledger": final_receipt.get("shadow_ledger"),
+                    "tool_events": final_receipt.get("tool_events", []),
+                },
+            }
+            with self._lock:
+                if tid in self.threads:
+                    self.threads[tid]["turns"].append(turn_rec)
+            self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode})
+
+    def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
+        """Update live Helios loop-breaker operating mode (`off` | `monitor` | `nudge`)."""
+        val = validate_loop_breaker_mode(str(mode))
+        with self._lock:
+            self.runtime_params["loop_breaker_mode"] = val
+        if hasattr(self.adapter, "set_loop_breaker_mode"):
+            try:
+                self.adapter.set_loop_breaker_mode(val)
+            except Exception:
+                pass
+        self._save_runtime_params()
+        self.emit("state_sync", {"reason": "loop_breaker_mode_updated", "loop_breaker_mode": val})
+        return {
+            "ok": True,
+            "mode": val,
+            "loop_breaker_mode": val,
+            "valid_modes": list(VALID_LOOP_BREAKER_MODES),
+            "runtime_params": self.get_runtime_params(),
+            "reasoningTelemetry": self.get_reasoning_telemetry(),
+            "bus_revision": self.bus_revision,
+        }
+
+    def record_reasoning_telemetry(
+        self,
+        *,
+        p_loop: Optional[float] = None,
+        peak_p_loop: Optional[float] = None,
+        h_top20: Optional[float] = None,
+        nov8_hits: Optional[int] = None,
+        nov8_window: Optional[int] = None,
+        loop_hits: Optional[int] = None,
+        wait_governor_applied: int = 0,
+        wait_governor_spared_high_conf: int = 0,
+        triggered: bool = False,
+        nudge_close_think: bool = False,
+        mode: Optional[str] = None,
+        profile: Optional[str] = None,
+        reasoning_tokens: int = 0,
+        source: str = "kvlink_loop",
+        emit_sse: bool = True,
+    ) -> dict[str, Any]:
+        """Append one reasoning/governor telemetry sample into the bounded 64-sample ring buffer."""
+        now_ts = round(time.time(), 3)
+        with self._lock:
+            eff_mode = str(mode or self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+            eff_win = int(nov8_window) if (nov8_window is not None and int(nov8_window) > 0) else int(self._reasoning_totals.get("nov8_window") or 12)
+            eff_h20 = round(float(h_top20), 4) if h_top20 is not None else self._reasoning_totals.get("last_h_top20")
+            if h_top20 is not None:
+                self._reasoning_totals["last_h_top20"] = eff_h20
+            eff_p = round(float(p_loop), 4) if p_loop is not None else None
+            eff_peak = round(float(peak_p_loop), 4) if peak_p_loop is not None else eff_p
+            if eff_peak is not None:
+                prev_pk = self._reasoning_totals.get("peak_p_loop")
+                self._reasoning_totals["peak_p_loop"] = eff_peak if prev_pk is None else max(float(prev_pk), eff_peak)
+            hits_val = int(nov8_hits if nov8_hits is not None else (loop_hits if loop_hits is not None else 0))
+            wfg_app = max(0, int(wait_governor_applied or 0))
+            wfg_spr = max(0, int(wait_governor_spared_high_conf or 0))
+            self._reasoning_totals["samples_recorded"] = int(self._reasoning_totals.get("samples_recorded") or 0) + 1
+            self._reasoning_totals["nov8_window"] = eff_win
+            # Track session totals (for cumulative engine counters, keep max; for per-step booleans/increments, add if new)
+            prev_sample = self._reasoning_telemetry[-1] if self._reasoning_telemetry else None
+            if wfg_app > 0:
+                prev_app = int(prev_sample.get("wait_governor_applied") or 0) if prev_sample else 0
+                delta_app = (wfg_app - prev_app) if (prev_sample and wfg_app >= prev_app and prev_app > 0) else wfg_app
+                self._reasoning_totals["wait_governor_applied"] = int(self._reasoning_totals.get("wait_governor_applied") or 0) + max(0, delta_app)
+            if wfg_spr > 0:
+                prev_spr = int(prev_sample.get("wait_governor_spared_high_conf") or 0) if prev_sample else 0
+                delta_spr = (wfg_spr - prev_spr) if (prev_sample and wfg_spr >= prev_spr and prev_spr > 0) else wfg_spr
+                self._reasoning_totals["wait_governor_spared_high_conf"] = int(self._reasoning_totals.get("wait_governor_spared_high_conf") or 0) + max(0, delta_spr)
+            if triggered or nudge_close_think:
+                self._reasoning_totals["triggers"] = int(self._reasoning_totals.get("triggers") or 0) + 1
+
+            sample: dict[str, Any] = {
+                "ts": now_ts,
+                "p_loop": eff_p,
+                "peak_p_loop": eff_peak,
+                "h_top20": eff_h20,
+                "nov8_hits": hits_val,
+                "phase1_nov8_hits": hits_val,
+                "phase1_nov8_window": eff_win,
+                "loop_hits": int(loop_hits if loop_hits is not None else hits_val),
+                "wait_governor_applied": wfg_app,
+                "wait_governor_spared_high_conf": wfg_spr,
+                "triggered": bool(triggered or nudge_close_think),
+                "nudge_close_think": bool(nudge_close_think),
+                "mode": eff_mode,
+                "profile": str(profile or self.resolve_loop_detector_profile()["active"]),
+                "reasoning_tokens": max(0, int(reasoning_tokens or 0)),
+                "source": str(source or "kvlink_loop"),
+            }
+            self._reasoning_telemetry.append(sample)
+        if emit_sse:
+            self.emit("loop_telemetry", copy.deepcopy(sample))
+        return sample
+
+    def get_reasoning_telemetry(self) -> dict[str, Any]:
+        """Return bounded Reasoning Oscilloscope ring buffer + summary totals for `/api/studio/state`."""
+        with self._lock:
+            samples = [copy.deepcopy(s) for s in self._reasoning_telemetry]
+            totals = copy.deepcopy(self._reasoning_totals)
+            lbm = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+        latest = samples[-1] if samples else None
+        return {
+            "mode": lbm,
+            "valid_modes": list(VALID_LOOP_BREAKER_MODES),
+            "profile": self.resolve_loop_detector_profile(),
+            "window_size": 64,
+            "nov8_window": int(totals.get("nov8_window") or 12),
+            "threshold_p_loop": 0.65,
+            "samples": samples,
+            "latest": latest,
+            "totals": {
+                "samples_recorded": int(totals.get("samples_recorded") or 0),
+                "wait_governor_applied": int(totals.get("wait_governor_applied") or 0),
+                "wait_governor_spared_high_conf": int(totals.get("wait_governor_spared_high_conf") or 0),
+                "triggers": int(totals.get("triggers") or 0),
+                "peak_p_loop": totals.get("peak_p_loop"),
+                "last_h_top20": totals.get("last_h_top20"),
+            },
+        }
+
+    def get_shared_vram_stats(self) -> dict[str, Any]:
+        """Return per-mount and cumulative Shared-VRAM page reuse & recompute-avoided counters."""
+        with self._lock:
+            st = copy.deepcopy(self._shared_vram_stats)
+        reused = int(st.get("cumulative_shared_pages_reused") or 0)
+        alloc = int(st.get("cumulative_allocated_pages") or 0)
+        denom = reused + alloc
+        st["reuse_ratio_pct"] = round((reused / denom) * 100.0, 1) if denom > 0 else 0.0
+        return st
+
+    def _build_bus_slot_ribbon(
+        self,
+        bricks_pub: list[dict[str, Any]],
+        vault_pub: list[dict[str, Any]],
+        last_mount_pub: dict[str, Any],
+        bus_mut_pub: Optional[dict[str, Any]],
+        shared_vram_pub: dict[str, Any],
+        bus_rev: int,
+    ) -> dict[str, Any]:
+        """Build proportional mid-bus slot ribbon descriptor for `#context-ribbon`."""
+        front_ids = set((bus_mut_pub or {}).get("front_ids") or [])
+        back_ids = set((bus_mut_pub or {}).get("back_ids") or [])
+        mut_bid = (bus_mut_pub or {}).get("brick_id")
+        mut_is_evict = "evict" in str((bus_mut_pub or {}).get("action") or "")
+
+        slots: list[dict[str, Any]] = []
+        tok_cursor = 0
+        for idx, b in enumerate(bricks_pub):
+            toks = max(0, int(b.get("tokens") or 0))
+            pages = max(1, int(b.get("pages") or ((toks + 63) // 64 if toks > 0 else 1)))
+            bid = str(b.get("id") or "")
+            if bus_mut_pub and not mut_is_evict and mut_bid == bid:
+                status = "patched"
+            elif bus_mut_pub and bid in front_ids:
+                status = "front_untouched"
+            elif bus_mut_pub and bid in back_ids:
+                status = "back_untouched"
+            else:
+                status = "cached"
+            slots.append({
+                "slot_num": idx + 1,
+                "id": bid,
+                "title": str(b.get("title") or bid),
+                "file": b.get("file"),
+                "tier": str(b.get("tier") or "T1"),
+                "tokens": toks,
+                "pages": pages,
+                "token_start": tok_cursor,
+                "token_end": tok_cursor + toks,
+                "residency": str(b.get("residency") or "VRAM_ACTIVE"),
+                "status": status,
+            })
+            tok_cursor += toks
+
+        ram_warm_slots = [
+            {
+                "id": str(v.get("id") or ""),
+                "title": str(v.get("title") or v.get("id") or ""),
+                "file": v.get("file"),
+                "tier": "RAM_WARM",
+                "tokens": max(0, int(v.get("tokens") or 0)),
+                "residency": str(v.get("residency") or "RAM_WARM"),
+                "status": "paged_ram",
+            }
+            for v in vault_pub
+            if v.get("residency") in ("RAM_WARM", "NVME_COLD")
+        ]
+
+        total_tokens = int(last_mount_pub.get("total_tokens") or 0) or tok_cursor
+        total_pages = int(last_mount_pub.get("total_pages") or 0) or sum(s["pages"] for s in slots)
+        return {
+            "bus_revision": bus_rev,
+            "total_tokens": total_tokens,
+            "total_pages": total_pages,
+            "compose_ms": float(last_mount_pub.get("compose_ms") or 0.0),
+            "shared_pages_reused": int(last_mount_pub.get("shared_pages_reused") or 0),
+            "allocated_pages": int(last_mount_pub.get("allocated_pages") or 0),
+            "view_cache_hit": bool(last_mount_pub.get("view_cache_hit", False)),
+            "tokens_recompute_avoided": int(shared_vram_pub.get("tokens_recompute_avoided") or 0),
+            "last_mutation": bus_mut_pub,
+            "slots": slots,
+            "ram_warm_slots": ram_warm_slots,
         }
 
     def set_runtime_params(
         self,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
+        context_mode: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Update live runtime parameters (`dpo_scale` in `[0.00, 0.60]`, `loop_detector_profile`). Zero KV brick invalidation."""
+        """Update live runtime parameters (`dpo_scale`, `loop_detector_profile`, `loop_breaker_mode`). Zero KV brick invalidation."""
         changed = False
         ev_meta: dict[str, Any] = {"reason": "runtime_params_updated"}
         if dpo_scale is not None:
@@ -1348,6 +1793,18 @@ class StudioKernel:
             if hasattr(self.adapter, "set_loop_detector_profile"):
                 self.adapter.set_loop_detector_profile(resolved["active"])
             ev_meta["loop_detector_profile"] = resolved
+            changed = True
+        if loop_breaker_mode is not None:
+            lbm = validate_loop_breaker_mode(str(loop_breaker_mode))
+            with self._lock:
+                self.runtime_params["loop_breaker_mode"] = lbm
+            if hasattr(self.adapter, "set_loop_breaker_mode"):
+                self.adapter.set_loop_breaker_mode(lbm)
+            ev_meta["loop_breaker_mode"] = lbm
+            changed = True
+        if context_mode is not None:
+            cm_res = self.set_context_mode(str(context_mode))
+            ev_meta["context_mode"] = cm_res["context_mode"]
             changed = True
         if changed:
             self._save_runtime_params()
@@ -1570,6 +2027,13 @@ class StudioKernel:
                 filtered_baselines.append(b)
             baselines = filtered_baselines
 
+        if gm:
+            with self._lock:
+                pinned_cnt = len(self.brick_page_map) if self.brick_page_map else sum(
+                    1 for b in self.active_bricks if b.get("tier") != "T4"
+                )
+            self.perf.record_vram_conservation_from_metrics(gm, pinned_bricks=pinned_cnt)
+
         prelim_summary = self.perf.summary(engine_metrics=gm)
         kvb3_contract = self._build_kvb3_contract(prelim_summary)
         snap = self.perf.snapshot(
@@ -1577,6 +2041,7 @@ class StudioKernel:
             baselines=baselines,
             kvb3_contract=kvb3_contract,
         )
+        snap["virtual_address_zones"] = self.build_virtual_address_zones(view=view)
 
         if is_agent:
             def _redact_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -2296,9 +2761,9 @@ class StudioKernel:
             actor=actor,
             approval_granted=approval_granted,
         )
-        prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
-        current_hash = _content_hash(prev_content) if prev_content is not None else None
         with self._lock:
+            prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+            current_hash = _content_hash(prev_content) if prev_content is not None else None
             cur_rev = self._file_revisions.get(rel_posix, 1)
             if expected_revision is not None and int(expected_revision) != cur_rev:
                 raise RevisionConflictError(
@@ -2316,6 +2781,17 @@ class StudioKernel:
                     current_hash=current_hash,
                     conflicts=[{"path": rel_posix, "expected_hash": str(expected_hash), "current_hash": current_hash}],
                 )
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+            try:
+                tmp.write_text(content, encoding="utf-8")
+                os.replace(tmp, resolved)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
             new_rev = cur_rev + 1
             self._file_revisions[rel_posix] = new_rev
             self.bus_revision += 1
@@ -2325,10 +2801,6 @@ class StudioKernel:
             f"Saved {rel_posix}",
             {"path": rel_posix, "previous_content": prev_content},
         )
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, resolved)
 
         new_hash = _content_hash(content)
         ent = self.graph.ensure_file_entity(rel_posix, content=content)
@@ -2368,6 +2840,7 @@ class StudioKernel:
                 compose_ms = round(float(sync_res.get("compose_ms") or 0.0), 2)
                 mid_bus_receipt = {
                     "action": "mid_bus_patch" if len(back_items) > 0 else "patch",
+                    "mutation_action": "swap",
                     "brick_id": brick["id"],
                     "title": str(brick.get("title") or Path(rel_posix).name),
                     "file": rel_posix,
@@ -2379,14 +2852,20 @@ class StudioKernel:
                     "back_ids": [m.get("id") for m in back_items],
                     "front_count": len(front_items),
                     "front_tokens": front_tokens,
+                    "front_untouched_tokens": front_tokens,
                     "back_count": len(back_items),
                     "back_tokens": back_tokens,
+                    "back_untouched_tokens": back_tokens,
                     "target_tokens": target_tokens,
+                    "patched_tokens": target_tokens,
                     "untouched_count": len(front_items) + len(back_items),
                     "untouched_tokens": front_tokens + back_tokens,
                     "recompiled_count": 1,
                     "patch_extract_ms": patch_ms,
                     "compose_ms": compose_ms,
+                    "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
+                    "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
+                    "view_cache_hit": bool(sync_res.get("view_cache_hit", False)) if isinstance(sync_res, dict) else False,
                     "is_mid_bus": len(front_items) > 0 and len(back_items) > 0,
                     "bus_revision": self.bus_revision,
                     "ts": round(time.time(), 3),
@@ -2505,9 +2984,16 @@ class StudioKernel:
                 new_hash = entry["new_hash"]
 
                 resolved.parent.mkdir(parents=True, exist_ok=True)
-                tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
-                tmp.write_text(new_content, encoding="utf-8")
-                os.replace(tmp, resolved)
+                tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+                try:
+                    tmp.write_text(new_content, encoding="utf-8")
+                    os.replace(tmp, resolved)
+                finally:
+                    if tmp.exists():
+                        try:
+                            tmp.unlink()
+                        except OSError:
+                            pass
 
                 new_rev = self._file_revisions.get(rel_posix, 1) + 1
                 self._file_revisions[rel_posix] = new_rev
@@ -3440,8 +3926,55 @@ class StudioKernel:
 
         self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
+        mount_receipt: Optional[dict[str, Any]] = None
+        ordered_meta = list(sync_res.get("brick_meta") or []) if isinstance(sync_res, dict) else []
+        if not ordered_meta:
+            with self._lock:
+                ordered_meta = self._order_bricks_by_laws(list(self.active_bricks))
+        slot_idx = next((i for i, m in enumerate(ordered_meta) if m.get("id") == brick["id"]), -1)
+        if slot_idx >= 0:
+            front_items = ordered_meta[:slot_idx]
+            back_items = ordered_meta[slot_idx + 1 :]
+            target_item = ordered_meta[slot_idx]
+            front_tokens = sum(int(m.get("tokens") or 0) for m in front_items)
+            back_tokens = sum(int(m.get("tokens") or 0) for m in back_items)
+            target_tokens = int(target_item.get("tokens") or brick.get("tokens") or 0)
+            mount_receipt = {
+                "action": "mount",
+                "mutation_action": "mount",
+                "brick_id": brick["id"],
+                "title": str(brick.get("title") or Path(rel_posix).name),
+                "file": rel_posix,
+                "rev": int(brick.get("rev", 1)),
+                "slot_index": slot_idx,
+                "slot_num": slot_idx + 1,
+                "total_bricks": len(ordered_meta),
+                "front_ids": [m.get("id") for m in front_items],
+                "back_ids": [m.get("id") for m in back_items],
+                "front_count": len(front_items),
+                "front_tokens": front_tokens,
+                "front_untouched_tokens": front_tokens,
+                "back_count": len(back_items),
+                "back_tokens": back_tokens,
+                "back_untouched_tokens": back_tokens,
+                "target_tokens": target_tokens,
+                "patched_tokens": target_tokens,
+                "untouched_count": len(front_items) + len(back_items),
+                "untouched_tokens": front_tokens + back_tokens,
+                "recompiled_count": 1,
+                "patch_extract_ms": round(float(target_item.get("extract_ms") or sync_res.get("extract_total_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+                "compose_ms": round(float(sync_res.get("compose_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+                "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
+                "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
+                "view_cache_hit": bool(sync_res.get("view_cache_hit", False)) if isinstance(sync_res, dict) else False,
+                "is_mid_bus": len(front_items) > 0 and len(back_items) > 0,
+                "bus_revision": self.bus_revision,
+                "ts": round(time.time(), 3),
+            }
+            with self._lock:
+                self.last_bus_mutation = copy.deepcopy(mount_receipt)
         self.emit("state_sync", {"reason": "kv_mount", "brick_id": brick["id"], "bus_revision": self.bus_revision})
-        return {"ok": True, "brick": brick, "sync": sync_res}
+        return {"ok": True, "brick": brick, "sync": sync_res, "mid_bus_receipt": mount_receipt}
 
     @staticmethod
     def _extract_json_slice(doc: Any, slice_key: str) -> tuple[Any, str]:
@@ -3795,13 +4328,25 @@ class StudioKernel:
             self.bus_revision += 1
             self._update_active_lens_membership()
 
+        ev_front_tokens = sum(int(b.get("tokens") or 0) for b in ev_front_items)
+        ev_back_tokens = sum(int(b.get("tokens") or 0) for b in ev_back_items)
+        ev_target_tokens = int(target.get("tokens") or 0)
+        ev_total_tokens_before = ev_front_tokens + ev_target_tokens + ev_back_tokens
+        with self._lock:
+            self._pending_edit_context = {
+                "edit_position_pct": (
+                    round((ev_front_tokens / float(ev_total_tokens_before)) * 100.0, 2)
+                    if ev_total_tokens_before > 0
+                    else 0.0
+                ),
+                "edit_tokens": ev_target_tokens,
+            }
         self._save_persisted_vault()
         gpu_evict = self.adapter.evict_brick(target["id"])
         sync_res = self._try_sync_kv_nonfatal()
-        ev_front_tokens = sum(int(b.get("tokens") or 0) for b in ev_front_items)
-        ev_back_tokens = sum(int(b.get("tokens") or 0) for b in ev_back_items)
         ev_receipt: dict[str, Any] = {
             "action": "mid_bus_evict" if len(ev_back_items) > 0 else "evict",
+            "mutation_action": "evict",
             "brick_id": target["id"],
             "title": str(target.get("title") or target["id"]),
             "file": target.get("file"),
@@ -3812,14 +4357,20 @@ class StudioKernel:
             "back_ids": [b.get("id") for b in ev_back_items],
             "front_count": len(ev_front_items),
             "front_tokens": ev_front_tokens,
+            "front_untouched_tokens": ev_front_tokens,
             "back_count": len(ev_back_items),
             "back_tokens": ev_back_tokens,
+            "back_untouched_tokens": ev_back_tokens,
             "target_tokens": int(target.get("tokens") or 0),
+            "patched_tokens": 0,
             "untouched_count": len(ev_front_items) + len(ev_back_items),
             "untouched_tokens": ev_front_tokens + ev_back_tokens,
             "recompiled_count": 0,
             "patch_extract_ms": 0.0,
             "compose_ms": round(float(sync_res.get("compose_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+            "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
+            "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
+            "view_cache_hit": bool(sync_res.get("view_cache_hit", False)) if isinstance(sync_res, dict) else False,
             "is_mid_bus": len(ev_front_items) > 0 and len(ev_back_items) > 0,
             "bus_revision": self.bus_revision,
             "ts": round(time.time(), 3),
@@ -3987,12 +4538,19 @@ class StudioKernel:
         else:
             stable_primer = self._stable_calibration_primer(view=eff_view)
 
+        with self._lock:
+            prev_mounted_ids = list(self._last_mounted_brick_ids)
+            pending_edit_ctx = self._pending_edit_context
+            self._pending_edit_context = None
+
         def _do_extract_and_mount() -> tuple[dict[str, Any], list[dict[str, Any]], float]:
             helios_ids: list[str] = []
             extract_total_ms = 0.0
             meta_list: list[dict[str, Any]] = []
+            mutated_indices: list[int] = []
+            uncached_indices: list[int] = []
             page_cursor = 0
-            for b in gpu_bricks:
+            for slot_idx, b in enumerate(gpu_bricks):
                 body = _format_brick_body(b)
                 with self._lock:
                     is_patch_pending = b["id"] in self._pending_patch_ids
@@ -4004,6 +4562,7 @@ class StudioKernel:
                     and bool(reloaded_hid)
                     and not is_patch_pending
                 )
+                content_changed = False
                 if is_fast_reloaded:
                     ex_wall_ms = 0.0
                     new_hid = reloaded_hid
@@ -4048,6 +4607,11 @@ class StudioKernel:
                     with self._lock:
                         self._active_brick_keys[b["id"]] = cur_key
 
+                if is_patch_pending or content_changed:
+                    mutated_indices.append(slot_idx)
+                if not info.get("cached", False) and not is_fast_reloaded:
+                    uncached_indices.append(slot_idx)
+
                 self.perf.record_indexing(
                     kind=ex_kind,
                     brick_id=b["id"],
@@ -4088,6 +4652,8 @@ class StudioKernel:
                     or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
                     for b in gpu_bricks
                 )
+                # Unstripped primer-conditioned [b0, f1] stays naive_last (#376 Bug #2);
+                # RAM/NVMe-reloaded STRIPPED bricks need decay_blend so stripped GDN state recovers from b0.
                 eff_compose_mode = "decay_blend" if has_stripped else "naive_last"
                 if skip_mount:
                     tot_toks = sum(int(m["tokens"]) for m in meta_list)
@@ -4105,7 +4671,48 @@ class StudioKernel:
                     mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
                     raw_compose_ms = float(mount_res.get("compose_ms") or 0.0)
                     eff_compose_ms = raw_compose_ms if raw_compose_ms > 0.0 else mb_wall_ms
-                    self.perf.record_kvlink(
+
+                    # Compute exact edit position % (0% = start of mounted context, 100% = end/append)
+                    meta_tot_toks = sum(int(m["tokens"]) for m in meta_list)
+                    denom_toks = max(meta_tot_toks, int(mount_res.get("total_tokens") or 0))
+                    edit_pos_pct: float = 0.0
+                    edit_toks: int = denom_toks
+                    if mutated_indices:
+                        first_idx = mutated_indices[0]
+                        prefix_toks = sum(int(meta_list[i]["tokens"]) for i in range(first_idx))
+                        edit_pos_pct = round((prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                        edit_toks = sum(int(meta_list[i]["tokens"]) for i in mutated_indices)
+                    elif isinstance(pending_edit_ctx, dict):
+                        edit_pos_pct = float(pending_edit_ctx.get("edit_position_pct") or 0.0)
+                        edit_toks = int(pending_edit_ctx.get("edit_tokens") or 0)
+                    elif uncached_indices:
+                        if len(uncached_indices) == len(meta_list):
+                            edit_pos_pct = 0.0
+                            edit_toks = denom_toks
+                        else:
+                            first_idx = uncached_indices[0]
+                            prefix_toks = sum(int(meta_list[i]["tokens"]) for i in range(first_idx))
+                            edit_pos_pct = round((prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                            edit_toks = sum(int(meta_list[i]["tokens"]) for i in uncached_indices)
+                    else:
+                        cur_ids = [m["id"] for m in meta_list]
+                        if not prev_mounted_ids:
+                            edit_pos_pct = 0.0
+                            edit_toks = denom_toks
+                        else:
+                            div_idx = 0
+                            max_cmp = min(len(prev_mounted_ids), len(cur_ids))
+                            while div_idx < max_cmp and prev_mounted_ids[div_idx] == cur_ids[div_idx]:
+                                div_idx += 1
+                            if div_idx < len(cur_ids):
+                                prefix_toks = sum(int(meta_list[i]["tokens"]) for i in range(div_idx))
+                                edit_pos_pct = round((prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                                edit_toks = sum(int(meta_list[i]["tokens"]) for i in range(div_idx, len(meta_list)))
+                            else:
+                                edit_pos_pct = 100.0
+                                edit_toks = 0
+
+                    kv_samp = self.perf.record_kvlink(
                         rev=snap_rev,
                         n_bricks=len(helios_ids),
                         total_tokens=int(mount_res["total_tokens"]),
@@ -4123,8 +4730,13 @@ class StudioKernel:
                         brick_format=mount_res.get("brick_format"),
                         crc_verified=mount_res.get("crc_verified"),
                         identity_verified=mount_res.get("identity_verified"),
+                        edit_position_pct=edit_pos_pct,
+                        edit_tokens=edit_toks,
+                        backend_mode=getattr(self.adapter, "name", None),
                         provenance="measured" if raw_compose_ms > 0.0 else "derived",
                     )
+                    with self._lock:
+                        self._last_kvlink_sample = kv_samp
             except RuntimeError as e:
                 if "unknown brick_id" in str(e).lower() and hasattr(self.adapter, "invalidate_cache_ids"):
                     self.adapter.invalidate_cache_ids(helios_ids)  # type: ignore[attr-defined]
@@ -4138,6 +4750,8 @@ class StudioKernel:
         # Evict any orphan bricks that were previously tracked on the GPU bus but are no longer active
         new_active_ids = {m["id"] for m in brick_meta}
         with self._lock:
+            if not is_narrowed_view:
+                self._last_mounted_brick_ids = [m["id"] for m in brick_meta]
             orphan_ids = [] if is_narrowed_view else [bid for bid in self._active_helios_ids if bid not in new_active_ids]
             for oid in orphan_ids:
                 self._active_helios_ids.pop(oid, None)
@@ -4161,6 +4775,13 @@ class StudioKernel:
                     else:
                         b["residency"] = "TEXT_ONLY"
                 self.brick_page_map = page_map
+            shared_pages_reused = int(mount_res.get("shared_pages_reused") or 0)
+            allocated_pages = int(mount_res.get("allocated_pages") or 0)
+            view_cache_hit = bool(mount_res.get("view_cache_hit", False))
+            cached_brick_tokens = sum(int(m["tokens"]) for m in brick_meta if m.get("cached"))
+            reused_page_tokens = shared_pages_reused * 64
+            avoided_this_mount = max(cached_brick_tokens, reused_page_tokens)
+
             mount_summary = {
                 "bus_revision": snap_rev,
                 "checkpoint_id": mount_res["checkpoint_id"],
@@ -4178,12 +4799,32 @@ class StudioKernel:
                 "extract_total_ms": round(extract_total_ms, 2),
                 "total_tokens": int(mount_res["total_tokens"]),
                 "total_pages": int(mount_res["total_pages"]),
+                "shared_pages_reused": shared_pages_reused,
+                "allocated_pages": allocated_pages,
+                "view_cache_hit": view_cache_hit,
+                "tokens_recompute_avoided": avoided_this_mount,
                 "inline_count": len(inline_bricks),
                 "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "synced_at": round(time.time(), 3),
             }
             if not is_narrowed_view:
                 self.last_mount_info = mount_summary
+                if not skip_mount:
+                    self._shared_vram_stats["mount_count"] = int(self._shared_vram_stats.get("mount_count") or 0) + 1
+                    self._shared_vram_stats["last_shared_pages_reused"] = shared_pages_reused
+                    self._shared_vram_stats["last_allocated_pages"] = allocated_pages
+                    self._shared_vram_stats["last_view_cache_hit"] = view_cache_hit
+                    self._shared_vram_stats["cumulative_shared_pages_reused"] = (
+                        int(self._shared_vram_stats.get("cumulative_shared_pages_reused") or 0) + shared_pages_reused
+                    )
+                    self._shared_vram_stats["cumulative_allocated_pages"] = (
+                        int(self._shared_vram_stats.get("cumulative_allocated_pages") or 0) + allocated_pages
+                    )
+                    if view_cache_hit:
+                        self._shared_vram_stats["view_cache_hits"] = int(self._shared_vram_stats.get("view_cache_hits") or 0) + 1
+                    self._shared_vram_stats["tokens_recompute_avoided"] = (
+                        int(self._shared_vram_stats.get("tokens_recompute_avoided") or 0) + avoided_this_mount
+                    )
 
         for oid in orphan_ids:
             try:
@@ -4197,11 +4838,12 @@ class StudioKernel:
             except Exception:
                 pass
 
-        vmap = self.adapter.vram_map()
+        vmap = self.get_vram_map_snapshot(view=view, include_zones=True)
         res = {
             **mount_summary,
             "brick_meta": brick_meta,
             "vram_map": vmap,
+            "virtual_address_zones": vmap.get("virtual_address_zones", []),
         }
         if not is_narrowed_view:
             self.emit("kv_mount", {
@@ -4210,6 +4852,9 @@ class StudioKernel:
                 "compose_ms": res["compose_ms"],
                 "total_tokens": res["total_tokens"],
                 "total_pages": res["total_pages"],
+                "shared_pages_reused": res.get("shared_pages_reused", 0),
+                "allocated_pages": res.get("allocated_pages", 0),
+                "view_cache_hit": bool(res.get("view_cache_hit", False)),
                 "brick_count": len(brick_meta),
             })
         return res
@@ -5013,6 +5658,47 @@ class StudioKernel:
                 "previous_edges": res["previous_edges"],
             },
         )
+        with self._lock:
+            active_id_set = {b.get("id") for b in self.active_bricks}
+            ordered_present = [cid for cid in res["ordered_child_ids"] if cid in active_id_set]
+            if ordered_present:
+                ordered_bus = self._order_bricks_by_laws(list(self.active_bricks))
+                first_idx = next((i for i, b in enumerate(ordered_bus) if b.get("id") == ordered_present[0]), 0)
+                front_items = ordered_bus[:first_idx]
+                back_items = ordered_bus[first_idx + 1 :]
+                front_toks = sum(int(b.get("tokens") or 0) for b in front_items)
+                back_toks = sum(int(b.get("tokens") or 0) for b in back_items)
+                self.last_bus_mutation = {
+                    "action": "reorder",
+                    "mutation_action": "reorder",
+                    "brick_id": ordered_present[0],
+                    "title": f"Reordered {len(ordered_present)} brick(s)",
+                    "slot_index": first_idx,
+                    "slot_num": first_idx + 1,
+                    "total_bricks": len(ordered_bus),
+                    "front_ids": [b.get("id") for b in front_items],
+                    "back_ids": [b.get("id") for b in back_items],
+                    "front_count": len(front_items),
+                    "front_tokens": front_toks,
+                    "front_untouched_tokens": front_toks,
+                    "back_count": len(back_items),
+                    "back_tokens": back_toks,
+                    "back_untouched_tokens": back_toks,
+                    "target_tokens": 0,
+                    "patched_tokens": 0,
+                    "untouched_count": len(ordered_bus),
+                    "untouched_tokens": sum(int(b.get("tokens") or 0) for b in ordered_bus),
+                    "recompiled_count": 0,
+                    "patch_extract_ms": 0.0,
+                    "compose_ms": float(self.last_mount_info.get("compose_ms") or 0.0),
+                    "shared_pages_reused": int(self.last_mount_info.get("shared_pages_reused") or 0),
+                    "allocated_pages": int(self.last_mount_info.get("allocated_pages") or 0),
+                    "view_cache_hit": bool(self.last_mount_info.get("view_cache_hit", False)),
+                    "is_mid_bus": len(front_items) > 0 and len(back_items) > 0,
+                    "bus_revision": self.bus_revision,
+                    "ts": round(time.time(), 3),
+                }
+
         self.emit("state_sync", {
             "reason": "graph_reorder",
             "parent_id": res["parent_id"],
@@ -6699,9 +7385,15 @@ class StudioKernel:
                 stream_finished = False
                 self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
                 active_loop_prof = self.resolve_loop_detector_profile(cur_bricks)["active"]
+                active_loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
                 if hasattr(self.adapter, "set_loop_detector_profile"):
                     try:
                         self.adapter.set_loop_detector_profile(active_loop_prof)
+                    except Exception:
+                        pass
+                if hasattr(self.adapter, "set_loop_breaker_mode"):
+                    try:
+                        self.adapter.set_loop_breaker_mode(active_loop_mode)
                     except Exception:
                         pass
                 stream_kwargs: dict[str, Any] = {
@@ -6717,6 +7409,10 @@ class StudioKernel:
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
                     ):
                         stream_kwargs["loop_detector_profile"] = active_loop_prof
+                    if "loop_breaker_mode" in sig_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                    ):
+                        stream_kwargs["loop_breaker_mode"] = active_loop_mode
                     # Wave U6.3: use Helios atomic pinned ephemeral inline view (`kvlink_brick_ids`)
                     # whenever supported, eliminating unpinned `/v1/kv/mount` checkpoint leaks & races.
                     if "brick_ids" in sig_params and mount_info.get("helios_brick_ids"):
@@ -6727,14 +7423,47 @@ class StudioKernel:
                 except Exception:
                     pass
                 try:
+                    last_h20_seen: Optional[float] = None
                     for ev in self.adapter.stream_completion(**stream_kwargs):
                         etype = ev.get("type")
                         if etype == "ttft":
                             yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
                         elif etype == "entropy":
-                            yield ("entropy", {"h20": ev["h20"]})
+                            h_val = ev.get("h_top20") if ev.get("h_top20") is not None else ev.get("h20")
+                            if h_val is not None:
+                                last_h20_seen = float(h_val)
+                                self.record_reasoning_telemetry(
+                                    h_top20=last_h20_seen,
+                                    mode=active_loop_mode,
+                                    profile=active_loop_prof,
+                                    source="entropy",
+                                    emit_sse=False,
+                                )
+                            yield ("entropy", {"h20": ev["h20"], "h_top20": h_val})
                         elif etype == "loop_telemetry":
-                            yield ("loop_telemetry", {k: v for k, v in ev.items() if k != "type"})
+                            sample_h = ev.get("h_top20") if ev.get("h_top20") is not None else last_h20_seen
+                            if sample_h is not None:
+                                last_h20_seen = float(sample_h)
+                            recorded = self.record_reasoning_telemetry(
+                                p_loop=ev.get("p_loop"),
+                                peak_p_loop=ev.get("peak_p_loop"),
+                                h_top20=sample_h,
+                                nov8_hits=ev.get("phase1_nov8_hits", ev.get("consec_hits")),
+                                nov8_window=ev.get("phase1_nov8_window", 12),
+                                loop_hits=ev.get("loop_hits", ev.get("phase1_nov8_hits", ev.get("consec_hits"))),
+                                wait_governor_applied=int(ev.get("wait_governor_applied") or 0),
+                                wait_governor_spared_high_conf=int(ev.get("wait_governor_spared_high_conf") or 0),
+                                triggered=bool(ev.get("triggered", False)),
+                                nudge_close_think=bool(ev.get("nudge_close_think", False)),
+                                mode=str(ev.get("mode") or active_loop_mode),
+                                profile=str(ev.get("profile") or active_loop_prof),
+                                reasoning_tokens=int(ev.get("reasoning_tokens") or 0),
+                                source=str(ev.get("source") or "kvlink_loop"),
+                                emit_sse=True,
+                            )
+                            out_loop = {k: v for k, v in ev.items() if k != "type"}
+                            out_loop.update(recorded)
+                            yield ("loop_telemetry", out_loop)
                         elif etype == "think":
                             stream_tok_chunks += 1
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
@@ -6747,12 +7476,18 @@ class StudioKernel:
                         elif etype == "done":
                             last_stats = ev
                             stream_finished = True
+                            ev_ttft_val = float(ev.get("ttft_ms") or 0.0)
+                            if ev_ttft_val > 0.0:
+                                with self._lock:
+                                    last_kv = self._last_kvlink_sample
+                                if last_kv is not None and int(last_kv.get("rev") or -1) == pinned_bus_rev:
+                                    self.perf.attach_kvlink_ttft(last_kv, ev_ttft_val)
                             self.perf.finish_stream(
                                 stream_req_id,
                                 turn_id=turn_id,
                                 prompt_tokens=int(ev.get("prompt_tokens") or mount_info.get("total_tokens") or 0),
                                 completion_tokens=int(ev.get("completion_tokens") or stream_tok_chunks),
-                                ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                ttft_ms=ev_ttft_val,
                                 elapsed_ms=(time.perf_counter() - t_stream_start) * 1000.0,
                                 decode_tps=float(ev.get("decode_tps") or 0.0),
                                 max_tokens=eff_max_tokens,
@@ -6902,7 +7637,13 @@ class StudioKernel:
             "dpo_scale_mode": last_stats.get("dpo_scale_mode", self.get_runtime_params().get("dpo_scale_mode")),
             "kvlink_loop": last_stats.get("kvlink_loop"),
             "p_loop": last_stats.get("p_loop"),
+            "h_top20": last_stats.get("h_top20"),
             "nudge_close_think": last_stats.get("nudge_close_think"),
+            "wait_governor_applied": int(last_stats.get("wait_governor_applied") or 0),
+            "wait_governor_spared_high_conf": int(last_stats.get("wait_governor_spared_high_conf") or 0),
+            "phase1_nov8_hits": int(last_stats.get("phase1_nov8_hits") or 0),
+            "phase1_nov8_window": int(last_stats.get("phase1_nov8_window") or 12),
+            "loop_breaker_mode": last_stats.get("loop_breaker_mode", self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE)),
             "mounted_bricks": [b["id"] for b in self.active_bricks],
             "tool_calls": tool_calls_log,
             "ttl_evicted": expired_t3,
@@ -7389,6 +8130,11 @@ class StudioKernel:
             pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
             for vid, vb in self.vault_bricks.items():
                 pool_by_id.setdefault(vid, copy.deepcopy(vb))
+            base_non_t0_ids = [
+                b["id"]
+                for b in self._order_bricks_by_laws(list(self.active_bricks))
+                if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"
+            ]
             default_dpo = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
             snap_rev = self.bus_revision
 
@@ -7399,6 +8145,46 @@ class StudioKernel:
         )
         stable_primer = self._stable_calibration_primer()
         run_id = f"swarm_{uuid.uuid4().hex[:10]}"
+        t_all0 = time.perf_counter()
+
+        def _rel_ms() -> float:
+            return round(max(0.0, (time.perf_counter() - t_all0) * 1000.0), 2)
+
+        gantt_init = self.perf.begin_swarm_gantt(
+            run_id=run_id,
+            preset=str(preset or "custom"),
+            lanes=lane_list,
+        )
+        for ln_row in gantt_init["lanes"]:
+            self.emit(
+                "swarm_lane_tick",
+                {
+                    "run_id": run_id,
+                    "preset": str(preset or "custom"),
+                    "lane_id": ln_row["lane_id"],
+                    "label": ln_row["label"],
+                    "phase": "queued",
+                    "t_start_ms": 0.0,
+                    "t_patch_end_ms": None,
+                    "t_mount_end_ms": None,
+                    "t_ttft_ms": None,
+                    "t_done_ms": None,
+                    "t_now_ms": 0.0,
+                    "duration_ms": 0.0,
+                    "tokens_generated": 0,
+                    "tokens_reused": 0,
+                    "tokens_recomputed": 0,
+                    "patch_ms": 0.0,
+                    "link_ms": 0.0,
+                    "ttft_ms": 0.0,
+                    "decode_tps": 0.0,
+                    "is_straggler": False,
+                    "median_duration_ms": 0.0,
+                    "lane_count": len(lane_list),
+                    "straggler_count": 0,
+                    "error": None,
+                },
+            )
 
         # Inspect optional kwargs supported by adapter.stream_completion
         accepts_dpo = False
@@ -7413,6 +8199,17 @@ class StudioKernel:
 
         def _execute_lane(idx: int, spec: Mapping[str, Any]) -> dict[str, Any]:
             t_lane0 = time.perf_counter()
+            t_start_ms = _rel_ms()
+            t_patch_end_ms: Optional[float] = None
+            t_mount_end_ms: Optional[float] = None
+            t_ttft_ms: Optional[float] = None
+            t_done_ms: Optional[float] = None
+            tokens_reused = 0
+            tokens_recomputed = 0
+            patch_ms = 0.0
+            kv_sample: Optional[dict[str, Any]] = None
+            tok_chunks = 0
+
             lid = str(spec.get("id") or f"lane_{idx}")
             lbl = str(spec.get("label") or lid)
             lane_dpo = (
@@ -7466,6 +8263,15 @@ class StudioKernel:
 
             try:
                 if supports_kv_extract and lane_bricks:
+                    tick = self.perf.update_swarm_lane(
+                        run_id,
+                        lid,
+                        phase="patch",
+                        t_now_ms=_rel_ms(),
+                        t_start_ms=t_start_ms,
+                    )
+                    self.emit("swarm_lane_tick", tick)
+
                     mount_list: list[dict[str, Any]] = []
                     if len(lane_bricks) >= 2:
                         pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
@@ -7487,6 +8293,7 @@ class StudioKernel:
                     else:
                         lane_primer = self._stable_calibration_primer(view=lane_view)
                     helios_ids: list[str] = []
+                    extracted_slots: list[tuple[str, int, bool, bool]] = []
                     for mb in mount_list:
                         body = _format_brick_body(mb)
                         t_ex = time.perf_counter()
@@ -7498,17 +8305,40 @@ class StudioKernel:
                             model_id=model_id,
                         )
                         ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
+                        mb_toks = int(info["tokens"])
+                        mb_cached = bool(info.get("cached", False))
+                        if mb_cached:
+                            tokens_reused += mb_toks
+                        else:
+                            tokens_recomputed += mb_toks
+                            patch_ms += ex_wall_ms
+                        extracted_slots.append((mb["id"], mb_toks, mb_cached, mb.get("tier") == "T0"))
                         self.perf.record_indexing(
                             kind="extract",
                             brick_id=mb["id"],
                             label=str(mb.get("title") or mb.get("file") or mb["id"]),
-                            n_tokens=int(info["tokens"]),
+                            n_tokens=mb_toks,
                             n_pages=int(info["pages"]),
                             elapsed_ms=ex_wall_ms,
-                            cached=bool(info.get("cached", False)),
+                            cached=mb_cached,
                             provenance=str(info.get("tokens_provenance") or "measured"),
                         )
                         helios_ids.append(info["helios_brick_id"])
+
+                    t_patch_end_ms = _rel_ms()
+                    tick = self.perf.update_swarm_lane(
+                        run_id,
+                        lid,
+                        phase="link",
+                        t_now_ms=t_patch_end_ms,
+                        t_start_ms=t_start_ms,
+                        t_patch_end_ms=t_patch_end_ms,
+                        tokens_reused=tokens_reused,
+                        tokens_recomputed=tokens_recomputed,
+                        patch_ms=patch_ms,
+                    )
+                    self.emit("swarm_lane_tick", tick)
+
                     t_mb = time.perf_counter()
                     mres = self.adapter.mount_bus(helios_ids, compose_mode="naive_last", gamma=0.65)
                     mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
@@ -7517,7 +8347,29 @@ class StudioKernel:
                     ckpt_id = mres.get("checkpoint_id")
                     mount_tokens = int(mres.get("total_tokens") or 0)
                     mount_pages = int(mres.get("total_pages") or 0)
-                    self.perf.record_kvlink(
+                    t_mount_end_ms = _rel_ms()
+
+                    # Compute edit_position_pct for this swarm lane relative to the active bus order
+                    non_t0_slots = [(bid, toks, cch) for bid, toks, cch, is_t0 in extracted_slots if not is_t0]
+                    t0_prefix_toks = sum(toks for _, toks, _, is_t0 in extracted_slots if is_t0)
+                    denom_toks = max(mount_tokens, sum(toks for _, toks, _, _ in extracted_slots))
+                    div_pos = 0
+                    max_cmp = min(len(base_non_t0_ids), len(non_t0_slots))
+                    while div_pos < max_cmp and base_non_t0_ids[div_pos] == non_t0_slots[div_pos][0]:
+                        div_pos += 1
+                    if div_pos < len(non_t0_slots):
+                        lane_prefix_toks = t0_prefix_toks + sum(non_t0_slots[i][1] for i in range(div_pos))
+                        lane_edit_pos = round((lane_prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 0.0
+                        lane_edit_toks = sum(non_t0_slots[i][1] for i in range(div_pos, len(non_t0_slots)))
+                    elif len(non_t0_slots) < len(base_non_t0_ids):
+                        lane_prefix_toks = t0_prefix_toks + sum(toks for _, toks, _ in non_t0_slots)
+                        lane_edit_pos = round((lane_prefix_toks / float(denom_toks)) * 100.0, 2) if denom_toks > 0 else 100.0
+                        lane_edit_toks = tokens_recomputed
+                    else:
+                        lane_edit_pos = 100.0
+                        lane_edit_toks = tokens_recomputed
+
+                    kv_sample = self.perf.record_kvlink(
                         rev=snap_rev,
                         n_bricks=len(helios_ids),
                         total_tokens=mount_tokens,
@@ -7535,8 +8387,29 @@ class StudioKernel:
                         brick_format=mres.get("brick_format"),
                         crc_verified=mres.get("crc_verified"),
                         identity_verified=mres.get("identity_verified"),
+                        edit_position_pct=lane_edit_pos,
+                        edit_tokens=lane_edit_toks,
+                        backend_mode=getattr(self.adapter, "name", None),
                         provenance="measured" if raw_compose > 0.0 else "derived",
                     )
+                else:
+                    t_patch_end_ms = t_start_ms
+                    t_mount_end_ms = t_start_ms
+
+                tick = self.perf.update_swarm_lane(
+                    run_id,
+                    lid,
+                    phase="ttft",
+                    t_now_ms=_rel_ms(),
+                    t_start_ms=t_start_ms,
+                    t_patch_end_ms=t_patch_end_ms,
+                    t_mount_end_ms=t_mount_end_ms,
+                    tokens_reused=tokens_reused,
+                    tokens_recomputed=tokens_recomputed,
+                    patch_ms=patch_ms,
+                    link_ms=compose_ms,
+                )
+                self.emit("swarm_lane_tick", tick)
 
                 file_pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
                 binder = build_rich_join_table(file_pairs, min_files=2) if len(file_pairs) >= 2 else ""
@@ -7554,8 +8427,8 @@ class StudioKernel:
                 last_p_loop: Optional[float] = None
                 last_nudge: bool = False
                 done_ev: dict[str, Any] = {}
-                tok_chunks = 0
                 finished = False
+                last_decode_tick_t = 0.0
 
                 call_kwargs: dict[str, Any] = {
                     "model_id": model_id,
@@ -7572,14 +8445,87 @@ class StudioKernel:
                 try:
                     for ev in self.adapter.stream_completion(**call_kwargs):
                         et = ev.get("type")
-                        if et == "think":
+                        if et == "ttft":
+                            if t_ttft_ms is None:
+                                t_ttft_ms = _rel_ms()
+                                last_decode_tick_t = time.perf_counter()
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=t_ttft_ms,
+                                    t_start_ms=t_start_ms,
+                                    t_patch_end_ms=t_patch_end_ms,
+                                    t_mount_end_ms=t_mount_end_ms,
+                                    t_ttft_ms=t_ttft_ms,
+                                    tokens_generated=tok_chunks,
+                                    tokens_reused=tokens_reused,
+                                    tokens_recomputed=tokens_recomputed,
+                                    patch_ms=patch_ms,
+                                    link_ms=compose_ms,
+                                    ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                )
+                                self.emit("swarm_lane_tick", tick)
+                        elif et == "think":
                             tok_chunks += 1
                             think_parts.append(str(ev.get("delta") or ""))
                             self.perf.update_stream(stream_req_id, tokens=tok_chunks)
+                            now_p = time.perf_counter()
+                            if t_ttft_ms is None:
+                                t_ttft_ms = _rel_ms()
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=t_ttft_ms,
+                                    t_ttft_ms=t_ttft_ms,
+                                    tokens_generated=tok_chunks,
+                                    tokens_reused=tokens_reused,
+                                    tokens_recomputed=tokens_recomputed,
+                                    link_ms=compose_ms,
+                                )
+                                self.emit("swarm_lane_tick", tick)
+                            elif (now_p - last_decode_tick_t) >= 0.15:
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=_rel_ms(),
+                                    tokens_generated=tok_chunks,
+                                )
+                                self.emit("swarm_lane_tick", tick)
                         elif et == "content":
                             tok_chunks += 1
                             content_parts.append(str(ev.get("delta") or ""))
                             self.perf.update_stream(stream_req_id, tokens=tok_chunks)
+                            now_p = time.perf_counter()
+                            if t_ttft_ms is None:
+                                t_ttft_ms = _rel_ms()
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=t_ttft_ms,
+                                    t_ttft_ms=t_ttft_ms,
+                                    tokens_generated=tok_chunks,
+                                    tokens_reused=tokens_reused,
+                                    tokens_recomputed=tokens_recomputed,
+                                    link_ms=compose_ms,
+                                )
+                                self.emit("swarm_lane_tick", tick)
+                            elif (now_p - last_decode_tick_t) >= 0.15:
+                                last_decode_tick_t = now_p
+                                tick = self.perf.update_swarm_lane(
+                                    run_id,
+                                    lid,
+                                    phase="decode",
+                                    t_now_ms=_rel_ms(),
+                                    tokens_generated=tok_chunks,
+                                )
+                                self.emit("swarm_lane_tick", tick)
                         elif et == "entropy":
                             last_h20 = float(ev["h20"]) if ev.get("h20") is not None else last_h20
                         elif et == "loop_telemetry":
@@ -7594,20 +8540,73 @@ class StudioKernel:
                             if ev.get("nudge_close_think"):
                                 last_nudge = True
                             finished = True
+                            ev_ttft = float(ev.get("ttft_ms") or 0.0)
+                            ev_comp = int(ev.get("completion_tokens") or tok_chunks)
+                            ev_tps = float(ev.get("decode_tps") or 0.0)
+                            if kv_sample is not None and ev_ttft > 0.0:
+                                self.perf.attach_kvlink_ttft(kv_sample, ev_ttft)
                             self.perf.finish_stream(
                                 stream_req_id,
                                 turn_id=f"{run_id}_{lid}",
                                 prompt_tokens=int(ev.get("prompt_tokens") or mount_tokens),
-                                completion_tokens=int(ev.get("completion_tokens") or tok_chunks),
-                                ttft_ms=float(ev.get("ttft_ms") or 0.0),
+                                completion_tokens=ev_comp,
+                                ttft_ms=ev_ttft,
                                 elapsed_ms=(time.perf_counter() - t_st) * 1000.0,
-                                decode_tps=float(ev.get("decode_tps") or 0.0),
+                                decode_tps=ev_tps,
                                 max_tokens=eff_max_tokens,
                                 label=stream_label,
                             )
+                            t_done_ms = _rel_ms()
+                            if t_ttft_ms is None:
+                                t_ttft_ms = (
+                                    min(t_done_ms, round((t_mount_end_ms or t_start_ms) + ev_ttft, 2))
+                                    if ev_ttft > 0.0
+                                    else t_done_ms
+                                )
+                            tick = self.perf.update_swarm_lane(
+                                run_id,
+                                lid,
+                                phase="done",
+                                t_now_ms=t_done_ms,
+                                t_start_ms=t_start_ms,
+                                t_patch_end_ms=t_patch_end_ms,
+                                t_mount_end_ms=t_mount_end_ms,
+                                t_ttft_ms=t_ttft_ms,
+                                t_done_ms=t_done_ms,
+                                tokens_generated=ev_comp,
+                                tokens_reused=tokens_reused,
+                                tokens_recomputed=tokens_recomputed,
+                                patch_ms=patch_ms,
+                                link_ms=compose_ms,
+                                ttft_ms=ev_ttft,
+                                decode_tps=ev_tps,
+                            )
+                            self.emit("swarm_lane_tick", tick)
                 finally:
                     if not finished:
                         self.perf.abort_stream(stream_req_id)
+
+                if t_done_ms is None:
+                    t_done_ms = _rel_ms()
+                    if t_ttft_ms is None:
+                        t_ttft_ms = t_done_ms
+                    tick = self.perf.update_swarm_lane(
+                        run_id,
+                        lid,
+                        phase="done",
+                        t_now_ms=t_done_ms,
+                        t_start_ms=t_start_ms,
+                        t_patch_end_ms=t_patch_end_ms,
+                        t_mount_end_ms=t_mount_end_ms,
+                        t_ttft_ms=t_ttft_ms,
+                        t_done_ms=t_done_ms,
+                        tokens_generated=int(done_ev.get("completion_tokens") or tok_chunks),
+                        tokens_reused=tokens_reused,
+                        tokens_recomputed=tokens_recomputed,
+                        patch_ms=patch_ms,
+                        link_ms=compose_ms,
+                    )
+                    self.emit("swarm_lane_tick", tick)
 
                 return {
                     "id": lid,
@@ -7636,9 +8635,30 @@ class StudioKernel:
                     "brick0_text": lane_brick0_text,
                     "trimmed_count": int(spec.get("trimmed_count") or 0),
                     "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
+                    "tokens_reused": tokens_reused,
+                    "tokens_recomputed": tokens_recomputed,
                     "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
                 }
             except Exception as e:
+                t_err_ms = _rel_ms()
+                tick = self.perf.update_swarm_lane(
+                    run_id,
+                    lid,
+                    phase="error",
+                    t_now_ms=t_err_ms,
+                    t_start_ms=t_start_ms,
+                    t_patch_end_ms=t_patch_end_ms,
+                    t_mount_end_ms=t_mount_end_ms,
+                    t_ttft_ms=t_ttft_ms,
+                    t_done_ms=t_err_ms,
+                    tokens_generated=tok_chunks,
+                    tokens_reused=tokens_reused,
+                    tokens_recomputed=tokens_recomputed,
+                    patch_ms=patch_ms,
+                    link_ms=compose_ms,
+                    error=str(e),
+                )
+                self.emit("swarm_lane_tick", tick)
                 return {
                     "id": lid,
                     "label": lbl,
@@ -7665,11 +8685,12 @@ class StudioKernel:
                     "pov_filter": v_pov,
                     "trimmed_count": int(spec.get("trimmed_count") or 0),
                     "token_savings_pct": float(spec.get("token_savings_pct") or 0.0),
+                    "tokens_reused": tokens_reused,
+                    "tokens_recomputed": tokens_recomputed,
                     "wall_ms": round((time.perf_counter() - t_lane0) * 1000.0, 2),
                     "error": str(e),
                 }
 
-        t_all0 = time.perf_counter()
         results_by_idx: dict[int, dict[str, Any]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(lane_list))) as ex:
             futs = {ex.submit(_execute_lane, i, sp): i for i, sp in enumerate(lane_list)}
@@ -7678,16 +8699,19 @@ class StudioKernel:
                 results_by_idx[idx] = fut.result()
 
         ordered_results = [results_by_idx[i] for i in range(len(lane_list))]
+        total_wall_ms = round((time.perf_counter() - t_all0) * 1000.0, 2)
+        gantt_snap = self.perf.finish_swarm_gantt(run_id, wall_ms=total_wall_ms)
         run_record: dict[str, Any] = {
             "ok": any(r.get("ok") for r in ordered_results),
             "run_id": run_id,
             "preset": str(preset or "custom"),
             "prompt": clean_prompt,
             "max_tokens": eff_max_tokens,
-            "wall_ms": round((time.perf_counter() - t_all0) * 1000.0, 2),
+            "wall_ms": total_wall_ms,
             "created_at": round(time.time(), 3),
             "promoted_lane_id": None,
             "lanes": ordered_results,
+            "gantt": gantt_snap,
         }
         with self._lock:
             self.last_swarm_run = run_record
@@ -7842,6 +8866,501 @@ class StudioKernel:
             "sync": sync_res,
         }
 
+    @property
+    def last_swarm_gantt(self) -> Optional[dict[str, Any]]:
+        return self.perf.get_last_swarm_gantt()
+
+    # ------------------------------------------------------------------
+    # Wave 2: SIGKV Live Slot Monitor & Hot-Swap Console + 4-Zone Virtual KV Address Map
+    # ------------------------------------------------------------------
+
+    def get_sigkv_active(self, view: Optional[CallerView] = None) -> dict[str, Any]:
+        """Query active Helios SIGKV decoding slots and return operator confirm token + history."""
+        eff_view = self.resolve_view(view)
+        is_agent = eff_view.principal != "human"
+        fn = getattr(self.adapter, "list_active_slots", None)
+        if callable(fn):
+            try:
+                raw = fn()
+            except Exception as e:
+                raw = {
+                    "ok": False,
+                    "supported": False,
+                    "status": 503,
+                    "active": [],
+                    "reason": "Helios SIGKV query failed",
+                    "error": str(e),
+                }
+        else:
+            raw = {
+                "ok": True,
+                "supported": False,
+                "status": 404,
+                "active": [],
+                "reason": "Active backend adapter does not support SIGKV slot inspection",
+                "error": None,
+            }
+
+        active_list = list(raw.get("active") or []) if isinstance(raw, Mapping) else []
+        with self._sigkv_lock:
+            self._sigkv_last_active = copy.deepcopy(active_list)
+            history_pub = [] if is_agent else [copy.deepcopy(h) for h in self._sigkv_hotswap_history]
+            confirm_tok = None if is_agent else self._sigkv_confirm_token
+
+        return {
+            "ok": bool(raw.get("ok", True)) if isinstance(raw, Mapping) else False,
+            "supported": bool(raw.get("supported", False)) if isinstance(raw, Mapping) else False,
+            "status": int(raw.get("status", 200)) if isinstance(raw, Mapping) else 503,
+            "active": active_list,
+            "active_count": len(active_list),
+            "confirm_token": confirm_tok,
+            "hotswap_history": history_pub,
+            "reason": raw.get("reason") if isinstance(raw, Mapping) else None,
+            "error": raw.get("error") if isinstance(raw, Mapping) else None,
+        }
+
+    def sigkv_hotswap(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Validate confirm token, excise mode, and Sterile Cockpit guard, then proxy to Helios `POST /v1/kv/hotswap`."""
+        if not isinstance(payload, Mapping):
+            return 400, {"ok": False, "code": "INVALID_PAYLOAD", "error": "JSON object body required"}
+
+        # 1. Server-issued per-session operator confirmation token check
+        supplied_tok = str(payload.get("confirm_token") or "")
+        with self._sigkv_lock:
+            expected_tok = self._sigkv_confirm_token
+        if not supplied_tok or not hmac.compare_digest(supplied_tok, expected_tok):
+            return 403, {
+                "ok": False,
+                "code": "INVALID_CONFIRM_TOKEN",
+                "error": "Missing or invalid SIGKV operator confirm_token (refresh GET /api/studio/sigkv/active)",
+            }
+
+        # 2. Validate excise_think_mode strictly against exact Helios enum
+        raw_mode = payload.get("excise_think_mode")
+        if raw_mode is None:
+            mode = "none"
+        else:
+            try:
+                mode = validate_sigkv_excise_mode(str(raw_mode))
+            except ValueError as e:
+                return 400, {
+                    "ok": False,
+                    "code": "INVALID_EXCISE_THINK_MODE",
+                    "error": str(e),
+                    "valid_modes": list(VALID_SIGKV_EXCISE_MODES),
+                }
+
+        # 3. Validate targets and optional integer page ranges
+        all_flag = bool(payload.get("all", False))
+        raw_ids = payload.get("agent_ids")
+        if raw_ids is None:
+            agent_ids: list[str] = []
+        elif isinstance(raw_ids, (list, tuple)):
+            agent_ids = [str(a).strip() for a in raw_ids if str(a).strip()]
+        else:
+            return 400, {"ok": False, "code": "INVALID_AGENT_IDS", "error": "'agent_ids' must be a list of strings"}
+
+        if not all_flag and not agent_ids:
+            return 400, {
+                "ok": False,
+                "code": "MISSING_TARGET_AGENTS",
+                "error": "Provide at least one target in 'agent_ids' or set 'all': true",
+            }
+
+        def _parse_opt_nonneg_int(key: str) -> Optional[int]:
+            val = payload.get(key)
+            if val is None or val == "":
+                return None
+            if isinstance(val, bool):
+                raise ValueError(f"'{key}' must be a non-negative integer")
+            n = int(val)
+            if n < 0:
+                raise ValueError(f"'{key}' must be >= 0")
+            return n
+
+        try:
+            page_start = _parse_opt_nonneg_int("page_start")
+            page_end = _parse_opt_nonneg_int("page_end")
+            excise_page_start = _parse_opt_nonneg_int("excise_page_start")
+            excise_page_end = _parse_opt_nonneg_int("excise_page_end")
+        except (TypeError, ValueError) as e:
+            return 400, {"ok": False, "code": "INVALID_PAGE_BOUNDS", "error": str(e)}
+
+        if page_start is not None and page_end is not None and page_end < page_start:
+            return 400, {
+                "ok": False,
+                "code": "INVALID_PAGE_BOUNDS",
+                "error": f"page_end ({page_end}) must be >= page_start ({page_start})",
+            }
+        if excise_page_start is not None and excise_page_end is not None and excise_page_end < excise_page_start:
+            return 400, {
+                "ok": False,
+                "code": "INVALID_EXCISE_BOUNDS",
+                "error": f"excise_page_end ({excise_page_end}) must be >= excise_page_start ({excise_page_start})",
+            }
+        if mode == "splice_pages":
+            if excise_page_start is None or excise_page_end is None or excise_page_end <= excise_page_start:
+                return 400, {
+                    "ok": False,
+                    "code": "INVALID_EXCISE_BOUNDS",
+                    "error": "splice_pages requires excise_page_start < excise_page_end",
+                }
+
+        # 4. Sterile Cockpit guard: reject if any targeted slot has thinking_open != True unless overridden
+        force_override = bool(payload.get("force_sterile_override", False))
+        active_resp = self.get_sigkv_active(view=CallerView(principal="human", view_id="human"))
+        if not active_resp.get("ok") and active_resp.get("supported", True) and not force_override:
+            return 503, {
+                "ok": False,
+                "code": "STERILE_COCKPIT_UNVERIFIED",
+                "error": (
+                    "Unable to verify active slot thinking_open state; refusing SIGKV hot-swap "
+                    "without force_sterile_override=true"
+                ),
+            }
+        live_slots = list(active_resp.get("active") or [])
+        if all_flag:
+            targeted_slots = live_slots
+        else:
+            id_set = set(agent_ids)
+            targeted_slots = [s for s in live_slots if str(s.get("agent_id") or "") in id_set]
+
+        locked_slots = [s for s in targeted_slots if s.get("thinking_open") is not True]
+        if locked_slots and not force_override:
+            locked_ids = [str(s.get("agent_id") or "") for s in locked_slots]
+            return 409, {
+                "ok": False,
+                "code": "STERILE_COCKPIT_LOCKED",
+                "error": (
+                    f"Sterile Cockpit lock prevented SIGKV hot-swap on {locked_ids} "
+                    f"(thinking_open=false: visible answer stream active). "
+                    "Pass force_sterile_override=true only if you explicitly intend to override."
+                ),
+                "locked_agents": locked_ids,
+            }
+
+        # 5. Proxy exact KvHotSwapRequest payload to adapter
+        hotswap_fn = getattr(self.adapter, "hotswap_slot", None)
+        if not callable(hotswap_fn):
+            return 501, {
+                "ok": False,
+                "supported": False,
+                "code": "SIGKV_UNSUPPORTED",
+                "error": "Active backend adapter does not support POST /v1/kv/hotswap",
+                "results": [],
+                "total_ms": 0.0,
+            }
+
+        rep_brick_raw = payload.get("replacement_brick_id")
+        replacement_brick_id = (
+            str(rep_brick_raw).strip()
+            if (rep_brick_raw is not None and str(rep_brick_raw).strip() != "")
+            else None
+        )
+        inject_raw = payload.get("inject_text")
+        inject_text = str(inject_raw) if (inject_raw is not None and str(inject_raw) != "") else None
+
+        wire_req: dict[str, Any] = {
+            "agent_ids": agent_ids,
+            "all": all_flag,
+            "page_start": page_start,
+            "page_end": page_end,
+            "replacement_brick_id": replacement_brick_id,
+            "inject_text": inject_text,
+            "excise_think_mode": mode,
+            "excise_page_start": excise_page_start,
+            "excise_page_end": excise_page_end,
+        }
+
+        try:
+            res = hotswap_fn(wire_req)
+        except ValueError as e:
+            return 400, {"ok": False, "code": "INVALID_HOTSWAP_REQUEST", "error": str(e)}
+        except Exception as e:
+            return 503, {"ok": False, "supported": False, "code": "SIGKV_PROXY_ERROR", "error": str(e), "results": []}
+
+        if not isinstance(res, Mapping):
+            return 502, {"ok": False, "code": "SIGKV_BAD_RESPONSE", "error": "Invalid adapter response", "results": []}
+
+        res_dict = dict(res)
+        if not res_dict.get("supported", True) and int(res_dict.get("status") or 0) in (404, 405, 501):
+            return 501, {**res_dict, "code": "SIGKV_UNSUPPORTED"}
+
+        receipt: dict[str, Any] = {
+            "id": f"hs_{uuid.uuid4().hex[:8]}",
+            "ts": round(time.time(), 3),
+            "agent_ids": agent_ids,
+            "all": all_flag,
+            "page_start": page_start,
+            "page_end": page_end,
+            "replacement_brick_id": replacement_brick_id,
+            "inject_text": inject_text,
+            "excise_think_mode": mode,
+            "excise_page_start": excise_page_start,
+            "excise_page_end": excise_page_end,
+            "force_sterile_override": force_override,
+            "ok": bool(res_dict.get("ok")),
+            "results": list(res_dict.get("results") or []),
+            "total_ms": res_dict.get("total_ms"),
+            "error": res_dict.get("error"),
+        }
+
+        with self._sigkv_lock:
+            self._sigkv_hotswap_history.append(receipt)
+            if receipt["ok"] and replacement_brick_id:
+                self._sigkv_swapped_brick_ids.add(replacement_brick_id)
+            history_pub = [copy.deepcopy(h) for h in self._sigkv_hotswap_history]
+
+        self.emit("sigkv_hotswap", receipt)
+        status_code = 200 if res_dict.get("ok") else (
+            int(res_dict["status"])
+            if isinstance(res_dict.get("status"), int) and 400 <= int(res_dict["status"]) < 600
+            else 502
+        )
+        return status_code, {
+            **res_dict,
+            "receipt": receipt,
+            "hotswap_history": history_pub,
+        }
+
+    def build_virtual_address_zones(
+        self,
+        *,
+        view: Optional[CallerView] = None,
+        vram_map: Optional[Mapping[str, Any]] = None,
+        active_slots: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> list[dict[str, Any]]:
+        """Build the structured 4-Zone Virtual KV Address Map (`[Zone 0..Zone 3]`) with ΔL==0 slab fill %.
+
+        Zones:
+          - Zone 0: `T0` Anchor (`[0..t0_pages)`, immutable shared)
+          - Zone 1: Shared Static / Brick Pool (`[page_start..page_end)` per mounted brick + ΔL==0 slab fill %)
+          - Zone 2: Dynamic / Hot-Patched Slots (mutated, W0/T3, or SIGKV-swapped bricks + slab slack %)
+          - Zone 3: Private Ephemeral Tail (`T2` Hot Dock + active `<think>` decode tail pages)
+        """
+        eff_view = self.resolve_view(view)
+        page_tokens = int((vram_map or {}).get("kv_page_tokens") or 64)
+        if page_tokens <= 0:
+            page_tokens = 64
+
+        with self._lock:
+            filtered = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=True)
+            ordered = self._order_bricks_by_laws(filtered)
+            page_map = copy.deepcopy(self.brick_page_map)
+            last_mut = copy.deepcopy(self.last_bus_mutation) if self.last_bus_mutation else None
+            pending_patches = set(self._pending_patch_ids)
+        with self._sigkv_lock:
+            swapped_ids = set(self._sigkv_swapped_brick_ids)
+            slots_src = list(active_slots) if active_slots is not None else list(self._sigkv_last_active)
+
+        last_patched_id = (
+            str(last_mut.get("brick_id") or "")
+            if (isinstance(last_mut, dict) and str(last_mut.get("action") or "") in ("patch", "mid_bus_patch"))
+            else ""
+        )
+
+        zone_items: dict[int, list[dict[str, Any]]] = {0: [], 1: [], 2: [], 3: []}
+        cursor = 0
+
+        for b in ordered:
+            bid = str(b.get("id") or "")
+            tier = str(b.get("tier") or "T1")
+            pm = page_map.get(bid)
+            if isinstance(pm, dict):
+                tokens = max(0, int(pm.get("tokens") or 0))
+                pages = max(0, int(pm.get("pages") or 0))
+                p_start = int(pm.get("page_start", cursor))
+                p_end = int(pm.get("page_end", p_start + pages))
+                synced = True
+            else:
+                tokens = max(0, int(b.get("tokens") or 0))
+                raw_pages = b.get("pages")
+                if raw_pages is not None and int(raw_pages) > 0:
+                    pages = int(raw_pages)
+                else:
+                    pages = ((tokens + page_tokens - 1) // page_tokens) if tokens > 0 else 0
+                p_start = cursor
+                p_end = cursor + pages
+                synced = False
+            cursor = max(cursor, p_end)
+
+            slab_cap = pages * page_tokens
+            fill_pct = round(min(100.0, (tokens / float(slab_cap)) * 100.0), 1) if slab_cap > 0 else 0.0
+            slack_tokens = max(0, slab_cap - tokens)
+            slack_pct = round(max(0.0, 100.0 - fill_pct), 1) if slab_cap > 0 else 0.0
+            rev = int(b.get("rev") or 1)
+            hid = str(b.get("helios_brick_id") or (pm.get("helios_brick_id") if isinstance(pm, dict) else "") or "")
+
+            is_mutated = bool(
+                tier in ("W0", "T3")
+                or (tier != "T0" and tier != "T2" and rev > 1)
+                or (tier != "T0" and tier != "T2" and bid and bid == last_patched_id)
+                or bool(b.get("hot_patched"))
+                or bid in pending_patches
+                or (bid and bid in swapped_ids)
+                or (hid and hid in swapped_ids)
+            )
+
+            if tier == "T0" or bid == "t0_repo_anchor":
+                z_idx = 0
+            elif tier == "T2":
+                z_idx = 3
+            elif is_mutated:
+                z_idx = 2
+            else:
+                z_idx = 1
+
+            zone_items[z_idx].append({
+                "id": bid,
+                "title": str(b.get("title") or b.get("file") or bid),
+                "file": b.get("file"),
+                "tier": tier,
+                "page_start": p_start,
+                "page_end": p_end,
+                "pages": pages,
+                "tokens": tokens,
+                "slab_capacity_tokens": slab_cap,
+                "fill_pct": fill_pct,
+                "slack_tokens": slack_tokens,
+                "slack_pct": slack_pct,
+                "rev": rev,
+                "synced": synced,
+                "mutated": is_mutated,
+                "kind": "brick",
+            })
+
+        # Append live private ephemeral decode tail (SIGKV private pages or in-flight arena pages) into Zone 3
+        added_decode_tail = False
+        if eff_view.principal == "human" and slots_src:
+            for sl in slots_src:
+                priv_p = max(0, int(sl.get("private_pages_count") or 0))
+                gen_t = max(0, int(sl.get("generated_tokens") or 0))
+                if priv_p <= 0 and gen_t <= 0:
+                    continue
+                if priv_p <= 0 and gen_t > 0:
+                    priv_p = (gen_t + page_tokens - 1) // page_tokens
+                slab_cap = priv_p * page_tokens
+                fill_pct = round(min(100.0, (gen_t / float(slab_cap)) * 100.0), 1) if slab_cap > 0 else 0.0
+                slack_tokens = max(0, slab_cap - gen_t)
+                slack_pct = round(max(0.0, 100.0 - fill_pct), 1) if slab_cap > 0 else 0.0
+                p_start = cursor
+                p_end = cursor + priv_p
+                cursor = p_end
+                added_decode_tail = True
+                aid = str(sl.get("agent_id") or f"slot_{sl.get('slot', 0)}")
+                zone_items[3].append({
+                    "id": f"decode_tail:{aid}",
+                    "title": f"<think> tail · {aid}",
+                    "file": None,
+                    "tier": "T2",
+                    "page_start": p_start,
+                    "page_end": p_end,
+                    "pages": priv_p,
+                    "tokens": gen_t,
+                    "slab_capacity_tokens": slab_cap,
+                    "fill_pct": fill_pct,
+                    "slack_tokens": slack_tokens,
+                    "slack_pct": slack_pct,
+                    "rev": int(sl.get("hotswap_count") or 0) + 1,
+                    "synced": True,
+                    "mutated": False,
+                    "thinking_open": bool(sl.get("thinking_open", False)),
+                    "agent_id": aid,
+                    "kind": "decode_tail",
+                })
+
+        if not added_decode_tail and isinstance(vram_map, Mapping):
+            inflight_p = vram_map.get("active_inflight_pages")
+            if isinstance(inflight_p, int) and inflight_p > 0:
+                slab_cap = inflight_p * page_tokens
+                p_start = cursor
+                p_end = cursor + inflight_p
+                cursor = p_end
+                zone_items[3].append({
+                    "id": "decode_tail:inflight",
+                    "title": "Active Decode Tail (In-Flight)",
+                    "file": None,
+                    "tier": "T2",
+                    "page_start": p_start,
+                    "page_end": p_end,
+                    "pages": inflight_p,
+                    "tokens": slab_cap,
+                    "slab_capacity_tokens": slab_cap,
+                    "fill_pct": 100.0,
+                    "slack_tokens": 0,
+                    "slack_pct": 0.0,
+                    "rev": 1,
+                    "synced": True,
+                    "mutated": False,
+                    "kind": "decode_tail",
+                })
+
+        zone_specs = (
+            (0, "zone0_t0_anchor", "Zone 0 · T0 Anchor", "Z0 T0", "immutable_shared"),
+            (1, "zone1_shared_pool", "Zone 1 · Shared Static Pool", "Z1 Static", "shared_static"),
+            (2, "zone2_dynamic_patched", "Zone 2 · Dynamic / Hot-Patched", "Z2 Dynamic", "dynamic_patched"),
+            (3, "zone3_private_tail", "Zone 3 · Private Ephemeral Tail", "Z3 Tail", "private_ephemeral"),
+        )
+
+        zones_out: list[dict[str, Any]] = []
+        running_end = 0
+        for z_num, zid, zname, zshort, zmut in zone_specs:
+            items = zone_items[z_num]
+            pages = sum(int(it["pages"]) for it in items)
+            tokens = sum(int(it["tokens"]) for it in items)
+            slab_cap = pages * page_tokens
+            fill_pct = round(min(100.0, (tokens / float(slab_cap)) * 100.0), 1) if slab_cap > 0 else 0.0
+            slack_tokens = max(0, slab_cap - tokens)
+            slack_pct = round(max(0.0, 100.0 - fill_pct), 1) if slab_cap > 0 else 0.0
+            if items:
+                z_start = min(int(it["page_start"]) for it in items)
+                z_end = max(int(it["page_end"]) for it in items)
+                running_end = max(running_end, z_end)
+            else:
+                z_start = running_end
+                z_end = running_end
+
+            zones_out.append({
+                "zone": z_num,
+                "id": zid,
+                "name": zname,
+                "short_label": zshort,
+                "mutability": zmut,
+                "page_start": z_start,
+                "page_end": z_end,
+                "pages": pages,
+                "tokens": tokens,
+                "slab_capacity_tokens": slab_cap,
+                "fill_pct": fill_pct,
+                "slack_tokens": slack_tokens,
+                "slack_pct": slack_pct,
+                "page_tokens": page_tokens,
+                "brick_count": len(items),
+                "items": items,
+            })
+
+        return zones_out
+
+    def get_vram_map_snapshot(
+        self,
+        *,
+        view: Optional[CallerView] = None,
+        include_zones: bool = True,
+    ) -> dict[str, Any]:
+        """Query `adapter.vram_map()`, append a conservation sample, and attach history + 4-zone address map."""
+        raw_vm = self.adapter.vram_map()
+        vmap = dict(raw_vm) if isinstance(raw_vm, Mapping) else {}
+        with self._lock:
+            pinned_cnt = len(self.brick_page_map) if self.brick_page_map else sum(
+                1 for b in self.active_bricks if b.get("tier") != "T4"
+            )
+        self.perf.record_vram_conservation_from_vram_map(vmap, pinned_bricks=pinned_cnt)
+        vmap["vram_conservation_history"] = self.perf.get_vram_conservation_history()
+        vmap["vram_conservation_status"] = self.perf.get_vram_conservation_status()
+        if include_zones:
+            vmap["virtual_address_zones"] = self.build_virtual_address_zones(view=view, vram_map=vmap)
+        return vmap
+
     # ------------------------------------------------------------------
     # Hydrated State Snapshot
     # ------------------------------------------------------------------
@@ -7932,10 +9451,22 @@ class StudioKernel:
             page_map_pub = {k: v for k, v in self.brick_page_map.items() if k in pub_brick_ids}
             tombstones_pub = [] if is_agent else list(self.t3_tombstones[-10:])
             swarm_pub = None if is_agent else (copy.deepcopy(self.last_swarm_run) if self.last_swarm_run else None)
+            swarm_gantt_pub = None if is_agent else self.perf.get_last_swarm_gantt()
             bus_mut_pub = None if is_agent else (copy.deepcopy(self.last_bus_mutation) if self.last_bus_mutation else None)
 
         adapter_health = self.adapter.health()
         gm = adapter_health.get("gpu_metrics") if isinstance(adapter_health.get("gpu_metrics"), dict) else None
+        shared_vram_pub = self.get_shared_vram_stats()
+        slot_ribbon_pub = self._build_bus_slot_ribbon(
+            bricks_pub=bricks_pub,
+            vault_pub=vault_pub,
+            last_mount_pub=last_mount_pub,
+            bus_mut_pub=bus_mut_pub,
+            shared_vram_pub=shared_vram_pub,
+            bus_rev=bus_rev,
+        )
+        vram_map_pub = self.get_vram_map_snapshot(view=eff_view, include_zones=True)
+        zones_pub = vram_map_pub.get("virtual_address_zones", [])
         state: dict[str, Any] = {
             "workspace": str(self.workspace_root),
             "workspace_name": self.workspace_root.name,
@@ -7944,6 +9475,11 @@ class StudioKernel:
             "busRevision": bus_rev,
             "adapter": adapter_health,
             "runtimeParams": self.get_runtime_params(),
+            "contextMode": self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE),
+            "activeCodingThreads": [] if is_agent else list(self._active_coding_runners.keys()),
+            "reasoningTelemetry": self.get_reasoning_telemetry(),
+            "sharedVramStats": shared_vram_pub,
+            "busSlotRibbon": slot_ribbon_pub,
             "skinId": self.active_skin_id,
             "skins": self.discover_skins(),
             "activeLens": active_lens_pub,
@@ -7957,9 +9493,16 @@ class StudioKernel:
             "workingMemory": self.working_memory.snapshot(),
             "autonomousKvOs": self.autonomous_kv_os,
             "brickPageMap": page_map_pub,
+            "virtualAddressZones": zones_pub,
             "lastMount": last_mount_pub,
-            "vramMap": self.adapter.vram_map(),
-            "perfSummary": self.perf.summary(engine_metrics=gm),
+            "vramMap": vram_map_pub,
+            "vramConservationHistory": vram_map_pub.get("vram_conservation_history", []),
+            "vramConservationStatus": vram_map_pub.get("vram_conservation_status"),
+            "perfSummary": (
+                self.get_perf_snapshot(view=eff_view).get("summary", {})
+                if is_agent
+                else self.perf.summary(engine_metrics=gm)
+            ),
             "threads": threads_pub,
             "activeThreadId": active_tid,
             "webmcpTools": webmcp_pub,
@@ -7967,9 +9510,195 @@ class StudioKernel:
             "undoStack": undo_pub,
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,
+            "lastSwarmGantt": swarm_gantt_pub,
             "lastBusMutation": bus_mut_pub,
         }
         if not is_agent:
             state["guardrailsSummary"] = self.guardrails.get_summary()
             state["recentAudit"] = self.guardrails.recent_audit(limit=25)
         return state
+
+    # ------------------------------------------------------------------
+    # Wave 2: Hardware Probe, Live Adapter Hot-Swap & Verified Proposals
+    # ------------------------------------------------------------------
+
+    def probe_hardware(self, *, probe_ports: bool = True, timeout_s: float = 0.35) -> dict[str, Any]:
+        """Return CPU-only hardware telemetry, loopback port discovery, and Apache-2.0 tier catalog."""
+        res = _probe_hardware_system(probe_ports=probe_ports, timeout_s=timeout_s)
+        res["current_adapter"] = {
+            "name": getattr(self.adapter, "name", "unknown"),
+            "base_url": getattr(self.adapter, "base_url", None),
+            "default_model": getattr(self.adapter, "default_model", None),
+            "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
+            "configured_max_tokens": enforce_thinking_max_tokens(
+                getattr(self, "default_max_tokens", MIN_THINKING_MAX_TOKENS)
+            ),
+        }
+        return res
+
+    def build_install_proposal(
+        self,
+        *,
+        tier_id: Optional[str] = None,
+        repo_id: Optional[str] = None,
+        filename: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Return a strictly human-press-only Hugging Face install proposal (`SNAP-R301`, never auto-downloads)."""
+        return build_hf_install_proposal(
+            tier_id=tier_id,
+            repo_id=repo_id,
+            filename=filename,
+            expected_sha256=expected_sha256,
+        )
+
+    def reconfigure_adapter(
+        self,
+        *,
+        adapter_type: str,
+        base_url: str,
+        default_model: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        api_key: Optional[str] = None,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Live hot-swap Studio's Layer-0 KVBackendAdapter without restarting Studio.
+
+        Enforces Dylan's hard `>= 65,536` (`64k`) output token floor on thinking/reasoning
+        models and resets stale engine brick-ID caches so the next sync cleanly binds
+        to the newly selected backend.
+        """
+        if actor != "human":
+            raise PermissionError("Adapter reconfiguration requires human principal")
+
+        norm_type = str(adapter_type or "").strip().lower()
+        clean_url = validate_backend_url(base_url)
+        eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
+        clamped_from_floor = max_tokens is not None and int(max_tokens) < MIN_THINKING_MAX_TOKENS
+
+        with self._lock:
+            dpo_scale = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
+            loop_prof = str(self.runtime_params.get("loop_detector_profile", DEFAULT_LOOP_DETECTOR_PROFILE))
+            loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+            prev_adapter = getattr(self.adapter, "name", "unknown")
+            prev_url = getattr(self.adapter, "base_url", "")
+
+            if norm_type == "helios":
+                new_adapter: KVBackendAdapter = HeliosAdapter(
+                    base_url=clean_url,
+                    dpo_scale=dpo_scale,
+                    loop_breaker_mode=loop_mode,
+                )
+            elif norm_type in ("llama_cpp", "llama.cpp", "llamacpp"):
+                new_adapter = LlamaCppAdapter(
+                    base_url=clean_url,
+                    default_model=str(default_model or "kvlink-ecs").strip() or "kvlink-ecs",
+                    dpo_scale=dpo_scale,
+                    loop_detector_profile=loop_prof,
+                    loop_breaker_mode=loop_mode,
+                )
+            elif norm_type in ("openai", "openai_fallback", "ollama", "lmstudio"):
+                new_adapter = OpenAIFallbackAdapter(
+                    base_url=clean_url,
+                    api_key=str(api_key or ""),
+                    default_model=str(default_model or "qwen4-thinking").strip() or "qwen4-thinking",
+                    dpo_scale=dpo_scale,
+                    loop_breaker_mode=loop_mode,
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported adapter_type {adapter_type!r} (expected 'helios', 'llama_cpp', or 'openai')"
+                )
+
+            if hasattr(new_adapter, "set_loop_detector_profile"):
+                try:
+                    new_adapter.set_loop_detector_profile(loop_prof)
+                except Exception:
+                    pass
+
+            self.adapter = new_adapter
+            self.default_max_tokens = eff_max_tokens
+            self._active_helios_ids.clear()
+            self._active_brick_keys.clear()
+            self.bus_revision += 1
+
+        health = self.adapter.health()
+        self.guardrails.record_audit(
+            event="adapter.reconfigure",
+            actor=actor,
+            target=clean_url,
+            decision="ALLOW",
+            reason=f"{prev_adapter}({prev_url}) -> {self.adapter.name}({clean_url}) max_tokens={eff_max_tokens}",
+        )
+        self.emit(
+            "state_sync",
+            {
+                "reason": "adapter_reconfigured",
+                "adapter": self.adapter.name,
+                "base_url": clean_url,
+                "live": bool(health.get("live")),
+                "max_tokens": eff_max_tokens,
+            },
+        )
+        return {
+            "ok": True,
+            "adapter": self.adapter.name,
+            "base_url": clean_url,
+            "default_model": getattr(self.adapter, "default_model", default_model),
+            "max_tokens": eff_max_tokens,
+            "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
+            "clamped_to_64k_floor": clamped_from_floor,
+            "health": health,
+        }
+
+    # ------------------------------------------------------------------
+    # Wave 3: Companion KB (`docs_kb`), `canon:docs_md:v1` Pin & MCP Bridge
+    # ------------------------------------------------------------------
+
+    @property
+    def docs_kb(self) -> CompanionKBIndex:
+        with self._lock:
+            if self._docs_kb is None:
+                self._docs_kb = CompanionKBIndex(db_path=self.state_dir / "docs_kb.db")
+            return self._docs_kb
+
+    @property
+    def mcp_bridge(self) -> StudioMCPBridge:
+        with self._lock:
+            if self._mcp_bridge is None:
+                self._mcp_bridge = StudioMCPBridge(self)
+            return self._mcp_bridge
+
+    def pin_companion_kb_brick(self, *, actor: str = "human") -> dict[str, Any]:
+        """1-click read-only `canon:docs_md:v1` Companion KB brick pin (`0 B` SSD wear)."""
+        if actor != "human":
+            raise PermissionError("Pinning Companion KB brick requires human principal")
+        spec = self.docs_kb.build_kvb3_pin_payload()
+        with self._lock:
+            existing = next((p for p in self.pinned_libraries if p.get("id") == spec["brick_id"]), None)
+            entry = {
+                "id": spec["brick_id"],
+                "name": spec["title"],
+                "kind": "companion_kb",
+                "primer_id": spec["primer_id"],
+                "read_only": True,
+                "ssd_wear_bytes": 0,
+                "content_sha256": spec["content_sha256"],
+                "estimated_tokens": spec["estimated_tokens"],
+                "source_doc": spec["source_doc"],
+                "pinned_at": round(time.time(), 3),
+            }
+            if existing is None:
+                self.pinned_libraries.append(entry)
+            else:
+                existing.update(entry)
+        self._save_persisted_pinned_libraries()
+        self.guardrails.record_audit(
+            event="kb.pin_brick",
+            actor=actor,
+            target=spec["brick_id"],
+            decision="ALLOW",
+            reason=f"Pinned read-only Companion KB ({spec['primer_id']}, 0 B SSD wear)",
+        )
+        self.emit("state_sync", {"reason": "kb_brick_pinned", "brick_id": spec["brick_id"]})
+        return {k: v for k, v in spec.items() if k != "text"}

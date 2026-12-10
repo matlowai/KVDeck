@@ -17,15 +17,20 @@ receipt files are absent.
 from __future__ import annotations
 
 from collections import deque
+import copy
 import json
 from pathlib import Path
+import statistics
 import threading
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 MAX_PERF_SAMPLES: int = 120
+MAX_CONSERVATION_SAMPLES: int = 60
 DECODE_AVG_WINDOW: int = 20
 LIVE_SSE_THROTTLE_S: float = 0.25
+DEFAULT_ESTIMATED_PREFILL_TOK_PER_SEC: float = 8000.0
+SWARM_STRAGGLER_RATIO: float = 1.5
 
 KNOWN_IO_MODES: frozenset[str] = frozenset({
     "vram-cow",
@@ -106,6 +111,27 @@ def _norm_brick_format(val: Any) -> Optional[str]:
     if not s:
         return None
     return s if s in KNOWN_BRICK_FORMATS else s[:24]
+
+
+def _opt_pct(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if f != f:  # NaN guard
+        return None
+    return round(max(0.0, min(100.0, f)), 2)
+
+
+def _norm_backend_mode(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if not s:
+        return None
+    return s[:32]
 
 
 def compute_gb_per_s(bytes_moved: Optional[int], elapsed_ms: Optional[float]) -> Optional[float]:
@@ -496,10 +522,12 @@ class PerfMonitor:
     def __init__(
         self,
         max_samples: int = MAX_PERF_SAMPLES,
+        conservation_max_samples: int = MAX_CONSERVATION_SAMPLES,
         on_sample: Optional[Callable[[str, Optional[dict[str, Any]], dict[str, Any]], None]] = None,
         metrics_getter: Optional[Callable[[], Mapping[str, Any]]] = None,
     ) -> None:
         self.max_samples = max(1, int(max_samples))
+        self.conservation_max_samples = max(1, int(conservation_max_samples))
         self._on_sample = on_sample
         self._metrics_getter = metrics_getter
         self._lock = threading.RLock()
@@ -509,11 +537,14 @@ class PerfMonitor:
         self._decode: deque[dict[str, Any]] = deque(maxlen=self.max_samples)
         self._dma: deque[dict[str, Any]] = deque(maxlen=self.max_samples)
         self._recent: deque[dict[str, Any]] = deque(maxlen=self.max_samples)
+        self._vram_conservation: deque[dict[str, Any]] = deque(maxlen=self.conservation_max_samples)
 
         # Active in-flight Studio streams: req_id -> state dict
         self.active_streams: dict[str, dict[str, Any]] = {}
         self._decode_peak_aggregate_tps: Optional[float] = None
         self._last_live_emit_t: float = 0.0
+        # Latest active or completed Split Swarm parallel Gantt timeline
+        self._last_swarm_gantt: Optional[dict[str, Any]] = None
 
     # ------------------------------------------------------------------
     # Internal Helpers
@@ -623,6 +654,9 @@ class PerfMonitor:
         crc_verified: Optional[bool] = None,
         identity_verified: Optional[bool] = None,
         receipt_ref: Optional[str] = None,
+        edit_position_pct: Optional[float] = None,
+        edit_tokens: Optional[int] = None,
+        backend_mode: Optional[str] = None,
         provenance: str = "measured",
         ts: Optional[float] = None,
     ) -> dict[str, Any]:
@@ -673,6 +707,10 @@ class PerfMonitor:
             "has_breakdown": has_breakdown,
         }
 
+        edit_pos = _opt_pct(edit_position_pct)
+        edit_toks = _opt_nonneg_int(edit_tokens)
+        be_mode = _norm_backend_mode(backend_mode)
+
         sample: dict[str, Any] = {
             "ts": round(float(ts) if ts is not None else time.time(), 3),
             "category": "kvlink",
@@ -681,6 +719,7 @@ class PerfMonitor:
             "total_tokens": toks,
             "total_pages": pages,
             "compose_ms": round(ms, 3),
+            "ttft_ms": eff_ttft,
             "link_tok_per_sec": link_tps,
             "bytes_moved": b_moved,
             "mib_moved": mib_moved,
@@ -691,6 +730,9 @@ class PerfMonitor:
             "crc_verified": _opt_bool(crc_verified),
             "identity_verified": _opt_bool(identity_verified),
             "receipt_ref": str(receipt_ref) if receipt_ref else None,
+            "edit_position_pct": edit_pos,
+            "edit_tokens": edit_toks,
+            "backend_mode": be_mode,
             "waterfall": waterfall,
             "label": f"Bus rev {int(rev)} ({bricks}b)",
             "provenance": str(provenance or "measured"),
@@ -700,6 +742,18 @@ class PerfMonitor:
             self._recent.append(sample)
         self._emit_sample("kvlink", sample)
         return sample
+
+    def attach_kvlink_ttft(self, sample: Optional[dict[str, Any]], ttft_ms: Optional[float]) -> None:
+        """Attach measured turn TTFT to a matching KVLink mount sample when not already populated."""
+        eff_ttft = _opt_nonneg_float(ttft_ms)
+        if sample is None or eff_ttft is None or eff_ttft <= 0.0:
+            return
+        with self._lock:
+            if sample.get("ttft_ms") is None:
+                sample["ttft_ms"] = eff_ttft
+            wf = sample.get("waterfall")
+            if isinstance(wf, dict) and wf.get("ttft_ms") is None:
+                wf["ttft_ms"] = eff_ttft
 
     def record_dma(
         self,
@@ -749,6 +803,211 @@ class PerfMonitor:
             self._recent.append(sample)
         self._emit_sample("dma", sample)
         return sample
+
+    # ------------------------------------------------------------------
+    # VRAM Conservation & Leak-Watch Time Series (Item #5)
+    # ------------------------------------------------------------------
+
+    def record_vram_conservation(
+        self,
+        *,
+        free_kv_pages: Optional[int] = None,
+        total_kv_pages: Optional[int] = None,
+        free_snapshots: Optional[int] = None,
+        total_snapshots: Optional[int] = None,
+        pinned_bricks: int = 0,
+        active_requests: Optional[int] = None,
+        ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Append a bounded VRAM page & snapshot-slot conservation sample and run leak-drift detection.
+
+        Returns `None` when neither `free_kv_pages` nor `free_snapshots` is available (no fabricated samples).
+        """
+        f_pages = _opt_nonneg_int(free_kv_pages)
+        t_pages = _opt_nonneg_int(total_kv_pages)
+        f_snaps = _opt_nonneg_int(free_snapshots)
+        t_snaps = _opt_nonneg_int(total_snapshots)
+        act_reqs = _opt_nonneg_int(active_requests)
+        pinned_cnt = max(0, int(pinned_bricks or 0))
+
+        if f_pages is None and f_snaps is None:
+            return None
+
+        with self._lock:
+            is_idle = (act_reqs is None or act_reqs == 0) and (len(self.active_streams) == 0)
+            drift_pages = 0
+            mono_drops = 0
+            leak_status = "ok"
+            reasons: list[str] = []
+
+            if is_idle and f_pages is not None:
+                prior_idle = [
+                    s
+                    for s in self._vram_conservation
+                    if (s.get("active_requests") is None or int(s.get("active_requests") or 0) == 0)
+                    and s.get("free_kv_pages") is not None
+                ]
+                comparable_idle = [
+                    s for s in prior_idle if int(s.get("pinned_bricks") or 0) >= pinned_cnt
+                ]
+                if comparable_idle:
+                    baseline_free = max(int(s["free_kv_pages"]) for s in comparable_idle)
+                    if f_pages < baseline_free:
+                        drift_pages = baseline_free - f_pages
+
+                # Count trailing strict drop levels across idle snapshots (flat plateaus at
+                # a leaked level preserve the alert until free_kv_pages actually recovers).
+                cur_f = f_pages
+                cur_p = pinned_cnt
+                for prev in reversed(prior_idle):
+                    prev_f = int(prev["free_kv_pages"])
+                    prev_p = int(prev.get("pinned_bricks") or 0)
+                    if cur_p > prev_p:
+                        break
+                    if cur_f < prev_f:
+                        mono_drops += 1
+                        cur_f = prev_f
+                        cur_p = prev_p
+                    elif cur_f == prev_f:
+                        cur_p = min(cur_p, prev_p)
+                        continue
+                    else:
+                        break
+
+                if mono_drops >= 3:
+                    leak_status = "leak_alert"
+                    reasons.append(
+                        f"free_kv_pages dropped monotonically across {mono_drops + 1} idle snapshots (-{drift_pages}p)"
+                    )
+                elif drift_pages >= 64:
+                    leak_status = "leak_alert"
+                    reasons.append(f"idle free_kv_pages drifted -{drift_pages}p below baseline")
+                elif mono_drops >= 2 or drift_pages >= 16:
+                    leak_status = "watch"
+                    reasons.append(f"idle free_kv_pages drift -{drift_pages}p (streak {mono_drops})")
+
+            if f_pages is not None and t_pages is not None and t_pages > 0:
+                free_ratio = f_pages / float(t_pages)
+                if free_ratio < 0.05:
+                    leak_status = "leak_alert"
+                    reasons.append(f"free_kv_pages critical ({f_pages}/{t_pages})")
+                elif free_ratio < 0.12 and leak_status == "ok":
+                    leak_status = "watch"
+                    reasons.append(f"free_kv_pages low ({f_pages}/{t_pages})")
+
+            if f_snaps is not None:
+                if t_snaps is not None and t_snaps > 0:
+                    alert_floor = max(1, int(t_snaps * 0.10))
+                    watch_floor = max(2, int(t_snaps * 0.25))
+                    if f_snaps == 0 or f_snaps <= alert_floor:
+                        leak_status = "leak_alert"
+                        reasons.append(f"free_snapshots below low-water mark ({f_snaps}/{t_snaps})")
+                    elif f_snaps <= watch_floor and leak_status == "ok":
+                        leak_status = "watch"
+                        reasons.append(f"free_snapshots approaching low-water ({f_snaps}/{t_snaps})")
+                else:
+                    if f_snaps <= 1:
+                        leak_status = "leak_alert"
+                        reasons.append(f"free_snapshots critical ({f_snaps})")
+                    elif f_snaps <= 2 and leak_status == "ok":
+                        leak_status = "watch"
+                        reasons.append(f"free_snapshots low ({f_snaps})")
+
+            sample: dict[str, Any] = {
+                "ts": round(float(ts) if ts is not None else time.time(), 3),
+                "free_kv_pages": f_pages,
+                "total_kv_pages": t_pages,
+                "free_snapshots": f_snaps,
+                "total_snapshots": t_snaps,
+                "pinned_bricks": pinned_cnt,
+                "active_requests": act_reqs,
+                "drift_pages": int(drift_pages),
+                "monotonic_drop_streak": int(mono_drops),
+                "leak_status": leak_status,
+                "leak_reason": "; ".join(reasons) if reasons else None,
+            }
+            self._vram_conservation.append(sample)
+            return dict(sample)
+
+    def record_vram_conservation_from_vram_map(
+        self,
+        vram_map: Mapping[str, Any],
+        *,
+        pinned_bricks: int = 0,
+        ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Extract `FreePages` / `SnapshotSlots` from an adapter `vram_map()` payload and record it."""
+        if not isinstance(vram_map, Mapping):
+            return None
+        snap_slots = vram_map.get("snapshot_slots") if isinstance(vram_map.get("snapshot_slots"), Mapping) else {}
+        f_snaps = vram_map.get("free_snapshots")
+        if f_snaps is None:
+            f_snaps = snap_slots.get("free")
+        t_snaps = vram_map.get("snapshot_capacity")
+        if t_snaps is None:
+            t_snaps = snap_slots.get("capacity")
+        return self.record_vram_conservation(
+            free_kv_pages=vram_map.get("free_kv_pages"),
+            total_kv_pages=vram_map.get("total_kv_pages"),
+            free_snapshots=f_snaps,
+            total_snapshots=t_snaps,
+            pinned_bricks=pinned_bricks,
+            active_requests=vram_map.get("active_requests"),
+            ts=ts,
+        )
+
+    def record_vram_conservation_from_metrics(
+        self,
+        engine_metrics: Mapping[str, Any],
+        *,
+        pinned_bricks: int = 0,
+        ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Extract `flare_*` conservation counters from engine `/metrics` and record them."""
+        if not isinstance(engine_metrics, Mapping) or not engine_metrics:
+            return None
+        return self.record_vram_conservation(
+            free_kv_pages=engine_metrics.get("flare_free_kv_pages"),
+            total_kv_pages=engine_metrics.get("flare_total_kv_pages"),
+            free_snapshots=engine_metrics.get("flare_free_snapshots"),
+            total_snapshots=engine_metrics.get("flare_snapshot_capacity"),
+            pinned_bricks=pinned_bricks,
+            active_requests=engine_metrics.get("flare_active_requests"),
+            ts=ts,
+        )
+
+    def get_vram_conservation_history(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(s) for s in self._vram_conservation]
+
+    def get_vram_conservation_status(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._vram_conservation:
+                return {
+                    "leak_status": "ok",
+                    "drift_pages": 0,
+                    "monotonic_drop_streak": 0,
+                    "free_kv_pages": None,
+                    "total_kv_pages": None,
+                    "free_snapshots": None,
+                    "total_snapshots": None,
+                    "pinned_bricks": 0,
+                    "sample_count": 0,
+                    "leak_reason": None,
+                }
+            latest = self._vram_conservation[-1]
+            return {
+                "leak_status": latest["leak_status"],
+                "drift_pages": latest["drift_pages"],
+                "monotonic_drop_streak": latest["monotonic_drop_streak"],
+                "free_kv_pages": latest["free_kv_pages"],
+                "total_kv_pages": latest["total_kv_pages"],
+                "free_snapshots": latest["free_snapshots"],
+                "total_snapshots": latest["total_snapshots"],
+                "pinned_bricks": latest["pinned_bricks"],
+                "sample_count": len(self._vram_conservation),
+                "leak_reason": latest.get("leak_reason"),
+            }
 
     # ------------------------------------------------------------------
     # Live In-Flight Decode Tracking & Completion Recording
@@ -888,9 +1147,308 @@ class PerfMonitor:
             self._decode.clear()
             self._dma.clear()
             self._recent.clear()
+            self._vram_conservation.clear()
             self._decode_peak_aggregate_tps = None
         self._emit_sample("cleared", None)
         return {"ok": True, "summary": self.summary()}
+
+    # ------------------------------------------------------------------
+    # Split Swarm Live Parallel Gantt Timeline Tracking
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _recompute_swarm_gantt_stats_locked(gantt: dict[str, Any], now_ms: Optional[float] = None) -> None:
+        lanes: list[dict[str, Any]] = gantt.get("lanes") or []
+        max_seen_ms = float(now_ms) if now_ms is not None else float(gantt.get("elapsed_ms") or 0.0)
+        for ln in lanes:
+            for k in ("t_start_ms", "t_patch_end_ms", "t_mount_end_ms", "t_ttft_ms", "t_done_ms", "t_now_ms"):
+                v = ln.get(k)
+                if v is not None and float(v) > max_seen_ms:
+                    max_seen_ms = float(v)
+
+        active_durs: list[float] = []
+        lane_durs: dict[str, float] = {}
+        for ln in lanes:
+            t_start = float(ln.get("t_start_ms") or 0.0)
+            phase = str(ln.get("phase") or "queued")
+            if ln.get("t_done_ms") is not None:
+                dur = max(0.0, float(ln["t_done_ms"]) - t_start)
+            elif phase == "queued":
+                dur = 0.0
+            else:
+                ref_t = max(max_seen_ms, float(ln.get("t_now_ms") or t_start))
+                dur = max(0.0, ref_t - t_start)
+            dur_r = round(dur, 2)
+            ln["duration_ms"] = dur_r
+            lane_durs[str(ln["lane_id"])] = dur_r
+            if phase != "queued" or ln.get("t_done_ms") is not None:
+                active_durs.append(dur_r)
+
+        med_dur = round(float(statistics.median(active_durs)), 2) if active_durs else 0.0
+        straggler_count = 0
+        for ln in lanes:
+            dur_r = lane_durs.get(str(ln["lane_id"]), 0.0)
+            phase = str(ln.get("phase") or "queued")
+            is_strag = bool(
+                len(active_durs) >= 2
+                and med_dur > 0.0
+                and phase != "queued"
+                and dur_r > (SWARM_STRAGGLER_RATIO * med_dur)
+            )
+            ln["is_straggler"] = is_strag
+            if is_strag:
+                straggler_count += 1
+
+        gantt["elapsed_ms"] = round(max(0.0, max_seen_ms), 2)
+        gantt["median_duration_ms"] = med_dur
+        gantt["straggler_count"] = straggler_count
+        gantt["lane_count"] = len(lanes)
+        gantt["total_tokens_reused"] = sum(int(ln.get("tokens_reused") or 0) for ln in lanes)
+        gantt["total_tokens_recomputed"] = sum(int(ln.get("tokens_recomputed") or 0) for ln in lanes)
+        gantt["total_tokens_generated"] = sum(int(ln.get("tokens_generated") or 0) for ln in lanes)
+
+    def begin_swarm_gantt(
+        self,
+        *,
+        run_id: str,
+        preset: str,
+        lanes: Sequence[Mapping[str, Any]],
+        started_at: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Initialize a new Split Swarm parallel Gantt timeline snapshot."""
+        ts_start = round(float(started_at) if started_at is not None else time.time(), 3)
+        lane_rows: list[dict[str, Any]] = []
+        for idx, spec in enumerate(lanes):
+            lid = str(spec.get("id") or spec.get("lane_id") or f"lane_{idx}")
+            lbl = str(spec.get("label") or lid)
+            lane_rows.append({
+                "lane_id": lid,
+                "label": lbl,
+                "phase": "queued",
+                "t_start_ms": 0.0,
+                "t_patch_end_ms": None,
+                "t_mount_end_ms": None,
+                "t_ttft_ms": None,
+                "t_done_ms": None,
+                "t_now_ms": 0.0,
+                "duration_ms": 0.0,
+                "tokens_generated": 0,
+                "tokens_reused": 0,
+                "tokens_recomputed": 0,
+                "patch_ms": 0.0,
+                "link_ms": 0.0,
+                "ttft_ms": 0.0,
+                "decode_tps": 0.0,
+                "is_straggler": False,
+                "error": None,
+            })
+        gantt: dict[str, Any] = {
+            "run_id": str(run_id),
+            "preset": str(preset or "custom"),
+            "status": "running",
+            "started_at": ts_start,
+            "finished_at": None,
+            "wall_ms": 0.0,
+            "elapsed_ms": 0.0,
+            "lane_count": len(lane_rows),
+            "median_duration_ms": 0.0,
+            "straggler_count": 0,
+            "total_tokens_reused": 0,
+            "total_tokens_recomputed": 0,
+            "total_tokens_generated": 0,
+            "lanes": lane_rows,
+        }
+        with self._lock:
+            self._last_swarm_gantt = gantt
+            return copy.deepcopy(gantt)
+
+    def update_swarm_lane(
+        self,
+        run_id: str,
+        lane_id: str,
+        *,
+        phase: str,
+        t_now_ms: float,
+        t_start_ms: Optional[float] = None,
+        t_patch_end_ms: Optional[float] = None,
+        t_mount_end_ms: Optional[float] = None,
+        t_ttft_ms: Optional[float] = None,
+        t_done_ms: Optional[float] = None,
+        tokens_generated: Optional[int] = None,
+        tokens_reused: Optional[int] = None,
+        tokens_recomputed: Optional[int] = None,
+        patch_ms: Optional[float] = None,
+        link_ms: Optional[float] = None,
+        ttft_ms: Optional[float] = None,
+        decode_tps: Optional[float] = None,
+        error: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Update a single Split Swarm lane phase/timestamps and return a lightweight `swarm_lane_tick` payload."""
+        now_r = round(max(0.0, float(t_now_ms)), 2)
+        with self._lock:
+            gantt = self._last_swarm_gantt
+            if gantt is None or gantt.get("run_id") != run_id:
+                return {
+                    "run_id": str(run_id),
+                    "lane_id": str(lane_id),
+                    "label": str(lane_id),
+                    "phase": str(phase),
+                    "t_start_ms": round(float(t_start_ms or 0.0), 2),
+                    "t_patch_end_ms": round(float(t_patch_end_ms), 2) if t_patch_end_ms is not None else None,
+                    "t_mount_end_ms": round(float(t_mount_end_ms), 2) if t_mount_end_ms is not None else None,
+                    "t_ttft_ms": round(float(t_ttft_ms), 2) if t_ttft_ms is not None else None,
+                    "t_done_ms": round(float(t_done_ms), 2) if t_done_ms is not None else None,
+                    "t_now_ms": now_r,
+                    "tokens_generated": max(0, int(tokens_generated or 0)),
+                    "tokens_reused": max(0, int(tokens_reused or 0)),
+                    "tokens_recomputed": max(0, int(tokens_recomputed or 0)),
+                    "patch_ms": round(max(0.0, float(patch_ms or 0.0)), 2),
+                    "link_ms": round(max(0.0, float(link_ms or 0.0)), 2),
+                    "is_straggler": False,
+                    "median_duration_ms": 0.0,
+                    "lane_count": 1,
+                    "error": error,
+                }
+
+            target = next((ln for ln in gantt["lanes"] if ln["lane_id"] == lane_id), None)
+            if target is None:
+                target = {
+                    "lane_id": str(lane_id),
+                    "label": str(lane_id),
+                    "phase": str(phase),
+                    "t_start_ms": 0.0,
+                    "t_patch_end_ms": None,
+                    "t_mount_end_ms": None,
+                    "t_ttft_ms": None,
+                    "t_done_ms": None,
+                    "t_now_ms": now_r,
+                    "duration_ms": 0.0,
+                    "tokens_generated": 0,
+                    "tokens_reused": 0,
+                    "tokens_recomputed": 0,
+                    "patch_ms": 0.0,
+                    "link_ms": 0.0,
+                    "ttft_ms": 0.0,
+                    "decode_tps": 0.0,
+                    "is_straggler": False,
+                    "error": None,
+                }
+                gantt["lanes"].append(target)
+
+            target["phase"] = str(phase)
+            target["t_now_ms"] = now_r
+            if t_start_ms is not None:
+                target["t_start_ms"] = round(max(0.0, float(t_start_ms)), 2)
+            if t_patch_end_ms is not None:
+                target["t_patch_end_ms"] = round(max(target["t_start_ms"], float(t_patch_end_ms)), 2)
+            if t_mount_end_ms is not None:
+                floor_m = target["t_patch_end_ms"] if target["t_patch_end_ms"] is not None else target["t_start_ms"]
+                target["t_mount_end_ms"] = round(max(floor_m, float(t_mount_end_ms)), 2)
+            if t_ttft_ms is not None:
+                floor_t = target["t_mount_end_ms"] if target["t_mount_end_ms"] is not None else target["t_start_ms"]
+                target["t_ttft_ms"] = round(max(floor_t, float(t_ttft_ms)), 2)
+            if t_done_ms is not None:
+                floor_d = (
+                    target["t_ttft_ms"]
+                    if target["t_ttft_ms"] is not None
+                    else (target["t_mount_end_ms"] if target["t_mount_end_ms"] is not None else target["t_start_ms"])
+                )
+                target["t_done_ms"] = round(max(floor_d, float(t_done_ms)), 2)
+            if tokens_generated is not None:
+                target["tokens_generated"] = max(0, int(tokens_generated))
+            if tokens_reused is not None:
+                target["tokens_reused"] = max(0, int(tokens_reused))
+            if tokens_recomputed is not None:
+                target["tokens_recomputed"] = max(0, int(tokens_recomputed))
+            if patch_ms is not None:
+                target["patch_ms"] = round(max(0.0, float(patch_ms)), 2)
+            if link_ms is not None:
+                target["link_ms"] = round(max(0.0, float(link_ms)), 2)
+            if ttft_ms is not None:
+                target["ttft_ms"] = round(max(0.0, float(ttft_ms)), 2)
+            if decode_tps is not None:
+                target["decode_tps"] = round(max(0.0, float(decode_tps)), 1)
+            if error is not None:
+                target["error"] = str(error)
+
+            self._recompute_swarm_gantt_stats_locked(gantt, now_ms=now_r)
+            return {
+                "run_id": gantt["run_id"],
+                "preset": gantt["preset"],
+                "lane_id": target["lane_id"],
+                "label": target["label"],
+                "phase": target["phase"],
+                "t_start_ms": target["t_start_ms"],
+                "t_patch_end_ms": target["t_patch_end_ms"],
+                "t_mount_end_ms": target["t_mount_end_ms"],
+                "t_ttft_ms": target["t_ttft_ms"],
+                "t_done_ms": target["t_done_ms"],
+                "t_now_ms": now_r,
+                "duration_ms": target["duration_ms"],
+                "tokens_generated": target["tokens_generated"],
+                "tokens_reused": target["tokens_reused"],
+                "tokens_recomputed": target["tokens_recomputed"],
+                "patch_ms": target["patch_ms"],
+                "link_ms": target["link_ms"],
+                "ttft_ms": target["ttft_ms"],
+                "decode_tps": target["decode_tps"],
+                "is_straggler": target["is_straggler"],
+                "median_duration_ms": gantt["median_duration_ms"],
+                "lane_count": gantt["lane_count"],
+                "straggler_count": gantt["straggler_count"],
+                "error": target["error"],
+            }
+
+    def finish_swarm_gantt(self, run_id: str, *, wall_ms: float) -> Optional[dict[str, Any]]:
+        """Finalize the Split Swarm Gantt timeline after all lanes settle."""
+        wall_r = round(max(0.0, float(wall_ms)), 2)
+        with self._lock:
+            gantt = self._last_swarm_gantt
+            if gantt is None or gantt.get("run_id") != run_id:
+                return None
+            gantt["status"] = "done"
+            gantt["finished_at"] = round(time.time(), 3)
+            gantt["wall_ms"] = wall_r
+            self._recompute_swarm_gantt_stats_locked(gantt, now_ms=wall_r)
+            if wall_r > float(gantt.get("elapsed_ms") or 0.0):
+                gantt["elapsed_ms"] = wall_r
+            return copy.deepcopy(gantt)
+
+    def get_last_swarm_gantt(self) -> Optional[dict[str, Any]]:
+        """Return a thread-safe copy of the latest active or completed Split Swarm Gantt timeline."""
+        with self._lock:
+            return copy.deepcopy(self._last_swarm_gantt) if self._last_swarm_gantt is not None else None
+
+    def _compute_prefill_baseline_locked(self) -> dict[str, Any]:
+        """Compute theoretical standard prefix-cache prefill slope (ms/tok) from measured indexing samples or explicit estimate."""
+        non_cached = [
+            s
+            for s in self._indexing
+            if (not s.get("cached"))
+            and s.get("tok_per_sec") is not None
+            and float(s["tok_per_sec"]) > 0.0
+        ]
+        if non_cached:
+            tot_tok = sum(int(s.get("n_tokens") or 0) for s in non_cached)
+            tot_ms = sum(float(s.get("elapsed_ms") or 0.0) for s in non_cached)
+            if tot_tok > 0 and tot_ms > 0.0:
+                prefill_tps = round(tot_tok / (tot_ms / 1000.0), 1)
+            else:
+                prefill_tps = round(sum(float(s["tok_per_sec"]) for s in non_cached) / len(non_cached), 1)
+            slope_ms = round(1000.0 / max(prefill_tps, 1e-6), 6)
+            return {
+                "prefill_tok_per_sec": prefill_tps,
+                "standard_prefill_slope_ms_per_tok": slope_ms,
+                "baseline_source": "measured",
+                "sample_count": len(non_cached),
+            }
+        est_tps = DEFAULT_ESTIMATED_PREFILL_TOK_PER_SEC
+        return {
+            "prefill_tok_per_sec": est_tps,
+            "standard_prefill_slope_ms_per_tok": round(1000.0 / est_tps, 6),
+            "baseline_source": "estimated",
+            "sample_count": 0,
+        }
 
     # ------------------------------------------------------------------
     # Aggregated Summary & Full Snapshot
@@ -907,6 +1465,7 @@ class PerfMonitor:
                 last_kv = {
                     "link_tok_per_sec": lk["link_tok_per_sec"],
                     "compose_ms": lk["compose_ms"],
+                    "ttft_ms": lk.get("ttft_ms"),
                     "total_tokens": lk["total_tokens"],
                     "n_bricks": lk["n_bricks"],
                     "rev": lk["rev"],
@@ -918,9 +1477,14 @@ class PerfMonitor:
                     "brick_format": lk.get("brick_format"),
                     "crc_verified": lk.get("crc_verified"),
                     "identity_verified": lk.get("identity_verified"),
+                    "edit_position_pct": lk.get("edit_position_pct"),
+                    "edit_tokens": lk.get("edit_tokens"),
+                    "backend_mode": lk.get("backend_mode"),
                     "waterfall": lk.get("waterfall"),
                     "provenance": lk.get("provenance", "measured"),
                 }
+
+            prefill_baseline = self._compute_prefill_baseline_locked()
 
             # Exclude pure cache hits from last_indexing!
             last_idx: Optional[dict[str, Any]] = None
@@ -1008,7 +1572,11 @@ class PerfMonitor:
                 "mode": spark_mode,
                 "values": spark_vals,
             },
+            "vram_conservation": self.get_vram_conservation_status(),
             "counts": counts,
+            "prefill_tok_per_sec": prefill_baseline["prefill_tok_per_sec"],
+            "standard_prefill_slope_ms_per_tok": prefill_baseline["standard_prefill_slope_ms_per_tok"],
+            "baseline_source": prefill_baseline["baseline_source"],
         }
 
     def snapshot(
@@ -1028,11 +1596,19 @@ class PerfMonitor:
                 "dma": list(self._dma),
             }
             recent = list(self._recent)[-30:]
+            conservation_history = [dict(s) for s in self._vram_conservation]
+            scaling_baseline = self._compute_prefill_baseline_locked()
         out: dict[str, Any] = {
             "summary": summ,
             "series": series,
             "recent": recent,
+            "vram_conservation_history": conservation_history,
+            "vram_conservation_status": summ.get("vram_conservation"),
             "baselines": list(baselines) if baselines is not None else [],
+            "prefill_tok_per_sec": scaling_baseline["prefill_tok_per_sec"],
+            "standard_prefill_slope_ms_per_tok": scaling_baseline["standard_prefill_slope_ms_per_tok"],
+            "baseline_source": scaling_baseline["baseline_source"],
+            "scaling_baseline": scaling_baseline,
         }
         if kvb3_contract is not None:
             out["kvb3_contract"] = kvb3_contract
