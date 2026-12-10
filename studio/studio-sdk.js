@@ -474,8 +474,8 @@ export function createStudioSDK() {
         handlers = {}
       ) => {
         const hdrs = { "Content-Type": "application/json" };
-        if (window.__STUDIO_HUMAN_TOKEN__) {
-          hdrs["X-Studio-Human-Token"] = window.__STUDIO_HUMAN_TOKEN__;
+        if (_humanToken) {
+          hdrs["X-Studio-Human-Token"] = _humanToken;
         }
         const resp = await fetch("/api/studio/arena/turn", {
           method: "POST",
@@ -536,8 +536,8 @@ export function createStudioSDK() {
         handlers = {}
       ) => {
         const hdrs = { "Content-Type": "application/json" };
-        if (window.__STUDIO_HUMAN_TOKEN__) {
-          hdrs["X-Studio-Human-Token"] = window.__STUDIO_HUMAN_TOKEN__;
+        if (_humanToken) {
+          hdrs["X-Studio-Human-Token"] = _humanToken;
         }
         const resp = await fetch("/api/studio/arena/race", {
           method: "POST",
@@ -852,6 +852,7 @@ export function createStudioSDK() {
 
         const iframe = document.createElement("iframe");
         iframe.className = "skin-iframe iframe-skin-frame";
+        iframe.title = `${safeManifest.name || safeManifest.id || "Studio"} sandboxed skin`;
         iframe.setAttribute("sandbox", "allow-scripts");
         iframe.setAttribute("referrerpolicy", "no-referrer");
         iframe.style.width = "100%";
@@ -1022,6 +1023,10 @@ export function createStudioSDK() {
           if (!portTransferred) return;
           postToIframe({ type: "theme_changed", theme: theme || getCurrentTheme() });
         });
+        const unsubA11y = sdk.ui.onLocal("a11y_changed", ({ prefs }) => {
+          if (!portTransferred) return;
+          postToIframe({ type: "a11y_changed", prefs: prefs || {} });
+        });
         const unsubTab = sdk.ui.onLocal("tab_changed", ({ tabId }) => {
           currentTabId = tabId || currentTabId;
           if (!portTransferred) return;
@@ -1035,12 +1040,17 @@ export function createStudioSDK() {
         iframe.addEventListener("load", () => {
           if (unmounted || portTransferred) return;
           portTransferred = true;
+          let initA11y = {};
+          try {
+            initA11y = JSON.parse(localStorage.getItem("kvlink-studio-a11y") || "{}") || {};
+          } catch (_) {}
           try {
             iframe.contentWindow?.postMessage(
               {
                 type: "kvlink:studio:init",
                 manifest: safeManifest,
                 theme: getCurrentTheme(),
+                a11y: initA11y,
                 activeTabId: currentTabId,
                 activeFilePath: opts.activeFilePath || null,
                 state: sanitizeStateForIframe(state),
@@ -1067,6 +1077,7 @@ export function createStudioSDK() {
             pendingWebMCP.clear();
             unsubState();
             unsubTheme();
+            unsubA11y();
             unsubTab();
             unsubOpen();
             sdk.webmcp.clearSkinTools(manifest.id);

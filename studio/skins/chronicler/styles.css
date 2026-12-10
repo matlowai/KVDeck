@@ -411,7 +411,6 @@
   max-width: 780px;
   height: 100%;
   border: none;
-  outline: none;
   resize: none;
   background: transparent;
   color: var(--text);
@@ -420,6 +419,10 @@
   line-height: 1.75;
   padding: 20px 28px;
   overflow-y: auto;
+}
+.scriv-prose-textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .scriv-prose-textarea.font-sans {
@@ -537,7 +540,6 @@
   width: 100%;
   min-height: 190px;
   border: none;
-  outline: none;
   resize: vertical;
   background: transparent;
   color: var(--text);
@@ -545,6 +547,10 @@
   font-size: 15px;
   line-height: 1.72;
   padding: 14px 18px;
+}
+.scriv-scriv-textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .scriv-scriv-textarea.font-sans {
   font-family: var(--font-sans);

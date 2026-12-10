@@ -6,14 +6,23 @@
   <title>KVLink Studio — Virtual-Memory AI Workspace</title>
   <script>
     (function () {
-      var valid = { "sage-light": 1, "evergreen-dark": 1, "midnight": 1, "archmage-dark": 1, "manila": 1 };
+      var valid = { "sage-light": 1, "evergreen-dark": 1, "midnight": 1, "archmage-dark": 1, "manila": 1, "hc-dark": 1, "hc-light": 1 };
       var theme = "sage-light";
+      var root = document.documentElement;
       try {
         var saved = localStorage.getItem("kvlink-studio-theme");
         if (saved === "archmage") saved = "archmage-dark";
         if (saved && valid[saved]) theme = saved;
       } catch (e) {}
-      document.documentElement.dataset.theme = theme;
+      root.dataset.theme = theme;
+      try {
+        var a11y = JSON.parse(localStorage.getItem("kvlink-studio-a11y") || "{}") || {};
+        if (a11y.patterns) root.dataset.a11yPatterns = "on";
+        if (a11y.scale && a11y.scale !== "100") root.dataset.a11yScale = String(a11y.scale);
+        if (a11y.font && a11y.font !== "default") root.dataset.a11yFont = String(a11y.font);
+        if (a11y.target === "large") root.dataset.a11yTarget = "large";
+        if (a11y.motion === "reduce") root.dataset.a11yMotion = "reduce";
+      } catch (e) {}
     })();
   </script>
   <link rel="stylesheet" href="/styles.css" />
@@ -22,39 +31,49 @@
   <!--__STUDIO_TOKEN__-->
 </head>
 <body>
+  <nav class="studio-skip-links" aria-label="Skip navigation">
+    <a class="studio-skip-link" href="#chat-input">Skip to chat</a>
+    <a class="studio-skip-link" href="#skin-mount-host">Skip to workbench</a>
+    <a class="studio-skip-link" href="#file-tree">Skip to file explorer</a>
+  </nav>
+  <div id="studio-live-polite" class="sr-only" aria-live="polite" aria-atomic="true" role="status"></div>
+  <div id="studio-live-assertive" class="sr-only" aria-live="assertive" aria-atomic="true" role="alert"></div>
+
   <div id="studio-app" class="studio-root">
     <!-- Top Chrome Header -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
-          <span class="brand-dot"></span>
+          <span class="brand-dot" aria-hidden="true"></span>
           <img class="brand-archmage-crest" src="/assets/archmage_penguin_64.png" alt="Archmage Penguin" />
-          <span class="brand-title">KVLink Studio</span>
+          <h1 class="brand-title">KVLink Studio</h1>
         </div>
         <span id="workspace-pill" class="pill pill-muted">workspace</span>
         <label class="selector-group" title="Active Context Lens">
           <span class="selector-label">Lens</span>
-          <select id="lens-select" class="select-compact"></select>
+          <select id="lens-select" class="select-compact" data-target="studio.lens_select"></select>
         </label>
         <label class="selector-group" title="Active UI Skin">
           <span class="selector-label">Skin</span>
-          <select id="skin-select" class="select-compact"></select>
+          <select id="skin-select" class="select-compact" data-target="studio.skin_select"></select>
         </label>
         <label class="selector-group" title="Studio Color Theme">
           <span class="selector-label">Theme</span>
-          <select id="theme-select" class="select-compact">
+          <select id="theme-select" class="select-compact" data-target="studio.theme_select">
             <option value="sage-light">Sage Light</option>
             <option value="evergreen-dark">Evergreen Dark</option>
             <option value="midnight">Midnight</option>
             <option value="archmage-dark">Archmage Dark</option>
             <option value="manila">Manila Paper</option>
+            <option value="hc-dark">High Contrast Dark (AAA)</option>
+            <option value="hc-light">High Contrast Light (AAA)</option>
           </select>
         </label>
       </div>
       <div class="topbar-right">
         <label class="selector-group dpo-control" id="dpo-control-wrap" title="Gate-1 bit-exact query adapter · 0 brick invalidation">
           <span class="selector-label">DPO</span>
-          <input id="dpo-scale-slider" type="range" min="0" max="0.60" step="0.05" value="0.35" class="dpo-slider" />
+          <input id="dpo-scale-slider" type="range" min="0" max="0.60" step="0.05" value="0.35" class="dpo-slider" aria-label="DPO query adapter scale" data-target="studio.dpo_slider" />
           <span id="dpo-scale-val" class="dpo-val">0.35</span>
           <span id="dpo-mode-badge" class="badge" title="Backend DPO capability">baked core</span>
         </label>
@@ -63,16 +82,18 @@
             id="perf-meter-btn"
             class="perf-pill"
             type="button"
+            data-target="studio.perf_meter"
             aria-expanded="false"
             aria-controls="perf-popover"
+            aria-label="Live KVLink, Indexing, and Decode telemetry"
             title="Live KVLink, Indexing &amp; Decode telemetry — click for task history &amp; charts"
           >
             <span id="perf-pill-spark" class="perf-pill-spark" aria-hidden="true"></span>
             <span id="perf-pill-kv" class="perf-metric perf-metric-kv">⚡ —</span>
-            <span class="perf-sep">·</span>
+            <span class="perf-sep" aria-hidden="true">·</span>
             <span id="perf-pill-dec" class="perf-metric perf-metric-dec">💬 —</span>
-            <span class="perf-sep">·</span>
-            <span id="perf-pill-inflight" class="perf-metric perf-metric-inf"><span class="perf-inf-dot"></span><span id="perf-pill-inf-num">0</span></span>
+            <span class="perf-sep" aria-hidden="true">·</span>
+            <span id="perf-pill-inflight" class="perf-metric perf-metric-inf"><span class="perf-inf-dot" aria-hidden="true"></span><span id="perf-pill-inf-num">0</span></span>
           </button>
           <div id="perf-popover" class="perf-popover hidden" role="dialog" aria-label="Live Performance Telemetry History"></div>
         </div>
@@ -80,41 +101,51 @@
           id="sigkv-active-pill"
           class="pill pill-sigkv"
           type="button"
+          data-target="studio.sigkv_pill"
+          aria-label="Live Helios SIGKV decoding streams"
           title="Live Helios SIGKV decoding streams — click to open Live Decoding Agents console in KV Inspector"
         >● 0 active</button>
-        <span id="backend-pill" class="pill pill-status">Connecting…</span>
-        <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
-        <button id="btn-sync-kv" class="btn btn-sm btn-accent" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
-        <button id="btn-undo" class="btn btn-sm" title="Undo last Studio event">↶ Undo</button>
+        <button
+          id="backend-pill"
+          class="pill pill-status"
+          type="button"
+          data-target="studio.backend_status"
+          aria-label="Backend connection status"
+          title="Backend connection status"
+        >Connecting…</button>
+        <button id="btn-a11y-drawer" class="btn btn-sm" type="button" data-target="studio.a11y_drawer" aria-haspopup="dialog" aria-controls="a11y-drawer-overlay" aria-label="Accessibility settings" title="Accessibility Settings (contrast, patterns, font size, keyboard send)">♿</button>
+        <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" data-target="studio.cmd_palette" aria-label="Open command palette" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
+        <button id="btn-sync-kv" class="btn btn-sm btn-accent" type="button" data-target="studio.sync_kv" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
+        <button id="btn-undo" class="btn btn-sm" type="button" data-target="studio.undo" title="Undo last Studio event">↶ Undo</button>
       </div>
     </header>
 
     <!-- 3-Pane Daily-Driver Workspace -->
     <main class="workspace-grid">
       <!-- Left Navigation & Context Rail -->
-      <aside class="pane pane-left" id="left-rail">
-        <nav class="rail-tabs" role="tablist">
-          <button class="rail-tab active" data-rail="files">Files</button>
-          <button class="rail-tab" data-rail="lenses" title="KV Bus, Lenses &amp; Snapshots">KV Bus</button>
-          <button class="rail-tab" data-rail="threads">Threads</button>
-          <button class="rail-tab" data-rail="guardrails">Guard</button>
-          <button class="rail-tab" data-rail="tools">MCP</button>
+      <aside class="pane pane-left" id="left-rail" aria-label="Workspace navigation and KV bus rail">
+        <nav class="rail-tabs" role="tablist" aria-label="Left rail panels">
+          <button type="button" id="rail-tab-files" class="rail-tab active" role="tab" aria-selected="true" aria-controls="rail-panel-files" tabindex="0" data-rail="files" data-target="studio.rail.files">Files</button>
+          <button type="button" id="rail-tab-lenses" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-lenses" tabindex="-1" data-rail="lenses" data-target="studio.rail.lenses" title="KV Bus, Lenses &amp; Snapshots">KV Bus</button>
+          <button type="button" id="rail-tab-threads" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-threads" tabindex="-1" data-rail="threads" data-target="studio.rail.threads">Threads</button>
+          <button type="button" id="rail-tab-guardrails" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-guardrails" tabindex="-1" data-rail="guardrails" data-target="studio.rail.guardrails">Guard</button>
+          <button type="button" id="rail-tab-tools" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-tools" tabindex="-1" data-rail="tools" data-target="studio.rail.tools">MCP</button>
         </nav>
 
         <div class="rail-body">
           <!-- Files Panel -->
-          <section class="rail-panel active" data-rail-panel="files">
+          <section id="rail-panel-files" class="rail-panel active" role="tabpanel" aria-labelledby="rail-tab-files" data-rail-panel="files">
             <div class="rail-toolbar">
-              <input id="file-filter" type="search" class="input-compact" placeholder="Filter workspace files…" />
-              <button id="btn-expand-all" class="btn btn-xs" title="Expand all folders">⊞</button>
-              <button id="btn-collapse-all" class="btn btn-xs" title="Collapse all folders">⊟</button>
-              <button id="btn-refresh-files" class="btn btn-xs" title="Refresh files">↻</button>
+              <input id="file-filter" type="search" class="input-compact" aria-label="Filter workspace files" data-target="studio.files.filter" placeholder="Filter workspace files…" />
+              <button id="btn-expand-all" type="button" class="btn btn-xs" aria-label="Expand all folders" data-target="studio.files.expand_all" title="Expand all folders">⊞</button>
+              <button id="btn-collapse-all" type="button" class="btn btn-xs" aria-label="Collapse all folders" data-target="studio.files.collapse_all" title="Collapse all folders">⊟</button>
+              <button id="btn-refresh-files" type="button" class="btn btn-xs" aria-label="Refresh workspace files" data-target="studio.files.refresh" title="Refresh files">↻</button>
             </div>
             <div id="file-tree" class="list-scroll file-tree-root" role="tree" aria-label="Workspace files"></div>
           </section>
 
           <!-- Lenses + Active Bricks + T4 Vault Panel -->
-          <section class="rail-panel" data-rail-panel="lenses">
+          <section id="rail-panel-lenses" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-lenses" data-rail-panel="lenses">
             <div class="section-hdr">
               <span>Active GPU Bus</span>
               <span id="bus-rev-badge" class="badge">rev 1</span>
@@ -132,28 +163,28 @@
 
             <div class="section-hdr" style="margin-top: 12px;">
               <span>Context Lenses</span>
-              <button id="btn-new-lens" class="btn btn-xs">+ Lens</button>
+              <button id="btn-new-lens" type="button" class="btn btn-xs" data-target="studio.lenses.new">+ Lens</button>
             </div>
             <div id="lenses-list" class="brick-list"></div>
 
             <div class="section-hdr" style="margin-top: 12px;">
               <span>Context Snapshots</span>
-              <button id="btn-save-snapshot" class="btn btn-xs btn-accent" title="Save current KV bus as a named snapshot">📸 Snapshot</button>
+              <button id="btn-save-snapshot" type="button" class="btn btn-xs btn-accent" data-target="studio.snapshots.save" title="Save current KV bus as a named snapshot">📸 Snapshot</button>
             </div>
             <div id="snapshots-list" class="brick-list"></div>
           </section>
 
           <!-- Threads Panel -->
-          <section class="rail-panel" data-rail-panel="threads">
+          <section id="rail-panel-threads" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-threads" data-rail-panel="threads">
             <div class="rail-toolbar">
               <span class="muted-label">Shared-VRAM Threads</span>
-              <button id="btn-fork-thread" class="btn btn-xs btn-accent">⑂ Fork</button>
+              <button id="btn-fork-thread" type="button" class="btn btn-xs btn-accent" data-target="studio.threads.fork">⑂ Fork</button>
             </div>
             <div id="threads-list" class="brick-list"></div>
           </section>
 
           <!-- Guardrails Panel -->
-          <section class="rail-panel" data-rail-panel="guardrails">
+          <section id="rail-panel-guardrails" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-guardrails" data-rail-panel="guardrails">
             <div class="section-hdr">
               <span>Layer 1 Guardrails</span>
               <span class="badge badge-emerald">Kernel Enforced</span>
@@ -163,14 +194,14 @@
               <span>Quick Rule Add</span>
             </div>
             <div class="guard-form">
-              <input id="guard-pattern" class="input-compact" placeholder="Pattern (e.g. secrets/**)" />
-              <select id="guard-mode" class="select-compact">
+              <input id="guard-pattern" class="input-compact" aria-label="Guardrail glob pattern" data-target="studio.guard.pattern" placeholder="Pattern (e.g. secrets/**)" />
+              <select id="guard-mode" class="select-compact" aria-label="Guardrail access mode" data-target="studio.guard.mode">
                 <option value="deny">deny</option>
                 <option value="ro">ro</option>
                 <option value="confirm_write">confirm_write</option>
                 <option value="rw">rw</option>
               </select>
-              <button id="btn-add-guard-rule" class="btn btn-xs btn-accent">Add</button>
+              <button id="btn-add-guard-rule" type="button" class="btn btn-xs btn-accent" data-target="studio.guard.add">Add</button>
             </div>
             <div class="section-hdr" style="margin-top: 10px;">
               <span>Recent Security Audit</span>
@@ -179,7 +210,7 @@
           </section>
 
           <!-- WebMCP / Core Tools Panel -->
-          <section class="rail-panel" data-rail-panel="tools">
+          <section id="rail-panel-tools" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-tools" data-rail-panel="tools">
             <div class="section-hdr">
               <span>Registered WebMCP &amp; KV Tools</span>
             </div>
@@ -189,11 +220,11 @@
       </aside>
 
       <!-- Center Chat & Virtual-Memory Ribbon Pane -->
-      <section class="pane pane-center" id="center-chat">
+      <section class="pane pane-center" id="center-chat" aria-label="Chat and virtual memory bus">
         <!-- Proportional Mid-Bus Slot Ribbon (Wave 1 Item #2) -->
-        <div id="context-ribbon" class="context-ribbon" title="Click to open KV Inspector">
+        <div id="context-ribbon" class="context-ribbon" role="button" tabindex="0" data-target="studio.context_ribbon" aria-label="Active KV bus context ribbon — activate to open KV Inspector" title="Click or press Enter to open KV Inspector">
           <div class="ribbon-top-row">
-            <span class="ribbon-dot"></span>
+            <span class="ribbon-dot" aria-hidden="true"></span>
             <span id="ribbon-text">No bricks mounted · click + on a file or use @path</span>
             <span id="ribbon-blast-pills" class="ribbon-blast-pills"></span>
             <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
@@ -210,7 +241,7 @@
         <!-- Chat Messages -->
         <div id="chat-messages" class="chat-messages">
           <div class="welcome-card">
-            <h3>KVLink Studio</h3>
+            <h2>KVLink Studio</h2>
             <p>Decoupled conversation threads, editable GPU KV bricks (<code>T0–T4</code>), kernel-enforced guardrails, and reactive WebMCP skins.</p>
             <div class="hint-chips">
               <span class="chip"><code>@path/to/file.py</code> mount brick</span>
@@ -225,16 +256,18 @@
 
         <!-- Composer -->
         <div class="composer-wrap">
-          <div id="composer-autocomplete" class="autocomplete-popover hidden"></div>
+          <div id="composer-autocomplete" class="autocomplete-popover hidden" role="listbox" aria-label="File mention autocomplete"></div>
           <textarea
             id="chat-input"
             class="composer-input"
             rows="2"
+            aria-label="Chat message and inline KV commands"
+            data-target="studio.chat.input"
             placeholder="Ask about mounted bricks, or type @file.py · /kql … · /unmount <id> · /lens…"
           ></textarea>
           <div class="composer-bar">
             <label class="toggle-inline">
-              <input type="checkbox" id="chk-enable-tools" checked />
+              <input type="checkbox" id="chk-enable-tools" data-target="studio.chat.enable_tools" checked />
               <span>KV + Catalog + WebMCP Tools</span>
             </label>
             <div class="composer-actions">
@@ -244,6 +277,7 @@
                   type="button"
                   id="loop-pill"
                   class="pill pill-muted loop-pill-btn"
+                  data-target="studio.loop_oscilloscope"
                   aria-expanded="false"
                   aria-controls="loop-osc-popover"
                   title="Live Reasoning Oscilloscope (p_loop · H_top20 · R1-0 WFG · hits/12) — click to inspect &amp; toggle mode"
@@ -253,6 +287,7 @@
               <select
                 id="loop-profile-select"
                 class="select-compact loop-profile-select"
+                data-target="studio.loop_profile"
                 aria-label="5.25 KiB Per-Language Loop Detector Profile"
                 title="5.25 KiB Per-Language Loop Detector Profile — hot-swapped in <50 µs"
               >
@@ -263,16 +298,16 @@
                 <option value="rust">rust</option>
                 <option value="v1">v1 (swe)</option>
               </select>
-              <button id="btn-send-chat" class="btn btn-accent">Send ↵</button>
+              <button id="btn-send-chat" type="button" class="btn btn-accent" data-target="studio.chat.send">Send ↵</button>
             </div>
           </div>
         </div>
       </section>
 
       <!-- Right Tabbed Workbench Host (Mounted by Active Skin) -->
-      <section class="pane pane-right" id="right-workbench">
-        <div id="skin-tabbar" class="workbench-tabbar" role="tablist"></div>
-        <div id="skin-mount-host" class="workbench-host"></div>
+      <section class="pane pane-right" id="right-workbench" aria-label="Active skin workbench">
+        <div id="skin-tabbar" class="workbench-tabbar" role="tablist" aria-label="Workbench tabs"></div>
+        <div id="skin-mount-host" class="workbench-host" tabindex="-1"></div>
       </section>
     </main>
   </div>
@@ -286,13 +321,14 @@
           id="cmd-palette-input"
           class="cmd-palette-input"
           type="text"
+          aria-label="Search commands, skins, themes, lenses, snapshots, or files"
           autocomplete="off"
           spellcheck="false"
           placeholder="Search actions, skins, themes, lenses, snapshots, KQL presets, or files…"
         />
         <kbd class="cmd-kbd">ESC</kbd>
       </div>
-      <div id="cmd-palette-results" class="cmd-palette-results" role="listbox"></div>
+      <div id="cmd-palette-results" class="cmd-palette-results" role="listbox" aria-label="Command palette results"></div>
       <div class="cmd-palette-footer">
         <span><kbd class="cmd-kbd">↑↓</kbd> move</span>
         <span><kbd class="cmd-kbd">↵</kbd> run / open</span>
@@ -300,6 +336,106 @@
         <span><kbd class="cmd-kbd">Esc</kbd> close</span>
       </div>
     </div>
+  </div>
+
+  <!-- Accessibility Settings Drawer (WCAG 2.2 AA / AAA Controls) -->
+  <div id="a11y-drawer-overlay" class="a11y-drawer-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="a11y-drawer-title">
+    <div class="a11y-drawer">
+      <div class="a11y-drawer-hdr">
+        <h2 id="a11y-drawer-title">♿ Accessibility Settings</h2>
+        <button id="btn-close-a11y" type="button" class="btn btn-xs" aria-label="Close accessibility settings">✕</button>
+      </div>
+      <div class="a11y-drawer-body">
+        <div class="a11y-row">
+          <label for="a11y-theme-preset">Color Theme &amp; AAA High Contrast</label>
+          <select id="a11y-theme-preset" class="select-compact">
+            <option value="sage-light">Sage Light (AA)</option>
+            <option value="evergreen-dark">Evergreen Dark (AA)</option>
+            <option value="midnight">Midnight (AA)</option>
+            <option value="archmage-dark">Archmage Dark (AA)</option>
+            <option value="manila">Manila Paper (AA)</option>
+            <option value="hc-dark">High Contrast Dark (≥7:1 AAA)</option>
+            <option value="hc-light">High Contrast Light (≥7:1 AAA)</option>
+          </select>
+        </div>
+        <div class="a11y-row">
+          <label class="toggle-inline">
+            <input type="checkbox" id="a11y-patterns-chk" />
+            <span>Colorblind-Safe Tier Shapes (T0 ◆ · T1 ■ · T2 ▲ · T3 ● · T4 ◇)</span>
+          </label>
+          <span class="a11y-hint">Adds distinct geometric symbols alongside tier colors (WCAG 1.4.1).</span>
+        </div>
+        <div class="a11y-row">
+          <label for="a11y-scale-select">Text Size Scale</label>
+          <select id="a11y-scale-select" class="select-compact">
+            <option value="100">100% (Default)</option>
+            <option value="115">115% (Large)</option>
+            <option value="130">130% (Larger)</option>
+            <option value="150">150% (Extra Large)</option>
+          </select>
+        </div>
+        <div class="a11y-row">
+          <label for="a11y-font-select">Reading Font Family</label>
+          <select id="a11y-font-select" class="select-compact">
+            <option value="default">Default (Inter / System)</option>
+            <option value="atkinson">Atkinson Hyperlegible</option>
+            <option value="opendyslexic">OpenDyslexic</option>
+          </select>
+        </div>
+        <div class="a11y-row">
+          <label for="a11y-target-select">Interactive Target Size</label>
+          <select id="a11y-target-select" class="select-compact">
+            <option value="standard">Standard (≥24×24 px WCAG 2.2 AA)</option>
+            <option value="large">Large Touch / Motor (44×44 px AAA)</option>
+          </select>
+        </div>
+        <div class="a11y-row">
+          <label for="a11y-motion-select">Motion &amp; Animations</label>
+          <select id="a11y-motion-select" class="select-compact">
+            <option value="system">Follow System Preference</option>
+            <option value="reduce">Reduce Motion (Stop Pulses &amp; Transitions)</option>
+          </select>
+        </div>
+        <div class="a11y-row">
+          <label for="a11y-sendkey-select">Chat Composer Send Shortcut</label>
+          <select id="a11y-sendkey-select" class="select-compact">
+            <option value="enter">Enter sends (Shift+Enter newline)</option>
+            <option value="ctrl+enter">Ctrl+Enter / Cmd+Enter sends (Enter newline)</option>
+          </select>
+        </div>
+        <div class="a11y-row">
+          <label for="a11y-verbosity-select">Screen-Reader Live Announcements</label>
+          <select id="a11y-verbosity-select" class="select-compact">
+            <option value="concise">Concise (Key state changes)</option>
+            <option value="verbose">Verbose (All mounts, telemetry &amp; actions)</option>
+          </select>
+        </div>
+        <div class="a11y-row">
+          <label>Accessible Table / Outline View Twin</label>
+          <button id="btn-a11y-table-view" type="button" class="btn btn-sm btn-accent">Open Accessible KV / Graph Table View</button>
+          <span class="a11y-hint">Switches Graph Explorer to its sortable Matrix table or opens KV Inspector catalog view.</span>
+        </div>
+      </div>
+      <div class="a11y-drawer-footer">
+        <button id="btn-a11y-reset" type="button" class="btn btn-xs">Reset Defaults</button>
+        <button id="btn-a11y-done" type="button" class="btn btn-sm btn-accent">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Accessible Modal Prompt Dialog (Replaces window.prompt everywhere) -->
+  <div id="studio-prompt-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="studio-prompt-title">
+    <form id="studio-prompt-form" class="studio-prompt-card">
+      <h2 id="studio-prompt-title">Input</h2>
+      <div class="a11y-row">
+        <label id="studio-prompt-label" for="studio-prompt-input">Value</label>
+        <input id="studio-prompt-input" class="input-compact" type="text" autocomplete="off" />
+      </div>
+      <div class="studio-prompt-actions">
+        <button id="studio-prompt-cancel" type="button" class="btn btn-sm">Cancel</button>
+        <button id="studio-prompt-submit" type="submit" class="btn btn-sm btn-accent">Confirm</button>
+      </div>
+    </form>
   </div>
 
   <script type="module" src="/shell.js"></script>

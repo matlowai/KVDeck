@@ -228,7 +228,7 @@
   </main>
 
   <!-- Modal 1: Interactive Text-to-KV-Block Explorer & Live Surgical Editor -->
-  <div id="xray-modal" class="modal-backdrop">
+  <div id="xray-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Block Explorer">
     <div class="modal-sheet wide" id="xray-sheet">
       <div class="modal-head" id="xray-drag-handle" title="Drag to move Block Explorer window (double-click to reset)">
         <div style="display:flex;align-items:center;gap:6px">
@@ -252,7 +252,7 @@
   </div>
 
   <!-- Modal 2: Physical 96 GiB Blackwell GPU VRAM Block Graph -->
-  <div id="vram-modal" class="modal-backdrop">
+  <div id="vram-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="GPU VRAM Map">
     <div class="modal-sheet wide" id="vram-sheet">
       <div class="modal-head" id="vram-drag-handle" title="Drag to move GPU VRAM Map window (double-click to reset)">
         <div style="display:flex;align-items:center;gap:6px">
@@ -272,7 +272,7 @@
   </div>
 
   <!-- Modal 3: Select Any Real File (or Custom Text) & Inject Into Middle of KV Bus -->
-  <div id="inject-modal" class="modal-backdrop">
+  <div id="inject-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="File Injector">
     <div class="modal-sheet" id="inject-sheet">
       <div class="modal-head" id="inject-drag-handle" title="Drag to move File Injector window (double-click to reset)">
         <div style="display:flex;align-items:center;gap:6px">

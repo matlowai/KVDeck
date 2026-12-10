@@ -85,6 +85,48 @@ const PREVIEW_THEME_PALETTES = {
     quoteBg: "rgba(56, 189, 248, 0.08)",
     rowStripe: "rgba(255, 255, 255, 0.02)",
   },
+  "archmage-dark": {
+    bg: "#070b18",
+    surface: "#0e162b",
+    codeBg: "#15213d",
+    inlineCodeBg: "rgba(167, 242, 235, 0.12)",
+    border: "#2a4576",
+    text: "#e6f0fa",
+    heading: "#f2f8ff",
+    dim: "#b8c7e0",
+    muted: "#8ea6cc",
+    accent: "#50a7f2",
+    quoteBg: "rgba(80, 167, 242, 0.12)",
+    rowStripe: "rgba(80, 167, 242, 0.05)",
+  },
+  "hc-dark": {
+    bg: "#000000",
+    surface: "#0b0f17",
+    codeBg: "#141b26",
+    inlineCodeBg: "rgba(255, 255, 255, 0.18)",
+    border: "#94a3b8",
+    text: "#ffffff",
+    heading: "#ffffff",
+    dim: "#f1f5f9",
+    muted: "#dbe5f1",
+    accent: "#7dd3fc",
+    quoteBg: "rgba(125, 211, 252, 0.16)",
+    rowStripe: "rgba(255, 255, 255, 0.07)",
+  },
+  "hc-light": {
+    bg: "#ffffff",
+    surface: "#ffffff",
+    codeBg: "#f1f5f9",
+    inlineCodeBg: "rgba(0, 0, 0, 0.10)",
+    border: "#1e293b",
+    text: "#000000",
+    heading: "#000000",
+    dim: "#0f172a",
+    muted: "#1e293b",
+    accent: "#00449e",
+    quoteBg: "rgba(0, 68, 158, 0.10)",
+    rowStripe: "rgba(0, 0, 0, 0.04)",
+  },
 };
 
 function getCurrentStudioTheme() {
@@ -312,7 +354,7 @@ export async function mount(sdk, container, ctx) {
             <button id="preview-btn-demo" class="btn btn-xs btn-accent">HTML Demo</button>
           </div>
         </div>
-        <iframe id="preview-iframe" class="preview-frame" sandbox="allow-scripts"></iframe>
+        <iframe id="preview-iframe" class="preview-frame" title="Live sandboxed HTML and Markdown preview" sandbox="allow-scripts"></iframe>
       </div>
 
       <!-- Tab 3: Diff & Ephemeral T3 Tool Output -->
@@ -896,7 +938,15 @@ export async function mount(sdk, container, ctx) {
     });
     host.querySelectorAll("[data-kql-subdoc]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const sliceKey = window.prompt(`Slice/task key inside ${btn.dataset.kqlSubdoc} (e.g. django-17087 or summary):`);
+        const promptFn = typeof window.KVLinkStudioPrompt === "function" ? window.KVLinkStudioPrompt : null;
+        const sliceKey = promptFn
+          ? await promptFn({
+              title: "Mount Sub-Document Slice",
+              label: `Slice/task key inside ${btn.dataset.kqlSubdoc}`,
+              placeholder: "e.g. django-17087 or summary",
+              confirmLabel: "Mount Slice",
+            })
+          : "";
         if (!sliceKey) return;
         await sdk.kv.mountSubdoc({ path: btn.dataset.kqlSubdoc, sliceKey, tier: "T1" });
         await refreshKqlAfterAction();

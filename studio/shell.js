@@ -1186,11 +1186,11 @@ function renderFilesList() {
         ? `<span class="badge ${d.hasHot ? "badge-T2" : "badge-T1"}" title="${d.mountedCount} mounted KV brick(s)">${d.mountedCount} KV</span>`
         : "";
       rows.push(`
-        <div class="tree-folder-row" role="treeitem" aria-expanded="${isOpen ? "true" : "false"}" data-dir="${esc(d.path)}" style="padding-left:${padLeft}px;">
+        <div class="tree-folder-row" role="treeitem" tabindex="0" aria-expanded="${isOpen ? "true" : "false"}" data-dir="${esc(d.path)}" style="padding-left:${padLeft}px;">
           ${renderIndentGuides(depth)}
           <div class="file-row-main">
-            <span class="tree-chevron">${isOpen ? "▾" : "▸"}</span>
-            <span class="tree-folder-icon">${isOpen ? "📂" : "📁"}</span>
+            <span class="tree-chevron" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
+            <span class="tree-folder-icon" aria-hidden="true">${isOpen ? "📂" : "📁"}</span>
             <span class="tree-folder-name" title="${esc(d.path)}">${esc(d.name)}</span>
           </div>
           <span class="tree-folder-meta">
@@ -1212,10 +1212,10 @@ function renderFilesList() {
       const padLeft = 18 + depth * 14;
       const isActive = activeFilePath === f.path;
       rows.push(`
-        <div class="file-row ${isActive ? "active" : ""}" role="treeitem" data-path="${esc(f.path)}" style="padding-left:${padLeft}px;">
+        <div class="file-row ${isActive ? "active" : ""}" role="treeitem" tabindex="0" aria-selected="${isActive ? "true" : "false"}" data-path="${esc(f.path)}" style="padding-left:${padLeft}px;">
           ${renderIndentGuides(depth)}
           <div class="file-row-main">
-            <span class="tier-dot ${esc(tier)}" title="${tier ? `Mounted ${tier}` : "Not mounted"}"></span>
+            <span class="tier-dot ${esc(tier)}" aria-hidden="true" title="${tier ? `Mounted ${tier}` : "Not mounted"}"></span>
             <span class="file-path" title="${esc(f.path)}">${esc(entry.name)}</span>
           </div>
           <span style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
@@ -1223,7 +1223,7 @@ function renderFilesList() {
             ${
               b
                 ? `<span class="badge badge-${esc(tier)}">${esc(tier)}</span>`
-                : `<button class="btn btn-xs file-mount-btn" data-mount="${esc(f.path)}" title="Mount to GPU KV">+</button>`
+                : `<button type="button" class="btn btn-xs file-mount-btn" data-mount="${esc(f.path)}" aria-label="Mount ${esc(f.path)} to GPU KV" title="Mount to GPU KV">+</button>`
             }
           </span>
         </div>
@@ -1234,19 +1234,54 @@ function renderFilesList() {
   renderNode(tree, 0);
   host.innerHTML = rows.join("");
 
+  const toggleDir = (dir) => {
+    if (expandedDirs.has(dir)) expandedDirs.delete(dir);
+    else expandedDirs.add(dir);
+    renderFilesList();
+    const refocus = host.querySelector(`.tree-folder-row[data-dir="${CSS.escape(dir)}"]`);
+    if (refocus) refocus.focus();
+  };
+
   host.querySelectorAll(".tree-folder-row").forEach((row) => {
-    row.addEventListener("click", () => {
-      const dir = row.dataset.dir;
-      if (expandedDirs.has(dir)) {
-        expandedDirs.delete(dir);
-      } else {
-        expandedDirs.add(dir);
+    row.addEventListener("click", () => toggleDir(row.dataset.dir));
+    row.addEventListener("keydown", (ev) => {
+      const items = Array.from(host.querySelectorAll('[role="treeitem"]'));
+      const idx = items.indexOf(row);
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggleDir(row.dataset.dir);
+      } else if (ev.key === "ArrowRight" && !expandedDirs.has(row.dataset.dir)) {
+        ev.preventDefault();
+        toggleDir(row.dataset.dir);
+      } else if (ev.key === "ArrowLeft" && expandedDirs.has(row.dataset.dir)) {
+        ev.preventDefault();
+        toggleDir(row.dataset.dir);
+      } else if (ev.key === "ArrowDown" && idx >= 0 && idx + 1 < items.length) {
+        ev.preventDefault();
+        items[idx + 1].focus();
+      } else if (ev.key === "ArrowUp" && idx > 0) {
+        ev.preventDefault();
+        items[idx - 1].focus();
       }
-      renderFilesList();
     });
   });
 
   host.querySelectorAll(".file-row").forEach((row) => {
+    row.addEventListener("keydown", (ev) => {
+      if (ev.target.closest(".file-mount-btn")) return;
+      const items = Array.from(host.querySelectorAll('[role="treeitem"]'));
+      const idx = items.indexOf(row);
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        row.click();
+      } else if (ev.key === "ArrowDown" && idx >= 0 && idx + 1 < items.length) {
+        ev.preventDefault();
+        items[idx + 1].focus();
+      } else if (ev.key === "ArrowUp" && idx > 0) {
+        ev.preventDefault();
+        items[idx - 1].focus();
+      }
+    });
     row.addEventListener("click", (ev) => {
       if (ev.target.closest(".file-mount-btn")) return;
       const p = row.dataset.path;
@@ -1605,7 +1640,13 @@ function renderSnapshots(st) {
 async function saveNamedSnapshot() {
   const st = sdk.getState();
   const defaultName = `Snapshot #${(st?.snapshots?.length || 0) + 1}`;
-  const rawName = window.prompt("Save Context Snapshot name:", defaultName);
+  const rawName = await openPromptDialog({
+    title: "Save Context Snapshot",
+    label: "Snapshot name",
+    defaultValue: defaultName,
+    placeholder: defaultName,
+    confirmLabel: "Save Snapshot",
+  });
   if (rawName === null) return;
   const name = rawName.trim() || defaultName;
   try {
@@ -2333,12 +2374,31 @@ async function refreshSigkvPill() {
 }
 
 function wireEvents() {
-  // Left rail tabs
-  $$(".rail-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.rail;
-      $$(".rail-tab").forEach((b) => b.classList.toggle("active", b.dataset.rail === target));
-      $$(".rail-panel").forEach((p) => p.classList.toggle("active", p.dataset.railPanel === target));
+  // Left rail tabs (click + ARIA APG ArrowLeft/ArrowRight/Home/End roving tabindex)
+  const railTabs = $$(".rail-tab");
+  const activateRailTab = (btn, moveFocus = false) => {
+    const target = btn.dataset.rail;
+    railTabs.forEach((b) => {
+      const act = b.dataset.rail === target;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-selected", act ? "true" : "false");
+      b.setAttribute("tabindex", act ? "0" : "-1");
+    });
+    $$(".rail-panel").forEach((p) => p.classList.toggle("active", p.dataset.railPanel === target));
+    if (moveFocus) btn.focus();
+  };
+  railTabs.forEach((btn, idx) => {
+    btn.addEventListener("click", () => activateRailTab(btn, false));
+    btn.addEventListener("keydown", (ev) => {
+      let next = -1;
+      if (ev.key === "ArrowRight") next = (idx + 1) % railTabs.length;
+      else if (ev.key === "ArrowLeft") next = (idx - 1 + railTabs.length) % railTabs.length;
+      else if (ev.key === "Home") next = 0;
+      else if (ev.key === "End") next = railTabs.length - 1;
+      if (next !== -1) {
+        ev.preventDefault();
+        activateRailTab(railTabs[next], true);
+      }
     });
   });
 
@@ -2388,8 +2448,8 @@ function wireEvents() {
     await sdk.refreshState();
   });
 
-  // 5-Theme Color Selector (persisted in localStorage, default "sage-light")
-  const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"]);
+  // 7-Theme Color Selector (5 standard + 2 AAA high-contrast, persisted in localStorage, default "sage-light")
+  const VALID_THEMES = new Set(["sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila", "hc-dark", "hc-light"]);
   const themeSelect = $("#theme-select");
   const applyStudioTheme = (rawTheme, { persist = true, broadcast = true } = {}) => {
     const normalized = rawTheme === "archmage" ? "archmage-dark" : rawTheme;
@@ -2397,6 +2457,10 @@ function wireEvents() {
     document.documentElement.dataset.theme = theme;
     if (themeSelect && themeSelect.value !== theme) {
       themeSelect.value = theme;
+    }
+    const a11yThemeSel = $("#a11y-theme-preset");
+    if (a11yThemeSel && a11yThemeSel.value !== theme) {
+      a11yThemeSel.value = theme;
     }
     if (persist) {
       try {
@@ -2409,6 +2473,7 @@ function wireEvents() {
     if (perfPopoverOpen) renderPerfPopover();
     if (broadcast) {
       sdk.ui.emitLocal("theme_changed", { theme });
+      announceLive(`Theme switched to ${theme}`);
     }
   };
   applyThemeFn = applyStudioTheme;
@@ -2416,6 +2481,7 @@ function wireEvents() {
   themeSelect?.addEventListener("change", (ev) => {
     applyStudioTheme(ev.target.value, { persist: true, broadcast: true });
   });
+  wireA11yDrawer(applyStudioTheme);
 
   const dpoSlider = $("#dpo-scale-slider");
   const dpoVal = $("#dpo-scale-val");
@@ -2467,7 +2533,12 @@ function wireEvents() {
   });
 
   $("#btn-new-lens")?.addEventListener("click", async () => {
-    const name = window.prompt("New Context Lens name:");
+    const name = await openPromptDialog({
+      title: "New Context Lens",
+      label: "Lens name",
+      placeholder: "e.g. Architecture Review",
+      confirmLabel: "Create Lens",
+    });
     if (!name) return;
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
     const st = sdk.getState();
@@ -2542,13 +2613,23 @@ function wireEvents() {
   $("#context-ribbon")?.addEventListener("click", () => {
     sdk.ui.openTab("kv_inspector");
   });
+  $("#context-ribbon")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      sdk.ui.openTab("kv_inspector");
+    }
+  });
 
-  // Composer submit & @file autocomplete
+  // Composer submit & @file autocomplete (honors Accessibility sendKey: enter vs ctrl+enter)
   const input = $("#chat-input");
   input?.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
-      ev.preventDefault();
-      sendChatMessage();
+    const prefs = loadA11yPrefs();
+    const wantCtrl = prefs.sendKey === "ctrl+enter";
+    if (ev.key === "Enter") {
+      if (wantCtrl ? (ev.ctrlKey || ev.metaKey) : !ev.shiftKey) {
+        ev.preventDefault();
+        sendChatMessage();
+      }
     }
   });
 
@@ -2568,13 +2649,23 @@ function wireEvents() {
     }
     pop.classList.remove("hidden");
     pop.innerHTML = matches
-      .map((f) => `<div class="ac-item" data-ac="${esc(f.path)}"><span>@${esc(f.path)}</span><span class="muted-label">${f.est_tokens}t</span></div>`)
+      .map((f) => `<div class="ac-item" role="option" tabindex="0" data-ac="${esc(f.path)}"><span>@${esc(f.path)}</span><span class="muted-label">${f.est_tokens}t</span></div>`)
       .join("");
     pop.querySelectorAll(".ac-item").forEach((el) => {
-      el.addEventListener("click", () => {
+      const pick = () => {
         input.value = val.replace(/@([a-zA-Z0-9_./-]*)$/, `@${el.dataset.ac} `);
         pop.classList.add("hidden");
         input.focus();
+      };
+      el.addEventListener("click", pick);
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          pick();
+        } else if (ev.key === "Escape") {
+          pop.classList.add("hidden");
+          input.focus();
+        }
       });
     });
   });
@@ -2656,6 +2747,7 @@ function wireEvents() {
       perfPopoverOpen = false;
       renderPerfPill();
       renderPerfPopover();
+      $("#perf-meter-btn")?.focus();
     }
   });
 
@@ -2909,6 +3001,14 @@ function buildCommandPaletteItems(rawQuery) {
       keywords: "arena flight recorder scrubber w0 sprawl kvos demo",
       run: () => ensureCodeIdeTab("arena"),
     },
+    {
+      id: "act_open_a11y",
+      icon: "♿",
+      title: "Accessibility Settings",
+      sub: "High contrast (AAA), colorblind tier shapes, font scale, target size & send shortcut",
+      keywords: "a11y accessibility contrast dyslexic font size keyboard screen reader",
+      run: () => openA11yDrawer(),
+    },
   ]);
 
   // 2. Skins
@@ -3136,13 +3236,18 @@ function renderCommandPalette() {
   });
 }
 
+let cmdPalettePrevFocus = null;
+
 function openCommandPalette() {
   const overlay = $("#cmd-palette-overlay");
   const inp = $("#cmd-palette-input");
+  const appRoot = $("#studio-app");
   if (!overlay || !inp) return;
+  cmdPalettePrevFocus = document.activeElement;
   cmdPaletteOpen = true;
   cmdPaletteQuery = "";
   cmdPaletteActiveIdx = 0;
+  if (appRoot) appRoot.inert = true;
   overlay.classList.remove("hidden");
   inp.value = "";
   renderCommandPalette();
@@ -3151,9 +3256,15 @@ function openCommandPalette() {
 
 function closeCommandPalette() {
   const overlay = $("#cmd-palette-overlay");
+  const appRoot = $("#studio-app");
   if (!overlay) return;
   cmdPaletteOpen = false;
   overlay.classList.add("hidden");
+  if (appRoot) appRoot.inert = false;
+  if (cmdPalettePrevFocus && typeof cmdPalettePrevFocus.focus === "function" && document.contains(cmdPalettePrevFocus)) {
+    cmdPalettePrevFocus.focus();
+  }
+  cmdPalettePrevFocus = null;
 }
 
 function toggleCommandPalette() {
@@ -3161,10 +3272,209 @@ function toggleCommandPalette() {
   else openCommandPalette();
 }
 
+// ---------------------------------------------------------------------------
+// WCAG 2.2 AA/AAA Live Announcer, Accessibility Settings Drawer & Prompt Modal
+// ---------------------------------------------------------------------------
+
+const DEFAULT_A11Y_PREFS = {
+  patterns: false,
+  scale: "100",
+  font: "default",
+  target: "standard",
+  motion: "system",
+  sendKey: "enter",
+  verbosity: "concise",
+};
+
+function loadA11yPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("kvlink-studio-a11y") || "{}");
+    return { ...DEFAULT_A11Y_PREFS, ...(raw && typeof raw === "object" ? raw : {}) };
+  } catch {
+    return { ...DEFAULT_A11Y_PREFS };
+  }
+}
+
+function announceLive(message, politeness = "polite") {
+  const target = document.getElementById(politeness === "assertive" ? "studio-live-assertive" : "studio-live-polite");
+  if (!target) return;
+  target.textContent = "";
+  requestAnimationFrame(() => {
+    target.textContent = String(message || "");
+  });
+}
+
+function applyA11yPrefs(prefs, { persist = true, broadcast = true } = {}) {
+  const p = { ...DEFAULT_A11Y_PREFS, ...(prefs || {}) };
+  const root = document.documentElement;
+  if (p.patterns) root.dataset.a11yPatterns = "on";
+  else delete root.dataset.a11yPatterns;
+  if (p.scale && p.scale !== "100") root.dataset.a11yScale = String(p.scale);
+  else delete root.dataset.a11yScale;
+  if (p.font && p.font !== "default") root.dataset.a11yFont = String(p.font);
+  else delete root.dataset.a11yFont;
+  if (p.target === "large") root.dataset.a11yTarget = "large";
+  else delete root.dataset.a11yTarget;
+  if (p.motion === "reduce") root.dataset.a11yMotion = "reduce";
+  else delete root.dataset.a11yMotion;
+
+  const chkPat = $("#a11y-patterns-chk");
+  if (chkPat) chkPat.checked = Boolean(p.patterns);
+  const selScale = $("#a11y-scale-select");
+  if (selScale) selScale.value = String(p.scale || "100");
+  const selFont = $("#a11y-font-select");
+  if (selFont) selFont.value = String(p.font || "default");
+  const selTarget = $("#a11y-target-select");
+  if (selTarget) selTarget.value = String(p.target || "standard");
+  const selMotion = $("#a11y-motion-select");
+  if (selMotion) selMotion.value = String(p.motion || "system");
+  const selSend = $("#a11y-sendkey-select");
+  if (selSend) selSend.value = String(p.sendKey || "enter");
+  const selVerb = $("#a11y-verbosity-select");
+  if (selVerb) selVerb.value = String(p.verbosity || "concise");
+
+  if (persist) {
+    try {
+      localStorage.setItem("kvlink-studio-a11y", JSON.stringify(p));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  if (broadcast) {
+    sdk.ui.emitLocal("a11y_changed", { prefs: p });
+  }
+  return p;
+}
+
+let a11yDrawerPrevFocus = null;
+
+function openA11yDrawer() {
+  const ov = $("#a11y-drawer-overlay");
+  const appRoot = $("#studio-app");
+  if (!ov) return;
+  a11yDrawerPrevFocus = document.activeElement;
+  if (appRoot) appRoot.inert = true;
+  ov.classList.remove("hidden");
+  applyA11yPrefs(loadA11yPrefs(), { persist: false, broadcast: false });
+  const th = $("#a11y-theme-preset");
+  if (th) th.value = document.documentElement.dataset.theme || "sage-light";
+  (th || $("#btn-close-a11y"))?.focus();
+}
+
+function closeA11yDrawer() {
+  const ov = $("#a11y-drawer-overlay");
+  const appRoot = $("#studio-app");
+  if (!ov || ov.classList.contains("hidden")) return;
+  ov.classList.add("hidden");
+  if (appRoot) appRoot.inert = false;
+  if (a11yDrawerPrevFocus && typeof a11yDrawerPrevFocus.focus === "function" && document.contains(a11yDrawerPrevFocus)) {
+    a11yDrawerPrevFocus.focus();
+  }
+  a11yDrawerPrevFocus = null;
+}
+
+function wireA11yDrawer(applyStudioTheme) {
+  applyA11yPrefs(loadA11yPrefs(), { persist: false, broadcast: false });
+  $("#btn-a11y-drawer")?.addEventListener("click", () => openA11yDrawer());
+  $("#btn-close-a11y")?.addEventListener("click", () => closeA11yDrawer());
+  $("#btn-a11y-done")?.addEventListener("click", () => closeA11yDrawer());
+  $("#a11y-drawer-overlay")?.addEventListener("click", (ev) => {
+    if (ev.target === $("#a11y-drawer-overlay")) closeA11yDrawer();
+  });
+  $("#a11y-drawer-overlay")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeA11yDrawer();
+    }
+  });
+  $("#a11y-theme-preset")?.addEventListener("change", (ev) => {
+    applyStudioTheme(ev.target.value, { persist: true, broadcast: true });
+  });
+  const bindPref = (sel, key, transform = (v) => v) => {
+    $(sel)?.addEventListener("change", (ev) => {
+      const next = { ...loadA11yPrefs(), [key]: transform(ev.target.type === "checkbox" ? ev.target.checked : ev.target.value) };
+      applyA11yPrefs(next, { persist: true, broadcast: true });
+      announceLive(`Accessibility setting ${key} updated.`);
+    });
+  };
+  bindPref("#a11y-patterns-chk", "patterns", Boolean);
+  bindPref("#a11y-scale-select", "scale");
+  bindPref("#a11y-font-select", "font");
+  bindPref("#a11y-target-select", "target");
+  bindPref("#a11y-motion-select", "motion");
+  bindPref("#a11y-sendkey-select", "sendKey");
+  bindPref("#a11y-verbosity-select", "verbosity");
+  $("#btn-a11y-reset")?.addEventListener("click", () => {
+    applyA11yPrefs(DEFAULT_A11Y_PREFS, { persist: true, broadcast: true });
+    applyStudioTheme("sage-light", { persist: true, broadcast: true });
+    announceLive("Accessibility settings reset to defaults.");
+  });
+  $("#btn-a11y-table-view")?.addEventListener("click", async () => {
+    closeA11yDrawer();
+    if (loadedSkinId === "graph_explorer") {
+      sdk.ui.emitLocal("tab_changed", { tabId: "matrix" });
+      announceLive("Switched Graph Explorer to accessible Matrix table view.");
+    } else {
+      await ensureCodeIdeTab("kv_inspector");
+      announceLive("Opened KV Inspector accessible table view.");
+    }
+  });
+}
+
+function openPromptDialog({ title = "Input", label = "Value", placeholder = "", defaultValue = "", confirmLabel = "Confirm" } = {}) {
+  const ov = $("#studio-prompt-overlay");
+  const form = $("#studio-prompt-form");
+  const inp = $("#studio-prompt-input");
+  const appRoot = $("#studio-app");
+  if (!ov || !form || !inp) return Promise.resolve(null);
+  const prevFocus = document.activeElement;
+  $("#studio-prompt-title").textContent = title;
+  $("#studio-prompt-label").textContent = label;
+  $("#studio-prompt-submit").textContent = confirmLabel;
+  inp.placeholder = placeholder;
+  inp.value = defaultValue;
+  if (appRoot) appRoot.inert = true;
+  ov.classList.remove("hidden");
+  inp.focus();
+  inp.select();
+
+  return new Promise((resolve) => {
+    const cleanup = (val) => {
+      ov.classList.add("hidden");
+      if (appRoot) appRoot.inert = false;
+      form.removeEventListener("submit", onSubmit);
+      $("#studio-prompt-cancel")?.removeEventListener("click", onCancel);
+      ov.removeEventListener("click", onBackdrop);
+      ov.removeEventListener("keydown", onKey);
+      if (prevFocus && typeof prevFocus.focus === "function" && document.contains(prevFocus)) prevFocus.focus();
+      resolve(val);
+    };
+    const onSubmit = (ev) => {
+      ev.preventDefault();
+      cleanup(inp.value);
+    };
+    const onCancel = () => cleanup(null);
+    const onBackdrop = (ev) => {
+      if (ev.target === ov) cleanup(null);
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cleanup(null);
+      }
+    };
+    form.addEventListener("submit", onSubmit);
+    $("#studio-prompt-cancel")?.addEventListener("click", onCancel);
+    ov.addEventListener("click", onBackdrop);
+    ov.addEventListener("keydown", onKey);
+  });
+}
+window.KVLinkStudioPrompt = openPromptDialog;
+
 // Expose real Studio automation & director handle for live mid-bus edit/evict recordings
 window.KVLinkStudioDirector = {
   openLeftTab(tabName) {
-    const btn = document.querySelector(`.left-tab[data-left-tab="${tabName}"]`);
+    const btn = document.querySelector(`.rail-tab[data-rail="${tabName}"]`);
     if (btn) btn.click();
     return Boolean(btn);
   },
