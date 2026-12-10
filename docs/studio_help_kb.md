@@ -83,3 +83,19 @@ When assisting inside KVLink Studio, agents compose context in strict precedence
 5. **L5 Mounted Brick Provenance** (`T0` static anchor + `T1`/`T2` content hashes & revisions).
 6. **L6 Companion KB (`canon:docs_md:v1`)** (grounded Studio docs, shortcuts, WebMCP setup).
 7. **L7 Touch-Following Focus Context** (currently focused file, cursor selection, active tab).
+
+## Interactive Studio Tutorials & Post-Tutorial Recovery
+
+- Launch via **🎓 Tutorials** in the top bar, **Start Interactive Tutorial** on the welcome card, or **Ctrl+K → Open Interactive Studio Tutorials**.
+- **5 Hands-On Tracks:** (1) Mid-Bus Swap & Object-File Linking, (2) Multi-Agent Shared Bricks & Blast Radius, (3) Live Mid-Decode Hot-Swap & 3-Regime Router (`SIGKV`), (4) KV-OS Coding Agent vs Legacy A/B & Amend-in-Place, and (5) Accessibility, Local Voice & Companion KB.
+- **Zero-Risk Session Restore:** Starting any tutorial automatically snapshots your active bricks, active thread, skin, right-pane tab, `[KV-OS | Legacy]` mode, and Coding Agent toggle — and NEVER modifies workspace files on disk.
+- **Completion & Exit Hub:** Finishing or exiting (`Esc`) opens a 4-option hub: **Return to Prior State**, **Try Another Tutorial** (preserves your original prior snapshot), **Load a Project**, or **Start Fresh Session**.
+- **Shortcuts:** `Alt+ArrowRight` (next step), `Alt+ArrowLeft` (previous step), `Esc` (pause & open recovery hub).
+
+## KV-OS v3 Coding Agent, `[KV-OS | Legacy]` A/B & Live Hot-Swap Laws
+
+- **Memory Mode Toggle:** Flip `[KV-OS | Legacy]` in the composer bar to compare composable KV bricks + W0 + AST slicing + Semantic Channel 3 against append-only linear history on the same model and hard `64k` (`65,536`) output floor.
+- **⚔ Coding A/B Workbench:** Compare KV-OS (Left) against real `pi --mode rpc` or Legacy Linear (Right) across two project directories (with 1-click Dir A → sandbox Dir B cloning and paired JSON export).
+- **Locked 3-Regime Hot-Swap Router (`route_hotswap_regime`):** Unread/cosmetic → `SILENT_SWAP`; read + shallow (`<1500t`, `<64k`) → `CANCEL_RESTART`; read + deep → declarative `A3_new_notice_sig` with verbatim AST `new_signature=`; final answer open → `DEFER_STERILE_COCKPIT`.
+- **Law #15 & Channel 2 `flag_only`:** Never bake volatile v1 symbols from mutable files into immutable `t0_anchor`; keep `KernelChannel2Board.render_canonical(flag_only=True)` so unverified draft shapes never leak to peers.
+- **Compose Mode Guard:** Unstripped primer-conditioned `[b0, f1]` (`len <= 2`) defaults to `naive_last`; `decay_blend` activates for `>= 3` bricks or reloaded `STRIPPED` bricks.

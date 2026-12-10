@@ -1,0 +1,371 @@
+/* ==========================================================================
+ * KVLink Studio — Interactive Guided Tutorials & Post-Tutorial Recovery Hub
+ * Pure CSS custom properties (zero hardcoded hex) for full 7-theme + WCAG 2.2
+ * AA/AAA High-Contrast parity and prefers-reduced-motion compliance.
+ * ========================================================================== */
+
+.tut-topbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.tut-welcome-cta-row {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Modal panels (Tutorial Picker + Post-Tutorial Recovery Hub) */
+.tut-modal-panel {
+  width: min(680px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text);
+  box-shadow: var(--shadow-elev);
+}
+
+.tut-modal-hdr {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.tut-modal-title {
+  margin: 0;
+  font-size: 1.08rem;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.tut-modal-sub {
+  margin: 4px 0 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.tut-modal-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tut-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+/* Track cards in Tutorial Picker */
+.tut-track-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.tut-track-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.tut-track-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-panel);
+}
+
+.tut-track-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tut-track-hdr {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.tut-track-title {
+  font-weight: 700;
+  font-size: 0.94rem;
+  color: var(--text);
+}
+
+.tut-track-meta {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.tut-track-done {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--btn-accent-ink);
+  background: var(--btn-accent-bg);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.tut-track-desc {
+  margin: 0;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.tut-track-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  align-self: center;
+}
+
+.tut-safety-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+/* Non-blocking Guided Step Coach Dock (allows live interaction with Studio!) */
+.tut-coach-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  width: min(440px, calc(100vw - 24px));
+  z-index: 230;
+  border-radius: 12px;
+  border: 2px solid var(--accent);
+  background: var(--bg-elev);
+  color: var(--text);
+  box-shadow: var(--shadow-elev);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tut-coach-dock.hidden {
+  display: none;
+}
+
+.tut-coach-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.tut-coach-kicker {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.tut-coach-progress-wrap {
+  height: 4px;
+  width: 100%;
+  background: var(--border);
+}
+
+.tut-coach-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  width: 0%;
+  transition: width 0.2s ease;
+}
+
+.tut-coach-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tut-coach-step-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.tut-coach-step-text {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.tut-coach-why {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-panel);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.tut-coach-status {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+  min-height: 1.2em;
+}
+
+.tut-coach-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.tut-coach-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Gentle spotlight highlight on live Studio controls */
+.tut-spotlight-ring {
+  outline: 3px solid var(--accent) !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 6px var(--accent-soft) !important;
+  position: relative;
+  z-index: 45;
+}
+
+/* Post-Tutorial Recovery Hub grid */
+.tut-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 600px) {
+  .tut-hub-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tut-hub-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  min-height: 88px;
+}
+
+.tut-hub-choice:hover {
+  border-color: var(--accent);
+  background: var(--bg-panel);
+}
+
+.tut-hub-choice.tut-hub-primary {
+  border: 2px solid var(--accent);
+  background: var(--bg-panel);
+}
+
+.tut-hub-choice-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+.tut-hub-choice-sub {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+
+.tut-project-panel {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tut-project-panel.hidden {
+  display: none;
+}
+
+.tut-cli-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  overflow-x: auto;
+}
+
+/* Reduced motion preference (OS or Studio A11y Drawer) */
+@media (prefers-reduced-motion: reduce) {
+  .tut-track-card,
+  .tut-coach-progress-fill {
+    transition: none !important;
+  }
+}
+
+:root[data-a11y-motion="reduce"] .tut-track-card,
+:root[data-a11y-motion="reduce"] .tut-coach-progress-fill {
+  transition: none !important;
+}

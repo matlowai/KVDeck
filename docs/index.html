@@ -2235,27 +2235,28 @@
     <section id="multi-model-notebooks">
       <div class="prose">
         <span class="section-num">Multi-Architecture &middot; Try It Free in Google Colab</span>
-        <h2>Six Multi-Model Notebooks &amp; Honest Architecture Comparison</h2>
+        <h2>Nine Multi-Model &amp; KV-OS Concept Notebooks &amp; Honest Architecture Comparison</h2>
         <p>
           Does KVLink only work on <code>Qwen4-35B-A3B</code>? No. The pluggable <code>kvlink/arch/</code> layer
           separates positional encoding (<code>NoPE</code>, <code>RelativeBias</code>, <code>NeoX RoPE</code>,
           <code>MRoPE</code>, <code>D/2 Prop-RoPE</code>) and sequential state (<code>GDN</code>,
-          <code>mod 1152</code> sliding rings, pure attention) from the serving backend. Try all six notebooks below
-          in pure PyTorch / Hugging Face <code>transformers</code> &mdash; badged clearly by visitor GPU tier so
-          free-quota Colab T4 (<code>15 GB</code>) users never hit an OOM.
+          <code>mod 1152</code> sliding rings, pure attention) from the serving backend. Try all nine notebooks below
+          &mdash; covering five architectures plus standalone CPU-ready labs for 8-agent blast radius, live mid-decode
+          hot-swap routing, and <code>KV-OS v3</code> coding-agent A/B &mdash; badged clearly by visitor hardware tier
+          so free-quota Colab CPU/T4 (<code>15 GB</code>) users never hit an OOM.
         </p>
       </div>
 
       <div class="wide">
         <figure class="pub-fig" style="margin-bottom: 24px;">
           <div class="fig-header">
-            <span class="fig-title">Table M1. Six-Notebook Multi-Model Colab Gallery (Live GPU Receipts Embedded)</span>
-            <span class="fig-subtitle">Ungated Free Colab T4 Defaults &middot; Zero Custom C++ Required</span>
+            <span class="fig-title">Table M1. Nine-Notebook Multi-Model &amp; KV-OS Colab Gallery (Live Receipts Embedded)</span>
+            <span class="fig-subtitle">Ungated Free Colab CPU/T4 Defaults &middot; Zero Custom C++ Required</span>
           </div>
           <div class="fig-body">
             <div class="table-wrap">
-              <table class="booktabs" aria-label="Six multi-model KVLink Google Colab notebooks">
-                <caption class="sr-only">Six multi-model KVLink Google Colab notebooks and embedded GPU receipts</caption>
+              <table class="booktabs" aria-label="Nine multi-model and KV-OS KVLink Google Colab notebooks">
+                <caption class="sr-only">Nine multi-model and KV-OS KVLink Google Colab notebooks and embedded receipts</caption>
                 <thead>
                   <tr>
                     <th scope="col">#</th>
@@ -2307,6 +2308,27 @@
                     <td><span class="shot-kpi amber">Blackwell 96 GiB (Live) &middot; Free T4 Auto-Fallback</span></td>
                     <td>Live <code>Qwen4-35B-A3B-FP8</code> (<code>55.2 GiB</code>, <code>MeanGen=174.6t</code>, <code>0/10</code> cutoffs @ <code>64k</code>): Edit/Yoink/Reload, <code>3/3</code> Rule-Remix, and live <code>KV-OS v2</code> CoW branch + <code>enforce</code> veto (<code>disk_intact=True</code>).</td>
                     <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>7</strong></td>
+                    <td><strong>Multi-Agent Blast Radius Lab (8 Parallel Agents)</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Object Files + Linker &middot; Arbitrary Subset &amp; Order Reuse</span></td>
+                    <td><span class="shot-kpi pine">Any CPU or Free Colab (0 MiB VRAM)</span></td>
+                    <td>Reproduces the flagship 8-agent <code>F_02</code> edit: Standard Prefix Cache (<code>428k</code> tok / <code>27.6 s</code>) vs. KVLink (<code>16.4k</code> tok / <code>10.3 s</code>, <code>26.1&times;</code> less recompute), zero-ghost linker proof &amp; SSD scaling calculator.</td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_multi_agent_blast_radius.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>8</strong></td>
+                    <td><strong>Live Mid-Decode Hot-Swap &amp; 3-Regime Router (<code>SIGKV</code>)</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Wave 1-A <code>A3_new_notice_sig</code> &middot; Law #15 &middot; Wave 1-B <code>flag_only</code></span></td>
+                    <td><span class="shot-kpi pine">Any CPU or Free Colab (0 MiB VRAM)</span></td>
+                    <td>Interactive sweep of <code>route_hotswap_regime</code> (<code>SILENT_SWAP</code> / <code>CANCEL_RESTART</code> / <code>A3_new_notice_sig</code> / <code>DEFER_STERILE_COCKPIT</code>), AST signature extraction, Channel 2 <code>flag_only=True</code>, and 114-run GPU receipts.</td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_live_hotswap_and_3regime_router.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>9</strong></td>
+                    <td><strong><code>KV-OS v3</code> Coding Agent vs. Legacy Append-Only A/B</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Shadow Ledger &middot; Amend-in-Place &middot; Semantic Ch3 &middot; Memoized Tests</span></td>
+                    <td><span class="shot-kpi pine">Any CPU or Free Colab (0 MiB VRAM)</span></td>
+                    <td>Runs <code>KVOSPolicy</code> vs. <code>LegacyLinearPolicy</code>, mid-turn Amend-in-Place, Semantic Ch3 pytest superseding, hardened <code>FootprintMemoizedTestRunner</code> (<code>sys.addaudithook</code> + <code>/switch</code>), and zero-worktree CoW branches.</td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_kvos_v3_coding_agent_ab.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                 </tbody>
               </table>

@@ -16,6 +16,7 @@ import { renderPerfScatterPanel, formatScatterHoverHtml } from "/viz_perf_scatte
 import { initVoiceAndWizard } from "/voice_wizard.js";
 import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
 import { createCodingAgentController } from "/viz_coding_agent.js";
+import { initTutorials } from "/tutorials.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
@@ -23,6 +24,7 @@ let w0RailCtrl = null;
 let voiceWizardCtrl = null;
 let webmcpBridgeCtrl = null;
 let codingAgentCtrl = null;
+let tutorialsCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -2763,7 +2765,9 @@ function wireEvents() {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
       const otherModalOpen =
         !$("#a11y-drawer-overlay")?.classList.contains("hidden") ||
-        !$("#studio-prompt-overlay")?.classList.contains("hidden");
+        !$("#studio-prompt-overlay")?.classList.contains("hidden") ||
+        !$("#tutorial-hub-overlay")?.classList.contains("hidden") ||
+        !$("#tutorial-complete-overlay")?.classList.contains("hidden");
       if (otherModalOpen && !cmdPaletteOpen) return;
       ev.preventDefault();
       toggleCommandPalette();
@@ -3057,6 +3061,14 @@ function buildCommandPaletteItems(rawQuery) {
         await ensureCodeIdeTab("kv_inspector");
         setTimeout(() => sdk.ui.emitLocal("sigkv_focus", {}), 30);
       },
+    },
+    {
+      id: "act_open_tutorials",
+      icon: "🎓",
+      title: "Open Interactive Studio Tutorials",
+      sub: "5 hands-on guides (Mid-Bus Swap, Swarm Blast Radius, Live SIGKV Hot-Swap, Coding A/B, A11y)",
+      keywords: "tutorial interactive guide walkthrough onboarding learn midbus hotswap coding ab",
+      run: () => tutorialsCtrl?.openHub(),
     },
     {
       id: "act_open_setup_wizard",
@@ -3377,6 +3389,8 @@ function syncModalInert() {
     "#studio-prompt-overlay",
     "#setup-wizard-overlay",
     "#webmcp-guide-overlay",
+    "#tutorial-hub-overlay",
+    "#tutorial-complete-overlay",
   ].some((sel) => {
     const el = $(sel);
     return Boolean(el && !el.classList.contains("hidden"));
@@ -3682,6 +3696,16 @@ async function boot() {
     syncOverlayInert: syncModalInert,
     trapFocusInModal: trapModalFocus,
     getState: () => sdk.getState(),
+    voiceWizardCtrl,
+  });
+  tutorialsCtrl = initTutorials({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
+    ensureCodeIdeTab,
+    openA11yDrawer,
     voiceWizardCtrl,
   });
   sdk.subscribe(renderShell);

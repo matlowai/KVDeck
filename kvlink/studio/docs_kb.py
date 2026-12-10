@@ -29,7 +29,22 @@ def _slugify(text: str) -> str:
 
 
 def _default_repo_docs_dir() -> Path:
-    return Path(__file__).resolve().parents[2] / "docs"
+    repo_docs = Path(__file__).resolve().parents[2] / "docs"
+    if (repo_docs / "studio_help_kb.md").exists():
+        return repo_docs
+    pkg_docs = Path(__file__).resolve().parents[1] / "_docs_assets"
+    if (pkg_docs / "studio_help_kb.md").exists():
+        return pkg_docs
+    try:
+        import importlib.resources as _ilr
+
+        res = _ilr.files("kvlink").joinpath("_docs_assets")
+        res_path = Path(str(res))
+        if (res_path / "studio_help_kb.md").exists():
+            return res_path
+    except Exception:
+        pass
+    return repo_docs
 
 
 def _parse_markdown_sections(text: str) -> list[dict[str, Any]]:

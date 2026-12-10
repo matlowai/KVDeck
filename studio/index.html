@@ -26,6 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/tutorials.css" />
   <link rel="modulepreload" href="/viz_swarm_gantt.js" />
   <link rel="modulepreload" href="/viz_perf_scatter.js" />
   <!--__STUDIO_TOKEN__-->
@@ -113,6 +114,7 @@
           aria-label="Backend connection status"
           title="Backend connection status"
         >Connecting…</button>
+        <button id="btn-open-tutorials" class="btn btn-sm tut-topbar-btn" type="button" data-target="studio.tutorials.open" aria-haspopup="dialog" aria-controls="tutorial-hub-overlay" aria-label="Open interactive tutorials" title="Interactive Studio Tutorials (hands-on guides with automatic session restore)">🎓 Tutorials</button>
         <button id="btn-a11y-drawer" class="btn btn-sm" type="button" data-target="studio.a11y_drawer" aria-haspopup="dialog" aria-controls="a11y-drawer-overlay" aria-label="Accessibility settings" title="Accessibility Settings (contrast, patterns, font size, keyboard send)">♿</button>
         <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" data-target="studio.cmd_palette" aria-label="Open command palette" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
         <button id="btn-sync-kv" class="btn btn-sm btn-accent" type="button" data-target="studio.sync_kv" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
@@ -276,6 +278,10 @@
               <span class="chip"><code>Ctrl+K</code> command palette</span>
               <span class="chip"><code>Ctrl+S</code> live Hot T2 GPU patch</span>
             </div>
+            <div class="tut-welcome-cta-row">
+              <button id="btn-welcome-tutorials" type="button" class="btn btn-sm btn-accent" data-target="studio.tutorials.welcome">🎓 Start Interactive Tutorial</button>
+              <span class="muted-label">5 hands-on guides · auto-saves &amp; restores your prior session cleanly</span>
+            </div>
           </div>
         </div>
 
@@ -363,6 +369,30 @@
         <div id="skin-mount-host" class="workbench-host" tabindex="-1"></div>
       </section>
     </main>
+
+    <!-- Non-Blocking Interactive Tutorial Coach Dock (stays live while you interact with Studio!) -->
+    <aside id="tutorial-coach-dock" class="tut-coach-dock hidden" aria-label="Interactive tutorial step guide">
+      <div class="tut-coach-hdr">
+        <span id="tut-coach-kicker" class="tut-coach-kicker">Tutorial · Step 1 of 3</span>
+        <button id="btn-tut-exit" type="button" class="btn btn-xs" aria-label="Pause or exit tutorial and view recovery options" title="Pause or exit tutorial (Esc)">Exit / Options</button>
+      </div>
+      <div class="tut-coach-progress-wrap" aria-hidden="true">
+        <div id="tut-coach-progress-fill" class="tut-coach-progress-fill"></div>
+      </div>
+      <div class="tut-coach-body">
+        <h2 id="tut-coach-step-title" class="tut-coach-step-title">Step Title</h2>
+        <p id="tut-coach-step-text" class="tut-coach-step-text"></p>
+        <p id="tut-coach-why" class="tut-coach-why"></p>
+        <div id="tut-coach-status" class="tut-coach-status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="tut-coach-controls">
+        <button id="btn-tut-do-step" type="button" class="btn btn-xs btn-accent">Do This Step</button>
+        <div class="tut-coach-nav-group">
+          <button id="btn-tut-back" type="button" class="btn btn-xs" title="Previous step (Alt+Left)">← Back</button>
+          <button id="btn-tut-next" type="button" class="btn btn-xs btn-accent" title="Next step (Alt+Right)">Next →</button>
+        </div>
+      </div>
+    </aside>
   </div>
 
   <!-- Instant Keyboard Command Palette (Ctrl+K / Cmd+K) -->
@@ -592,6 +622,43 @@
       <div class="a11y-drawer-footer">
         <a href="/llms.txt" target="_blank" rel="noopener" class="btn btn-xs">Open /llms.txt</a>
         <button id="btn-webmcp-guide-done" type="button" class="btn btn-sm btn-accent">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Tutorials Picker Modal -->
+  <div id="tutorial-hub-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tutorial-hub-title">
+    <div class="tut-modal-panel">
+      <div class="tut-modal-hdr">
+        <div>
+          <h2 id="tutorial-hub-title" class="tut-modal-title">🎓 Interactive KVLink Studio Tutorials</h2>
+          <p id="tutorial-hub-subtitle" class="tut-modal-sub">Hands-on interactive walkthroughs. Your active session is auto-saved before starting.</p>
+        </div>
+        <button id="btn-close-tutorial-hub" type="button" class="btn btn-xs" aria-label="Close tutorials picker">✕</button>
+      </div>
+      <div id="tutorial-hub-body" class="tut-modal-body"></div>
+      <div class="tut-modal-footer">
+        <span class="muted-label">Keyboard: <kbd>Alt+→</kbd> Next · <kbd>Alt+←</kbd> Back · <kbd>Esc</kbd> Pause / Recovery Hub</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Post-Tutorial Completion & Session Recovery Hub Modal -->
+  <div id="tutorial-complete-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tutorial-complete-title">
+    <div class="tut-modal-panel">
+      <div class="tut-modal-hdr">
+        <div>
+          <h2 id="tutorial-complete-title" class="tut-modal-title">🎉 Tutorial Complete</h2>
+          <p id="tutorial-complete-sub" class="tut-modal-sub">Choose where you would like to go next:</p>
+        </div>
+        <button id="btn-close-tutorial-complete" type="button" class="btn btn-xs" aria-label="Close post-tutorial hub">✕</button>
+      </div>
+      <div class="tut-modal-body">
+        <div id="tutorial-complete-grid" class="tut-hub-grid"></div>
+        <div id="tutorial-project-panel" class="tut-project-panel hidden" role="region" aria-label="Project workspace options"></div>
+      </div>
+      <div class="tut-modal-footer">
+        <span class="muted-label">Tip: Returning to Prior State cleanly removes temporary tutorial snapshots.</span>
       </div>
     </div>
   </div>
