@@ -7,16 +7,16 @@
 [![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(30pp)-059669?logo=adobeacrobatreader)](docs/papers/kvlink_technical_report_preview.pdf)
 [![Hugging Face Adapters](https://img.shields.io/badge/Hugging_Face-MATLOWAI%2FKVLink-f59e0b?logo=huggingface)](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b)
 
-[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVLink/) · [Read Technical Report Preview PDF (`30 pp`, seeking review)](docs/papers/kvlink_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVLink Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
+[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVLink/) · [Reproduce Video Benchmarks](experiments/REPRODUCE_FLAGSHIP_VIDEO.md) · [Read Technical Report Preview PDF (`30 pp`, seeking review)](docs/papers/kvlink_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVLink Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
 
 ---
 
 ## Watch & Try KVLink in 60 Seconds
 
-| 1. Flagship Overview (`1:56` · `0.947 ms` RoPE · Live Swap & Receipts) | 2. Whole-Codebase Swap (`0:59` · `Mini-Tetris ↔ Mini-Snake` in `86.2 ms`) |
+| 1. Flagship Overview (`2:14` · `26.0×` 8-Agent Edit · Pure-RoPE & SSD Receipts) | 2. Whole-Codebase Swap (`0:59` · `Mini-Tetris ↔ Mini-Snake` in `86.2 ms`) |
 | :---: | :---: |
-| [![Watch KVLink Launch Overview](docs/assets/kvlink_archmage_launch_poster.jpg)](https://matlowai.github.io/KVLink/#hero-race-video) | [![Watch Whole-Codebase Mini-Tetris to Mini-Snake Swap](docs/assets/kvlink_tetris_snake_swap_poster.jpg)](https://matlowai.github.io/KVLink/#hero-race-video) |
-| [▶ Watch in Browser (`1080p`, 9.9 MB)](https://matlowai.github.io/KVLink/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVLink/assets/kvlink_archmage_launch_1080p.mp4) | [▶ Watch in Browser (`1080p`, 6.3 MB)](https://matlowai.github.io/KVLink/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVLink/assets/kvlink_tetris_snake_swap_1080p.mp4) |
+| [![Watch KVLink Flagship Composable Memory Overview](docs/assets/kvlink_flagship_composable_memory_poster.jpg)](https://matlowai.github.io/KVLink/#hero-race-video) | [![Watch Whole-Codebase Mini-Tetris to Mini-Snake Swap](docs/assets/kvlink_tetris_snake_swap_poster.jpg)](https://matlowai.github.io/KVLink/#hero-race-video) |
+| [▶ Watch in Browser (`1080p`, 9.6 MB)](https://matlowai.github.io/KVLink/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVLink/assets/kvlink_flagship_composable_memory_1080p.mp4) · [Reproduce Every Number](experiments/REPRODUCE_FLAGSHIP_VIDEO.md) | [▶ Watch in Browser (`1080p`, 6.3 MB)](https://matlowai.github.io/KVLink/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVLink/assets/kvlink_tetris_snake_swap_1080p.mp4) |
 
 ### Try It Live Right Now — 6 Multi-Model Colab Notebooks (Zero Custom C++ Required)
 
