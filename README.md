@@ -4,7 +4,7 @@
 
 [![Open In Colab — Mid-Bus Yoink](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb)
 [![Technical Report & Videos](https://img.shields.io/badge/Live_Showcase_%26_Videos-matlowai.github.io%2FKVLink-2563eb?logo=githubpages)](https://matlowai.github.io/KVLink/)
-[![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(29pp)-059669?logo=adobeacrobatreader)](docs/papers/kvlink_technical_report_preview.pdf)
+[![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(30pp)-059669?logo=adobeacrobatreader)](docs/papers/kvlink_technical_report_preview.pdf)
 [![Hugging Face Adapters](https://img.shields.io/badge/Hugging_Face-MATLOWAI%2FKVLink-f59e0b?logo=huggingface)](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b)
 
 [Watch Launch Videos & Technical Report](https://matlowai.github.io/KVLink/) · [Read Technical Report Preview PDF (`30 pp`, seeking review)](docs/papers/kvlink_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVLink Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)

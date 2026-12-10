@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVLink v0.4 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
+"""KVLink v0.5.1 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
 
 Exposes ALL THREE planes of the KVLink Split-Plane Engine over HTTP JSON + SSE:
 

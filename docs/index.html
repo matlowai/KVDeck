@@ -2415,9 +2415,9 @@
             <h3>1. Not mathematically bit-identical to full causal prefill</h3>
             <p>
               Separately compiled blocks cannot attend to each other during prefill, and naive KV stitching fails badly
-              (especially on recurrent layers). KVLink earns empirical task parity through <strong>9 hard-won laws</strong>
-              &mdash; including a warm <code>&ge;512t</code> primer, cohesive file packing, an AST/import join-table right
-              before <code>&lt;think&gt;</code>, and fixing an unmerged <code>[198, 198]</code> BPE newline-padding shock.
+              (especially on recurrent layers). KVLink earns empirical task parity through <strong>10 hard-won laws</strong>
+              &mdash; including an immutable <code>&ge;512t</code> <code>T0</code> extraction primer (Law #10), cohesive file packing, an AST/import join-table right
+              before <code>&lt;think&gt;</code>, and two-sided <code>BpeValidPagePadder</code> eliminating unmerged <code>[198, 198]</code> BPE seam shocks.
               Some strict configurations still trail native (e.g., strict T1 modular daemon <code>8/12</code>, multi-branch <code>5/6</code>).
             </p>
           </div>
@@ -2439,14 +2439,16 @@
             </p>
           </div>
           <div class="catch-card">
-            <h3>4. One model family so far; not yet independently reproduced</h3>
+            <h3>4. Six architectures verified locally; independent third-party reproduction open</h3>
             <p>
-              All headline benchmarks run on <code>Qwen4-35B-A3B</code> and have not yet been independently reproduced
-              by third parties. Both the <code>llama.cpp</code> daemon (with full JSON receipts in
-              <code>experiments/results/</code>) and the SM120 Flare/Helios fork
+              Core benchmarks have now been live GPU-verified across <strong>6 architectures</strong> (<code>Qwen4-35B-A3B</code>,
+              dense <code>Qwen3.8-27B</code>, zero-GDN <code>Inkling 2 Mini</code>, <code>Olmicro 2.7B</code>,
+              <code>Gemma 4 E4B</code>, and <code>Llama-3-8B</code>), but results have not yet been independently reproduced
+              by third parties. Both the <code>llama.cpp</code> daemon, pure-PyTorch adapters, and the SM120 Flare/Helios fork
               (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>)
-              are public, with all Flare <code>fb22eb8</code>/<code>94</code>-task, Stage 29 <code>ood28</code>, and Phase 0 KVB3 JSON receipts committed in
-              <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>. Non-Qwen models (Llama/Gemma/DeepSeek MLA+DSA) are open in
+              are public, with full JSON receipts committed in
+              <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>.
+              DeepSeek MLA+DSA and broader independent sweeps remain open in
               <a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>.
             </p>
           </div>
@@ -2622,7 +2624,7 @@
             <div class="tier-tag pine">Cross-Engine Proof &middot; SM120 CUDA</div>
             <h3>Flare / Helios 4-Launch Compose</h3>
             <p>
-              The same 9 Engine Laws and <code>BpeValidPagePadder</code> transfer verbatim to an independent Rust/CUDA
+              The same 10 Engine Laws and two-sided <code>BpeValidPagePadder</code> transfer verbatim to an independent Rust/CUDA
               engine (<code>NVFP4 + MXFP8 + FP8 KV</code>), achieving <strong>0.40–1.22 ms</strong> warm compose
               (<strong>40.16M tok/s peak</strong>), <strong>0.33 ms</strong> CoW patching, explicit <code>/v1/kv/evict</code>,
               and an embedded <strong>5.25 KiB</strong> over-thinking sensor (4.15 &micro;s/tok) with zero register spills.
@@ -3478,7 +3480,7 @@
                   <!-- 3061 -> 190px -->
                   <text x="186" y="82" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--danger)" font-weight="600">7&times; unmerged [198]</text>
                   <rect x="194" y="67" width="190" height="22" rx="3" fill="var(--danger)" />
-                  <text x="392" y="82" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--danger)" font-weight="600">3,061 (16.7&times;)</text>
+                  <text x="392" y="82" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--danger)" font-weight="600">3,061 (16.8&times;)</text>
 
                   <!-- 298 -> 18.5px -->
                   <text x="186" y="124" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--teal)" font-weight="600">7&times; BpeValidPadder</text>
@@ -3642,14 +3644,14 @@
       </div>
     </section>
 
-    <!-- Section 5: The 9 Empirical Engine Laws -->
+    <!-- Section 5: The 10 Empirical Engine Laws -->
     <section id="laws">
       <div class="prose">
         <span class="section-num">Section 06 &middot; Engine Specification</span>
-        <h2>The Nine Empirical KVLink Engine Laws</h2>
+        <h2>The Ten Empirical KVLink Engine Laws</h2>
         <p>
           Each invariant below was isolated through paired causal ablations across RepoQA, LongBench v2 Code, and
-          SWE-bench Verified, and verified independently on both <code>llama.cpp</code> and Flare/Helios.
+          SWE-bench Verified, and verified independently across <code>llama.cpp</code>, Flare/Helios, and pure PyTorch.
         </p>
       </div>
 
@@ -3699,6 +3701,11 @@
             <div class="law-id">LAW 09</div>
             <div class="law-name">Referential Integrity &amp; Balanced Brick-0</div>
             <div class="law-desc">Derive every path, symbol, and import in Brick-0 and Back Binder strictly from the exact currently mounted brick set via round-robin allocation (~580–680 tokens, zero phantom claims or late-file starvation).</div>
+          </div>
+          <div class="law-row">
+            <div class="law-id">LAW 10</div>
+            <div class="law-name">Immutable <code>T0</code> Anchor == Extraction Primer</div>
+            <div class="law-desc">Every brick mounted at inference time must be compiled behind the exact bit-identical <code>T0</code> anchor prefix (verified via <code>KVB3</code> <code>primer_hash</code>), keeping the Slot-0 manifold and attention sinks strictly invariant across mid-bus edits, evictions, and forks.</div>
           </div>
         </div>
 
