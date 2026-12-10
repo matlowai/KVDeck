@@ -11,10 +11,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-LLAMA_EXP_DIR="${LLAMA_EXP_DIR:-/mnt/weights/ai/kv_bricks/llama_exp}"
+LLAMA_EXP_DIR="${LLAMA_EXP_DIR:-${REPO_ROOT}/../llama.cpp}"
 KVLINK_BUILD_DIR="${KVLINK_BUILD_DIR:-${REPO_ROOT}/build}"
 KVLINK_ENABLE_CUDA="${KVLINK_ENABLE_CUDA:-0}"
 KVLINK_CUDA_ARCHS="${KVLINK_CUDA_ARCHS:-80;89;90;120a}"
+
+if [[ ! -f "${LLAMA_EXP_DIR}/include/llama.h" || ! -d "${LLAMA_EXP_DIR}/build/bin" ]]; then
+  echo "[kvlink] ERROR: Patched llama.cpp checkout not found at LLAMA_EXP_DIR=${LLAMA_EXP_DIR}" >&2
+  echo "[kvlink] Set LLAMA_EXP_DIR=/path/to/patched/llama.cpp (containing include/llama.h and build/bin/libllama.so)." >&2
+  exit 1
+fi
 mkdir -p "${KVLINK_BUILD_DIR}"
 
 OUT_BIN="${KVLINK_BUILD_DIR}/kvlink-daemon"
@@ -49,6 +55,9 @@ if [[ "${KVLINK_ENABLE_CUDA}" == "1" ]]; then
     fi
     EXTRA_LDFLAGS+=(-lcudart)
     EXTRA_CXXFLAGS+=(-DKVLINK_ENABLE_CUDA=1)
+    if [[ ! -f "${LLAMA_EXP_DIR}/src/kvlink_cuda_fastpath.cu" ]]; then
+      echo "[kvlink] NOTE: ${LLAMA_EXP_DIR}/src/kvlink_cuda_fastpath.cu not found; libllama.so will use llama.cpp's generic RoPE shift until kvlink_cuda_fastpath.{h,cu} are copied into llama.cpp/src/ and rebuilt with -DGGML_CUDA=ON." >&2
+    fi
   else
     echo "[kvlink] WARNING: KVLINK_ENABLE_CUDA=1 requested but nvcc not found; falling back to portable build." >&2
   fi

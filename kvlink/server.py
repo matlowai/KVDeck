@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVLink v0.4 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
+"""KVLink v0.5.1 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
 
 Exposes ALL THREE planes of the KVLink Split-Plane Engine over HTTP JSON + SSE:
 
@@ -32,7 +32,9 @@ Exposes ALL THREE planes of the KVLink Split-Plane Engine over HTTP JSON + SSE:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -168,28 +170,46 @@ class KVLinkServerState:
         self.resident_compactions: int = 0
         self.resident_dir_sync: Optional[ResidentDirectorySync] = None
 
-        # Tier-2 Modular `/v1/kv/*` state (Helios parity)
+        # Tier-2 Modular `/v1/kv/*` state (Helios parity + Engine Law #10)
         self.primer_initialized: bool = False
         self.primer_system_text: str = ""
+        self.primer_text_sha: str = ""
         self.mounted_views: Dict[str, Dict[str, Any]] = {}  # checkpoint_id -> {brick_ids, compose_mode, decay_gamma, ...}
         self.brick_tokens_cache: Dict[str, int] = {}
 
-    def ensure_kv_primer(self, chat_prefix_system: str = "") -> None:
+    def ensure_kv_primer(self, chat_prefix_system: str = "", primer_text: Optional[str] = None) -> None:
         sys_txt = (chat_prefix_system or self.system_prompt).strip()
-        if self.primer_initialized and (not chat_prefix_system or sys_txt == self.primer_system_text):
-            return
-        primer_body = (
-            f"<|im_start|>system\n{sys_txt}\n<|im_end|>\n<|im_start|>user\n"
-            + IN_DOMAIN_WARM_FLOOR_PROTOCOL
-        )
-        primer_body = ensure_warm_manifold_floor(
-            primer_body,
-            [("workspace_protocol.md", IN_DOMAIN_WARM_FLOOR_PROTOCOL)],
-            min_tokens=600,
-        )
+        eff_primer = str(primer_text) if primer_text is not None else ""
+        p_sha = hashlib.sha256(eff_primer.encode("utf-8", errors="ignore")).hexdigest()[:16] if eff_primer else ""
+        if self.primer_initialized:
+            sys_same = (not chat_prefix_system or sys_txt == self.primer_system_text)
+            # Only skip re-priming when BOTH system prompt and Law #10 primer_text match
+            if sys_same and (primer_text is None or p_sha == self.primer_text_sha):
+                return
+        if eff_primer:
+            primer_body = (
+                f"<|im_start|>system\n{sys_txt}\n<|im_end|>\n<|im_start|>user\n"
+                + eff_primer
+            )
+            primer_body = ensure_warm_manifold_floor(
+                primer_body,
+                [("t0_anchor.md", eff_primer)],
+                min_tokens=512,
+            )
+        else:
+            primer_body = (
+                f"<|im_start|>system\n{sys_txt}\n<|im_end|>\n<|im_start|>user\n"
+                + IN_DOMAIN_WARM_FLOOR_PROTOCOL
+            )
+            primer_body = ensure_warm_manifold_floor(
+                primer_body,
+                [("workspace_protocol.md", IN_DOMAIN_WARM_FLOOR_PROTOCOL)],
+                min_tokens=600,
+            )
         self.client.set_primer(primer_body + "\n", keep_b0=True)
         self.primer_initialized = True
         self.primer_system_text = sys_txt
+        self.primer_text_sha = p_sha
 
     def resolve_loop_weights(self, profile: str = "", explicit_weights: str = "") -> str:
         if explicit_weights:
@@ -532,7 +552,7 @@ def make_handler(state: KVLinkServerState):
                         "ok": True,
                         "service": "kvlink-server",
                         "backend": "llama_cpp",
-                        "version": "0.4",
+                        "version": "0.5.1",
                         "model": state.client.ready_info["model"],
                         "hard_min_max_new": HARD_MIN_MAX_NEW,
                         "rev": w.rev,
@@ -735,11 +755,15 @@ def make_handler(state: KVLinkServerState):
                     # ---- Helios-Compatible `/v1/kv/*` Modular Control Surface ----
                     if self.path == "/v1/kv/extract":
                         brick_id = str(body.get("brick_id") or body.get("id") or f"brick-{uuid.uuid4().hex[:8]}")
-                        text = str(body.get("text") or body.get("content") or "")
+                        text = str(body.get("text") or body.get("body_text") or body.get("content") or "")
                         if not text:
                             self._send(400, {"ok": False, "error": "extract requires non-empty text"})
                             return
-                        state.ensure_kv_primer(str(body.get("chat_prefix_system", "")))
+                        raw_primer = body.get("primer_text")
+                        state.ensure_kv_primer(
+                            str(body.get("chat_prefix_system", "")),
+                            primer_text=str(raw_primer) if raw_primer is not None else None,
+                        )
                         if _daemon_call_kwargs_supported(state.client):
                             r = state.client.compile_brick(
                                 brick_id,
@@ -760,6 +784,7 @@ def make_handler(state: KVLinkServerState):
                             "n_pages": (n_tok + 3) // 4,
                             "ram_bytes": int(r.get("ram_bytes", 0)),
                             "compile_ms": float(r.get("compile_ms", 0.0)),
+                            "extract_ms": float(r.get("compile_ms", 0.0)),
                             "compile_tok_s": float(r.get("compile_tok_s", 0.0)),
                             "writer_hash": r.get("writer_hash", ""),
                         })
@@ -778,7 +803,10 @@ def make_handler(state: KVLinkServerState):
                         # Validate brick presence and tier if daemon exposes list_bricks
                         total_tokens = 0
                         if hasattr(state.client, "list_bricks"):
-                            inv = {b["brick_id"]: b for b in state.client.list_bricks().get("bricks", [])}
+                            inv = {
+                                str(b.get("brick_id") or b.get("id") or ""): b
+                                for b in state.client.list_bricks().get("bricks", [])
+                            }
                             for bid in brick_ids:
                                 if bid not in inv:
                                     self._send(404, {"ok": False, "error": f"unknown brick_id: {bid}"})
@@ -786,7 +814,7 @@ def make_handler(state: KVLinkServerState):
                                 if inv[bid].get("tier") != "ram":
                                     self._send(409, {"ok": False, "error": f"brick is offloaded to NVMe; reload first: {bid}"})
                                     return
-                                total_tokens += int(inv[bid].get("n_tokens", 0))
+                                total_tokens += int(inv[bid].get("n_tokens", inv[bid].get("tokens", 0)) or 0)
                         else:
                             total_tokens = sum(state.brick_tokens_cache.get(bid, 0) for bid in brick_ids)
 
@@ -808,6 +836,8 @@ def make_handler(state: KVLinkServerState):
                             "total_tokens": total_tokens,
                             "n_pages": n_pages,
                             "total_pages": n_pages,
+                            "compose_ms": 0.0,
+                            "io_mode": "pcie-ram-cached",
                         })
                         return
 
@@ -886,7 +916,7 @@ def make_handler(state: KVLinkServerState):
                         except (TypeError, ValueError):
                             self._send(400, {"ok": False, "error": "scale must be a finite float"})
                             return
-                        if sc < 0.0 or sc > 2.0:
+                        if not math.isfinite(sc) or sc < 0.0 or sc > 2.0:
                             self._send(400, {"ok": False, "error": f"scale={sc} out of supported range [0.0, 2.0]"})
                             return
                         if body.get("lora_path"):
@@ -913,9 +943,9 @@ def make_handler(state: KVLinkServerState):
                             allow_o_direct=bool(body.get("allow_o_direct", True)),
                             require_identity=bool(body.get("require_identity", False)),
                             expected_encoding_id=int(body.get("expected_encoding_id", 1)),
-                            model_arch_id=str(body.get("model_arch_id", "")),
+                            model_arch_id=str(body.get("model_arch_id") or body.get("expected_model_arch_id_hex") or ""),
                             primer_hash=str(body.get("primer_hash") or body.get("primer_hash_hex") or ""),
-                            params_hash=str(body.get("params_hash", "")),
+                            params_hash=str(body.get("params_hash") or body.get("expected_params_hash_hex") or ""),
                             state_stripped=bool(body.get("state_stripped", False)),
                         )
                         state.brick_tokens_cache[brick_id] = int(r.get("tokens", 0))
@@ -981,7 +1011,7 @@ def make_handler(state: KVLinkServerState):
                             binder_text=state.render_resident_inline_tail() + str(body.get("binder_text", "")),
                             prompt_text=prompt_formatted,
                             lora_path=str(body.get("lora_path", state.default_lora_path)),
-                            lora_scale=float(body.get("lora_scale", body.get("dpo_scale", 1.0))),
+                            lora_scale=float(body.get("lora_scale", body.get("dpo_scale", state.default_lora_scale))),
                             max_new=max_new,
                             temp=float(body.get("temp", state.cfg.temp)),
                             top_p=float(body.get("top_p", state.cfg.top_p)),
@@ -1381,7 +1411,7 @@ def make_handler(state: KVLinkServerState):
                             token_budget=int(body.get("token_budget", state.cfg.token_budget)),
                             min_brick_tokens=int(body.get("min_brick_tokens", state.cfg.min_brick_tokens)),
                             lora_path=str(body.get("lora_path", state.default_lora_path)),
-                            lora_scale=float(body.get("lora_scale", body.get("dpo_scale", 1.0))),
+                            lora_scale=float(body.get("lora_scale", body.get("dpo_scale", state.default_lora_scale))),
                             max_new=max_new,
                             temp=float(body.get("temp", state.cfg.temp)),
                             top_p=float(body.get("top_p", state.cfg.top_p)),
@@ -1413,12 +1443,14 @@ def make_handler(state: KVLinkServerState):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="KVLink v0.4 Stateful HTTP & OpenAI-Compatible Workspace Server")
+    ap = argparse.ArgumentParser(description=f"KVLink v{__version__} Stateful HTTP & OpenAI-Compatible Workspace Server")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8095)
     ap.add_argument("--gpu", type=int, default=1)
+    ap.add_argument("--daemon-bin", default=None, help="Path to kvlink-daemon binary (overrides KVLINK_DAEMON_BIN)")
+    ap.add_argument("--model", default=None, help="Path to GGUF model (overrides KVLINK_MODEL_PATH)")
     ap.add_argument("--n-ctx", type=int, default=131072)
-    ap.add_argument("--writer-ctx", type=int, default=32768)
+    ap.add_argument("--writer-ctx", type=int, default=65536)
     ap.add_argument("--token-budget", type=int, default=32768)
     ap.add_argument("--kv-type", choices=["q8_0", "f16", "bf16"], default="q8_0")
     ap.add_argument("--nvme-offload-dir", default="", help="Opt-in NVMe offload directory (empty = SSD=OFF default)")
@@ -1426,12 +1458,13 @@ def main() -> None:
     ap.add_argument("--ram-floor-gib", type=float, default=14.0)
     ap.add_argument("--default-lora", default="")
     ap.add_argument("--micro-loop-weights", default="")
+    ap.add_argument("--micro-loop-pack-dir", default="", help="Directory of Stage 30 per-language 5.25 KiB detector JSONs")
     args = ap.parse_args()
 
     # SSD=OFF by default (matches Helios Phase 3B / G5 storage endurance guardrail!)
     use_nvme = bool(args.nvme_offload_dir)
     cfg = EngineConfig(
-        name="kvlink_http_v04",
+        name="kvlink_http_v05",
         mode="kvlink_ecs",
         use_back_binder=True,
         use_stale_flags=True,
@@ -1445,6 +1478,8 @@ def main() -> None:
         max_new=HARD_MIN_MAX_NEW,
     )
     client = KVLinkDaemonClient(
+        daemon_bin=args.daemon_bin,
+        model_path=args.model,
         gpu_id=args.gpu,
         n_ctx=args.n_ctx,
         writer_ctx=args.writer_ctx,
@@ -1453,6 +1488,7 @@ def main() -> None:
         max_write_gb_per_day=args.max_write_gb_per_day,
         ram_floor_gib=args.ram_floor_gib,
         micro_loop_weights=args.micro_loop_weights,
+        micro_loop_pack_dir=args.micro_loop_pack_dir,
     )
     state = KVLinkServerState(
         client,
@@ -1463,7 +1499,7 @@ def main() -> None:
     )
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(state))
     print(
-        f"[kvlink-server v0.4] Listening on http://{args.host}:{args.port} "
+        f"[kvlink-server v{__version__}] Listening on http://{args.host}:{args.port} "
         f"(GPU {args.gpu}, kv={args.kv_type}, ssd={'ON' if use_nvme else 'OFF'}, hard_min_max_new={HARD_MIN_MAX_NEW})",
         flush=True,
     )

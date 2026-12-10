@@ -1023,19 +1023,19 @@ export async function mount(sdk, container, ctx) {
       )
       .join("");
 
-    // Bar 3: /mnt/weights NVMe & Rolling 24h TBW Guardrail
+    // Bar 3: Configured NVMe & Rolling 24h TBW Guardrail
     const nvmeAvail = nvme.total_gib !== null && nvme.total_gib !== undefined;
     const nvmeUsedPct = nvmeAvail ? Math.min(100, Math.max(0, nvme.used_pct || 0)) : 0;
     const nvmeFreePct = nvmeAvail ? Math.max(0, 100 - nvmeUsedPct) : 0;
     const nvmeUsedIdx = registerSeg({
-      label: `NVMe Used (${nvme.path || "/mnt/weights"})`,
+      label: `NVMe Used (${nvme.path || "NVMe Storage"})`,
       gib: nvme.used_gib,
       pct: nvmeUsedPct,
       provenance: nvme.provenance || "unavailable",
       note: "Existing weights, datasets & builds on array",
     });
     const nvmeFreeIdx = registerSeg({
-      label: `NVMe Free (${nvme.path || "/mnt/weights"})`,
+      label: `NVMe Free (${nvme.path || "NVMe Storage"})`,
       gib: nvme.free_gib,
       pct: nvmeFreePct,
       provenance: nvme.provenance || "unavailable",
@@ -1076,10 +1076,10 @@ export async function mount(sdk, container, ctx) {
         <div class="bar-legend">${ramLegendHtml} <span class="legend-item" style="color:var(--danger);">┆ 14 GiB Safety Floor</span></div>
       </div>
 
-      <!-- Bar 3: /mnt/weights NVMe & TBW Guardrail -->
+      <!-- Bar 3: Configured NVMe & TBW Guardrail -->
       <div class="tier-bar-block">
         <div class="tier-bar-hdr">
-          <span><strong>Bar 3 · ${escHtml(nvme.path || "/mnt/weights")} NVMe &amp; TBW Guardrail</strong></span>
+          <span><strong>Bar 3 · ${escHtml(nvme.path || "NVMe Storage")} NVMe &amp; TBW Guardrail</strong></span>
           <span class="muted-label">${nvmeAvail ? `${nvme.free_gib} GiB free / ${nvme.total_gib} GiB (${nvme.used_pct}% used)` : "Unavailable"} ${provBadge(nvme.provenance)}</span>
         </div>
         <div class="vram-bar vram-bar-mini">

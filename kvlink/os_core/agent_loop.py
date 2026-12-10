@@ -215,6 +215,7 @@ class AgentLoop:
                 yield ev
 
             raw_reply = "".join(content_parts)
+            final_text = raw_reply
             calls = parse_tool_calls(raw_reply)
 
             if not calls:
@@ -231,6 +232,14 @@ class AgentLoop:
                     kv_manifest=self.runtime.kv_manifest(),
                 )
                 final_node_id = node.node_id
+                self.runtime.extensions.emit(
+                    "on_turn_commit",
+                    {"node_id": node.node_id, "user_text": user_prompt, "assistant_text": final_text},
+                )
+                self.runtime.extensions.emit(
+                    "on_after_turn",
+                    {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text},
+                )
                 yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
                 yield {
                     "type": "loop_done",
@@ -295,6 +304,14 @@ class AgentLoop:
             kv_manifest=self.runtime.kv_manifest(),
         )
         final_node_id = node.node_id
+        self.runtime.extensions.emit(
+            "on_turn_commit",
+            {"node_id": node.node_id, "user_text": user_prompt, "assistant_text": final_text, "max_rounds_reached": True},
+        )
+        self.runtime.extensions.emit(
+            "on_after_turn",
+            {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text, "max_rounds_reached": True},
+        )
         yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
         yield {
             "type": "loop_done",

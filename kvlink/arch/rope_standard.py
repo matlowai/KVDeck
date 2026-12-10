@@ -172,9 +172,15 @@ class StandardRoPEAdapter(KVArchAdapter):
         if head_dim is None:
             head_dim = self._head_dim
 
-        partial = config_get(config, "partial_rotary_factor", default=1.0)
-        rotary_dim = int(round(int(head_dim) * float(partial)))
-        rope_theta = float(config_get(config, "rope_theta", default=self._rope_theta))
+        rp = config_get(config, "rope_parameters", default=None)
+        partial = config_get(config, "partial_rotary_factor", default=None)
+        if partial is None and isinstance(rp, dict):
+            partial = rp.get("partial_rotary_factor")
+        rotary_dim = int(round(int(head_dim) * float(1.0 if partial is None else partial)))
+        raw_theta = config_get(config, "rope_theta", default=None)
+        if raw_theta is None and isinstance(rp, dict):
+            raw_theta = rp.get("rope_theta")
+        rope_theta = float(self._rope_theta if raw_theta is None else raw_theta)
         rope_scaling = config_get(config, "rope_scaling", default=self._rope_scaling)
         num_layers = int(config_get(config, "num_hidden_layers", default=self._num_layers))
         mtype = str(config_get(config, "model_type", default="") or "").lower()

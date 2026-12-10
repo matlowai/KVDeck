@@ -7,7 +7,7 @@ Every operation runs directly against live Helios (`http://127.0.0.1:8010`) on B
   - GET  /api/gpu_vram_map    : Exact physical 96 GiB VRAM block breakdown (resident weights from disk,
                                 CUDA runtime, KVLink New-Way pages, Old-Way append-only pages,
                                 cached prefix pages, free KV pages, STATE_ROWS snapshots, nvidia-smi)
-  - GET  /api/files, /api/file: Safe read-only workspace file browser confined to `/mnt/work/AI/hq`
+  - GET  /api/files, /api/file: Safe read-only workspace file browser confined to WORKSPACE_ROOT
   - POST /api/kv/sync         : Real `/v1/kv/extract` + `/v1/kv/mount` in exact UI slot order (returns real page spans!)
   - POST /api/kv/evict        : Real `/v1/kv/evict` unpinning BrickRegistry entries + live GPU metric deltas
   - POST /api/chat            : Real streaming `/v1/chat/completions` (max_tokens=65536, official Qwen4 sampling,
@@ -36,11 +36,22 @@ from pathlib import Path
 
 UI_DIR = Path(__file__).resolve().parent
 WORKSPACE_ROOT = Path(os.environ.get("KVLINK_WORKSPACE_ROOT") or UI_DIR.parents[1]).resolve()
-MODEL_WEIGHTS_DIR = Path(
-    os.environ.get("KVLINK_WEIGHTS_DIR")
-    or "/mnt/weights/ai/flare/models/WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202/weights"
-)
+_WEIGHTS_ENV = os.environ.get("KVLINK_WEIGHTS_DIR", "").strip()
+MODEL_WEIGHTS_DIR: Path | None = Path(_WEIGHTS_ENV) if _WEIGHTS_ENV else None
 HELIOS_BASE = os.environ.get("HELIOS_BASE", "http://127.0.0.1:8010")
+ADAPTER_TYPE = os.environ.get("KVLINK_LENS_ADAPTER", "helios").strip().lower()
+
+
+def _page_tokens() -> int:
+    return 4 if ADAPTER_TYPE == "llama_cpp" else 64
+
+
+def _compose_mode() -> str:
+    return "decay_blend" if ADAPTER_TYPE == "llama_cpp" else "naive_last"
+
+
+def _use_core_parameters() -> bool:
+    return ADAPTER_TYPE == "helios"
 
 # Exact Qwen4-35B-A3B Flare FP8 KV bytes per 64-token page:
 # 10 QSA layers * (64 tok * 2 KV heads * 256 dim * 2 [K+V FP8] + 16 compressed * 128 * 2 BF16) = 696,320 bytes
@@ -86,7 +97,7 @@ def compute_model_weight_bytes() -> tuple[int, int]:
     """Measure exact on-disk bytes of resident GPU weights vs RAM-offloaded Engram PLE table."""
     gpu_w = 0
     ram_engram = 0
-    if MODEL_WEIGHTS_DIR.exists():
+    if MODEL_WEIGHTS_DIR is not None and MODEL_WEIGHTS_DIR.exists():
         for p in MODEL_WEIGHTS_DIR.glob("*.safetensors"):
             sz = p.stat().st_size
             if p.name.startswith("engram-"):
@@ -178,16 +189,25 @@ def helios_health() -> dict:
         with urllib.request.urlopen(f"{HELIOS_BASE}/v1/models", timeout=2.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             mid = data["data"][0]["id"] if data.get("data") else "unknown"
-            return {"live": True, "model_id": mid, "endpoint": HELIOS_BASE, "gpu_metrics": helios_metrics()}
+            return {"live": True, "model_id": mid, "endpoint": HELIOS_BASE, "adapter": ADAPTER_TYPE, "gpu_metrics": helios_metrics()}
     except Exception as e:
-        return {"live": False, "model_id": None, "endpoint": HELIOS_BASE, "error": str(e), "gpu_metrics": {}}
+        try:
+            with urllib.request.urlopen(f"{HELIOS_BASE}/health", timeout=2.5) as resp:
+                h = json.loads(resp.read().decode("utf-8"))
+                mid = str(h.get("model") or h.get("model_id") or "kvlink-modular")
+                return {"live": bool(h.get("ok", True)), "model_id": mid, "endpoint": HELIOS_BASE, "adapter": ADAPTER_TYPE, "gpu_metrics": {}}
+        except Exception:
+            pass
+        return {"live": False, "model_id": None, "endpoint": HELIOS_BASE, "adapter": ADAPTER_TYPE, "error": str(e), "gpu_metrics": {}}
 
 
 def build_gpu_vram_map() -> dict:
-    """Real physical 96 GiB VRAM block breakdown combining nvidia-smi + disk weights + Helios /metrics."""
+    """Real physical VRAM block breakdown combining nvidia-smi + disk weights + backend metrics."""
     nv = nvidia_smi_gpu0()
     gm = helios_metrics()
-    total_pages = int(gm.get("flare_total_kv_pages", 109888))
+    pt = int(gm.get("flare_kv_page_tokens", _page_tokens()))
+    default_total_pages = 0 if ADAPTER_TYPE == "llama_cpp" else 109888
+    total_pages = int(gm.get("flare_total_kv_pages", default_total_pages))
     free_pages = int(gm.get("flare_free_kv_pages", 0))
     cached_pages = int(gm.get("flare_cached_kv_pages", 0))
     used_pages = max(0, total_pages - free_pages)
@@ -202,18 +222,19 @@ def build_gpu_vram_map() -> dict:
         alloc = dict(_SESSION_ALLOC)
 
     return {
+        "adapter": ADAPTER_TYPE,
         "gpu": nv,
         "weights_resident_mib": round(weights_mib, 1),
         "engram_ram_mib": round(engram_ram_mib, 1),
         "runtime_graphs_mib": round(runtime_mib, 1),
         "kv_arena_mib": round(kv_arena_mib, 1),
         "kv_bytes_per_page": KV_BYTES_PER_PAGE,
-        "kv_page_tokens": int(gm.get("flare_kv_page_tokens", 64)),
+        "kv_page_tokens": pt,
         "total_kv_pages": total_pages,
         "free_kv_pages": free_pages,
         "cached_kv_pages": cached_pages,
         "active_inflight_pages": active_other_pages,
-        "snapshot_capacity": int(gm.get("flare_snapshot_capacity", 972)),
+        "snapshot_capacity": int(gm.get("flare_snapshot_capacity", 0 if ADAPTER_TYPE == "llama_cpp" else 972)),
         "free_snapshots": int(gm.get("flare_free_snapshots", 0)),
         "cached_checkpoints": int(gm.get("flare_cached_checkpoints", 0)),
         "active_requests": int(gm.get("flare_active_requests", 0)),
@@ -294,21 +315,25 @@ def ensure_brick_extracted(brick: dict, primer_text: str | None) -> dict:
         "brick_id": helios_bid,
         "body_text": body,
         "chat_prefix_system": SYS_PROMPT,
-        "core_parameters": {"steering_scale": 0.0},
     }
+    if ADAPTER_TYPE == "llama_cpp":
+        payload["text"] = body
+    if _use_core_parameters():
+        payload["core_parameters"] = {"steering_scale": 0.0}
     if not is_t0 and primer_text:
         payload["primer_text"] = primer_text
 
     st, res = helios_post("/v1/kv/extract", payload, timeout=180)
     if st != 200:
-        raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
+        raise RuntimeError(f"Backend /v1/kv/extract failed ({st}): {res}")
 
-    toks = int(res.get("body_tokens") or res.get("tokens") or max(64, int(len(body) / 3.8)))
+    pt = _page_tokens()
+    toks = int(res.get("body_tokens") or res.get("n_tokens") or res.get("tokens") or max(64, int(len(body) / 3.8)))
     info = {
         "helios_brick_id": helios_bid,
         "tokens": toks,
-        "pages": max(1, (toks + 63) // 64),
-        "extract_ms": float(res.get("extract_ms", 0.0)),
+        "pages": max(1, (toks + pt - 1) // pt),
+        "extract_ms": float(res.get("extract_ms") or res.get("compile_ms") or 0.0),
         "body_sha": b_hash,
         "cached": False,
     }
@@ -373,12 +398,16 @@ def evict_helios_brick(brick_id: str) -> dict:
             _EXTRACTED_CACHE.pop(k, None)
     st, res = helios_post("/v1/kv/evict", {"prefix": prefix}, timeout=30)
     after = helios_metrics()
+    ev_raw = res.get("evicted", 0) if isinstance(res, dict) else 0
+    evicted_cnt = len(ev_raw) if isinstance(ev_raw, list) else int(ev_raw or 0)
+    rem_raw = res.get("remaining", 0) if isinstance(res, dict) else 0
+    remaining_cnt = len(rem_raw) if isinstance(rem_raw, list) else int(rem_raw or 0)
     return {
         "ok": st == 200,
         "status": st,
         "prefix": prefix,
-        "evicted": int(res.get("evicted", 0)) if isinstance(res, dict) else 0,
-        "remaining": int(res.get("remaining", 0)) if isinstance(res, dict) else 0,
+        "evicted": evicted_cnt,
+        "remaining": remaining_cnt,
         "delta_free_snapshots": after.get("flare_free_snapshots", 0) - before.get("flare_free_snapshots", 0),
         "delta_cached_checkpoints": after.get("flare_cached_checkpoints", 0) - before.get("flare_cached_checkpoints", 0),
         "delta_cached_kv_pages": after.get("flare_cached_kv_pages", 0) - before.get("flare_cached_kv_pages", 0),
@@ -415,22 +444,27 @@ def mount_active_bus(gpu_bricks: list[dict], _retry: bool = True) -> dict:
             "extract_ms": info["extract_ms"],
         })
 
-    st, rm = helios_post("/v1/kv/mount", {
+    mount_payload: dict = {
         "brick_ids": helios_ids,
-        "compose_mode": "naive_last",
+        "compose_mode": _compose_mode(),
         "gamma": 0.65,
-        "core_parameters": {"steering_scale": 0.0},
-    }, timeout=60)
-    if st == 400 and _retry and "unknown brick_id" in json.dumps(rm).lower():
+    }
+    if _use_core_parameters():
+        mount_payload["core_parameters"] = {"steering_scale": 0.0}
+    st, rm = helios_post("/v1/kv/mount", mount_payload, timeout=60)
+    err_l = json.dumps(rm).lower()
+    if st in (400, 404) and _retry and ("unknown" in err_l or "not found" in err_l or "missing" in err_l):
         with _EXTRACT_LOCK:
             for hid in helios_ids:
                 _EXTRACTED_CACHE.pop(hid, None)
         return mount_active_bus(gpu_bricks, _retry=False)
     if st != 200:
-        raise RuntimeError(f"Helios /v1/kv/mount failed ({st}): {rm}")
+        raise RuntimeError(f"Backend /v1/kv/mount failed ({st}): {rm}")
 
-    total_tokens = int(rm["total_tokens"])
-    total_pages = max(1, (total_tokens + 63) // 64)
+    pt = _page_tokens()
+    total_tokens = int(rm.get("total_tokens") or sum(m["tokens"] for m in brick_meta))
+    total_pages = max(1, (total_tokens + pt - 1) // pt)
+    compose_ms = float(rm.get("compose_ms") or rm.get("asm_ms") or 0.0)
     with _TRACK_LOCK:
         _SESSION_ALLOC["new_way_tokens"] = total_tokens
         _SESSION_ALLOC["new_way_pages"] = total_pages
@@ -438,7 +472,7 @@ def mount_active_bus(gpu_bricks: list[dict], _retry: bool = True) -> dict:
 
     return {
         "checkpoint_id": rm["checkpoint_id"],
-        "compose_ms": float(rm["compose_ms"]),
+        "compose_ms": compose_ms,
         "total_tokens": total_tokens,
         "total_pages": total_pages,
         "extract_total_ms": extract_total_ms,
@@ -464,8 +498,9 @@ def run_single_helios_completion(model_id: str, messages: list[dict], checkpoint
         "repetition_penalty": 1.0,
         "stream": True,
         "stream_options": {"include_usage": True},
-        "core_parameters": {"steering_scale": 0.0},
     }
+    if _use_core_parameters():
+        payload["core_parameters"] = {"steering_scale": 0.0}
     if checkpoint_id:
         payload["kvlink_checkpoint_id"] = checkpoint_id
         payload["kvlink_tail_only"] = tail_only
@@ -951,8 +986,9 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
                     "repetition_penalty": 1.0,
                     "stream": True,
                     "stream_options": {"include_usage": True},
-                    "core_parameters": {"steering_scale": 0.0},
                 }
+                if _use_core_parameters():
+                    payload["core_parameters"] = {"steering_scale": 0.0}
 
                 req = urllib.request.Request(
                     f"{HELIOS_BASE}/v1/chat/completions",
@@ -1117,22 +1153,24 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    global WORKSPACE_ROOT, MODEL_WEIGHTS_DIR, HELIOS_BASE, RESIDENT_WEIGHT_BYTES, ENGRAM_RAM_BYTES
+    global WORKSPACE_ROOT, MODEL_WEIGHTS_DIR, HELIOS_BASE, ADAPTER_TYPE, RESIDENT_WEIGHT_BYTES, ENGRAM_RAM_BYTES
     ap = argparse.ArgumentParser(description="KVLink Spatial Lens — Real GPU KV Virtual Memory Workspace")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--adapter", choices=["helios", "llama_cpp"], default=ADAPTER_TYPE, help="Backend protocol adapter (helios or llama_cpp)")
     ap.add_argument("--backend", default=HELIOS_BASE, help="KVLink / Helios HTTP endpoint (default: http://127.0.0.1:8010)")
     ap.add_argument("--workspace", default=str(WORKSPACE_ROOT), help="Workspace root exposed to the read-only file injector")
-    ap.add_argument("--weights-dir", default=str(MODEL_WEIGHTS_DIR), help="Optional model weights directory for VRAM weight sizing")
+    ap.add_argument("--weights-dir", default=str(MODEL_WEIGHTS_DIR) if MODEL_WEIGHTS_DIR else "", help="Optional model weights directory for VRAM weight sizing")
     args = ap.parse_args()
+    ADAPTER_TYPE = args.adapter
     HELIOS_BASE = args.backend.rstrip("/")
     WORKSPACE_ROOT = Path(args.workspace).resolve()
-    MODEL_WEIGHTS_DIR = Path(args.weights_dir)
+    MODEL_WEIGHTS_DIR = Path(args.weights_dir) if args.weights_dir else None
     RESIDENT_WEIGHT_BYTES, ENGRAM_RAM_BYTES = compute_model_weight_bytes()
     srv = ThreadingHTTPServer((args.host, args.port), SpatialLensHandler)
     print(
         f"KVLink Spatial Lens running at http://{args.host}:{args.port}/ "
-        f"(backend={HELIOS_BASE}, workspace={WORKSPACE_ROOT}, resident_weights={RESIDENT_WEIGHT_BYTES/(1024**3):.2f} GiB, engram_ram={ENGRAM_RAM_BYTES/(1024**3):.2f} GiB)",
+        f"(adapter={ADAPTER_TYPE}, backend={HELIOS_BASE}, workspace={WORKSPACE_ROOT}, resident_weights={RESIDENT_WEIGHT_BYTES/(1024**3):.2f} GiB, engram_ram={ENGRAM_RAM_BYTES/(1024**3):.2f} GiB)",
         flush=True,
     )
     srv.serve_forever()

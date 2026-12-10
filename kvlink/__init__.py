@@ -28,6 +28,13 @@ from .kvb_format import (
     read_kvb3,
     write_kvb3,
 )
+from .bpe_seam import (
+    BpeValidPagePadder,
+    SeamCheckResult,
+    audit_tokenizer_seams,
+    check_seam_legality,
+    fingerprint_whitespace_merges,
+)
 from .join_table import (
     CuratorCandidate,
     CuratorDecision,
@@ -45,13 +52,17 @@ from .join_table import (
     verify_referential_integrity,
 )
 
+__version__ = "0.5.1"
+
 __all__ = [
+    "__version__",
     "TableKind",
     "Edge",
     "Entity",
     "Fold",
     "WorldKernel",
     "KVLinkDaemonClient",
+    "KVLinkDaemonError",
     "HARD_MIN_MAX_NEW",
     "EngineConfig",
     "CompileSystem",
@@ -98,4 +109,9 @@ __all__ = [
     "read_kvb3",
     "read_kvb1",
     "kvb1_to_kvb3",
+    "BpeValidPagePadder",
+    "SeamCheckResult",
+    "audit_tokenizer_seams",
+    "check_seam_legality",
+    "fingerprint_whitespace_merges",
 ]

@@ -349,7 +349,8 @@ class ASTSymbolIndex:
                         if cand not in imports:
                             imports.append(cand)
             elif isinstance(node, ast.ClassDef):
-                l0 = int(getattr(node, "lineno", 1))
+                dec_lines = [int(getattr(d, "lineno", node.lineno)) for d in getattr(node, "decorator_list", [])]
+                l0 = min([int(getattr(node, "lineno", 1))] + dec_lines)
                 l1 = int(getattr(node, "end_lineno", l0) or l0)
                 first_def_line = min(first_def_line, l0)
                 bases = []
@@ -378,7 +379,8 @@ class ASTSymbolIndex:
                 )
                 for sub in node.body:
                     if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        ml0 = int(getattr(sub, "lineno", l0))
+                        sub_decs = [int(getattr(d, "lineno", sub.lineno)) for d in getattr(sub, "decorator_list", [])]
+                        ml0 = min([int(getattr(sub, "lineno", l0))] + sub_decs)
                         ml1 = int(getattr(sub, "end_lineno", ml0) or ml0)
                         symbols.append(
                             ASTSymbol(
@@ -396,7 +398,8 @@ class ASTSymbolIndex:
                             )
                         )
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                l0 = int(getattr(node, "lineno", 1))
+                dec_lines = [int(getattr(d, "lineno", node.lineno)) for d in getattr(node, "decorator_list", [])]
+                l0 = min([int(getattr(node, "lineno", 1))] + dec_lines)
                 l1 = int(getattr(node, "end_lineno", l0) or l0)
                 first_def_line = min(first_def_line, l0)
                 symbols.append(
@@ -1023,6 +1026,8 @@ class ASTQuickLinker:
         # Apply Law #8 exact ordering on runtime._mounted (preserving any pinned extras first, hot last!)
         pinned_extras = [m for m in self.runtime._mounted if m not in target_set]
         self.runtime._mounted = pinned_extras + [bid for bid in target_ids if bid in self.runtime._handles]
+        if hasattr(self.runtime, "_sync_bus_view"):
+            self.runtime._sync_bus_view()
 
         # Law #3: Rich AST-Symbol + Cross-File Import Back Join-Table tail
         join_table = build_rich_join_table(

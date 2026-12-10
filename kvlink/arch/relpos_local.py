@@ -218,7 +218,7 @@ class Inkling2RelPosLocalAdapter(KVArchAdapter):
         device: Any = None,
     ) -> Optional[dict[str, Any]]:
         """Remap the final brick's local sliding-window rings to `total_tokens mod 1152`."""
-        del mounted_positions, apply_relocation
+        del mounted_positions
         if not bricks:
             return None
         last = bricks[-1]
@@ -230,7 +230,8 @@ class Inkling2RelPosLocalAdapter(KVArchAdapter):
             if device is not None and hasattr(val, "to"):
                 val = val.to(device=device, non_blocking=True)
             if (
-                hasattr(val, "shape")
+                apply_relocation
+                and hasattr(val, "shape")
                 and (name.endswith(".key") or name.endswith(".value"))
                 and val.ndim >= 3
                 and val.shape[-3] == self._ring_size

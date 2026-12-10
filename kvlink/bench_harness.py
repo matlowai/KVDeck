@@ -11,6 +11,7 @@ executes after every edit across three phases:
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import statistics
@@ -26,11 +27,13 @@ from .config import EngineConfig
 from .ecs import TableKind
 from .systems import KVLinkEngine
 
+_PKG_DIR = Path(__file__).resolve().parent
+_BG_DIR = Path(os.environ["KVLINK_BENCH_BG_DIR"]) if os.environ.get("KVLINK_BENCH_BG_DIR") else _PKG_DIR
 BG_FILES = [
-    ("ref:hq_slot_broker", "hq/slot_broker.py", Path("/mnt/work/AI/hq/scripts/slot_broker.py")),
-    ("ref:hq_watchdog", "hq/overnight_watchdog.py", Path("/mnt/work/AI/hq/scripts/overnight_watchdog.py")),
-    ("ref:hq_runner", "hq/overnight_runner.py", Path("/mnt/work/AI/hq/scripts/overnight_runner.py")),
-    ("ref:hq_scan", "hq/scan_blackforge.py", Path("/mnt/work/AI/hq/scripts/scan_blackforge.py")),
+    ("ref:kvlink_server", "kvlink/server.py", _BG_DIR / "server.py"),
+    ("ref:kvlink_systems", "kvlink/systems.py", _BG_DIR / "systems.py"),
+    ("ref:kvlink_join_table", "kvlink/join_table.py", _BG_DIR / "join_table.py"),
+    ("ref:kvlink_kvb_format", "kvlink/kvb_format.py", _BG_DIR / "kvb_format.py"),
 ]
 
 SYSTEM_PROMPT = (
@@ -368,7 +371,8 @@ def run_single_config(
         seen_edit_sigs: set[str] = set()
         retry_loops = 0
 
-        trace_log_path = Path("/mnt/weights/ai/kvlink/logs") / f"{cfg.name}_traces.jsonl"
+        trace_log_dir = Path(os.environ.get("KVLINK_LOGS_DIR") or (Path.home() / ".local" / "state" / "kvlink" / "logs"))
+        trace_log_path = trace_log_dir / f"{cfg.name}_traces.jsonl"
         if cfg.capture_raw_output:
             trace_log_path.parent.mkdir(parents=True, exist_ok=True)
             trace_log_path.write_text("", encoding="utf-8")

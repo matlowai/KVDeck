@@ -3419,7 +3419,7 @@ function renderFileList() {
           <span style="color:var(--muted);flex-shrink:0">~${f.est_tokens}t</span>
         </div>
       `).join('')
-    : `<div style="padding:10px;color:var(--muted);font-size:11px">No matching files found in /mnt/work/AI/hq.</div>`;
+    : `<div style="padding:10px;color:var(--muted);font-size:11px">No matching files found in workspace.</div>`;
 
   host.querySelectorAll('.file-row').forEach((row) => {
     row.addEventListener('click', async () => {

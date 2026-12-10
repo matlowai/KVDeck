@@ -13,7 +13,11 @@ Standalone module designed for zero merge conflict with active Studio UX work.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -52,7 +56,7 @@ class LlamaCppAdapter:
         wait_governor: Optional[dict[str, Any]] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.weights_dir = str(weights_dir) if weights_dir else "/mnt/weights"
+        self.weights_dir = str(weights_dir) if weights_dir else (os.environ.get("KVLINK_WEIGHTS_DIR") or str(Path.cwd()))
         self.default_model = default_model
         self.lora_path = lora_path
         self.dpo_scale = validate_dpo_scale(dpo_scale)
@@ -60,7 +64,19 @@ class LlamaCppAdapter:
         self.wait_governor = dict(wait_governor) if wait_governor else None
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
         self._ssd_offload_enabled = False
+        self._cache_lock = threading.Lock()
         self._brick_cache: dict[str, dict[str, Any]] = {}
+        self._extracted_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self._id_to_key: dict[str, tuple[str, str, str, str]] = {}
+        self._logical_to_handle: dict[str, str] = {}
+        self._last_alloc: dict[str, Any] = {"tokens": 0, "pages": 0, "brick_ids": []}
+
+    def _resolve_bid(self, bid: str) -> str:
+        """Accept either exact engine handles (`llama_...`) or logical brick IDs."""
+        with self._cache_lock:
+            if bid in self._id_to_key:
+                return bid
+            return self._logical_to_handle.get(bid, bid)
 
     def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
         self.loop_detector_profile = validate_loop_detector_profile(profile)
@@ -89,7 +105,8 @@ class LlamaCppAdapter:
             "adapter": self.name,
             "native_kv_bricks": True,
             "rope_remount": True,
-            "shared_vram_fork": True,
+            "shared_vram_fork": False,
+            "default_compose_mode": "decay_blend",
             "physical_vram_map": True,
             "kv_page_tokens": 4,
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
@@ -168,12 +185,14 @@ class LlamaCppAdapter:
         code, data = self._get_json("/v1/kv/bricks")
         if code == 200 and data.get("ok"):
             arena = data.get("arena") or {}
+            bricks = data.get("bricks") or []
             self._ssd_offload_enabled = bool(arena.get("ssd_offload_enabled", self._ssd_offload_enabled))
             return {
                 "supported": True,
                 "status": 200,
-                "bricks": data.get("bricks") or [],
+                "bricks": bricks,
                 "arena": arena,
+                "data": {"bricks": bricks, "arena": arena},
             }
         return {"supported": False, "status": code, "error": data.get("error", f"HTTP {code}")}
 
@@ -187,10 +206,11 @@ class LlamaCppAdapter:
         tgt = str(target or "ram").strip().lower()
         if tgt == "nvme" and not immutable:
             raise ValueError("NVMe offload strictly requires immutable=True")
+        resolved_ids = [self._resolve_bid(str(b)) for b in brick_ids]
         code, data = self._post(
             "/v1/kv/offload",
             {
-                "brick_ids": list(brick_ids),
+                "brick_ids": resolved_ids,
                 "target": tgt,
                 "immutable": bool(immutable),
                 "strip_state": bool(strip_state),
@@ -198,23 +218,32 @@ class LlamaCppAdapter:
         )
         if code == 200 and data.get("ok"):
             written = int(data.get("bytes_written", 0))
+            freed = int(data.get("bytes_freed", 0))
             if tgt == "nvme" and written > 0:
                 self._tbw_tracker.record_write(written)
+            res_body = {
+                "reclaimed_vram_bytes": freed,
+                "bytes_written": written,
+                "bytes_freed": freed,
+                "bricks": data.get("bricks") or [],
+            }
             return {
                 "ok": True,
                 "status": 200,
                 "target": tgt,
                 "bytes_written": written,
-                "bytes_freed": int(data.get("bytes_freed", 0)),
+                "bytes_freed": freed,
                 "tbw_24h_bytes": int(data.get("tbw_24h_bytes", self._tbw_tracker.total_24h_bytes())),
                 "bricks": data.get("bricks") or [],
+                "result": res_body,
             }
         return {"ok": False, "status": code, "error": data.get("error", f"HTTP {code}")}
 
     def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]:
-        code, data = self._post("/v1/kv/reload", {"brick_ids": list(brick_ids)})
+        resolved_ids = [self._resolve_bid(str(b)) for b in brick_ids]
+        code, data = self._post("/v1/kv/reload", {"brick_ids": resolved_ids})
         if code == 200 and data.get("ok"):
-            return {"ok": True, "status": 200, "bricks": data.get("bricks") or []}
+            return {"ok": True, "status": 200, "bricks": data.get("bricks") or [], "result": data}
         return {"ok": False, "status": code, "error": data.get("error", f"HTTP {code}")}
 
     def register_kvb3(
@@ -226,6 +255,7 @@ class LlamaCppAdapter:
         state_stripped: bool = True,
         require_identity: bool = False,
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
         code, data = self._post(
             "/v1/kv/register_kvb3",
             {
@@ -236,6 +266,7 @@ class LlamaCppAdapter:
                 "require_identity": bool(require_identity),
             },
         )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if code == 200 and data.get("ok"):
             self._brick_cache[brick_id] = data
             return {
@@ -243,18 +274,23 @@ class LlamaCppAdapter:
                 "status": 200,
                 "supported": True,
                 "brick_id": brick_id,
+                "helios_brick_id": brick_id,
                 "n_tokens": int(data.get("tokens", 0)),
+                "tokens": int(data.get("tokens", 0)),
                 "read_ms": float(data.get("read_ms", 0.0)),
                 "verify_ms": float(data.get("verify_ms", 0.0)),
+                "elapsed_ms": elapsed_ms,
                 "io_mode": str(data.get("io_mode", "buffered")),
                 "idx_k_contiguous": bool(data.get("idx_k_contiguous", False)),
                 "state_stripped": bool(data.get("state_stripped", state_stripped)),
                 "raw": data,
+                "result": data,
             }
         return {
             "ok": False,
             "status": code,
             "supported": code not in (404, 501),
+            "elapsed_ms": elapsed_ms,
             "error": data.get("error", f"HTTP {code}"),
         }
 
@@ -262,16 +298,48 @@ class LlamaCppAdapter:
         eng = self.list_engine_bricks()
         arena = eng.get("arena") or {}
         ram_info = _read_host_meminfo()
-        nvme_info = _read_nvme_disk_usage(Path(self.weights_dir))
+        nvme_info = _read_nvme_disk_usage(Path(self.weights_dir), fallback_root=Path.cwd())
         ram_bytes = int(arena.get("total_ram_bytes", 0))
         disk_bytes = int(arena.get("total_disk_bytes", 0))
         tbw_24h = int(arena.get("tbw_24h_bytes", self._tbw_tracker.total_24h_bytes()))
         tbw_cap = int(arena.get("tbw_cap_bytes", DEFAULT_TBW_24H_CAP_BYTES))
+        ssd_enabled = bool(arena.get("ssd_offload_enabled", self._ssd_offload_enabled))
+        tbw_prov = "measured" if arena.get("tbw_24h_bytes") is not None else "derived"
+        nvme_info["tbw_24h_bytes"] = tbw_24h
+        nvme_info["tbw_24h_gb"] = round(tbw_24h / (1024.0 ** 3), 3)
+        nvme_info["tbw_24h_cap_bytes"] = tbw_cap
+        nvme_info["tbw_24h_cap_gb"] = round(tbw_cap / (1024.0 ** 3), 1)
+        nvme_info["tbw_provenance"] = tbw_prov
+        nvme_info["immutable_only_policy"] = True
+        nvme_info["nvme_enabled"] = ssd_enabled
+        offload_caps = {
+            "ram_warm_supported": True,
+            "nvme_cold_supported": ssd_enabled,
+            "nvme_optane_ready": not ssd_enabled,
+            "supports_kv_bricks_list": bool(eng.get("supported")),
+            "supports_kv_offload": True,
+            "reason": (
+                "VRAM <-> Host RAM live · NVMe Offload Enabled"
+                if ssd_enabled
+                else "VRAM <-> Host RAM live · NVMe Offload Disabled (SSD=OFF default)"
+            ),
+        }
         return {
             "adapter": self.name,
             "live": bool(eng.get("supported")),
+            "gpu": {"name": "llama.cpp CUDA/CPU", "provenance": "unavailable"},
             "host_ram": ram_info,
             "nvme": nvme_info,
+            "offload_capabilities": offload_caps,
+            "segments": {"gpu_bar": [], "host_ram_bar": []},
+            "provenance": {
+                "gpu": "unavailable",
+                "host_ram": ram_info.get("provenance", "unavailable"),
+                "nvme": nvme_info.get("provenance", "unavailable"),
+                "tbw": tbw_prov,
+                "arena": "measured" if eng.get("supported") else "unavailable",
+            },
+            "session_alloc": dict(self._last_alloc),
             "arena": {
                 "ram_bricks": int(arena.get("ram_bricks", 0)),
                 "nvme_bricks": int(arena.get("nvme_bricks", 0)),
@@ -279,7 +347,7 @@ class LlamaCppAdapter:
                 "disk_mib": round(disk_bytes / (1024 * 1024), 2),
                 "resident_tokens": int(arena.get("resident_tokens", 0)),
                 "reader_n_ctx": int(arena.get("reader_n_ctx", 131072)),
-                "ssd_offload_enabled": bool(arena.get("ssd_offload_enabled", False)),
+                "ssd_offload_enabled": ssd_enabled,
                 "tbw_24h_bytes": tbw_24h,
                 "tbw_cap_bytes": tbw_cap,
                 "cuda_fastpath_available": bool(arena.get("cuda_fastpath_available", False)),
@@ -296,24 +364,65 @@ class LlamaCppAdapter:
         primer_text: Optional[str] = None,
         model_id: str = "",
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        eff_model = model_id or self.default_model
+        b_hash = hashlib.sha256(body_text.encode("utf-8", errors="ignore")).hexdigest()[:12]
+        p_hash = hashlib.sha256((primer_text or system_prompt or "").encode("utf-8", errors="ignore")).hexdigest()[:12]
+        cache_key = (brick_id, b_hash, p_hash, eff_model)
+        with self._cache_lock:
+            cached = self._extracted_cache.get(cache_key)
+            if cached is not None:
+                return {**cached, "cached": True}
+
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", brick_id).strip("_")[:48] or "brick"
+        engine_bid = f"llama_{safe_id}_{b_hash}"
         payload: dict[str, Any] = {
-            "brick_id": brick_id,
+            "brick_id": engine_bid,
             "text": body_text,
             "chat_prefix_system": system_prompt,
         }
+        if primer_text is not None:
+            payload["primer_text"] = primer_text
         code, data = self._post("/v1/kv/extract", payload)
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if code != 200 or not data.get("ok"):
             raise RuntimeError(f"llama_cpp /v1/kv/extract failed ({code}): {data}")
-        self._brick_cache[brick_id] = data
-        return {
+
+        n_tokens = int(data.get("n_tokens", data.get("tokens", 0)) or 0)
+        tokens_prov = "measured" if n_tokens > 0 else "fallback"
+        if n_tokens <= 0:
+            n_tokens = max(4, int(len(body_text) / 3.8))
+        n_pages = int(data.get("n_pages", data.get("pages", 0)) or 0)
+        pages_prov = "measured" if n_pages > 0 else "derived"
+        if n_pages <= 0:
+            n_pages = max(1, (n_tokens + 3) // 4)
+        compile_ms = float(data.get("compile_ms", data.get("extract_ms", 0.0)) or 0.0)
+        info = {
             "ok": True,
+            "helios_brick_id": engine_bid,
             "brick_id": brick_id,
-            "checkpoint_id": data.get("checkpoint_id", f"cp-{brick_id}"),
-            "n_tokens": int(data.get("n_tokens", 0)),
-            "n_pages": int(data.get("n_pages", 0)),
-            "compile_ms": float(data.get("compile_ms", 0.0)),
+            "checkpoint_id": data.get("checkpoint_id", f"cp-{engine_bid}"),
+            "tokens": n_tokens,
+            "n_tokens": n_tokens,
+            "pages": n_pages,
+            "n_pages": n_pages,
+            "tokens_provenance": tokens_prov,
+            "pages_provenance": pages_prov,
+            "extract_ms": compile_ms,
+            "compile_ms": compile_ms,
+            "wall_ms": wall_ms,
+            "body_sha": b_hash,
+            "primer_sha": p_hash,
+            "model_id": eff_model,
+            "cached": False,
             "io_mode": "pcie-ram-cached",
         }
+        with self._cache_lock:
+            self._brick_cache[brick_id] = data
+            self._extracted_cache[cache_key] = info
+            self._id_to_key[engine_bid] = cache_key
+            self._logical_to_handle[brick_id] = engine_bid
+        return dict(info)
 
     def patch_brick(
         self,
@@ -323,7 +432,10 @@ class LlamaCppAdapter:
         primer_text: Optional[str] = None,
         model_id: str = "",
     ) -> dict[str, Any]:
-        return self.extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+        t0 = time.perf_counter()
+        self.evict_brick(brick_id)
+        out = self.extract_brick(brick_id, body_text, system_prompt, primer_text=primer_text, model_id=model_id)
+        return {**out, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3), "kind": "patch"}
 
     def mount_bus(
         self,
@@ -331,30 +443,61 @@ class LlamaCppAdapter:
         compose_mode: str = "decay_blend",
         gamma: float = 0.65,
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        resolved_ids = [self._resolve_bid(str(b)) for b in brick_ids]
         code, data = self._post(
             "/v1/kv/mount",
             {
-                "brick_ids": list(brick_ids),
+                "brick_ids": resolved_ids,
                 "compose_mode": compose_mode,
                 "decay_gamma": float(gamma),
             },
         )
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if code != 200 or not data.get("ok"):
             raise RuntimeError(f"llama_cpp /v1/kv/mount failed ({code}): {data}")
+        total_tokens = int(data.get("total_tokens", 0))
+        total_pages = int(data.get("total_pages", data.get("n_pages", 0)))
+        with self._cache_lock:
+            self._last_alloc = {
+                "tokens": total_tokens,
+                "pages": total_pages,
+                "brick_ids": list(resolved_ids),
+            }
         return {
             "ok": True,
             "checkpoint_id": str(data["checkpoint_id"]),
-            "brick_ids": list(data.get("brick_ids") or brick_ids),
-            "total_tokens": int(data.get("total_tokens", 0)),
-            "n_pages": int(data.get("n_pages", 0)),
-            "total_pages": int(data.get("total_pages", data.get("n_pages", 0))),
+            "brick_ids": list(data.get("brick_ids") or resolved_ids),
+            "total_tokens": total_tokens,
+            "n_pages": total_pages,
+            "total_pages": total_pages,
+            "compose_ms": float(data.get("compose_ms", 0.0)),
+            "wall_ms": wall_ms,
+            "io_mode": str(data.get("io_mode") or "pcie-ram-cached"),
             "compose_mode": str(data.get("compose_mode", compose_mode)),
             "decay_gamma": float(data.get("decay_gamma", gamma)),
         }
 
     def evict_brick(self, brick_id: str) -> dict[str, Any]:
-        code, data = self._post("/v1/kv/evict", {"brick_ids": [brick_id]})
-        self._brick_cache.pop(brick_id, None)
+        evict_targets: list[str] = []
+        with self._cache_lock:
+            if brick_id in self._id_to_key:
+                evict_targets = [brick_id]
+                ck = self._id_to_key.pop(brick_id, None)
+                if ck is not None:
+                    self._extracted_cache.pop(ck, None)
+                    if self._logical_to_handle.get(ck[0]) == brick_id:
+                        self._logical_to_handle.pop(ck[0], None)
+            else:
+                matched_handles = [hid for hid, ck in list(self._id_to_key.items()) if ck[0] == brick_id]
+                for hid in matched_handles:
+                    ck = self._id_to_key.pop(hid, None)
+                    if ck is not None:
+                        self._extracted_cache.pop(ck, None)
+                self._logical_to_handle.pop(brick_id, None)
+                evict_targets = matched_handles or [brick_id]
+            self._brick_cache.pop(brick_id, None)
+        code, data = self._post("/v1/kv/evict", {"brick_ids": evict_targets})
         return {"ok": code == 200 and bool(data.get("ok")), "status": code, "evicted": data.get("evicted") or []}
 
     def build_completion_payload(
@@ -394,7 +537,7 @@ class LlamaCppAdapter:
         }
         # Wave U6.3: prefer atomic inline modular brick list (`kvlink_brick_ids`) when supplied
         if brick_ids:
-            payload["kvlink_brick_ids"] = [str(bid) for bid in brick_ids]
+            payload["kvlink_brick_ids"] = [self._resolve_bid(str(bid)) for bid in brick_ids]
             payload["kvlink_compose_mode"] = str(compose_mode or "decay_blend")
             payload["kvlink_tail_only"] = bool(tail_only)
         elif checkpoint_id:

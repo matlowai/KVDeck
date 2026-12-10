@@ -4,14 +4,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 HARD_MIN_MAX_NEW = 65536
-DEFAULT_DAEMON_BIN = os.environ.get("KVLINK_DAEMON_BIN", "/mnt/weights/ai/kvlink/build/kvlink-daemon")
-DEFAULT_MODEL_PATH = os.environ.get(
-    "KVLINK_MODEL_PATH",
-    "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+DEFAULT_DAEMON_BIN = os.environ.get(
+    "KVLINK_DAEMON_BIN",
+    str(Path(__file__).resolve().parents[1] / "build" / "kvlink-daemon"),
 )
+DEFAULT_MODEL_PATH = os.environ.get("KVLINK_MODEL_PATH", "")
 
 
 class KVLinkDaemonError(RuntimeError):

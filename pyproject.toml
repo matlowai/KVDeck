@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kvlink"
-version = "0.5.0"
+version = "0.5.1"
 description = "Editable, relocatable KV-cache virtual memory, multi-architecture adapters, and Studio workbench for long-context LLMs."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -38,9 +38,16 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
+# Pinned <5.20.0 so allenai/olmicro-2.7b-base Hub auto_map works cleanly (see hf_space/Dockerfile).
 transformers = [
   "torch>=2.3.0",
   "transformers>=5.5.0,<5.20.0",
+  "accelerate>=0.33.0",
+]
+# Gemma 4 E4B (Stage 34) requires DynamicSlidingWindowLayer + Gemma4TextConfig in transformers >= 5.26.0.
+gemma4 = [
+  "torch>=2.3.0",
+  "transformers>=5.26.0",
   "accelerate>=0.33.0",
 ]
 dev = [
@@ -59,6 +66,27 @@ kvlink-server = "kvlink.server:main"
 kvlink-studio = "kvlink.studio.server:main"
 kvlink-os = "kvlink.os_core.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["kvlink*"]
+[tool.setuptools]
+packages = [
+  "kvlink",
+  "kvlink.arch",
+  "kvlink.backends",
+  "kvlink.os_core",
+  "kvlink.studio",
+  "kvlink._studio_assets",
+]
+
+[tool.setuptools.package-dir]
+kvlink = "kvlink"
+"kvlink._studio_assets" = "studio"
+
+[tool.setuptools.package-data]
+"kvlink._studio_assets" = [
+  "*.html",
+  "*.js",
+  "*.css",
+  "*.py",
+  "*.md",
+  "*.ts",
+  "skins/*/*",
+]

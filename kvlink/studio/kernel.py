@@ -174,6 +174,26 @@ def _compute_line_page_spans(content: str, page_start: int, total_pages: int) ->
     return spans
 
 
+def _resolve_default_studio_ui_dir() -> Path:
+    """Resolve KVLink Studio static UI & skins for both editable checkouts and wheel installs."""
+    here = Path(__file__).resolve()
+    repo_dir = here.parents[2] / "studio"
+    if (repo_dir / "index.html").is_file():
+        return repo_dir
+    pkg_dir = here.parents[1] / "_studio_assets"
+    if (pkg_dir / "index.html").is_file():
+        return pkg_dir
+    try:
+        import importlib.resources as _ilr
+        pkg_res = _ilr.files("kvlink").joinpath("_studio_assets")
+        pkg_path = Path(str(pkg_res))
+        if (pkg_path / "index.html").is_file():
+            return pkg_path
+    except Exception:
+        pass
+    return repo_dir
+
+
 class StudioKernel:
     """Headless KVLink Studio OS Kernel."""
 
@@ -195,7 +215,7 @@ class StudioKernel:
         self.guardrails = guardrails or GuardrailsEngine(self.workspace_root)
         self.graph = graph or StudioGraph(self.workspace_root, auto_persist=auto_persist)
         self.adapter: KVBackendAdapter = adapter or HeliosAdapter()
-        self.studio_ui_dir = Path(studio_ui_dir) if studio_ui_dir else (Path(__file__).resolve().parents[2] / "studio")
+        self.studio_ui_dir = Path(studio_ui_dir) if studio_ui_dir else _resolve_default_studio_ui_dir()
         self.auto_persist = auto_persist
 
         ws_sha = hashlib.sha256(str(self.workspace_root).encode("utf-8")).hexdigest()[:12]
@@ -859,7 +879,11 @@ class StudioKernel:
                     p["last_mount_mode"] = mount_mode
                     if mount_mode == "kvb3_odirect_stripped":
                         p["index_state"] = "kvb3_registered"
-                        reg_res = (kvb3_reg or {}).get("result") if isinstance((kvb3_reg or {}).get("result"), dict) else {}
+                        reg_res = (
+                            (kvb3_reg or {}).get("result")
+                            if isinstance((kvb3_reg or {}).get("result"), dict)
+                            else ((kvb3_reg or {}).get("raw") if isinstance((kvb3_reg or {}).get("raw"), dict) else (kvb3_reg or {}))
+                        )
                         p["last_kvb3_telemetry"] = {
                             "read_ms": reg_res.get("read_ms"),
                             "ram_bytes": reg_res.get("ram_bytes"),
@@ -1301,10 +1325,19 @@ class StudioKernel:
         ev_meta: dict[str, Any] = {"reason": "runtime_params_updated"}
         if dpo_scale is not None:
             val = validate_dpo_scale(float(dpo_scale))
+            if hasattr(self.adapter, "set_dpo_scale"):
+                resp = self.adapter.set_dpo_scale(val)
+                if isinstance(resp, dict) and resp.get("ok") is False:
+                    return {
+                        "ok": False,
+                        "conflict": bool(resp.get("conflict", resp.get("status") == 409)),
+                        "status": int(resp.get("status") or 409),
+                        "error": str(resp.get("error") or "adapter rejected dpo_scale update"),
+                        "runtime_params": self.get_runtime_params(),
+                        "bus_revision": self.bus_revision,
+                    }
             with self._lock:
                 self.runtime_params["dpo_scale"] = val
-            if hasattr(self.adapter, "set_dpo_scale"):
-                self.adapter.set_dpo_scale(val)
             ev_meta["dpo_scale"] = val
             changed = True
         if loop_detector_profile is not None:
@@ -1459,7 +1492,11 @@ class StudioKernel:
         except Exception:
             vmap = {}
 
-        nvme = vmap.get("nvme_tier") if isinstance(vmap.get("nvme_tier"), dict) else {}
+        nvme = (
+            vmap.get("nvme")
+            if isinstance(vmap.get("nvme"), dict)
+            else (vmap.get("nvme_tier") if isinstance(vmap.get("nvme_tier"), dict) else {})
+        )
         caps = vmap.get("offload_capabilities") if isinstance(vmap.get("offload_capabilities"), dict) else {}
         last_kv = perf_summary.get("last_kvlink") if isinstance(perf_summary, Mapping) else None
         live_fmt = last_kv.get("brick_format") if isinstance(last_kv, Mapping) else None
@@ -5001,8 +5038,11 @@ class StudioKernel:
         if include_engine_bricks and hasattr(self.adapter, "list_engine_bricks"):
             try:
                 probe = self.adapter.list_engine_bricks()
-                if probe.get("supported") and isinstance(probe.get("data"), dict):
-                    engine_bricks = list(probe["data"].get("bricks") or [])
+                if probe.get("supported"):
+                    if isinstance(probe.get("data"), dict):
+                        engine_bricks = list(probe["data"].get("bricks") or [])
+                    elif isinstance(probe.get("bricks"), list):
+                        engine_bricks = list(probe.get("bricks") or [])
             except Exception:
                 engine_bricks = []
 
@@ -5377,10 +5417,12 @@ class StudioKernel:
             )
             dma_ms = (time.perf_counter() - t_dma) * 1000.0
             if res.get("ok"):
-                raw_res = res.get("result") if isinstance(res.get("result"), dict) else {}
+                raw_res = res.get("result") if isinstance(res.get("result"), dict) else res
                 raw_bytes = int(
                     raw_res.get("bytes_written")
                     or raw_res.get("bytes_transferred")
+                    or raw_res.get("bytes")
+                    or raw_res.get("bytes_freed")
                     or raw_res.get("ram_bytes")
                     or raw_res.get("disk_bytes")
                     or 0
@@ -5462,10 +5504,11 @@ class StudioKernel:
             res = self.adapter.reload_bricks(h_ids)
             dma_ms = (time.perf_counter() - t_dma) * 1000.0
             if res.get("ok"):
-                raw_res = res.get("result") if isinstance(res.get("result"), dict) else {}
+                raw_res = res.get("result") if isinstance(res.get("result"), dict) else res
                 raw_bytes = int(
                     raw_res.get("bytes_read")
                     or raw_res.get("bytes_transferred")
+                    or raw_res.get("bytes")
                     or raw_res.get("vram_bytes")
                     or 0
                 )
@@ -7437,6 +7480,12 @@ class StudioKernel:
                                 "content": anchor_txt,
                             })
                     mount_list.extend(lane_bricks)
+                    # Engine Law #10 + Horizon Isolation: extract non-T0 lane bricks behind THIS lane's
+                    # view-filtered Slot-0 T0 anchor (never leak unfiltered global T0 into horizon-capped lanes!)
+                    if mount_list and mount_list[0].get("tier") == "T0":
+                        lane_primer = _format_brick_body(mount_list[0])
+                    else:
+                        lane_primer = self._stable_calibration_primer(view=lane_view)
                     helios_ids: list[str] = []
                     for mb in mount_list:
                         body = _format_brick_body(mb)
@@ -7445,7 +7494,7 @@ class StudioKernel:
                             brick_id=mb["id"],
                             body_text=body,
                             system_prompt=STUDIO_SYS_PROMPT,
-                            primer_text=None if mb.get("tier") == "T0" else stable_primer,
+                            primer_text=None if mb.get("tier") == "T0" else lane_primer,
                             model_id=model_id,
                         )
                         ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
