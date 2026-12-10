@@ -13,10 +13,12 @@ import { renderSlotRibbon } from "/viz_slot_ribbon.js";
 import { createW0RailController } from "/viz_w0_memory.js";
 import { updateSigkvTopbarPill } from "/viz_sigkv_console.js";
 import { renderPerfScatterPanel, formatScatterHoverHtml } from "/viz_perf_scatter.js";
+import { initVoiceAndWizard } from "/voice_wizard.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
 let w0RailCtrl = null;
+let voiceWizardCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -2071,6 +2073,7 @@ async function sendChatMessage() {
   const metaEl = turnEl.querySelector(".stream-meta");
   let startedContent = false;
   let contentAcc = "";
+  let lastThinkTokens = 0;
 
   try {
     await sdk.chat.send(
@@ -2103,11 +2106,13 @@ async function sendChatMessage() {
         },
         mount(d) {
           metaEl.textContent = `Mounted ${fmtTokens(d.total_tokens)}t (${d.total_pages}p) in ${Number(d.compose_ms || 0).toFixed(1)}ms`;
+          if (voiceWizardCtrl) voiceWizardCtrl.playEarcon("mount_ok");
         },
         think(d) {
           thinkDetails.classList.remove("hidden");
           thinkBody.textContent += d.delta || "";
-          thinkCount.textContent = String(d.tokens || 0);
+          lastThinkTokens = Number(d.tokens || 0);
+          thinkCount.textContent = String(lastThinkTokens);
           host.scrollTop = host.scrollHeight;
         },
         content(d) {
@@ -2134,6 +2139,7 @@ async function sendChatMessage() {
         },
         error(d) {
           contentEl.textContent = `Error: ${d.error}`;
+          if (voiceWizardCtrl) voiceWizardCtrl.playEarcon("error");
         },
         done(d) {
           if (d.inline_only) {
@@ -2147,6 +2153,9 @@ async function sendChatMessage() {
           } else if (contentAcc.trim()) {
             contentEl.classList.add("assistant-md");
             contentEl.innerHTML = renderChatMarkdown(contentAcc);
+            if (voiceWizardCtrl) {
+              voiceWizardCtrl.onAssistantDone({ content: contentAcc, thinkTokens: lastThinkTokens });
+            }
           }
           const r = d.turn?.receipt;
           if (r) {
@@ -2266,6 +2275,9 @@ function renderShell(st) {
   } else {
     bp.className = "pill pill-status offline";
     bp.textContent = `○ ${st.adapter?.adapter || "backend"} offline`;
+  }
+  if (voiceWizardCtrl) {
+    voiceWizardCtrl.renderOfflineBanner(st);
   }
 
   const rp = st.runtimeParams || {};
@@ -3017,6 +3029,38 @@ function buildCommandPaletteItems(rawQuery) {
       },
     },
     {
+      id: "act_open_setup_wizard",
+      icon: "⚙",
+      title: "Open Hardware Quick-Setup Wizard",
+      sub: "Probe local GPUs/ports, hot-swap Helios/llama.cpp/OpenAI adapter (≥64k floor)",
+      keywords: "hardware setup wizard backend adapter helios llama ollama model",
+      run: () => voiceWizardCtrl?.openSetupWizard(),
+    },
+    {
+      id: "act_describe_view",
+      icon: "🔊",
+      title: "Describe Current View (Alt+D)",
+      sub: "Blind-friendly canonical summary of theme, backend, mounted bricks & focus",
+      keywords: "describe view narrator blind screen reader alt+d voice",
+      run: () => voiceWizardCtrl?.describeCurrentView(),
+    },
+    {
+      id: "act_toggle_sr_passthrough",
+      icon: "♿",
+      title: "Toggle Screen-Reader Pass-Through (Alt+Shift+S)",
+      sub: "Mute browser TTS so Orca/NVDA/JAWS has exclusive speech priority",
+      keywords: "screen reader passthrough orca nvda jaws mute tts voice",
+      run: () => voiceWizardCtrl?.toggleSrPassThrough(),
+    },
+    {
+      id: "act_voice_ptt",
+      icon: "🎙",
+      title: "Push-to-Talk Voice Draft (Alt+V)",
+      sub: "Half-duplex voice draft into message composer (never auto-sends)",
+      keywords: "voice mic microphone push to talk ptt dictate",
+      run: () => voiceWizardCtrl?.startPTT(),
+    },
+    {
       id: "act_open_arena",
       icon: "⚡",
       title: "Open KV-OS Arena & Flight Recorder",
@@ -3259,15 +3303,37 @@ function renderCommandPalette() {
   });
 }
 
+function trapModalFocus(container, ev) {
+  if (!container || ev.key !== "Tab") return;
+  const focusable = Array.from(
+    container.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (ev.shiftKey && document.activeElement === first) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
 function syncModalInert() {
   const appRoot = $("#studio-app");
   if (!appRoot) return;
-  const anyOpen = ["#cmd-palette-overlay", "#a11y-drawer-overlay", "#studio-prompt-overlay"].some(
-    (sel) => {
-      const el = $(sel);
-      return Boolean(el && !el.classList.contains("hidden"));
-    },
-  );
+  const anyOpen = [
+    "#cmd-palette-overlay",
+    "#a11y-drawer-overlay",
+    "#studio-prompt-overlay",
+    "#setup-wizard-overlay",
+  ].some((sel) => {
+    const el = $(sel);
+    return Boolean(el && !el.classList.contains("hidden"));
+  });
   appRoot.inert = anyOpen;
 }
 
@@ -3553,6 +3619,15 @@ window.KVLinkStudioDirector = {
 
 async function boot() {
   wireEvents();
+  voiceWizardCtrl = initVoiceAndWizard({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
+    getState: () => sdk.getState(),
+    refreshShell: () => sdk.refreshState(),
+  });
   sdk.subscribe(renderShell);
   sdk.connectEvents();
   await sdk.refreshState();

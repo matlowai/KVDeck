@@ -1092,6 +1092,37 @@ export function createStudioSDK() {
         };
       },
     },
+
+    hardware: {
+      async probe({ probePorts = true } = {}) {
+        return apiFetch(`/api/studio/hardware/probe?ports=${probePorts ? "1" : "0"}`);
+      },
+      async reconfigureAdapter({ adapterType, baseUrl, defaultModel = null, maxTokens = 65536, apiKey = "" }) {
+        const res = await apiFetch("/api/studio/adapter/reconfigure", {
+          method: "POST",
+          body: {
+            adapter_type: adapterType,
+            base_url: baseUrl,
+            default_model: defaultModel,
+            max_tokens: Math.max(65536, Number(maxTokens || 65536)),
+            api_key: apiKey,
+          },
+        });
+        await refreshState().catch(() => {});
+        return res;
+      },
+      async installProposal({ tierId = null, repoId = null, filename = null, expectedSha256 = null } = {}) {
+        return apiFetch("/api/studio/hardware/install_proposal", {
+          method: "POST",
+          body: {
+            tier_id: tierId,
+            repo_id: repoId,
+            filename,
+            expected_sha256: expectedSha256,
+          },
+        });
+      },
+    },
   };
 
   if (typeof window !== "undefined") {

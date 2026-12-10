@@ -238,6 +238,15 @@
         <!-- Quiet WebMCP / Undo Breadcrumb Strip -->
         <div id="breadcrumb-bar" class="breadcrumb-bar hidden"></div>
 
+        <!-- Non-Blocking Hardware Quick-Setup Banner (shown when backend is offline) -->
+        <div id="offline-setup-banner" class="offline-setup-banner hidden" role="region" aria-label="Backend Quick-Setup notice">
+          <span class="offline-setup-text">Local inference backend is offline — connect Helios, llama.cpp, Ollama, or probe hardware.</span>
+          <div class="offline-setup-actions">
+            <button id="btn-open-setup-wizard" type="button" class="btn btn-xs btn-accent" data-target="studio.setup_wizard.open">Quick-Setup Wizard</button>
+            <button id="btn-dismiss-offline-banner" type="button" class="btn btn-xs" aria-label="Dismiss offline setup notice">Dismiss</button>
+          </div>
+        </div>
+
         <!-- Chat Messages -->
         <div id="chat-messages" class="chat-messages">
           <div class="welcome-card">
@@ -298,6 +307,24 @@
                 <option value="rust">rust</option>
                 <option value="v1">v1 (swe)</option>
               </select>
+              <button
+                id="btn-voice-ptt"
+                type="button"
+                class="btn btn-xs voice-ptt-btn"
+                data-target="studio.voice.ptt"
+                aria-pressed="false"
+                aria-label="Push-to-Talk voice draft (Alt+V)"
+                title="Push-to-Talk voice draft (Alt+V) — mic OFF by default, editable before Send"
+              >🎙</button>
+              <button
+                id="btn-voice-sr-mode"
+                type="button"
+                class="btn btn-xs"
+                data-target="studio.voice.sr_passthrough"
+                aria-pressed="true"
+                aria-label="Toggle Screen-Reader Pass-Through (Alt+Shift+S)"
+                title="Screen-Reader Pass-Through (Alt+Shift+S) — mutes browser speech so Orca/NVDA/JAWS has priority"
+              >SR Pass</button>
               <button id="btn-send-chat" type="button" class="btn btn-accent" data-target="studio.chat.send">Send ↵</button>
             </div>
           </div>
@@ -415,6 +442,50 @@
           <button id="btn-a11y-table-view" type="button" class="btn btn-sm btn-accent">Open Accessible KV / Graph Table View</button>
           <span class="a11y-hint">Switches Graph Explorer to its sortable Matrix table or opens KV Inspector catalog view.</span>
         </div>
+        <hr class="a11y-divider" />
+        <div class="a11y-row">
+          <h3 class="a11y-subhdr">🎙 Local Voice, Earcons &amp; Screen-Reader</h3>
+          <div class="voice-trust-box">
+            <strong>Strict Voice Trust Boundary:</strong> Microphone is OFF by default. Push-to-Talk writes editable draft text only (never auto-sends), and voice is NEVER authentication, confirmation, or privileged authority.
+          </div>
+        </div>
+        <div class="a11y-row">
+          <label for="voice-provider-select">Speech Provider &amp; Privacy Tier</label>
+          <select id="voice-provider-select" class="select-compact">
+            <option value="sr_passthrough">Tier 0 — Screen-Reader Pass-Through (100% Local ARIA)</option>
+            <option value="browser_webspeech">Tier 0 — Browser Speech API (OS/Browser Dependent)</option>
+            <option value="local_onnx_webgpu">Tier 1 — Local WebGPU ONNX (Moonshine + Kokoro, Opt-In)</option>
+          </select>
+          <div id="voice-provider-caps" class="voice-caps-box"></div>
+        </div>
+        <div class="a11y-row">
+          <label class="toggle-inline">
+            <input type="checkbox" id="voice-sr-passthrough-chk" checked />
+            <span>Screen-Reader Pass-Through (<code>Alt+Shift+S</code>)</span>
+          </label>
+          <label class="toggle-inline">
+            <input type="checkbox" id="voice-tts-enabled-chk" />
+            <span>Read assistant answers aloud (strips raw <code>&lt;think&gt;</code> traces)</span>
+          </label>
+          <label class="toggle-inline">
+            <input type="checkbox" id="voice-think-summary-chk" />
+            <span>Announce brief thinking token count before answer</span>
+          </label>
+          <label class="toggle-inline">
+            <input type="checkbox" id="voice-earcons-chk" checked />
+            <span>Web Audio earcon chimes (mic start/stop, mount, reply, error)</span>
+          </label>
+        </div>
+        <div class="a11y-row">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="btn-voice-describe-view" type="button" class="btn btn-xs btn-accent" data-target="studio.voice.describe_view">Describe Current View (Alt+D)</button>
+            <button id="btn-voice-test-earcon" type="button" class="btn btn-xs">Test Earcon</button>
+          </div>
+        </div>
+        <div class="a11y-row">
+          <span class="a11y-hint">Recent Semantic Announcements</span>
+          <div id="voice-packet-log" class="voice-packet-log" tabindex="0" role="region" aria-label="Recent semantic announcements"></div>
+        </div>
       </div>
       <div class="a11y-drawer-footer">
         <button id="btn-a11y-reset" type="button" class="btn btn-xs">Reset Defaults</button>
@@ -436,6 +507,52 @@
         <button id="studio-prompt-submit" type="submit" class="btn btn-sm btn-accent">Confirm</button>
       </div>
     </form>
+  </div>
+
+  <!-- Hardware Quick-Setup & Live Backend Hot-Swap Wizard -->
+  <div id="setup-wizard-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="setup-wizard-title">
+    <div class="setup-wizard-modal">
+      <div class="a11y-drawer-hdr">
+        <h2 id="setup-wizard-title">⚙ Hardware Quick-Setup &amp; Live Backend Wizard</h2>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button id="btn-wizard-reprobe" type="button" class="btn btn-xs">↻ Re-Probe</button>
+          <button id="btn-close-wizard" type="button" class="btn btn-xs" aria-label="Close Hardware Quick-Setup Wizard">✕</button>
+        </div>
+      </div>
+      <div class="setup-wizard-body">
+        <div id="setup-wizard-probe-body" class="wizard-probe-body"></div>
+        <form id="setup-wizard-form" class="wizard-form" novalidate>
+          <div class="wizard-section-hdr">Live Adapter Hot-Swap (Zero Restart · Hard ≥ 65,536 Token Floor)</div>
+          <div class="wizard-form-grid">
+            <div class="a11y-row">
+              <label for="wizard-adapter-select">Backend Adapter</label>
+              <select id="wizard-adapter-select" class="select-compact">
+                <option value="helios">Helios / Flare SM120 (Native KVBricks)</option>
+                <option value="llama_cpp">KVLink llama.cpp (Modular KV Server)</option>
+                <option value="openai">OpenAI-Compatible (Ollama / LM Studio / llama-server)</option>
+              </select>
+            </div>
+            <div class="a11y-row">
+              <label for="wizard-url-input">Backend Base URL</label>
+              <input id="wizard-url-input" class="input-compact" type="url" placeholder="http://127.0.0.1:8010" required />
+            </div>
+            <div class="a11y-row">
+              <label for="wizard-model-input">Default Model ID (Optional)</label>
+              <input id="wizard-model-input" class="input-compact" type="text" placeholder="Qwen4-35B-A3B" />
+            </div>
+            <div class="a11y-row">
+              <label for="wizard-maxtokens-input">Thinking Output Floor (≥ 65,536)</label>
+              <input id="wizard-maxtokens-input" class="input-compact" type="number" min="65536" step="1024" value="65536" />
+            </div>
+          </div>
+          <div id="wizard-status-msg" class="a11y-hint" role="status" aria-live="polite"></div>
+          <div class="studio-prompt-actions">
+            <button id="btn-wizard-cancel" type="button" class="btn btn-sm">Close</button>
+            <button id="btn-wizard-connect" type="submit" class="btn btn-sm btn-accent">Connect &amp; Hot-Swap Adapter</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="/shell.js"></script>

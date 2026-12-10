@@ -45,6 +45,7 @@ from kvlink.studio.adapters import (
     VALID_SIGKV_EXCISE_MODES,
     HeliosAdapter,
     KVBackendAdapter,
+    OpenAIFallbackAdapter,
     enforce_thinking_max_tokens,
     validate_dpo_scale,
     validate_loop_breaker_mode,
@@ -60,6 +61,12 @@ from kvlink.studio.guardrails import (
     GuardrailsEngine,
     canonical_args_sha256,
 )
+from kvlink.studio.hardware import (
+    build_hf_install_proposal,
+    probe_hardware as _probe_hardware_system,
+    validate_backend_url,
+)
+from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.mem_search import StudioMemSearchIndex
 from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines, load_exp_f3_gate_summary
 from kvlink.studio.primers import (
@@ -9326,3 +9333,136 @@ class StudioKernel:
             state["guardrailsSummary"] = self.guardrails.get_summary()
             state["recentAudit"] = self.guardrails.recent_audit(limit=25)
         return state
+
+    # ------------------------------------------------------------------
+    # Wave 2: Hardware Probe, Live Adapter Hot-Swap & Verified Proposals
+    # ------------------------------------------------------------------
+
+    def probe_hardware(self, *, probe_ports: bool = True, timeout_s: float = 0.35) -> dict[str, Any]:
+        """Return CPU-only hardware telemetry, loopback port discovery, and Apache-2.0 tier catalog."""
+        res = _probe_hardware_system(probe_ports=probe_ports, timeout_s=timeout_s)
+        res["current_adapter"] = {
+            "name": getattr(self.adapter, "name", "unknown"),
+            "base_url": getattr(self.adapter, "base_url", None),
+            "default_model": getattr(self.adapter, "default_model", None),
+            "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
+            "configured_max_tokens": enforce_thinking_max_tokens(
+                getattr(self, "default_max_tokens", MIN_THINKING_MAX_TOKENS)
+            ),
+        }
+        return res
+
+    def build_install_proposal(
+        self,
+        *,
+        tier_id: Optional[str] = None,
+        repo_id: Optional[str] = None,
+        filename: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Return a strictly human-press-only Hugging Face install proposal (`SNAP-R301`, never auto-downloads)."""
+        return build_hf_install_proposal(
+            tier_id=tier_id,
+            repo_id=repo_id,
+            filename=filename,
+            expected_sha256=expected_sha256,
+        )
+
+    def reconfigure_adapter(
+        self,
+        *,
+        adapter_type: str,
+        base_url: str,
+        default_model: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        api_key: Optional[str] = None,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Live hot-swap Studio's Layer-0 KVBackendAdapter without restarting Studio.
+
+        Enforces Dylan's hard `>= 65,536` (`64k`) output token floor on thinking/reasoning
+        models and resets stale engine brick-ID caches so the next sync cleanly binds
+        to the newly selected backend.
+        """
+        if actor != "human":
+            raise PermissionError("Adapter reconfiguration requires human principal")
+
+        norm_type = str(adapter_type or "").strip().lower()
+        clean_url = validate_backend_url(base_url)
+        eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
+        clamped_from_floor = max_tokens is not None and int(max_tokens) < MIN_THINKING_MAX_TOKENS
+
+        with self._lock:
+            dpo_scale = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
+            loop_prof = str(self.runtime_params.get("loop_detector_profile", DEFAULT_LOOP_DETECTOR_PROFILE))
+            loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+            prev_adapter = getattr(self.adapter, "name", "unknown")
+            prev_url = getattr(self.adapter, "base_url", "")
+
+            if norm_type == "helios":
+                new_adapter: KVBackendAdapter = HeliosAdapter(
+                    base_url=clean_url,
+                    dpo_scale=dpo_scale,
+                    loop_breaker_mode=loop_mode,
+                )
+            elif norm_type in ("llama_cpp", "llama.cpp", "llamacpp"):
+                new_adapter = LlamaCppAdapter(
+                    base_url=clean_url,
+                    default_model=str(default_model or "kvlink-ecs").strip() or "kvlink-ecs",
+                    dpo_scale=dpo_scale,
+                    loop_detector_profile=loop_prof,
+                    loop_breaker_mode=loop_mode,
+                )
+            elif norm_type in ("openai", "openai_fallback", "ollama", "lmstudio"):
+                new_adapter = OpenAIFallbackAdapter(
+                    base_url=clean_url,
+                    api_key=str(api_key or ""),
+                    default_model=str(default_model or "qwen4-thinking").strip() or "qwen4-thinking",
+                    dpo_scale=dpo_scale,
+                    loop_breaker_mode=loop_mode,
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported adapter_type {adapter_type!r} (expected 'helios', 'llama_cpp', or 'openai')"
+                )
+
+            if hasattr(new_adapter, "set_loop_detector_profile"):
+                try:
+                    new_adapter.set_loop_detector_profile(loop_prof)
+                except Exception:
+                    pass
+
+            self.adapter = new_adapter
+            self.default_max_tokens = eff_max_tokens
+            self._active_helios_ids.clear()
+            self._active_brick_keys.clear()
+            self.bus_revision += 1
+
+        health = self.adapter.health()
+        self.guardrails.record_audit(
+            event="adapter.reconfigure",
+            actor=actor,
+            target=clean_url,
+            decision="ALLOW",
+            reason=f"{prev_adapter}({prev_url}) -> {self.adapter.name}({clean_url}) max_tokens={eff_max_tokens}",
+        )
+        self.emit(
+            "state_sync",
+            {
+                "reason": "adapter_reconfigured",
+                "adapter": self.adapter.name,
+                "base_url": clean_url,
+                "live": bool(health.get("live")),
+                "max_tokens": eff_max_tokens,
+            },
+        )
+        return {
+            "ok": True,
+            "adapter": self.adapter.name,
+            "base_url": clean_url,
+            "default_model": getattr(self.adapter, "default_model", default_model),
+            "max_tokens": eff_max_tokens,
+            "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
+            "clamped_to_64k_floor": clamped_from_floor,
+            "health": health,
+        }

@@ -33,6 +33,8 @@ SHELL_CSP = (
     "style-src 'self' 'unsafe-inline'; "
     "connect-src 'self'; "
     "img-src 'self' data: blob:; "
+    "media-src 'self' blob: data:; "
+    "worker-src 'self' blob:; "
     "frame-src 'self' blob:;"
 )
 
@@ -359,6 +361,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/perf":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_perf_snapshot(view=view))
+            return
+
+        if path == "/api/studio/hardware/probe":
+            probe_ports = (qs.get("ports", ["1"])[0] or "1").lower() not in ("0", "false", "no")
+            try:
+                self.send_json(200, self.kernel.probe_hardware(probe_ports=probe_ports))
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/skins":
@@ -1104,6 +1114,42 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/perf/clear":
             self.send_json(200, self.kernel.clear_perf())
+            return
+
+        if path == "/api/studio/adapter/reconfigure":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.reconfigure_adapter(
+                    adapter_type=str(body.get("adapter_type") or body.get("adapter") or ""),
+                    base_url=str(body.get("base_url") or ""),
+                    default_model=body.get("default_model"),
+                    max_tokens=body.get("max_tokens"),
+                    api_key=body.get("api_key"),
+                    actor=view.principal,
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ADAPTER_CONFIG"})
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            return
+
+        if path == "/api/studio/hardware/install_proposal":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.build_install_proposal(
+                    tier_id=body.get("tier_id"),
+                    repo_id=body.get("repo_id"),
+                    filename=body.get("filename"),
+                    expected_sha256=body.get("expected_sha256"),
+                )
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_INSTALL_PROPOSAL"})
             return
 
         if path == "/api/studio/skin":
