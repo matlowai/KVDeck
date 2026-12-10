@@ -1890,8 +1890,12 @@ class HeliosAdapter:
         # Wave U6.3: prefer atomic pinned ephemeral inline view (`kvlink_brick_ids`) over unpinned
         # `/v1/kv/mount` synthetic checkpoints (`kvlink_checkpoint_id`) to eliminate page leaks & races.
         if brick_ids:
-            payload["kvlink_brick_ids"] = [str(bid) for bid in brick_ids]
-            payload["kvlink_compose_mode"] = str(compose_mode or "naive_last")
+            ids_str = [str(bid) for bid in brick_ids]
+            # #376 Bug #2 fix: <=2 bricks ([b0] or [b0, f1]) use naive_last so primer-conditioned f1
+            # is never over-damped by 0.65 * GDN(b0); >=3 bricks default to decay_blend unless overridden.
+            eff_compose = str(compose_mode) if compose_mode else ("naive_last" if len(ids_str) <= 2 else "decay_blend")
+            payload["kvlink_brick_ids"] = ids_str
+            payload["kvlink_compose_mode"] = eff_compose
             payload["kvlink_tail_only"] = bool(tail_only)
         elif checkpoint_id:
             payload["kvlink_checkpoint_id"] = checkpoint_id

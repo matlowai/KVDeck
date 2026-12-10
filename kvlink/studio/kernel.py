@@ -4652,6 +4652,8 @@ class StudioKernel:
                     or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
                     for b in gpu_bricks
                 )
+                # Unstripped primer-conditioned [b0, f1] stays naive_last (#376 Bug #2);
+                # RAM/NVMe-reloaded STRIPPED bricks need decay_blend so stripped GDN state recovers from b0.
                 eff_compose_mode = "decay_blend" if has_stripped else "naive_last"
                 if skip_mount:
                     tot_toks = sum(int(m["tokens"]) for m in meta_list)

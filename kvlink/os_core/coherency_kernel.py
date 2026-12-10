@@ -22,6 +22,7 @@ Implements the 6-lens Mythos 5.2 reconciled control plane in clean, zero-depende
 
 from __future__ import annotations
 
+import ast
 import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -219,8 +220,14 @@ class KernelChannel2Board:
         *,
         scope_symbols: set[str] | None = None,
         p_loop_by_agent: dict[str, float] | None = None,
+        flag_only: bool = True,
     ) -> str:
-        """Canonical sorted renderer with ZERO timestamps/IDs so identical views share 1 VRAM brick."""
+        """Canonical sorted renderer with ZERO timestamps/IDs so identical views share 1 VRAM brick.
+
+        Wave 1-B Lock (`kill_proposed_draft_shapes: True`): `flag_only=True` defaults to
+        kernel-derived status lines (4/4 = 100%, -39% vs isolate, -22% vs draft_true) and
+        never leaks unverified DRAFT shapes into peer contexts.
+        """
         entries = self.active_entries(now_clock, p_loop_by_agent)
         lines: list[str] = []
         for e in entries:
@@ -229,7 +236,7 @@ class KernelChannel2Board:
                 for s in scope_symbols
             ):
                 continue
-            if e["locked_stub"]:
+            if not flag_only and e["locked_stub"]:
                 lines.append(
                     f"[contract {e['locked_stub']} · owner {e['owner']} · lands on green tests]"
                 )
@@ -643,10 +650,14 @@ class KVOSv3CoherencyKernel:
 
         reader.p0_rewinds_this_turn += 1
         primary_path = touched_mounted[0]
+        changed_syms = list((diffs.get(primary_path, {}).get("symbol_changes") or {}).keys())
+        new_sig = extract_changed_ast_signature(self.sources.get(primary_path, ""), changed_syms)
         notice = format_declarative_tool_notice(
             path=primary_path,
             rev=commit_receipt["epoch"],
             committer=commit_receipt["committer"],
+            new_signature=new_sig,
+            blind_mode=False if new_sig else True,
             preserved_work_note="Your orthogonal work stands.",
         )
 
@@ -657,6 +668,7 @@ class KVOSv3CoherencyKernel:
                 "action": "P0_SAVEPOINT_REWIND",
                 "rewind_to_tok": max(clean_savepoints),
                 "notice": notice,
+                "notice_mode": "A3_new_notice_sig" if new_sig else "A3_declarative",
                 "hit_symbols": read_hit_syms,
             }
 
@@ -665,6 +677,7 @@ class KVOSv3CoherencyKernel:
                 "action": "P0_FULL_REWIND_EXCISE",
                 "rewind_to_tok": 0,
                 "notice": notice,
+                "notice_mode": "A3_new_notice_sig" if new_sig else "A3_declarative",
                 "hit_symbols": read_hit_syms,
             }
 
@@ -673,5 +686,71 @@ class KVOSv3CoherencyKernel:
             "action": "P0_SBAR_SAFEPOINT",
             "rewind_to_tok": None,
             "notice": notice,
+            "notice_mode": "A3_new_notice_sig" if new_sig else "A3_declarative",
             "hit_symbols": read_hit_syms,
         }
+
+
+def extract_changed_ast_signature(source: str, changed_symbols: list[str] | None = None) -> str | None:
+    """Extract compact verbatim AST signature for the first changed Python function/method (Wave 1-A A3)."""
+    if not source:
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    wanted = {str(s).split(".")[-1] for s in (changed_symbols or []) if str(s).strip()}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not wanted or node.name in wanted:
+                args = ast.unparse(node.args)
+                ret = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
+                prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
+                return f"{prefix}{node.name}({args}){ret}"
+    return None
+
+
+def route_hotswap_regime(
+    *,
+    read_flag: bool,
+    gen_tokens: int,
+    behavioral_digest_changed: bool = True,
+    context_tokens: int = 49152,
+    thinking_open: bool = True,
+    shallow_gen_threshold: int = 1500,
+    deep_context_threshold: int = 65536,
+) -> dict[str, Any]:
+    """Locked 3-Regime Production Matrix validated across Wave 1-A + 1-B + 1-D (114 live 64k runs).
+
+    1. `thinking_open == False` -> `DEFER_STERILE_COCKPIT` (Law #16 fail-closed).
+    2. `read_flag == False` or `behavioral_digest_changed == False` -> `SILENT_SWAP` (0 inject tok, 8/8 = 100%).
+    3. `read_flag == True` + shallow (`gen_tokens < 1500` & `context_tokens < 65536`) -> `CANCEL_RESTART` on 1x CoW v2 brick.
+    4. `read_flag == True` + deep (`gen_tokens >= 1500` or `context_tokens >= 65536`) -> `A3_new_notice_sig` (6/6 = 100%, 0 chimeras).
+    """
+    if not thinking_open:
+        return {
+            "regime": "DEFER_STERILE_COCKPIT",
+            "excise_think_mode": None,
+            "inject_notice": False,
+            "reason": "Sterile Cockpit active (thinking_open=False); defer until turn boundary.",
+        }
+    if not behavioral_digest_changed or not read_flag:
+        return {
+            "regime": "SILENT_SWAP",
+            "excise_think_mode": "none",
+            "inject_notice": False,
+            "reason": "Unread slot or cosmetic change (KV-TLB bit=0); silent CoW swap preserves 100% orthogonal work with 0 inject tokens.",
+        }
+    if int(gen_tokens) < int(shallow_gen_threshold) and int(context_tokens) < int(deep_context_threshold):
+        return {
+            "regime": "CANCEL_RESTART",
+            "excise_think_mode": "rewind_to_prompt",
+            "inject_notice": False,
+            "reason": "Read slot + shallow direct work (<1500t, <64k ctx); fast 1x CoW v2 cancel-and-restart avoids sunk-cost bleed.",
+        }
+    return {
+        "regime": "A3_new_notice_sig",
+        "excise_think_mode": "none",
+        "inject_notice": True,
+        "reason": "Read slot + deep reasoning/long-context; inject declarative A3 notice with exact AST new_signature= (never <kv_update>).",
+    }

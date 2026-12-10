@@ -32,7 +32,10 @@ from kvlink.os_core.behavioral_digest import (
     classify_file_change,
     compute_file_digest,
 )
-from kvlink.os_core.coherency_kernel import format_declarative_tool_notice
+from kvlink.os_core.coherency_kernel import (
+    extract_changed_ast_signature,
+    format_declarative_tool_notice,
+)
 
 _SCAN_SKIP_DIRS = frozenset({
     ".git",
@@ -354,12 +357,20 @@ class CodingToolbox:
 
             classification = "CREATED" if old_st is None else "BODY_UNKNOWN"
             should_silent = False
+            changed_syms: list[str] = []
             if old_st is None:
                 created.append(rel_posix)
             elif prev_digest is not None:
                 delta = classify_file_change(prev_digest, new_digest)
                 classification = str(delta["classification"])
                 should_silent = bool(delta["should_silent_swap"])
+                changed_syms = list((delta.get("symbol_changes") or {}).keys())
+
+            ast_sig = (
+                extract_changed_ast_signature(text, changed_syms)
+                if rel_posix.endswith(".py") and not should_silent
+                else None
+            )
 
             # Refresh Studio graph & any already-mounted brick (without inflating slices or mounting unread files)
             try:
@@ -380,12 +391,13 @@ class CodingToolbox:
                 "hash": new_hash,
                 "classification": classification,
                 "silent_swap": should_silent,
+                "new_signature": ast_sig,
                 "was_read": rel_posix in self.last_read_hashes,
             })
             if rel_posix not in self.bash_refreshed_files:
                 self.bash_refreshed_files.append(rel_posix)
 
-            # Emit calm Law #15 declarative SBAR notice when an already-read file changes non-cosmetically
+            # Emit calm Wave 1-A A3_new_notice_sig declarative notice when an already-read file changes non-cosmetically
             if rel_posix in self.last_read_hashes and not should_silent:
                 self.last_read_hashes[rel_posix] = new_hash
                 notices.append(
@@ -393,8 +405,9 @@ class CodingToolbox:
                         path=rel_posix,
                         rev=new_rev,
                         committer="run_command",
-                        new_signature=f"classification={classification} hash={new_hash}",
-                        preserved_work_note="Re-read changed spans before editing this file.",
+                        new_signature=ast_sig or f"classification={classification} hash={new_hash}",
+                        blind_mode=False,
+                        preserved_work_note="Your orthogonal work stands. Re-read changed spans if needed.",
                     )
                 )
 
@@ -627,6 +640,12 @@ class CodingToolbox:
         )
         new_digest = compute_file_digest(rel_posix, updated)
         delta = classify_file_change(prev_digest, new_digest)
+        changed_syms = list((delta.get("symbol_changes") or {}).keys())
+        ast_sig = (
+            extract_changed_ast_signature(updated, changed_syms)
+            if rel_posix.endswith(".py") and not delta.get("should_silent_swap")
+            else None
+        )
         self.file_digests[rel_posix] = new_digest
         self.last_read_hashes[rel_posix] = _sha256_text(updated)
         self.mutated_paths_since_last_test.add(rel_posix)
@@ -646,6 +665,18 @@ class CodingToolbox:
             f"Edited {rel_posix} (rev {res.get('revision')}, "
             f"class={delta['classification']}, silent={delta['should_silent_swap']})"
         )
+        a3_notice = (
+            format_declarative_tool_notice(
+                path=rel_posix,
+                rev=int(res.get("revision") or 1),
+                committer="edit_file",
+                new_signature=ast_sig,
+                blind_mode=False,
+                preserved_work_note="Your orthogonal work stands.",
+            )
+            if ast_sig
+            else None
+        )
         return {
             "ok": True,
             "tool": "edit_file",
@@ -653,6 +684,8 @@ class CodingToolbox:
             "revision": res.get("revision"),
             "classification": delta["classification"],
             "should_silent_swap": bool(delta["should_silent_swap"]),
+            "new_signature": ast_sig,
+            "a3_notice": a3_notice,
             "diff": diff_txt,
             "raw_text": f"{summary}\n```diff\n{diff_txt}\n```",
             "summary": summary,

@@ -574,8 +574,10 @@ class LlamaCppAdapter:
         }
         # Wave U6.3: prefer atomic inline modular brick list (`kvlink_brick_ids`) when supplied
         if brick_ids:
-            payload["kvlink_brick_ids"] = [self._resolve_bid(str(bid)) for bid in brick_ids]
-            payload["kvlink_compose_mode"] = str(compose_mode or "decay_blend")
+            resolved_ids = [self._resolve_bid(str(bid)) for bid in brick_ids]
+            eff_compose = str(compose_mode) if compose_mode else ("naive_last" if len(resolved_ids) <= 2 else "decay_blend")
+            payload["kvlink_brick_ids"] = resolved_ids
+            payload["kvlink_compose_mode"] = eff_compose
             payload["kvlink_tail_only"] = bool(tail_only)
         elif checkpoint_id:
             payload["kvlink_checkpoint_id"] = checkpoint_id

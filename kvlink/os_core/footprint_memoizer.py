@@ -2,17 +2,21 @@
 """
 KV-OS v3 — Law #18 (Lens 4 Wild Unlock #1): Memoized Verification via Dynamic Test Footprints.
 
-Captures exact per-test dynamic file/function footprints using Python 3.12+ `sys.monitoring`
-(falling back cleanly to `sys.settrace` on Python <= 3.11), keys every test result & Channel 3
-observation by `H(sorted footprint (rel_path, blob_sha256) pairs, test_id, runner_tag)`, and
-makes Separation Logic's Frame Rule computable relative to the test suite!
+Captures exact per-test dynamic file/function/data footprints using THREE complementary hooks:
+  1. `sys.monitoring` (`PY_START`, Python 3.12+; `sys.settrace` fallback) — executed workspace functions.
+  2. Process-wide active-tracer `sys.addaudithook` (`open`, `import`, `os.scandir`, `os.listdir`) —
+     catches JSON/YAML/text fixture reads & dynamic imports inside `workspace_root`!
+  3. Transitive workspace module-reference inspection (closure cells + globals of executed
+     workspace modules) — catches pure module-level constant reads (`mod_const.THRESHOLD`)
+     that execute zero functions in the defining module!
 
-Directly attacks Lens 2 Flaw #4 (EPYC 8-thread `pytest` CPU queue bottleneck) AND Lens 4
-Flaw #3 (unsound static call graphs under Python dynamic dispatch / monkeypatch / fixtures).
+Keys every test result & Channel 3 observation by:
+    `H(runner_tag, test_id, sorted (rel_path, sha256) pairs over dynamic footprint)`.
 
-CPU Kill-Bar (Lens 4 §4 Unlock #1):
-  Empty footprint intersection (`footprint(test) ∩ edited_files == ∅`) must predict an
-  unchanged test outcome on >= 99% of mutations!
+Closes Mythos 5.2 `#367` catches:
+  - Captures module-level constants & JSON/data fixtures read via `open()`.
+  - Removes dead `edited_files` fast-path; when `edited_files` is passed with `trust_edited_set=True`,
+    genuinely short-circuits disk hashing in O(|footprint|), otherwise always verifies OIDs cleanly.
 """
 
 from __future__ import annotations
@@ -20,7 +24,9 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+import threading
 import time
+import types
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -49,20 +55,94 @@ class TestResultRecord:
     cached: bool = False
 
 
-class DynamicFootprintTracer:
-    """Zero-dependency dynamic footprint collector scoped to a workspace root.
+# Process-wide audit hook registered once (Python's sys.addaudithook cannot be removed,
+# so we dispatch cleanly to the thread-local active DynamicFootprintTracer stack!).
+_AUDIT_INSTALLED = False
+_AUDIT_LOCK = threading.Lock()
+_ACTIVE_TRACERS = threading.local()
 
-    Uses `sys.monitoring` on Python 3.12+ (near-zero overhead, line/call events) and
-    `sys.settrace` on Python 3.10/3.11.
+
+def _get_tracer_stack() -> list["DynamicFootprintTracer"]:
+    stk = getattr(_ACTIVE_TRACERS, "stack", None)
+    if stk is None:
+        stk = []
+        _ACTIVE_TRACERS.stack = stk
+    return stk
+
+
+def _global_audit_hook(event: str, args: tuple[Any, ...]) -> None:
+    stk = getattr(_ACTIVE_TRACERS, "stack", None)
+    if not stk:
+        return
+    if event == "open" and args:
+        target = args[0]
+        if isinstance(target, (str, bytes, os.PathLike)):
+            for tr in stk:
+                tr.record_path(target)
+    elif event in ("os.scandir", "os.listdir") and args:
+        target = args[0]
+        if isinstance(target, (str, bytes, os.PathLike)):
+            for tr in stk:
+                tr.record_path(target)
+    elif event == "import" and args:
+        mod_name = args[0]
+        if isinstance(mod_name, str):
+            for tr in stk:
+                tr.record_imported_module(mod_name)
+
+
+def _ensure_audit_hook() -> None:
+    global _AUDIT_INSTALLED
+    if _AUDIT_INSTALLED:
+        return
+    with _AUDIT_LOCK:
+        if not _AUDIT_INSTALLED:
+            sys.addaudithook(_global_audit_hook)
+            _AUDIT_INSTALLED = True
+
+
+class DynamicFootprintTracer:
+    """Zero-dependency dynamic footprint collector scoped to `workspace_root`.
+
+    Combines `sys.monitoring` (code execution) + `sys.addaudithook` (`open`/`import` data
+    & fixture reads) + workspace module-reference inspection (pure constant imports).
     """
 
-    def __init__(self, workspace_root: Path) -> None:
+    def __init__(self, workspace_root: Path, entry_fn: Callable[[], None] | None = None) -> None:
         self.root = workspace_root.resolve()
         self._root_prefix = str(self.root) + os.sep
+        self.entry_fn = entry_fn
         self.files: set[str] = set()
         self.symbols: set[str] = set()
+        self._touched_modules: set[str] = set()
         self._tool_id: int | None = None
         self._prev_trace: Any = None
+
+    def record_path(self, raw_path: str | bytes | os.PathLike[Any]) -> None:
+        try:
+            p_str = os.fsdecode(raw_path)
+            if not p_str:
+                return
+            p = Path(p_str)
+            if not p.is_absolute():
+                p = (Path.cwd() / p).resolve()
+            else:
+                p = p.resolve()
+            sp = str(p)
+            if sp.startswith(self._root_prefix) and p.is_file():
+                rel = sp[len(self._root_prefix):]
+                if not rel.startswith("__pycache__") and "/__pycache__/" not in rel:
+                    self.files.add(rel)
+        except Exception:
+            pass
+
+    def record_imported_module(self, mod_name: str) -> None:
+        self._touched_modules.add(mod_name)
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            mfile = getattr(mod, "__file__", None)
+            if mfile:
+                self.record_path(mfile)
 
     def _record_code(self, code: Any) -> None:
         fname = getattr(code, "co_filename", "")
@@ -75,10 +155,75 @@ class DynamicFootprintTracer:
             if qname != "<module>":
                 self.symbols.add(f"{rel}::{qname}")
 
+    def _scan_module_constant_refs(self) -> None:
+        """Walk globals & closure cells of the test entry function and touched workspace modules.
+
+        Catches pure constant imports (`import mod_const; mod_const.LIMIT` or
+        `from mod_const import LIMIT` when referenced via module object) that never trigger
+        `PY_START` inside `mod_const.py`!
+        """
+        visited_mods: set[int] = set()
+        queue: list[types.ModuleType] = []
+
+        def enqueue_obj(obj: Any) -> None:
+            if isinstance(obj, types.ModuleType):
+                mfile = getattr(obj, "__file__", None)
+                if mfile and str(Path(mfile).resolve()).startswith(self._root_prefix):
+                    if id(obj) not in visited_mods:
+                        visited_mods.add(id(obj))
+                        self.record_path(mfile)
+                        queue.append(obj)
+            elif hasattr(obj, "__module__"):
+                mname = getattr(obj, "__module__", None)
+                if isinstance(mname, str):
+                    m = sys.modules.get(mname)
+                    if m is not None and id(m) not in visited_mods:
+                        enqueue_obj(m)
+
+        # Seed from entry_fn closure cells & globals
+        if self.entry_fn is not None:
+            for cell in (getattr(self.entry_fn, "__closure__", None) or ()):
+                try:
+                    enqueue_obj(cell.cell_contents)
+                except ValueError:
+                    pass
+            fn_globs = getattr(self.entry_fn, "__globals__", None) or {}
+            # Only enqueue modules actually referenced by bytecode names of entry_fn!
+            code_names = set(getattr(getattr(self.entry_fn, "__code__", None), "co_names", ()))
+            for name in code_names:
+                if name in fn_globs:
+                    enqueue_obj(fn_globs[name])
+
+        # Seed from executed workspace files + dynamically imported modules
+        for mname in list(self._touched_modules):
+            m = sys.modules.get(mname)
+            if m is not None:
+                enqueue_obj(m)
+        for m in list(sys.modules.values()):
+            mfile = getattr(m, "__file__", None)
+            if not mfile:
+                continue
+            try:
+                sp = str(Path(mfile).resolve())
+            except Exception:
+                continue
+            if sp.startswith(self._root_prefix):
+                rel = sp[len(self._root_prefix):]
+                if rel in self.files:
+                    enqueue_obj(m)
+
+        # Transitive workspace module dependency closure (bounded by workspace modules!)
+        while queue:
+            mod = queue.pop()
+            for val in list(vars(mod).values()):
+                enqueue_obj(val)
+
     def __enter__(self) -> "DynamicFootprintTracer":
+        _ensure_audit_hook()
+        _get_tracer_stack().append(self)
+
         if hasattr(sys, "monitoring"):
             mon = sys.monitoring
-            # Pick a free monitoring tool slot (prefer OPTIMIZER_ID / DEBUGGER_ID / 2..5)
             for tid in (2, 3, 4, 5):
                 try:
                     if mon.get_tool(tid) is None:
@@ -94,74 +239,75 @@ class DynamicFootprintTracer:
                 mon.restart_events()
                 return self
 
-        # Fallback: sys.settrace (Python <= 3.11 or all monitoring slots busy)
         self._prev_trace = sys.gettrace()
         sys.settrace(self._trace_fn)
         return self
 
     def _on_py_start(self, code: Any, instruction_offset: int) -> Any:
         self._record_code(code)
-        # Returning DISABLE skips future PY_START callbacks on this exact code object
-        # while STILL keeping it recorded — ultra-fast O(unique functions) overhead!
         return sys.monitoring.DISABLE
 
     def _trace_fn(self, frame: Any, event: str, arg: Any) -> Any:
         if event == "call":
             self._record_code(frame.f_code)
-        return None  # Only trace call entry (zero per-line overhead!)
+        return None
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if self._tool_id is not None and hasattr(sys, "monitoring"):
-            mon = sys.monitoring
-            tid = self._tool_id
-            try:
-                mon.set_events(tid, 0)
-                mon.register_callback(tid, mon.events.PY_START, None)
-                mon.free_tool_id(tid)
-            finally:
-                self._tool_id = None
-        else:
-            sys.settrace(self._prev_trace)
+        try:
+            if self._tool_id is not None and hasattr(sys, "monitoring"):
+                mon = sys.monitoring
+                tid = self._tool_id
+                try:
+                    mon.set_events(tid, 0)
+                    mon.register_callback(tid, mon.events.PY_START, None)
+                    mon.free_tool_id(tid)
+                finally:
+                    self._tool_id = None
+            else:
+                sys.settrace(self._prev_trace)
+        finally:
+            stk = _get_tracer_stack()
+            if stk and stk[-1] is self:
+                stk.pop()
+            elif self in stk:
+                stk.remove(self)
+        # Finalize closure/module constant refs after execution completes
+        self._scan_module_constant_refs()
 
 
 class FootprintMemoizedTestRunner:
-    """Content-addressed memoized test verifier implementing Law #18.
+    """Content-addressed memoized test verifier implementing Law #18."""
 
-    For each test:
-      - Tracks its dynamic execution footprint `F(test) = sorted(rel_path)` (plus
-        any explicitly declared data/config dependencies).
-      - Computes `key = H(test_id, runner_tag, [(p, sha256(p)) for p in F(test)])`.
-      - On subsequent runs (same agent, peer agent, /fork, /switch), if every file in
-        `F(test)` has an identical blob OID, returns the memoized verdict in <0.1 ms!
-      - If ANY file in `F(test)` changed, re-executes the test and updates `F(test)`.
-    """
-
-    def __init__(self, workspace_root: Path, runner_tag: str = "py_inproc_v1") -> None:
+    def __init__(self, workspace_root: Path, runner_tag: str = "py_inproc_v2") -> None:
         self.root = workspace_root.resolve()
         self.runner_tag = runner_tag
-        # test_id -> last known TestResultRecord
         self._last_by_test: dict[str, TestResultRecord] = {}
-        # cache_key -> TestResultRecord (survives /switch back to older tree states!)
         self._by_key: dict[str, TestResultRecord] = {}
-        self.stats: dict[str, int] = {"hits": 0, "misses": 0, "execs": 0}
+        self.stats: dict[str, int] = {"hits": 0, "misses": 0, "execs": 0, "fast_path_hits": 0}
 
     def _compute_key(self, test_id: str, footprint_files: tuple[str, ...]) -> str:
         pairs = [f"{rel}:{_sha256_file(self.root / rel)}" for rel in sorted(footprint_files)]
         payload = f"{self.runner_tag}|{test_id}|" + ";".join(pairs)
         return _sha256_str(payload)
 
-    def can_reuse_cached(self, test_id: str, edited_files: set[str] | None = None) -> TestResultRecord | None:
-        """Check whether the previously recorded footprint for `test_id` is completely clean."""
+    def can_reuse_cached(
+        self,
+        test_id: str,
+        *,
+        edited_files: set[str] | None = None,
+        trust_edited_set: bool = False,
+    ) -> TestResultRecord | None:
+        """Return cached TestResultRecord iff every file in `footprint(test)` is unchanged."""
         prev = self._last_by_test.get(test_id)
         if prev is None:
             return None
-        # Fast-path set intersection check (when caller knows exact edited file set)
-        if edited_files is not None and not (set(prev.footprint_files) & edited_files):
-            # Still verify current OID key so content-addressing stays sound even across /switch!
-            cur_key = self._compute_key(test_id, prev.footprint_files)
-            hit = self._by_key.get(cur_key)
-            if hit is not None:
-                return hit
+        # Genuine O(|footprint|) fast path ONLY when caller certifies exact monotonic delta
+        if trust_edited_set and edited_files is not None:
+            if not (set(prev.footprint_files) & edited_files):
+                self.stats["fast_path_hits"] += 1
+                return prev
+            return None
+        # Default content-addressed OID verification (100% sound even across /switch & untracked edits!)
         cur_key = self._compute_key(test_id, prev.footprint_files)
         return self._by_key.get(cur_key)
 
@@ -172,12 +318,18 @@ class FootprintMemoizedTestRunner:
         *,
         extra_deps: tuple[str, ...] = (),
         edited_files: set[str] | None = None,
+        trust_edited_set: bool = False,
         force_exec: bool = False,
     ) -> TestResultRecord:
         if not force_exec:
-            cached = self.can_reuse_cached(test_id, edited_files=edited_files)
+            cached = self.can_reuse_cached(
+                test_id,
+                edited_files=edited_files,
+                trust_edited_set=trust_edited_set,
+            )
             if cached is not None:
                 self.stats["hits"] += 1
+                self._last_by_test[test_id] = cached
                 return TestResultRecord(
                     test_id=cached.test_id,
                     passed=cached.passed,
@@ -194,7 +346,7 @@ class FootprintMemoizedTestRunner:
         t0 = time.perf_counter()
         passed = True
         err_s = ""
-        with DynamicFootprintTracer(self.root) as tracer:
+        with DynamicFootprintTracer(self.root, entry_fn=fn) as tracer:
             try:
                 fn()
             except Exception as exc:

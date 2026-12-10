@@ -23,7 +23,11 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from kvlink.os_core.ast_mount import ASTSymbolIndex
-from kvlink.os_core.coherency_kernel import format_declarative_tool_notice
+from kvlink.os_core.coherency_kernel import (
+    format_declarative_tool_notice,
+    route_hotswap_regime,
+)
+from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
 from kvlink.studio.coding_tools import CodingToolbox
 
@@ -178,9 +182,13 @@ class ComposedRequest:
     brick_ids: list[str] = field(default_factory=list)
     checkpoint_id: Optional[str] = None
     tail_only: bool = False
+    compose_mode: str = "naive_last"
     compose_ms: float = 0.0
     extract_ms: float = 0.0
     extract_tokens: int = 0
+    tail_tokens: int = 0
+    brick_tokens: int = 0
+    tail_exceeds_bricks: bool = False
     mounted_files: list[str] = field(default_factory=list)
 
 
@@ -311,6 +319,8 @@ class KVOSPolicy:
         self._ast_index = ASTSymbolIndex(kernel.workspace_root)
         self.user_request: str = ""
         self.amendment_notices: list[str] = []
+        self.mutation_notices: list[str] = []
+        self.mutable_paths: set[str] = set()
         self.round_trace: list[str] = []
         self.mounted_files_lru: list[str] = []
         self.command_t3_outputs: dict[str, str] = {}
@@ -323,6 +333,7 @@ class KVOSPolicy:
     def start_request(self, user_prompt: str, prior_turns: Sequence[Mapping[str, Any]] = ()) -> None:
         self.user_request = str(user_prompt or "")
         self.amendment_notices = []
+        self.mutation_notices = []
         self.round_trace = []
         self.command_t3_outputs = {}
         # Keep only concise non-paged prior turn summaries (W0 carries persistent facts!)
@@ -333,6 +344,46 @@ class KVOSPolicy:
             a = str(turn.get("assistant") or "").strip()[:240]
             if u or a:
                 self.round_trace.append(f"[Prior turn] User: {u} | Assistant: {a}")
+
+    def render_safe_t0_manifest(
+        self,
+        files: Sequence[str],
+        outlines: Optional[Mapping[str, str]] = None,
+    ) -> str:
+        """Law #15 Addendum (`t0_anchor` hygiene): NEVER bake mutable-file v1 symbols into immutable `t0_anchor`.
+
+        Static files may carry concise symbol outlines; mutable/edited files carry path-only handles so
+        the immutable T0 anchor never contradicts a live hot-swapped v2 brick.
+        """
+        lines: list[str] = ["### WORKSPACE MANIFEST (T0 HYGIENE)"]
+        for rel in files:
+            p = str(rel or "").strip()
+            if not p:
+                continue
+            if p in self.mutable_paths:
+                lines.append(f"- {p} (mutable — read live brick for current signatures)")
+            else:
+                out = str((outlines or {}).get(p) or "").strip()
+                lines.append(f"- {p}: {out}" if out else f"- {p}")
+        return "\n".join(lines)
+
+    def choose_hotswap_action(
+        self,
+        *,
+        read_flag: bool,
+        gen_tokens: int = 0,
+        behavioral_digest_changed: bool = True,
+        context_tokens: int = 49152,
+        thinking_open: bool = True,
+    ) -> dict[str, Any]:
+        """Delegate hot-swap policy to the locked Wave 1-D 3-Regime Production Matrix."""
+        return route_hotswap_regime(
+            read_flag=read_flag,
+            gen_tokens=gen_tokens,
+            behavioral_digest_changed=behavioral_digest_changed,
+            context_tokens=context_tokens,
+            thinking_open=thinking_open,
+        )
 
     def apply_amendment(self, new_request: str, note: str = "") -> str:
         """KV-OS Power #2: Amend the active request IN PLACE — superseded wording leaves the prompt!"""
@@ -380,23 +431,52 @@ class KVOSPolicy:
                     pass
                 self._touch_file_lru(rel)
                 self.extract_tokens_total += estimate_tokens(mount_text)
-            # In KV-OS mode, only concise handle + outline enters the tail (full content lives in the KV brick!)
-            self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}")
+            if rel:
+                self.mutation_notices = [n for n in self.mutation_notices if rel not in n]
+            # In KV-OS mode, only concise handle + outline enters the tail (full content lives in the KV brick!).
+            # Law #15: avoid pinning mutable-file symbol outlines into persistent traces if already mutated.
+            if rel and rel in self.mutable_paths:
+                self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] live brick refreshed ({est_tok}t)")
+            else:
+                self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}")
             return
 
         if tname in ("edit_file", "write_file") and result.get("ok"):
             rel = str(result.get("path") or "")
             if rel:
+                self.mutable_paths.add(rel)
                 self._touch_file_lru(rel)
                 self.extract_tokens_total += estimate_tokens(str(result.get("updated_content") or ""))
-            self.round_trace.append(f"[{tname.upper()} OK] {result.get('summary')}")
+            new_sig = str(result.get("new_signature") or "").strip()
+            sig_note = f" [A3_SIG: {new_sig}]" if new_sig else ""
+            self.round_trace.append(f"[{tname.upper()} OK] {result.get('summary')}{sig_note}")
             return
 
         if tname == "run_command":
-            cmd_key = re.sub(r"\s+", " ", str(call.get("arguments", {}).get("command") or "")).strip()[:120]
+            raw_cmd = re.sub(r"\s+", " ", str(call.get("arguments", {}).get("command") or "")).strip()
+            runner, target = semantic_probe_key(raw_cmd)
+            if (
+                runner in ("pytest", "cargo_test", "cargo_build", "cargo_check", "go_test", "make", "cmake", "ctest", "gcc", "g++", "clang", "python")
+                and target != "<inline>"
+            ):
+                cmd_key = f"{runner}:{target}"
+            else:
+                cmd_key = raw_cmd[:120]
             raw_txt = str(result.get("raw_text") or "")
-            # Supersede earlier runs of the same command so stale pytest failures evaporate!
+            # Supersede earlier runs of the same semantic probe so stale pytest failures evaporate!
             self.command_t3_outputs[cmd_key] = raw_txt
+            rescan = result.get("rescan") or {}
+            for rel_m in list(result.get("mutated_paths") or []):
+                if rel_m:
+                    self.mutable_paths.add(str(rel_m))
+            for ch in list(rescan.get("changed") or []):
+                p = ch.get("path") if isinstance(ch, Mapping) else None
+                if p:
+                    self.mutable_paths.add(str(p))
+            for notice in list(rescan.get("notices") or []):
+                if notice and notice not in self.mutation_notices:
+                    self.mutation_notices.append(str(notice))
+            self.mutation_notices = self.mutation_notices[-4:]
             self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary')}")
             return
 
@@ -451,6 +531,7 @@ class KVOSPolicy:
         sections = [
             f"### ACTIVE USER REQUEST\n{self.user_request}",
             *self.amendment_notices,
+            *self.mutation_notices[-4:],
             inline_bricks_block,
             w0_block,
             cmd_block,
@@ -465,6 +546,17 @@ class KVOSPolicy:
         total_prompt_tokens = brick_tokens + tail_tokens
         self.cumulative_prompt_tokens += total_prompt_tokens
 
+        # #376 Bug #2 client-side guard: unstripped primer-conditioned [b0, f1] (len <= 2) already holds
+        # exact GDN(b0 + f1) -> use naive_last; use decay_blend when >= 3 bricks OR a reloaded brick is STRIPPED.
+        has_stripped = any(
+            str(b.get("state_kind") or "").upper() == "STRIPPED"
+            or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
+            for b in mounted_bricks
+        )
+        eff_compose_mode = "decay_blend" if (has_stripped or len(brick_ids) >= 3) else "naive_last"
+        # #376 Bug #1 visibility: flag when tail_tokens >= brick_tokens on tail_only calls.
+        tail_exceeds_bricks = bool(brick_tokens > 0 and tail_tokens >= brick_tokens)
+
         return ComposedRequest(
             mode="kv_os",
             messages=messages,
@@ -472,9 +564,13 @@ class KVOSPolicy:
             brick_ids=brick_ids,
             checkpoint_id=sync_res.get("checkpoint_id"),
             tail_only=bool(brick_ids or sync_res.get("checkpoint_id")),
+            compose_mode=eff_compose_mode,
             compose_ms=compose_ms,
             extract_ms=extract_ms,
             extract_tokens=self.extract_tokens_total,
+            tail_tokens=tail_tokens,
+            brick_tokens=brick_tokens,
+            tail_exceeds_bricks=tail_exceeds_bricks,
             mounted_files=mounted_files,
         )
 
@@ -675,8 +771,12 @@ class CodingAgentRunner:
                 "context_mode": self.mode,
                 "prompt_tokens": req.prompt_tokens,
                 "headroom_tokens": headroom,
+                "compose_mode": req.compose_mode,
                 "compose_ms": req.compose_ms,
                 "extract_total_ms": req.extract_ms,
+                "tail_tokens": req.tail_tokens,
+                "brick_tokens": req.brick_tokens,
+                "tail_exceeds_bricks": req.tail_exceeds_bricks,
                 "mounted_files": req.mounted_files,
                 "shadow_ledger": shadow_snap,
             })
@@ -692,13 +792,15 @@ class CodingAgentRunner:
             }
             if self.mode == "kv_os" and req.brick_ids and getattr(self.kernel.adapter, "supports_brick_ids", False):
                 stream_kwargs["brick_ids"] = req.brick_ids
-            # Forward overthinking controls (Glue DPO LoRA scale + 5.25 KiB Loop Detector/Breaker)
+            # Forward overthinking controls & #376 compose_mode
             try:
                 sig_params = inspect.signature(self.kernel.adapter.stream_completion).parameters
                 accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
             except Exception:
                 sig_params = {}
                 accepts_var_kw = False
+            if self.mode == "kv_os" and (accepts_var_kw or "compose_mode" in sig_params):
+                stream_kwargs["compose_mode"] = req.compose_mode
             if self.dpo_scale is not None and (accepts_var_kw or "dpo_scale" in sig_params):
                 stream_kwargs["dpo_scale"] = self.dpo_scale
             if self.loop_detector_profile is not None and (accepts_var_kw or "loop_detector_profile" in sig_params):

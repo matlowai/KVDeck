@@ -229,7 +229,7 @@ class BackendBridge:
         adapter: Optional[Any] = None,
         bricks_meta: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> str:
-        """Pick safe KV compose mode: reads `arch_capabilities.default_compose_mode` and defaults to `decay_blend` on Helios/GDN."""
+        """Pick safe KV compose mode honoring `#376` Bug #2 (`naive_last` for <=2 bricks; `decay_blend` only for >=3)."""
         target = self.adapter if adapter is None else adapter
         ac = _get_arch_capabilities(target)
         ac_mode = str(getattr(ac, "default_compose_mode", "") or "").strip() if ac is not None else ""
@@ -238,8 +238,14 @@ class BackendBridge:
         cap_mode = str(cap_arch.get("default_compose_mode") or caps.get("default_compose_mode") or "").strip()
 
         is_gdn = _is_gdn_or_helios_adapter(target)
+        # #376 Bug #2 fix: `[b0]` or `[b0, f1]` (<=2 bricks) already carries exact GDN(b0 + f1)
+        # from primer-conditioned extraction; applying decay_blend(0.65) overwrites 65% of f1 with bare b0!
+        if bricks_meta is not None and len(bricks_meta) <= 2:
+            if is_gdn or ac_mode == "decay_blend" or cap_mode == "decay_blend":
+                return "naive_last"
+
         has_stripped_non_final = False
-        if bricks_meta and len(bricks_meta) >= 2:
+        if bricks_meta and len(bricks_meta) >= 3:
             for meta in bricks_meta[:-1]:
                 if isinstance(meta, Mapping) and (meta.get("state_stripped") or meta.get("stripped")):
                     has_stripped_non_final = True
