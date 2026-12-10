@@ -67,6 +67,18 @@ const TYPESET_THEME_PALETTES = {
     codeBg: "#151b28",
     shadow: "0 10px 30px rgba(0, 0, 0, 0.5)",
   },
+  "archmage-dark": {
+    bg: "#070b18",
+    pageBg: "#0e162b",
+    border: "#24365e",
+    text: "#e6f0fa",
+    dim: "#b8c7e0",
+    muted: "#8ea6cc",
+    accent: "#50a7f2",
+    quoteBg: "rgba(167, 242, 235, 0.10)",
+    codeBg: "#15213d",
+    shadow: "0 12px 34px rgba(0, 0, 0, 0.62)",
+  },
 };
 
 const MD_EXTS = new Set([".md", ".markdown", ".mdx", ".txt"]);

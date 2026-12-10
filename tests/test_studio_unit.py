@@ -1523,7 +1523,7 @@ class TestMilestone2AcceptanceGatesAndCQL(unittest.TestCase):
             self.assertEqual(st_s, 200)
             self.assertIn("perfSummary", json.loads(raw_s))
 
-            # Verify index.html includes Topbar Perf Pill, Popover, and 4-Theme selector defaulting to sage-light
+            # Verify index.html includes Topbar Perf Pill, Popover, and 5-Theme selector (incl. archmage-dark)
             st_idx, raw_idx = _req("GET", "/", headers=hdrs_get)
             self.assertEqual(st_idx, 200)
             idx_html = raw_idx.decode("utf-8")
@@ -1532,6 +1532,16 @@ class TestMilestone2AcceptanceGatesAndCQL(unittest.TestCase):
             self.assertIn('id="theme-select"', idx_html)
             self.assertIn("kvlink-studio-theme", idx_html)
             self.assertIn("sage-light", idx_html)
+            self.assertIn("archmage-dark", idx_html)
+
+            # Verify dark-theme select/option dropdown contrast rules in styles.css (no white-on-white Linux Chromium menus)
+            st_css, raw_css = _req("GET", "/styles.css", headers=hdrs_get)
+            self.assertEqual(st_css, 200)
+            css_txt = raw_css.decode("utf-8")
+            self.assertIn('[data-theme="archmage-dark"]', css_txt)
+            self.assertIn("select option", css_txt)
+            self.assertIn("background-color: var(--bg-elev)", css_txt)
+            self.assertNotIn("background: transparent;", css_txt.split(".selector-group .select-compact")[1].split("}")[0])
 
             # POST /api/studio/perf/clear MUST reject unauthenticated & forged token with 403!
             st_noauth, _ = _req(
@@ -2083,7 +2093,7 @@ class TestSandboxedIframeHostAndGraphSkin(unittest.TestCase):
 
         # Verify 4-theme parity tokens exist in graph_explorer/index.html
         html = (REPO_ROOT / "studio" / "skins" / "graph_explorer" / "index.html").read_text(encoding="utf-8")
-        for theme in ("sage-light", "evergreen-dark", "midnight", "manila"):
+        for theme in ("sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"):
             self.assertIn(f'[data-theme="{theme}"]', html)
         self.assertIn("kvlink:studio:init", html)
         self.assertIn("theme_changed", html)
@@ -4223,7 +4233,7 @@ class TestChroniclerSliceC3(unittest.TestCase):
 
         craft_html = (REPO_ROOT / "studio" / "skins" / "chronicler_craft" / "index.html").read_text(encoding="utf-8")
         self.assertIn("connect-src 'none'", craft_html)
-        for theme in ("sage-light", "evergreen-dark", "midnight", "manila"):
+        for theme in ("sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila"):
             self.assertIn(f'[data-theme="{theme}"]', craft_html)
 
         # Strict CSS Theme Parity: ZERO hardcoded colors in studio/skins/chronicler/styles.css!
