@@ -113,6 +113,9 @@
             </div>
             <div id="active-bricks-list" class="brick-list"></div>
 
+            <!-- Wave 1 Item #3: Everyday-Chat Collapsible W0 Working Memory Card -->
+            <div id="w0-memory-rail-card" class="w0-rail-card" style="margin-top: 10px;"></div>
+
             <div class="section-hdr" style="margin-top: 12px;">
               <span>T4 Vault (0 GPU tok)</span>
               <span id="vault-count" class="badge">0</span>
@@ -179,11 +182,15 @@
 
       <!-- Center Chat & Virtual-Memory Ribbon Pane -->
       <section class="pane pane-center" id="center-chat">
-        <!-- 1-Line Active Context Ribbon -->
+        <!-- Proportional Mid-Bus Slot Ribbon (Wave 1 Item #2) -->
         <div id="context-ribbon" class="context-ribbon" title="Click to open KV Inspector">
-          <span class="ribbon-dot"></span>
-          <span id="ribbon-text">No bricks mounted · click + on a file or use @path</span>
-          <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
+          <div class="ribbon-top-row">
+            <span class="ribbon-dot"></span>
+            <span id="ribbon-text">No bricks mounted · click + on a file or use @path</span>
+            <span id="ribbon-blast-pills" class="ribbon-blast-pills"></span>
+            <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
+          </div>
+          <div id="slot-ribbon-bar" class="slot-ribbon-bar empty" role="list" aria-label="Active KV Bus Slot Ribbon"></div>
         </div>
 
         <!-- Shell-Chrome Approval Queue (Strictly outside Skin DOM) -->
@@ -224,7 +231,17 @@
             </label>
             <div class="composer-actions">
               <span id="entropy-pill" class="muted-label"></span>
-              <span id="loop-pill" class="pill pill-muted hidden" title="5.25 KiB Over-Thinking Sensor (kvlink_loop)">p_loop 0.00</span>
+              <div class="loop-osc-anchor">
+                <button
+                  type="button"
+                  id="loop-pill"
+                  class="pill pill-muted loop-pill-btn"
+                  aria-expanded="false"
+                  aria-controls="loop-osc-popover"
+                  title="Live Reasoning Oscilloscope (p_loop · H_top20 · R1-0 WFG · hits/12) — click to inspect &amp; toggle mode"
+                >p_loop — · monitor</button>
+                <div id="loop-osc-popover" class="loop-osc-popover hidden" role="dialog" aria-label="Live Reasoning Oscilloscope"></div>
+              </div>
               <select
                 id="loop-profile-select"
                 class="select-compact loop-profile-select"

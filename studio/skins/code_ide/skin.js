@@ -12,6 +12,7 @@
  */
 
 import { mountArenaPanel } from "./arena_panel.js";
+import { renderSharedVramChipsHtml } from "../../viz_slot_ribbon.js";
 
 const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
@@ -1057,6 +1058,7 @@ export async function mount(sdk, container, ctx) {
           <div class="vram-stat"><div class="vram-stat-label">Snapshot Slots</div><div class="vram-stat-val">${escHtml(snapText)} ${provBadge(snapSlots.provenance)}</div></div>
           <div class="vram-stat"><div class="vram-stat-label">Active Requests</div><div class="vram-stat-val">${vm.active_requests ?? "N/A"}</div></div>
         </div>
+        ${renderSharedVramChipsHtml(st)}
       </div>
 
       <!-- Bar 2: Host DDR5 RAM & Helios Cgroup -->

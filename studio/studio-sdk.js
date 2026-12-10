@@ -174,6 +174,8 @@ export function createStudioSDK() {
       "undo_event",
       "ttl_evicted",
       "perf_sample",
+      "loop_telemetry",
+      "memory_diff",
     ];
     for (const evName of watched) {
       evtSource.addEventListener(evName, (ev) => {
@@ -590,11 +592,19 @@ export function createStudioSDK() {
         if (params.loop_detector_profile !== undefined) {
           body.loop_detector_profile = params.loop_detector_profile;
         }
+        if (params.loop_breaker_mode !== undefined) {
+          body.loop_breaker_mode = params.loop_breaker_mode;
+        }
         return apiFetch("/api/studio/runtime_params", {
           method: "PUT",
           body,
         });
       },
+      setLoopBreakerMode: (mode) =>
+        apiFetch("/api/studio/loop-breaker", {
+          method: "POST",
+          body: { mode },
+        }),
     },
 
     swarm: {

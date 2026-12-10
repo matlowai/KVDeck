@@ -582,9 +582,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             try:
                 raw_dpo = body.get("dpo_scale")
                 raw_prof = body.get("loop_detector_profile")
+                raw_mode = body.get("loop_breaker_mode")
                 res = self.kernel.set_runtime_params(
                     dpo_scale=float(raw_dpo) if raw_dpo is not None else None,
                     loop_detector_profile=str(raw_prof) if raw_prof is not None else None,
+                    loop_breaker_mode=str(raw_mode) if raw_mode is not None else None,
                 )
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
@@ -1065,6 +1067,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/undo":
             res = self.kernel.undo_event(event_id=body.get("event_id"))
             self.send_json(200, res)
+            return
+
+        if path == "/api/studio/loop-breaker":
+            raw_mode = body.get("mode") if body.get("mode") is not None else body.get("loop_breaker_mode")
+            if raw_mode is None or not str(raw_mode).strip():
+                self.send_json(400, {
+                    "ok": False,
+                    "error": "'mode' is required (allowed: off, monitor, nudge)",
+                    "code": "INVALID_LOOP_BREAKER_MODE",
+                })
+                return
+            try:
+                res = self.kernel.set_loop_breaker_mode(str(raw_mode))
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_LOOP_BREAKER_MODE"})
             return
 
         if path == "/api/studio/perf/clear":

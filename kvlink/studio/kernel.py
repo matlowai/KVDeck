@@ -10,6 +10,7 @@ Includes Mythos 5.2 production hardening:
 """
 from __future__ import annotations
 
+from collections import deque
 import concurrent.futures
 import copy
 import hashlib
@@ -33,14 +34,17 @@ from kvlink.join_table import (
 )
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
+    DEFAULT_LOOP_BREAKER_MODE,
     DEFAULT_LOOP_DETECTOR_PROFILE,
     KV_BYTES_PER_PAGE,
     MIN_THINKING_MAX_TOKENS,
+    VALID_LOOP_BREAKER_MODES,
     VALID_LOOP_DETECTOR_PROFILES,
     HeliosAdapter,
     KVBackendAdapter,
     enforce_thinking_max_tokens,
     validate_dpo_scale,
+    validate_loop_breaker_mode,
     validate_loop_detector_profile,
 )
 from kvlink.studio.arena import ArenaEngine
@@ -276,9 +280,34 @@ class StudioKernel:
         self.runtime_params: dict[str, Any] = {
             "dpo_scale": DEFAULT_DPO_SCALE,
             "loop_detector_profile": DEFAULT_LOOP_DETECTOR_PROFILE,
+            "loop_breaker_mode": DEFAULT_LOOP_BREAKER_MODE,
         }
         self.last_swarm_run: Optional[dict[str, Any]] = None
         self.last_bus_mutation: Optional[dict[str, Any]] = None
+
+        # Wave 1: Bounded 64-sample Reasoning Oscilloscope telemetry ring buffer & totals
+        self._reasoning_telemetry: deque[dict[str, Any]] = deque(maxlen=64)
+        self._reasoning_totals: dict[str, Any] = {
+            "samples_recorded": 0,
+            "wait_governor_applied": 0,
+            "wait_governor_spared_high_conf": 0,
+            "triggers": 0,
+            "peak_p_loop": None,
+            "last_h_top20": None,
+            "nov8_window": 12,
+        }
+
+        # Wave 1: Shared-VRAM page reuse & recompute avoidance stats
+        self._shared_vram_stats: dict[str, Any] = {
+            "mount_count": 0,
+            "last_shared_pages_reused": 0,
+            "last_allocated_pages": 0,
+            "last_view_cache_hit": False,
+            "cumulative_shared_pages_reused": 0,
+            "cumulative_allocated_pages": 0,
+            "view_cache_hits": 0,
+            "tokens_recompute_avoided": 0,
+        }
 
         # Live SSE event subscribers (initialized before PerfMonitor so callbacks can emit)
         self._sse_lock = threading.Lock()
@@ -301,6 +330,9 @@ class StudioKernel:
             "compose_ms": 0.0,
             "total_tokens": 0,
             "total_pages": 0,
+            "shared_pages_reused": 0,
+            "allocated_pages": 0,
+            "view_cache_hit": False,
             "inline_count": 0,
             "synced_at": None,
         }
@@ -422,6 +454,11 @@ class StudioKernel:
                 if raw.get("loop_detector_profile") is not None:
                     prof = validate_loop_detector_profile(str(raw["loop_detector_profile"]))
                     self.runtime_params["loop_detector_profile"] = prof
+                if raw.get("loop_breaker_mode") is not None:
+                    lbm = validate_loop_breaker_mode(str(raw["loop_breaker_mode"]))
+                    self.runtime_params["loop_breaker_mode"] = lbm
+                    if hasattr(self.adapter, "set_loop_breaker_mode"):
+                        self.adapter.set_loop_breaker_mode(lbm)
         except Exception:
             pass
 
@@ -1306,6 +1343,7 @@ class StudioKernel:
     def get_runtime_params(self) -> dict[str, Any]:
         caps = self.adapter.capabilities()
         loop_prof = self.resolve_loop_detector_profile()
+        lbm = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
         return {
             "dpo_scale": self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE),
             "supports_live_dpo_scale": bool(caps.get("supports_live_dpo_scale", False)),
@@ -1313,14 +1351,222 @@ class StudioKernel:
             "dpo_scale_note": caps.get("dpo_scale_note", "baked core · v4 pending"),
             "loop_detector_profile": loop_prof,
             "valid_loop_detector_profiles": list(VALID_LOOP_DETECTOR_PROFILES),
+            "loop_breaker_mode": lbm,
+            "valid_loop_breaker_modes": list(VALID_LOOP_BREAKER_MODES),
+        }
+
+    def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
+        """Update live Helios loop-breaker operating mode (`off` | `monitor` | `nudge`)."""
+        val = validate_loop_breaker_mode(str(mode))
+        with self._lock:
+            self.runtime_params["loop_breaker_mode"] = val
+        if hasattr(self.adapter, "set_loop_breaker_mode"):
+            try:
+                self.adapter.set_loop_breaker_mode(val)
+            except Exception:
+                pass
+        self._save_runtime_params()
+        self.emit("state_sync", {"reason": "loop_breaker_mode_updated", "loop_breaker_mode": val})
+        return {
+            "ok": True,
+            "mode": val,
+            "loop_breaker_mode": val,
+            "valid_modes": list(VALID_LOOP_BREAKER_MODES),
+            "runtime_params": self.get_runtime_params(),
+            "reasoningTelemetry": self.get_reasoning_telemetry(),
+            "bus_revision": self.bus_revision,
+        }
+
+    def record_reasoning_telemetry(
+        self,
+        *,
+        p_loop: Optional[float] = None,
+        peak_p_loop: Optional[float] = None,
+        h_top20: Optional[float] = None,
+        nov8_hits: Optional[int] = None,
+        nov8_window: Optional[int] = None,
+        loop_hits: Optional[int] = None,
+        wait_governor_applied: int = 0,
+        wait_governor_spared_high_conf: int = 0,
+        triggered: bool = False,
+        nudge_close_think: bool = False,
+        mode: Optional[str] = None,
+        profile: Optional[str] = None,
+        reasoning_tokens: int = 0,
+        source: str = "kvlink_loop",
+        emit_sse: bool = True,
+    ) -> dict[str, Any]:
+        """Append one reasoning/governor telemetry sample into the bounded 64-sample ring buffer."""
+        now_ts = round(time.time(), 3)
+        with self._lock:
+            eff_mode = str(mode or self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+            eff_win = int(nov8_window) if (nov8_window is not None and int(nov8_window) > 0) else int(self._reasoning_totals.get("nov8_window") or 12)
+            eff_h20 = round(float(h_top20), 4) if h_top20 is not None else self._reasoning_totals.get("last_h_top20")
+            if h_top20 is not None:
+                self._reasoning_totals["last_h_top20"] = eff_h20
+            eff_p = round(float(p_loop), 4) if p_loop is not None else None
+            eff_peak = round(float(peak_p_loop), 4) if peak_p_loop is not None else eff_p
+            if eff_peak is not None:
+                prev_pk = self._reasoning_totals.get("peak_p_loop")
+                self._reasoning_totals["peak_p_loop"] = eff_peak if prev_pk is None else max(float(prev_pk), eff_peak)
+            hits_val = int(nov8_hits if nov8_hits is not None else (loop_hits if loop_hits is not None else 0))
+            wfg_app = max(0, int(wait_governor_applied or 0))
+            wfg_spr = max(0, int(wait_governor_spared_high_conf or 0))
+            self._reasoning_totals["samples_recorded"] = int(self._reasoning_totals.get("samples_recorded") or 0) + 1
+            self._reasoning_totals["nov8_window"] = eff_win
+            # Track session totals (for cumulative engine counters, keep max; for per-step booleans/increments, add if new)
+            prev_sample = self._reasoning_telemetry[-1] if self._reasoning_telemetry else None
+            if wfg_app > 0:
+                prev_app = int(prev_sample.get("wait_governor_applied") or 0) if prev_sample else 0
+                delta_app = (wfg_app - prev_app) if (prev_sample and wfg_app >= prev_app and prev_app > 0) else wfg_app
+                self._reasoning_totals["wait_governor_applied"] = int(self._reasoning_totals.get("wait_governor_applied") or 0) + max(0, delta_app)
+            if wfg_spr > 0:
+                prev_spr = int(prev_sample.get("wait_governor_spared_high_conf") or 0) if prev_sample else 0
+                delta_spr = (wfg_spr - prev_spr) if (prev_sample and wfg_spr >= prev_spr and prev_spr > 0) else wfg_spr
+                self._reasoning_totals["wait_governor_spared_high_conf"] = int(self._reasoning_totals.get("wait_governor_spared_high_conf") or 0) + max(0, delta_spr)
+            if triggered or nudge_close_think:
+                self._reasoning_totals["triggers"] = int(self._reasoning_totals.get("triggers") or 0) + 1
+
+            sample: dict[str, Any] = {
+                "ts": now_ts,
+                "p_loop": eff_p,
+                "peak_p_loop": eff_peak,
+                "h_top20": eff_h20,
+                "nov8_hits": hits_val,
+                "phase1_nov8_hits": hits_val,
+                "phase1_nov8_window": eff_win,
+                "loop_hits": int(loop_hits if loop_hits is not None else hits_val),
+                "wait_governor_applied": wfg_app,
+                "wait_governor_spared_high_conf": wfg_spr,
+                "triggered": bool(triggered or nudge_close_think),
+                "nudge_close_think": bool(nudge_close_think),
+                "mode": eff_mode,
+                "profile": str(profile or self.resolve_loop_detector_profile()["active"]),
+                "reasoning_tokens": max(0, int(reasoning_tokens or 0)),
+                "source": str(source or "kvlink_loop"),
+            }
+            self._reasoning_telemetry.append(sample)
+        if emit_sse:
+            self.emit("loop_telemetry", copy.deepcopy(sample))
+        return sample
+
+    def get_reasoning_telemetry(self) -> dict[str, Any]:
+        """Return bounded Reasoning Oscilloscope ring buffer + summary totals for `/api/studio/state`."""
+        with self._lock:
+            samples = [copy.deepcopy(s) for s in self._reasoning_telemetry]
+            totals = copy.deepcopy(self._reasoning_totals)
+            lbm = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+        latest = samples[-1] if samples else None
+        return {
+            "mode": lbm,
+            "valid_modes": list(VALID_LOOP_BREAKER_MODES),
+            "profile": self.resolve_loop_detector_profile(),
+            "window_size": 64,
+            "nov8_window": int(totals.get("nov8_window") or 12),
+            "threshold_p_loop": 0.65,
+            "samples": samples,
+            "latest": latest,
+            "totals": {
+                "samples_recorded": int(totals.get("samples_recorded") or 0),
+                "wait_governor_applied": int(totals.get("wait_governor_applied") or 0),
+                "wait_governor_spared_high_conf": int(totals.get("wait_governor_spared_high_conf") or 0),
+                "triggers": int(totals.get("triggers") or 0),
+                "peak_p_loop": totals.get("peak_p_loop"),
+                "last_h_top20": totals.get("last_h_top20"),
+            },
+        }
+
+    def get_shared_vram_stats(self) -> dict[str, Any]:
+        """Return per-mount and cumulative Shared-VRAM page reuse & recompute-avoided counters."""
+        with self._lock:
+            st = copy.deepcopy(self._shared_vram_stats)
+        reused = int(st.get("cumulative_shared_pages_reused") or 0)
+        alloc = int(st.get("cumulative_allocated_pages") or 0)
+        denom = reused + alloc
+        st["reuse_ratio_pct"] = round((reused / denom) * 100.0, 1) if denom > 0 else 0.0
+        return st
+
+    def _build_bus_slot_ribbon(
+        self,
+        bricks_pub: list[dict[str, Any]],
+        vault_pub: list[dict[str, Any]],
+        last_mount_pub: dict[str, Any],
+        bus_mut_pub: Optional[dict[str, Any]],
+        shared_vram_pub: dict[str, Any],
+        bus_rev: int,
+    ) -> dict[str, Any]:
+        """Build proportional mid-bus slot ribbon descriptor for `#context-ribbon`."""
+        front_ids = set((bus_mut_pub or {}).get("front_ids") or [])
+        back_ids = set((bus_mut_pub or {}).get("back_ids") or [])
+        mut_bid = (bus_mut_pub or {}).get("brick_id")
+        mut_is_evict = "evict" in str((bus_mut_pub or {}).get("action") or "")
+
+        slots: list[dict[str, Any]] = []
+        tok_cursor = 0
+        for idx, b in enumerate(bricks_pub):
+            toks = max(0, int(b.get("tokens") or 0))
+            pages = max(1, int(b.get("pages") or ((toks + 63) // 64 if toks > 0 else 1)))
+            bid = str(b.get("id") or "")
+            if bus_mut_pub and not mut_is_evict and mut_bid == bid:
+                status = "patched"
+            elif bus_mut_pub and bid in front_ids:
+                status = "front_untouched"
+            elif bus_mut_pub and bid in back_ids:
+                status = "back_untouched"
+            else:
+                status = "cached"
+            slots.append({
+                "slot_num": idx + 1,
+                "id": bid,
+                "title": str(b.get("title") or bid),
+                "file": b.get("file"),
+                "tier": str(b.get("tier") or "T1"),
+                "tokens": toks,
+                "pages": pages,
+                "token_start": tok_cursor,
+                "token_end": tok_cursor + toks,
+                "residency": str(b.get("residency") or "VRAM_ACTIVE"),
+                "status": status,
+            })
+            tok_cursor += toks
+
+        ram_warm_slots = [
+            {
+                "id": str(v.get("id") or ""),
+                "title": str(v.get("title") or v.get("id") or ""),
+                "file": v.get("file"),
+                "tier": "RAM_WARM",
+                "tokens": max(0, int(v.get("tokens") or 0)),
+                "residency": str(v.get("residency") or "RAM_WARM"),
+                "status": "paged_ram",
+            }
+            for v in vault_pub
+            if v.get("residency") in ("RAM_WARM", "NVME_COLD")
+        ]
+
+        total_tokens = int(last_mount_pub.get("total_tokens") or 0) or tok_cursor
+        total_pages = int(last_mount_pub.get("total_pages") or 0) or sum(s["pages"] for s in slots)
+        return {
+            "bus_revision": bus_rev,
+            "total_tokens": total_tokens,
+            "total_pages": total_pages,
+            "compose_ms": float(last_mount_pub.get("compose_ms") or 0.0),
+            "shared_pages_reused": int(last_mount_pub.get("shared_pages_reused") or 0),
+            "allocated_pages": int(last_mount_pub.get("allocated_pages") or 0),
+            "view_cache_hit": bool(last_mount_pub.get("view_cache_hit", False)),
+            "tokens_recompute_avoided": int(shared_vram_pub.get("tokens_recompute_avoided") or 0),
+            "last_mutation": bus_mut_pub,
+            "slots": slots,
+            "ram_warm_slots": ram_warm_slots,
         }
 
     def set_runtime_params(
         self,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Update live runtime parameters (`dpo_scale` in `[0.00, 0.60]`, `loop_detector_profile`). Zero KV brick invalidation."""
+        """Update live runtime parameters (`dpo_scale`, `loop_detector_profile`, `loop_breaker_mode`). Zero KV brick invalidation."""
         changed = False
         ev_meta: dict[str, Any] = {"reason": "runtime_params_updated"}
         if dpo_scale is not None:
@@ -1348,6 +1594,14 @@ class StudioKernel:
             if hasattr(self.adapter, "set_loop_detector_profile"):
                 self.adapter.set_loop_detector_profile(resolved["active"])
             ev_meta["loop_detector_profile"] = resolved
+            changed = True
+        if loop_breaker_mode is not None:
+            lbm = validate_loop_breaker_mode(str(loop_breaker_mode))
+            with self._lock:
+                self.runtime_params["loop_breaker_mode"] = lbm
+            if hasattr(self.adapter, "set_loop_breaker_mode"):
+                self.adapter.set_loop_breaker_mode(lbm)
+            ev_meta["loop_breaker_mode"] = lbm
             changed = True
         if changed:
             self._save_runtime_params()
@@ -2368,6 +2622,7 @@ class StudioKernel:
                 compose_ms = round(float(sync_res.get("compose_ms") or 0.0), 2)
                 mid_bus_receipt = {
                     "action": "mid_bus_patch" if len(back_items) > 0 else "patch",
+                    "mutation_action": "swap",
                     "brick_id": brick["id"],
                     "title": str(brick.get("title") or Path(rel_posix).name),
                     "file": rel_posix,
@@ -2379,14 +2634,20 @@ class StudioKernel:
                     "back_ids": [m.get("id") for m in back_items],
                     "front_count": len(front_items),
                     "front_tokens": front_tokens,
+                    "front_untouched_tokens": front_tokens,
                     "back_count": len(back_items),
                     "back_tokens": back_tokens,
+                    "back_untouched_tokens": back_tokens,
                     "target_tokens": target_tokens,
+                    "patched_tokens": target_tokens,
                     "untouched_count": len(front_items) + len(back_items),
                     "untouched_tokens": front_tokens + back_tokens,
                     "recompiled_count": 1,
                     "patch_extract_ms": patch_ms,
                     "compose_ms": compose_ms,
+                    "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
+                    "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
+                    "view_cache_hit": bool(sync_res.get("view_cache_hit", False)) if isinstance(sync_res, dict) else False,
                     "is_mid_bus": len(front_items) > 0 and len(back_items) > 0,
                     "bus_revision": self.bus_revision,
                     "ts": round(time.time(), 3),
@@ -3440,8 +3701,55 @@ class StudioKernel:
 
         self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
+        mount_receipt: Optional[dict[str, Any]] = None
+        ordered_meta = list(sync_res.get("brick_meta") or []) if isinstance(sync_res, dict) else []
+        if not ordered_meta:
+            with self._lock:
+                ordered_meta = self._order_bricks_by_laws(list(self.active_bricks))
+        slot_idx = next((i for i, m in enumerate(ordered_meta) if m.get("id") == brick["id"]), -1)
+        if slot_idx >= 0:
+            front_items = ordered_meta[:slot_idx]
+            back_items = ordered_meta[slot_idx + 1 :]
+            target_item = ordered_meta[slot_idx]
+            front_tokens = sum(int(m.get("tokens") or 0) for m in front_items)
+            back_tokens = sum(int(m.get("tokens") or 0) for m in back_items)
+            target_tokens = int(target_item.get("tokens") or brick.get("tokens") or 0)
+            mount_receipt = {
+                "action": "mount",
+                "mutation_action": "mount",
+                "brick_id": brick["id"],
+                "title": str(brick.get("title") or Path(rel_posix).name),
+                "file": rel_posix,
+                "rev": int(brick.get("rev", 1)),
+                "slot_index": slot_idx,
+                "slot_num": slot_idx + 1,
+                "total_bricks": len(ordered_meta),
+                "front_ids": [m.get("id") for m in front_items],
+                "back_ids": [m.get("id") for m in back_items],
+                "front_count": len(front_items),
+                "front_tokens": front_tokens,
+                "front_untouched_tokens": front_tokens,
+                "back_count": len(back_items),
+                "back_tokens": back_tokens,
+                "back_untouched_tokens": back_tokens,
+                "target_tokens": target_tokens,
+                "patched_tokens": target_tokens,
+                "untouched_count": len(front_items) + len(back_items),
+                "untouched_tokens": front_tokens + back_tokens,
+                "recompiled_count": 1,
+                "patch_extract_ms": round(float(target_item.get("extract_ms") or sync_res.get("extract_total_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+                "compose_ms": round(float(sync_res.get("compose_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+                "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
+                "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
+                "view_cache_hit": bool(sync_res.get("view_cache_hit", False)) if isinstance(sync_res, dict) else False,
+                "is_mid_bus": len(front_items) > 0 and len(back_items) > 0,
+                "bus_revision": self.bus_revision,
+                "ts": round(time.time(), 3),
+            }
+            with self._lock:
+                self.last_bus_mutation = copy.deepcopy(mount_receipt)
         self.emit("state_sync", {"reason": "kv_mount", "brick_id": brick["id"], "bus_revision": self.bus_revision})
-        return {"ok": True, "brick": brick, "sync": sync_res}
+        return {"ok": True, "brick": brick, "sync": sync_res, "mid_bus_receipt": mount_receipt}
 
     @staticmethod
     def _extract_json_slice(doc: Any, slice_key: str) -> tuple[Any, str]:
@@ -3802,6 +4110,7 @@ class StudioKernel:
         ev_back_tokens = sum(int(b.get("tokens") or 0) for b in ev_back_items)
         ev_receipt: dict[str, Any] = {
             "action": "mid_bus_evict" if len(ev_back_items) > 0 else "evict",
+            "mutation_action": "evict",
             "brick_id": target["id"],
             "title": str(target.get("title") or target["id"]),
             "file": target.get("file"),
@@ -3812,14 +4121,20 @@ class StudioKernel:
             "back_ids": [b.get("id") for b in ev_back_items],
             "front_count": len(ev_front_items),
             "front_tokens": ev_front_tokens,
+            "front_untouched_tokens": ev_front_tokens,
             "back_count": len(ev_back_items),
             "back_tokens": ev_back_tokens,
+            "back_untouched_tokens": ev_back_tokens,
             "target_tokens": int(target.get("tokens") or 0),
+            "patched_tokens": 0,
             "untouched_count": len(ev_front_items) + len(ev_back_items),
             "untouched_tokens": ev_front_tokens + ev_back_tokens,
             "recompiled_count": 0,
             "patch_extract_ms": 0.0,
             "compose_ms": round(float(sync_res.get("compose_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+            "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
+            "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
+            "view_cache_hit": bool(sync_res.get("view_cache_hit", False)) if isinstance(sync_res, dict) else False,
             "is_mid_bus": len(ev_front_items) > 0 and len(ev_back_items) > 0,
             "bus_revision": self.bus_revision,
             "ts": round(time.time(), 3),
@@ -4161,6 +4476,13 @@ class StudioKernel:
                     else:
                         b["residency"] = "TEXT_ONLY"
                 self.brick_page_map = page_map
+            shared_pages_reused = int(mount_res.get("shared_pages_reused") or 0)
+            allocated_pages = int(mount_res.get("allocated_pages") or 0)
+            view_cache_hit = bool(mount_res.get("view_cache_hit", False))
+            cached_brick_tokens = sum(int(m["tokens"]) for m in brick_meta if m.get("cached"))
+            reused_page_tokens = shared_pages_reused * 64
+            avoided_this_mount = max(cached_brick_tokens, reused_page_tokens)
+
             mount_summary = {
                 "bus_revision": snap_rev,
                 "checkpoint_id": mount_res["checkpoint_id"],
@@ -4178,12 +4500,32 @@ class StudioKernel:
                 "extract_total_ms": round(extract_total_ms, 2),
                 "total_tokens": int(mount_res["total_tokens"]),
                 "total_pages": int(mount_res["total_pages"]),
+                "shared_pages_reused": shared_pages_reused,
+                "allocated_pages": allocated_pages,
+                "view_cache_hit": view_cache_hit,
+                "tokens_recompute_avoided": avoided_this_mount,
                 "inline_count": len(inline_bricks),
                 "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "synced_at": round(time.time(), 3),
             }
             if not is_narrowed_view:
                 self.last_mount_info = mount_summary
+                if not skip_mount:
+                    self._shared_vram_stats["mount_count"] = int(self._shared_vram_stats.get("mount_count") or 0) + 1
+                    self._shared_vram_stats["last_shared_pages_reused"] = shared_pages_reused
+                    self._shared_vram_stats["last_allocated_pages"] = allocated_pages
+                    self._shared_vram_stats["last_view_cache_hit"] = view_cache_hit
+                    self._shared_vram_stats["cumulative_shared_pages_reused"] = (
+                        int(self._shared_vram_stats.get("cumulative_shared_pages_reused") or 0) + shared_pages_reused
+                    )
+                    self._shared_vram_stats["cumulative_allocated_pages"] = (
+                        int(self._shared_vram_stats.get("cumulative_allocated_pages") or 0) + allocated_pages
+                    )
+                    if view_cache_hit:
+                        self._shared_vram_stats["view_cache_hits"] = int(self._shared_vram_stats.get("view_cache_hits") or 0) + 1
+                    self._shared_vram_stats["tokens_recompute_avoided"] = (
+                        int(self._shared_vram_stats.get("tokens_recompute_avoided") or 0) + avoided_this_mount
+                    )
 
         for oid in orphan_ids:
             try:
@@ -4210,6 +4552,9 @@ class StudioKernel:
                 "compose_ms": res["compose_ms"],
                 "total_tokens": res["total_tokens"],
                 "total_pages": res["total_pages"],
+                "shared_pages_reused": res.get("shared_pages_reused", 0),
+                "allocated_pages": res.get("allocated_pages", 0),
+                "view_cache_hit": bool(res.get("view_cache_hit", False)),
                 "brick_count": len(brick_meta),
             })
         return res
@@ -5013,6 +5358,47 @@ class StudioKernel:
                 "previous_edges": res["previous_edges"],
             },
         )
+        with self._lock:
+            active_id_set = {b.get("id") for b in self.active_bricks}
+            ordered_present = [cid for cid in res["ordered_child_ids"] if cid in active_id_set]
+            if ordered_present:
+                ordered_bus = self._order_bricks_by_laws(list(self.active_bricks))
+                first_idx = next((i for i, b in enumerate(ordered_bus) if b.get("id") == ordered_present[0]), 0)
+                front_items = ordered_bus[:first_idx]
+                back_items = ordered_bus[first_idx + 1 :]
+                front_toks = sum(int(b.get("tokens") or 0) for b in front_items)
+                back_toks = sum(int(b.get("tokens") or 0) for b in back_items)
+                self.last_bus_mutation = {
+                    "action": "reorder",
+                    "mutation_action": "reorder",
+                    "brick_id": ordered_present[0],
+                    "title": f"Reordered {len(ordered_present)} brick(s)",
+                    "slot_index": first_idx,
+                    "slot_num": first_idx + 1,
+                    "total_bricks": len(ordered_bus),
+                    "front_ids": [b.get("id") for b in front_items],
+                    "back_ids": [b.get("id") for b in back_items],
+                    "front_count": len(front_items),
+                    "front_tokens": front_toks,
+                    "front_untouched_tokens": front_toks,
+                    "back_count": len(back_items),
+                    "back_tokens": back_toks,
+                    "back_untouched_tokens": back_toks,
+                    "target_tokens": 0,
+                    "patched_tokens": 0,
+                    "untouched_count": len(ordered_bus),
+                    "untouched_tokens": sum(int(b.get("tokens") or 0) for b in ordered_bus),
+                    "recompiled_count": 0,
+                    "patch_extract_ms": 0.0,
+                    "compose_ms": float(self.last_mount_info.get("compose_ms") or 0.0),
+                    "shared_pages_reused": int(self.last_mount_info.get("shared_pages_reused") or 0),
+                    "allocated_pages": int(self.last_mount_info.get("allocated_pages") or 0),
+                    "view_cache_hit": bool(self.last_mount_info.get("view_cache_hit", False)),
+                    "is_mid_bus": len(front_items) > 0 and len(back_items) > 0,
+                    "bus_revision": self.bus_revision,
+                    "ts": round(time.time(), 3),
+                }
+
         self.emit("state_sync", {
             "reason": "graph_reorder",
             "parent_id": res["parent_id"],
@@ -6699,9 +7085,15 @@ class StudioKernel:
                 stream_finished = False
                 self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
                 active_loop_prof = self.resolve_loop_detector_profile(cur_bricks)["active"]
+                active_loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
                 if hasattr(self.adapter, "set_loop_detector_profile"):
                     try:
                         self.adapter.set_loop_detector_profile(active_loop_prof)
+                    except Exception:
+                        pass
+                if hasattr(self.adapter, "set_loop_breaker_mode"):
+                    try:
+                        self.adapter.set_loop_breaker_mode(active_loop_mode)
                     except Exception:
                         pass
                 stream_kwargs: dict[str, Any] = {
@@ -6717,6 +7109,10 @@ class StudioKernel:
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
                     ):
                         stream_kwargs["loop_detector_profile"] = active_loop_prof
+                    if "loop_breaker_mode" in sig_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                    ):
+                        stream_kwargs["loop_breaker_mode"] = active_loop_mode
                     # Wave U6.3: use Helios atomic pinned ephemeral inline view (`kvlink_brick_ids`)
                     # whenever supported, eliminating unpinned `/v1/kv/mount` checkpoint leaks & races.
                     if "brick_ids" in sig_params and mount_info.get("helios_brick_ids"):
@@ -6727,14 +7123,47 @@ class StudioKernel:
                 except Exception:
                     pass
                 try:
+                    last_h20_seen: Optional[float] = None
                     for ev in self.adapter.stream_completion(**stream_kwargs):
                         etype = ev.get("type")
                         if etype == "ttft":
                             yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
                         elif etype == "entropy":
-                            yield ("entropy", {"h20": ev["h20"]})
+                            h_val = ev.get("h_top20") if ev.get("h_top20") is not None else ev.get("h20")
+                            if h_val is not None:
+                                last_h20_seen = float(h_val)
+                                self.record_reasoning_telemetry(
+                                    h_top20=last_h20_seen,
+                                    mode=active_loop_mode,
+                                    profile=active_loop_prof,
+                                    source="entropy",
+                                    emit_sse=False,
+                                )
+                            yield ("entropy", {"h20": ev["h20"], "h_top20": h_val})
                         elif etype == "loop_telemetry":
-                            yield ("loop_telemetry", {k: v for k, v in ev.items() if k != "type"})
+                            sample_h = ev.get("h_top20") if ev.get("h_top20") is not None else last_h20_seen
+                            if sample_h is not None:
+                                last_h20_seen = float(sample_h)
+                            recorded = self.record_reasoning_telemetry(
+                                p_loop=ev.get("p_loop"),
+                                peak_p_loop=ev.get("peak_p_loop"),
+                                h_top20=sample_h,
+                                nov8_hits=ev.get("phase1_nov8_hits", ev.get("consec_hits")),
+                                nov8_window=ev.get("phase1_nov8_window", 12),
+                                loop_hits=ev.get("loop_hits", ev.get("phase1_nov8_hits", ev.get("consec_hits"))),
+                                wait_governor_applied=int(ev.get("wait_governor_applied") or 0),
+                                wait_governor_spared_high_conf=int(ev.get("wait_governor_spared_high_conf") or 0),
+                                triggered=bool(ev.get("triggered", False)),
+                                nudge_close_think=bool(ev.get("nudge_close_think", False)),
+                                mode=str(ev.get("mode") or active_loop_mode),
+                                profile=str(ev.get("profile") or active_loop_prof),
+                                reasoning_tokens=int(ev.get("reasoning_tokens") or 0),
+                                source=str(ev.get("source") or "kvlink_loop"),
+                                emit_sse=True,
+                            )
+                            out_loop = {k: v for k, v in ev.items() if k != "type"}
+                            out_loop.update(recorded)
+                            yield ("loop_telemetry", out_loop)
                         elif etype == "think":
                             stream_tok_chunks += 1
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
@@ -6902,7 +7331,13 @@ class StudioKernel:
             "dpo_scale_mode": last_stats.get("dpo_scale_mode", self.get_runtime_params().get("dpo_scale_mode")),
             "kvlink_loop": last_stats.get("kvlink_loop"),
             "p_loop": last_stats.get("p_loop"),
+            "h_top20": last_stats.get("h_top20"),
             "nudge_close_think": last_stats.get("nudge_close_think"),
+            "wait_governor_applied": int(last_stats.get("wait_governor_applied") or 0),
+            "wait_governor_spared_high_conf": int(last_stats.get("wait_governor_spared_high_conf") or 0),
+            "phase1_nov8_hits": int(last_stats.get("phase1_nov8_hits") or 0),
+            "phase1_nov8_window": int(last_stats.get("phase1_nov8_window") or 12),
+            "loop_breaker_mode": last_stats.get("loop_breaker_mode", self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE)),
             "mounted_bricks": [b["id"] for b in self.active_bricks],
             "tool_calls": tool_calls_log,
             "ttl_evicted": expired_t3,
@@ -7936,6 +8371,15 @@ class StudioKernel:
 
         adapter_health = self.adapter.health()
         gm = adapter_health.get("gpu_metrics") if isinstance(adapter_health.get("gpu_metrics"), dict) else None
+        shared_vram_pub = self.get_shared_vram_stats()
+        slot_ribbon_pub = self._build_bus_slot_ribbon(
+            bricks_pub=bricks_pub,
+            vault_pub=vault_pub,
+            last_mount_pub=last_mount_pub,
+            bus_mut_pub=bus_mut_pub,
+            shared_vram_pub=shared_vram_pub,
+            bus_rev=bus_rev,
+        )
         state: dict[str, Any] = {
             "workspace": str(self.workspace_root),
             "workspace_name": self.workspace_root.name,
@@ -7944,6 +8388,9 @@ class StudioKernel:
             "busRevision": bus_rev,
             "adapter": adapter_health,
             "runtimeParams": self.get_runtime_params(),
+            "reasoningTelemetry": self.get_reasoning_telemetry(),
+            "sharedVramStats": shared_vram_pub,
+            "busSlotRibbon": slot_ribbon_pub,
             "skinId": self.active_skin_id,
             "skins": self.discover_skins(),
             "activeLens": active_lens_pub,

@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator, Optional, Protocol, runtime_checkable
+from typing import Any, Iterator, Mapping, Optional, Protocol, runtime_checkable
 
 # Hard Standing Order: 64k minimum output token floor for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
@@ -68,6 +68,14 @@ VALID_LOOP_DETECTOR_PROFILES: tuple[str, ...] = (
     "v1",
 )
 DEFAULT_LOOP_DETECTOR_PROFILE: str = "auto"
+
+# Valid Helios loop-breaker operating modes (`off` | `monitor` | `nudge`)
+VALID_LOOP_BREAKER_MODES: tuple[str, ...] = (
+    "off",
+    "monitor",
+    "nudge",
+)
+DEFAULT_LOOP_BREAKER_MODE: str = "monitor"
 
 _HELIOS_LOOP_PROFILE_MAP: dict[str, str] = {
     "auto": "pooled_multilang",
@@ -120,6 +128,16 @@ def validate_loop_detector_profile(profile: str) -> str:
     return val
 
 
+def validate_loop_breaker_mode(mode: str) -> str:
+    """Validate Helios loop-breaker operating mode (`off|monitor|nudge`)."""
+    val = str(mode or "").strip().lower()
+    if val not in VALID_LOOP_BREAKER_MODES:
+        raise ValueError(
+            f"loop_breaker_mode must be one of {list(VALID_LOOP_BREAKER_MODES)} (got {mode!r})"
+        )
+    return val
+
+
 def sha12(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:12]
 
@@ -148,54 +166,178 @@ def compute_h_top20(lp_item: dict[str, Any]) -> float:
     return h if (math.isfinite(h) and h > 0.0) else 0.0
 
 
+def _coerce_nonneg_int(val: Any, default: int = 0) -> int:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return 1 if val else 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_optional_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        fv = float(val)
+        return round(fv, 4) if math.isfinite(fv) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _has_loop_telemetry_keys(obj: Mapping[str, Any]) -> bool:
+    for k in obj.keys():
+        if k in (
+            "p_loop",
+            "p_loop_last",
+            "nudge_close_think",
+            "wait_governor_applied",
+            "wait_governor_spared_high_conf",
+            "phase1_nov8_hits",
+            "phase1_nov8_window",
+            "h_top20",
+            "loop_hits",
+        ):
+            return True
+        if k.startswith(("phase1_nov8_", "phase1_h20_", "wait_governor_")):
+            return True
+    return False
+
+
 def extract_loop_telemetry_event(ev: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Extract normalized `kvlink_loop` (`5.25 KiB` over-thinking sensor) telemetry from an SSE chunk or payload."""
+    """Extract normalized `kvlink_loop` (`5.25 KiB` over-thinking sensor + R1-0 WFG) telemetry without dropping fields."""
     if not isinstance(ev, dict):
         return None
+    choices = ev.get("choices") or []
+    first_ch = choices[0] if (choices and isinstance(choices[0], dict)) else {}
+    delta_obj = first_ch.get("delta") if isinstance(first_ch.get("delta"), dict) else {}
+    usage_obj = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+
     loop_obj = ev.get("kvlink_loop")
     if not isinstance(loop_obj, dict):
-        choices = ev.get("choices") or []
-        if choices and isinstance(choices[0], dict):
-            ch = choices[0]
-            loop_obj = ch.get("kvlink_loop") or (ch.get("delta") or {}).get("kvlink_loop")
-    if not isinstance(loop_obj, dict):
-        if "p_loop" in ev or "p_loop_last" in ev or "nudge_close_think" in ev:
-            loop_obj = ev
-        else:
-            return None
+        loop_obj = first_ch.get("kvlink_loop") or delta_obj.get("kvlink_loop")
 
-    p_loop = loop_obj.get("p_loop")
+    # Collect any sibling governor / phase1 fields on ev, choices[0], delta, or usage
+    merged: dict[str, Any] = {}
+    for src in (usage_obj, first_ch, delta_obj, ev):
+        if not isinstance(src, dict):
+            continue
+        for k, v in src.items():
+            if (
+                k in (
+                    "p_loop",
+                    "p_loop_last",
+                    "peak_p_loop",
+                    "p_loop_max",
+                    "consec_hits",
+                    "consec_max",
+                    "triggered",
+                    "fired",
+                    "nudge_close_think",
+                    "reasoning_tokens",
+                    "think_tokens",
+                    "mode",
+                    "micro_loop_mode",
+                    "loop_breaker_mode",
+                    "profile",
+                    "h_top20",
+                    "h20",
+                    "loop_hits",
+                    "nov8_hits",
+                    "nov8_window",
+                    "wait_governor_applied",
+                    "wait_governor_spared_high_conf",
+                    "phase1_nov8_hits",
+                    "phase1_nov8_window",
+                )
+                or k.startswith(("phase1_nov8_", "phase1_h20_", "wait_governor_"))
+            ):
+                if v is not None:
+                    merged[k] = v
+
+    if isinstance(loop_obj, dict):
+        merged.update({k: v for k, v in loop_obj.items() if v is not None})
+    elif not _has_loop_telemetry_keys(merged):
+        return None
+
+    p_loop = merged.get("p_loop")
     if p_loop is None:
-        p_loop = loop_obj.get("p_loop_last")
-    peak_p_loop = loop_obj.get("peak_p_loop")
+        p_loop = merged.get("p_loop_last")
+    peak_p_loop = merged.get("peak_p_loop")
     if peak_p_loop is None:
-        peak_p_loop = loop_obj.get("p_loop_max")
-    consec = loop_obj.get("consec_hits")
+        peak_p_loop = merged.get("p_loop_max")
+    consec = merged.get("consec_hits")
     if consec is None:
-        consec = loop_obj.get("consec_max", 0)
+        consec = merged.get("consec_max", 0)
     triggered = bool(
-        loop_obj.get("triggered", False)
-        or loop_obj.get("fired", False)
-        or loop_obj.get("nudge_close_think", False)
+        merged.get("triggered", False)
+        or merged.get("fired", False)
+        or merged.get("nudge_close_think", False)
     )
-    nudge = bool(loop_obj.get("nudge_close_think", triggered))
-    reasoning_toks = loop_obj.get("reasoning_tokens")
+    nudge = bool(merged.get("nudge_close_think", triggered))
+    reasoning_toks = merged.get("reasoning_tokens")
     if reasoning_toks is None:
-        reasoning_toks = loop_obj.get("think_tokens", 0)
-    mode_val = loop_obj.get("mode") or loop_obj.get("micro_loop_mode") or loop_obj.get("loop_breaker_mode") or "monitor"
+        reasoning_toks = merged.get("think_tokens", 0)
+    mode_val = merged.get("mode") or merged.get("micro_loop_mode") or merged.get("loop_breaker_mode") or "monitor"
+
+    p_loop_f = _coerce_optional_float(p_loop)
+    peak_p_f = _coerce_optional_float(peak_p_loop)
+    if peak_p_f is None:
+        peak_p_f = p_loop_f
+
+    consec_i = _coerce_nonneg_int(consec, 0)
+    raw_nov8_hits = merged.get("phase1_nov8_hits")
+    if raw_nov8_hits is None:
+        raw_nov8_hits = merged.get("nov8_hits")
+    if raw_nov8_hits is None:
+        raw_nov8_hits = merged.get("loop_hits")
+    nov8_hits_i = _coerce_nonneg_int(raw_nov8_hits, consec_i)
+
+    raw_nov8_win = merged.get("phase1_nov8_window")
+    if raw_nov8_win is None:
+        raw_nov8_win = merged.get("nov8_window")
+    nov8_win_i = _coerce_nonneg_int(raw_nov8_win, 12) or 12
+
+    raw_loop_hits = merged.get("loop_hits")
+    loop_hits_i = _coerce_nonneg_int(raw_loop_hits, nov8_hits_i)
+
+    wfg_applied_i = _coerce_nonneg_int(merged.get("wait_governor_applied"), 0)
+    wfg_spared_i = _coerce_nonneg_int(merged.get("wait_governor_spared_high_conf"), 0)
+
+    h_top20_val = None
+    for hk in ("h_top20", "phase1_h20_last", "phase1_h20", "phase1_h20_mean", "h20"):
+        if hk in merged and merged[hk] is not None:
+            h_top20_val = _coerce_optional_float(merged[hk])
+            if h_top20_val is not None:
+                break
+
     out: dict[str, Any] = {
         "type": "loop_telemetry",
-        "p_loop": round(float(p_loop), 4) if p_loop is not None else None,
-        "peak_p_loop": round(float(peak_p_loop), 4) if peak_p_loop is not None else (round(float(p_loop), 4) if p_loop is not None else None),
-        "consec_hits": int(consec or 0),
+        "p_loop": p_loop_f,
+        "peak_p_loop": peak_p_f,
+        "consec_hits": consec_i,
+        "loop_hits": loop_hits_i,
+        "phase1_nov8_hits": nov8_hits_i,
+        "phase1_nov8_window": nov8_win_i,
+        "wait_governor_applied": wfg_applied_i,
+        "wait_governor_spared_high_conf": wfg_spared_i,
+        "h_top20": h_top20_val,
         "triggered": triggered,
         "nudge_close_think": nudge,
-        "source": str(loop_obj.get("source") or "kvlink_loop"),
+        "source": str(merged.get("source") or "kvlink_loop"),
         "mode": str(mode_val),
-        "reasoning_tokens": int(reasoning_toks or 0),
+        "reasoning_tokens": _coerce_nonneg_int(reasoning_toks, 0),
     }
-    if loop_obj.get("profile"):
-        out["profile"] = str(loop_obj["profile"])
+    if merged.get("profile"):
+        out["profile"] = str(merged["profile"])
+
+    # Preserve all extra Helios phase1_nov8_*, phase1_h20_*, and wait_governor_* fields verbatim
+    for k, v in merged.items():
+        if k not in out and k.startswith(("phase1_nov8_", "phase1_h20_", "wait_governor_")):
+            out[k] = v
+
     return out
 
 
@@ -684,6 +826,7 @@ class HeliosAdapter:
         nvme_root: Optional[Path | str] = None,
         brick_ns: str = "sl",
         dpo_scale: float = DEFAULT_DPO_SCALE,
+        loop_breaker_mode: str = DEFAULT_LOOP_BREAKER_MODE,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.weights_dir = Path(weights_dir) if weights_dir else DEFAULT_WEIGHTS_DIR
@@ -712,8 +855,9 @@ class HeliosAdapter:
         self._dpo_scale_mode: str = "baked_core"
         self._dpo_scale_note: str = "baked core · v4 pending"
         self._core_parameters_meta: Optional[dict[str, Any]] = None
-        # 5.25 KiB per-language over-thinking detector profile (active resolved profile sent in chat metadata)
+        # 5.25 KiB per-language over-thinking detector profile & live loop-breaker mode
         self.loop_detector_profile: str = "python"
+        self.loop_breaker_mode: str = validate_loop_breaker_mode(loop_breaker_mode)
 
     def _parsed_port(self) -> int:
         try:
@@ -729,6 +873,13 @@ class HeliosAdapter:
         with self._cache_lock:
             self.loop_detector_profile = eff
         return {"loop_detector_profile": self.loop_detector_profile}
+
+    def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
+        """Set live Helios loop-breaker operating mode (`off` | `monitor` | `nudge`)."""
+        val = validate_loop_breaker_mode(mode)
+        with self._cache_lock:
+            self.loop_breaker_mode = val
+        return {"loop_breaker_mode": self.loop_breaker_mode}
 
     def set_dpo_scale(self, scale: float) -> dict[str, Any]:
         """Update target `dpo_scale` (`0.00–0.60`). Uses Helios `POST /v1/lora/scale` (`ed702869`) when live."""
@@ -777,6 +928,7 @@ class HeliosAdapter:
             "ram_warm_supported": self._supports_kv_offload,
             "nvme_cold_supported": self._supports_kv_offload,
             "supports_loop_telemetry": True,
+            "loop_breaker_mode": self.loop_breaker_mode,
             "supports_live_dpo_scale": self._supports_live_dpo_scale,
             "dpo_scale": self.dpo_scale,
             "dpo_scale_mode": self._dpo_scale_mode,
@@ -956,7 +1108,10 @@ class HeliosAdapter:
                     if not line or line.startswith("#"):
                         continue
                     parts = line.split()
-                    if len(parts) >= 2 and parts[0] in wanted:
+                    if len(parts) >= 2 and (
+                        parts[0] in wanted
+                        or parts[0].startswith(("flare_wait_governor_", "flare_loop_", "flare_phase1_"))
+                    ):
                         try:
                             val = float(parts[1])
                             out[parts[0]] = int(val) if val.is_integer() else val
@@ -1395,11 +1550,31 @@ class HeliosAdapter:
         total_pages = int(rm["total_pages"]) if rm.get("total_pages") is not None else (
             max(1, (total_tokens + 63) // 64) if total_tokens > 0 else 0
         )
+        shared_pages_reused = _coerce_nonneg_int(
+            rm.get("shared_pages_reused")
+            if rm.get("shared_pages_reused") is not None
+            else (rm.get("reused_pages") if rm.get("reused_pages") is not None else rm.get("shared_pages")),
+            0,
+        )
+        allocated_pages = _coerce_nonneg_int(
+            rm.get("allocated_pages")
+            if rm.get("allocated_pages") is not None
+            else rm.get("new_pages"),
+            0,
+        )
+        view_cache_hit = bool(
+            rm.get("view_cache_hit")
+            if rm.get("view_cache_hit") is not None
+            else rm.get("cache_hit", False)
+        )
         with self._cache_lock:
             self._last_alloc = {
                 "tokens": total_tokens,
                 "pages": total_pages,
                 "brick_ids": list(brick_ids),
+                "shared_pages_reused": shared_pages_reused,
+                "allocated_pages": allocated_pages,
+                "view_cache_hit": view_cache_hit,
             }
         out: dict[str, Any] = {
             "checkpoint_id": rm["checkpoint_id"],
@@ -1407,6 +1582,9 @@ class HeliosAdapter:
             "wall_ms": wall_ms,
             "total_tokens": total_tokens,
             "total_pages": total_pages,
+            "shared_pages_reused": shared_pages_reused,
+            "allocated_pages": allocated_pages,
+            "view_cache_hit": view_cache_hit,
             "io_mode": rm.get("io_mode") or "vram-cow",
         }
         # Forward optional Phase 0/1 KVB3 & waterfall breakdown fields when emitted by engine
@@ -1475,6 +1653,7 @@ class HeliosAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -1485,10 +1664,12 @@ class HeliosAdapter:
         if eff_profile == "auto":
             eff_profile = "python"
         wire_profile = helios_loop_breaker_profile(eff_profile)
+        raw_mode = loop_breaker_mode if loop_breaker_mode is not None else self.loop_breaker_mode
+        eff_mode = validate_loop_breaker_mode(raw_mode)
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": messages,
-            "loop_breaker_mode": "off",
+            "loop_breaker_mode": eff_mode,
             "include_loop_telemetry": True,
             "loop_breaker_profile": wire_profile,
             "loop_detector_profile": eff_profile,
@@ -1525,6 +1706,7 @@ class HeliosAdapter:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
     ) -> Iterator[dict[str, Any]]:
@@ -1536,6 +1718,7 @@ class HeliosAdapter:
             max_tokens=max_tokens,
             dpo_scale=dpo_scale,
             loop_detector_profile=loop_detector_profile,
+            loop_breaker_mode=loop_breaker_mode,
             brick_ids=brick_ids,
             compose_mode=compose_mode,
         )
@@ -1548,6 +1731,7 @@ class HeliosAdapter:
         t0 = time.perf_counter()
         first_t: Optional[float] = None
         h_buf: list[float] = []
+        last_h20: Optional[float] = None
         usage: dict[str, Any] = {}
         think_toks = 0
         content_chunks = 0
@@ -1568,6 +1752,10 @@ class HeliosAdapter:
 
                 loop_ev = extract_loop_telemetry_event(ev)
                 if loop_ev is not None:
+                    if loop_ev.get("h_top20") is None and last_h20 is not None:
+                        loop_ev["h_top20"] = last_h20
+                    elif loop_ev.get("h_top20") is not None:
+                        last_h20 = float(loop_ev["h_top20"])
                     last_loop_ev = loop_ev
                     yield loop_ev
 
@@ -1583,9 +1771,10 @@ class HeliosAdapter:
                     for item in lp_block["content"]:
                         h_buf.append(compute_h_top20(item))
                         if len(h_buf) >= 16:
-                            mean_h = sum(h_buf) / len(h_buf)
+                            mean_h = round(sum(h_buf) / len(h_buf), 4)
                             h_buf.clear()
-                            yield {"type": "entropy", "h20": round(mean_h, 4)}
+                            last_h20 = mean_h
+                            yield {"type": "entropy", "h20": mean_h, "h_top20": mean_h}
 
                 delta = ch.get("delta") or {}
                 rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -1622,11 +1811,21 @@ class HeliosAdapter:
             "dpo_scale": payload.get("dpo_scale", self.dpo_scale),
             "dpo_scale_applied": bool("dpo_scale" in payload),
             "dpo_scale_mode": self._dpo_scale_mode,
+            "loop_breaker_mode": payload.get("loop_breaker_mode", self.loop_breaker_mode),
+            "h_top20": last_h20,
         }
         if last_loop_ev is not None:
-            done_ev["kvlink_loop"] = {k: v for k, v in last_loop_ev.items() if k != "type"}
+            loop_meta = {k: v for k, v in last_loop_ev.items() if k != "type"}
+            done_ev["kvlink_loop"] = loop_meta
             done_ev["p_loop"] = last_loop_ev.get("p_loop")
             done_ev["nudge_close_think"] = last_loop_ev.get("nudge_close_think")
+            done_ev["wait_governor_applied"] = int(last_loop_ev.get("wait_governor_applied") or 0)
+            done_ev["wait_governor_spared_high_conf"] = int(last_loop_ev.get("wait_governor_spared_high_conf") or 0)
+            done_ev["phase1_nov8_hits"] = int(last_loop_ev.get("phase1_nov8_hits") or 0)
+            done_ev["phase1_nov8_window"] = int(last_loop_ev.get("phase1_nov8_window") or 12)
+            done_ev["loop_hits"] = int(last_loop_ev.get("loop_hits") or 0)
+            if last_loop_ev.get("h_top20") is not None:
+                done_ev["h_top20"] = last_loop_ev.get("h_top20")
         yield done_ev
 
 
@@ -1642,6 +1841,7 @@ class OpenAIFallbackAdapter:
         default_model: str = "qwen4-thinking",
         brick_ns: str = "sl",
         dpo_scale: float = DEFAULT_DPO_SCALE,
+        loop_breaker_mode: str = DEFAULT_LOOP_BREAKER_MODE,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
@@ -1649,6 +1849,7 @@ class OpenAIFallbackAdapter:
         self.brick_ns = brick_ns
         self.dpo_scale = validate_dpo_scale(dpo_scale)
         self.loop_detector_profile: str = "python"
+        self.loop_breaker_mode: str = validate_loop_breaker_mode(loop_breaker_mode)
         self._lock = threading.Lock()
         self._bricks: dict[str, dict[str, Any]] = {}
         self._checkpoints: dict[str, list[str]] = {}
@@ -1658,6 +1859,10 @@ class OpenAIFallbackAdapter:
         val = validate_loop_detector_profile(profile)
         self.loop_detector_profile = "python" if val == "auto" else val
         return {"loop_detector_profile": self.loop_detector_profile}
+
+    def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
+        self.loop_breaker_mode = validate_loop_breaker_mode(mode)
+        return {"loop_breaker_mode": self.loop_breaker_mode}
 
     def set_dpo_scale(self, scale: float) -> dict[str, Any]:
         self.dpo_scale = validate_dpo_scale(scale)
@@ -1682,6 +1887,7 @@ class OpenAIFallbackAdapter:
             "ram_warm_supported": False,
             "nvme_cold_supported": False,
             "supports_loop_telemetry": False,
+            "loop_breaker_mode": self.loop_breaker_mode,
             "supports_live_dpo_scale": True,
             "dpo_scale": self.dpo_scale,
             "dpo_scale_mode": "live",
@@ -1886,6 +2092,9 @@ class OpenAIFallbackAdapter:
             "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
             "total_tokens": total_tokens_val(total_toks),
             "total_pages": total_pages,
+            "shared_pages_reused": 0,
+            "allocated_pages": 0,
+            "view_cache_hit": False,
             "io_mode": "text-replay",
         }
 
@@ -2033,6 +2242,13 @@ class OpenAIFallbackAdapter:
             done_ev["kvlink_loop"] = {k: v for k, v in last_loop_ev.items() if k != "type"}
             done_ev["p_loop"] = last_loop_ev.get("p_loop")
             done_ev["nudge_close_think"] = last_loop_ev.get("nudge_close_think")
+            done_ev["wait_governor_applied"] = int(last_loop_ev.get("wait_governor_applied") or 0)
+            done_ev["wait_governor_spared_high_conf"] = int(last_loop_ev.get("wait_governor_spared_high_conf") or 0)
+            done_ev["phase1_nov8_hits"] = int(last_loop_ev.get("phase1_nov8_hits") or 0)
+            done_ev["phase1_nov8_window"] = int(last_loop_ev.get("phase1_nov8_window") or 12)
+            done_ev["loop_hits"] = int(last_loop_ev.get("loop_hits") or 0)
+            if last_loop_ev.get("h_top20") is not None:
+                done_ev["h_top20"] = last_loop_ev.get("h_top20")
         yield done_ev
 
 

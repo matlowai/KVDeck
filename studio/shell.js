@@ -8,8 +8,13 @@
  */
 
 import { createStudioSDK } from "/studio-sdk.js";
+import { createOscilloscopeController } from "/viz_oscilloscope.js";
+import { renderSlotRibbon } from "/viz_slot_ribbon.js";
+import { createW0RailController } from "/viz_w0_memory.js";
 
 const sdk = createStudioSDK();
+let oscilloscopeCtrl = null;
+let w0RailCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -921,9 +926,14 @@ function handlePerfSampleEvent(d) {
 }
 
 function updateLoopPill(loop) {
+  if (!loop) return;
+  if (oscilloscopeCtrl) {
+    oscilloscopeCtrl.pushLiveSample(loop);
+    return;
+  }
   const lp = $("#loop-pill");
   if (!lp) return;
-  if (!loop || (loop.p_loop === undefined && loop.p_loop === null && !loop.triggered)) {
+  if (loop.p_loop === undefined && loop.p_loop === null && !loop.triggered) {
     return;
   }
   lp.classList.remove("hidden");
@@ -931,8 +941,7 @@ function updateLoopPill(loop) {
   const triggered = Boolean(loop.triggered || loop.nudge_close_think);
   const profTag = loop.profile ? ` · ${loop.profile}` : "";
   lp.textContent = triggered ? `⚠ p_loop ${pVal}${profTag} · nudge_close_think` : `p_loop ${pVal}${profTag}`;
-  lp.className = `pill ${triggered ? "pill-loop-alert" : "pill-loop-ok"}`;
-  lp.title = `Over-Thinking Sensor (5.25 KiB) · profile=${loop.profile || "default"} · peak=${loop.peak_p_loop ?? pVal} · hits=${loop.consec_hits ?? 0} · mode=${loop.mode || "monitor"}`;
+  lp.className = `pill loop-pill-btn ${triggered ? "pill-loop-alert" : "pill-loop-ok"}`;
 }
 
 function showBreadcrumb(text, undoEventId = null) {
@@ -1276,6 +1285,10 @@ function renderLensesAndBricks(st) {
       await sdk.refreshState();
     });
   });
+
+  if (w0RailCtrl) {
+    w0RailCtrl.render(st.workingMemory);
+  }
 
   // T4 Vault
   const vault = st.vaultBricks || [];
@@ -1732,18 +1745,20 @@ function renderToolsList(st) {
 // ---------------------------------------------------------------------------
 
 function renderContextRibbon(st) {
-  const bricks = st.activeBricks || [];
-  const hasT0 = bricks.some((b) => b.tier === "T0");
-  const hot = bricks.find((b) => b.tier === "T2");
-  const lm = st.lastMount || {};
-  const parts = [];
-  if (hasT0) parts.push("🗺 Anchor");
-  parts.push(`${bricks.length} Brick${bricks.length === 1 ? "" : "s"}`);
-  if (hot) parts.push(`🔥 ${hot.title}`);
-  $("#ribbon-text").textContent = parts.join(" · ");
-  const activeTokSum = bricks.reduce((acc, b) => acc + (Number(b.tokens) || 0), 0);
-  const displayToks = Number(lm.total_tokens) > 0 ? Number(lm.total_tokens) : activeTokSum;
-  $("#ribbon-metrics").textContent = `${fmtTokens(displayToks)} / 196k · ${Number(lm.compose_ms || 0).toFixed(1)}ms`;
+  const ribbonEl = $("#context-ribbon");
+  if (!ribbonEl) return;
+  renderSlotRibbon(ribbonEl, st, {
+    onSelectSlot({ file }) {
+      if (file) {
+        activeFilePath = file;
+        expandAncestors(file);
+        renderFilesList();
+        sdk.ui.emitLocal("open_file", { path: file, switchToIde: true });
+      } else {
+        sdk.ui.openTab("kv_inspector");
+      }
+    },
+  });
 }
 
 function renderApprovalsChrome(st) {
@@ -1967,7 +1982,11 @@ async function sendChatMessage() {
           host.scrollTop = host.scrollHeight;
         },
         entropy(d) {
-          $("#entropy-pill").textContent = `H20 ${d.h20}`;
+          const hVal = d.h_top20 ?? d.h20;
+          $("#entropy-pill").textContent = `H20 ${hVal}`;
+          if (oscilloscopeCtrl && hVal !== undefined && hVal !== null) {
+            oscilloscopeCtrl.pushLiveSample({ h_top20: hVal });
+          }
         },
         loop_telemetry(d) {
           updateLoopPill(d);
@@ -2166,6 +2185,9 @@ function renderShell(st) {
   renderContextRibbon(st);
   renderApprovalsChrome(st);
   renderChatHistory(st);
+  if (oscilloscopeCtrl) {
+    oscilloscopeCtrl.syncFromServerState(st);
+  }
   if (st.perfSummary) {
     perfSummary = st.perfSummary;
     renderPerfPill(perfSummary);
@@ -2491,6 +2513,22 @@ function wireEvents() {
   });
 
   sdk.onEvent("perf_sample", handlePerfSampleEvent);
+
+  // Wave 1: Initialize Reasoning Oscilloscope & Left-Rail W0 Working Memory controllers
+  oscilloscopeCtrl = createOscilloscopeController(sdk, {
+    pillEl: $("#loop-pill"),
+    popoverEl: $("#loop-osc-popover"),
+    showBreadcrumb,
+  });
+  w0RailCtrl = createW0RailController(sdk, $("#w0-memory-rail-card"), {
+    showBreadcrumb,
+  });
+  sdk.onEvent("loop_telemetry", (d) => {
+    oscilloscopeCtrl?.pushLiveSample(d);
+  });
+  sdk.onEvent("memory_diff", (d) => {
+    if (d?.snapshot) w0RailCtrl?.render(d.snapshot);
+  });
 }
 
 // ---------------------------------------------------------------------------
