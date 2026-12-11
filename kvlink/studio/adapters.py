@@ -901,6 +901,7 @@ class HeliosAdapter:
         self._cache_lock = threading.Lock()
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha)
         self._extracted_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self._inflight_extract_locks: dict[tuple[str, str, str, str], threading.Lock] = {}
         self._id_to_key: dict[str, tuple[str, str, str, str]] = {}
         self._last_model_id: str = "unknown"
         self._last_alloc: dict[str, Any] = {"tokens": 0, "pages": 0, "brick_ids": []}
@@ -1635,67 +1636,74 @@ class HeliosAdapter:
             cached = self._extracted_cache.get(cache_key)
             if cached:
                 return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+            key_lock = self._inflight_extract_locks.setdefault(cache_key, threading.Lock())
 
-        payload: dict[str, Any] = {
-            "brick_id": helios_bid,
-            "body_text": body_text,
-            "chat_prefix_system": system_prompt,
-        }
-        cp = self._default_core_parameters()
-        if cp is not None:
-            payload["core_parameters"] = cp
-        if primer_text:
-            payload["primer_text"] = primer_text
+        with key_lock:
+            with self._cache_lock:
+                cached = self._extracted_cache.get(cache_key)
+                if cached:
+                    return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
 
-        st, res = self._post("/v1/kv/extract", payload, timeout=180)
-        if st == 400 and "core_parameters" in payload and "not declared" in str(res):
-            self._core_parameters_meta = {}
-            payload.pop("core_parameters", None)
+            payload: dict[str, Any] = {
+                "brick_id": helios_bid,
+                "body_text": body_text,
+                "chat_prefix_system": system_prompt,
+            }
+            cp = self._default_core_parameters()
+            if cp is not None:
+                payload["core_parameters"] = cp
+            if primer_text:
+                payload["primer_text"] = primer_text
+
             st, res = self._post("/v1/kv/extract", payload, timeout=180)
-        wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        if st != 200:
-            raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
+            if st == 400 and "core_parameters" in payload and "not declared" in str(res):
+                self._core_parameters_meta = {}
+                payload.pop("core_parameters", None)
+                st, res = self._post("/v1/kv/extract", payload, timeout=180)
+            wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            if st != 200:
+                raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
 
-        # Read Helios's actual `n_tokens` and `n_pages` fields FIRST, with honest provenance!
-        raw_toks = res.get("n_tokens")
-        if raw_toks is None:
-            raw_toks = res.get("body_tokens")
-        if raw_toks is None:
-            raw_toks = res.get("tokens")
-        if raw_toks is not None and int(raw_toks) > 0:
-            toks = int(raw_toks)
-            tokens_prov = "measured"
-        else:
-            toks = max(64, int(len(body_text) / 3.8))
-            tokens_prov = "fallback"
+            # Read Helios's actual `n_tokens` and `n_pages` fields FIRST, with honest provenance!
+            raw_toks = res.get("n_tokens")
+            if raw_toks is None:
+                raw_toks = res.get("body_tokens")
+            if raw_toks is None:
+                raw_toks = res.get("tokens")
+            if raw_toks is not None and int(raw_toks) > 0:
+                toks = int(raw_toks)
+                tokens_prov = "measured"
+            else:
+                toks = max(64, int(len(body_text) / 3.8))
+                tokens_prov = "fallback"
 
-        raw_pages = res.get("n_pages")
-        if raw_pages is None:
-            raw_pages = res.get("pages")
-        if raw_pages is not None and int(raw_pages) > 0:
-            pages = int(raw_pages)
-            pages_prov = "measured"
-        else:
-            pages = max(1, (toks + 63) // 64)
-            pages_prov = "derived"
+            raw_pages = res.get("n_pages")
+            if raw_pages is None:
+                raw_pages = res.get("pages")
+            if raw_pages is not None and int(raw_pages) > 0:
+                pages = int(raw_pages)
+                pages_prov = "measured"
+            else:
+                pages = max(1, (toks + 63) // 64)
+                pages_prov = "derived"
 
-        info = {
-            "helios_brick_id": helios_bid,
-            "tokens": toks,
-            "pages": pages,
-            "tokens_provenance": tokens_prov,
-            "pages_provenance": pages_prov,
-            "extract_ms": float(res.get("extract_ms", 0.0)),
-            "wall_ms": wall_ms,
-            "body_sha": b_hash,
-            "primer_sha": p_hash,
-            "model_id": eff_model,
-            "cached": False,
-        }
-        with self._cache_lock:
-            self._extracted_cache[cache_key] = info
-            self._id_to_key[helios_bid] = cache_key
-        return info
+            info = {
+                "helios_brick_id": helios_bid,
+                "tokens": toks,
+                "pages": pages,
+                "tokens_provenance": tokens_prov,
+                "pages_provenance": pages_prov,
+                "extract_ms": float(res.get("extract_ms", 0.0)),
+                "wall_ms": wall_ms,
+                "body_sha": b_hash,
+                "primer_sha": p_hash,
+                "model_id": eff_model,
+                "cached": False,
+            }
+            with self._cache_lock:
+                self._extracted_cache[cache_key] = info
+                self._id_to_key[helios_bid] = cache_key
+            return info
 
     def patch_brick(
         self,

@@ -350,10 +350,13 @@ class StudioKernel:
         self._sse_lock = threading.Lock()
         self._sse_subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
 
-        # Short-TTL cache for engine /metrics polling inside PerfMonitor
+        # Short-TTL cache for engine /metrics and arena polling inside PerfMonitor & Timeline
         self._metrics_cache_lock = threading.Lock()
         self._metrics_cache_ts: float = 0.0
         self._metrics_cache: dict[str, Any] = {}
+        self._arena_cache_ts: float = 0.0
+        self._arena_cache: dict[str, Any] = {}
+        self._live_timeline_spans: dict[str, dict[str, Any]] = {}
 
         # Bounded thread-safe performance telemetry recorder
         self.perf = PerfMonitor(
@@ -2009,7 +2012,38 @@ class StudioKernel:
                 self._sse_subscribers.remove(q)
 
     def emit(self, event_type: str, data: dict[str, Any]) -> None:
-        payload = {"ts": round(time.time(), 3), **data}
+        now_ts = round(time.time(), 3)
+        payload = {"ts": now_ts, **data}
+        if event_type == "timeline_span_start":
+            sid = str(data.get("span_id") or "").strip()
+            if sid:
+                with self._lock:
+                    if len(self._live_timeline_spans) >= 64:
+                        oldest = min(
+                            self._live_timeline_spans.items(),
+                            key=lambda kv: float(kv[1].get("started_at_ts") or 0.0),
+                        )[0]
+                        self._live_timeline_spans.pop(oldest, None)
+                    self._live_timeline_spans[sid] = {
+                        "span_id": sid,
+                        "thread_id": str(data.get("thread_id") or self.active_thread_id),
+                        "agent_id": str(data.get("agent_id") or "main"),
+                        "lane_kind": str(data.get("lane_kind") or "agent"),
+                        "track": str(data.get("track") or "think"),
+                        "label": str(data.get("label") or "streaming…"),
+                        "start_ms": float(data.get("start_ms") if data.get("start_ms") is not None else (data.get("rel_start_ms") or 0.0)),
+                        "started_at_ts": now_ts,
+                    }
+        elif event_type == "timeline_span_end":
+            with self._lock:
+                for key_name in ("span_id", "live_span_id"):
+                    sid = str(data.get(key_name) or "").strip()
+                    if sid:
+                        self._live_timeline_spans.pop(sid, None)
+                fid = str(data.get("frame_id") or "").strip()
+                if fid:
+                    for k in [k for k in self._live_timeline_spans if fid in k]:
+                        self._live_timeline_spans.pop(k, None)
         with self._sse_lock:
             dead: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
             for q in self._sse_subscribers:
@@ -7850,6 +7884,36 @@ class StudioKernel:
             safe_read_file=_safe_reader,
         )
 
+    def _get_cached_arena_pages(self) -> tuple[Optional[int], Optional[int]]:
+        """Fast cached lookup of live engine `(free_pages, total_pages)` via `/metrics` or `/v1/kv/bricks`."""
+        gm = self._get_engine_metrics()
+        raw_total = gm.get("flare_total_kv_pages")
+        raw_free = gm.get("flare_free_kv_pages")
+        if raw_total is not None and raw_free is not None and int(raw_total) > 0:
+            return int(raw_free), int(raw_total)
+        if not (getattr(self.adapter, "supports_kv_bricks", False) or hasattr(self.adapter, "list_engine_bricks")):
+            return None, None
+        now = time.monotonic()
+        with self._metrics_cache_lock:
+            if (now - self._arena_cache_ts) < 4.0 and self._arena_cache:
+                c = self._arena_cache
+                return c.get("free_pages"), c.get("total_pages")
+        free_p: Optional[int] = None
+        total_p: Optional[int] = None
+        if hasattr(self.adapter, "list_engine_bricks"):
+            try:
+                probe = self.adapter.list_engine_bricks()  # type: ignore[attr-defined]
+                arena = (probe.get("data") or {}).get("arena") if isinstance(probe, Mapping) and probe.get("supported") else None
+                if isinstance(arena, Mapping) and arena.get("total_pages") is not None and arena.get("free_pages") is not None:
+                    free_p = int(arena["free_pages"])
+                    total_p = int(arena["total_pages"])
+            except Exception:
+                pass
+        with self._metrics_cache_lock:
+            self._arena_cache = {"free_pages": free_p, "total_pages": total_p}
+            self._arena_cache_ts = now
+        return free_p, total_p
+
     def get_timeline_counters(self) -> dict[str, Any]:
         """Lightweight O(N_bricks) live counter strip metrics (VRAM pages, RAM_WARM MiB, Aux Tok%, Ring 1 epoch)."""
         with self._lock:
@@ -7864,23 +7928,129 @@ class StudioKernel:
                 if str(v.get("residency") or "") == "RAM_WARM"
             )
             bus_rev = int(self.bus_revision)
-        budget_pages = max(used_pages, int(self.last_mount_info.get("kv_capacity_pages") or 3072))
-        free_pages = max(0, budget_pages - used_pages)
+        live_free, live_total = self._get_cached_arena_pages()
+        if live_total is not None and live_total > 0 and live_free is not None:
+            budget_pages = int(live_total)
+            free_pages = max(0, int(live_free))
+            eff_used_pages = max(0, budget_pages - free_pages)
+            vram_source = "measured"
+        else:
+            budget_pages = max(used_pages, int(self.last_mount_info.get("kv_capacity_pages") or 3072))
+            free_pages = max(0, budget_pages - used_pages)
+            eff_used_pages = used_pages
+            vram_source = "estimate"
         aux_pct = round((aux_tok / float(total_tok)) * 100.0, 1) if total_tok > 0 else 0.0
         return {
             "vram_free_pages": free_pages,
             "vram_total_pages": budget_pages,
-            "vram_used_pages": used_pages,
+            "vram_used_pages": eff_used_pages,
+            "vram_bus_pages": used_pages,
+            "vram_source": vram_source,
             "ram_warm_mib": round(ram_warm_bytes / (1024.0 * 1024.0), 1),
             "aux_tok_pct": aux_pct,
             "bus_revision": bus_rev,
             "ring1_epoch": bus_rev,
         }
 
+    def compute_lens_patch_recommendation(
+        self,
+        spans: Sequence[Mapping[str, Any]],
+        *,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Deterministic 1-Click Lens Patch recommendation from real scout hits & mounted brick usage."""
+        with self._lock:
+            mounted_by_file: dict[str, dict[str, Any]] = {}
+            for b in self.active_bricks:
+                fp = str(b.get("file") or "").strip().lstrip("./")
+                if fp:
+                    mounted_by_file[fp] = {
+                        "id": str(b.get("id") or ""),
+                        "file": fp,
+                        "tier": str(b.get("tier") or "T1"),
+                        "pinned": bool(b.get("pinned")),
+                        "tokens": int(b.get("tokens") or 0),
+                    }
+        # Promote unmounted files discovered by hit/warn scouts or cross-agent tool reads
+        promote_counts: dict[str, dict[str, Any]] = {}
+        referenced_files: set[str] = set()
+        for sp in spans:
+            if not isinstance(sp, Mapping):
+                continue
+            track = str(sp.get("track") or "")
+            sig = str(sp.get("signal_level") or "")
+            tfiles = [str(p).strip().lstrip("./") for p in (sp.get("touched_files") or []) if str(p).strip()]
+            attrs = sp.get("attributes") if isinstance(sp.get("attributes"), Mapping) else {}
+            if track in ("tools", "think", "output", "kv_bus"):
+                for fp in tfiles:
+                    if track != "kv_bus":
+                        referenced_files.add(fp)
+            if sp.get("lane_kind") == "transient" and sig in ("hit", "warn", "error"):
+                cand_files = tfiles or [str(p).strip().lstrip("./") for p in (attrs.get("scout_files") or []) if str(p).strip()]
+                for fp in cand_files:
+                    if fp in mounted_by_file:
+                        referenced_files.add(fp)
+                        continue
+                    # Only recommend promoting files that actually exist and pass guardrails in workspace
+                    mode, _, resolved, _ = self.guardrails.evaluate_path_mode(fp)
+                    if resolved is None or mode == "deny" or not resolved.is_file():
+                        continue
+                    rec = promote_counts.setdefault(fp, {"file": fp, "hits": 0, "reason": "blind-spot scout hit"})
+                    rec["hits"] += 1
+            elif track == "tools":
+                for fp in tfiles:
+                    if fp not in mounted_by_file:
+                        mode, _, resolved, _ = self.guardrails.evaluate_path_mode(fp)
+                        if resolved is not None and mode != "deny" and resolved.is_file():
+                            rec = promote_counts.setdefault(fp, {"file": fp, "hits": 0, "reason": "faulted in tool read/edit"})
+                            rec["hits"] += 1
+
+        promote = sorted(promote_counts.values(), key=lambda x: (-int(x["hits"]), x["file"]))[:4]
+
+        # Suggest demoting unpinned non-T0 mounted bricks that were never referenced in non-mount spans (only when >= 2 turns/spans exist)
+        has_activity = any(str(sp.get("track") or "") in ("think", "tools", "output", "scouts") for sp in spans)
+        demote: list[dict[str, Any]] = []
+        if has_activity and referenced_files:
+            for fp, info in sorted(mounted_by_file.items()):
+                if info["tier"] == "T0" or info["pinned"]:
+                    continue
+                if fp not in referenced_files:
+                    demote.append({
+                        "id": info["id"],
+                        "file": fp,
+                        "tier": info["tier"],
+                        "tokens": info["tokens"],
+                        "reason": "unreferenced across active spans",
+                    })
+        demote = demote[:4]
+        return {
+            "has_patch": bool(promote or demote),
+            "promote": promote,
+            "demote": demote,
+        }
+
     def get_thread_timeline(self, thread_id: Optional[str] = None) -> dict[str, Any]:
         tid = str(thread_id or self.active_thread_id)
         tl = self.time_machine.get_timeline(tid)
         tl["counters"] = self.get_timeline_counters()
+        now_ts = time.time()
+        with self._lock:
+            stale_keys = [
+                k for k, v in self._live_timeline_spans.items()
+                if (now_ts - float(v.get("started_at_ts") or now_ts)) > 900.0
+            ]
+            for k in stale_keys:
+                self._live_timeline_spans.pop(k, None)
+            live_for_thread = [
+                {
+                    **dict(v),
+                    "elapsed_ms": round(max(50.0, (now_ts - float(v.get("started_at_ts") or now_ts)) * 1000.0), 1),
+                }
+                for v in self._live_timeline_spans.values()
+                if str(v.get("thread_id") or "") == tid
+            ]
+        tl["live_spans"] = live_for_thread
+        tl["lens_patch"] = self.compute_lens_patch_recommendation(tl.get("spans") or [])
         return tl
 
     def run_blindspot_scout(
@@ -7910,7 +8080,7 @@ class StudioKernel:
         eff_task = str(task or "").strip() or last_user or "Analyze workspace contracts and edge cases."
         eff_query = str(query or "").strip() or eff_task
 
-        # Select candidate unmounted files (explicit `scout_paths`, else mem.search excluding already-visible files!)
+        # Select candidate unmounted files (explicit `scout_paths`, else mem.search + workspace keyword fallback excluding already-visible files!)
         candidates: list[str] = []
         for p in scout_paths or ():
             clean = str(p or "").strip().lstrip("./")
@@ -7918,13 +8088,48 @@ class StudioKernel:
                 candidates.append(clean)
         if not candidates:
             try:
-                sr = self.mem_search_query(eff_query, top_k=10, actor=actor)
+                scout_view = self.resolve_view(CallerView(principal=actor, view_id=f"scout_{actor}"), actor=actor)
+                sr = self.mem_search_query(eff_query, top_k=10, view=scout_view)
                 for h in sr.get("hits") or []:
                     hp = str(h.get("path") or "").strip().lstrip("./")
                     if hp and hp not in visible_files and hp not in candidates:
                         candidates.append(hp)
                     if len(candidates) >= 4:
                         break
+            except Exception:
+                pass
+        if not candidates:
+            # Deterministic workspace fallback when FTS/GraphRAG has no direct hit (e.g. fresh workspace or broad query)
+            try:
+                q_terms = {
+                    tok.lower()
+                    for tok in re.findall(r"[A-Za-z0-9_]{3,}", f"{eff_query} {eff_task}")
+                    if tok.lower() not in {"the", "and", "for", "with", "that", "this", "from", "into", "what", "are", "any", "check", "hidden"}
+                }
+                scored_ws: list[tuple[int, int, str]] = []
+                code_exts = {".py", ".rs", ".ts", ".tsx", ".js", ".mjs", ".go", ".c", ".cpp", ".h", ".java", ".sql"}
+                for entry in self.list_files(actor=actor, limit=160, max_file_bytes=120_000):
+                    rel = str(entry.get("path") or "").strip().lstrip("./")
+                    if not rel or rel in visible_files or rel in candidates:
+                        continue
+                    rel_low = rel.lower()
+                    score = sum(3 for term in q_terms if term in rel_low)
+                    if Path(rel).suffix.lower() in code_exts:
+                        score += 2
+                    if not rel_low.startswith(("test", "tests/")):
+                        score += 1
+                    # Quick head scan for identifier overlap when query terms exist
+                    if q_terms and score < 5:
+                        try:
+                            head_txt, _, _, _ = self.guardrails.safe_read_text(rel, actor=actor, max_bytes=4096)
+                            head_low = head_txt.lower()
+                            score += sum(2 for term in q_terms if term in head_low)
+                        except Exception:
+                            pass
+                    scored_ws.append((score, -int(entry.get("size") or 0), rel))
+                scored_ws.sort(key=lambda x: (-x[0], x[1], x[2]))
+                for _, _, rel in scored_ws[:4]:
+                    candidates.append(rel)
             except Exception:
                 pass
 
@@ -7947,12 +8152,16 @@ class StudioKernel:
                 thread_id=tid,
                 track="scouts",
                 kind="blindspot_scout",
-                label="🔭 Blind-Spot Scout (0 unmounted candidates)",
+                label="Scout (0 unmounted candidates): NONE",
                 duration_ms=dur_ms,
-                status="warn",
+                status="ok",
+                lane_kind="transient",
+                signal_level="none",
+                target_agent_id=None,
                 attributes={"task": eff_task[:240], "visible_files": visible_files, "scout_files": [], "finding": "No unmounted candidate files found."},
             )
-            return {"ok": True, "tool": "kv.scout_blindspots", "scout_files": [], "finding": "No unmounted candidate files found.", "span": span, "raw_text": "No unmounted candidate files found.", "summary": "0 scout files", "mutated_paths": []}
+            self.emit("timeline_span_end", {"thread_id": tid, "span": span})
+            return {"ok": True, "tool": "kv.scout_blindspots", "scout_files": [], "finding": "No unmounted candidate files found.", "span": span, "raw_text": "No unmounted candidate files found.", "summary": "0 unmounted candidates", "mutated_paths": []}
 
         # Run transient inference if backend is live (respecting hard >= 65536 ceiling!), else deterministic AST/symbol digest
         health = self.adapter.health()
@@ -7973,66 +8182,80 @@ class StudioKernel:
         })
         if health.get("live"):
             model_id = str(health.get("model_id") or "default")
-            # Attempt real KV-brick composition when Helios/native KV bricks are live; otherwise label text-prefill honestly!
+            # Attempt real KV-brick composition when Helios/native KV bricks are live; evict temp bricks cleanly in finally!
             scout_ckpt: Optional[str] = None
+            extracted_ids: list[str] = []
             supports_kv = bool(getattr(self.adapter, "supports_kv_bricks", False)) and hasattr(self.adapter, "extract_brick") and hasattr(self.adapter, "mount_bus")
-            if supports_kv:
-                try:
-                    extracted_ids: list[str] = []
-                    for d in scout_docs:
-                        sbid = f"scout_{_content_hash(d['path'] + d['content'])[:12]}"
-                        ex = self.adapter.extract_brick(sbid, content=f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}")
-                        if isinstance(ex, Mapping) and ex.get("ok"):
-                            extracted_ids.append(str(ex.get("helios_brick_id") or ex.get("brick_id") or sbid))
-                    if extracted_ids:
-                        mb = self.adapter.mount_bus(extracted_ids)
-                        if isinstance(mb, Mapping) and mb.get("ok") and mb.get("checkpoint_id"):
-                            scout_ckpt = str(mb["checkpoint_id"])
-                except Exception:
-                    scout_ckpt = None
-            mode_used = "live_kv_remix_scout" if scout_ckpt else "live_text_prefill_scout"
-            file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {d['path']}\n```\n{d['content'][:12000]}\n```" for d in scout_docs)
-            scout_messages = [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a transient read-only Blind-Spot Scout in KVLink Studio. "
-                        "Inspect ONLY the provided unmounted files and report concise, high-signal contracts, "
-                        "edge cases, or hidden callers that an agent WITHOUT these files needs to know. "
-                        "If nothing is relevant, output NONE."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Main agent task: {eff_task}\n"
-                        f"Files ALREADY visible to main agent: {', '.join(visible_files) or '(none)'}\n"
-                        f"Files ONLY visible to you (scout target): {', '.join(d['path'] for d in scout_docs)}\n\n"
-                        + ("" if scout_ckpt else f"{file_bundle}\n\n")
-                        + "Return bullet points of exact invariants/signatures/callers the main agent should know, citing file paths."
-                    ),
-                },
-            ]
-            c_parts: list[str] = []
-            t_parts: list[str] = []
             try:
-                sc_kwargs: dict[str, Any] = {
-                    "model_id": model_id,
-                    "messages": scout_messages,
-                    "max_tokens": enforce_thinking_max_tokens(MIN_THINKING_MAX_TOKENS),
-                }
-                if scout_ckpt:
-                    sc_kwargs["checkpoint_id"] = scout_ckpt
-                    sc_kwargs["tail_only"] = True
-                for ev in self.adapter.stream_completion(**sc_kwargs):
-                    if ev.get("type") == "content":
-                        c_parts.append(str(ev.get("delta") or ""))
-                    elif ev.get("type") in ("think", "reasoning"):
-                        t_parts.append(str(ev.get("delta") or ""))
-                finding_text = "".join(c_parts).strip()
-                think_text = "".join(t_parts).strip()
-            except Exception as exc:
-                mode_used = f"fallback_after_error ({exc})"
+                if supports_kv:
+                    try:
+                        scout_primer = self._stable_calibration_primer()
+                        for d in scout_docs:
+                            sbid = f"scout_{_content_hash(d['path'] + d['content'])[:12]}"
+                            ex = self.adapter.extract_brick(
+                                brick_id=sbid,
+                                body_text=f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}",
+                                system_prompt=STUDIO_SYS_PROMPT,
+                                primer_text=scout_primer,
+                                model_id=model_id,
+                            )
+                            if isinstance(ex, Mapping) and ex.get("helios_brick_id"):
+                                extracted_ids.append(str(ex["helios_brick_id"]))
+                        if extracted_ids:
+                            mb = self.adapter.mount_bus(extracted_ids, compose_mode="naive_last", gamma=0.65)
+                            if isinstance(mb, Mapping) and mb.get("checkpoint_id"):
+                                scout_ckpt = str(mb["checkpoint_id"])
+                    except Exception:
+                        scout_ckpt = None
+                mode_used = "live_kv_remix_scout" if scout_ckpt else "live_text_prefill_scout"
+                file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {d['path']}\n```\n{d['content'][:12000]}\n```" for d in scout_docs)
+                scout_sys = (
+                    "You are a transient read-only Blind-Spot Scout in KVLink Studio. "
+                    "Inspect ONLY the provided unmounted files and report concise, high-signal contracts, "
+                    "edge cases, or hidden callers that an agent WITHOUT these files needs to know. "
+                    "If nothing is relevant, output NONE."
+                )
+                scout_user_body = (
+                    (f"{scout_sys}\n\n" if scout_ckpt else "")
+                    + f"Main agent task: {eff_task}\n"
+                    + f"Files ALREADY visible to main agent: {', '.join(visible_files) or '(none)'}\n"
+                    + f"Files ONLY visible to you (scout target): {', '.join(d['path'] for d in scout_docs)}\n\n"
+                    + ("" if scout_ckpt else f"{file_bundle}\n\n")
+                    + "Return bullet points of exact invariants/signatures/callers the main agent should know, citing file paths."
+                )
+                scout_messages = [
+                    {"role": "system", "content": scout_sys},
+                    {"role": "user", "content": scout_user_body},
+                ]
+                c_parts: list[str] = []
+                t_parts: list[str] = []
+                try:
+                    sc_kwargs: dict[str, Any] = {
+                        "model_id": model_id,
+                        "messages": scout_messages,
+                        "max_tokens": enforce_thinking_max_tokens(MIN_THINKING_MAX_TOKENS),
+                    }
+                    if scout_ckpt:
+                        sc_kwargs["checkpoint_id"] = scout_ckpt
+                        sc_kwargs["tail_only"] = True
+                    for ev in self.adapter.stream_completion(**sc_kwargs):
+                        if ev.get("type") == "content":
+                            c_parts.append(str(ev.get("delta") or ""))
+                        elif ev.get("type") in ("think", "reasoning"):
+                            t_parts.append(str(ev.get("delta") or ""))
+                    finding_text = "".join(c_parts).strip()
+                    think_text = "".join(t_parts).strip()
+                except Exception as exc:
+                    mode_used = f"fallback_after_error ({exc})"
+            finally:
+                for ebid in extracted_ids:
+                    try:
+                        self.adapter.evict_brick(ebid, exact=True)
+                    except Exception:
+                        try:
+                            self.adapter.evict_brick(ebid)
+                        except Exception:
+                            pass
 
         if not finding_text:
             # Deterministic zero-GPU structural digest so scouts work even offline or in CPU tests
@@ -8647,6 +8870,10 @@ class StudioKernel:
                     pass
                 try:
                     last_h20_seen: Optional[float] = None
+                    round_think_chunks = 0
+                    round_first_content_ms: Optional[float] = None
+                    live_out_sid: Optional[str] = None
+                    round_p_loop_series: list[float] = []
                     for ev in self.adapter.stream_completion(**stream_kwargs):
                         etype = ev.get("type")
                         if etype == "ttft":
@@ -8667,6 +8894,8 @@ class StudioKernel:
                             sample_h = ev.get("h_top20") if ev.get("h_top20") is not None else last_h20_seen
                             if sample_h is not None:
                                 last_h20_seen = float(sample_h)
+                            if isinstance(ev.get("p_loop"), (int, float)):
+                                round_p_loop_series.append(round(float(ev["p_loop"]), 4))
                             recorded = self.record_reasoning_telemetry(
                                 p_loop=ev.get("p_loop"),
                                 peak_p_loop=ev.get("peak_p_loop"),
@@ -8689,12 +8918,27 @@ class StudioKernel:
                             yield ("loop_telemetry", out_loop)
                         elif etype == "think":
                             stream_tok_chunks += 1
+                            round_think_chunks += 1
                             if ev.get("delta"):
                                 think_acc.append(str(ev["delta"]))
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
                             yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
                         elif etype == "content":
                             stream_tok_chunks += 1
+                            delta_txt = str(ev.get("delta") or "")
+                            if delta_txt and round_first_content_ms is None:
+                                round_first_content_ms = round((time.perf_counter() - t_chat_wall0) * 1000.0, 2)
+                                live_out_sid = f"live_out_{turn_id}_r{round_idx + 1}"
+                                self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "ok"})
+                                self.emit("timeline_span_start", {
+                                    "thread_id": tid,
+                                    "span_id": live_out_sid,
+                                    "agent_id": "main",
+                                    "lane_kind": "agent",
+                                    "track": "output",
+                                    "label": f"Reply R{round_idx + 1} (streaming…)",
+                                    "start_ms": round(turn_base_ms + round_first_content_ms, 2),
+                                })
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
                             content_acc.append(ev["delta"])
                             yield ("content", {"delta": ev["delta"]})
@@ -8723,18 +8967,28 @@ class StudioKernel:
                         self.perf.abort_stream(stream_req_id)
 
                 r_end_ms = round((time.perf_counter() - t_chat_wall0) * 1000.0, 2)
+                r_think_end_ms = (
+                    round_first_content_ms
+                    if (round_first_content_ms is not None and round_think_chunks > 0)
+                    else r_end_ms
+                )
                 chat_round_timings.append({
                     "round": round_idx + 1,
                     "compose_ms": round(float(mount_info.get("compose_ms") or 0.0), 2),
                     "think_start_ms": r_start_ms,
-                    "think_end_ms": r_end_ms,
-                    "think_tokens": int(last_stats.get("think_tokens") or 0),
+                    "think_end_ms": r_think_end_ms,
+                    "reply_start_ms": round_first_content_ms,
+                    "reply_end_ms": r_end_ms,
+                    "think_tokens": int(last_stats.get("think_tokens") or round_think_chunks),
                     "content_tokens": int(last_stats.get("completion_tokens") or stream_tok_chunks),
                     "p_loop": last_stats.get("p_loop"),
+                    "p_loop_series": round_p_loop_series[-32:] if round_p_loop_series else None,
                     "h_top20": last_stats.get("h_top20"),
                     "cutoff": bool(last_stats.get("cutoff")),
                 })
                 self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "ok"})
+                if live_out_sid:
+                    self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": "ok"})
 
                 full_content = "".join(content_acc)
                 final_answer = full_content
@@ -9544,21 +9798,36 @@ class StudioKernel:
                     self.emit("swarm_lane_tick", tick)
 
                     mount_list: list[dict[str, Any]] = []
-                    if len(lane_bricks) >= 2:
+                    is_narrowed_lane = lane_view.horizon_rank is not None or lane_view.strip_summaries
+                    shared_global_t0 = next(
+                        (
+                            b for b in pool_by_id.values()
+                            if (b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor")
+                            and str(b.get("content") or "").strip()
+                        ),
+                        None,
+                    )
+                    if not is_narrowed_lane and shared_global_t0 is not None:
+                        # Reuse the exact shared Slot-0 T0 anchor so all non-narrowed swarm lanes share
+                        # one primer hash (`p_hash`) with `sync_kv()` & sibling lanes -> instant KV brick reuse!
+                        lane_brick0_text = str(shared_global_t0.get("content") or "")
+                        mount_list.append(copy.deepcopy(shared_global_t0))
+                    elif len(lane_bricks) >= 2:
                         pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
                         anchor_txt = self._build_domain_aware_brick0(pairs, strip_summaries=lane_view.strip_summaries)
                         if anchor_txt:
                             lane_brick0_text = anchor_txt
                             t0_tag = f"h{lane_view.horizon_rank}_s{int(lane_view.strip_summaries)}"
+                            # Content-addressed ID & canonical title (no `{lid}`!) so identical narrowed views reuse KV bricks!
                             mount_list.append({
-                                "id": f"t0_swarm_{lid}_{t0_tag}_{_content_hash(anchor_txt)[:8]}",
-                                "title": f"Swarm Anchor ({lid})",
+                                "id": f"t0_swarm_{t0_tag}_{_content_hash(anchor_txt)[:8]}",
+                                "title": f"Swarm Anchor ({t0_tag})",
                                 "tier": "T0",
                                 "content": anchor_txt,
                             })
                     mount_list.extend(lane_bricks)
                     # Engine Law #10 + Horizon Isolation: extract non-T0 lane bricks behind THIS lane's
-                    # view-filtered Slot-0 T0 anchor (never leak unfiltered global T0 into horizon-capped lanes!)
+                    # Slot-0 T0 anchor (shared global T0 on non-narrowed views; isolated T0 on horizon-capped lanes!)
                     if mount_list and mount_list[0].get("tier") == "T0":
                         lane_primer = _format_brick_body(mount_list[0])
                     else:

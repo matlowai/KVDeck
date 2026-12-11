@@ -550,7 +550,14 @@ class KVOSPolicy:
             if snippets:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 
+        will_tail_only = bool(brick_ids or sync_res.get("checkpoint_id"))
+        # When Helios runs `kvlink_tail_only=True`, it mounts `[T0, ...]` bricks as the prefix and skips
+        # `messages[0]` (`role="system"`). Keep the compact tool-calling protocol at the top of `tail_text`
+        # so live Helios coding agents always see `<tool_call>` schemas & tool signatures!
+        tool_proto_block = f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}" if will_tail_only else ""
+
         sections = [
+            tool_proto_block,
             f"### ACTIVE USER REQUEST\n{self.user_request}",
             *self.amendment_notices,
             *self.mutation_notices[-4:],
@@ -564,7 +571,12 @@ class KVOSPolicy:
             {"role": "system", "content": self._sys_prompt},
             {"role": "user", "content": tail_text},
         ]
-        tail_tokens = sum(estimate_tokens(m["content"]) + 6 for m in messages)
+        # Avoid double-counting `_sys_prompt` in `tail_tokens` when `will_tail_only` is True (Helios strips `messages[0]`).
+        tail_tokens = (
+            estimate_tokens(tail_text) + 6
+            if will_tail_only
+            else sum(estimate_tokens(m["content"]) + 6 for m in messages)
+        )
         total_prompt_tokens = brick_tokens + tail_tokens
         self.cumulative_prompt_tokens += total_prompt_tokens
 
@@ -585,7 +597,7 @@ class KVOSPolicy:
             prompt_tokens=total_prompt_tokens,
             brick_ids=brick_ids,
             checkpoint_id=sync_res.get("checkpoint_id"),
-            tail_only=bool(brick_ids or sync_res.get("checkpoint_id")),
+            tail_only=will_tail_only,
             compose_mode=eff_compose_mode,
             compose_ms=compose_ms,
             extract_ms=extract_ms,
@@ -908,7 +920,9 @@ class CodingAgentRunner:
             round_p_loop_series: list[float] = []
             round_last_h20: Optional[float] = None
             round_think_start_ms = _rel_ms()
+            round_first_content_ms: Optional[float] = None
             live_th_sid = f"live_th_r{round_idx}_{int(time.time() * 1000) % 100000}"
+            live_out_sid: Optional[str] = None
             _emit_tl("timeline_span_start", {
                 "thread_id": getattr(self.kernel, "active_thread_id", None),
                 "span_id": live_th_sid,
@@ -925,6 +939,24 @@ class CodingAgentRunner:
                 etype = ev.get("type")
                 if etype == "content":
                     delta = str(ev.get("delta") or "")
+                    if delta and round_first_content_ms is None:
+                        round_first_content_ms = _rel_ms()
+                        live_out_sid = f"live_out_r{round_idx}_{int(time.time() * 1000) % 100000}"
+                        _emit_tl("timeline_span_end", {
+                            "thread_id": getattr(self.kernel, "active_thread_id", None),
+                            "span_id": live_th_sid,
+                            "status": "ok",
+                            "tokens": round_think_chunks,
+                        })
+                        _emit_tl("timeline_span_start", {
+                            "thread_id": getattr(self.kernel, "active_thread_id", None),
+                            "span_id": live_out_sid,
+                            "agent_id": "main",
+                            "lane_kind": "agent",
+                            "track": "output",
+                            "label": f"Reply R{round_idx} (streaming…)",
+                            "rel_start_ms": round_first_content_ms,
+                        })
                     content_parts.append(delta)
                     yield ("token", {"delta": delta, "round": round_idx})
                 elif etype in ("think", "reasoning"):
@@ -966,9 +998,16 @@ class CodingAgentRunner:
 
             if self._aborted:
                 _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "warn"})
+                if live_out_sid:
+                    _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_out_sid, "status": "warn"})
                 break
 
-            round_think_end_ms = _rel_ms()
+            round_end_ms = _rel_ms()
+            round_think_end_ms = (
+                round_first_content_ms
+                if (round_first_content_ms is not None and round_think_chunks > 0)
+                else round_end_ms
+            )
             total_model_s += time.perf_counter() - t_m0
             reply = "".join(content_parts)
             final_text = reply
@@ -988,6 +1027,8 @@ class CodingAgentRunner:
                 "compose_ms": round(float(req.compose_ms or 0.0), 2),
                 "think_start_ms": round_think_start_ms,
                 "think_end_ms": round_think_end_ms,
+                "reply_start_ms": round_first_content_ms,
+                "reply_end_ms": round_end_ms,
                 "think_tokens": think_tok,
                 "content_tokens": gen_tok,
                 "p_loop": round(round_peak_p, 4) if round_peak_p is not None else None,
@@ -1001,6 +1042,13 @@ class CodingAgentRunner:
                 "status": "error" if round_cut else "ok",
                 "tokens": think_tok,
             })
+            if live_out_sid:
+                _emit_tl("timeline_span_end", {
+                    "thread_id": getattr(self.kernel, "active_thread_id", None),
+                    "span_id": live_out_sid,
+                    "status": "error" if round_cut else "ok",
+                    "tokens": gen_tok,
+                })
 
             self.policy.record_assistant_reply(reply)
             if self.shadow is not None:

@@ -400,6 +400,7 @@ export function renderSwarmGanttMarkup(gantt, { collapsed = false, liveElapsedMs
           <span class="sg-metric" title="Parallel swarm lane count"><strong>${escapeHtml(m.laneCount)}</strong> lane${m.laneCount === 1 ? "" : "s"}</span>
           <span class="sg-metric-sep">·</span>
           <span class="sg-metric" title="KV tokens reused from cache vs recomputed">${reuseSummary}</span>
+          <button type="button" id="swarm-gantt-open-timeline" class="btn btn-xs" title="Inspect this parallel swarm wave inside the multi-agent Timeline">🎞 Timeline</button>
         </div>
       </div>
       ${bodyHtml}
@@ -411,7 +412,7 @@ export function renderSwarmGanttMarkup(gantt, { collapsed = false, liveElapsedMs
  * Stateful controller managing live `swarm_lane_tick` SSE events, live ticking edge timer,
  * collapse state, and `GET /api/studio/state` hydration.
  */
-export function createSwarmGanttController(hostEl) {
+export function createSwarmGanttController(hostEl, { onOpenTimeline = null } = {}) {
   let state = null;
   let collapsed = false;
   let liveTimer = null;
@@ -463,6 +464,13 @@ export function createSwarmGanttController(hostEl) {
         ev.stopPropagation();
         collapsed = !collapsed;
         render();
+      });
+    }
+    const openTlBtn = hostEl.querySelector("#swarm-gantt-open-timeline");
+    if (openTlBtn && typeof onOpenTimeline === "function") {
+      openTlBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onOpenTimeline();
       });
     }
   }

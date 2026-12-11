@@ -553,7 +553,9 @@ export async function mount(sdk, container, ctx) {
     onActivateTab: () => sdk.ui.openTab("coding_ab"),
   });
   const timelineDawCtrl = mountTimelineDawPanel(container.querySelector("#ide-timeline-daw-host"), sdk);
-  const swarmGanttCtrl = createSwarmGanttController(container.querySelector("#swarm-gantt-strip"));
+  const swarmGanttCtrl = createSwarmGanttController(container.querySelector("#swarm-gantt-strip"), {
+    onOpenTimeline: () => sdk.ui.openTab("timeline"),
+  });
 
   const sigkvCtrl = mountSigkvConsole(sdk, container.querySelector("#kv-sigkv-console-host"), {
     onAfterHotswap: async () => {

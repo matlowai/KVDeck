@@ -42,8 +42,8 @@ class _FakeKVAdapter(KVBackendAdapter):
     def capabilities(self) -> dict[str, Any]:
         return {"supports_live_dpo_scale": True, "supports_kv_bricks": self.supports_kv_bricks}
 
-    def extract_brick(self, brick_id: str, content: str = "", text: str = "", **kwargs: Any) -> dict[str, Any]:
-        toks = max(64, len(str(content or text or "")) // 4)
+    def extract_brick(self, brick_id: str, content: str = "", text: str = "", body_text: str = "", **kwargs: Any) -> dict[str, Any]:
+        toks = max(64, len(str(body_text or content or text or "")) // 4)
         return {
             "ok": True,
             "helios_brick_id": f"h_{brick_id}",
@@ -651,6 +651,137 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
         self.assertIn('id="daw-btn-focus"', daw_js)
         self.assertNotIn("⚡ 10×40", daw_js, "Reserve lightning bolt strictly for KV link/swap")
         self.assertIn("maskHomePath", skin_js)
+
+    def test_pr21_live_dogfood_fixes_and_visual_upgrades(self) -> None:
+        from kvlink.studio.agent_policy import KVOSPolicy
+        from kvlink.studio.time_machine import synthesize_turn_spans
+
+        with tempfile.TemporaryDirectory(prefix="kvlink_pr21_") as td:
+            ws = Path(td)
+            (ws / "core").mkdir()
+            (ws / "services").mkdir()
+            (ws / "core" / "auth_engine.py").write_text(
+                "def verify_session_token(raw_token: str, tenant_scope: str) -> bool:\n"
+                "    return bool(raw_token and tenant_scope)\n",
+                encoding="utf-8",
+            )
+            (ws / "services" / "ledger_store.py").write_text(
+                "from core.auth_engine import verify_session_token\n"
+                "def commit_ledger_entry(tok: str, tenant_scope: str) -> bool:\n"
+                "    return verify_session_token(tok, tenant_scope)\n",
+                encoding="utf-8",
+            )
+            (ws / "notes.md").write_text("# Unused reference notes\nStatic info.\n", encoding="utf-8")
+
+            kernel = StudioKernel(workspace_root=ws, adapter=_FakeKVAdapter())
+            try:
+                # 1. Fix #1: KVOSPolicy embeds tool protocol inside tail_text when Helios tail_only=True
+                kernel.mount_file("core/auth_engine.py", tier="T1")
+                kernel.active_bricks[0]["helios_brick_id"] = "sl_auth_001"
+                pol = KVOSPolicy(
+                    kernel,
+                    [{"name": "edit_file", "description": "Edit a workspace file", "parameters": {"properties": {"path": {"type": "string"}}, "required": ["path"]}}],
+                )
+                pol.start_request("Fix auth bug")
+                req = pol.compose()
+                self.assertTrue(req.tail_only)
+                self.assertEqual(req.messages[0]["role"], "system")
+                self.assertIn("### CODING AGENT TOOL PROTOCOL", req.messages[1]["content"])
+                self.assertIn("<tool_call>", req.messages[1]["content"])
+                self.assertIn("edit_file", req.messages[1]["content"])
+
+                # 2. Fix #2: Blind-Spot Scout discovers unmounted files via mem_search/fallback (no silent actor= TypeError)
+                sc_res = kernel.run_blindspot_scout(task="check hidden callers of verify_session_token")
+                self.assertTrue(sc_res["ok"])
+                self.assertIn("services/ledger_store.py", sc_res["scout_files"])
+                self.assertEqual(sc_res["span"]["signal_level"], "hit")
+
+                # Lens Patch recommends promoting scouted unmounted file (`services/ledger_store.py`)
+                tl_after_scout = kernel.get_thread_timeline()
+                lp = tl_after_scout.get("lens_patch") or {}
+                self.assertTrue(lp.get("has_patch"))
+                self.assertIn("services/ledger_store.py", [p["file"] for p in lp.get("promote") or []])
+
+                # When ALL workspace files are mounted (0 unmounted candidates), scout is signal_level='none' (0 fake hits!)
+                kernel.mount_file("services/ledger_store.py", tier="T1")
+                kernel.mount_file("notes.md", tier="T2")
+                thr_res = kernel.create_thread("Zero-Unmounted Check")
+                tid_empty = str((thr_res.get("thread") or thr_res).get("id"))
+                sc_empty = kernel.run_blindspot_scout(task="anything unmounted?", thread_id=tid_empty)
+                self.assertEqual(sc_empty["scout_files"], [])
+                self.assertEqual(sc_empty["span"]["signal_level"], "none")
+                self.assertEqual(sc_empty["span"]["status"], "ok")
+                tl_empty = kernel.get_thread_timeline(tid_empty)
+                self.assertEqual(tl_empty["transient_stats"]["hit_count"], 0)
+
+                # 3. Fix #3: get_timeline_counters pulls live Helios arena FreePages/TotalPages
+                kernel.adapter.metrics = lambda: {  # type: ignore[method-assign]
+                    "flare_free_kv_pages": 81920,
+                    "flare_total_kv_pages": 109312,
+                }
+                kernel._metrics_cache_ts = 0.0
+                ctrs = kernel.get_timeline_counters()
+                self.assertEqual(ctrs["vram_free_pages"], 81920)
+                self.assertEqual(ctrs["vram_total_pages"], 109312)
+                self.assertEqual(ctrs["vram_source"], "measured")
+
+                # 4. Fix #4: Live in-flight span mirror + exact Reply duration (not clamped 35ms)
+                kernel.emit("timeline_span_start", {
+                    "thread_id": tid_empty,
+                    "span_id": "live_test_stream_1",
+                    "agent_id": "main",
+                    "lane_kind": "agent",
+                    "track": "think",
+                    "label": "<think> R1 (streaming…)",
+                    "start_ms": 0.0,
+                })
+                tl_live = kernel.get_thread_timeline(tid_empty)
+                self.assertEqual(len(tl_live.get("live_spans") or []), 1)
+                self.assertEqual(tl_live["live_spans"][0]["span_id"], "live_test_stream_1")
+                kernel.emit("timeline_span_end", {"thread_id": tid_empty, "span_id": "live_test_stream_1"})
+                self.assertEqual(len(kernel.get_thread_timeline(tid_empty).get("live_spans") or []), 0)
+
+                spans = synthesize_turn_spans(
+                    thread_id=tid_empty,
+                    frame_id="fr_reply_split",
+                    turn_index=0,
+                    kind="chat",
+                    user_text="Explain auth",
+                    assistant_text="Detailed answer here",
+                    thinking_text="Step 1\nStep 2",
+                    world_inputs={"bricks": [], "bus_revision": 1},
+                    receipt={"completion_tokens": 545, "think_tokens": 410, "wall_s": 3.45, "compose_ms": 15.0},
+                    round_timings=[{
+                        "round": 1,
+                        "compose_ms": 15.0,
+                        "think_start_ms": 15.0,
+                        "think_end_ms": 2100.0,
+                        "reply_start_ms": 2100.0,
+                        "reply_end_ms": 3450.0,
+                        "think_tokens": 410,
+                        "content_tokens": 545,
+                    }],
+                )
+                out_sp = next(s for s in spans if s["track"] == "output")
+                self.assertAlmostEqual(out_sp["end_ms"] - out_sp["start_ms"], 1350.0, places=1)
+                self.assertTrue(out_sp["attributes"]["measured_timing"])
+            finally:
+                if getattr(kernel, "time_machine", None) is not None:
+                    kernel.time_machine.close()
+
+        # 5. Visual & UX asset contracts (Splice Gutter, Single Bezier Arc, Lens Patch, Focus Right-Dock, Gantt jump)
+        daw_js = (REPO_ROOT / "studio" / "viz_timeline_daw.js").read_text(encoding="utf-8")
+        gantt_js = (REPO_ROOT / "studio" / "viz_swarm_gantt.js").read_text(encoding="utf-8")
+        styles = (REPO_ROOT / "studio" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("renderSpliceGutterHtml", daw_js)
+        self.assertIn("SIGKV SPLICE DIVIDER", daw_js)
+        self.assertIn("drawSelectedCausalArc", daw_js)
+        self.assertIn('id="daw-lens-patch-bar"', daw_js)
+        self.assertIn('id="swarm-gantt-open-timeline"', gantt_js)
+        self.assertIn("@media (min-width: 1360px)", styles)
+        self.assertIn(".daw-splice-gutter", styles)
+        self.assertIn(".daw-causal-arc-svg", styles)
+        self.assertIn(".daw-lens-patch-bar", styles)
 
 
 if __name__ == "__main__":
