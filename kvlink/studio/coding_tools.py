@@ -125,13 +125,18 @@ def _expand_glob_braces(pattern: str) -> list[str]:
 
 def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
     lines = content.splitlines()
-    if digest.symbols:
+    real_syms = {
+        qn: sd
+        for qn, sd in (digest.symbols or {}).items()
+        if qn != "<file>" and not str(qn).endswith("::<file>")
+    }
+    if real_syms:
         syms = [
             f"{qn.split('::', 1)[-1]} (L{sd.lineno}-{sd.end_lineno})"
-            for qn, sd in sorted(digest.symbols.items(), key=lambda kv: (kv[1].lineno, kv[0]))[:24]
+            for qn, sd in sorted(real_syms.items(), key=lambda kv: (kv[1].lineno, kv[0]))[:24]
         ]
-        more = f" (+{len(digest.symbols) - 24} more)" if len(digest.symbols) > 24 else ""
-        return f"{rel_path} ({len(lines)} lines, {len(digest.symbols)} symbols): " + ", ".join(syms) + more
+        more = f" (+{len(real_syms) - 24} more)" if len(real_syms) > 24 else ""
+        return f"{rel_path} ({len(lines)} lines, {len(real_syms)} symbols): " + ", ".join(syms) + more
     try:
         from kvlink.join_table import extract_file_join_entry
 

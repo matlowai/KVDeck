@@ -3550,6 +3550,7 @@ class StudioKernel:
                 existing["rev"] = int(existing.get("rev", 1)) + 1
                 existing["tokens"] = max(64, estimate_tokens(content))
                 existing["excised_ranges"] = []
+                self.vault_bricks.pop(old_id, None)
                 if promote_hot and not keep_in_place:
                     for other in self.active_bricks:
                         if other["id"] != old_id and other.get("tier") == "T2":
@@ -3580,6 +3581,7 @@ class StudioKernel:
                 "content_hash": _content_hash(content),
                 "excised_ranges": [],
             }
+            self.vault_bricks.pop(eid, None)
             self.active_bricks.append(new_b)
             self._update_active_lens_membership()
             return copy.deepcopy(new_b)
@@ -4716,6 +4718,8 @@ class StudioKernel:
         gpu_bricks: list[dict[str, Any]] = []
         inline_bricks: list[dict[str, Any]] = []
         for b in safe_bricks:
+            if str(b.get("residency") or "") in ("RAM_WARM", "NVME_COLD"):
+                continue
             body = _format_brick_body(b)
             if b.get("tier") == "T0" or b.get("force_gpu") or len(body) >= 900:
                 gpu_bricks.append(b)
@@ -6396,25 +6400,25 @@ class StudioKernel:
                 with self._lock:
                     for bid in clean_ids:
                         saved_hid = self._active_helios_ids.pop(bid, None)
+                        self._active_brick_keys.pop(bid, None)
                         self.brick_page_map.pop(bid, None)
-                        if bid in self.vault_bricks:
+                        ab = next((b for b in self.active_bricks if b["id"] == bid), None)
+                        if ab and ab.get("tier") != "T0":
+                            self.active_bricks = [b for b in self.active_bricks if b["id"] != bid]
+                            vcopy = copy.deepcopy(ab)
+                            vcopy["tier"] = "T4"
+                            vcopy["residency"] = new_res
+                            if saved_hid:
+                                vcopy["helios_brick_id"] = saved_hid
+                            if eff_strip:
+                                vcopy["state_kind"] = "STRIPPED"
+                            self.vault_bricks[bid] = vcopy
+                        elif bid in self.vault_bricks:
                             self.vault_bricks[bid]["residency"] = new_res
                             if saved_hid:
                                 self.vault_bricks[bid]["helios_brick_id"] = saved_hid
                             if eff_strip:
                                 self.vault_bricks[bid]["state_kind"] = "STRIPPED"
-                        else:
-                            ab = next((b for b in self.active_bricks if b["id"] == bid), None)
-                            if ab and ab.get("tier") != "T0":
-                                self.active_bricks = [b for b in self.active_bricks if b["id"] != bid]
-                                vcopy = copy.deepcopy(ab)
-                                vcopy["tier"] = "T4"
-                                vcopy["residency"] = new_res
-                                if saved_hid:
-                                    vcopy["helios_brick_id"] = saved_hid
-                                if eff_strip:
-                                    vcopy["state_kind"] = "STRIPPED"
-                                self.vault_bricks[bid] = vcopy
                     self._ensure_t0_anchor_if_needed()
                     if not [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"]:
                         self._active_helios_ids.clear()
