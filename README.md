@@ -6,19 +6,19 @@
 
 [![Open In Colab — Mid-Bus Yoink](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_midbus_yoink_playground.ipynb)
 [![Technical Report & Videos](https://img.shields.io/badge/Live_Showcase_%26_Videos-matlowai.github.io%2FKVDeck-2563eb?logo=githubpages)](https://matlowai.github.io/KVDeck/)
-[![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(30pp)-059669?logo=adobeacrobatreader)](docs/papers/kvlink_technical_report_preview.pdf)
+[![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(37pp)-059669?logo=adobeacrobatreader)](docs/papers/kvlink_technical_report_preview.pdf)
 [![Hugging Face Adapters](https://img.shields.io/badge/Hugging_Face-MATLOWAI%2FKVDeck-f59e0b?logo=huggingface)](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b)
 
-[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVDeck/) · [Reproduce Video Benchmarks](experiments/REPRODUCE_FLAGSHIP_VIDEO.md) · [Read Technical Report Preview PDF (`30 pp`, seeking review)](docs/papers/kvlink_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVDeck Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
+[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVDeck/) · [Reproduce Video Benchmarks](experiments/REPRODUCE_FLAGSHIP_VIDEO.md) · [Read Technical Report Preview PDF (`37 pp`, seeking review)](docs/papers/kvlink_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVDeck Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
 
 ---
 
 ## Watch & Try KVDeck in 60 Seconds
 
-| 1. Flagship Overview (`2:14` · `26.0×` 8-Agent Edit · Pure-RoPE & SSD Receipts) | 2. Whole-Codebase Swap (`0:59` · `Mini-Tetris ↔ Mini-Snake` in `86.2 ms`) |
+| 1. Flagship Overview (`2:15` · `26.0×` 8-Agent Edit · Pure-RoPE & SSD Receipts) | 2. Whole-Codebase Swap (`1:00` · `Mini-Tetris ↔ Mini-Snake` in `86.2 ms`) |
 | :---: | :---: |
 | [![Watch KVDeck Flagship Composable Memory Overview](docs/assets/kvlink_flagship_composable_memory_poster.jpg)](https://matlowai.github.io/KVDeck/#hero-race-video) | [![Watch Whole-Codebase Mini-Tetris to Mini-Snake Swap](docs/assets/kvlink_tetris_snake_swap_poster.jpg)](https://matlowai.github.io/KVDeck/#hero-race-video) |
-| [▶ Watch in Browser (`1080p`, 9.6 MB)](https://matlowai.github.io/KVDeck/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVDeck/assets/kvlink_flagship_composable_memory_1080p.mp4) · [Reproduce Every Number](experiments/REPRODUCE_FLAGSHIP_VIDEO.md) | [▶ Watch in Browser (`1080p`, 6.3 MB)](https://matlowai.github.io/KVDeck/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVDeck/assets/kvlink_tetris_snake_swap_1080p.mp4) |
+| [▶ Watch in Browser (`1080p`, 9.9 MB)](https://matlowai.github.io/KVDeck/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVDeck/assets/kvlink_flagship_composable_memory_1080p.mp4) · [Reproduce Every Number](experiments/REPRODUCE_FLAGSHIP_VIDEO.md) | [▶ Watch in Browser (`1080p`, 5.6 MB)](https://matlowai.github.io/KVDeck/#hero-race-video) · [Direct MP4](https://matlowai.github.io/KVDeck/assets/kvlink_tetris_snake_swap_1080p.mp4) |
 
 ### Try It Live Right Now — 9 Multi-Model & KV-OS Concept Notebooks (Zero Custom C++ Required)
 
@@ -181,6 +181,19 @@ All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers 
 | **Multi-Branch Fork + File Watcher** | Modular `.kvb` + `inotify` | `5/6` · `0` branch leaks | `62.0 ms` switch | `0` shared re-prefills | [`stage5b`](experiments/results/stage5b_multibranch_watcher_receipt.json) |
 | **Online `<think>` Loop-Breaker** | Live `kvlink_daemon.cpp` guard | `4/4` rescues · `0` FP | Caught at tok `48` | `677 ms` vs `65,536t` cutoff | [`stage8b`](experiments/results/stage8b_online_loop_breaker_receipt.json) |
 
+### Head-to-Head vs. OG UCSB `KVLink5` (Yang et al., NeurIPS 2025 `arXiv:2502.16002`) on `Llama-3.2-3B-Instruct`
+
+To compare directly on the **exact 3B pure-attention model** Yang et al. trained [`Shiyu-Lab/Llama3B-KVLink5`](https://huggingface.co/Shiyu-Lab/Llama3B-KVLink5) on (pre-flight single-pass vs. cached-reuse exactness verified at **`KL = 1.787e-5 < 1e-3`**), we ran a 4-axis head-to-head against frozen-backbone **KVDeck** ([script](experiments/python/bench_og_kvlink5_vs_kvdeck.py), [receipt](experiments/results/stage35b_og_kvlink5_vs_kvdeck_3b_receipt.json), full table in [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md#stage-35b--head-to-head-vs-og-ucsb-kvlink5-yang-et-al-neurips-2025-arxiv250216002-on-llama-32-3b-instruct-gpu-0-pytorch-bf16)):
+
+| Workload (`Llama-3.2-3B-Instruct`, BF16) | Frozen Gold | **KVDeck (Frozen Backbone)** | OG `KVLink5` (Full SFT) | Honest Takeaway |
+| :--- | :---: | :---: | :---: | :--- |
+| **HotpotQA (`N=30`, `M=5`, `<=3.4k`)** | `17/30` (`56.7%`) | **`18/30` (`60.0%`, `31.0 ms`)** | `16/30` (`53.3%`, `34.8 ms`) | Frozen KVDeck beats SFT `KVLink5` (`+6.7 pp`) on its own `<=4k` home turf with zero model training. |
+| **5-Doc Code NIAH + 2-Hop (`3.2k`)** | `13/15` (`86.7%`) | **`14/15` (`93.3%`, `30.8 ms`)** | `9/15` (`60.0%`, `34.9 ms`) | **`+33.3 pp`** higher accuracy with `0` online link tokens (vs. `25`). |
+| **Mid-Bus Edit (`M=5` / `M=20`, `+48t`)** | `10/12` / `11/12` | **`10/12` / `7/12`** (`0` cascaded) | `6/12` / `3/12` (`20` / `95` cascaded) | **`+33.3 pp`** at both `M=5` and `M=20` with zero cascading link-token recompute. |
+| **Slot Scaling (`M=12` / `M=24` @ `8k`)** | `12/12` / `11/12` | **`8/12` / `10/12`** (`No-JT 6/12`) | `5/12` / `4/12` (`60` / `120` link tok) | **`+25 pp` / `+50 pp`** past `qa_document_num=10`; OG hits hard `M=49` collision & `M=50` vocab OOB crash (`>=128256`). |
+| **Context Scaling (`8k` / `16k` / `32k`, `M=8`)** | `16/16` all | `10/16` / `10/16` / `7/16` | `9/16` / `9/16` / **`10/16`** | **Honest concession at `32k` (`M=8`):** SFT link tokens beat frozen 3B KVDeck at `32k` (`10/16` vs `7/16`, `0` vs `5` verbose cutoffs). |
+| **General Retention (GSM8K)** | `24/50` *(ours)* | Frozen (`0.0 pp` weight drift) | `30/50` *(ours, `p=0.18`)* · `-6.7 pp` *(paper)* | Single-turn `N=50` was non-significant (`p=0.18`); Yang et al.'s full `1,319`-item Table 2 shows `-6.7 pp` (3B) / `-9.4 pp` (8B) SFT drift. |
+
 ---
 
 ## Architecture & Empirical Engine Laws
@@ -310,7 +323,7 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 | [`tools/spatial_lens/`](tools/spatial_lens/) | Interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
 | [`experiments/`](experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
 | [`tests/`](tests/) | Zero-GPU unit & security test suites ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py), [`tests/test_studio_unit.py`](tests/test_studio_unit.py)). |
-| [`docs/papers/kvlink_technical_report_preview.pdf`](docs/papers/kvlink_technical_report_preview.pdf) | **Technical Report — Preview Draft (`30 pp`, non-arXiv preview)** seeking community technical review & arXiv endorsement. |
+| [`docs/papers/kvlink_technical_report_preview.pdf`](docs/papers/kvlink_technical_report_preview.pdf) | **Technical Report — Preview Draft (`37 pp`, non-arXiv preview)** seeking community technical review & arXiv endorsement. |
 | [`docs/index.html`](docs/index.html) | Full technical report published on GitHub Pages ([matlowai.github.io/KVDeck](https://matlowai.github.io/KVDeck/)). |
 | [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) | KVDeck Studio v0.2 architecture RFC (pluggable skins, WebMCP reactive UI piloting, `DomainIndexer`, and reference-monitor guardrails). |
 | [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) | Chronological systems writeup, failure autopsies, Tier-3 demand paging, and mid-`<think>` surgery notes. |
