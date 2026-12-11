@@ -1,72 +1,25 @@
 WEBVTT
-Kind: captions
-Language: en
 
-NOTE Motion Studio Captions
+1
+00:00:01.900 --> 00:00:09.805
+Want to feel KVLink work live without digging through docs? Open the built-in Studio tutorials right from the top bar.
 
-b01_hook_1
-00:00:01.800 --> 00:00:03.912
-Don't just watch the
-Penguin demos — play every
+2
+00:00:10.305 --> 00:00:19.826
+Every walkthrough has two modes. Hit Play to sit back and watch the yellow orb run the interface for you, or pick Interactive to click along yourself.
 
-b01_hook_2
-00:00:03.912 --> 00:00:05.800
-single scenario live inside KVLink Studio.
+3
+00:00:20.376 --> 00:00:29.226
+In Watch Me mode, the glowing yellow orb glides straight to each real button, stages live bricks, types the prompt, and runs real GPU inference.
 
-b02_hub_1
-00:00:06.200 --> 00:00:10.610
-Click Tutorials to launch 5 interactive
-walkthroughs — zero files written to disk,
+4
+00:00:29.826 --> 00:00:38.639
+Switch to Interactive mode anytime. Follow the glowing arrows and yellow orb, click the real X to evict a brick, and the coach advances automatically.
 
-b02_hub_2
-00:00:10.610 --> 00:00:12.600
-and your prior session is auto-saved.
+5
+00:00:39.189 --> 00:00:47.873
+Curious about any knob on screen? Ask the built-in Helper Agent in any browser, and it explains the metric and makes the widget glow.
 
-b03_arrows_retire_1
-00:00:13.000 --> 00:00:16.749
-Theme-matched glowing arrows point
-straight to each active control
-
-b03_arrows_retire_2
-00:00:16.749 --> 00:00:20.100
-— and smoothly fade away the
-moment your cursor reaches it.
-
-b04_hop_swap_1
-00:00:20.500 --> 00:00:24.282
-Step through Mini-Tetris to
-Mini-Snake live on GPU while the
-
-b04_hop_swap_2
-00:00:24.282 --> 00:00:28.000
-Coach Box automatically hops
-clear with zero pixel overlap.
-
-b05_helper_themes_1
-00:00:28.400 --> 00:00:32.172
-Ask the built-in Helper Agent in
-any browser — no WebMCP flag needed.
-
-b05_helper_themes_2
-00:00:32.172 --> 00:00:36.600
-It opens popovers, glows controls, and
-re-themes across all 7 WCAG 2.2 AA themes.
-
-b06_recovery_1
-00:00:37.000 --> 00:00:39.683
-When you finish or pause, return
-directly to your exact prior session,
-
-b06_recovery_2
-00:00:39.683 --> 00:00:41.600
-try another track, load a
-project, or start fresh.
-
-b07_signoff_1
-00:00:42.000 --> 00:00:43.176
-Five interactive Penguin
-tutorials and a live
-
-b07_signoff_2
-00:00:43.176 --> 00:00:44.300
-UI Helper — built right into KVLink Studio.
+6
+00:00:48.373 --> 00:00:56.523
+Zero files touched on disk, and your prior workspace restores cleanly when you finish. Launch KVLink Studio and hit Play.

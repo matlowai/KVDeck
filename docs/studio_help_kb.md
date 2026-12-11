@@ -84,13 +84,16 @@ When assisting inside KVLink Studio, agents compose context in strict precedence
 6. **L6 Companion KB (`canon:docs_md:v1`)** (grounded Studio docs, shortcuts, WebMCP setup).
 7. **L7 Touch-Following Focus Context** (currently focused file, cursor selection, active tab).
 
-## Interactive Studio Tutorials, Glow Beacons & Built-In Helper Agent
+## Interactive Studio Tutorials, Watch-Me Yellow Orb, Glow Beacons & Built-In Helper Agent
 
 - Launch via **🎓 Tutorials** in the top bar, **🐧 Start Penguin Demo Tutorial** / **🤖 Ask Studio Helper** on the welcome card, or **Ctrl+K → Open Interactive Penguin Studio Tutorials / Ask Studio Helper Agent**.
+- **Two Modes on Every Track (`▶ Watch Me` & `🖱 Interactive`, Switchable Anytime):**
+  - **▶ Watch Me (Auto-Play Chill Path):** Hit **▶ Watch Me** (or **▶ Play / ⏸ Pause** in the Coach Box) to sit back while the glowing yellow orb glides across Studio, visibly types prompts, clicks real buttons, and runs live GPU inference alongside baked MiniMax-H3 `CSTR VCTK p302` (CC BY 4.0) voice narration (`🔊/🔇` mute toggle).
+  - **🖱 Interactive (Follow the Yellow Orb):** Follow the glowing directional arrows and yellow orb yourself (`Next →` stays locked until you complete the highlighted action, with an accessible `Skip` override). Clicking the real UI widget (`Send ↵`, Slot #4 hot-swap card, `✕` evict, `Swarm`, `Arena`, `p_loop`, `⚔ Coding A/B`, `♿`, `SR Pass`, `MCP`, or Helper chip) flashes emerald and auto-advances automatically.
 - **5 Interactive Penguin Cinema Tracks (Live Inference + Multi-Widget Glow):** (1) Mini-Tetris ↔ Mini-Snake Whole-Codebase Swap, (2) Store Policy Hot-Swap (`SPRING20 → FLASH50 → None`), (3) Flagship 8-Agent Blast Radius & 3-Issue Paging + W0, (4) Live SIGKV Hot-Swap (`A3_new_notice_sig`) & `⚔ Coding A/B`, and (5) Accessibility, Local Voice, Companion KB & Helper Agent.
 - **Built-In Browser-Agnostic Helper Agent (`🤖 Ask Helper`):** Works in EVERY browser even when Chrome's native WebMCP flag is disabled — explains concepts using your live hot LLM + Companion KB (`docs_kb`), makes multiple Studio widgets glow with numbered callout pills, navigates tabs/rails/popovers, and stages Penguin demo scenes cleanly (strictly allowlisted UI actions, zero disk writes).
-- **Zero-Risk Session Restore:** Tutorials stage ephemeral bricks strictly in memory (`0` workspace files written), auto-snapshot your active bricks/thread/tab/mode, and finish with a 4-option Recovery Hub (**Return to Prior State**, **Try Another Tutorial**, **Load a Project**, or **Start Fresh Session**).
-- **Shortcuts:** `Alt+ArrowRight` (next step), `Alt+ArrowLeft` (previous step), `Esc` (pause & open recovery hub).
+- **Zero-Risk Session Restore:** Tutorials stage ephemeral bricks strictly in memory (`0` workspace files written), auto-snapshot your active bricks/thread/tab/mode, and finish with the Recovery Hub (**Try It Yourself (Interactive Mode)** after Watch Me, **Return to Prior State**, **Try Another Tutorial**, **Load a Project**, or **Start Fresh Session**).
+- **Shortcuts:** `Alt+ArrowRight` (next/skip step), `Alt+ArrowLeft` (previous step), `Esc` (pause & open recovery hub).
 
 ## KV-OS v3 Coding Agent, `[KV-OS | Legacy]` A/B & Live Hot-Swap Laws
 

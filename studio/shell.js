@@ -1414,8 +1414,10 @@ function renderLensesAndBricks(st) {
   activeHost.querySelectorAll("[data-evict]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      await sdk.kv.evict(btn.dataset.evict);
+      const evictedId = btn.dataset.evict;
+      await sdk.kv.evict(evictedId);
       await sdk.refreshState();
+      window.dispatchEvent(new CustomEvent("kvlink:brick-evicted", { detail: { brickId: evictedId } }));
     });
   });
   activeHost.querySelectorAll("[data-pin]").forEach((btn) => {
@@ -1452,8 +1454,10 @@ function renderLensesAndBricks(st) {
 
   vaultHost.querySelectorAll("[data-recall]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      await sdk.kv.mountEntity(btn.dataset.recall, "T1");
+      const recalledId = btn.dataset.recall;
+      await sdk.kv.mountEntity(recalledId, "T1");
       await sdk.refreshState();
+      window.dispatchEvent(new CustomEvent("kvlink:brick-recalled", { detail: { brickId: recalledId } }));
     });
   });
 
@@ -1494,6 +1498,7 @@ function renderLensesAndBricks(st) {
   });
 
   renderSnapshots(st);
+  window.dispatchEvent(new CustomEvent("kvlink:bus-rendered", { detail: { bricks: bricks.length } }));
 }
 
 function fmtSignedTokens(delta) {
@@ -1924,7 +1929,7 @@ function renderApprovalsChrome(st) {
         <strong>🛡️ Approval Required: <code>${esc(a.tool_name)}</code></strong>
         <span class="badge badge-warn">${esc(a.call_id)}</span>
       </div>
-      <pre>${esc(JSON.stringify(a.arguments, null, 2))}</pre>
+      <pre tabindex="0">${esc(JSON.stringify(a.arguments, null, 2))}</pre>
       <div style="display:flex;gap:6px;justify-content:flex-end;">
         <button class="btn btn-xs btn-danger" data-apr-reject="${esc(a.id)}" data-call="${esc(a.call_id)}" data-sha="${esc(a.args_sha256)}">Reject</button>
         <button class="btn btn-xs btn-emerald" data-apr-ok="${esc(a.id)}" data-call="${esc(a.call_id)}" data-sha="${esc(a.args_sha256)}">Approve (Human Token)</button>
@@ -1966,7 +1971,7 @@ function renderChatMarkdown(text) {
         out.push("</ul>");
         inList = false;
       }
-      out.push(inCode ? "</code></pre>" : "<pre><code>");
+      out.push(inCode ? "</code></pre>" : '<pre tabindex="0"><code>');
       inCode = !inCode;
       continue;
     }
@@ -2054,6 +2059,7 @@ async function sendChatMessage(explicitMsg = null) {
   if (!msg) return;
   if (explicitMsg === null) input.value = "";
   $("#composer-autocomplete").classList.add("hidden");
+  window.dispatchEvent(new CustomEvent("kvlink:chat-started", { detail: { msg } }));
 
   const host = $("#chat-messages");
   const welcome = host.querySelector(".welcome-card");
@@ -2089,6 +2095,7 @@ async function sendChatMessage(explicitMsg = null) {
         metaEl,
         thinkEl: thinkDetails,
       });
+      window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: true, codingAgent: true } }));
       return;
     }
     await sdk.chat.send(
@@ -2101,7 +2108,7 @@ async function sendChatMessage(explicitMsg = null) {
           if (kqlAct) {
             if (kqlAct.ok) {
               const preview = JSON.stringify((kqlAct.rows || []).slice(0, 10), null, 2);
-              contentEl.innerHTML = `<div class="assistant-md"><p><strong>KQL Result</strong> (${kqlAct.total} rows)</p><pre><code>${esc(preview)}</code></pre></div>`;
+              contentEl.innerHTML = `<div class="assistant-md"><p><strong>KQL Result</strong> (${kqlAct.total} rows)</p><pre tabindex="0"><code>${esc(preview)}</code></pre></div>`;
             } else {
               contentEl.textContent = `KQL Error: ${kqlAct.error}`;
             }
@@ -2178,12 +2185,14 @@ async function sendChatMessage(explicitMsg = null) {
             const loopStr = r.p_loop !== null && r.p_loop !== undefined ? ` · p_loop ${Number(r.p_loop).toFixed(2)}` : "";
             metaEl.textContent = `TTFT ${r.ttft_ms}ms · ${r.decode_tps} tok/s · ${r.completion_tokens}t · compose ${r.compose_ms}ms${loopStr}`;
           }
+          window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: true, content: contentAcc, receipt: r || null } }));
         },
       },
       { enableTools: $("#chk-enable-tools")?.checked }
     );
   } catch (err) {
     contentEl.textContent = `Error: ${err.message}`;
+    window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: false, error: err?.message || String(err) } }));
   }
 }
 
@@ -2233,6 +2242,7 @@ async function mountSkin(skinManifest) {
       if (isAct && focus) el.focus();
     });
     sdk.ui.emitLocal("tab_changed", { tabId });
+    window.dispatchEvent(new CustomEvent("kvlink:tab-changed", { detail: { tabId } }));
   };
 
   const tabButtons = Array.from(tabbarEl.querySelectorAll(".wb-tab"));
@@ -2432,6 +2442,7 @@ function wireEvents() {
     });
     $$(".rail-panel").forEach((p) => p.classList.toggle("active", p.dataset.railPanel === target));
     if (moveFocus) btn.focus();
+    window.dispatchEvent(new CustomEvent("kvlink:rail-changed", { detail: { railId: target } }));
   };
   railTabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => activateRailTab(btn, false));
@@ -3537,6 +3548,7 @@ function openA11yDrawer() {
   const th = $("#a11y-theme-preset");
   if (th) th.value = document.documentElement.dataset.theme || "sage-light";
   (th || $("#btn-close-a11y"))?.focus();
+  window.dispatchEvent(new CustomEvent("kvlink:a11y-opened", {}));
 }
 
 function closeA11yDrawer() {
@@ -3548,6 +3560,7 @@ function closeA11yDrawer() {
     a11yDrawerPrevFocus.focus();
   }
   a11yDrawerPrevFocus = null;
+  window.dispatchEvent(new CustomEvent("kvlink:a11y-closed", {}));
 }
 
 function wireA11yDrawer(applyStudioTheme) {

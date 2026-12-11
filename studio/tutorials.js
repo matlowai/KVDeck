@@ -1,24 +1,26 @@
 /**
- * KVLink Studio — Interactive Penguin Cinema Tutorials, Multi-Widget Glow Beacons
- * & Built-In Browser-Agnostic UI Helper Agent (`tutorials.js`).
+ * KVLink Studio — Dual-Mode Interactive + Watch-Me Yellow-Orb Tutorials,
+ * Real-UI Auto-Advance Listeners, MiniMax-H3 p302 Narration, Multi-Widget
+ * Glow Beacons & Built-In Browser-Agnostic UI Helper Agent (`tutorials.js`).
  *
  * Highlights:
- *  - Interactive Penguin Video Walkthroughs: Step through REAL ephemeral KV brick staging
- *    (Mini-Tetris <-> Mini-Snake whole-codebase swap, SPRING20 -> FLASH50 -> None store policy,
- *    3-issue SymPy paging + W0 Working Memory, Live SIGKV hot-swap + 3-Regime Router, and
- *    KV-OS Coding Agent A/B) WITH 1-click Live Inference in the real Studio chat!
- *  - Multi-Widget Glow Beacons: Lights up multiple related widgets simultaneously with a
- *    luminous Archmage glow halo + numbered floating callout pills (respects reduced motion!).
- *  - Built-In Browser-Agnostic Helper Agent: Ask questions inside the Tutorial Hub or Coach Dock
- *    at ANY time — explains concepts from the hot LLM + Companion KB and directly makes widgets
- *    glow, opens tabs/rails/popovers, stages scenes, or runs inference EVEN WHEN Chrome WebMCP
- *    (`navigator.modelContext`) is unsupported or disabled!
- *  - Zero Disk Pollution + Clean Pre-Tutorial Restore: Ephemeral tutorial bricks NEVER touch
- *    workspace files on disk, and exiting/finishing always offers the 4-choice Recovery Hub
- *    (Return to Prior State, Try Another Tutorial, Load a Project, Start Fresh Session).
+ *  - Two Seamless Modes (Switchable Live Anytime!):
+ *      1. Watch Me (Auto-Play): Hit ▶ Play, sit back, listen to real CSTR VCTK p302
+ *         MiniMax-H3 narration, and watch the glowing yellow orb glide across Studio,
+ *         ripple-click real buttons, type prompts, and run live GPU inference for you!
+ *      2. Interactive (Your Turn): The yellow orb + glowing arrows guide you to each
+ *         real Studio button (`Send ↵`, brick hot-swap card, real `✕` evict, `Swarm`,
+ *         `Arena`, `p_loop`, `Coding A/B`, `♿`, `SR Pass`, `MCP`, `Helper`). Next →
+ *         stays locked until you complete the step, and clicking the real UI control
+ *         immediately triggers emerald feedback and advances automatically!
+ *  - Zero Disk Pollution + Clean Pre-Tutorial Restore: Ephemeral tutorial bricks NEVER
+ *    touch workspace files on disk, and exiting/finishing always offers the Recovery Hub
+ *    (Try It Yourself / Return to Prior State / Another Tutorial / Load Project / Fresh).
  */
 
 const COMPLETED_STORAGE_KEY = "kvlink-studio-tutorials-completed-v1";
+const VOICE_PREF_STORAGE_KEY = "kvlink-studio-tutorial-voice-v1";
+const VOICE_ASSET_BASE = "/assets/tutorial_vo";
 
 const TARGET_LABELS = {
   "studio.context_ribbon": "Slot Ribbon",
@@ -30,7 +32,7 @@ const TARGET_LABELS = {
   "studio.context_mode": "[KV-OS | Legacy] Toggle",
   "studio.chat.coding_agent": "Coding Agent Mode",
   "studio.chat.input": "Live Chat Composer",
-  "studio.chat.send": "Run Live Inference",
+  "studio.chat.send": "Click Send ↵",
   "studio.sync_kv": "⚡ Sync KV Bus",
   "studio.rail.files": "Files Explorer",
   "studio.rail.lenses": "KV Bus · W0 · T4 Vault",
@@ -42,6 +44,16 @@ const TARGET_LABELS = {
   "studio.voice.ptt": "Push-to-Talk (Alt+V)",
   "studio.backend_status": "Backend / Quick-Setup",
   "studio.cmd_palette": "Command Palette (Ctrl+K)",
+  '#btn-tut-do-step': "Click to Load Demo Bricks",
+  '[data-brick-id="tut:slot4_game"]': "Click Slot #4 to Hot-Swap → Mini-Snake",
+  '[data-evict="tut:slot4_game"]': "Click ✕ to Evict to T4 Vault",
+  '[data-brick-id="tut:pol_promo"]': "Click Slot #4 to Patch → FLASH50",
+  '[data-evict="tut:pol_promo"]': "Click ✕ to Evict Promo",
+  '#skin-tabbar [data-wb-tab="swarm"]': "Click Swarm Tab",
+  '#skin-tabbar [data-wb-tab="arena"]': "Click Arena Tab",
+  '#skin-tabbar [data-wb-tab="kv_inspector"]': "Click KV Inspector Tab",
+  '#skin-tabbar [data-wb-tab="coding_ab"]': "Click ⚔ Coding A/B Tab",
+  '.tut-helper-chip[data-helper-q*="p_loop"]': "Click ✨ Glow p_loop",
 };
 
 function loadCompletedSet() {
@@ -57,6 +69,31 @@ function saveCompletedSet(set) {
   try {
     localStorage.setItem(COMPLETED_STORAGE_KEY, JSON.stringify([...set]));
   } catch {}
+}
+
+function loadVoiceEnabled() {
+  try {
+    const raw = localStorage.getItem(VOICE_PREF_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function saveVoiceEnabled(val) {
+  try {
+    localStorage.setItem(VOICE_PREF_STORAGE_KEY, val ? "true" : "false");
+  } catch {}
+}
+
+function prefersReducedMotion() {
+  if (document.documentElement.dataset.a11yMotion === "reduce") return true;
+  try {
+    return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  } catch {
+    return false;
+  }
 }
 
 function escHtml(s) {
@@ -78,6 +115,7 @@ function activeRightTabId() {
   const activeTab = document.querySelector('#skin-tabbar [role="tab"][aria-selected="true"]');
   if (!activeTab) return "editor";
   return (
+    activeTab.getAttribute("data-wb-tab") ||
     activeTab.getAttribute("data-tab") ||
     activeTab.getAttribute("data-tab-id") ||
     activeTab.id.replace(/^skin-tab-/, "") ||
@@ -95,8 +133,22 @@ function openLeftRail(railId) {
   if (btn) btn.click();
 }
 
+function resolveTargetEl(rawId) {
+  const tid = String(rawId || "").trim();
+  if (!tid) return null;
+  if (tid.startsWith("#") || tid.startsWith("[") || tid.startsWith(".")) {
+    try {
+      return document.querySelector(tid);
+    } catch {
+      return null;
+    }
+  }
+  const safe = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(tid) : tid.replace(/"/g, '\\"');
+  return document.querySelector(`[data-target="${safe}"]`);
+}
+
 function createTutorialCatalog(deps) {
-  const { sdk, ensureCodeIdeTab, openA11yDrawer, announceLive, runLiveInference } = deps;
+  const { sdk, ensureCodeIdeTab } = deps;
 
   const TETRIS_PROMPT =
     "Inspect the mounted tutorial files. Report ACTIVE_MODULE, BUG_FUNCTION, FIX_SUMMARY, echo the Front and Back canary codes verbatim, and write a 3-line pytest assertion for the bug.";
@@ -104,279 +156,510 @@ function createTutorialCatalog(deps) {
     "Inspect the mounted tutorial files right now. What is ACTIVE_MODULE in Slot #4 (write NOT MOUNTED if absent), and echo the Front and Back canary codes verbatim?";
   const POLICY_PROMPT =
     "In 3 short bullet lines, list the exact mounted values for: 1) Free Shipping & Return Window, 2) Active Promo Code & Discount (or NOT MOUNTED if absent), 3) Wholesale Discount Tiers.";
+  const ISSUE1_PROMPT =
+    "Diagnose the bug in tutorial/sympy_polys_rings.py (`as_expr_buggy`) in 2 sentences.";
+  const ISSUE2_PROMPT =
+    "Confirm the verified W0 fact from Issue #1 and diagnose the bug in tutorial/sympy_units_system.py in 2 sentences.";
+  const SIGKV_PROMPT =
+    "core_auth.py was hot-swapped to v2. Write the exact updated call to verify_session for billing_caller.py using the new signature from memory (do not use v1).";
+
+  const hasBrick = (brickId) => {
+    const st = sdk.getState() || {};
+    const list = Array.isArray(st.activeBricks) ? st.activeBricks : [];
+    return list.some((b) => b && b.id === brickId);
+  };
 
   return [
+    // =========================================================================
+    // TRACK 1: Mini-Tetris <-> Mini-Snake Whole-Codebase Swap (6 Steps)
+    // =========================================================================
     {
       id: "penguin_tetris_snake_swap",
       title: "1. 🐧 Penguin Demo: Mini-Tetris ↔ Mini-Snake Swap",
-      duration: "~3 min",
+      duration: "~2 min",
       hasLiveInference: true,
       tagline:
-        "Play the 0:59 Penguin video live! Mount Rubric + Mini-Tetris + Test Harness, run real inference, hot-swap longer Mini-Snake into Slot #4, then evict to RAM Warm.",
+        "Follow the yellow orb (or hit ▶ Watch Me) through the live Penguin swap: load 3 bricks behind T0, ask live, click Slot #4 to swap to Mini-Snake, then click ✕ to evict to RAM.",
       steps: [
         {
-          title: "Mount the 3-Layer Code Review Stack (Slot #4 = Mini-Tetris)",
-          targets: ["studio.context_ribbon", "studio.rail.lenses", "studio.sync_kv"],
-          body: "Just like the Penguin Whole-Codebase Swap video, let's mount an immutable Review Rubric in Front, a full Mini-Tetris engine in Slot #4, and a pytest Harness in Back — compiled separately behind T0 with zero files written to your repo!",
-          why: "Because each block compiles behind T0 like a separate object file, editing or removing Slot #4 never collapses or re-prefills Front or Back.",
-          actionLabel: "🐧 Stage Mini-Tetris Stack",
-          perform: async () => {
+          id: "t1_s1",
+          voiceId: "t1_s1",
+          kind: "stage",
+          title: "Mount the 3-Layer Stack (Slot #4 = Mini-Tetris)",
+          actionHint: 'Click "🐧 Mount Mini-Tetris Stack" below to load the demo bricks.',
+          primaryTarget: "#btn-tut-do-step",
+          targets: ["#btn-tut-do-step", "studio.context_ribbon", "studio.rail.lenses"],
+          body: "First, click Mount Mini-Tetris Stack to load three separate bricks behind T0: our review rules, Mini-Tetris in Slot #4, and the test harness — with zero files written to disk.",
+          why: "Because each block compiles separately behind T0, changing or removing Slot #4 never collapses Front or Back.",
+          actionLabel: "🐧 Mount Mini-Tetris Stack",
+          performStage: async () => {
             openLeftRail("lenses");
             const res = await sdk.tutorials.stage("tetris_setup");
             await sdk.refreshState();
-            return res.headline || "Mounted Mini-Tetris stack on GPU KV bus!";
+            return res.headline || "Mounted Front Rubric + Mini-Tetris + Back Harness!";
           },
         },
         {
-          title: "Run Live Inference #1 — Catch the Real Bug in Mini-Tetris",
-          targets: ["studio.chat.input", "studio.perf_meter", "studio.loop_oscilloscope"],
+          id: "t1_s2",
+          voiceId: "t1_s2",
+          kind: "chat_send",
+          title: "Run Live Inference #1 — Catch the Mini-Tetris Bug",
+          actionHint: 'Click the glowing "Send ↵" button (or press Enter in Chat) to ask the GPU live.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.perf_meter", "studio.loop_oscilloscope"],
           livePrompt: TETRIS_PROMPT,
-          body: "Watch the glowing Chat Composer, Live Telemetry pill (TTFT / tok/s), and Reasoning Oscilloscope (p_loop) as the model reads Slot #4 live and catches the counter-clockwise rotation bug in rotate_clockwise()!",
+          body: "The question is ready in the chat box. Click Send to run live inference and watch the model catch the counter-clockwise rotation bug in Mini-Tetris.",
           why: "Notice it also echoes RUBRIC_FRONT_V9 and HARNESS_BACK_V7 from the untouched Front & Back bricks.",
-          actionLabel: "▶ Run Live Inference (Tetris)",
-          perform: async () => await runLiveInference(TETRIS_PROMPT),
+          ensurePrereq: async () => {
+            if (!hasBrick("tut:slot4_game")) {
+              openLeftRail("lenses");
+              await sdk.tutorials.stage("tetris_setup");
+              await sdk.refreshState();
+            }
+          },
         },
         {
-          title: "Hot-Swap Slot #4 In Place: Mini-Tetris → Longer Mini-Snake",
-          targets: ["studio.context_ribbon", "studio.perf_meter"],
-          body: "Now replace the ENTIRE Slot #4 file with a completely different, longer Mini-Snake engine! Only Slot #4 re-indexes while RoPE/RelPos/NoPE shifts the Back Test Harness cleanly in place at 0 ms.",
-          why: "Zero Tetris cross-attention ghosts remain because Back was compiled behind T0 — never behind Mini-Tetris.",
-          actionLabel: "⚡ Swap Slot #4 → Mini-Snake",
-          perform: async () => {
+          id: "t1_s3",
+          voiceId: "t1_s3",
+          kind: "brick_swap",
+          brickId: "tut:slot4_game",
+          title: "Click Slot #4 in KV Bus to Hot-Swap → Longer Mini-Snake",
+          actionHint: 'Click the glowing "Slot #4 · Mini-Tetris" card in the KV Bus rail to hot-swap it.',
+          primaryTarget: '[data-brick-id="tut:slot4_game"]',
+          targets: ['[data-brick-id="tut:slot4_game"]', "studio.context_ribbon"],
+          body: "Now click the glowing Slot #4 card in the KV Bus rail to hot-swap Mini-Tetris out for a completely different, longer Mini-Snake engine.",
+          why: "Only Slot #4 re-indexes while Back shifts cleanly in place — leaving zero Mini-Tetris cross-attention bleed.",
+          onEnter: async () => {
+            openLeftRail("lenses");
+            if (!hasBrick("tut:slot4_game")) {
+              await sdk.tutorials.stage("tetris_setup");
+              await sdk.refreshState();
+            }
+          },
+          performSwap: async () => {
             await ensureCodeIdeTab("kv_inspector");
             const res = await sdk.tutorials.stage("tetris_to_snake_swap");
             await sdk.refreshState();
-            return res.headline || "Swapped Slot #4 to longer Mini-Snake!";
-          },
-        },
-        {
-          title: "Run Live Inference #2 — Same Question, Zero Tetris Left Behind!",
-          targets: ["studio.chat.input", "studio.perf_meter", "studio.context_ribbon"],
-          livePrompt: TETRIS_PROMPT,
-          body: "Ask the EXACT SAME question again! Watch the model immediately diagnose SnakeEngine.step()'s tail-collision bug with zero Tetris bleed — while Front & Back rules stayed cached at 0 ms!",
-          why: "Check the glowing Telemetry pill to see link latency vs full prefill.",
-          actionLabel: "▶ Run Live Inference (Snake)",
-          perform: async () => await runLiveInference(TETRIS_PROMPT),
-        },
-        {
-          title: "Evict Mini-Snake to T4 Vault (Host RAM) & Run Inference #3",
-          targets: ["studio.rail.lenses", "studio.context_ribbon", "studio.chat.input"],
-          livePrompt: TETRIS_EVICT_PROMPT,
-          body: "Now evict Slot #4 to T4 Vault (0 GPU attention tokens) and ask again! Slot #4 reads NOT MOUNTED while Front & Back rules stay word-for-word — and you can reload it back from RAM anytime with 0 prefill.",
-          why: "That's non-destructive context compaction: park finished modules verbatim instead of lossy /compact summaries.",
-          actionLabel: "📦 Evict to Vault & Ask Live",
-          perform: async () => {
             openLeftRail("lenses");
-            await sdk.tutorials.stage("snake_evict_ram");
-            await sdk.refreshState();
-            return await runLiveInference(TETRIS_EVICT_PROMPT);
+            return res.headline || "Hot-swapped Slot #4 → longer Mini-Snake!";
           },
+        },
+        {
+          id: "t1_s4",
+          voiceId: "t1_s4",
+          kind: "chat_send",
+          title: "Run Live Inference #2 — Same Question, Zero Tetris Left!",
+          actionHint: 'Click the glowing "Send ↵" button to ask the exact same question again.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.perf_meter", "studio.context_ribbon"],
+          livePrompt: TETRIS_PROMPT,
+          body: "Click Send to ask the exact same question. Only Slot #4 re-indexed, and the model diagnoses SnakeEngine.step() with zero leftover Tetris details.",
+          why: "Front & Back stayed cached at 0 ms re-prefill — check the live Telemetry pill.",
+          ensurePrereq: async () => {
+            if (!hasBrick("tut:slot4_game")) {
+              await sdk.tutorials.stage("tetris_setup");
+              await sdk.tutorials.stage("tetris_to_snake_swap");
+              await sdk.refreshState();
+            }
+          },
+        },
+        {
+          id: "t1_s5",
+          voiceId: "t1_s5",
+          kind: "brick_evict",
+          brickId: "tut:slot4_game",
+          title: "Click ✕ on Slot #4 to Evict Mini-Snake to T4 Vault",
+          actionHint: 'Click the small glowing "✕" button on Slot #4 · Mini-Snake in the KV Bus rail.',
+          primaryTarget: '[data-evict="tut:slot4_game"]',
+          targets: ['[data-evict="tut:slot4_game"]', "studio.context_ribbon"],
+          body: "Now click the small X button right on Slot #4 in the KV Bus rail to evict Mini-Snake down to host RAM in T4 Vault (0 GPU tokens).",
+          why: "That's non-destructive compaction: park finished code verbatim in RAM and recall it later with 0 prefill.",
+          onEnter: async () => {
+            openLeftRail("lenses");
+            if (!hasBrick("tut:slot4_game")) {
+              await sdk.tutorials.stage("tetris_setup");
+              await sdk.tutorials.stage("tetris_to_snake_swap");
+              await sdk.refreshState();
+            }
+          },
+        },
+        {
+          id: "t1_s6",
+          voiceId: "t1_s6",
+          kind: "chat_send",
+          title: "Run Live Inference #3 — Confirm NOT MOUNTED",
+          actionHint: 'Click the glowing "Send ↵" button to verify Slot #4 is cleanly gone.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.context_ribbon"],
+          livePrompt: TETRIS_EVICT_PROMPT,
+          body: "Click Send one more time. Slot #4 now reports NOT MOUNTED, while your Front rules and Back harness stayed word-for-word in memory.",
+          why: "When finished, you can replay in Interactive Mode or hop straight back to your original workspace.",
         },
       ],
     },
+
+    // =========================================================================
+    // TRACK 2: Store Policy Hot-Swap (SPRING20 -> FLASH50 -> Evict, 6 Steps)
+    // =========================================================================
     {
       id: "penguin_store_policy_surgery",
       title: "2. 🐧 Penguin Demo: Store Policy Hot-Swap (SPRING20 → FLASH50)",
       duration: "~2 min",
       hasLiveInference: true,
       tagline:
-        "Fast plain-English walkthrough: mount $50 Shipping + SPRING20 Promo + Wholesale Tiers, live-patch to FLASH50, and evict cleanly.",
+        "Plain-English walkthrough: mount $50 Shipping + SPRING20 + Wholesale, click Send, click Slot #4 to patch to FLASH50, then click ✕ to evict.",
       steps: [
         {
-          title: "Mount Store Policy Docs & Run Baseline Inference (SPRING20)",
-          targets: ["studio.context_ribbon", "studio.chat.input", "studio.perf_meter"],
-          livePrompt: POLICY_PROMPT,
-          body: "Mount Shipping ($50 free, 30-day returns), Slot #4 Active Promo (SPRING20 = 20% off), and Wholesale Tiers (35%/42%/48%), then query the model live!",
-          why: "Every policy doc sits as its own relocatable KV brick behind T0.",
-          actionLabel: "🐧 Stage Policy & Ask Live",
-          perform: async () => {
+          id: "t2_s1",
+          voiceId: "t2_s1",
+          kind: "stage",
+          title: "Mount the 3 Store Policy Docs (SPRING20)",
+          actionHint: 'Click "🐧 Mount Policy Stack" below to load the three policy bricks.',
+          primaryTarget: "#btn-tut-do-step",
+          targets: ["#btn-tut-do-step", "studio.context_ribbon", "studio.rail.lenses"],
+          body: "Let's load three plain-English policy docs behind T0: $50 free shipping, SPRING20 promo in Slot #4, and wholesale tiers.",
+          why: "Each policy document sits as its own independent KV brick on the GPU bus.",
+          actionLabel: "🐧 Mount Policy Stack",
+          performStage: async () => {
             openLeftRail("lenses");
-            await sdk.tutorials.stage("policy_setup");
+            const res = await sdk.tutorials.stage("policy_setup");
             await sdk.refreshState();
-            return await runLiveInference(POLICY_PROMPT);
+            return res.headline || "Mounted Shipping + SPRING20 + Wholesale bricks!";
           },
         },
         {
-          title: "Hot-Patch Slot #4 → FLASH50 (50% Off) & Re-Query Live",
-          targets: ["studio.context_ribbon", "studio.perf_meter"],
+          id: "t2_s2",
+          voiceId: "t2_s2",
+          kind: "chat_send",
+          title: "Baseline Live Query (SPRING20 = 20% Off)",
+          actionHint: 'Click the glowing "Send ↵" button to check the baseline store policies.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.perf_meter"],
           livePrompt: POLICY_PROMPT,
-          body: "Hot-swap ONLY Slot #4 to FLASH50 (50% off). Shipping & Wholesale stay untouched at 0 ms — ask the exact same question and verify SPRING20 is gone!",
-          why: "No cascading re-prefill and no stale SPRING20 ghosts lingering in the model's answer.",
-          actionLabel: "⚡ Patch FLASH50 & Ask Live",
-          perform: async () => {
-            await sdk.tutorials.stage("policy_swap_flash50");
-            await sdk.refreshState();
-            return await runLiveInference(POLICY_PROMPT);
+          body: "Click Send to check the baseline answer. You should see $50 free shipping, SPRING20 for 20% off, and wholesale tiers.",
+          why: "Baseline established — watch what happens next when we patch only Slot #4.",
+          ensurePrereq: async () => {
+            if (!hasBrick("tut:pol_promo")) {
+              openLeftRail("lenses");
+              await sdk.tutorials.stage("policy_setup");
+              await sdk.refreshState();
+            }
           },
         },
         {
-          title: "Evict Promo Slot to T4 Vault & Verify NOT MOUNTED Live",
-          targets: ["studio.rail.lenses", "studio.context_ribbon"],
-          livePrompt: POLICY_PROMPT,
-          body: "Evict Slot #4 to Host RAM / T4 Vault (0 GPU tokens) and ask again: the promo reads NOT MOUNTED while Shipping and Wholesale stay verbatim.",
-          why: "Click 'Return to Prior State' when done to cleanly restore your original workspace.",
-          actionLabel: "📦 Evict Promo & Ask Live",
-          perform: async () => {
+          id: "t2_s3",
+          voiceId: "t2_s3",
+          kind: "brick_swap",
+          brickId: "tut:pol_promo",
+          title: "Click Slot #4 to Hot-Patch SPRING20 → FLASH50",
+          actionHint: 'Click the glowing "Slot #4 · SPRING20" card in the KV Bus rail to patch it.',
+          primaryTarget: '[data-brick-id="tut:pol_promo"]',
+          targets: ['[data-brick-id="tut:pol_promo"]', "studio.context_ribbon"],
+          body: "Now click the glowing SPRING20 card in the KV Bus rail to hot-patch Slot #4 to FLASH50 for 50% off.",
+          why: "Shipping and Wholesale stay untouched at 0 ms re-prefill.",
+          onEnter: async () => {
             openLeftRail("lenses");
-            await sdk.tutorials.stage("policy_evict");
-            await sdk.refreshState();
-            return await runLiveInference(POLICY_PROMPT);
+            if (!hasBrick("tut:pol_promo")) {
+              await sdk.tutorials.stage("policy_setup");
+              await sdk.refreshState();
+            }
           },
+          performSwap: async () => {
+            const res = await sdk.tutorials.stage("policy_swap_flash50");
+            await sdk.refreshState();
+            openLeftRail("lenses");
+            return res.headline || "Patched Slot #4 → FLASH50 (50% off)!";
+          },
+        },
+        {
+          id: "t2_s4",
+          voiceId: "t2_s4",
+          kind: "chat_send",
+          title: "Re-Query Live — FLASH50 Active, Zero SPRING20",
+          actionHint: 'Click the glowing "Send ↵" button with the exact same question.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.perf_meter"],
+          livePrompt: POLICY_PROMPT,
+          body: "Click Send with the exact same question. FLASH50 appears right away, SPRING20 is gone, and Shipping and Wholesale never recomputed.",
+          why: "Zero stale promo values leak into the answer.",
+          ensurePrereq: async () => {
+            if (!hasBrick("tut:pol_promo")) {
+              await sdk.tutorials.stage("policy_setup");
+              await sdk.tutorials.stage("policy_swap_flash50");
+              await sdk.refreshState();
+            }
+          },
+        },
+        {
+          id: "t2_s5",
+          voiceId: "t2_s5",
+          kind: "brick_evict",
+          brickId: "tut:pol_promo",
+          title: "Click ✕ on Slot #4 to Evict Promo to T4 Vault",
+          actionHint: 'Click the glowing "✕" button on Slot #4 · FLASH50 in the KV Bus rail.',
+          primaryTarget: '[data-evict="tut:pol_promo"]',
+          targets: ['[data-evict="tut:pol_promo"]', "studio.context_ribbon"],
+          body: "Click the X button on Slot #4 in the KV Bus rail to move the promo card down to T4 Vault, using zero GPU tokens.",
+          why: "Evicted bricks sit ready in T4 Vault for instant zero-prefill recall.",
+          onEnter: async () => {
+            openLeftRail("lenses");
+            if (!hasBrick("tut:pol_promo")) {
+              await sdk.tutorials.stage("policy_setup");
+              await sdk.tutorials.stage("policy_swap_flash50");
+              await sdk.refreshState();
+            }
+          },
+        },
+        {
+          id: "t2_s6",
+          voiceId: "t2_s6",
+          kind: "chat_send",
+          title: "Verify Promo Is NOT MOUNTED Live",
+          actionHint: 'Click the glowing "Send ↵" button to confirm promo removal.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.context_ribbon"],
+          livePrompt: POLICY_PROMPT,
+          body: "Click Send to verify. The promo reads NOT MOUNTED, while your Shipping and Wholesale policies stay intact verbatim.",
+          why: "Done — pick Return to Prior State in the Recovery Hub to jump right back to your repo.",
         },
       ],
     },
+
+    // =========================================================================
+    // TRACK 3: Flagship 8-Agent Swarm & 3-Issue Virtual-Memory Paging (5 Steps)
+    // =========================================================================
     {
       id: "penguin_flagship_swarm_paging",
       title: "3. 🐧 Penguin Flagship: 8-Agent Blast Radius & 3-Issue Paging",
-      duration: "~3 min",
+      duration: "~2 min",
       hasLiveInference: true,
       tagline:
-        "Experience the 2:14 Flagship video: park finished modules in RAM Warm + W0 Working Memory (-81% active attention) and inspect the 8-Agent Swarm Gantt.",
+        "Experience the Flagship demo: mount Issue #1, park it in T4 Vault + W0 Working Memory, then click the real Swarm and Arena tabs.",
       steps: [
         {
-          title: "Mount Issue #1 (SymPy Polys) & Diagnose Live",
-          targets: ["studio.context_ribbon", "studio.chat.input"],
-          livePrompt: "Diagnose the bug in tutorial/sympy_polys_rings.py (`as_expr_buggy`) in 2 sentences.",
-          body: "In our 3-issue SymPy race, append-only chats bloat to 115k tokens across turns. Let's mount Issue #1 first and run a quick live diagnosis.",
-          why: "Watch active tokens in the glowing Slot Ribbon before we page Issue #1 out.",
-          actionLabel: "🐧 Stage Issue #1 & Ask Live",
-          perform: async () => {
+          id: "t3_s1",
+          voiceId: "t3_s1",
+          kind: "stage",
+          title: "Mount SymPy Issue #1 onto the Active Bus",
+          actionHint: 'Click "🐧 Mount Issue #1" below to load sympy/polys.',
+          primaryTarget: "#btn-tut-do-step",
+          targets: ["#btn-tut-do-step", "studio.context_ribbon", "studio.rail.lenses"],
+          body: "Let's mount SymPy Issue #1 onto the active bus so we can see how virtual-memory paging prevents context bloat across tasks.",
+          why: "Watch the active token count in the glowing Slot Ribbon before we page Issue #1 out.",
+          actionLabel: "🐧 Mount Issue #1",
+          performStage: async () => {
             openLeftRail("lenses");
-            await sdk.tutorials.stage("paging_issue1");
+            const res = await sdk.tutorials.stage("paging_issue1");
             await sdk.refreshState();
-            return await runLiveInference("Diagnose the bug in tutorial/sympy_polys_rings.py (`as_expr_buggy`) in 2 sentences.");
+            return res.headline || "Mounted SymPy Issue #1!";
           },
         },
         {
-          title: "Park Issue #1 in T4 Vault, Pin W0 Fact & Mount Issue #2!",
-          targets: ["studio.rail.lenses", "studio.context_ribbon", "studio.chat.input"],
-          livePrompt: "Confirm the verified W0 fact from Issue #1 and diagnose the bug in tutorial/sympy_units_system.py in 2 sentences.",
-          body: "Instead of lossy summarization, KVLink parks Issue #1 verbatim in T4 Vault (0 GPU tok), pins the verified outcome in W0 Working Memory, and mounts Issue #2 — cutting active attention up to 81%!",
-          why: "Look at the glowing KV Bus rail to see Issue #1 sitting in T4 Vault alongside the pinned W0 fact.",
-          actionLabel: "📦 Offload + Pin W0 + Ask Issue #2",
-          perform: async () => {
+          id: "t3_s2",
+          voiceId: "t3_s2",
+          kind: "chat_send",
+          title: "Diagnose Issue #1 Live",
+          actionHint: 'Click the glowing "Send ↵" button to diagnose Issue #1.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.context_ribbon"],
+          livePrompt: ISSUE1_PROMPT,
+          body: "Click Send to diagnose Issue #1 live while watching your active token count in the slot ribbon above.",
+          why: "In append-only chats, these completed files stay piled in VRAM forever.",
+          ensurePrereq: async () => {
+            if (!hasBrick("tut:issue1_polys")) {
+              openLeftRail("lenses");
+              await sdk.tutorials.stage("paging_issue1");
+              await sdk.refreshState();
+            }
+          },
+        },
+        {
+          id: "t3_s3",
+          voiceId: "t3_s3",
+          kind: "stage",
+          title: "Offload Issue #1 to T4 Vault, Pin W0 & Mount Issue #2",
+          actionHint: 'Click "📦 Offload & Mount Issue #2" below to page Issue #1 out cleanly.',
+          primaryTarget: "#btn-tut-do-step",
+          targets: ["#btn-tut-do-step", "studio.rail.lenses", "studio.context_ribbon"],
+          body: "Now click Offload and Mount Issue #2. Issue #1 parks verbatim in T4 Vault (0 GPU tok), the verified fix pins to W0 Working Memory, and Issue #2 mounts cleanly.",
+          why: "This pattern cuts active attention up to 81% without lossy /compact summaries.",
+          actionLabel: "📦 Offload & Mount Issue #2",
+          performStage: async () => {
             openLeftRail("lenses");
-            await sdk.tutorials.stage("paging_issue2_offload");
+            const res = await sdk.tutorials.stage("paging_issue2_offload");
             await sdk.refreshState();
-            return await runLiveInference("Confirm the verified W0 fact from Issue #1 and diagnose the bug in tutorial/sympy_units_system.py in 2 sentences.");
+            return res.headline || "Offloaded Issue #1, pinned W0 fact, and mounted Issue #2!";
           },
         },
         {
-          title: "Inspect the 8-Agent Shared-VRAM Swarm & Blast Radius",
-          targets: ["studio.rail.threads", "studio.perf_meter"],
-          body: "When 8 parallel agents mount different subsets of a 317k-token repo, editing 1 shared file forces Standard Prefix Caching to recompute 426k tokens. KVLink patches that 1 file once (16.4k tok, 26× less recompute) and shares 1× physical VRAM across forked threads!",
-          why: "Open the Swarm tab and look at the glowing Shared-VRAM Threads rail (⑂ Fork) and Telemetry waterfall.",
-          actionLabel: "🐝 Open Swarm Gantt Tab",
-          perform: async () => {
-            openLeftRail("threads");
-            await ensureCodeIdeTab("swarm");
-            return "Opened Swarm Gantt + Threads rail to visualize 8-agent blast radius & shared-VRAM forking.";
+          id: "t3_s4",
+          voiceId: "t3_s4",
+          kind: "wb_tab",
+          tabId: "swarm",
+          title: "Click the Real Swarm Tab (8-Agent Blast Radius)",
+          actionHint: 'Click the glowing "🐝 Swarm" tab in the right workbench tab bar.',
+          primaryTarget: '#skin-tabbar [data-wb-tab="swarm"]',
+          targets: ['#skin-tabbar [data-wb-tab="swarm"]', "studio.rail.threads"],
+          body: "Click the glowing Swarm tab on the right to inspect the 8-agent blast radius (26× less recompute) and shared-VRAM thread forking.",
+          why: "Editing 1 shared file recomputes 426k tokens under prefix caching vs 16.4k tokens with KVLink.",
+          onEnter: async () => {
+            await ensureCodeIdeTab("editor");
           },
         },
         {
-          title: "Scrub the Interactive Arena / Flight Recorder",
-          targets: ["studio.perf_meter"],
-          body: "Open the Arena tab to replay full multi-turn KV-OS vs append-only sprawl timelines with real pytest verification and KVB3 O_DIRECT SSD cold-load waterfalls (0.25 s on 1× Gen5 NVMe, 0.14 s on 2× RAID-0).",
-          why: "Cold compiled bricks are plain files — reload runs as fast as your SSD can read.",
-          actionLabel: "🎬 Open Arena Flight Recorder",
-          perform: async () => {
-            await ensureCodeIdeTab("arena");
-            return "Opened Arena / Flight Recorder!";
-          },
+          id: "t3_s5",
+          voiceId: "t3_s5",
+          kind: "wb_tab",
+          tabId: "arena",
+          title: "Click the Real Arena / Flight Recorder Tab",
+          actionHint: 'Click the glowing "🎬 Arena" tab in the right workbench tab bar.',
+          primaryTarget: '#skin-tabbar [data-wb-tab="arena"]',
+          targets: ['#skin-tabbar [data-wb-tab="arena"]', "studio.perf_meter"],
+          body: "Finally, click the glowing Arena tab to scrub the full flight recorder timeline and NVMe cold-load waterfall.",
+          why: "Cold compiled bricks reload straight off NVMe as fast as your SSD can read.",
         },
       ],
     },
+
+    // =========================================================================
+    // TRACK 4: Live SIGKV Hot-Swap, p_loop & Coding A/B (4 Steps)
+    // =========================================================================
     {
       id: "sigkv_hotswap_and_coding_ab",
-      title: "4. 🔀 Live SIGKV Hot-Swap, 3-Regime Router & ⚔ Coding A/B",
-      duration: "~3 min",
+      title: "4. 🔀 Live SIGKV Hot-Swap, p_loop & ⚔ Coding A/B",
+      duration: "~2 min",
       hasLiveInference: true,
       tagline:
-        "See Wave 1-A A3_new_notice_sig live hot-swapping, flip [KV-OS | Legacy], tune p_loop / DPO, and compare KV-OS vs real pi --mode rpc.",
+        "Stage core_auth.py v1 → v2 via A3_new_notice_sig, ask live, click the real p_loop Oscilloscope, and open ⚔ Coding A/B.",
       steps: [
         {
-          title: "Stage core_auth.py v1 & Hot-Swap to v2 via A3_new_notice_sig",
-          targets: ["studio.sigkv_pill", "studio.context_ribbon", "studio.rail.lenses"],
-          livePrompt: "core_auth.py was hot-swapped to v2. Write the exact updated call to verify_session for billing_caller.py using the new signature from memory (do not use v1).",
-          body: "When Agent B commits v2 while Agent A is mid-<think>, KV-OS v3 uses the Locked 3-Regime Router: unread → SILENT_SWAP, shallow → CANCEL_RESTART, deep → calm declarative A3_new_notice_sig with the exact AST signature (zero <kv_update> GDN ghosting!).",
-          why: "Watch the glowing SIGKV pill & W0 card as core_auth.py swaps v1 → v2 and the model immediately adopts the v2 signature live!",
-          actionLabel: "🔀 Hot-Swap v1→v2 & Ask Live",
-          perform: async () => {
+          id: "t4_s1",
+          voiceId: "t4_s1",
+          kind: "stage",
+          title: "Stage core_auth.py v1 → v2 (A3_new_notice_sig)",
+          actionHint: 'Click "🔀 Stage v2 Hot-Swap" below to apply the declarative v2 notice.',
+          primaryTarget: "#btn-tut-do-step",
+          targets: ["#btn-tut-do-step", "studio.sigkv_pill", "studio.context_ribbon"],
+          body: "Click Stage Version 2 Hot-Swap to replace core_auth.py mid-session using our declarative signature notice instead of noisy tag injection.",
+          why: "Under the Locked 3-Regime Router, deep reads get the exact AST signature with zero GDN ghosting.",
+          actionLabel: "🔀 Stage v2 Hot-Swap",
+          performStage: async () => {
             openLeftRail("lenses");
             await sdk.tutorials.stage("sigkv_v1");
-            await sdk.tutorials.stage("sigkv_v2_a3_notice");
+            const res = await sdk.tutorials.stage("sigkv_v2_a3_notice");
             await sdk.refreshState();
-            return await runLiveInference(
-              "core_auth.py was hot-swapped to v2. Write the exact updated call to verify_session for billing_caller.py using the new signature from memory (do not use v1)."
-            );
+            return res.headline || "Applied SIGKV v1 → v2 hot-swap with A3_new_notice_sig!";
           },
         },
         {
-          title: "Inspect [KV-OS | Legacy], Coding Agent, p_loop & DPO Controls",
-          targets: ["studio.context_mode", "studio.chat.coding_agent", "studio.loop_oscilloscope", "studio.dpo_slider"],
-          body: "Look at the 4 glowing controls: flip [KV-OS | Legacy] anytime, enable multi-round Coding Agent loops (with Shadow Ledger & Amend-in-Place), monitor the 5.25 KiB p_loop Oscilloscope, and adjust the DPO query adapter (0 brick invalidation).",
-          why: "Both KV-OS and Legacy honor the hard 65,536 (64k) output floor so comparisons stay 100% honest.",
-          actionLabel: "✨ Open KV Inspector (SIGKV)",
-          perform: async () => {
-            await ensureCodeIdeTab("kv_inspector");
-            return "Opened KV Inspector & lit up [KV-OS | Legacy], Coding Agent, p_loop, and DPO controls.";
+          id: "t4_s2",
+          voiceId: "t4_s2",
+          kind: "chat_send",
+          title: "Ask Live — Verify Immediate v2 Signature Adoption",
+          actionHint: 'Click the glowing "Send ↵" button to test the hot-swapped v2 signature live.',
+          primaryTarget: "studio.chat.send",
+          targets: ["studio.chat.send", "studio.sigkv_pill"],
+          livePrompt: SIGKV_PROMPT,
+          body: "Click Send to ask the billing caller to update its call site. Watch the model adopt the version 2 signature right away.",
+          why: "No stale v1 arguments — verified directly from live VRAM + W0 notice.",
+          ensurePrereq: async () => {
+            if (!hasBrick("tut:sigkv_auth")) {
+              await sdk.tutorials.stage("sigkv_v1");
+              await sdk.tutorials.stage("sigkv_v2_a3_notice");
+              await sdk.refreshState();
+            }
           },
         },
         {
-          title: "Open the Side-by-Side ⚔ Coding A/B Workbench",
-          targets: ["studio.context_mode", "studio.backend_status"],
-          body: "Open ⚔ Coding A/B to run KV-OS (Left) vs real pi --mode rpc or Legacy Linear (Right) across two project directories (with 1-click Dir A → sandbox Dir B cloning, turn notes, and paired JSON export).",
-          why: "Dogfood your own repos side-by-side and see exactly why KV-OS saves tokens and avoids stale context.",
-          actionLabel: "⚔ Open Coding A/B Tab",
-          perform: async () => {
-            await ensureCodeIdeTab("coding_ab");
-            return "Opened the ⚔ Coding A/B workbench!";
+          id: "t4_s3",
+          voiceId: "t4_s3",
+          kind: "click_el",
+          clickSelector: "#loop-pill",
+          title: "Click the Live p_loop Oscilloscope Pill",
+          actionHint: 'Click the glowing "p_loop" pill near the chat composer to inspect live telemetry.',
+          primaryTarget: "studio.loop_oscilloscope",
+          targets: ["studio.loop_oscilloscope", "studio.context_mode", "studio.dpo_slider"],
+          body: "Now click the glowing p_loop oscilloscope pill to inspect real-time overthinking detection, alongside the [KV-OS | Legacy] toggle and DPO slider.",
+          why: "The 5.25 KiB loop sensor hot-swaps per language in <50 µs and DPO adjusts with 0 brick invalidation.",
+          postCompleteHoldMs: 1400,
+        },
+        {
+          id: "t4_s4",
+          voiceId: "t4_s4",
+          kind: "wb_tab",
+          tabId: "coding_ab",
+          title: "Click the Real ⚔ Coding A/B Tab",
+          actionHint: 'Click the glowing "⚔ Coding A/B" tab in the right workbench tab bar.',
+          primaryTarget: '#skin-tabbar [data-wb-tab="coding_ab"]',
+          targets: ['#skin-tabbar [data-wb-tab="coding_ab"]', "studio.context_mode"],
+          body: "Click the glowing Coding A/B tab on the right to pit KV-OS directly against a standard linear coding agent (or real pi --mode rpc) across two project folders.",
+          why: "Dogfood your own repos side-by-side at the same hard 64k output floor.",
+          onEnter: async () => {
+            await ensureCodeIdeTab("editor");
           },
         },
       ],
     },
+
+    // =========================================================================
+    // TRACK 5: Accessibility, Voice, Companion KB & Built-In Helper (4 Steps)
+    // =========================================================================
     {
       id: "a11y_voice_kb_and_helper",
       title: "5. ♿ Accessibility, Voice, Companion KB & Built-In Helper",
       duration: "~2 min",
       hasLiveInference: false,
       tagline:
-        "Explore WCAG 2.2 AA/AAA themes (incl. Archmage Dark), Screen-Reader Pass-Through, Push-to-Talk, Companion KB, and the browser-agnostic Helper Agent.",
+        "Click the real ♿ Drawer, SR Pass, MCP rail, and Built-In Helper Agent — zero-violation WCAG 2.2 AA/AAA across all 7 themes.",
       steps: [
         {
-          title: "Customize Themes & WCAG 2.2 AA/AAA Accessibility",
+          id: "t5_s1",
+          voiceId: "t5_s1",
+          kind: "a11y_drawer",
+          title: "Click the ♿ Accessibility & Themes Button",
+          actionHint: 'Click the glowing "♿" button in the top bar (then close it with Done or Esc when ready).',
+          primaryTarget: "studio.a11y_drawer",
           targets: ["studio.a11y_drawer"],
-          body: "Open the glowing ♿ drawer for 7 themes (Sage Light, Evergreen Dark, Midnight, Archmage Dark, Manila, High Contrast Dark/Light AAA), color-blind patterns, OpenDyslexic/Atkinson fonts, large targets, 150% scaling, and reduced motion.",
-          why: "All 7 themes and every tutorial modal pass strict 0-violation WCAG 2.2 AA live Playwright audits.",
-          actionLabel: "♿ Open Accessibility Drawer",
-          perform: async () => {
-            openA11yDrawer();
-            return "Opened Accessibility Settings (press Escape anytime to close and restore focus).";
-          },
+          body: "Click the glowing accessibility button in the top bar to explore 7 WCAG-compliant themes, colorblind patterns, reading fonts, and motion controls.",
+          why: "All 7 themes (including Archmage Dark & AAA High Contrast) pass strict 0-violation WCAG 2.2 AA checks.",
         },
         {
-          title: "Screen-Reader Pass-Through & Local Push-to-Talk",
+          id: "t5_s2",
+          voiceId: "t5_s2",
+          kind: "click_el",
+          clickSelector: "#btn-voice-sr-mode",
+          title: "Inspect Screen-Reader Pass-Through & Push-to-Talk",
+          actionHint: 'Click the glowing "SR Pass" button near the chat composer to test it.',
+          primaryTarget: "studio.voice.sr_passthrough",
           targets: ["studio.voice.sr_passthrough", "studio.voice.ptt"],
-          body: "SR Pass (Alt+Shift+S) is ON by default so Orca/NVDA/JAWS/VoiceOver never collide with browser TTS. Push-to-Talk (Alt+V) drafts locally with the mic OFF by default. Press Alt+D anytime to hear a plain-language summary of the current view.",
-          why: "Designed from day one to exceed minimum legal accessibility requirements.",
-          actionLabel: "🔊 Focus Voice & SR Controls",
-          perform: async () => {
-            document.getElementById("btn-voice-sr-mode")?.focus();
-            announceLive("Screen-Reader Pass-Through and Push-to-Talk controls highlighted.", "polite");
-            return "Highlighted SR Pass (Alt+Shift+S) and Push-to-Talk (Alt+V).";
+          body: "Click the SR Pass button near the chat box. Screen-Reader Pass-Through stays ON by default so Studio never talks over Orca, NVDA, JAWS, or VoiceOver.",
+          why: "Push-to-Talk (Alt+V) keeps your mic OFF by default and writes editable drafts locally.",
+        },
+        {
+          id: "t5_s3",
+          voiceId: "t5_s3",
+          kind: "left_rail",
+          railId: "tools",
+          title: "Click the Real MCP & Companion KB Rail Tab",
+          actionHint: 'Click the glowing "MCP" tab in the left rail to open the Companion KB.',
+          primaryTarget: "studio.rail.tools",
+          targets: ["studio.rail.tools"],
+          body: "Now click the MCP tab on the left rail to search the zero-VRAM Companion Knowledge Base or pin the docs brick.",
+          why: "Companion KB answers docs queries with 0 B SSD wear and exposes WebMCP/MCP tools cleanly.",
+          onEnter: async () => {
+            if (activeLeftRailId() === "tools") openLeftRail("files");
           },
         },
         {
-          title: "Search Companion KB & Ask the Built-In Helper Agent Anything!",
-          targets: ["studio.rail.tools"],
-          body: "Open the glowing MCP & Companion KB rail to search docs_kb or pin canon:docs_md:v1 (0 B SSD wear). And click '🤖 Ask Helper' right here in the dock anytime — it explains concepts, makes widgets glow, and drives Studio even in browsers without WebMCP!",
-          why: "Try asking the Helper: 'What does p_loop do? Make it glow!' or 'Switch to Archmage Dark'.",
-          actionLabel: "📚 Open MCP & Companion KB",
-          perform: async () => {
-            openLeftRail("tools");
-            document.getElementById("kb-search-input")?.focus();
-            return "Opened MCP & Companion KB rail — try asking the Helper Agent below too!";
-          },
+          id: "t5_s4",
+          voiceId: "t5_s4",
+          kind: "helper_chip",
+          title: "Ask the Built-In Studio Helper Agent",
+          actionHint: 'Click the glowing "✨ Glow p_loop" chip inside the Helper panel right here.',
+          primaryTarget: '.tut-helper-chip[data-helper-q*="p_loop"]',
+          targets: ['.tut-helper-chip[data-helper-q*="p_loop"]'],
+          body: "Finally, click the glowing Ask Helper chip right here in the coach box. The built-in Helper lights up widgets and answers questions in any browser.",
+          why: "Works in Firefox, Safari, and Chrome — no WebMCP experimental flag required.",
         },
       ],
     },
@@ -399,9 +682,24 @@ export function initTutorials(deps) {
   } = deps;
 
   let completed = loadCompletedSet();
-  let priorSession = null; // Preserved across chained tutorials until restored or cleared!
+  let priorSession = null;
   let activeTutorial = null;
   let activeStepIdx = 0;
+  let lastFinishedTrackId = null;
+  let lastFinishedMode = "interactive";
+
+  let tutorialMode = "interactive"; // "interactive" | "autoplay"
+  let autoPlayRunning = false;
+  let autoPlayRunId = 0;
+  let stepRunId = 0;
+  let stepDone = false;
+  let stepAdvanceTimer = null;
+  let stepCleanupFns = [];
+
+  let voiceEnabled = loadVoiceEnabled();
+  let voiceAudio = null;
+  let voiceToken = 0;
+
   let glowingElements = [];
   let targetCleanupListeners = [];
   let reachedTargets = new Set();
@@ -412,8 +710,13 @@ export function initTutorials(deps) {
   let dockSettleTimer = null;
   let userDraggedThisStep = false;
   let lastDockTargetRect = null;
+  let orbVisible = false;
+  let orbTargetSelector = null;
 
   const glowLayer = document.getElementById("tutorial-glow-layer");
+  const orbLayer = document.getElementById("tutorial-orb-layer");
+  const yellowOrb = document.getElementById("tut-yellow-orb");
+
   const hubOverlay = document.getElementById("tutorial-hub-overlay");
   const hubBody = document.getElementById("tutorial-hub-body");
   const hubSubtitle = document.getElementById("tutorial-hub-subtitle");
@@ -429,8 +732,12 @@ export function initTutorials(deps) {
   const coachDock = document.getElementById("tutorial-coach-dock");
   const coachHdr = document.getElementById("tut-coach-hdr") || coachDock?.querySelector(".tut-coach-hdr");
   const coachKicker = document.getElementById("tut-coach-kicker");
+  const modePill = document.getElementById("tut-mode-pill");
+  const btnAutoPlay = document.getElementById("btn-tut-autoplay");
+  const btnVoice = document.getElementById("btn-tut-voice");
   const coachProgressFill = document.getElementById("tut-coach-progress-fill");
   const coachStepTitle = document.getElementById("tut-coach-step-title");
+  const coachActionPill = document.getElementById("tut-coach-action-pill");
   const coachStepText = document.getElementById("tut-coach-step-text");
   const coachWhy = document.getElementById("tut-coach-why");
   const coachPromptBox = document.getElementById("tut-coach-prompt-box");
@@ -438,6 +745,7 @@ export function initTutorials(deps) {
   const coachStatus = document.getElementById("tut-coach-status");
   const btnCoachAction = document.getElementById("btn-tut-do-step");
   const btnCoachBack = document.getElementById("btn-tut-back");
+  const btnCoachSkip = document.getElementById("btn-tut-skip");
   const btnCoachNext = document.getElementById("btn-tut-next");
   const btnCoachExit = document.getElementById("btn-tut-exit");
   const btnCoachToggleHelper = document.getElementById("btn-tut-toggle-helper");
@@ -449,6 +757,214 @@ export function initTutorials(deps) {
   const helperBadge = document.getElementById("tut-helper-badge");
   const helperChips = document.getElementById("tut-helper-chips");
   const btnClearGlow = document.getElementById("btn-tut-clear-glow");
+
+  // -------------------------------------------------------------------------
+  // MiniMax-H3 CSTR VCTK p302 Voiceover Audio Player (Zero-Crash Graceful)
+  // -------------------------------------------------------------------------
+
+  function syncVoiceButtonUi() {
+    if (!btnVoice) return;
+    btnVoice.textContent = voiceEnabled ? "🔊" : "🔇";
+    btnVoice.setAttribute("aria-pressed", String(voiceEnabled));
+    btnVoice.title = voiceEnabled
+      ? "Voice narration ON (MiniMax-H3 p302) — click to mute"
+      : "Voice narration MUTED — click to unmute";
+  }
+  syncVoiceButtonUi();
+
+  function stopVoice() {
+    voiceToken += 1;
+    if (voiceAudio) {
+      try {
+        voiceAudio.pause();
+        voiceAudio.currentTime = 0;
+        voiceAudio.src = "";
+      } catch {}
+    }
+  }
+
+  function playVoiceClip(voiceId) {
+    stopVoice();
+    if (!voiceEnabled || !voiceId) return Promise.resolve({ played: false, reason: "muted" });
+    const myTok = voiceToken;
+    return new Promise((resolve) => {
+      if (!voiceAudio) {
+        voiceAudio = new Audio();
+        voiceAudio.preload = "auto";
+      }
+      let settled = false;
+      const done = (info) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
+        voiceAudio.onended = null;
+        voiceAudio.onerror = null;
+        resolve(info);
+      };
+      // Never hang Watch Me mode even if an audio event fails to fire
+      const safetyTimer = setTimeout(() => done({ played: false, reason: "timeout" }), 18000);
+      voiceAudio.onended = () => done({ played: true });
+      voiceAudio.onerror = () => done({ played: false, reason: "missing_or_error" });
+      voiceAudio.src = `${VOICE_ASSET_BASE}/${encodeURIComponent(voiceId)}.mp3`;
+      try {
+        const p = voiceAudio.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => done({ played: false, reason: "autoplay_blocked" }));
+        }
+      } catch {
+        done({ played: false, reason: "play_throw" });
+      }
+      // If cancelled immediately
+      if (myTok !== voiceToken) done({ played: false, reason: "cancelled" });
+    });
+  }
+
+  function syncModeUi() {
+    if (modePill) {
+      if (autoPlayRunning) {
+        modePill.textContent = "▶ Watch Me";
+        modePill.classList.add("is-autoplay");
+      } else {
+        modePill.textContent = "🖱 Interactive";
+        modePill.classList.remove("is-autoplay");
+      }
+    }
+    if (btnAutoPlay) {
+      btnAutoPlay.textContent = autoPlayRunning ? "⏸ Pause" : "▶ Play";
+      btnAutoPlay.setAttribute("aria-pressed", String(autoPlayRunning));
+      btnAutoPlay.title = autoPlayRunning
+        ? "Pause Watch Me auto-play and switch to Interactive mode"
+        : "Start Watch Me auto-play — let the glowing yellow orb pilot Studio for you";
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Glowing Yellow Orb Controller (Guides Interactive Mode + Pilots Watch Me)
+  // -------------------------------------------------------------------------
+
+  function sleepMs(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  function visibleRect(el) {
+    if (!el || !document.contains(el)) return null;
+    if (el.classList?.contains("hidden")) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  }
+
+  function computeOrbAnchor(el) {
+    const r = visibleRect(el);
+    if (!r) return null;
+    // For tall textareas (chat input), perch near upper-right interior so typed text stays readable
+    if (el.tagName === "TEXTAREA" || r.height > 80) {
+      return {
+        x: Math.round(Math.min(r.right - 22, r.left + Math.min(r.width * 0.85, 280))),
+        y: Math.round(r.top + Math.min(26, r.height * 0.4)),
+      };
+    }
+    return {
+      x: Math.round(r.left + r.width / 2),
+      y: Math.round(r.top + r.height / 2),
+    };
+  }
+
+  function spawnOrbRipple(x, y) {
+    if (!orbLayer || prefersReducedMotion()) return;
+    const ring = document.createElement("span");
+    ring.className = "tut-orb-ripple";
+    ring.style.left = `${x}px`;
+    ring.style.top = `${y}px`;
+    orbLayer.appendChild(ring);
+    setTimeout(() => ring.remove(), 660);
+  }
+
+  function hideOrb() {
+    orbVisible = false;
+    orbTargetSelector = null;
+    if (yellowOrb) {
+      yellowOrb.classList.add("hidden");
+      yellowOrb.classList.remove("tut-orb-clicking");
+    }
+  }
+
+  async function moveOrbToElement(el, { instant = false, clickPulse = false } = {}) {
+    if (!yellowOrb || !el) return null;
+    const pt = computeOrbAnchor(el);
+    if (!pt) return null;
+    const wasHidden = yellowOrb.classList.contains("hidden");
+    const useInstant = instant || prefersReducedMotion();
+
+    if (wasHidden) {
+      // Spawn cleanly near the Coach Dock center before gliding smoothly to the first target!
+      const dockR = visibleRect(coachDock);
+      const startX = dockR ? Math.round(dockR.left + dockR.width / 2) : pt.x;
+      const startY = dockR ? Math.round(dockR.top + 30) : pt.y;
+      yellowOrb.classList.add("tut-orb-instant");
+      yellowOrb.style.left = `${useInstant ? pt.x : startX}px`;
+      yellowOrb.style.top = `${useInstant ? pt.y : startY}px`;
+      yellowOrb.classList.remove("hidden");
+      void yellowOrb.offsetWidth;
+      yellowOrb.classList.remove("tut-orb-instant");
+    } else if (useInstant) {
+      yellowOrb.classList.add("tut-orb-instant");
+    }
+
+    orbVisible = true;
+    yellowOrb.style.left = `${pt.x}px`;
+    yellowOrb.style.top = `${pt.y}px`;
+    if (useInstant) {
+      void yellowOrb.offsetWidth;
+      yellowOrb.classList.remove("tut-orb-instant");
+    } else {
+      await sleepMs(740);
+    }
+
+    if (clickPulse) {
+      yellowOrb.classList.add("tut-orb-clicking");
+      el.classList.add("tut-orb-pressing");
+      spawnOrbRipple(pt.x, pt.y);
+      await sleepMs(prefersReducedMotion() ? 80 : 210);
+      yellowOrb.classList.remove("tut-orb-clicking");
+      el.classList.remove("tut-orb-pressing");
+    }
+    return pt;
+  }
+
+  function snapOrbToActiveTarget() {
+    if (!orbVisible || !orbTargetSelector || !yellowOrb || yellowOrb.classList.contains("hidden")) return;
+    const el = resolveTargetEl(orbTargetSelector);
+    if (!el) return;
+    const pt = computeOrbAnchor(el);
+    if (!pt) return;
+    yellowOrb.classList.add("tut-orb-instant");
+    yellowOrb.style.left = `${pt.x}px`;
+    yellowOrb.style.top = `${pt.y}px`;
+    void yellowOrb.offsetWidth;
+    yellowOrb.classList.remove("tut-orb-instant");
+  }
+
+  async function typeTextVisibly(inputEl, text, myRunId) {
+    if (!inputEl) return;
+    inputEl.focus();
+    inputEl.value = "";
+    if (prefersReducedMotion()) {
+      inputEl.value = text;
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    // Crisp brisk typing (~1.1s total) so viewers see the prompt arrive without dragging!
+    const chunkSize = Math.max(3, Math.ceil(text.length / 26));
+    for (let i = 0; i < text.length; i += chunkSize) {
+      if (myRunId !== stepRunId) return;
+      inputEl.value = text.slice(0, Math.min(text.length, i + chunkSize));
+      inputEl.scrollTop = inputEl.scrollHeight;
+      await sleepMs(38);
+    }
+    inputEl.value = text;
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+  }
 
   // -------------------------------------------------------------------------
   // 2D Collision-Free Geometry + Glowing Theme-Matched Directional Arrows
@@ -465,26 +981,13 @@ export function initTutorials(deps) {
   }
 
   function inflateRect(r, pad) {
-    return {
-      left: r.left - pad,
-      top: r.top - pad,
-      right: r.right + pad,
-      bottom: r.bottom + pad,
-    };
+    return { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
   }
 
   function rectGapDist(a, b) {
     const dx = Math.max(0, b.left - a.right, a.left - b.right);
     const dy = Math.max(0, b.top - a.bottom, a.top - b.bottom);
     return Math.hypot(dx, dy);
-  }
-
-  function visibleRect(el) {
-    if (!el || !document.contains(el)) return null;
-    if (el.classList?.contains("hidden")) return null;
-    const r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return null;
-    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
   }
 
   function getOpenPopoverRects() {
@@ -511,9 +1014,7 @@ export function initTutorials(deps) {
     if (!tid || reachedTargets.has(tid)) return;
     reachedTargets.add(tid);
     const spec = lastGlowSpecs.find((s) => s.id === tid);
-    if (spec?.el) {
-      spec.el.classList.add("tut-spotlight-reached");
-    }
+    if (spec?.el) spec.el.classList.add("tut-spotlight-reached");
     if (spec?.arrowWrap) {
       spec.arrowWrap.classList.add("tut-arrow-reached");
       spec.arrowWrap.setAttribute("data-reached", "true");
@@ -549,7 +1050,7 @@ export function initTutorials(deps) {
     }
   }
 
-  function clearSpotlight() {
+  function clearSpotlight({ keepOrb = false } = {}) {
     if (glowClearTimer) {
       clearTimeout(glowClearTimer);
       glowClearTimer = null;
@@ -572,6 +1073,7 @@ export function initTutorials(deps) {
     lastGlowSpecs = [];
     reachedTargets = new Set();
     if (glowLayer) glowLayer.innerHTML = "";
+    if (!keepOrb) hideOrb();
   }
 
   function positionCoachDockNoOverlap({ instant = false, repositionArrows = true } = {}) {
@@ -583,7 +1085,7 @@ export function initTutorials(deps) {
     const vh = window.innerHeight;
     const margin = 14;
     const dockW = Math.min(coachDock.offsetWidth || 444, Math.max(240, vw - margin * 2));
-    const dockH = Math.min(coachDock.offsetHeight || 330, Math.max(180, vh - margin * 2));
+    const dockH = Math.min(coachDock.offsetHeight || 340, Math.max(180, vh - margin * 2));
     const minX = margin;
     const maxX = Math.max(minX, vw - dockW - margin);
     const minYTopbar = Math.min(56, Math.max(margin, vh - dockH - margin));
@@ -607,6 +1109,7 @@ export function initTutorials(deps) {
           height: dockH,
         };
         if (repositionArrows && lastGlowSpecs.length) positionGlowTags();
+        snapOrbToActiveTarget();
         return lastDockTargetRect;
       }
     }
@@ -614,6 +1117,8 @@ export function initTutorials(deps) {
     const glowRects = [];
     const obstacles = [];
     for (const spec of lastGlowSpecs) {
+      // Never try to hop the dock away from a control located INSIDE the dock itself!
+      if (coachDock.contains(spec.el)) continue;
       const r = visibleRect(spec.el);
       if (!r) continue;
       glowRects.push(r);
@@ -652,19 +1157,15 @@ export function initTutorials(deps) {
       const gap = 28;
       const midX = (r.left + r.right) / 2 - dockW / 2;
       const midY = (r.top + r.bottom) / 2 - dockH / 2;
-      // Right of target
       pushCand(r.right + gap, r.top);
       pushCand(r.right + gap, midY);
       pushCand(r.right + gap, r.bottom - dockH);
-      // Left of target
       pushCand(r.left - dockW - gap, r.top);
       pushCand(r.left - dockW - gap, midY);
       pushCand(r.left - dockW - gap, r.bottom - dockH);
-      // Below target
       pushCand(r.left, r.bottom + gap);
       pushCand(midX, r.bottom + gap);
       pushCand(r.right - dockW, r.bottom + gap);
-      // Above target
       pushCand(r.left, r.top - dockH - gap);
       pushCand(midX, r.top - dockH - gap);
       pushCand(r.right - dockW, r.top - dockH - gap);
@@ -675,7 +1176,6 @@ export function initTutorials(deps) {
 
     const midScreenX = Math.round((minX + maxX) / 2);
     const midScreenY = Math.round((minYTopbar + maxY) / 2);
-    // Clean viewport anchors (below topbar)
     pushCand(maxX, maxY);
     pushCand(maxX, minYTopbar);
     pushCand(maxX, midScreenY);
@@ -686,7 +1186,6 @@ export function initTutorials(deps) {
     pushCand(midScreenX, minYTopbar);
     pushCand(midScreenX, midScreenY);
 
-    // Uniform 6x5 sweep so any zero-overlap pocket on screen is guaranteed to be found!
     for (let ix = 0; ix <= 5; ix++) {
       const gx = minX + ((maxX - minX) * ix) / 5;
       for (let iy = 0; iy <= 4; iy++) {
@@ -709,17 +1208,13 @@ export function initTutorials(deps) {
       if (primaryRect) {
         const gap = rectGapDist(box, primaryRect);
         proxScore = gap < 34 ? (34 - gap) * 12 : Math.abs(gap - 135) * 0.5;
-        if (unionRect) {
-          proxScore += rectGapDist(box, unionRect) * 0.12;
-        }
+        if (unionRect) proxScore += rectGapDist(box, unionRect) * 0.12;
       } else {
-        // Standalone helper without glowing targets: favor clean bottom-right corner
         proxScore = Math.hypot(c.left - maxX, c.top - maxY) * 0.35;
       }
       const continuity = lastDockTargetRect
         ? Math.hypot(c.left - lastDockTargetRect.left, c.top - lastDockTargetRect.top) * 0.03
         : 0;
-      // Gentle tie-breaker: when left vs right are both 0-overlap, avoid covering the left KV Bus rail (<250px)
       const leftRailSoft = c.left < 240 ? 24 : 0;
       const total = hardOverlap * 10000 + topbarPenalty + proxScore + continuity + leftRailSoft;
       if (total < bestScore) {
@@ -751,9 +1246,8 @@ export function initTutorials(deps) {
       height: dockH,
     };
 
-    if (repositionArrows && lastGlowSpecs.length) {
-      positionGlowTags();
-    }
+    if (repositionArrows && lastGlowSpecs.length) positionGlowTags();
+    snapOrbToActiveTarget();
     return lastDockTargetRect;
   }
 
@@ -782,6 +1276,7 @@ export function initTutorials(deps) {
     lastGlowSpecs.forEach((spec, idx) => {
       const rect = targetBoxes[idx];
       if (!rect) return;
+      const insideDock = Boolean(coachDock && coachDock.contains(spec.el));
 
       const wrap = document.createElement("div");
       wrap.className = "tut-arrow-wrap tut-dir-down";
@@ -806,7 +1301,6 @@ export function initTutorials(deps) {
       wrap.style.top = "-9999px";
       glowLayer.appendChild(wrap);
 
-      // Measure pill dimensions to compute exact vertical vs horizontal wrapper bounding boxes
       const tagRect = tag.getBoundingClientRect();
       const pillW = Math.ceil(tagRect.width || 130);
       const pillH = Math.ceil(tagRect.height || 26);
@@ -821,8 +1315,8 @@ export function initTutorials(deps) {
 
       const cx = (rect.left + rect.right) / 2;
       const cy = (rect.top + rect.bottom) / 2;
-
       const nearBottom = rect.bottom > vh - 140;
+
       const sideChoices = [
         { dir: "down", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.top - offset - vertH, pref: nearBottom ? 0 : 1 },
         { dir: "up", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.bottom + offset, pref: nearBottom ? 2 : 0 },
@@ -840,17 +1334,12 @@ export function initTutorials(deps) {
         const box = { left: clampedL, top: clampedT, right: clampedL + cand.w, bottom: clampedT + cand.h };
 
         let overlap = 0;
-        // Must not sit on top of its own glowing target
         overlap += rectOverlapArea(box, rect) * 60;
-        // Must not overlap other glowing targets
         targetBoxes.forEach((tb, j) => {
           if (tb && j !== idx) overlap += rectOverlapArea(box, tb) * 35;
         });
-        // Must not overlap the hopping Coach Dock
-        if (dockBox) overlap += rectOverlapArea(box, inflateRect(dockBox, 6)) * 50;
-        // Must not overlap open popovers
+        if (dockBox && !insideDock) overlap += rectOverlapArea(box, inflateRect(dockBox, 6)) * 50;
         for (const pb of popoverBoxes) overlap += rectOverlapArea(box, pb) * 30;
-        // Must not overlap already-placed glowing arrows
         for (const prev of placedBoxes) overlap += rectOverlapArea(box, inflateRect(prev, 6)) * 45;
 
         const score = overlap + shiftPenalty + cand.pref * 15;
@@ -869,17 +1358,15 @@ export function initTutorials(deps) {
     });
   }
 
-  function glowTargets(targetIds, { note = "", onInteract = null, autoClearMs = 0, instantDock = false } = {}) {
-    clearSpotlight();
+  function glowTargets(targetIds, { note = "", onInteract = null, autoClearMs = 0, instantDock = false, keepOrb = false } = {}) {
+    clearSpotlight({ keepOrb });
     const list = Array.isArray(targetIds) ? targetIds : targetIds ? [targetIds] : [];
     const litLabels = [];
 
     for (const rawId of list) {
       const tid = String(rawId || "").trim();
       if (!tid) continue;
-      const el =
-        document.querySelector(`[data-target="${tid}"]`) ||
-        (tid.startsWith("#") || tid.startsWith("[") || tid.startsWith(".") ? document.querySelector(tid) : null);
+      const el = resolveTargetEl(tid);
       if (!el) continue;
       el.classList.add("tut-spotlight-ring");
       glowingElements.push(el);
@@ -909,10 +1396,7 @@ export function initTutorials(deps) {
       } else {
         positionGlowTags();
       }
-      announceLive(
-        `Highlighted ${litLabels.join(", ")}${note ? `: ${note}` : ""}.`,
-        "polite"
-      );
+      announceLive(`Highlighted ${litLabels.join(", ")}${note ? `: ${note}` : ""}.`, "polite");
     } else if (coachDock && !coachDock.classList.contains("hidden")) {
       positionCoachDockNoOverlap({ instant: instantDock, repositionArrows: false });
     }
@@ -923,7 +1407,7 @@ export function initTutorials(deps) {
     return litLabels;
   }
 
-  // Optional drag-by-header on the Coach Dock (clamped cleanly; resets on next step!)
+  // Drag-by-header on Coach Dock
   if (coachHdr && coachDock) {
     coachHdr.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0 || ev.target.closest("button, a, input, select")) return;
@@ -945,6 +1429,7 @@ export function initTutorials(deps) {
         coachDock.style.top = `${nextT}px`;
         lastDockTargetRect = { left: nextL, top: nextT, right: nextL + w, bottom: nextT + h, width: w, height: h };
         if (lastGlowSpecs.length) positionGlowTags();
+        snapOrbToActiveTarget();
       };
       const onUp = () => {
         coachDock.classList.remove("tut-dragging");
@@ -964,49 +1449,48 @@ export function initTutorials(deps) {
     } else if (lastGlowSpecs.length) {
       positionGlowTags();
     }
+    snapOrbToActiveTarget();
   });
   window.addEventListener(
     "scroll",
     () => {
       if (lastGlowSpecs.length) positionGlowTags();
+      snapOrbToActiveTarget();
     },
     true
   );
 
   // -------------------------------------------------------------------------
-  // Live Inference Runner (Graceful online live chat OR offline setup guide)
+  // Backend Live Check & Helper Agent
   // -------------------------------------------------------------------------
 
-  async function runLiveInference(promptText) {
+  async function isBackendLive() {
     let st = sdk.getState() || {};
-    let backendLive = Boolean(
-      st.adapter?.live || st.backend_live || st.backend?.live || st.health?.live
-    );
-    if (!backendLive) {
+    let live = Boolean(st.adapter?.live || st.backend_live || st.backend?.live || st.health?.live);
+    if (!live) {
       try {
         st = (await sdk.refreshState()) || st;
-        backendLive = Boolean(
-          st.adapter?.live || st.backend_live || st.backend?.live || st.health?.live
-        );
+        live = Boolean(st.adapter?.live || st.backend_live || st.backend?.live || st.health?.live);
       } catch {}
     }
-    if (!backendLive) {
+    return { live, state: st, modelName: st.adapter?.model_id || st.adapter?.adapter || "live GPU backend" };
+  }
+
+  async function runLiveInference(promptText) {
+    const info = await isBackendLive();
+    if (!info.live) {
       glowTargets(["studio.backend_status", "studio.chat.input"], {
         note: "Connect a live backend in Hardware Quick-Setup to run live inference",
       });
-      return "Backend is currently offline — click the glowing Backend pill (Quick-Setup Wizard) to connect Helios/llama.cpp/Ollama, or click Next → to keep stepping through!";
+      return "Backend is currently offline — click the glowing Backend pill (Quick-Setup Wizard) to connect Helios/llama.cpp/Ollama!";
     }
-    const modelName = st.adapter?.model_id || st.adapter?.adapter || "live GPU backend";
     if (coachStatus) {
-      coachStatus.textContent = `⚡ Streaming live inference on ${modelName} (64k output floor)…`;
+      coachStatus.textContent = `⚡ Streaming live inference on ${info.modelName} (64k output floor)…`;
     }
     if (typeof sendChatPrompt === "function") {
-      glowTargets(["studio.chat.input", "studio.perf_meter", "studio.loop_oscilloscope"], {
-        note: "Streaming live GPU inference!",
-      });
       await sendChatPrompt(promptText);
       await sdk.refreshState();
-      return `Live inference complete on ${modelName}! Check the chat response, Telemetry pill (TTFT / compose ms), and p_loop Oscilloscope.`;
+      return `Live inference complete on ${info.modelName}!`;
     }
     const inp = document.getElementById("chat-input");
     if (inp) {
@@ -1021,10 +1505,6 @@ export function initTutorials(deps) {
     ...deps,
     runLiveInference,
   });
-
-  // -------------------------------------------------------------------------
-  // Built-In UI Action Dispatcher (Helper Agent works WITH or WITHOUT WebMCP!)
-  // -------------------------------------------------------------------------
 
   async function executeHelperActions(actions) {
     const performed = [];
@@ -1117,7 +1597,6 @@ export function initTutorials(deps) {
   async function askHelperQuestion(question) {
     const q = String(question || "").trim();
     if (!q) return;
-    // If Helper was opened standalone outside a tutorial, ensure Coach Dock is visible in helper-focused mode
     if (!activeTutorial && coachDock?.classList.contains("hidden")) {
       openStandaloneHelper();
     }
@@ -1173,21 +1652,31 @@ export function initTutorials(deps) {
         : "";
       appendHelperMsg("assistant", `${formatInlineMd(res.reply || "Ready to help!")}${footerNote}`, extraBtns);
       announceLive(res.reply || "Helper response ready.", "polite");
+      window.dispatchEvent(new CustomEvent("kvlink:helper-answered", { detail: { question: q, performed } }));
     } catch (e) {
       if (helperBadge) helperBadge.textContent = "Offline fallback";
       appendHelperMsg("assistant", `Helper error: ${escHtml(e?.message || e)}`);
+      window.dispatchEvent(new CustomEvent("kvlink:helper-answered", { detail: { question: q, error: true } }));
     }
   }
 
   function openStandaloneHelper() {
+    stopAutoPlay();
+    stopVoice();
+    clearStepWatchers();
     closeHubModal(false);
     closeCompleteModal(false);
     if (!coachDock) return;
     const wasHidden = coachDock.classList.contains("hidden");
     userDraggedThisStep = false;
-    if (coachKicker) coachKicker.textContent = "🤖 KVLink Studio Helper Agent · Works in Any Browser";
+    if (coachKicker) coachKicker.textContent = "🤖 KVLink Studio Helper Agent · Any Browser";
+    if (modePill) {
+      modePill.textContent = "🤖 Helper";
+      modePill.classList.remove("is-autoplay");
+    }
     if (coachProgressFill) coachProgressFill.style.width = "100%";
     if (coachStepTitle) coachStepTitle.textContent = "Ask Me Anything About Studio — I Can Explain, Glow Widgets & Drive UI!";
+    if (coachActionPill) coachActionPill.classList.add("hidden");
     if (coachStepText) {
       coachStepText.textContent =
         "No Chrome WebMCP flag required. Ask about any control, tell me to make widgets glow, switch tabs, or stage the Penguin Mini-Tetris → Mini-Snake demo live!";
@@ -1198,14 +1687,602 @@ export function initTutorials(deps) {
     }
     coachPromptBox?.classList.add("hidden");
     if (coachStatus) coachStatus.textContent = "";
-    if (btnCoachAction) btnCoachAction.textContent = "🎓 Browse 5 Penguin Tutorials";
+    if (btnCoachAction) {
+      btnCoachAction.textContent = "🎓 Browse 5 Penguin Tutorials";
+      btnCoachAction.classList.add("btn-accent");
+      btnCoachAction.disabled = false;
+    }
     if (btnCoachBack) btnCoachBack.disabled = true;
-    if (btnCoachNext) btnCoachNext.textContent = "Done / Close";
+    if (btnCoachSkip) btnCoachSkip.classList.add("hidden");
+    if (btnCoachNext) {
+      btnCoachNext.disabled = false;
+      btnCoachNext.textContent = "Done / Close";
+    }
     helperBox?.classList.remove("hidden");
     coachDock.classList.remove("hidden");
     positionCoachDockNoOverlap({ instant: wasHidden, repositionArrows: true });
     helperInput?.focus();
     announceLive("Opened KVLink Studio Helper Agent.", "polite");
+  }
+
+  // -------------------------------------------------------------------------
+  // Step Lifecycle, Real-UI Listeners, Strict Gating & Watch-Me Auto-Play
+  // -------------------------------------------------------------------------
+
+  function clearStepWatchers() {
+    if (stepAdvanceTimer) {
+      clearTimeout(stepAdvanceTimer);
+      stepAdvanceTimer = null;
+    }
+    for (const fn of stepCleanupFns) {
+      try {
+        fn();
+      } catch {}
+    }
+    stepCleanupFns = [];
+  }
+
+  function stopAutoPlay() {
+    autoPlayRunning = false;
+    autoPlayRunId += 1;
+    tutorialMode = "interactive";
+    syncModeUi();
+  }
+
+  function updateStepGateUi({ done, hint = "", statusMsg = "", isAuto = false } = {}) {
+    stepDone = Boolean(done);
+    if (coachActionPill) {
+      coachActionPill.classList.remove("hidden", "is-done", "is-autoplay");
+      if (stepDone) {
+        coachActionPill.classList.add("is-done");
+        coachActionPill.textContent = `✓ ${statusMsg || "Step complete!"}`;
+      } else if (isAuto) {
+        coachActionPill.classList.add("is-autoplay");
+        coachActionPill.textContent = `🟡 Watch Me: ${hint}`;
+      } else {
+        coachActionPill.textContent = `🎯 Your Move: ${hint}`;
+      }
+    }
+    if (btnCoachNext) {
+      btnCoachNext.disabled = !stepDone;
+      btnCoachNext.setAttribute("aria-disabled", String(!stepDone));
+    }
+    if (btnCoachSkip) {
+      btnCoachSkip.classList.toggle("hidden", stepDone);
+    }
+  }
+
+  function advanceToNextStep() {
+    if (!activeTutorial) return;
+    if (stepAdvanceTimer) {
+      clearTimeout(stepAdvanceTimer);
+      stepAdvanceTimer = null;
+    }
+    if (activeStepIdx < activeTutorial.steps.length - 1) {
+      activeStepIdx += 1;
+      renderCoachStep();
+    } else {
+      openCompletionHub({ finished: true });
+    }
+  }
+
+  function markStepCompleted(summaryMsg, { autoAdvance = true, delayMs = 950 } = {}) {
+    if (!activeTutorial || stepDone) return;
+    const myStepRun = stepRunId;
+    const isLast = activeStepIdx >= activeTutorial.steps.length - 1;
+    const msg = summaryMsg || "Done!";
+    updateStepGateUi({
+      done: true,
+      statusMsg: isLast ? `${msg} — Opening Recovery Hub…` : `${msg} — Moving to next step…`,
+    });
+    if (coachStatus) coachStatus.textContent = `✓ ${msg}`;
+    announceLive(`${msg}${isLast ? " Tutorial complete." : " Advancing to next step."}`, "polite");
+    scheduleDockSettle(60);
+
+    // In Watch Me mode, the Auto-Play coordinator itself controls exact pacing after voice+action settle!
+    if (autoAdvance && !autoPlayRunning) {
+      if (stepAdvanceTimer) clearTimeout(stepAdvanceTimer);
+      stepAdvanceTimer = setTimeout(() => {
+        if (myStepRun === stepRunId && activeTutorial) {
+          advanceToNextStep();
+        }
+      }, prefersReducedMotion() ? 220 : delayMs);
+    }
+  }
+
+  async function executeStepViaOrb(step, myStepRun) {
+    if (!step || myStepRun !== stepRunId) return;
+    const orbEl = resolveTargetEl(step.primaryTarget);
+
+    if (step.kind === "stage") {
+      if (orbEl) await moveOrbToElement(orbEl, { clickPulse: true });
+      if (myStepRun !== stepRunId) return;
+      const msg = await step.performStage();
+      if (myStepRun !== stepRunId) return;
+      markStepCompleted(msg, { autoAdvance: !autoPlayRunning, delayMs: 850 });
+      return;
+    }
+
+    if (step.kind === "chat_send") {
+      if (typeof step.ensurePrereq === "function") await step.ensurePrereq();
+      if (myStepRun !== stepRunId) return;
+      const chatInp = document.getElementById("chat-input");
+      const sendBtn = document.getElementById("btn-send-chat");
+      const info = await isBackendLive();
+
+      if (chatInp && step.livePrompt) {
+        await moveOrbToElement(chatInp, { clickPulse: false });
+        if (myStepRun !== stepRunId) return;
+        await typeTextVisibly(chatInp, step.livePrompt, myStepRun);
+      }
+      if (myStepRun !== stepRunId) return;
+      if (!info.live) {
+        // Offline graceful preview (never hangs headless CI or offline users!)
+        if (sendBtn) await moveOrbToElement(sendBtn, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        markStepCompleted("Backend offline — connect Helios/llama.cpp in Quick-Setup to see live GPU answers!", {
+          autoAdvance: !autoPlayRunning,
+          delayMs: 1400,
+        });
+        return;
+      }
+
+      const waitDone = new Promise((resolve) => {
+        const handler = (ev) => {
+          window.removeEventListener("kvlink:chat-done", handler);
+          resolve(ev?.detail || { ok: true });
+        };
+        window.addEventListener("kvlink:chat-done", handler);
+        stepCleanupFns.push(() => window.removeEventListener("kvlink:chat-done", handler));
+      });
+
+      if (sendBtn) {
+        await moveOrbToElement(sendBtn, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        sendBtn.click();
+      } else if (typeof sendChatPrompt === "function") {
+        await sendChatPrompt(step.livePrompt);
+      }
+      await waitDone;
+      return;
+    }
+
+    if (step.kind === "brick_swap") {
+      openLeftRail("lenses");
+      await sleepMs(90);
+      const cardEl = resolveTargetEl(step.primaryTarget);
+      if (cardEl) await moveOrbToElement(cardEl, { clickPulse: true });
+      if (myStepRun !== stepRunId) return;
+      const msg = await step.performSwap();
+      if (myStepRun !== stepRunId) return;
+      markStepCompleted(msg, { autoAdvance: !autoPlayRunning, delayMs: 950 });
+      return;
+    }
+
+    if (step.kind === "brick_evict") {
+      openLeftRail("lenses");
+      await sleepMs(90);
+      const evBtn = resolveTargetEl(step.primaryTarget);
+      if (evBtn) {
+        await moveOrbToElement(evBtn, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        evBtn.click();
+        return;
+      }
+      await sdk.kv.evict(step.brickId);
+      await sdk.refreshState();
+      markStepCompleted("Evicted brick to T4 Vault (0 GPU tok)!", { autoAdvance: !autoPlayRunning, delayMs: 900 });
+      return;
+    }
+
+    if (step.kind === "wb_tab") {
+      const tabBtn = resolveTargetEl(step.primaryTarget);
+      if (tabBtn) {
+        await moveOrbToElement(tabBtn, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        tabBtn.click();
+        return;
+      }
+      await ensureCodeIdeTab(step.tabId);
+      markStepCompleted(`Opened ${step.tabId} tab!`, { autoAdvance: !autoPlayRunning, delayMs: 900 });
+      return;
+    }
+
+    if (step.kind === "click_el") {
+      const btn = document.querySelector(step.clickSelector) || orbEl;
+      if (btn) {
+        await moveOrbToElement(btn, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        btn.click();
+      }
+      return;
+    }
+
+    if (step.kind === "a11y_drawer") {
+      const btn = document.getElementById("btn-a11y-drawer");
+      if (btn) {
+        await moveOrbToElement(btn, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        btn.click();
+        if (autoPlayRunning) {
+          // Preview the Accessibility Drawer briefly while p302 speaks, then click Done cleanly!
+          await sleepMs(prefersReducedMotion() ? 250 : 2200);
+          if (myStepRun !== stepRunId) return;
+          const doneBtn = document.getElementById("btn-a11y-done");
+          if (doneBtn && visibleRect(doneBtn)) {
+            await moveOrbToElement(doneBtn, { clickPulse: true });
+            if (myStepRun !== stepRunId) return;
+            doneBtn.click();
+          }
+        }
+      }
+      return;
+    }
+
+    if (step.kind === "left_rail") {
+      const railBtn = document.querySelector(`.rail-tab[data-rail="${step.railId}"]`);
+      if (railBtn) {
+        await moveOrbToElement(railBtn, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        railBtn.click();
+      }
+      return;
+    }
+
+    if (step.kind === "helper_chip") {
+      helperBox?.classList.remove("hidden");
+      btnCoachToggleHelper?.setAttribute("aria-expanded", "true");
+      await sleepMs(100);
+      const chip = document.querySelector(step.primaryTarget) || helperChips?.querySelector("[data-helper-q]");
+      if (chip) {
+        const waitHelper = new Promise((resolve) => {
+          const handler = () => {
+            window.removeEventListener("kvlink:helper-answered", handler);
+            resolve();
+          };
+          window.addEventListener("kvlink:helper-answered", handler);
+          stepCleanupFns.push(() => window.removeEventListener("kvlink:helper-answered", handler));
+          setTimeout(handler, 25000);
+        });
+        await moveOrbToElement(chip, { clickPulse: true });
+        if (myStepRun !== stepRunId) return;
+        chip.click();
+        await waitHelper;
+      }
+    }
+  }
+
+  function bindRealUiListenersForStep(step, myStepRun) {
+    const addWin = (evt, fn) => {
+      window.addEventListener(evt, fn);
+      stepCleanupFns.push(() => window.removeEventListener(evt, fn));
+    };
+    const addEl = (el, evt, fn, opts) => {
+      if (!el) return;
+      el.addEventListener(evt, fn, opts);
+      stepCleanupFns.push(() => el.removeEventListener(evt, fn, opts));
+    };
+
+    if (step.kind === "chat_send") {
+      addWin("kvlink:chat-started", () => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        if (coachActionPill) {
+          coachActionPill.classList.remove("is-done");
+          coachActionPill.textContent = "⚡ Streaming live GPU inference (64k floor)…";
+        }
+        if (coachStatus) coachStatus.textContent = "⚡ Live inference running on GPU…";
+      });
+      addWin("kvlink:chat-done", (ev) => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        const ok = ev?.detail?.ok !== false;
+        const msg = ok ? "Live GPU inference complete!" : `Chat finished (${ev?.detail?.error || "note"})`;
+        markStepCompleted(msg, { autoAdvance: !autoPlayRunning, delayMs: 1450 });
+      });
+      return;
+    }
+
+    if (step.kind === "brick_swap") {
+      const attachSwapCard = () => {
+        const card = document.querySelector(`[data-brick-id="${step.brickId}"]`);
+        if (!card) return;
+        const onSwapClick = async (ev) => {
+          if (ev.target.closest("[data-evict]")) return;
+          if (myStepRun !== stepRunId || stepDone) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (coachStatus) coachStatus.textContent = "⚡ Hot-swapping Slot #4 in place…";
+          const msg = await step.performSwap();
+          if (myStepRun !== stepRunId) return;
+          markStepCompleted(msg, { autoAdvance: !autoPlayRunning, delayMs: 950 });
+        };
+        addEl(card, "click", onSwapClick, true);
+      };
+      attachSwapCard();
+      addWin("kvlink:bus-rendered", () => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        attachSwapCard();
+        refreshStepGlowAndOrb(step, { instantOrb: true });
+      });
+      return;
+    }
+
+    if (step.kind === "brick_evict") {
+      addWin("kvlink:brick-evicted", (ev) => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        if (!ev?.detail?.brickId || ev.detail.brickId === step.brickId) {
+          markStepCompleted("Evicted Slot #4 to T4 Vault (0 GPU tokens)!", { autoAdvance: !autoPlayRunning, delayMs: 950 });
+        }
+      });
+      addWin("kvlink:bus-rendered", () => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        refreshStepGlowAndOrb(step, { instantOrb: true });
+      });
+      return;
+    }
+
+    if (step.kind === "wb_tab") {
+      addWin("kvlink:tab-changed", (ev) => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        if (ev?.detail?.tabId === step.tabId) {
+          markStepCompleted(`Opened ${step.tabId.replace("_", " ")} tab!`, {
+            autoAdvance: !autoPlayRunning,
+            delayMs: 1100,
+          });
+        }
+      });
+      return;
+    }
+
+    if (step.kind === "click_el") {
+      const el = document.querySelector(step.clickSelector);
+      addEl(el, "click", () => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        markStepCompleted("Nice! Control activated!", {
+          autoAdvance: !autoPlayRunning,
+          delayMs: step.postCompleteHoldMs || 1050,
+        });
+      });
+      return;
+    }
+
+    if (step.kind === "a11y_drawer") {
+      let openedDrawer = false;
+      addWin("kvlink:a11y-opened", () => {
+        if (myStepRun !== stepRunId) return;
+        openedDrawer = true;
+        // Unlock Next immediately AND show friendly prompt to close when done browsing themes!
+        updateStepGateUi({
+          done: true,
+          statusMsg: "Accessibility Drawer opened! Close with Done or Esc to continue.",
+        });
+        if (coachStatus) {
+          coachStatus.textContent = "✓ Opened Accessibility Drawer — browse themes, then press Done or Esc to advance!";
+        }
+      });
+      addWin("kvlink:a11y-closed", () => {
+        if (myStepRun !== stepRunId || !openedDrawer) return;
+        if (!autoPlayRunning) {
+          if (stepAdvanceTimer) clearTimeout(stepAdvanceTimer);
+          stepAdvanceTimer = setTimeout(() => {
+            if (myStepRun === stepRunId && activeTutorial) advanceToNextStep();
+          }, prefersReducedMotion() ? 180 : 650);
+        }
+      });
+      return;
+    }
+
+    if (step.kind === "left_rail") {
+      addWin("kvlink:rail-changed", (ev) => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        if (ev?.detail?.railId === step.railId) {
+          if (step.railId === "tools") document.getElementById("kb-search-input")?.focus();
+          markStepCompleted("Opened MCP & Companion KB rail!", { autoAdvance: !autoPlayRunning, delayMs: 1000 });
+        }
+      });
+      return;
+    }
+
+    if (step.kind === "helper_chip") {
+      addWin("kvlink:helper-answered", () => {
+        if (myStepRun !== stepRunId || stepDone) return;
+        markStepCompleted("Studio Helper Agent responded & lit up p_loop!", {
+          autoAdvance: !autoPlayRunning,
+          delayMs: 1500,
+        });
+      });
+    }
+  }
+
+  function refreshStepGlowAndOrb(step, { instantDock = false, instantOrb = false } = {}) {
+    if (!step) return;
+    const targets = step.targets || (step.target ? [step.target] : []);
+    orbTargetSelector = step.primaryTarget || targets[0] || null;
+
+    if (targets.length) {
+      glowTargets(targets, {
+        note: step.title,
+        instantDock,
+        keepOrb: true,
+      });
+    } else {
+      positionCoachDockNoOverlap({ instant: instantDock, repositionArrows: false });
+    }
+
+    const orbEl = resolveTargetEl(orbTargetSelector);
+    if (orbEl) {
+      moveOrbToElement(orbEl, { instant: instantOrb, clickPulse: false }).catch(() => {});
+    } else {
+      hideOrb();
+    }
+  }
+
+  async function renderCoachStep() {
+    if (!activeTutorial || !coachDock) return;
+    stepRunId += 1;
+    const myStepRun = stepRunId;
+    clearStepWatchers();
+    stopVoice();
+
+    const wasHidden = coachDock.classList.contains("hidden");
+    userDraggedThisStep = false;
+    clearSpotlight({ keepOrb: !wasHidden });
+
+    const step = activeTutorial.steps[activeStepIdx];
+    const total = activeTutorial.steps.length;
+    const pct = Math.round(((activeStepIdx + 1) / total) * 100);
+
+    // Run step entry hook (e.g. open KV Bus rail so real brick cards are visible)
+    if (typeof step.onEnter === "function") {
+      try {
+        await step.onEnter();
+      } catch {}
+      if (myStepRun !== stepRunId) return;
+    }
+    if (step.kind === "helper_chip") {
+      helperBox?.classList.remove("hidden");
+      btnCoachToggleHelper?.setAttribute("aria-expanded", "true");
+    }
+
+    // Exit Arena / Coding A/B Cinema Mode automatically when step targets center pane
+    const targets = step.targets || (step.target ? [step.target] : []);
+    const needsCenterPane = targets.some(
+      (t) =>
+        t === "studio.context_ribbon" ||
+        t === "studio.context_mode" ||
+        t === "studio.loop_oscilloscope" ||
+        t === "studio.loop_profile" ||
+        t.startsWith("studio.chat.") ||
+        t.startsWith("studio.voice.")
+    );
+    if (needsCenterPane && document.body.classList.contains("arena-cinema-mode")) {
+      document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
+      await Promise.resolve(ensureCodeIdeTab?.("editor")).catch(() => {});
+      if (myStepRun !== stepRunId) return;
+    }
+
+    // Pre-fill chat prompt immediately in Interactive Mode so user just clicks Send ↵!
+    if (step.kind === "chat_send" && step.livePrompt) {
+      if (typeof step.ensurePrereq === "function") {
+        await step.ensurePrereq().catch(() => {});
+        if (myStepRun !== stepRunId) return;
+      }
+      const chatInp = document.getElementById("chat-input");
+      if (chatInp && !autoPlayRunning) {
+        chatInp.value = step.livePrompt;
+      }
+    }
+
+    if (coachKicker) {
+      coachKicker.textContent = `${activeTutorial.title.replace(/^\d+\.\s*/, "")} · ${activeStepIdx + 1}/${total}`;
+    }
+    if (coachProgressFill) coachProgressFill.style.width = `${pct}%`;
+    if (coachStepTitle) coachStepTitle.textContent = step.title;
+    if (coachStepText) coachStepText.textContent = step.body;
+    if (coachWhy) coachWhy.textContent = step.why;
+
+    if (coachPromptBox && coachPromptText) {
+      if (step.livePrompt) {
+        coachPromptText.textContent = step.livePrompt;
+        coachPromptBox.classList.remove("hidden");
+      } else {
+        coachPromptBox.classList.add("hidden");
+      }
+    }
+    if (coachStatus) coachStatus.textContent = "";
+
+    // Configure primary helper/stage button honestly:
+    // - Data-staging steps: accent CTA to load ephemeral demo bricks
+    // - Real-UI steps: quiet secondary "✨ Do It For Me" so user's eyes follow the yellow orb to the REAL UI!
+    if (btnCoachAction) {
+      if (step.kind === "stage") {
+        btnCoachAction.textContent = step.actionLabel || "Load Demo Bricks";
+        btnCoachAction.classList.add("btn-accent");
+      } else {
+        btnCoachAction.textContent = "✨ Do It For Me";
+        btnCoachAction.classList.remove("btn-accent");
+      }
+      btnCoachAction.disabled = false;
+    }
+    if (btnCoachBack) btnCoachBack.disabled = activeStepIdx === 0;
+    if (btnCoachNext) {
+      btnCoachNext.textContent = activeStepIdx === total - 1 ? "Finish ✓" : "Next →";
+    }
+
+    syncModeUi();
+    updateStepGateUi({
+      done: false,
+      hint: step.actionHint || step.title,
+      isAuto: autoPlayRunning,
+    });
+
+    // Reveal coach dock first so bounding box is real for collision-free hopping!
+    coachDock.classList.remove("hidden");
+
+    // Bind real UI interaction listeners BEFORE lighting targets or running Watch Me!
+    bindRealUiListenersForStep(step, myStepRun);
+    refreshStepGlowAndOrb(step, { instantDock: wasHidden, instantOrb: false });
+    scheduleDockSettle(70);
+    announceLive(`Step ${activeStepIdx + 1} of ${total}: ${step.title}. ${step.actionHint || ""}`, "polite");
+
+    // Start real MiniMax-H3 p302 narration for this step!
+    const voicePromise = playVoiceClip(step.voiceId);
+
+    // If in Watch Me (Auto-Play) mode, pilot the step via the glowing yellow orb!
+    if (autoPlayRunning) {
+      const myAutoRun = autoPlayRunId;
+      (async () => {
+        // Brief visual orientation beat while p302 begins speaking
+        await sleepMs(prefersReducedMotion() ? 160 : 950);
+        if (myAutoRun !== autoPlayRunId || myStepRun !== stepRunId) return;
+
+        await executeStepViaOrb(step, myStepRun);
+        if (myAutoRun !== autoPlayRunId || myStepRun !== stepRunId) return;
+
+        // Wait cleanly for voice narration to finish so steps never talk over each other!
+        await voicePromise;
+        if (myAutoRun !== autoPlayRunId || myStepRun !== stepRunId) return;
+
+        // Breathing hold so viewer absorbs the live UI/GPU result
+        await sleepMs(prefersReducedMotion() ? 220 : 1200);
+        if (myAutoRun !== autoPlayRunId || myStepRun !== stepRunId) return;
+
+        advanceToNextStep();
+      })();
+    }
+  }
+
+  async function startTutorial(tutorialId, { mode = "interactive" } = {}) {
+    const tut = catalog.find((t) => t.id === tutorialId) || catalog[0];
+    if (!tut) return;
+    stopAutoPlay();
+    stopVoice();
+    clearStepWatchers();
+    closeHubModal(false);
+    closeCompleteModal(false);
+    helperBox?.classList.add("hidden");
+    btnCoachToggleHelper?.setAttribute("aria-expanded", "false");
+    await capturePriorSessionIfNeeded();
+
+    activeTutorial = tut;
+    activeStepIdx = 0;
+    tutorialMode = mode === "autoplay" ? "autoplay" : "interactive";
+    autoPlayRunning = tutorialMode === "autoplay";
+    autoPlayRunId += 1;
+
+    await renderCoachStep();
+  }
+
+  function startAutoPlayFromCurrentStep() {
+    if (!activeTutorial) return;
+    tutorialMode = "autoplay";
+    autoPlayRunning = true;
+    autoPlayRunId += 1;
+    syncModeUi();
+    if (stepDone) {
+      advanceToNextStep();
+    } else {
+      renderCoachStep();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1216,7 +2293,6 @@ export function initTutorials(deps) {
     if (priorSession !== null) return priorSession;
     const st = sdk.getState() || {};
     const codingChk = document.getElementById("chk-coding-agent");
-    // Clean up any stale prior-state auto-snapshots left from interrupted tutorial sessions
     const staleSnaps = (Array.isArray(st.snapshots) ? st.snapshots : []).filter(
       (s) => s && s.name === "__tutorial_prior_state__" && s.id
     );
@@ -1269,6 +2345,9 @@ export function initTutorials(deps) {
   }
 
   async function restorePriorSession() {
+    stopAutoPlay();
+    stopVoice();
+    clearStepWatchers();
     clearSpotlight();
     const snap = priorSession;
     priorSession = null;
@@ -1318,6 +2397,9 @@ export function initTutorials(deps) {
   }
 
   async function startFreshSession() {
+    stopAutoPlay();
+    stopVoice();
+    clearStepWatchers();
     clearSpotlight();
     await cleanupPriorSnapshotOnly();
     try {
@@ -1376,11 +2458,11 @@ export function initTutorials(deps) {
     const doneCount = catalog.filter((t) => completed.has(t.id)).length;
     if (hubSubtitle) {
       hubSubtitle.textContent =
-        `${doneCount} of ${catalog.length} completed · Interactive Penguin-video walkthroughs with live inference, glowing widgets & built-in Helper Agent.`;
+        `${doneCount} of ${catalog.length} completed · Hit ▶ Watch Me for hands-free Yellow Orb + voice narration, or 🖱 Interactive to click along yourself!`;
     }
     const priorNote = priorSession
       ? `<div class="tut-safety-banner"><strong>Prior Session Banked (${escHtml(priorSession.capturedAt)}):</strong> ${priorSession.brickCount} mounted brick(s) &amp; <code>${escHtml(priorSession.tabId)}</code> tab saved. Chain tutorials freely and return anytime!</div>`
-      : `<div class="tut-safety-banner"><strong>Zero-Risk Interactive Sandbox:</strong> Tutorials stage ephemeral Penguin demo bricks in memory (<strong>0 files written to disk</strong>), auto-snapshot your session, and work with the built-in <strong>🤖 Helper Agent</strong> in any browser — no Chrome WebMCP flag needed.</div>`;
+      : `<div class="tut-safety-banner"><strong>Two Ways to Learn (0 Files Touched on Disk):</strong> Click <strong>▶ Watch Me</strong> to sit back as the glowing yellow orb &amp; voice pilot Studio for you — or pick <strong>🖱 Interactive</strong> and follow the orb yourself (steps advance automatically as you click!).</div>`;
 
     const helperBanner = `
       <div class="tut-track-card" style="border-color: var(--accent);">
@@ -1412,8 +2494,11 @@ export function initTutorials(deps) {
               <p class="tut-track-desc">${escHtml(t.tagline)}</p>
             </div>
             <div class="tut-track-actions">
-              <button type="button" class="btn btn-sm ${isDone ? "" : "btn-accent"}" data-start-tutorial="${escHtml(t.id)}">
-                ${isDone ? "Replay" : "Start"}
+              <button type="button" class="btn btn-sm btn-accent" data-watch-tutorial="${escHtml(t.id)}" title="Hands-free Watch Me mode: yellow orb + voice narration">
+                ▶ Watch Me
+              </button>
+              <button type="button" class="btn btn-sm" data-start-tutorial="${escHtml(t.id)}" title="Interactive hands-on mode: click glowing widgets yourself">
+                🖱 ${isDone ? "Replay" : "Interactive"}
               </button>
             </div>
           </article>
@@ -1423,10 +2508,16 @@ export function initTutorials(deps) {
 
     hubBody.innerHTML = `${priorNote}${helperBanner}<div class="tut-track-grid">${cards}</div>`;
     hubBody.querySelector("#btn-hub-open-helper")?.addEventListener("click", () => openStandaloneHelper());
+    hubBody.querySelectorAll("[data-watch-tutorial]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-watch-tutorial");
+        if (id) startTutorial(id, { mode: "autoplay" });
+      });
+    });
     hubBody.querySelectorAll("[data-start-tutorial]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.getAttribute("data-start-tutorial");
-        if (id) startTutorial(id);
+        if (id) startTutorial(id, { mode: "interactive" });
       });
     });
   }
@@ -1438,105 +2529,32 @@ export function initTutorials(deps) {
     if (!hubOverlay) return;
     hubOverlay.classList.remove("hidden");
     syncOverlayInert();
-    const firstBtn = hubOverlay.querySelector("[data-start-tutorial]") || hubCloseBtn;
+    const firstBtn = hubOverlay.querySelector("[data-watch-tutorial]") || hubCloseBtn;
     firstBtn?.focus();
     announceLive("Opened Interactive Penguin Studio Tutorials picker.", "polite");
   }
 
-  function renderCoachStep() {
-    if (!activeTutorial || !coachDock) return;
-    const wasHidden = coachDock.classList.contains("hidden");
-    userDraggedThisStep = false;
-    clearSpotlight();
-    const step = activeTutorial.steps[activeStepIdx];
-    const total = activeTutorial.steps.length;
-    const pct = Math.round(((activeStepIdx + 1) / total) * 100);
-
-    if (coachKicker) {
-      coachKicker.textContent = `${activeTutorial.title} · Step ${activeStepIdx + 1} of ${total}`;
-    }
-    if (coachProgressFill) {
-      coachProgressFill.style.width = `${pct}%`;
-    }
-    if (coachStepTitle) coachStepTitle.textContent = step.title;
-    if (coachStepText) coachStepText.textContent = step.body;
-    if (coachWhy) coachWhy.textContent = step.why;
-    if (coachPromptBox && coachPromptText) {
-      if (step.livePrompt) {
-        coachPromptText.textContent = step.livePrompt;
-        coachPromptBox.classList.remove("hidden");
-      } else {
-        coachPromptBox.classList.add("hidden");
-      }
-    }
-    if (coachStatus) coachStatus.textContent = "";
-    if (btnCoachAction) {
-      btnCoachAction.textContent = step.actionLabel || "Do This Step";
-      btnCoachAction.disabled = false;
-    }
-    if (btnCoachBack) btnCoachBack.disabled = activeStepIdx === 0;
-    if (btnCoachNext) {
-      btnCoachNext.textContent = activeStepIdx === total - 1 ? "Finish ✓" : "Next →";
-    }
-
-    // Reveal coach dock first so offsetWidth/offsetHeight are real for collision-free hopping!
-    coachDock.classList.remove("hidden");
-
-    const targets = step.targets || (step.target ? [step.target] : []);
-    // If any target lives in the center chat pane and Arena / Coding A/B Cinema Mode is hiding it, exit Cinema Mode first!
-    const needsCenterPane = targets.some((t) =>
-      t === "studio.context_ribbon" ||
-      t === "studio.context_mode" ||
-      t === "studio.loop_oscilloscope" ||
-      t === "studio.loop_profile" ||
-      t.startsWith("studio.chat.") ||
-      t.startsWith("studio.voice.")
-    );
-    if (needsCenterPane && document.body.classList.contains("arena-cinema-mode")) {
-      document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
-      Promise.resolve(ensureCodeIdeTab?.("editor")).then(() => scheduleDockSettle(80)).catch(() => {});
-    }
-    if (targets.length) {
-      glowTargets(targets, {
-        note: step.title,
-        instantDock: wasHidden,
-        onInteract: (_tid, label) => {
-          if (coachStatus) {
-            coachStatus.textContent = `✓ Nice! You interacted with ${label} — click Next or run the step action when ready.`;
-          }
-          announceLive(`Detected interaction with ${label}.`, "polite");
-        },
-      });
-    } else {
-      positionCoachDockNoOverlap({ instant: wasHidden, repositionArrows: false });
-    }
-
-    scheduleDockSettle(70);
-    announceLive(`Tutorial step ${activeStepIdx + 1} of ${total}: ${step.title}.`, "polite");
-  }
-
-  async function startTutorial(tutorialId) {
-    const tut = catalog.find((t) => t.id === tutorialId) || catalog[0];
-    if (!tut) return;
-    closeHubModal(false);
-    closeCompleteModal(false);
-    await capturePriorSessionIfNeeded();
-    activeTutorial = tut;
-    activeStepIdx = 0;
-    renderCoachStep();
-    btnCoachAction?.focus();
-  }
-
   function openCompletionHub({ finished = true } = {}) {
+    const wasAuto = autoPlayRunning || tutorialMode === "autoplay";
+    stopAutoPlay();
+    clearStepWatchers();
     clearSpotlight();
     coachDock?.classList.add("hidden");
     lastDockTargetRect = null;
     userDraggedThisStep = false;
+
     const tut = activeTutorial;
     activeTutorial = null;
+    if (tut) {
+      lastFinishedTrackId = tut.id;
+      lastFinishedMode = wasAuto ? "autoplay" : "interactive";
+    }
     if (finished && tut) {
       completed.add(tut.id);
       saveCompletedSet(completed);
+      playVoiceClip("tut_complete").catch(() => {});
+    } else {
+      stopVoice();
     }
 
     const doneCount = catalog.filter((t) => completed.has(t.id)).length;
@@ -1551,7 +2569,7 @@ export function initTutorials(deps) {
     }
     if (completeSub) {
       completeSub.textContent =
-        `${doneCount} of ${catalog.length} interactive tutorials completed. Choose where you'd like to jump next:`;
+        `${doneCount} of ${catalog.length} tutorials completed. Choose where you'd like to jump next:`;
     }
 
     const hasPrior = priorSession !== null;
@@ -1559,9 +2577,19 @@ export function initTutorials(deps) {
       ? `Restore your exact pre-tutorial session (${priorSession.brickCount} mounted brick(s), ${priorSession.tabId} tab, saved at ${priorSession.capturedAt}) & clear ephemeral tutorial bricks.`
       : "Return directly to your active Studio workspace and clear ephemeral tutorial bricks.";
 
+    const tryYourselfCard =
+      wasAuto && lastFinishedTrackId
+        ? `
+        <button type="button" class="tut-hub-choice tut-hub-primary" data-hub-action="try_interactive">
+          <span class="tut-hub-choice-title">🖱 Try It Yourself (Interactive Mode)</span>
+          <span class="tut-hub-choice-sub">Run this exact track hands-on — follow the glowing yellow orb and click the real UI buttons yourself!</span>
+        </button>`
+        : "";
+
     if (completeGrid) {
       completeGrid.innerHTML = `
-        <button type="button" class="tut-hub-choice tut-hub-primary" data-hub-action="restore_prior">
+        ${tryYourselfCard}
+        <button type="button" class="tut-hub-choice ${tryYourselfCard ? "" : "tut-hub-primary"}" data-hub-action="restore_prior">
           <span class="tut-hub-choice-title">↩ Return to Prior State</span>
           <span class="tut-hub-choice-sub">${escHtml(priorDesc)}</span>
         </button>
@@ -1582,7 +2610,9 @@ export function initTutorials(deps) {
       completeGrid.querySelectorAll("[data-hub-action]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const act = btn.getAttribute("data-hub-action");
-          if (act === "restore_prior") {
+          if (act === "try_interactive" && lastFinishedTrackId) {
+            await startTutorial(lastFinishedTrackId, { mode: "interactive" });
+          } else if (act === "restore_prior") {
             closeCompleteModal(false);
             await restorePriorSession();
           } else if (act === "another_tutorial") {
@@ -1653,62 +2683,93 @@ export function initTutorials(deps) {
     }
     announceLive(
       finished
-        ? "Tutorial complete. Choose Return to Prior State, Try Another Tutorial, Load a Project, or Start Fresh Session."
+        ? "Tutorial complete. Choose Try It Yourself, Return to Prior State, Try Another Tutorial, Load a Project, or Start Fresh Session."
         : "Tutorial paused. Choose your next action.",
       "polite"
     );
   }
 
-  // Wire Coach Dock controls
+  // -------------------------------------------------------------------------
+  // Coach Dock Control Wiring
+  // -------------------------------------------------------------------------
+
+  btnAutoPlay?.addEventListener("click", () => {
+    if (!activeTutorial) {
+      openTutorialHub();
+      return;
+    }
+    if (autoPlayRunning) {
+      stopAutoPlay();
+      const step = activeTutorial.steps[activeStepIdx];
+      updateStepGateUi({
+        done: stepDone,
+        hint: step?.actionHint || step?.title || "",
+        statusMsg: stepDone ? "Step complete — click Next →" : "",
+        isAuto: false,
+      });
+      if (coachStatus) coachStatus.textContent = "⏸ Paused Watch Me — click the glowing control yourself, or hit ▶ Play to resume!";
+      announceLive("Paused Watch Me auto-play. Switched to Interactive mode.", "polite");
+    } else {
+      startAutoPlayFromCurrentStep();
+      announceLive("Started Watch Me auto-play. The glowing yellow orb will pilot each step.", "polite");
+    }
+  });
+
+  btnVoice?.addEventListener("click", () => {
+    voiceEnabled = !voiceEnabled;
+    saveVoiceEnabled(voiceEnabled);
+    syncVoiceButtonUi();
+    if (!voiceEnabled) {
+      stopVoice();
+    } else if (activeTutorial) {
+      const step = activeTutorial.steps[activeStepIdx];
+      if (step?.voiceId) playVoiceClip(step.voiceId).catch(() => {});
+    }
+    announceLive(voiceEnabled ? "Tutorial voice narration enabled." : "Tutorial voice narration muted.", "polite");
+  });
+
   btnCoachAction?.addEventListener("click", async () => {
     if (!activeTutorial) {
       openTutorialHub();
       return;
     }
     const step = activeTutorial.steps[activeStepIdx];
-    if (!step?.perform) return;
+    if (!step) return;
     btnCoachAction.disabled = true;
-    if (coachStatus) coachStatus.textContent = "Running step…";
+    const myStepRun = stepRunId;
     try {
-      const msg = await step.perform();
-      const suffix = activeStepIdx < activeTutorial.steps.length - 1 ? " Click Next → to continue!" : " Click Finish ✓ for recovery options!";
-      if (coachStatus) coachStatus.textContent = `✓ ${msg || "Done!"}${suffix}`;
-      scheduleDockSettle(60);
-      announceLive(msg || "Step completed.", "polite");
-      // Only shift focus to Next if the step didn't intentionally open a blocking dialog (e.g., A11y Drawer)
-      const blockingOpen = ["#a11y-drawer-overlay", "#setup-wizard-overlay"].some((sel) => {
-        const el = document.querySelector(sel);
-        return el && !el.classList.contains("hidden");
-      });
-      if (!blockingOpen && btnCoachNext && !String(msg || "").includes("currently offline")) {
-        btnCoachNext.focus();
-      }
+      await executeStepViaOrb(step, myStepRun);
     } catch (e) {
       if (coachStatus) coachStatus.textContent = `Note: ${e?.message || e}`;
     } finally {
-      btnCoachAction.disabled = false;
+      if (myStepRun === stepRunId && btnCoachAction) {
+        btnCoachAction.disabled = false;
+      }
     }
   });
 
-  // Seamless flow-back whenever Hardware Quick-Setup Wizard connects a live backend mid-tutorial
   window.addEventListener("kvlink:backend-connected", (ev) => {
     if (!activeTutorial || !coachDock || coachDock.classList.contains("hidden")) return;
     const d = ev?.detail || {};
     const step = activeTutorial.steps[activeStepIdx];
     if (coachStatus) {
-      coachStatus.textContent = `✓ Connected live to ${d.adapter || "backend"} (${d.base_url || "live"}) — press "${step?.actionLabel || "Do This Step"}" to run live now!`;
+      coachStatus.textContent = `✓ Connected live to ${d.adapter || "backend"} (${d.base_url || "live"}) — follow the yellow orb to continue!`;
     }
-    if (step) {
-      const targets = step.targets || (step.target ? [step.target] : []);
-      if (targets.length) glowTargets(targets, { note: step.title });
-    }
+    if (step) refreshStepGlowAndOrb(step, { instantOrb: true });
     scheduleDockSettle(60);
   });
 
   btnCoachBack?.addEventListener("click", () => {
     if (!activeTutorial || activeStepIdx <= 0) return;
+    stopAutoPlay();
     activeStepIdx -= 1;
     renderCoachStep();
+  });
+
+  btnCoachSkip?.addEventListener("click", () => {
+    if (!activeTutorial) return;
+    stopAutoPlay();
+    advanceToNextStep();
   });
 
   btnCoachNext?.addEventListener("click", () => {
@@ -1717,15 +2778,18 @@ export function initTutorials(deps) {
       coachDock?.classList.add("hidden");
       return;
     }
-    if (activeStepIdx < activeTutorial.steps.length - 1) {
-      activeStepIdx += 1;
-      renderCoachStep();
-    } else {
-      openCompletionHub({ finished: true });
+    if (!stepDone) {
+      if (coachStatus) {
+        coachStatus.textContent = "Complete the highlighted action first (follow the yellow orb!) — or click Skip.";
+      }
+      return;
     }
+    advanceToNextStep();
   });
 
   btnCoachExit?.addEventListener("click", () => {
+    stopAutoPlay();
+    stopVoice();
     if (!activeTutorial) {
       clearSpotlight();
       coachDock?.classList.add("hidden");
@@ -1761,7 +2825,7 @@ export function initTutorials(deps) {
     });
   });
 
-  // Wire Hub & Complete Modal close + focus trap + Escape
+  // Hub & Complete Modal close + focus trap + Escape
   hubCloseBtn?.addEventListener("click", () => closeHubModal(true));
   hubOverlay?.addEventListener("click", (ev) => {
     if (ev.target === hubOverlay) closeHubModal(true);
@@ -1788,12 +2852,12 @@ export function initTutorials(deps) {
     if (ev.key === "Tab") trapFocusInModal(completeOverlay, ev);
   });
 
-  // Global keyboard shortcuts while an interactive tutorial step is active
   document.addEventListener("keydown", (ev) => {
     if (!activeTutorial) return;
     if (ev.altKey && ev.key === "ArrowRight") {
       ev.preventDefault();
-      btnCoachNext?.click();
+      if (stepDone) btnCoachNext?.click();
+      else btnCoachSkip?.click();
     } else if (ev.altKey && ev.key === "ArrowLeft") {
       ev.preventDefault();
       btnCoachBack?.click();
@@ -1816,7 +2880,6 @@ export function initTutorials(deps) {
     }
   });
 
-  // Topbar & Welcome card entry buttons
   document.getElementById("btn-open-tutorials")?.addEventListener("click", (ev) => {
     openTutorialHub(ev.currentTarget);
   });
@@ -1832,6 +2895,8 @@ export function initTutorials(deps) {
     openHelper: openStandaloneHelper,
     askHelper: askHelperQuestion,
     start: startTutorial,
+    play: startAutoPlayFromCurrentStep,
+    pause: stopAutoPlay,
     openCompletionHub,
     glow: glowTargets,
     clearGlow: clearSpotlight,
@@ -1847,6 +2912,12 @@ export function initTutorials(deps) {
     getState: () => ({
       activeId: activeTutorial?.id || null,
       stepIndex: activeStepIdx,
+      mode: tutorialMode,
+      autoPlaying: autoPlayRunning,
+      stepDone,
+      voiceEnabled,
+      orbVisible,
+      orbRect: yellowOrb && !yellowOrb.classList.contains("hidden") ? visibleRect(yellowOrb) : null,
       hasPriorSession: priorSession !== null,
       glowingCount: glowingElements.length,
       activeArrowCount: lastGlowSpecs.filter((s) => !reachedTargets.has(s.id)).length,

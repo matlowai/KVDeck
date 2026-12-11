@@ -110,6 +110,16 @@ Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift �
 
 </details>
 
+### Interactive Studio Tutorials & Helper Agent
+
+Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **5 built-in Penguin walkthroughs** directly inside KVLink Studio (`0` files touched on disk, automatic pre-tutorial session snapshot & clean restore):
+
+- **Two Modes on Every Track (Switchable Anytime):**
+  - **▶ Watch Me (Auto-Play Chill Path):** Hit **▶ Watch Me** (or **▶ Play / ⏸ Pause** in the Coach Box) to sit back while the glowing yellow orb glides across Studio, visibly types prompts, clicks real buttons, and runs live GPU inference alongside baked MiniMax-H3 narration (`🔊 / 🔇` toggle; *Voice ref: CSTR VCTK p302, CC BY 4.0*).
+  - **🖱 Interactive (Follow the Yellow Orb):** Follow the glowing theme-matched arrows and yellow orb yourself (`Next →` stays locked until you complete the highlighted action, with an accessible `Skip` override). Clicking the real UI widget (`Send ↵`, Slot #4 hot-swap card, `✕` evict, `Swarm`, `Arena`, `p_loop`, `⚔ Coding A/B`, `♿`, `SR Pass`, `MCP`, or Helper chip) flashes emerald and auto-advances automatically.
+- **Built-In Browser-Agnostic Helper Agent (`🤖 Helper`):** Works in Firefox, Safari, and Chrome even without Chrome's experimental WebMCP flag — explains concepts from your live LLM + zero-VRAM Companion KB (`docs_kb`), opens popovers/tabs, and lights up widgets directly.
+- **Recovery Hub:** When finished or paused, choose **Try It Yourself (Interactive Mode)** (after Watch Me), **Return to Prior State**, **Try Another Tutorial**, **Load a Project**, or **Start Fresh Session**.
+
 ---
 
 ## Interactive 3D Lab: KVLink Spatial Lens

@@ -56,6 +56,10 @@
   --chart-grid: #cfe0d6;
   --chart-label: #425e54;
   --chart-badge-bg: #ffffff;
+  --tut-orb-core: #fff3a1;
+  --tut-orb-mid: #e69500;
+  --tut-orb-glow: rgba(230, 149, 0, 0.45);
+  --tut-orb-rim: #1f1600;
 
   --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -118,6 +122,10 @@
   --chart-grid: #233a32;
   --chart-label: #8aa89c;
   --chart-badge-bg: #0b1411;
+  --tut-orb-core: #fff6b3;
+  --tut-orb-mid: #fbbf24;
+  --tut-orb-glow: rgba(251, 191, 36, 0.52);
+  --tut-orb-rim: #261800;
 }
 
 [data-theme="midnight"] {
@@ -177,6 +185,10 @@
   --chart-grid: #242e42;
   --chart-label: #8da2c2;
   --chart-badge-bg: #0b0e14;
+  --tut-orb-core: #fff6b3;
+  --tut-orb-mid: #fbbf24;
+  --tut-orb-glow: rgba(251, 191, 36, 0.52);
+  --tut-orb-rim: #1a1200;
 }
 
 [data-theme="manila"] {
@@ -236,6 +248,10 @@
   --chart-grid: #dfd2bc;
   --chart-label: #5a4f43;
   --chart-badge-bg: #fffdf7;
+  --tut-orb-core: #ffe97a;
+  --tut-orb-mid: #d97706;
+  --tut-orb-glow: rgba(217, 119, 6, 0.44);
+  --tut-orb-rim: #1c1712;
 }
 
 [data-theme="archmage-dark"] {
@@ -295,6 +311,10 @@
   --chart-grid: #2a4170;
   --chart-label: #98b0d4;
   --chart-badge-bg: #0e162b;
+  --tut-orb-core: #fff7ad;
+  --tut-orb-mid: #f5b82e;
+  --tut-orb-glow: rgba(245, 184, 46, 0.62);
+  --tut-orb-rim: #070b18;
 }
 
 /* AAA High-Contrast Dark (>=7:1) */
@@ -349,6 +369,10 @@
   --chart-grid: #64748b;
   --chart-label: #f1f5f9;
   --chart-badge-bg: #000000;
+  --tut-orb-core: #fef08a;
+  --tut-orb-mid: #fde047;
+  --tut-orb-glow: rgba(253, 224, 71, 0.65);
+  --tut-orb-rim: #000000;
 }
 
 /* AAA High-Contrast Light (>=7:1) */
@@ -403,6 +427,10 @@
   --chart-grid: #475569;
   --chart-label: #000000;
   --chart-badge-bg: #ffffff;
+  --tut-orb-core: #fde047;
+  --tut-orb-mid: #b45309;
+  --tut-orb-glow: rgba(180, 83, 9, 0.45);
+  --tut-orb-rim: #000000;
 }
 
 .brand-archmage-crest {

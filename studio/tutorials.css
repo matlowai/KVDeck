@@ -161,6 +161,8 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   align-self: center;
 }
 
@@ -255,6 +257,67 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tut-mode-pill {
+  flex: 0 0 auto;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.tut-mode-pill.is-autoplay {
+  border-color: var(--tut-orb-mid, var(--warn));
+  background: var(--bg-elev);
+  color: var(--text);
+  box-shadow: 0 0 10px 1px var(--tut-orb-glow, var(--accent-soft));
+}
+
+.tut-coach-action-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1.5px solid var(--tut-orb-mid, var(--warn));
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.tut-coach-action-pill.is-done {
+  border-color: var(--btn-emerald-border, var(--accent));
+  background: var(--btn-emerald-bg, var(--accent-soft));
+  color: var(--btn-emerald-ink, var(--text));
+}
+
+.tut-coach-action-pill.is-autoplay {
+  border-color: var(--tut-orb-mid, var(--warn));
+  box-shadow: 0 0 12px 1px var(--tut-orb-glow, var(--accent-soft));
+}
+
+.tut-coach-action-pill.hidden {
+  display: none;
+}
+
+.tut-skip-btn {
+  opacity: 0.82;
+}
+
+.tut-skip-btn.hidden {
+  display: none;
+}
+
+.tut-coach-nav-group button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .tut-coach-progress-wrap {
@@ -699,6 +762,114 @@
   overflow-x: auto;
 }
 
+/* Glowing Yellow Orb Guide & Auto-Play Pilot Cursor (pure CSS custom properties!) */
+.tut-orb-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 235;
+}
+
+@keyframes tutOrbFloat {
+  0%, 100% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.13);
+  }
+}
+
+@keyframes tutOrbHaloPulse {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.45);
+    opacity: 0.28;
+  }
+}
+
+@keyframes tutOrbRippleOut {
+  0% {
+    transform: translate(-50%, -50%) scale(0.5);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(3.1);
+    opacity: 0;
+  }
+}
+
+.tut-yellow-orb {
+  position: fixed;
+  left: -80px;
+  top: -80px;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  transition:
+    left 0.72s cubic-bezier(0.22, 1.06, 0.36, 1),
+    top 0.72s cubic-bezier(0.22, 1.06, 0.36, 1),
+    opacity 0.2s ease;
+  will-change: left, top, transform;
+  animation: tutOrbFloat 1.5s ease-in-out infinite;
+}
+
+.tut-yellow-orb.hidden {
+  display: none;
+}
+
+.tut-yellow-orb.tut-orb-instant {
+  transition: none !important;
+}
+
+.tut-yellow-orb.tut-orb-clicking {
+  animation: none !important;
+  transform: translate(-50%, -50%) scale(0.82);
+}
+
+.tut-orb-halo {
+  position: absolute;
+  inset: -9px;
+  border-radius: 999px;
+  background: radial-gradient(circle, var(--tut-orb-glow, var(--accent-soft)) 0%, transparent 72%);
+  animation: tutOrbHaloPulse 1.5s ease-in-out infinite;
+}
+
+.tut-orb-core {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: radial-gradient(
+    circle at 34% 30%,
+    var(--tut-orb-core, var(--accent-contrast)) 0%,
+    var(--tut-orb-mid, var(--warn)) 68%,
+    var(--tut-orb-mid, var(--warn)) 100%
+  );
+  border: 2px solid var(--tut-orb-rim, var(--text));
+  box-shadow:
+    0 0 12px 4px var(--tut-orb-glow, var(--accent-soft)),
+    0 0 26px 8px var(--tut-orb-glow, var(--accent-soft));
+}
+
+.tut-orb-ripple {
+  position: fixed;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 3px solid var(--tut-orb-mid, var(--warn));
+  box-shadow: 0 0 16px 4px var(--tut-orb-glow, var(--accent-soft));
+  pointer-events: none;
+  animation: tutOrbRippleOut 0.62s ease-out forwards;
+}
+
+.tut-orb-pressing {
+  transform: scale(0.96) !important;
+  transition: transform 0.12s ease !important;
+}
+
 /* Reduced motion preference (OS or Studio A11y Drawer) */
 @media (prefers-reduced-motion: reduce) {
   .tut-track-card,
@@ -706,7 +877,10 @@
   .tut-coach-progress-fill,
   .tut-spotlight-ring,
   .tut-arrow-wrap,
-  .tut-arrow-bob {
+  .tut-arrow-bob,
+  .tut-yellow-orb,
+  .tut-orb-halo,
+  .tut-orb-ripple {
     transition: none !important;
     animation: none !important;
   }
@@ -717,7 +891,10 @@
 :root[data-a11y-motion="reduce"] .tut-coach-progress-fill,
 :root[data-a11y-motion="reduce"] .tut-spotlight-ring,
 :root[data-a11y-motion="reduce"] .tut-arrow-wrap,
-:root[data-a11y-motion="reduce"] .tut-arrow-bob {
+:root[data-a11y-motion="reduce"] .tut-arrow-bob,
+:root[data-a11y-motion="reduce"] .tut-yellow-orb,
+:root[data-a11y-motion="reduce"] .tut-orb-halo,
+:root[data-a11y-motion="reduce"] .tut-orb-ripple {
   transition: none !important;
   animation: none !important;
 }

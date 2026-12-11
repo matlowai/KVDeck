@@ -91,6 +91,7 @@ kvlink = "kvlink"
   "*.md",
   "*.ts",
   "assets/*",
+  "assets/tutorial_vo/*",
   "skins/*/*",
 ]
 "kvlink._docs_assets" = [

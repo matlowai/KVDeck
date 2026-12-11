@@ -600,6 +600,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return "application/json; charset=utf-8"
         if target.suffix == ".ts":
             return "text/plain; charset=utf-8"
+        if target.suffix == ".mp3":
+            return "audio/mpeg"
+        if target.suffix == ".ogg":
+            return "audio/ogg"
+        if target.suffix == ".wav":
+            return "audio/wav"
         ctype, _ = mimetypes.guess_type(str(target))
         return ctype or "application/octet-stream"
 

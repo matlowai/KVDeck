@@ -266,7 +266,7 @@
         </div>
 
         <!-- Chat Messages -->
-        <div id="chat-messages" class="chat-messages">
+        <div id="chat-messages" class="chat-messages" tabindex="0" role="region" aria-label="Conversation transcript">
           <div class="welcome-card">
             <h2>KVLink Studio</h2>
             <p>Decoupled conversation threads, editable GPU KV bricks (<code>T0–T4</code>), kernel-enforced guardrails, and reactive WebMCP skins.</p>
@@ -376,23 +376,27 @@
       <div class="tut-coach-hdr" id="tut-coach-hdr" title="Drag to reposition — automatically hops clear of glowing widgets">
         <div class="tut-coach-hdr-left">
           <span class="tut-coach-drag-grip" aria-hidden="true">⋮⋮</span>
-          <span id="tut-coach-kicker" class="tut-coach-kicker">Tutorial · Step 1 of 5</span>
+          <span id="tut-coach-kicker" class="tut-coach-kicker">Tutorial · Step 1 of 6</span>
+          <span id="tut-mode-pill" class="tut-mode-pill">🖱 Interactive</span>
         </div>
         <div class="tut-coach-hdr-actions">
-          <button id="btn-tut-toggle-helper" type="button" class="btn btn-xs" aria-expanded="false" aria-controls="tut-helper-box" title="Ask the built-in Studio Helper Agent (works in any browser without WebMCP)">🤖 Ask Helper</button>
-          <button id="btn-tut-exit" type="button" class="btn btn-xs" aria-label="Pause or exit tutorial and view recovery options" title="Pause or exit tutorial (Esc)">Exit / Options</button>
+          <button id="btn-tut-autoplay" type="button" class="btn btn-xs btn-accent" aria-pressed="false" title="Toggle Watch Me auto-play — let the glowing yellow orb pilot the UI for you">▶ Play</button>
+          <button id="btn-tut-voice" type="button" class="btn btn-xs" aria-pressed="true" aria-label="Toggle tutorial voice narration" title="Toggle MiniMax-H3 p302 voice narration (on/off)">🔊</button>
+          <button id="btn-tut-toggle-helper" type="button" class="btn btn-xs" aria-expanded="false" aria-controls="tut-helper-box" title="Ask the built-in Studio Helper Agent (works in any browser without WebMCP)">🤖 Helper</button>
+          <button id="btn-tut-exit" type="button" class="btn btn-xs" aria-label="Pause or exit tutorial and view recovery options" title="Pause or exit tutorial (Esc)">Exit</button>
         </div>
       </div>
       <div class="tut-coach-progress-wrap" aria-hidden="true">
         <div id="tut-coach-progress-fill" class="tut-coach-progress-fill"></div>
       </div>
-      <div class="tut-coach-scroll">
+      <div class="tut-coach-scroll" tabindex="0">
         <div class="tut-coach-body">
           <h2 id="tut-coach-step-title" class="tut-coach-step-title">Step Title</h2>
+          <div id="tut-coach-action-pill" class="tut-coach-action-pill" role="status" aria-live="polite"></div>
           <p id="tut-coach-step-text" class="tut-coach-step-text"></p>
           <p id="tut-coach-why" class="tut-coach-why"></p>
           <div id="tut-coach-prompt-box" class="tut-coach-prompt-box hidden">
-            <span class="tut-coach-prompt-label">⚡ Live Inference Prompt for This Beat</span>
+            <span class="tut-coach-prompt-label">⚡ Live Prompt Staged in Chat Box</span>
             <span id="tut-coach-prompt-text"></span>
           </div>
           <div id="tut-coach-status" class="tut-coach-status" role="status" aria-live="polite"></div>
@@ -430,13 +434,21 @@
         </div>
         <div class="tut-coach-nav-group">
           <button id="btn-tut-back" type="button" class="btn btn-xs" title="Previous step (Alt+Left)">← Back</button>
-          <button id="btn-tut-next" type="button" class="btn btn-xs btn-accent" title="Next step (Alt+Right)">Next →</button>
+          <button id="btn-tut-skip" type="button" class="btn btn-xs tut-skip-btn" title="Skip this step without performing its action">Skip</button>
+          <button id="btn-tut-next" type="button" class="btn btn-xs btn-accent" disabled title="Complete the highlighted action first to unlock Next (Alt+Right)">Next →</button>
         </div>
       </div>
     </aside>
 
     <!-- Non-blocking Floating Glow Callout Portal Layer -->
     <div id="tutorial-glow-layer" class="tut-glow-layer" aria-hidden="true"></div>
+    <!-- Non-blocking Glowing Yellow Orb Guide & Auto-Play Pilot Cursor Layer -->
+    <div id="tutorial-orb-layer" class="tut-orb-layer" aria-hidden="true">
+      <div id="tut-yellow-orb" class="tut-yellow-orb hidden">
+        <span class="tut-orb-halo"></span>
+        <span class="tut-orb-core"></span>
+      </div>
+    </div>
   </div>
 
   <!-- Instant Keyboard Command Palette (Ctrl+K / Cmd+K) -->
@@ -682,7 +694,7 @@
       </div>
       <div id="tutorial-hub-body" class="tut-modal-body"></div>
       <div class="tut-modal-footer">
-        <span class="muted-label">Keyboard: <kbd>Alt+→</kbd> Next · <kbd>Alt+←</kbd> Back · <kbd>Esc</kbd> Pause / Recovery Hub</span>
+        <span class="muted-label">Voice: CSTR VCTK p302 (CC BY 4.0) via MiniMax-H3 · Keyboard: <kbd>Alt+→</kbd> Next · <kbd>Alt+←</kbd> Back · <kbd>Esc</kbd> Pause / Recovery Hub</span>
       </div>
     </div>
   </div>
