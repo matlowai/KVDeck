@@ -13,7 +13,7 @@ What failure mode, scaling bottleneck, or capability does this RFC address?
 Describe the mathematical or systems mechanism (link relevant sections of `ROADMAP.md`, `docs/RFC_SPLIT_PLANE_ENGINE.md`, or `docs/KVLINK_ENGINEERING_JOURNEY.md`).
 
 ## Paired Control & Ablation Design
-- **Control Baseline:** (e.g., Native contiguous prefill or current KVLink v0.4.3)
+- **Control Baseline:** (e.g., Native contiguous prefill or current KVDeck v0.4.3)
 - **Dataset / Suite:** (OOD split? Zero train/eval leakage verified?)
 - **Mandatory Telemetry:** Accuracy/Pass@1, `MeanGen`, `MedianGen`, `MaxGen`, `Cutoffs` (`max_tokens >= 65536` for thinking models), TTFT/Compose latency, and Ugly-Twin negative control.
 

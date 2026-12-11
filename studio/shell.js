@@ -1,5 +1,5 @@
 /**
- * KVLink Studio 3-Pane Daily-Driver Shell
+ * KVDeck Studio 3-Pane Daily-Driver Shell
  *
  * Hosts:
  *  - Left Rail: Files (guardrail badges + KV tier dots), Lenses/Active Bus/Vault, Threads, Guardrails, MCP/WebMCP
@@ -186,8 +186,8 @@ function renderPerfPill(summary) {
   if (infWrap) infWrap.classList.toggle("active", activeCount >= 1);
 
   const kvTip = s?.last_kvlink
-    ? `KVLink ${fmtTokRate(s.last_kvlink.link_tok_per_sec)} (${fmtMs(s.last_kvlink.compose_ms)})`
-    : "KVLink idle";
+    ? `KVDeck ${fmtTokRate(s.last_kvlink.link_tok_per_sec)} (${fmtMs(s.last_kvlink.compose_ms)})`
+    : "KVDeck idle";
   const decTip = decVal ? `Decode ${fmtTokRate(decVal)}${isLive ? " LIVE" : " avg"}` : "Decode idle";
   btn.title = `${kvTip} · ${decTip} · ${activeCount} in-flight — click for telemetry history & charts`;
 }
@@ -233,7 +233,7 @@ function formatPerfHoverHtml(tab, item) {
 function buildPerfChartSvg(tab, items, summary) {
   if (!items.length) {
     const emptyMsgs = {
-      kvlink: "No KVLink bus mounts recorded yet. Mount a file or click ⚡ Sync KV.",
+      kvlink: "No KVDeck bus mounts recorded yet. Mount a file or click ⚡ Sync KV.",
       indexing: "No cold extractions or Hot T2 patches yet (cache hits are excluded).",
       decode: "No completed chat turns yet. Send a prompt to measure Decode & TTFT.",
       dma: "No VRAM↔RAM or VRAM↔NVMe DMA transfers recorded yet.",
@@ -313,7 +313,7 @@ function buildPerfChartSvg(tab, items, summary) {
     })
     .join("");
 
-  // Optional KVLink compose_ms line overlay on right axis
+  // Optional KVDeck compose_ms line overlay on right axis
   let overlaySvg = "";
   if (tab === "kvlink" && recent.length >= 1) {
     const msVals = recent.map((it) => Number(it.compose_ms || 0));
@@ -531,7 +531,7 @@ function renderPerfWaterfallPanel(snap) {
           </div>
           <div class="wf-compare-row">
             <div class="wf-compare-lbl">
-              <span>KVLink Open Daemon</span>
+              <span>KVDeck Open Daemon</span>
               <span class="wf-compare-val wf-highlight">${esc(fmtMs(wf.ttft_ms))} TTFT · ${esc(active.ttft_speedup)}×</span>
             </div>
             <div class="wf-bar-track">
@@ -976,7 +976,7 @@ async function loadPerfSnapshot() {
       perfSummary = perfSnapshot.summary;
     }
   } catch (err) {
-    console.error("[KVLink Studio] perf fetch error:", err);
+    console.error("[KVDeck Studio] perf fetch error:", err);
   } finally {
     perfLoading = false;
     renderPerfPill();
@@ -3480,7 +3480,7 @@ function buildCommandPaletteItems(rawQuery) {
       id: "act_toggle_perf",
       icon: "⚡",
       title: "Toggle Performance Telemetry",
-      sub: "Open or close live KVLink, Indexing, Decode & DMA charts",
+      sub: "Open or close live KVDeck, Indexing, Decode & DMA charts",
       keywords: "perf telemetry speed metrics charts",
       run: () => {
         perfPopoverOpen = !perfPopoverOpen;
@@ -4212,4 +4212,4 @@ async function boot() {
   refreshSigkvPill().catch(() => {});
 }
 
-boot().catch((err) => console.error("[KVLink Studio] boot error:", err));
+boot().catch((err) => console.error("[KVDeck Studio] boot error:", err));

@@ -34,7 +34,7 @@ Zero-leak canary invariant verified programmatically (`0` canary strings in `T0`
 | Arm (`n=8`, `65,536` floor) | Pass@1 | Mean KL vs Gold | Max KL vs Gold | Top-1 Match | MeanGen (`MaxGen`) | Cutoffs | Mean TTFT (`Compose`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Arm 1: Native Contiguous Gold** | `8/8` (`100.0%`) | `0.0000` | `0.0000` | `8/8` | `10.5` (`14`) | `0` | `379.19 ms` (`0.00 ms`) |
-| **Arm 2: Modular KVLink (`D/2` Prop-RoPE)** | **`8/8` (`100.0%`)** | **`0.0214`** | **`0.1695`** | **`8/8`** | **`8.8` (`14`)** | **`0`** | **`65.65 ms` (`15.70 ms`, `5.78×`)** |
+| **Arm 2: Modular KVDeck (`D/2` Prop-RoPE)** | **`8/8` (`100.0%`)** | **`0.0214`** | **`0.1695`** | **`8/8`** | **`8.8` (`14`)** | **`0`** | **`65.65 ms` (`15.70 ms`, `5.78×`)** |
 | Arm 4: Ugly-Twin #2 (`No-Reloc`) | `7/8` (`87.5%`) | `0.0369` | `0.2672` | `8/8` | `9.0` (`15`) | `0` | `52.35 ms` (`2.28 ms`) |
 | **Arm 3: Ugly-Twin #1 (Naive `[0..2R)` NeoX)** | **`6/8` (`75.0%`)** | **`0.8628` (`40.3×` worse!)** | **`3.2970`** | **`6/8`** | `7.8` (`14`) | `0` | `66.76 ms` (`16.75 ms`) |
 

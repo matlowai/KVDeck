@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KVLink Spatial Lens — Virtual Memory Workspace</title>
+  <title>KVDeck Spatial Lens — Virtual Memory Workspace</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232ee59d'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' font-family='monospace' font-weight='800' font-size='15' fill='%23061018'>KV</text></svg>" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -12,7 +12,7 @@
     <div class="brand">
       <div class="brand-mark">KV</div>
       <div>
-        <div class="brand-title">KVLink Spatial Lens</div>
+        <div class="brand-title">KVDeck Spatial Lens</div>
         <div class="brand-sub">WARMIND-Qwen4 · SM120 Blackwell · Virtual Memory</div>
       </div>
     </div>
@@ -31,7 +31,7 @@
 
     <div class="topbar-right">
       <span id="helios-pill" class="helios-pill off">○ Checking Helios…</span>
-      <button id="btn-vram" class="pill-btn" title="Live Physical 96 GiB Blackwell GPU VRAM Block Graph (Weights vs New-Way KVLink vs Old-Way Blocks)">
+      <button id="btn-vram" class="pill-btn" title="Live Physical 96 GiB Blackwell GPU VRAM Block Graph (Weights vs New-Way KVDeck vs Old-Way Blocks)">
         🧬 GPU VRAM Map
       </button>
       <button id="btn-xray" class="pill-btn" title="Interactive Text-to-KV-Block Explorer: highlight any text to light up its exact 64-tok GPU pages and remove them live">
@@ -43,7 +43,7 @@
       <button id="btn-slowmo" class="pill-btn" title="Time-dilate 3D animations to 0.15x">
         ⏱ 0.15×
       </button>
-      <button id="btn-contrast" class="pill-btn" title="Run side-by-side A/B benchmark: Append-Only Chat vs. KVLink Eviction">
+      <button id="btn-contrast" class="pill-btn" title="Run side-by-side A/B benchmark: Append-Only Chat vs. KVDeck Eviction">
         ⇄ Old vs New Live
       </button>
       <button id="btn-tour" class="pill-btn primary" title="Open interactive guided labs">
@@ -193,7 +193,7 @@
 
       <div id="view-2d" class="view-2d"></div>
 
-      <!-- Side-by-Side Append-Only vs. KVLink Benchmark Overlay -->
+      <!-- Side-by-Side Append-Only vs. KVDeck Benchmark Overlay -->
       <div id="contrast-overlay" class="contrast-overlay">
         <div class="contrast-head" id="contrast-drag-handle" title="Drag to move Contrast window (double-click to reset)">
           <div style="display:flex;align-items:center;gap:6px">
@@ -218,7 +218,7 @@
             <button id="btn-run-compare" class="pill-btn primary">⚡ Run Real GPU 0 Proof</button>
           </div>
         </div>
-        <div id="compare-status" class="compare-status">Ready — click <b>⚡ Run Real GPU 0 Proof</b> to execute Arm A (Old Append-Only Chat) and Arm B (KVLink Extract → /v1/kv/evict → /v1/kv/mount) live on Blackwell GPU 0.</div>
+        <div id="compare-status" class="compare-status">Ready — click <b>⚡ Run Real GPU 0 Proof</b> to execute Arm A (Old Append-Only Chat) and Arm B (KVDeck Extract → /v1/kv/evict → /v1/kv/mount) live on Blackwell GPU 0.</div>
 
         <div class="contrast-grid" id="contrast-dynamic-grid"></div>
       </div>
@@ -259,7 +259,7 @@
           <span class="drag-grip">⋮⋮</span>
           <div>
             <h3>🧬 Physical 96 GiB GPU VRAM Map</h3>
-            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Exact resident safetensors weights + CUDA runtime + 109,888-page FP8 KV Arena (New-Way KVLink blocks vs Old-Way Append-Only blocks vs Cached/Free)</div>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Exact resident safetensors weights + CUDA runtime + 109,888-page FP8 KV Arena (New-Way KVDeck blocks vs Old-Way Append-Only blocks vs Cached/Free)</div>
           </div>
         </div>
         <div style="display:flex;gap:6px">

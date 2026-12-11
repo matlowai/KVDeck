@@ -1,8 +1,8 @@
-"""Side-by-Side Dual-Directory Coding A/B Workbench (`KVLink-OS` vs `Pi / Classic KV Chain`).
+"""Side-by-Side Dual-Directory Coding A/B Workbench (`KVDeck-OS` vs `Pi / Classic KV Chain`).
 
 Lets a developer work on real coding tasks with Qwen4-35B (or any local/OpenAI backend)
 side by side across two independent project directories:
-- Left Pane (`dir_a`): KVLink-OS Agentic Harness (`KVOSPolicy`, composable KV bricks,
+- Left Pane (`dir_a`): KVDeck-OS Agentic Harness (`KVOSPolicy`, composable KV bricks,
   `W0` working memory, AST slicing, bash 3-hash `behavioral_digest` rescan, Glue DPO LoRA
   scale + 5.25 KiB Loop Detector/Breaker overthinking controls, Amend-in-Place).
 - Right Pane (`dir_b`): Real `pi` CLI (`--mode rpc`, classic append-only KV prefix chain
@@ -125,9 +125,9 @@ def safe_clone_project_dir(src_dir: Path, dst_root: Path, label: str = "pi_sandb
     try:
         env = {
             **os.environ,
-            "GIT_AUTHOR_NAME": "KVLink Studio A/B",
+            "GIT_AUTHOR_NAME": "KVDeck Studio A/B",
             "GIT_AUTHOR_EMAIL": "ab@kvlink.local",
-            "GIT_COMMITTER_NAME": "KVLink Studio A/B",
+            "GIT_COMMITTER_NAME": "KVDeck Studio A/B",
             "GIT_COMMITTER_EMAIL": "ab@kvlink.local",
         }
         subprocess.run(["git", "-C", str(dst), "init", "-q"], check=False, timeout=15, env=env)
@@ -176,7 +176,7 @@ def git_diff_snapshot(project_dir: Optional[Path]) -> dict[str, Any]:
 
 
 class CodingABCoordinator:
-    """Manages interactive dual-directory A/B coding sessions (`KVLink-OS` vs `Pi / Classic`)."""
+    """Manages interactive dual-directory A/B coding sessions (`KVDeck-OS` vs `Pi / Classic`)."""
 
     def __init__(self, primary_kernel: Any) -> None:
         self.primary_kernel = primary_kernel
@@ -424,7 +424,7 @@ class CodingABCoordinator:
         if ln == "left":
             runner = self._active_left_runner
             if runner is None:
-                return {"ok": False, "error": "Left KVLink-OS agent is not currently running a turn."}
+                return {"ok": False, "error": "Left KVDeck-OS agent is not currently running a turn."}
             runner.queue_amendment(msg)
             return {"ok": True, "lane": "left", "mode": "kvos_amend_in_place"}
         if ln == "right":
@@ -562,7 +562,7 @@ class CodingABCoordinator:
         max_rounds: int = 16,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Execute a coding turn across Left (`KVLink-OS`), Right (`Pi / Classic`), or Both."""
+        """Execute a coding turn across Left (`KVDeck-OS`), Right (`Pi / Classic`), or Both."""
         clean_prompt = str(prompt or "").strip()
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty.")
@@ -703,17 +703,17 @@ class CodingABCoordinator:
         ep = self._adapter_endpoint_info()
         lc = sess.get("left_controls") or {}
         lines = [
-            f"# KVLink Coding A/B Lab Journal — {sess.get('name', 'Session')}",
+            f"# KVDeck Coding A/B Lab Journal — {sess.get('name', 'Session')}",
             "",
             f"- **Session ID:** `{sess.get('session_id')}`",
             f"- **Model / Backend:** `{ep.get('model_id')}` (`{ep.get('adapter_name')}` · `{ep.get('base_url') or 'offline'}`)",
-            f"- **Left Pane (`KVLink-OS`):** `{sess.get('dir_a')}` · `dpo_scale={lc.get('dpo_scale')}` · `loop_breaker={lc.get('loop_breaker_mode')}` · `profile={lc.get('loop_detector_profile')}`",
+            f"- **Left Pane (`KVDeck-OS`):** `{sess.get('dir_a')}` · `dpo_scale={lc.get('dpo_scale')}` · `loop_breaker={lc.get('loop_breaker_mode')}` · `profile={lc.get('loop_detector_profile')}`",
             f"- **Right Pane (`{sess.get('right_engine')}`):** `{sess.get('dir_b')}`",
             f"- **Execution Mode:** `{sess.get('execution_mode')}` · **Output Floor:** `>= 65,536` (`64k`)",
             "",
             "## Side-by-Side Turn Summary",
             "",
-            "| Turn | Winner | KVLink-OS (TTFT / Gen / Cutoffs / Wall) | Pi Classic (TTFT / Gen / Cutoffs / Wall) | Tags |",
+            "| Turn | Winner | KVDeck-OS (TTFT / Gen / Cutoffs / Wall) | Pi Classic (TTFT / Gen / Cutoffs / Wall) | Tags |",
             "| :---: | :---: | :--- | :--- | :--- |",
         ]
         for t in sess.get("turns") or []:

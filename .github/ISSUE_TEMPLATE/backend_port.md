@@ -1,6 +1,6 @@
 ---
 name: Backend Port / Engine Adapter
-about: Propose or track a KVLink / KVB2-FP8 adapter for another inference engine or architecture
+about: Propose or track a KVDeck / KVB2-FP8 adapter for another inference engine or architecture
 title: "[Backend]: "
 labels: ["backend", "help wanted"]
 assignees: []
@@ -11,7 +11,7 @@ assignees: []
 - **Model Family / Attention Geometry:** (e.g., DeepSeek MLA+DSA, Llama-3/Gemma dense GQA, Qwen3/4 hybrid DeltaNet+QSA, Mamba-2)
 
 ## Contract Surface (`docs/CROSS_BACKEND_CONTRACT.md`)
-Which KVLink tiers & endpoints will this adapter implement?
+Which KVDeck tiers & endpoints will this adapter implement?
 - [ ] Tier-1 L1 Checkpointed Resident Patch (`/kvlink/resident/{open,patch,step}`)
 - [ ] Tier-2 Modular `.kvb` / `KVB2-FP8` Compose (`/v1/kv/{extract,mount,patch}`)
 - [ ] `BpeValidPagePadder` (zero unmerged `[nl, nl]` pad tokens)

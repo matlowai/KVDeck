@@ -1,4 +1,4 @@
-"""KVLink Studio Kernel — Orchestrates Guardrails, Knowledge Graph, Lenses, KV Bus, WebMCP & Undo.
+"""KVDeck Studio Kernel — Orchestrates Guardrails, Knowledge Graph, Lenses, KV Bus, WebMCP & Undo.
 
 Includes Mythos 5.2 production hardening:
   - Immutable `bus_revision` pinned per active streaming generation (Ctrl+S edits never race in-flight decode).
@@ -100,7 +100,7 @@ ALLOWED_TEXT_EXTS: set[str] = {
 SKIP_DIRS: set[str] = {".git", "__pycache__", "node_modules", ".venv", ".kvstudio", "dist", "build"}
 
 STUDIO_SYS_PROMPT = (
-    "You are an engineering and workspace AI running inside KVLink Studio on a live virtual-memory KV bus. "
+    "You are an engineering and workspace AI running inside KVDeck Studio on a live virtual-memory KV bus. "
     "Your active working memory is composed dynamically from modular KVB2-FP8 bricks mounted in GPU VRAM "
     "(T0 Anchor, T1 Reference, T3 Ephemeral tool outputs, and T2 Hot Dock mounted last). "
     "Ground every answer strictly in the exact files and bricks currently mounted in your context — never fabricate missing code or files."
@@ -201,7 +201,7 @@ def _compute_line_page_spans(content: str, page_start: int, total_pages: int) ->
 
 
 def _resolve_default_studio_ui_dir() -> Path:
-    """Resolve KVLink Studio static UI & skins for both editable checkouts and wheel installs."""
+    """Resolve KVDeck Studio static UI & skins for both editable checkouts and wheel installs."""
     here = Path(__file__).resolve()
     repo_dir = here.parents[2] / "studio"
     if (repo_dir / "index.html").is_file():
@@ -221,7 +221,7 @@ def _resolve_default_studio_ui_dir() -> Path:
 
 
 class StudioKernel:
-    """Headless KVLink Studio OS Kernel."""
+    """Headless KVDeck Studio OS Kernel."""
 
     def __init__(
         self,
@@ -8244,7 +8244,7 @@ class StudioKernel:
                 mode_used = "live_kv_remix_scout" if scout_ckpt else "live_text_prefill_scout"
                 file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {d['path']}\n```\n{d['content'][:12000]}\n```" for d in scout_docs)
                 scout_sys = (
-                    "You are a transient read-only Blind-Spot Scout in KVLink Studio. "
+                    "You are a transient read-only Blind-Spot Scout in KVDeck Studio. "
                     "Inspect ONLY the provided unmounted files and report concise, high-signal contracts, "
                     "edge cases, or hidden callers that an agent WITHOUT these files needs to know. "
                     "If nothing is relevant, output NONE."
@@ -8437,7 +8437,7 @@ class StudioKernel:
                         sub_ckpt = None
                 mode_used = "live_shared_vram_subagent" if sub_ckpt else "live_text_prefill_subagent"
                 bundle = "\n\n".join(f"### FILE: {d['path']}\n```\n{d['content'][:10000]}\n```" for d in ctx_docs)
-                sub_sys = f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) in KVLink Studio. Be concise and cite exact paths/lines."
+                sub_sys = f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) in KVDeck Studio. Be concise and cite exact paths/lines."
                 msgs = [
                     {"role": "system", "content": sub_sys},
                     {

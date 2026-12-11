@@ -1,8 +1,8 @@
-# KVLink — Repo Charter
+# KVDeck — Repo Charter
 
 ## Naming & Framing
-- **KVLink** is the engine/linker (Resident Patch + Modular Link).
-- **KVBricks (`.kvb`)** are the compiled, warm-canonical KV object modules linked by KVLink.
+- **KVDeck** is the engine/linker (Resident Patch + Modular Link).
+- **KVBricks (`.kvb`)** are the compiled, warm-canonical KV object modules linked by KVDeck.
 - Inference runtimes are **backends** (`backends/llama_cpp/`, future `backends/basalt/`, `backends/vllm/`). Never brand the core architecture as `llama-kv-bricks` in docs or APIs; reserve `llama-*` strictly for internal `llama.cpp` `src/` integration filenames where required by upstream build conventions.
 
 ## Blackforge Hardware & Repo Rules

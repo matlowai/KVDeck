@@ -175,14 +175,14 @@ CORE_DISCOVERY_AND_KVOS_SPECS: list[dict[str, Any]] = [
     {
         "name": "docs_kb.search",
         "group": "kvos",
-        "summary": "Search the KVLink Studio Companion Knowledge Base (0 B SSD wear).",
+        "summary": "Search the KVDeck Studio Companion Knowledge Base (0 B SSD wear).",
         "schema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]},
     },
 ]
 
 
 class StudioToolRegistry:
-    """Unified registry + Pi ExtensionManager + Progressive Skill/Tool Discovery for KVLink Studio."""
+    """Unified registry + Pi ExtensionManager + Progressive Skill/Tool Discovery for KVDeck Studio."""
 
     def __init__(
         self,

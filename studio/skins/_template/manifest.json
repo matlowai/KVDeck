@@ -3,7 +3,7 @@
   "name": "Custom Domain Skin Template",
   "version": "0.1.0",
   "isolation": "module",
-  "description": "Minimal starter scaffold for authoring new KVLink Studio skins with zero build tooling.",
+  "description": "Minimal starter scaffold for authoring new KVDeck Studio skins with zero build tooling.",
   "webmcp_namespace": "custom",
   "entity_kinds": ["file", "note", "episode"],
   "slots": {

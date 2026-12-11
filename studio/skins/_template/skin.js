@@ -1,5 +1,5 @@
 /**
- * Starter Template for a KVLink Studio Skin.
+ * Starter Template for a KVDeck Studio Skin.
  * Copy `studio/skins/_template/` to `studio/skins/<your_skin>/`, update `manifest.json`,
  * and validate with `python3 studio/validate_skin.py studio/skins/<your_skin>`.
  */
@@ -11,7 +11,7 @@ export async function mount(sdk, container, ctx) {
     <div class="tpl-root">
       <div class="tpl-panel ${activeTab === "main" ? "active" : ""}" data-tpl-panel="main">
         <h3>${ctx.manifest.name}</h3>
-        <p class="muted-label">Connected to KVLink Studio SDK. Mounted bricks update reactively below.</p>
+        <p class="muted-label">Connected to KVDeck Studio SDK. Mounted bricks update reactively below.</p>
         <div id="tpl-bricks" class="brick-list"></div>
       </div>
       <div class="tpl-panel ${activeTab === "inspector" ? "active" : ""}" data-tpl-panel="inspector">

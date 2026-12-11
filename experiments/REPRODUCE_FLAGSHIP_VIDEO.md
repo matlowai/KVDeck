@@ -1,11 +1,11 @@
-# Reproducing & Verifying the KVLink Flagship Launch Video
+# Reproducing & Verifying the KVDeck Flagship Launch Video
 
-Every chart, token count, latency bar, and pass rate in the **`2:14` KVLink Flagship Composable Memory video** (`docs/assets/kvlink_flagship_composable_memory_1080p.mp4`) comes straight from real hardware JSON receipts committed in `experiments/results/`.
+Every chart, token count, latency bar, and pass rate in the **`2:14` KVDeck Flagship Composable Memory video** (`docs/assets/kvlink_flagship_composable_memory_1080p.mp4`) comes straight from real hardware JSON receipts committed in `experiments/results/`.
 
 This guide is written so **either a human developer OR an AI coding agent** (Claude Code, Codex, Cursor, Antigravity, etc.) can:
 1. **Audit every number in the video** directly against the committed JSON receipts in seconds.
 2. **Re-run the experiments locally** on whatever hardware is available (from **0 GPU / Linux NVMe**, to a **free Colab T4 / 16 GB GPU**, up to a **local Helios SM120 / `llama.cpp` server**).
-3. **Explore live mid-context edits, RAM-warm eviction, and Arena replays interactively inside KVLink Studio.**
+3. **Explore live mid-context edits, RAM-warm eviction, and Arena replays interactively inside KVDeck Studio.**
 
 ---
 
@@ -14,8 +14,8 @@ This guide is written so **either a human developer OR an AI coding agent** (Cla
 ### Tier 0 — Zero GPU (10 Seconds): Benchmark Your Own SSD + Audit Receipts
 
 ```bash
-git clone https://github.com/matlowai/KVLink.git
-cd KVLink
+git clone https://github.com/matlowai/KVDeck.git
+cd KVDeck
 
 # 1. Verify the 24-file (~300k token) multi-agent pool manifest without needing a GPU server
 python3 experiments/python/bench_fleet_blast_radius.py --dry-run-manifest
@@ -28,19 +28,19 @@ python3 experiments/python/bench_kvb_ssd_single_nvme.py \
 # (Pass --allow-any-disk if testing SATA, RAID, or cloud block volumes.)
 ```
 
-> **Interactive Browser Replay (Zero Install):** Open `docs/demo/kv_os_arena_replay.html` (or [online on GitHub Pages](https://matlowai.github.io/KVLink/demo/kv_os_arena_replay.html)) to scrub turn-by-turn through the real 3-issue SymPy coding race (`114,951` vs. `21,440` active tokens, `3/3` real `pytest` PASS).
+> **Interactive Browser Replay (Zero Install):** Open `docs/demo/kv_os_arena_replay.html` (or [online on GitHub Pages](https://matlowai.github.io/KVDeck/demo/kv_os_arena_replay.html)) to scrub turn-by-turn through the real 3-issue SymPy coding race (`114,951` vs. `21,440` active tokens, `3/3` real `pytest` PASS).
 
 ---
 
 ### Tier 1 — Free Colab T4 (15 GB) or Any 16 GB Consumer GPU (~3–5 Minutes)
 
-#### Option 1A: Launch **KVLink Studio** Interactively (Pure PyTorch, Zero C++ Build)
+#### Option 1A: Launch **KVDeck Studio** Interactively (Pure PyTorch, Zero C++ Build)
 
 ```bash
 pip install -e .
 pip install torch transformers accelerate
 
-# Boots KVLink Studio on http://127.0.0.1:8765 using ungated Qwen2.5-3B-Instruct
+# Boots KVDeck Studio on http://127.0.0.1:8765 using ungated Qwen2.5-3B-Instruct
 # Switch between "Archmage Dark" and "Sage Light" themes in the top bar!
 python3 -m kvlink.studio.server \
   --adapter transformers \
@@ -53,7 +53,7 @@ Once Studio opens in your browser (`http://127.0.0.1:8765`), you can:
 - **Edit or swap a middle file in place** without re-prefilling downstream files.
 - **Evict (`Yoink`) a brick to Host RAM** and verify zero ghost leaks on follow-up questions, then reload it verbatim with zero re-prefill.
 
-#### Option 1B: Re-Run the Act 4 Prior-Art Head-to-Head (`CacheBlend-15%` / `EPIC k=32` / `Naive 0%` / `KVLink`)
+#### Option 1B: Re-Run the Act 4 Prior-Art Head-to-Head (`CacheBlend-15%` / `EPIC k=32` / `Naive 0%` / `KVDeck`)
 
 ```bash
 # Scaled for 15-16 GB VRAM (Free Colab T4 / RTX 4060 Ti / 4080) using ungated Qwen2.5-3B-Instruct:
@@ -65,7 +65,7 @@ python3 experiments/python/bench_prior_art_pure_rope.py \
 
 Or open any of the **6 Colab Notebooks** directly from `examples/` (4 run end-to-end on Free Colab T4; #5 and #6 include Free T4/CPU paths alongside Blackwell receipts):
 - [`examples/kvlink_midbus_yoink_playground.ipynb`](../examples/kvlink_midbus_yoink_playground.ipynb) — 6-cell Mid-Bus Edit / Swap / Evict / Reload playground
-- [`examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb`](../examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb) — Live KL divergence proof of why naive KV stitching breaks vs. KVLink
+- [`examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb`](../examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb) — Live KL divergence proof of why naive KV stitching breaks vs. KVDeck
 - [`examples/kvlink_olmicro_nope_zero_rotation.ipynb`](../examples/kvlink_olmicro_nope_zero_rotation.ipynb) — Zero-rotation `100%` NoPE + GDN (`5.0 GiB` VRAM)
 
 ---
@@ -96,13 +96,13 @@ python3 experiments/python/bench_prior_art_pure_rope.py \
 
 ---
 
-### Tier 3 — Local Helios SM120 (or KVLink Server with `--max-concurrency 8`): Exact Act 1–2 `26.0×` 8-Agent Blast Radius
+### Tier 3 — Local Helios SM120 (or KVDeck Server with `--max-concurrency 8`): Exact Act 1–2 `26.0×` 8-Agent Blast Radius
 
-Reproduces the exact **`0:07–0:52`** 8-agent concurrency & single-file edit blast-radius race (`317,632`-token pool across `24` real `KVLink` Python files, `8` concurrent agents mounting overlapping `8`-file subsets, hot edit to shared file `F_02`):
+Reproduces the exact **`0:07–0:52`** 8-agent concurrency & single-file edit blast-radius race (`317,632`-token pool across `24` real `KVDeck` Python files, `8` concurrent agents mounting overlapping `8`-file subsets, hot edit to shared file `F_02`):
 
 ```bash
 # 1. Start your Helios SM120 FP8 server with --max-concurrency 8 on :8010
-#    (or connect KVLink Studio to it via:
+#    (or connect KVDeck Studio to it via:
 #     python3 -m kvlink.studio.server --adapter helios --backend http://127.0.0.1:8010 --port 8765)
 
 # 2. Run all 3 arms back-to-back on the IDENTICAL running engine (stock_arrival, stock_steelman, kvlink):
@@ -119,8 +119,8 @@ python3 experiments/python/bench_fleet_blast_radius.py \
 - **Warm unchanged `C=8` concession:** Standard sorted prefix caching ties or wins (`205.8 ms` vs `198.7 ms` median TTFT; `6.04 s` vs `6.82 s` wave wall).
 - **Mid-pool single-file edit (`F_02`, `14,400` tok) at `C=8`:**
   - **Standard Prefix Cache (Measured Sorted Steelman):** `426,529` hardware prefill tokens recomputed across the 4 affected lanes (`A0–A3`, TTFT `21.4–23.5 s`; `A4–A7` unaffected get `0.4 s` warm cache hits; wave wall `27.6 s`, `8/8 PASS`).
-  - **Best-Case Sorted Block-Prefix Lower Bound (computed):** `348,032` tokens (`21.2×` more than KVLink).
-  - **KVLink (`F_02` patch + 8 query tails):** `14,401` (`0.55 s`) + `2,031` = **`16,432` hardware prefill tokens (`26.0×` less recompute)** · all 8 agents TTFT `0.08–0.83 s` · wave+patch `10.3 s` (all 8 finish `>11 s` before `A0–A3` even emit their first token) · `8/8 PASS` · `0/8` old-value leaks · `4/4` unaffected agents (`A4–A7`) bit-identical SHA-256 at `T=0.0` (`b=1`).
+  - **Best-Case Sorted Block-Prefix Lower Bound (computed):** `348,032` tokens (`21.2×` more than KVDeck).
+  - **KVDeck (`F_02` patch + 8 query tails):** `14,401` (`0.55 s`) + `2,031` = **`16,432` hardware prefill tokens (`26.0×` less recompute)** · all 8 agents TTFT `0.08–0.83 s` · wave+patch `10.3 s` (all 8 finish `>11 s` before `A0–A3` even emit their first token) · `8/8 PASS` · `0/8` old-value leaks · `4/4` unaffected agents (`A4–A7`) bit-identical SHA-256 at `T=0.0` (`b=1`).
 
 ---
 

@@ -123,7 +123,7 @@ class TestMidBusYoinkNotebook(unittest.TestCase):
             self.assertNotIn("/mnt/", raw, f"Host /mnt/ path leaked in {nb_file.name}")
             self.assertNotIn("/home/", raw, f"Host /home/ path leaked in {nb_file.name}")
             self.assertIn(
-                f"https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/{nb_file.name}",
+                f"https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/{nb_file.name}",
                 raw,
                 f"Missing clickable Colab badge in {nb_file.name}",
             )

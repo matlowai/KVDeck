@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KVLink Studio — Virtual-Memory AI Workspace</title>
+  <title>KVDeck Studio — Virtual-Memory AI Workspace</title>
   <script>
     (function () {
       var valid = { "sage-light": 1, "evergreen-dark": 1, "midnight": 1, "archmage-dark": 1, "manila": 1, "hc-dark": 1, "hc-light": 1 };
@@ -47,7 +47,7 @@
         <div class="brand">
           <span class="brand-dot" aria-hidden="true"></span>
           <img class="brand-archmage-crest" src="/assets/archmage_penguin_64.png" alt="Archmage Penguin" />
-          <h1 class="brand-title">KVLink Studio</h1>
+          <h1 class="brand-title">KVDeck Studio</h1>
         </div>
         <span id="workspace-pill" class="pill pill-muted">workspace</span>
         <label class="selector-group selector-compact-group" title="Active Context Lens">
@@ -84,8 +84,8 @@
               data-target="studio.perf_meter"
               aria-expanded="false"
               aria-controls="perf-popover"
-              aria-label="Live KVLink, Indexing, and Decode telemetry"
-              title="Live KVLink, Indexing &amp; Decode telemetry — click for task history &amp; charts"
+              aria-label="Live KVDeck, Indexing, and Decode telemetry"
+              title="Live KVDeck, Indexing &amp; Decode telemetry — click for task history &amp; charts"
             >
               <span id="perf-pill-spark" class="perf-pill-spark" aria-hidden="true"></span>
               <span id="perf-pill-kv" class="perf-metric perf-metric-kv">⚡ —</span>
@@ -225,7 +225,7 @@
                 <button id="btn-pin-kb-brick" type="button" class="btn btn-xs btn-accent" data-target="studio.kb.pin_brick">Pin KB Brick</button>
               </div>
               <div id="kb-pin-status" class="a11y-hint">Companion KB (`canon:docs_md:v1`, 0 B SSD wear)</div>
-              <form id="kb-search-form" class="kb-search-form" tool-name="kvlink_kb_search" tool-description="Search KVLink Studio Companion Knowledge Base">
+              <form id="kb-search-form" class="kb-search-form" tool-name="kvlink_kb_search" tool-description="Search KVDeck Studio Companion Knowledge Base">
                 <input id="kb-search-input" name="query" type="search" class="input-compact" aria-label="Search Companion Knowledge Base" placeholder="Search KB (webmcp, Alt+D, 64k)…" />
                 <button id="btn-kb-search" type="submit" class="btn btn-xs">Search</button>
               </form>
@@ -316,7 +316,7 @@
         <!-- Chat Messages -->
         <div id="chat-messages" class="chat-messages" tabindex="0" role="region" aria-label="Conversation transcript">
           <div class="welcome-card">
-            <h2>KVLink Studio</h2>
+            <h2>KVDeck Studio</h2>
             <p>Decoupled conversation threads, editable GPU KV bricks (<code>T0–T4</code>), kernel-enforced guardrails, and reactive WebMCP skins.</p>
             <div class="hint-chips">
               <span class="chip"><code>@path/to/file.py</code> mount brick</span>
@@ -719,7 +719,7 @@
               <label for="wizard-adapter-select">Backend Adapter</label>
               <select id="wizard-adapter-select" class="select-compact">
                 <option value="helios">Helios / Flare SM120 (Native KVBricks)</option>
-                <option value="llama_cpp">KVLink llama.cpp (Modular KV Server)</option>
+                <option value="llama_cpp">KVDeck llama.cpp (Modular KV Server)</option>
                 <option value="openai">OpenAI-Compatible (Ollama / LM Studio / llama-server)</option>
               </select>
             </div>
@@ -766,7 +766,7 @@
     <div class="tut-modal-panel">
       <div class="tut-modal-hdr">
         <div>
-          <h2 id="tutorial-hub-title" class="tut-modal-title">🎓 Interactive KVLink Studio Tutorials</h2>
+          <h2 id="tutorial-hub-title" class="tut-modal-title">🎓 Interactive KVDeck Studio Tutorials</h2>
           <p id="tutorial-hub-subtitle" class="tut-modal-sub">Hands-on interactive walkthroughs. Your active session is auto-saved before starting.</p>
         </div>
         <button id="btn-close-tutorial-hub" type="button" class="btn btn-xs" aria-label="Close tutorials picker">✕</button>

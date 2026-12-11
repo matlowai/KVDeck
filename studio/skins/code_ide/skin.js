@@ -1,5 +1,5 @@
 /**
- * KVLink Studio Default Skin: `code_ide`
+ * KVDeck Studio Default Skin: `code_ide`
  *
  * Features:
  *  - Code / Markdown Editor with line numbers, live KV sync gutter (T2 emerald / T1 sky / T0 purple / T4 violet)
@@ -410,7 +410,7 @@ export async function mount(sdk, container, ctx) {
               Automatic active KV spill to SSD stays <strong>OFF</strong> to protect endurance. Manually pin static libraries, reference docs, or world bibles here for write-once <code>.kvb3</code> indexing — unlimited reads at <code>15.8–22.75 GB/s</code> cost <strong>0 B</strong> of SSD write wear.
             </div>
             <div class="pinned-lib-form">
-              <input id="pinned-lib-name" class="input-compact" placeholder="Pack name (e.g. KVLink Core Docs)" />
+              <input id="pinned-lib-name" class="input-compact" placeholder="Pack name (e.g. KVDeck Core Docs)" />
               <input id="pinned-lib-paths" class="input-compact" placeholder="Static paths (comma-separated, e.g. docs/ARCHITECTURE.md, kvlink/kvb_format.py)" />
               <select id="pinned-lib-primer" class="select-compact" title="Canonical Domain Primer (v1.1 golden-hash locked, >=512t Law #1)">
                 <option value="auto">Primer: Auto</option>
@@ -528,7 +528,7 @@ export async function mount(sdk, container, ctx) {
         <div id="ide-arena-host" class="arena-host"></div>
       </div>
 
-      <!-- Tab 7: Side-by-Side Real Coding A/B Workbench (KVLink-OS vs Pi / Classic KV Chain) -->
+      <!-- Tab 7: Side-by-Side Real Coding A/B Workbench (KVDeck-OS vs Pi / Classic KV Chain) -->
       <div class="ide-panel ${activeTab === "coding_ab" ? "active" : ""}" data-ide-panel="coding_ab">
         <div id="ide-coding-ab-host" class="arena-host"></div>
       </div>
@@ -726,7 +726,7 @@ export async function mount(sdk, container, ctx) {
     }
     if (!currentFile) {
       titleEl.textContent = "Live Preview — open an .html or .md file";
-      previewFrame.srcdoc = renderMarkdownToHtml("# KVLink Studio Live Preview\nOpen any `.html` or `.md` file in the editor, or click **HTML Demo** to render live interactive UI right beside the chat.", theme);
+      previewFrame.srcdoc = renderMarkdownToHtml("# KVDeck Studio Live Preview\nOpen any `.html` or `.md` file in the editor, or click **HTML Demo** to render live interactive UI right beside the chat.", theme);
       return;
     }
     const ext = (currentFile.path.split(".").pop() || "").toLowerCase();
@@ -1593,7 +1593,7 @@ export async function mount(sdk, container, ctx) {
             </div>
             <div class="swarm-chips">${chipsHtml}</div>
             <div class="swarm-metrics-strip">
-              <span title="KVLink compose latency">⚡ ${Number(lane.compose_ms || 0).toFixed(2)}ms</span>
+              <span title="KVDeck compose latency">⚡ ${Number(lane.compose_ms || 0).toFixed(2)}ms</span>
               <span title="Time to first token">TTFT ${Number(lane.ttft_ms || 0).toFixed(1)}ms</span>
               <span title="Decode throughput">${Number(lane.decode_tps || 0).toFixed(1)} tok/s</span>
               <span title="Completion tokens / floor">${Number(lane.completion_tokens || 0).toLocaleString()}t</span>
@@ -1797,7 +1797,7 @@ export async function mount(sdk, container, ctx) {
     const pal = PREVIEW_THEME_PALETTES[getCurrentStudioTheme()] || PREVIEW_THEME_PALETTES["sage-light"];
     const btnInk = getCurrentStudioTheme() === "sage-light" || getCurrentStudioTheme() === "manila" ? "#ffffff" : "#061826";
     customPreviewHtml = `<div style="font-family:sans-serif;padding:24px;background:${pal.bg};color:${pal.text};min-height:100vh;">
-      <h2 style="color:${pal.accent};margin-top:0;">KVLink Studio Live Sandboxed Preview</h2>
+      <h2 style="color:${pal.accent};margin-top:0;">KVDeck Studio Live Sandboxed Preview</h2>
       <p>HTML, CSS, and interactive JS run inside a CSP-sandboxed iframe with zero access to <code style="background:${pal.inlineCodeBg};padding:2px 5px;border-radius:4px;">X-Studio-Human-Token</code> or remote beacons.</p>
       <button id="demo-btn" style="padding:8px 14px;border-radius:6px;border:none;background:${pal.accent};color:${btnInk};font-weight:600;cursor:pointer;">Test Interactive Counter: 0</button>
       <script>let c=0;document.getElementById('demo-btn').onclick=function(){this.textContent='Test Interactive Counter: '+(++c);};<\/script>
@@ -1935,7 +1935,7 @@ export async function mount(sdk, container, ctx) {
               </div>
             </div>
             <div class="wf-compare-row">
-              <div class="wf-compare-lbl"><span>KVLink Open Daemon</span><span class="wf-compare-val wf-highlight">${escHtml(fmtMsLocal(wf.ttft_ms))} TTFT · ${escHtml(act.ttft_speedup)}×</span></div>
+              <div class="wf-compare-lbl"><span>KVDeck Open Daemon</span><span class="wf-compare-val wf-highlight">${escHtml(fmtMsLocal(wf.ttft_ms))} TTFT · ${escHtml(act.ttft_speedup)}×</span></div>
               <div class="wf-bar-track">
                 <div class="wf-seg wf-seg-upload" style="width:${kLink.toFixed(2)}%" title="Link + RoPE: ${escHtml(fmtMsLocal(wf.compose_ms))}"></div>
                 <div class="wf-seg wf-seg-tail" style="width:${kTail.toFixed(2)}%" title="Query Tail: ${escHtml(fmtMsLocal(wf.query_tail_ms))}"></div>
@@ -2264,7 +2264,7 @@ export async function mount(sdk, container, ctx) {
     const chosen = t1Files.length ? t1Files : (currentFile?.path ? [currentFile.path] : ["docs/ARCHITECTURE.md", "kvlink/kvb_format.py"]);
     if (pathsEl) pathsEl.value = chosen.join(", ");
     if (nameEl && !nameEl.value.trim()) {
-      nameEl.value = t1Files.length ? `Mounted T1 Reference (${t1Files.length}f)` : (currentFile?.path ? `Ref: ${currentFile.path.split("/").pop()}` : "KVLink Core Reference");
+      nameEl.value = t1Files.length ? `Mounted T1 Reference (${t1Files.length}f)` : (currentFile?.path ? `Ref: ${currentFile.path.split("/").pop()}` : "KVDeck Core Reference");
     }
   });
 

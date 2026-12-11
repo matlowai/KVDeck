@@ -1,18 +1,18 @@
-# KVLink Architecture
+# KVDeck Architecture
 
 ## Terminology
 
 | Term | Meaning |
 | :--- | :--- |
-| **KVLink** | The linker & resident memory engine that manages KV address spaces, checkpoints, RoPE relocation, and backend memory hooks. |
+| **KVDeck** | The linker & resident memory engine that manages KV address spaces, checkpoints, RoPE relocation, and backend memory hooks. |
 | **KVBrick (`.kvb`)** | A compiled, warm-canonical KV object file (`Q8_0` QSA K/V + Lightning Indexer keys; `14.10 KB/tok` on `Qwen4-35B-A3B`). |
 | **Resident Primer** | A neutral `512–6.8k`-token prefix kept parked once in VRAM so independent KVBricks are born on the model's steady-state warm manifold before the primer is sliced away. |
-| **Resident Patch** | KVLink's in-place update mode for active repositories: keeps the unified workspace in VRAM, checkpoints recurrent boundary states (`S[k]`), and overwrites only edited spans inside `+256` contiguous `\n` slack slots. |
-| **Modular Link** | KVLink's dynamic composition mode: loads pre-compiled `.kvb` KVBricks from RAM/NVMe, applies RoPE position relocation to the rotated subspace, and serves queries in `~40–75 ms`. |
+| **Resident Patch** | KVDeck's in-place update mode for active repositories: keeps the unified workspace in VRAM, checkpoints recurrent boundary states (`S[k]`), and overwrites only edited spans inside `+256` contiguous `\n` slack slots. |
+| **Modular Link** | KVDeck's dynamic composition mode: loads pre-compiled `.kvb` KVBricks from RAM/NVMe, applies RoPE position relocation to the rotated subspace, and serves queries in `~40–75 ms`. |
 
 ---
 
-## Mode 1: KVLink Resident Patch (Live Codebases & Workspaces)
+## Mode 1: KVDeck Resident Patch (Live Codebases & Workspaces)
 
 ```text
 VRAM Resident Address Space (seq 0, Q8_0 KV, 14.10 KB/tok)
@@ -29,7 +29,7 @@ VRAM Resident Address Space (seq 0, Q8_0 KV, 14.10 KB/tok)
 
 ---
 
-## Mode 2: KVLink Modular Link (Warm-Canonical Independent KVBricks)
+## Mode 2: KVDeck Modular Link (Warm-Canonical Independent KVBricks)
 
 ```text
 Build Time (once per doc, O(brick) @ ~11,017 tok/s):
@@ -46,7 +46,7 @@ Link Time (per query, ~41–72 ms):
 
 ## Backend Adapter Contract
 
-KVLink separates the memory-linking semantics from any individual inference runtime. A KVLink backend adapter exposes:
+KVDeck separates the memory-linking semantics from any individual inference runtime. A KVDeck backend adapter exposes:
 
 1. **Span Extract / Inject:** Read/write `Q8_0` KV + indexer tensors for a contiguous `[pos_start, pos_end)` span on a sequence.
 2. **RoPE Relocation:** Shift rotated key dimensions from `[src_pos]` to `[dst_pos]` on GPU without touching NoPE or V tensors.

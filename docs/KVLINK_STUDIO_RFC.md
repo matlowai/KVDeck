@@ -1,8 +1,8 @@
-# RFC: KVLink Studio — Virtual-Memory AI Workspace Platform
+# RFC: KVDeck Studio — Virtual-Memory AI Workspace Platform
 
 - **Status:** Draft v0.3 (Memory Hierarchy, Context Query Engine & Helios M2 Contract — incorporates Mythos 5.2 Live Helios & Security Audit + GPU 0/1 Tri-Lane Contract)
 - **Author:** Dylan Matlow
-- **Repository:** [`matlowai/KVLink`](https://github.com/matlowai/KVLink)
+- **Repository:** [`matlowai/KVLink`](https://github.com/matlowai/KVDeck)
 - **Target Packages:** `kvlink/studio/` (headless kernel), `studio/` (workbench shell + pluggable skins)
 - **Related Docs:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/CROSS_BACKEND_CONTRACT.md`](CROSS_BACKEND_CONTRACT.md), [`docs/RFC_SPLIT_PLANE_ENGINE.md`](RFC_SPLIT_PLANE_ENGINE.md)
 
@@ -16,7 +16,7 @@ Modern AI IDEs and chat workspaces (Cursor, Antigravity, Claude Code, Windsurf) 
 2. **Domain lock-in:** Coding IDEs hardcode file trees and diffs; writing tools hardcode binders and corkboards; neither exposes a shared, programmable virtual-memory layer.
 3. **Uncontrolled agent agency:** Giving an agent UI control or broad file access without kernel-enforced capability boundaries relies on brittle prompt prohibitions that fail under prompt injection or untrusted repos.
 
-**KVLink Studio** turns KVLink's virtual-memory runtime (`T0–T4` brick roles, millisecond RoPE mounting/eviction, in-place hot-dock patching, and the 9 Empirical Engine Laws) into a **headless workspace OS with pluggable UI skins, WebMCP reactive UI piloting, and a kernel reference monitor enforcing hard guardrails**.
+**KVDeck Studio** turns KVDeck's virtual-memory runtime (`T0–T4` brick roles, millisecond RoPE mounting/eviction, in-place hot-dock patching, and the 9 Empirical Engine Laws) into a **headless workspace OS with pluggable UI skins, WebMCP reactive UI piloting, and a kernel reference monitor enforcing hard guardrails**.
 
 ### Non-Negotiable Principles
 
@@ -31,13 +31,13 @@ Modern AI IDEs and chat workspaces (Cursor, Antigravity, Claude Code, Windsurf) 
 
 ## 2. Threat Model & Principal Model
 
-KVLink Studio explicitly models **six distinct principals**:
+KVDeck Studio explicitly models **six distinct principals**:
 
 | Principal | Trust Level | Capabilities & Boundary |
 | :--- | :---: | :--- |
 | **Human Operator** | Trusted | Authenticates via localhost bootstrap cookie (`HttpOnly`, `SameSite=Strict`) + explicit trusted click (`event.isTrusted`) for `confirm`-tier approvals. Sole principal allowed to modify the user-level guardrail floor (`~/.config/kvlink/studio_floor.json`). |
 | **LLM Agent** | Untrusted (subject to prompt injection) | Can only invoke tools allowed by the Reference Monitor (`deny` invisible, `confirm` human-gated). Cannot inspect audit logs, relax guardrails, or read denied paths. |
-| **Built-In Skin (`module`)** | Trusted (hash-pinned from install dir) | Loaded exclusively from KVLink's install directory (`studio/skins/`). Shares shell realm for fast keyboard/editor ergonomics; still subject to kernel ACLs. |
+| **Built-In Skin (`module`)** | Trusted (hash-pinned from install dir) | Loaded exclusively from KVDeck's install directory (`studio/skins/`). Shares shell realm for fast keyboard/editor ergonomics; still subject to kernel ACLs. |
 | **Workspace / Agent-Generated Skin (`iframe`)** | Untrusted | Served under `<iframe sandbox="allow-scripts">` + `Content-Security-Policy: sandbox allow-scripts; connect-src 'none'` on a distinct origin/opaque sandbox. Communicates only via capability-scoped `MessageChannel` JSON-RPC; cannot access session cookies, approval chrome, or loopback ports directly. |
 | **Cloned Workspace Repo (`.kvstudio/`)** | Untrusted by default | Repo-local `.kvstudio/guardrails.json` can **only tighten** the user-level floor (`rw → ro → deny`; `auto → confirm → deny`), never loosen it. Contains zero executable `eval` strings. |
 | **Other Browser Tabs / Remote Web Origins** | Hostile | Blocked by strict `Host` header allowlist (`127.0.0.1:<port>` / `localhost:<port>`), `Origin` allowlist (explicitly rejecting `Origin: null`), mandatory `Content-Type: application/json` on JSON mutations, and `SameSite=Strict` cookies. |

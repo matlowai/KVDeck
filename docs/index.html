@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KVLink: Composable Virtual Memory for LLM Context</title>
-  <meta name="description" content="KVLink makes LLM KV caches composable instead of append-only: independently reusable, editable, shareable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), enable non-destructive context compaction with 0 ghosts, and share across conversations and subagents." />
+  <title>KVDeck: Composable Virtual Memory for LLM Context</title>
+  <meta name="description" content="KVDeck makes LLM KV caches composable instead of append-only: independently reusable, editable, shareable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), enable non-destructive context compaction with 0 ghosts, and share across conversations and subagents." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
@@ -1544,7 +1544,7 @@
     <div class="topbar-inner">
       <a class="brand" href="#">
         <span class="brand-mark">KV</span>
-        <span>KVLink Research</span>
+        <span>KVDeck Research</span>
       </a>
       <div class="topbar-right">
         <div class="nav-links">
@@ -1559,7 +1559,7 @@
           <a href="#citation">Cite</a>
         </div>
         <div class="topbar-actions">
-          <a class="nav-cta" href="https://github.com/matlowai/KVLink">GitHub</a>
+          <a class="nav-cta" href="https://github.com/matlowai/KVDeck">GitHub</a>
           <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to dark mode" title="Toggle light/dark theme">
             <span class="theme-icon" aria-hidden="true">&#9790;</span>
             <span class="theme-label">Dark</span>
@@ -1577,7 +1577,7 @@
         Every time an LLM generates a token, it attends over a cached working memory of your conversation and files
         (the <strong>KV cache</strong>). Standard prefix caches are strictly <strong>append-only</strong>: editing or
         removing earlier context invalidates everything after it, forcing the GPU to slowly re-ingest the entire suffix
-        &mdash; or forcing lossy <code>/compact</code> summaries that discard exact detail. <strong>KVLink makes cached
+        &mdash; or forcing lossy <code>/compact</code> summaries that discard exact detail. <strong>KVDeck makes cached
         context composable instead of append-only</strong>: independently reusable memory blocks (<code>.kvb</code> /
         <code>KVB2-FP8</code>) you can patch in place, evict <strong>non-destructively</strong> to RAM or NVMe (and
         reload verbatim with zero prefill), or assemble across concurrent agents in any order.
@@ -1587,6 +1587,7 @@
         <span><strong>Release:</strong> v0.5.1</span>
         <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (<code>0.947 ms</code> CUDA K-shift) &middot; Pure PyTorch / HF <code>transformers</code> (<code>kvlink/arch/</code>) &middot; Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>)</span>
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
+        <span><strong>Lineage:</strong> Published Dec 5, 2026 as <code>matlowai/KVLink</code> (Repo ID <code>1485377239</code>; renamed in place to <code>KVDeck</code> to avoid collision with Yang et al., NeurIPS 2025 <code>arXiv:2502.16002</code>)</span>
       </div>
       <div class="hero-actions">
         <a class="primary-link" href="#hero-race-video">&#9654; Watch Launch Videos &darr;</a>
@@ -1594,21 +1595,21 @@
         <a href="#multi-model-notebooks">&#128640; 9 Free Colab Notebooks &rarr;</a>
         <a href="demo/kv_os_agentic_arena_replay.html">&#9889; Interactive Flight Recorder &rarr;</a>
         <a href="#live-proof">30-Second Live Proof &rarr;</a>
-        <a href="https://github.com/matlowai/KVLink">GitHub &rarr;</a>
+        <a href="https://github.com/matlowai/KVDeck">GitHub &rarr;</a>
         <a href="https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b">Hugging Face &rarr;</a>
       </div>
     </div>
 
     <div class="wide">
-      <section class="hero-video-showcase" id="hero-race-video" aria-label="KVLink launch videos, live Blackwell demos, and interactive flight recorders">
+      <section class="hero-video-showcase" id="hero-race-video" aria-label="KVDeck launch videos, live Blackwell demos, and interactive flight recorders">
         <div class="hero-video-head">
           <div>
-            <div class="hero-video-eyebrow">KVLink Launch Showcase &middot; Live RTX PRO 6000 Blackwell Receipts &middot; Reproducible Scripts &amp; Notebooks</div>
+            <div class="hero-video-eyebrow">KVDeck Launch Showcase &middot; Live RTX PRO 6000 Blackwell Receipts &middot; Reproducible Scripts &amp; Notebooks</div>
             <h2 class="hero-video-title">Treat GPU KV Memory Like RAM &mdash; <code>26.0&times;</code> Less Multi-Agent Recompute &amp; <code>48 ms</code> Composable Linking</h2>
           </div>
           <span class="hero-video-badge">&#9889; 26.0&times; Less Recompute &middot; 23/24 Pure-RoPE &middot; 64k Floor</span>
         </div>
-        <div class="tab-bar" role="tablist" aria-label="KVLink launch videos and real Studio recordings">
+        <div class="tab-bar" role="tablist" aria-label="KVDeck launch videos and real Studio recordings">
           <button class="tab-btn active" id="tab-hero-launch" role="tab" aria-selected="true" aria-controls="panel-hero-launch" tabindex="0" data-tab="hero-launch">1. Flagship Overview (2:14)</button>
           <button class="tab-btn" id="tab-hero-tetris" role="tab" aria-selected="false" aria-controls="panel-hero-tetris" tabindex="-1" data-tab="hero-tetris">2. Tetris &harr; Snake Swap (0:59)</button>
           <button class="tab-btn" id="tab-hero-sigkv" role="tab" aria-selected="false" aria-controls="panel-hero-sigkv" tabindex="-1" data-tab="hero-sigkv">3. SIGKV Mid-Decode Hot-Swap (1:48)</button>
@@ -1619,7 +1620,7 @@
 
         <div class="tab-panel active" id="panel-hero-launch" role="tabpanel" aria-labelledby="tab-hero-launch">
           <div class="hero-video-stage">
-            <video controls playsinline preload="metadata" poster="assets/kvlink_flagship_composable_memory_poster.jpg" aria-label="KVLink 1080p Flagship Composable Memory Overview: 8-agent 317.6k-token blast radius (26x less recompute), 3-issue SymPy paging race, pure-RoPE CacheBlend and EPIC comparison, single-NVMe vs RAID 0 storage pipe, and coding parity">
+            <video controls playsinline preload="metadata" poster="assets/kvlink_flagship_composable_memory_poster.jpg" aria-label="KVDeck 1080p Flagship Composable Memory Overview: 8-agent 317.6k-token blast radius (26x less recompute), 3-issue SymPy paging race, pure-RoPE CacheBlend and EPIC comparison, single-NVMe vs RAID 0 storage pipe, and coding parity">
               <source src="assets/kvlink_flagship_composable_memory_1080p.mp4" type="video/mp4" />
               <track kind="captions" srclang="en" label="English" src="assets/kvlink_flagship_composable_memory_1080p.en.vtt" />
               Your browser does not support HTML5 video. Download <a href="assets/kvlink_flagship_composable_memory_1080p.mp4">kvlink_flagship_composable_memory_1080p.mp4</a> directly.
@@ -1634,13 +1635,13 @@
               <span class="hero-kpi-chip">64k Coding Output Floor &middot; Full JSON Receipts</span>
             </div>
             <div class="hero-video-cta-wrap">
-              <a class="hero-replay-cta" href="https://github.com/matlowai/KVLink/blob/main/experiments/REPRODUCE_FLAGSHIP_VIDEO.md" target="_blank" rel="noopener">&#128295; Reproduce Every Number in This Video (Humans &amp; Agents) &rarr;</a>
-              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Try It in Free Colab (Mid-Bus Yoink) &rarr;</a>
+              <a class="hero-replay-cta" href="https://github.com/matlowai/KVDeck/blob/main/experiments/REPRODUCE_FLAGSHIP_VIDEO.md" target="_blank" rel="noopener">&#128295; Reproduce Every Number in This Video (Humans &amp; Agents) &rarr;</a>
+              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Try It in Free Colab (Mid-Bus Yoink) &rarr;</a>
               <a class="hero-replay-cta" href="demo/kv_os_arena_replay.html">&#9889; Scrub Interactive 3-Issue SymPy Replay &rarr;</a>
               <a class="hero-replay-cta" href="papers/kvlink_technical_report_preview.pdf" target="_blank" rel="noopener">&#128196; Technical Report Preview PDF &rarr;</a>
             </div>
             <p class="hero-replay-note">
-              Narrated 2:14 flagship demo driven strictly from committed JSON receipts: <strong>(1)</strong> 8 concurrent agents mounting overlapping 8-file subsets across a <code>317.6k</code>-token, <code>24</code>-file Python pool on Helios FP8 (<code>WARMIND-Qwen4-35B-A3B</code>) — editing 1 shared file recomputes <code>16,432</code> vs. <code>426,529</code> tokens (<code>26.0&times;</code> less; <code>21.2&times;</code> less than a best-case sorted prefix bound; honest warm-unchanged concession shown); <strong>(2)</strong> 3-issue SymPy virtual-memory paging race (<code>114,951 &rarr; 21,440</code> active tokens, <code>&minus;81%</code>, <code>3/3</code> real <code>pytest</code> PASS); <strong>(3)</strong> pure-RoPE head-to-head on <code>Qwen2.5-14B-Instruct</code> (<code>8k&rarr;30k</code>, <code>n=24/scale</code> = <code>72</code> synthetic canary probes/arm: KVLink <code>69/72</code> at <code>48 ms</code> vs. EPIC-style <code>58/72</code>, CacheBlend-style 15% <code>55/72</code> at <code>3.04 s</code>, Naive <code>55/72</code>); <strong>(4)</strong> cold <code>2 GiB</code> <code>KVB3 O_DIRECT</code> load on <code>1&times;</code> Gen5 NVMe (<code>0.25 s</code>) vs. <code>2&times;</code> RAID 0 (<code>0.14 s</code>) vs. naive <code>ifstream</code> (<code>1.36 s</code>); and <strong>(5)</strong> paired same-run coding parity at a <code>64k</code> budget across Qwen4 and Inkling 2 plus Gemma 4 &amp; Olmicro controls. Want to re-run it on your own SSD, free Colab T4, or local GPU? Follow <a href="https://github.com/matlowai/KVLink/blob/main/experiments/REPRODUCE_FLAGSHIP_VIDEO.md"><code>experiments/REPRODUCE_FLAGSHIP_VIDEO.md</code></a>. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Bookend cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
+              Narrated 2:14 flagship demo driven strictly from committed JSON receipts: <strong>(1)</strong> 8 concurrent agents mounting overlapping 8-file subsets across a <code>317.6k</code>-token, <code>24</code>-file Python pool on Helios FP8 (<code>WARMIND-Qwen4-35B-A3B</code>) — editing 1 shared file recomputes <code>16,432</code> vs. <code>426,529</code> tokens (<code>26.0&times;</code> less; <code>21.2&times;</code> less than a best-case sorted prefix bound; honest warm-unchanged concession shown); <strong>(2)</strong> 3-issue SymPy virtual-memory paging race (<code>114,951 &rarr; 21,440</code> active tokens, <code>&minus;81%</code>, <code>3/3</code> real <code>pytest</code> PASS); <strong>(3)</strong> pure-RoPE head-to-head on <code>Qwen2.5-14B-Instruct</code> (<code>8k&rarr;30k</code>, <code>n=24/scale</code> = <code>72</code> synthetic canary probes/arm: KVDeck <code>69/72</code> at <code>48 ms</code> vs. EPIC-style <code>58/72</code>, CacheBlend-style 15% <code>55/72</code> at <code>3.04 s</code>, Naive <code>55/72</code>); <strong>(4)</strong> cold <code>2 GiB</code> <code>KVB3 O_DIRECT</code> load on <code>1&times;</code> Gen5 NVMe (<code>0.25 s</code>) vs. <code>2&times;</code> RAID 0 (<code>0.14 s</code>) vs. naive <code>ifstream</code> (<code>1.36 s</code>); and <strong>(5)</strong> paired same-run coding parity at a <code>64k</code> budget across Qwen4 and Inkling 2 plus Gemma 4 &amp; Olmicro controls. Want to re-run it on your own SSD, free Colab T4, or local GPU? Follow <a href="https://github.com/matlowai/KVDeck/blob/main/experiments/REPRODUCE_FLAGSHIP_VIDEO.md"><code>experiments/REPRODUCE_FLAGSHIP_VIDEO.md</code></a>. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Bookend cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
             </p>
             <details class="video-transcript">
               <summary>Transcript &amp; Timed Captions — Flagship Overview (2:14, English WebVTT available in player)</summary>
@@ -1650,15 +1651,15 @@
                   <li><span class="cue-ts">[0:07&ndash;0:16]</span> Here is a real 317,000 token codebase across 24 Python files. Compile each file once in 12.6 seconds.</li>
                   <li><span class="cue-ts">[0:16&ndash;0:24]</span> Now eight agents mount different eight file subsets. Even alphabetically sorted prefix caching gets 0.05% reuse.</li>
                   <li><span class="cue-ts">[0:24&ndash;0:33]</span> Edit one shared file in the middle. On the same engine, standard prefix caching recomputes 426,000 tokens across the affected lanes.</li>
-                  <li><span class="cue-ts">[0:34&ndash;0:42]</span> KVLink recompiles that one file once in half a second. All eight agents finish completely before the four affected baseline lanes even start answering.</li>
+                  <li><span class="cue-ts">[0:34&ndash;0:42]</span> KVDeck recompiles that one file once in half a second. All eight agents finish completely before the four affected baseline lanes even start answering.</li>
                   <li><span class="cue-ts">[0:43&ndash;0:53]</span> That is 26x less recompute, and 21x less than a best case sorted prefix bound. On warm unchanged prefixes, standard caching ties.</li>
-                  <li><span class="cue-ts">[0:54&ndash;1:03]</span> In a real three issue SymPy coding race, KVLink parks finished modules in host RAM instead of lossy summaries, cutting active attention by 81%.</li>
+                  <li><span class="cue-ts">[0:54&ndash;1:03]</span> In a real three issue SymPy coding race, KVDeck parks finished modules in host RAM instead of lossy summaries, cutting active attention by 81%.</li>
                   <li><span class="cue-ts">[1:04&ndash;1:13]</span> This takes real kernel fixes: seam valid token padding, a warm anchor, and a compact symbol index so blocks compose cleanly across architectures.</li>
-                  <li><span class="cue-ts">[1:14&ndash;1:25]</span> We ran Qwen 2.5 here so CacheBlend-style recompute and EPIC can run on a pure attention model. Even on their home turf, only KVLink stays fast and accurate.</li>
-                  <li><span class="cue-ts">[1:26&ndash;1:38]</span> As context grows, partial recompute climbs linearly while KVLink stays flat. And unlike those methods, KVLink runs on modern hybrid models like Qwen 4, which powered the eight agent race you just saw.</li>
+                  <li><span class="cue-ts">[1:14&ndash;1:25]</span> We ran Qwen 2.5 here so CacheBlend-style recompute and EPIC can run on a pure attention model. Even on their home turf, only KVDeck stays fast and accurate.</li>
+                  <li><span class="cue-ts">[1:26&ndash;1:38]</span> As context grows, partial recompute climbs linearly while KVDeck stays flat. And unlike those methods, KVDeck runs on modern hybrid models like Qwen 4, which powered the eight agent race you just saw.</li>
                   <li><span class="cue-ts">[1:39&ndash;1:50]</span> Compiled blocks are plain files, so cold reloads run as fast as your SSD can read: 0.25 seconds on one Gen 5 drive, or 0.14 on RAID 0.</li>
-                  <li><span class="cue-ts">[1:51&ndash;2:01]</span> At a 64,000 token output budget, KVLink ties full prefill on SWE-bench and RepoQA across Qwen 4 and Inkling 2, plus Gemma 4 and Olmicro controls.</li>
-                  <li><span class="cue-ts">[2:02&ndash;2:09]</span> KVLink Studio, six free Colab notebooks, and the preview technical paper are open source. Go treat GPU memory like RAM.</li>
+                  <li><span class="cue-ts">[1:51&ndash;2:01]</span> At a 64,000 token output budget, KVDeck ties full prefill on SWE-bench and RepoQA across Qwen 4 and Inkling 2, plus Gemma 4 and Olmicro controls.</li>
+                  <li><span class="cue-ts">[2:02&ndash;2:09]</span> KVDeck Studio, six free Colab notebooks, and the preview technical paper are open source. Go treat GPU memory like RAM.</li>
                 </ol>
               </div>
             </details>
@@ -1667,7 +1668,7 @@
 
         <div class="tab-panel" id="panel-hero-tetris" role="tabpanel" aria-labelledby="tab-hero-tetris">
           <div class="hero-video-stage">
-            <video controls playsinline preload="none" poster="assets/kvlink_tetris_snake_swap_poster.jpg" aria-label="KVLink 1080p Whole-Codebase Swap Demo: Replacing Mini-Tetris with longer Mini-Snake in Slot 4 in 86.2 ms with zero bleed">
+            <video controls playsinline preload="none" poster="assets/kvlink_tetris_snake_swap_poster.jpg" aria-label="KVDeck 1080p Whole-Codebase Swap Demo: Replacing Mini-Tetris with longer Mini-Snake in Slot 4 in 86.2 ms with zero bleed">
               <source src="assets/kvlink_tetris_snake_swap_1080p.mp4" type="video/mp4" />
               <track kind="captions" srclang="en" label="English" src="assets/kvlink_tetris_snake_swap_1080p.en.vtt" />
               Your browser does not support HTML5 video. Download <a href="assets/kvlink_tetris_snake_swap_1080p.mp4">kvlink_tetris_snake_swap_1080p.mp4</a> directly.
@@ -1682,11 +1683,11 @@
               <span class="hero-kpi-chip">Evict to RAM: 1.37 ms &middot; 52.8 ms TTFT &middot; 425 tok/s</span>
             </div>
             <div class="hero-video-cta-wrap">
-              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Run Mid-Bus Swap &amp; Yoink in Google Colab &rarr;</a>
-              <a class="hero-replay-cta" href="https://github.com/matlowai/KVLink/tree/main/kvlink/arch" target="_blank" rel="noopener">&#128295; Explore Pluggable Multi-Arch Adapters (<code>kvlink/arch/</code>) &rarr;</a>
+              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Run Mid-Bus Swap &amp; Yoink in Google Colab &rarr;</a>
+              <a class="hero-replay-cta" href="https://github.com/matlowai/KVDeck/tree/main/kvlink/arch" target="_blank" rel="noopener">&#128295; Explore Pluggable Multi-Arch Adapters (<code>kvlink/arch/</code>) &rarr;</a>
             </div>
             <p class="hero-replay-note">
-              Live GPU 0 proof that KVLink handles full-file, variable-length replacements &mdash; not just single-variable edits. Inside a <code>25.9k</code>-token code-review stack, Slot #4 swaps an entire <strong>Mini-Tetris</strong> implementation (<code>1,984 tok</code>, catching <code>rotate_clockwise()</code>) for a longer <strong>Mini-Snake</strong> codebase (<code>2,048 tok</code>) in <code>86.2 ms</code> + <code>1.55 ms</code> RoPE link while <code>23.9k</code> Front &amp; Back rubric/pytest tokens stay untouched at <code>0 ms</code>; the model immediately diagnoses <code>SnakeEngine.step()</code> with zero Tetris bleed, then evicts Slot #4 to Host RAM in <code>1.37 ms</code> (<code>MeanGen = 507.7</code>, <code>MaxGen = 566</code>, <code>0</code> cutoffs). <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Cutaway steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> (<code>h3_motion +1.0</code>) + Pika H3 Flex.</em>
+              Live GPU 0 proof that KVDeck handles full-file, variable-length replacements &mdash; not just single-variable edits. Inside a <code>25.9k</code>-token code-review stack, Slot #4 swaps an entire <strong>Mini-Tetris</strong> implementation (<code>1,984 tok</code>, catching <code>rotate_clockwise()</code>) for a longer <strong>Mini-Snake</strong> codebase (<code>2,048 tok</code>) in <code>86.2 ms</code> + <code>1.55 ms</code> RoPE link while <code>23.9k</code> Front &amp; Back rubric/pytest tokens stay untouched at <code>0 ms</code>; the model immediately diagnoses <code>SnakeEngine.step()</code> with zero Tetris bleed, then evicts Slot #4 to Host RAM in <code>1.37 ms</code> (<code>MeanGen = 507.7</code>, <code>MaxGen = 566</code>, <code>0</code> cutoffs). <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Cutaway steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> (<code>h3_motion +1.0</code>) + Pika H3 Flex.</em>
             </p>
             <details class="video-transcript">
               <summary>Transcript &amp; Timed Captions — Tetris &harr; Snake Whole-Codebase Swap (0:59, English WebVTT available in player)</summary>
@@ -1699,7 +1700,7 @@
                   <li><span class="cue-ts">[0:29&ndash;0:34]</span> Only Slot Four updates, while RoPE shifts the back test harness cleanly in place.</li>
                   <li><span class="cue-ts">[0:34&ndash;0:42]</span> Ask the exact same question again. It catches the tail collision bug in Snake with zero Tetris left behind.</li>
                   <li><span class="cue-ts">[0:43&ndash;0:49]</span> Evict Snake to host RAM, and Slot Four reads None while front and back rules stay word for word.</li>
-                  <li><span class="cue-ts">[0:51&ndash;0:56]</span> Whole modules, different lengths, random-access VRAM. Go swap a codebase in KVLink Studio.</li>
+                  <li><span class="cue-ts">[0:51&ndash;0:56]</span> Whole modules, different lengths, random-access VRAM. Go swap a codebase in KVDeck Studio.</li>
                 </ol>
               </div>
             </details>
@@ -1708,7 +1709,7 @@
 
         <div class="tab-panel" id="panel-hero-sigkv" role="tabpanel" aria-labelledby="tab-hero-sigkv">
           <div class="hero-video-stage">
-            <video controls playsinline preload="none" poster="assets/kvlink_sigkv_v1_poster.jpg" aria-label="KVLink SIGKV 1080p Live Mid-Decode Shared-VRAM KV Hot-Swap Demo: Patching Slot 4 in 16.7 to 33.9 ms while two coding agents are actively generating on Inkling-2-Mini and WARMIND-Qwen4-35B-A3B">
+            <video controls playsinline preload="none" poster="assets/kvlink_sigkv_v1_poster.jpg" aria-label="KVDeck SIGKV 1080p Live Mid-Decode Shared-VRAM KV Hot-Swap Demo: Patching Slot 4 in 16.7 to 33.9 ms while two coding agents are actively generating on Inkling-2-Mini and WARMIND-Qwen4-35B-A3B">
               <source src="assets/kvlink_sigkv_v1_1080p.mp4" type="video/mp4" />
               <track kind="captions" srclang="en" label="English" src="assets/kvlink_sigkv_v1_1080p.en.vtt" />
               Your browser does not support HTML5 video. Download <a href="assets/kvlink_sigkv_v1_1080p.mp4">kvlink_sigkv_v1_1080p.mp4</a> directly.
@@ -1723,13 +1724,13 @@
               <span class="hero-kpi-chip">1&times; Physical VRAM Shared Across 3 Agents &middot; 0 Page Leaks</span>
             </div>
             <div class="hero-video-cta-wrap">
-              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_live_hotswap_and_3regime_router.ipynb" target="_blank" rel="noopener">&#128640; Try SIGKV &amp; 3-Regime Router Notebook in Colab &rarr;</a>
-              <a class="hero-replay-cta" href="#studio-tutorials-showcase">&#128039; Play Track #4 Live in KVLink Studio &rarr;</a>
+              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_live_hotswap_and_3regime_router.ipynb" target="_blank" rel="noopener">&#128640; Try SIGKV &amp; 3-Regime Router Notebook in Colab &rarr;</a>
+              <a class="hero-replay-cta" href="#studio-tutorials-showcase">&#128039; Play Track #4 Live in KVDeck Studio &rarr;</a>
             </div>
             <div class="hero-video-cta-wrap" aria-label="SIGKV verbatim JSON receipts">
-              <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/exp_helios_live_hotswap_inkling2_v3_clean_receipt.json" target="_blank" rel="noopener">Inkling-2 Verbatim Pivot Receipt (JSON) &nearr;</a>
-              <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/exp_helios_live_hotswap_qwen4_v6_clean_receipt.json" target="_blank" rel="noopener">Qwen4 Hybrid-GDN Receipt (JSON) &nearr;</a>
-              <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/exp_helios_cancel_vs_hotswap_inkling2_v3_clean_receipt.json" target="_blank" rel="noopener">Cancel-vs-Hotswap Steelman Receipt (JSON) &nearr;</a>
+              <a class="ov-wf-receipt" href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/exp_helios_live_hotswap_inkling2_v3_clean_receipt.json" target="_blank" rel="noopener">Inkling-2 Verbatim Pivot Receipt (JSON) &nearr;</a>
+              <a class="ov-wf-receipt" href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/exp_helios_live_hotswap_qwen4_v6_clean_receipt.json" target="_blank" rel="noopener">Qwen4 Hybrid-GDN Receipt (JSON) &nearr;</a>
+              <a class="ov-wf-receipt" href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/exp_helios_cancel_vs_hotswap_inkling2_v3_clean_receipt.json" target="_blank" rel="noopener">Cancel-vs-Hotswap Steelman Receipt (JSON) &nearr;</a>
             </div>
             <p class="hero-replay-note">
               Narrated 1:48 live Blackwell receipt for <strong>SIGKV (Mid-Decode Shared-VRAM Hot-Swap)</strong> across both pure-attention <code>Inkling-2-Mini</code> (RelPos, <code>0</code> GDN, <code>49k</code> tok / <code>385</code> shared pages) and 30-layer hybrid-GDN <code>WARMIND-Qwen4-35B-A3B</code>: an ephemeral fixer spins up on the same physical VRAM in <code>117 ms</code>, patches <code>auth.py</code> v1 &rarr; v2, and broadcasts the 16-page update mid-<code>&lt;think&gt;</code> in <code>33.9 ms</code> (<code>0</code> allocated pages, <code>0</code> prompt tokens injected on pure attention). On 30-layer hybrid-GDN Qwen4, rewinding &amp; excising stale thinking pages during the <code>16.7 ms</code> swap prevents recurrent GDN state ghosting and flips Qwen4 to <code>2/2</code> strict pass in <code>8.4 s</code>; on a 2-part task after <code>2,000</code> tokens of work, silent swap preserves Part 1 and beats steelman cancel-and-restart by <code>&minus;17%</code> tokens and <code>20 s</code>. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
@@ -1758,7 +1759,7 @@
 
         <div class="tab-panel" id="panel-hero-agentic" role="tabpanel" aria-labelledby="tab-hero-agentic">
           <div class="hero-video-stage">
-            <video controls playsinline preload="none" poster="assets/kv_os_agentic_studio_poster.jpg" aria-label="1080p Real KVLink Studio recording of Context-Fair Agentic Chat vs KV-GraphRAG OS on Blackwell">
+            <video controls playsinline preload="none" poster="assets/kv_os_agentic_studio_poster.jpg" aria-label="1080p Real KVDeck Studio recording of Context-Fair Agentic Chat vs KV-GraphRAG OS on Blackwell">
               <source src="assets/kv_os_agentic_studio_1080p.mp4" type="video/mp4" />
               Your browser does not support HTML5 video. Open the <a href="demo/kv_os_agentic_arena_replay.html">Interactive Agentic Flight Recorder</a> instead.
             </video>
@@ -1775,13 +1776,13 @@
               <a class="hero-replay-cta" href="demo/kv_os_agentic_arena_replay.html">&#9889; Open Interactive Agentic Flight Recorder (Explore &amp; Rewind) &rarr;</a>
             </div>
             <p class="hero-replay-note">
-              Captured directly inside <strong>KVLink Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> floor, <code>0/6</code> cutoffs). Left lane starts completely cold with only the GitHub issue and real <code>list_files</code>/<code>grep_code</code>/<code>read_file</code> tools (<code>20</code> steps, <code>17</code> tool calls, <code>11</code> files read); right lane hot-swaps pre-indexed <code>RAM_WARM</code> KV bricks in <code>35&ndash;100 ms</code> and micro-compacts turns into <code>W0</code>. Zero GPU required to scrub the interactive trace.
+              Captured directly inside <strong>KVDeck Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code> + <code>R1-0</code> + Stage 30 <code>pooled_multilang</code>, <code>65,536</code> floor, <code>0/6</code> cutoffs). Left lane starts completely cold with only the GitHub issue and real <code>list_files</code>/<code>grep_code</code>/<code>read_file</code> tools (<code>20</code> steps, <code>17</code> tool calls, <code>11</code> files read); right lane hot-swaps pre-indexed <code>RAM_WARM</code> KV bricks in <code>35&ndash;100 ms</code> and micro-compacts turns into <code>W0</code>. Zero GPU required to scrub the interactive trace.
             </p>
             <details class="video-transcript">
               <summary>Step-by-Step Text Description (Silent Screen Capture &mdash; WCAG 1.2.1 Alternative)</summary>
               <div class="video-transcript-body">
                 <ul>
-                  <li><strong>Setup:</strong> Side-by-side silent live capture inside KVLink Studio (Sage Light) on RTX PRO 6000 Blackwell running <code>WARMIND-Qwen4-35B-A3B</code> on Helios (<code>695086f8</code>, Optimal Trio <code>s=0.35</code>, <code>R1-0</code>, Stage 30 <code>pooled_multilang</code>, <code>65,536</code> output floor, <code>0/6</code> cutoffs).</li>
+                  <li><strong>Setup:</strong> Side-by-side silent live capture inside KVDeck Studio (Sage Light) on RTX PRO 6000 Blackwell running <code>WARMIND-Qwen4-35B-A3B</code> on Helios (<code>695086f8</code>, Optimal Trio <code>s=0.35</code>, <code>R1-0</code>, Stage 30 <code>pooled_multilang</code>, <code>65,536</code> output floor, <code>0/6</code> cutoffs).</li>
                   <li><strong>Left Lane (Cold Agentic Chat):</strong> Starts cold with only the GitHub issue and <code>list_files</code>/<code>grep_code</code>/<code>read_file</code> tools (<code>0</code> pre-dumped distractors). Over <code>20</code> steps, <code>17</code> tool calls, and <code>11</code> files read, active context grows to <code>53.4k</code> tokens, hitting a <code>21.0 s</code> Turn-2 TTFT and finishing all <code>3/3</code> real <code>pytest</code> checks in <strong>101.2 s</strong>.</li>
                   <li><strong>Right Lane (KV-GraphRAG OS):</strong> Hot-swaps pre-indexed <code>RAM_WARM</code> KV bricks in <code>35&ndash;100 ms</code> and micro-compacts finished turns into working memory <code>W0</code>, holding active VRAM to <strong>21.4k tokens (&minus;60%)</strong> with <code>30.0 ms</code> Turn-2 and <code>36.9 ms</code> Turn-3 TTFT, finishing all <code>3/3</code> real <code>pytest</code> checks first in <strong>80.5 s (+20.8 s faster)</strong>.</li>
                   <li><strong>Interactive Alternative:</strong> Full keyboard-accessible step trace available in <a href="demo/kv_os_agentic_arena_replay.html"><code>demo/kv_os_agentic_arena_replay.html</code></a>.</li>
@@ -1793,7 +1794,7 @@
 
         <div class="tab-panel" id="panel-hero-midbus" role="tabpanel" aria-labelledby="tab-hero-midbus">
           <div class="hero-video-stage">
-            <video controls playsinline preload="none" poster="assets/kv_studio_midbus_live_edit_poster.jpg" aria-label="1080p Real KVLink Studio recording of live mid-bus KV edit and eviction across a 36.1k-token code stack on Blackwell">
+            <video controls playsinline preload="none" poster="assets/kv_studio_midbus_live_edit_poster.jpg" aria-label="1080p Real KVDeck Studio recording of live mid-bus KV edit and eviction across a 36.1k-token code stack on Blackwell">
               <source src="assets/kv_studio_midbus_live_edit_1080p.mp4" type="video/mp4" />
               Your browser does not support HTML5 video.
             </video>
@@ -1807,15 +1808,15 @@
               <span class="hero-kpi-chip">44.1&ndash;49.9 ms Live TTFT (36.1k Stack)</span>
             </div>
             <p class="hero-replay-note">
-              Captured live inside <strong>KVLink Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B-DUO</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code>, <code>65,536</code> floor, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token real code stack is mounted as <strong>3 FRONT (14.8kt)</strong> &vert; <strong>MIDDLE <code>config.py</code> (832t)</strong> &vert; <strong>2 BACK (20.4kt)</strong>. <strong>Act 1</strong> (<code>49.8 ms</code> TTFT) verifies all 3 zones (<code>32768</code>); <strong>Act 2</strong> edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>) in <code>56.6 ms</code> patch + <code>2.9 ms</code> RoPE link with all <code>35.3k</code> front &amp; back tokens untouched (<code>0 ms</code>, <code>49.9 ms</code> TTFT); <strong>Act 3</strong> clicks <code>&times;</code> to evict <code>config.py</code> out of the middle in <code>1.8 ms</code> (<code>44.1 ms</code> TTFT) &mdash; <code>config.py</code> reports <strong>NOT MOUNTED (0 ghosts)</strong> while FRONT &amp; BACK stay 100% intact.
+              Captured live inside <strong>KVDeck Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B-DUO</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code>, <code>65,536</code> floor, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token real code stack is mounted as <strong>3 FRONT (14.8kt)</strong> &vert; <strong>MIDDLE <code>config.py</code> (832t)</strong> &vert; <strong>2 BACK (20.4kt)</strong>. <strong>Act 1</strong> (<code>49.8 ms</code> TTFT) verifies all 3 zones (<code>32768</code>); <strong>Act 2</strong> edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>) in <code>56.6 ms</code> patch + <code>2.9 ms</code> RoPE link with all <code>35.3k</code> front &amp; back tokens untouched (<code>0 ms</code>, <code>49.9 ms</code> TTFT); <strong>Act 3</strong> clicks <code>&times;</code> to evict <code>config.py</code> out of the middle in <code>1.8 ms</code> (<code>44.1 ms</code> TTFT) &mdash; <code>config.py</code> reports <strong>NOT MOUNTED (0 ghosts)</strong> while FRONT &amp; BACK stay 100% intact.
             </p>
             <details class="video-transcript">
               <summary>Step-by-Step Text Description (Silent Screen Capture &mdash; WCAG 1.2.1 Alternative)</summary>
               <div class="video-transcript-body">
                 <ul>
-                  <li><strong>Setup:</strong> Uncut silent capture inside KVLink Studio (Sage Light) running <code>WARMIND-Qwen4-35B-A3B-DUO</code> on Helios (<code>695086f8</code>, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token stack is mounted across <strong>3 FRONT files (14.8k tok)</strong>, <strong>MIDDLE <code>config.py</code> (832 tok)</strong>, and <strong>2 BACK files (20.4k tok)</strong>.</li>
+                  <li><strong>Setup:</strong> Uncut silent capture inside KVDeck Studio (Sage Light) running <code>WARMIND-Qwen4-35B-A3B-DUO</code> on Helios (<code>695086f8</code>, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token stack is mounted across <strong>3 FRONT files (14.8k tok)</strong>, <strong>MIDDLE <code>config.py</code> (832 tok)</strong>, and <strong>2 BACK files (20.4k tok)</strong>.</li>
                   <li><strong>Act 1 (Baseline Verification):</strong> Model answers in <code>49.8 ms</code> TTFT confirming all 3 zones and reading <code>32768</code> from <code>config.py</code>.</li>
-                  <li><strong>Act 2 (Live Mid-Bus Edit):</strong> Operator edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>). KVLink patches only <code>config.py</code> in <code>56.6 ms</code> and RoPE-links in <code>2.9 ms</code> (<code>35.3k</code> front and back tokens untouched at <code>0 ms</code>). Model answers in <code>49.9 ms</code> TTFT verifying <code>98304</code> with zero stale values.</li>
+                  <li><strong>Act 2 (Live Mid-Bus Edit):</strong> Operator edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>). KVDeck patches only <code>config.py</code> in <code>56.6 ms</code> and RoPE-links in <code>2.9 ms</code> (<code>35.3k</code> front and back tokens untouched at <code>0 ms</code>). Model answers in <code>49.9 ms</code> TTFT verifying <code>98304</code> with zero stale values.</li>
                   <li><strong>Act 3 (Live Mid-Bus Eviction):</strong> Operator clicks the eviction control (<code>&times;</code>) on <code>config.py</code>, removing it from the middle of the stack in <code>1.8 ms</code>. Model answers in <code>44.1 ms</code> TTFT reporting <code>config.py</code> as <strong>NOT MOUNTED (0 ghosts)</strong> while front and back files remain intact (<code>12/12</code> checks verified, <code>0</code> cutoffs).</li>
                 </ul>
               </div>
@@ -1863,12 +1864,12 @@
         <div class="hero-video-head">
           <div>
             <div class="hero-video-eyebrow">Dual-Mode Built-In Tutorials &middot; Hit &#9654; Watch Me or Click Along Interactively &middot; Zero Files Touched on Disk</div>
-            <h2 class="hero-video-title">Hit <code>&#9654; Play</code> for the Yellow Orb &mdash; or Play All <code>5</code> Penguin Scenarios Live Inside KVLink Studio</h2>
+            <h2 class="hero-video-title">Hit <code>&#9654; Play</code> for the Yellow Orb &mdash; or Play All <code>5</code> Penguin Scenarios Live Inside KVDeck Studio</h2>
           </div>
           <span class="hero-video-badge">&#128039; Watch-Me Yellow Orb &middot; Real-UI Auto-Advance &middot; MiniMax-H3 Voiceover</span>
         </div>
         <div class="hero-video-stage">
-          <video controls playsinline preload="metadata" poster="assets/kvlink_studio_tutorials_poster.jpg" aria-label="KVLink Studio 1080p Dual-Mode Penguin Tutorials Walkthrough with MiniMax-H3 p302 narration: Watch Me hands-free glowing yellow orb piloting live GPU inference and slot swaps, Interactive mode with real-UI click auto-advance and strict step gating, theme-matched glowing arrows that auto-retire on cursor arrival, zero-overlap hopping Coach Box, browser-agnostic built-in Helper Agent without WebMCP, 7 WCAG 2.2 AA themes, and Recovery Hub">
+          <video controls playsinline preload="metadata" poster="assets/kvlink_studio_tutorials_poster.jpg" aria-label="KVDeck Studio 1080p Dual-Mode Penguin Tutorials Walkthrough with MiniMax-H3 p302 narration: Watch Me hands-free glowing yellow orb piloting live GPU inference and slot swaps, Interactive mode with real-UI click auto-advance and strict step gating, theme-matched glowing arrows that auto-retire on cursor arrival, zero-overlap hopping Coach Box, browser-agnostic built-in Helper Agent without WebMCP, 7 WCAG 2.2 AA themes, and Recovery Hub">
             <source src="assets/kvlink_studio_tutorials_1080p.mp4" type="video/mp4" />
             <track kind="captions" srclang="en" label="English" src="assets/kvlink_studio_tutorials_1080p.en.vtt" />
             Your browser does not support HTML5 video. Download <a href="assets/kvlink_studio_tutorials_1080p.mp4">kvlink_studio_tutorials_1080p.mp4</a> directly.
@@ -1883,12 +1884,12 @@
             <span class="hero-kpi-chip">&#8617; Recovery Hub (Try It Yourself &middot; Return to Prior State &middot; 0 Disk Writes)</span>
           </div>
           <div class="hero-video-cta-wrap">
-            <a class="hero-replay-cta" href="https://github.com/matlowai/KVLink#interactive-studio-tutorials--helper-agent" target="_blank" rel="noopener">&#128640; Launch Locally: <code>pip install -e . &amp;&amp; kvlink-studio</code> &rarr;</a>
+            <a class="hero-replay-cta" href="https://github.com/matlowai/KVDeck#interactive-studio-tutorials--helper-agent" target="_blank" rel="noopener">&#128640; Launch Locally: <code>pip install -e . &amp;&amp; kvlink-studio</code> &rarr;</a>
             <a class="hero-replay-cta" href="#roadmap">&#127912; See Studio Screenshots &amp; &#9876; Coding A/B &rarr;</a>
             <a class="hero-replay-cta" href="#multi-model-notebooks">&#128211; Or Try All 9 Free Colab Notebooks &rarr;</a>
           </div>
           <p class="hero-replay-note">
-            Every Penguin video above has a matching dual-mode walkthrough built directly into <strong>KVLink Studio</strong> with baked local voiceover (<em>Voice ref: CSTR VCTK p302, CC BY 4.0 via MiniMax-H3</em>):
+            Every Penguin video above has a matching dual-mode walkthrough built directly into <strong>KVDeck Studio</strong> with baked local voiceover (<em>Voice ref: CSTR VCTK p302, CC BY 4.0 via MiniMax-H3</em>):
             click <strong>&#9654; Watch Me</strong> to sit back as the glowing yellow orb glides across the real interface, types prompts, clicks <code>Send</code>, swaps bricks, and runs live GPU inference — or pick <strong>Interactive</strong> (or pause anytime) to click the glowing real controls yourself while the coach reacts and auto-advances automatically.
             Includes <strong>(1)</strong> Mini-Tetris &harr; Mini-Snake whole-codebase swap,
             <strong>(2)</strong> Store Policy hot-swap (<code>SPRING20 &rarr; FLASH50 &rarr; None</code>),
@@ -1898,15 +1899,15 @@
             Demo bricks stage ephemerally in memory (<strong>0 files modified on disk</strong>), your prior session is auto-banked, and the built-in <strong>Studio Helper Agent</strong> works in <strong>any browser</strong> — no WebMCP flag required. <em>Cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex &middot; Zero cloud rendering.</em>
           </p>
           <details class="video-transcript">
-            <summary>Transcript &amp; Timed Captions — KVLink Studio Watch-Me Yellow Orb &amp; Interactive Tutorials (0:59, p302 Voiceover + English WebVTT)</summary>
+            <summary>Transcript &amp; Timed Captions — KVDeck Studio Watch-Me Yellow Orb &amp; Interactive Tutorials (0:59, p302 Voiceover + English WebVTT)</summary>
             <div class="video-transcript-body">
               <ol>
-                <li><span class="cue-ts">[0:02&ndash;0:10]</span> Want to feel KVLink work live without digging through docs? Open the built-in Studio tutorials right from the top bar.</li>
+                <li><span class="cue-ts">[0:02&ndash;0:10]</span> Want to feel KVDeck work live without digging through docs? Open the built-in Studio tutorials right from the top bar.</li>
                 <li><span class="cue-ts">[0:10&ndash;0:20]</span> Every walkthrough has two modes. Hit Play to sit back and watch the yellow orb run the interface for you, or pick Interactive to click along yourself.</li>
                 <li><span class="cue-ts">[0:20&ndash;0:29]</span> In Watch Me mode, the glowing yellow orb glides straight to each real button, stages live bricks, types the prompt, and runs real GPU inference.</li>
                 <li><span class="cue-ts">[0:30&ndash;0:39]</span> Switch to Interactive mode anytime. Follow the glowing arrows and yellow orb, click the real X to evict a brick, and the coach advances automatically.</li>
                 <li><span class="cue-ts">[0:39&ndash;0:48]</span> Curious about any knob on screen? Ask the built-in Helper Agent in any browser, and it explains the metric and makes the widget glow.</li>
-                <li><span class="cue-ts">[0:48&ndash;0:56]</span> Zero files touched on disk, and your prior workspace restores cleanly when you finish. Launch KVLink Studio and hit Play.</li>
+                <li><span class="cue-ts">[0:48&ndash;0:56]</span> Zero files touched on disk, and your prior workspace restores cleanly when you finish. Launch KVDeck Studio and hit Play.</li>
               </ol>
             </div>
           </details>
@@ -1936,7 +1937,7 @@
           <div class="metric-label">Order-Independent Reuse</div>
           <div class="metric-value">1&times; Compile</div>
           <span class="metric-pill teal">Any order &middot; any subset</span>
-          <div class="metric-sub">Linear prefix caching drops to <code>0%</code> hit rate the instant two agents mount files in a different order. KVLink compiles once and links arbitrary subsets or orderings with <strong>zero duplicate prefill</strong>.</div>
+          <div class="metric-sub">Linear prefix caching drops to <code>0%</code> hit rate the instant two agents mount files in a different order. KVDeck compiles once and links arbitrary subsets or orderings with <strong>zero duplicate prefill</strong>.</div>
         </div>
       </div>
     </div>
@@ -1957,9 +1958,9 @@
           summarization (<code>/compact</code>) that discards verbatim detail.
         </p>
         <p>
-          <strong>KVLink turns cached context into independently reusable, composable memory blocks</strong> &mdash;
+          <strong>KVDeck turns cached context into independently reusable, composable memory blocks</strong> &mdash;
           enabling <strong>non-destructive context compaction</strong>. Just as a C or Rust toolchain compiles source
-          files into <code>.o</code> objects once and links them without recompiling the whole program, KVLink compiles
+          files into <code>.o</code> objects once and links them without recompiling the whole program, KVDeck compiles
           each file or episode once into an addressable <strong>KVBrick</strong> (<code>.kvb</code> /
           <code>KVB2-FP8</code>). You can selectively evict irrelevant sections from the active GPU window to RAM/NVMe
           while retaining their exact cached tensors for later use, patch a single file in place, or assemble cached
@@ -1971,12 +1972,12 @@
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Overview A. Append-Only Prefix Cache vs. Composable Virtual Memory (KVLink)</span>
+            <span class="fig-title">Overview A. Append-Only Prefix Cache vs. Composable Virtual Memory (KVDeck)</span>
             <span class="fig-subtitle">Edit one block in place &middot; Non-destructive eviction &middot; Zero re-prefill of unchanged files</span>
           </div>
           <div class="fig-body">
             <div class="svg-scroll">
-              <svg class="arch-svg" viewBox="0 0 1000 322" role="img" aria-label="Plain-English comparison of append-only prefix KV cache versus KVLink composable virtual memory blocks">
+              <svg class="arch-svg" viewBox="0 0 1000 322" role="img" aria-label="Plain-English comparison of append-only prefix KV cache versus KVDeck composable virtual memory blocks">
                 <defs>
                   <marker id="ov-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                     <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--ink-muted)" />
@@ -2119,7 +2120,7 @@
                   </div>
                   <div>
                     <div class="ov-wf-row-hdr">
-                      <span><strong>KVLink Open Daemon</strong> &mdash; Warm host-RAM link + RoPE + query tail (~30.2k mean tok)</span>
+                      <span><strong>KVDeck Open Daemon</strong> &mdash; Warm host-RAM link + RoPE + query tail (~30.2k mean tok)</span>
                       <span class="ov-wf-row-val good">168.5 ms TTFT &middot; 22.8&times; faster</span>
                     </div>
                     <div class="ov-wf-track">
@@ -2140,7 +2141,7 @@
                     <span>Cutoffs: <strong>0</strong></span>
                     <span>MaxGen: <strong>51,791 tok</strong></span>
                   </div>
-                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/swebench_v2_k4_law7_graded.json" target="_blank" rel="noopener">swebench_v2_k4_law7_graded.json &nearr;</a>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/swebench_v2_k4_law7_graded.json" target="_blank" rel="noopener">swebench_v2_k4_law7_graded.json &nearr;</a>
                 </div>
               </div>
 
@@ -2173,7 +2174,7 @@
                     <span>Cold NVMe (buffered): <strong>270.5 ms</strong> (1.86 GB/s)</span>
                     <span>Placed: <strong>481.3k tok/s</strong></span>
                   </div>
-                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase4_q8_results.json" target="_blank" rel="noopener">phase4_q8_results.json &nearr;</a>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/phase4_q8_results.json" target="_blank" rel="noopener">phase4_q8_results.json &nearr;</a>
                 </div>
               </div>
 
@@ -2206,7 +2207,7 @@
                     <span>Cold NVMe (buffered): <strong>524.8 ms</strong> (1.75 GB/s)</span>
                     <span>Placed: <strong>427.8k tok/s</strong></span>
                   </div>
-                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase4_f16_results.json" target="_blank" rel="noopener">phase4_f16_results.json &nearr;</a>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/phase4_f16_results.json" target="_blank" rel="noopener">phase4_f16_results.json &nearr;</a>
                 </div>
               </div>
 
@@ -2264,7 +2265,7 @@
                     <span>+CRC32C Cold: <strong>15.80 GB/s</strong></span>
                     <span>Speedup: <strong>13.9&times;</strong></span>
                   </div>
-                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json" target="_blank" rel="noopener">phase0_kvb_io_bench_receipt.json &nearr;</a>
+                  <a class="ov-wf-receipt" href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json" target="_blank" rel="noopener">phase0_kvb_io_bench_receipt.json &nearr;</a>
                 </div>
               </div>
             </div>
@@ -2344,7 +2345,7 @@
         <span class="section-num">Multi-Architecture &middot; Try It Free in Google Colab</span>
         <h2>Nine Multi-Model &amp; KV-OS Concept Notebooks &amp; Honest Architecture Comparison</h2>
         <p>
-          Does KVLink only work on <code>Qwen4-35B-A3B</code>? No. The pluggable <code>kvlink/arch/</code> layer
+          Does KVDeck only work on <code>Qwen4-35B-A3B</code>? No. The pluggable <code>kvlink/arch/</code> layer
           separates positional encoding (<code>NoPE</code>, <code>RelativeBias</code>, <code>NeoX RoPE</code>,
           <code>MRoPE</code>, <code>D/2 Prop-RoPE</code>) and sequential state (<code>GDN</code>,
           <code>mod 1152</code> sliding rings, pure attention) from the serving backend. Try all nine notebooks below
@@ -2362,8 +2363,8 @@
           </div>
           <div class="fig-body">
             <div class="table-wrap">
-              <table class="booktabs" aria-label="Nine multi-model and KV-OS KVLink Google Colab notebooks">
-                <caption class="sr-only">Nine multi-model and KV-OS KVLink Google Colab notebooks and embedded receipts</caption>
+              <table class="booktabs" aria-label="Nine multi-model and KV-OS KVDeck Google Colab notebooks">
+                <caption class="sr-only">Nine multi-model and KV-OS KVDeck Google Colab notebooks and embedded receipts</caption>
                 <thead>
                   <tr>
                     <th scope="col">#</th>
@@ -2379,63 +2380,63 @@
                     <td><strong>Mid-Bus Yoink Playground</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Dense RoPE (<code>Qwen2.5-3B</code> / <code>Llama-3-8B</code>)</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
                     <td>Mount 4 bricks, edit Slot #2 in place, yoink to CPU RAM (<em>&ldquo;NOT MOUNTED&rdquo;</em>), DMA-reload (<code>0</code> prefill), Ugly-Twin KL check.</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>2</strong></td>
                     <td><strong>Parallel KV-Remix Rule Classifiers</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Zero-Prefill Agentic Supervision</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
                     <td>Precompile rule packs + codebase bricks once behind <code>T0</code>; remix across 6 supervision lanes at <code>0</code> codebase re-prefill.</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>3</strong></td>
-                    <td><strong>Why Naive KV Breaks on Llama-3 vs. KVLink</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">4 Canonical Dense-RoPE Failure Modes</span></td>
+                    <td><strong>Why Naive KV Breaks on Llama-3 vs. KVDeck</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">4 Canonical Dense-RoPE Failure Modes</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 (15 GB &middot; Ungated)</span></td>
                     <td>Missing BOS sink, No-RoPE concat, cold independent compile, reorder drift &mdash; side-by-side Gold vs. Broken vs. Fixed KL.</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>4</strong></td>
                     <td><strong>Olmicro 2.7B &mdash; 100% NoPE Zero-Rotation</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #4: <code>allenai/olmicro-2.7b-base</code> (<code>6</code> Glob + <code>24</code> GDN)</span></td>
                     <td><span class="shot-kpi pine">Free Colab T4 / HF ZeroGPU (5.0 GiB)</span></td>
                     <td><strong><code>0.000000 nats</code></strong> NoPE shift invariance (<code>0</code> K-rot across 3 orders), <code>decay_blend</code> (<code>0.0053</code>) vs. <code>naive_zero</code> (<code>3.601 nats</code>), live Edit/Yoink/Reload.</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_olmicro_nope_zero_rotation.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_olmicro_nope_zero_rotation.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>5</strong></td>
                     <td><strong>Inkling 2 Mini &mdash; Bounded-Local <code>mod 1152</code> Rings</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #3: <code>0</code> GDN &middot; <code>0</code> RoPE &middot; <code>40</code> SWA-1024 + <code>8</code> Global RelPos</span></td>
                     <td><span class="shot-kpi">Free Colab CPU/T4 (Math) &middot; Blackwell SM120 (Live)</span></td>
                     <td>Exact <code>mod 1152</code> ring remap on any CPU/T4; embedded GPU 1 Helios Arch #3 receipts: <strong><code>23/23</code> (100%)</strong>, <code>1.25&ndash;1.83 ms</code>, <code>0</code> leaks, <code>0/6</code> cutoffs @ <code>64k</code> (<a href="https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile">Helios <code>72381527</code></a>).</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>6</strong></td>
                     <td><strong>Qwen4-35B-A3B-FP8 (Pure PyTorch) &amp; Live <code>KV-OS v2</code></strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Arch #1: <code>10</code> QSA + <code>30</code> GDN + <code>ConstitutionalWatcher</code></span></td>
                     <td><span class="shot-kpi amber">Blackwell 96 GiB (Live) &middot; Free T4 Auto-Fallback</span></td>
                     <td>Live <code>Qwen4-35B-A3B-FP8</code> (<code>55.2 GiB</code>, <code>MeanGen=174.6t</code>, <code>0/10</code> cutoffs @ <code>64k</code>): Edit/Yoink/Reload, <code>3/3</code> Rule-Remix, and live <code>KV-OS v2</code> CoW branch + <code>enforce</code> veto (<code>disk_intact=True</code>).</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>7</strong></td>
                     <td><strong>Multi-Agent Blast Radius Lab (8 Parallel Agents)</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Object Files + Linker &middot; Arbitrary Subset &amp; Order Reuse</span></td>
                     <td><span class="shot-kpi pine">Any CPU or Free Colab (0 MiB VRAM)</span></td>
-                    <td>Reproduces the flagship 8-agent <code>F_02</code> edit: Standard Prefix Cache (<code>428k</code> tok / <code>27.6 s</code>) vs. KVLink (<code>16.4k</code> tok / <code>10.3 s</code>, <code>26.1&times;</code> less recompute), zero-ghost linker proof &amp; SSD scaling calculator.</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_multi_agent_blast_radius.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td>Reproduces the flagship 8-agent <code>F_02</code> edit: Standard Prefix Cache (<code>428k</code> tok / <code>27.6 s</code>) vs. KVDeck (<code>16.4k</code> tok / <code>10.3 s</code>, <code>26.1&times;</code> less recompute), zero-ghost linker proof &amp; SSD scaling calculator.</td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_multi_agent_blast_radius.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>8</strong></td>
                     <td><strong>Live Mid-Decode Hot-Swap &amp; 3-Regime Router (<code>SIGKV</code>)</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Wave 1-A <code>A3_new_notice_sig</code> &middot; Law #15 &middot; Wave 1-B <code>flag_only</code></span></td>
                     <td><span class="shot-kpi pine">Any CPU or Free Colab (0 MiB VRAM)</span></td>
                     <td>Interactive sweep of <code>route_hotswap_regime</code> (<code>SILENT_SWAP</code> / <code>CANCEL_RESTART</code> / <code>A3_new_notice_sig</code> / <code>DEFER_STERILE_COCKPIT</code>), AST signature extraction, Channel 2 <code>flag_only=True</code>, and 114-run GPU receipts.</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_live_hotswap_and_3regime_router.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_live_hotswap_and_3regime_router.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                   <tr>
                     <td><strong>9</strong></td>
                     <td><strong><code>KV-OS v3</code> Coding Agent vs. Legacy Append-Only A/B</strong><br /><span style="color: var(--ink-muted); font-size: 12px;">Shadow Ledger &middot; Amend-in-Place &middot; Semantic Ch3 &middot; Memoized Tests</span></td>
                     <td><span class="shot-kpi pine">Any CPU or Free Colab (0 MiB VRAM)</span></td>
                     <td>Runs <code>KVOSPolicy</code> vs. <code>LegacyLinearPolicy</code>, mid-turn Amend-in-Place, Semantic Ch3 pytest superseding, hardened <code>FootprintMemoizedTestRunner</code> (<code>sys.addaudithook</code> + <code>/switch</code>), and zero-worktree CoW branches.</td>
-                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_kvos_v3_coding_agent_ab.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
+                    <td class="num" style="white-space: nowrap;"><a href="https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_kvos_v3_coding_agent_ab.ipynb" target="_blank" rel="noopener">Open Colab &rarr;</a></td>
                   </tr>
                 </tbody>
               </table>
@@ -2445,13 +2446,13 @@
 
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Table M2. Honest Five-Architecture KVLink Substrate Comparison (Source-Verified Geometry)</span>
+            <span class="fig-title">Table M2. Honest Five-Architecture KVDeck Substrate Comparison (Source-Verified Geometry)</span>
             <span class="fig-subtitle">Why Qwen4, Inkling 2 Mini &amp; Olmicro shine &mdash; and why Gemma 4 26B/31B is Tier-3 (10.6&times;&ndash;42.5&times; heavier KV vs. Qwen4 FP8)</span>
           </div>
           <div class="fig-body">
             <div class="table-wrap">
-              <table class="booktabs" aria-label="Five-architecture KVLink substrate comparison">
-                <caption class="sr-only">Five-architecture KVLink substrate geometry and KV footprint comparison</caption>
+              <table class="booktabs" aria-label="Five-architecture KVDeck substrate comparison">
+                <caption class="sr-only">Five-architecture KVDeck substrate geometry and KV footprint comparison</caption>
                 <thead>
                   <tr>
                     <th scope="col">Architecture</th>
@@ -2459,7 +2460,7 @@
                     <th scope="col">K-Rot</th>
                     <th scope="col">Attention / State Geometry</th>
                     <th scope="col" class="num">KV / tok</th>
-                    <th scope="col">KVLink Tier &amp; Honest Verdict</th>
+                    <th scope="col">KVDeck Tier &amp; Honest Verdict</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2523,7 +2524,7 @@
           <code>[router.py, auth.py]</code>, linear prefix cache hit rate collapses to <strong>0%</strong>.
         </p>
         <p>
-          KVLink acts like a <strong>build cache for model memory</strong>: compile each file once into an addressable
+          KVDeck acts like a <strong>build cache for model memory</strong>: compile each file once into an addressable
           block, then link arbitrary subsets and orderings for each conversation, branch, or subagent with <strong>zero
           duplicate prefill</strong>. On the open <code>llama.cpp</code> daemon, compiled bricks are shared in host RAM
           and copied into VRAM per view (<code>76–87 ms</code>). On the public Flare/Helios fork, <code>/v1/kv/patch</code>
@@ -2667,12 +2668,12 @@
         <div class="stack-strip">
           <div class="stack-card">
             <div class="stack-kicker">Layer 1 &middot; Memory Mechanics</div>
-            <h3>KVLink Runtime</h3>
+            <h3>KVDeck Runtime</h3>
             <p>How precomputed context is compiled, relocated, patched in place, evicted, and reused across views without breaking reasoning (open <code>llama.cpp</code> &amp; Flare/Helios SM120 fork).</p>
           </div>
           <div class="stack-card layer-2">
             <div class="stack-kicker">Layer 2 &middot; Memory Architecture</div>
-            <h3>KVLink Studio Workspace OS</h3>
+            <h3>KVDeck Studio Workspace OS</h3>
             <p>How blocks are organized into Knowledge Graphs, named Context Lenses (<code>T0–T4</code>), VRAM&harr;RAM tiering, and deny-wins security guardrails.</p>
           </div>
           <div class="stack-card layer-3">
@@ -2711,7 +2712,7 @@
             <ul>
               <li><strong>Open <code>llama.cpp</code> daemon (in repo):</strong> <code>.kvb</code> compile, host-RAM reuse across arbitrary orders/subsets, <code>76–87 ms</code> link (<code>168 ms</code> TTFT), in-place L1 resident patch, live watcher, and multi-branch forks (<code>stage5b</code>: <code>0</code> shared re-prefills).</li>
               <li><strong>Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>):</strong> <code>1.17–1.22 ms</code> GPU-to-GPU link, CoW physical VRAM sharing on <code>/v1/kv/patch</code>, RAII ephemeral view auto-cull (<code>0</code> leaked pages), <code>/v1/kv/evict</code>, and bit-exact VRAM&harr;RAM DMA offload.</li>
-              <li><strong>KVLink Studio (in repo):</strong> <code>T0–T4</code> context lenses, KQL catalog, live watcher, and deny-wins Reference Monitor guardrails.</li>
+              <li><strong>KVDeck Studio (in repo):</strong> <code>T0–T4</code> context lenses, KQL catalog, live watcher, and deny-wins Reference Monitor guardrails.</li>
             </ul>
           </div>
           <div class="status-box next">
@@ -2744,7 +2745,7 @@
             <h3>1. Not mathematically bit-identical to full causal prefill</h3>
             <p>
               Separately compiled blocks cannot attend to each other during prefill, and naive KV stitching fails badly
-              (especially on recurrent layers). KVLink earns empirical task parity through <strong>10 hard-won laws</strong>
+              (especially on recurrent layers). KVDeck earns empirical task parity through <strong>10 hard-won laws</strong>
               &mdash; including an immutable <code>&ge;512t</code> <code>T0</code> extraction primer (Law #10), cohesive file packing, an AST/import join-table right
               before <code>&lt;think&gt;</code>, and two-sided <code>BpeValidPagePadder</code> eliminating unmerged <code>[198, 198]</code> BPE seam shocks.
               Some strict configurations still trail native (e.g., strict T1 modular daemon <code>8/12</code>, multi-branch <code>5/6</code>).
@@ -2776,9 +2777,9 @@
               by third parties. Both the <code>llama.cpp</code> daemon, pure-PyTorch adapters, and the SM120 Flare/Helios fork
               (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>)
               are public, with full JSON receipts committed in
-              <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>.
+              <a href="https://github.com/matlowai/KVDeck/tree/main/experiments/results"><code>experiments/results/</code></a>.
               DeepSeek MLA+DSA and broader independent sweeps remain open in
-              <a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>.
+              <a href="https://github.com/matlowai/KVDeck/issues/3">Issue #3</a>.
             </p>
           </div>
         </div>
@@ -2811,7 +2812,7 @@
           multi-thousand-token verification loops.
         </p>
         <p>
-          KVLink separates GPU memory into an immutable system primer (<code>T0</code>), a mutable workspace state
+          KVDeck separates GPU memory into an immutable system primer (<code>T0</code>), a mutable workspace state
           plane composed of either <strong>L1 Checkpointed Resident Slots</strong> or relocatable
           <strong>Modular KVBricks (<code>.kvb</code> / <code>KVB2-FP8</code>)</strong>, an AST-symbol and
           cross-file import <strong>Back Join-Table</strong> decoded immediately before reasoning, and an isolated
@@ -2822,12 +2823,12 @@
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Figure 1. Append-Only Prefix Cache vs. KVLink Split-Plane Memory Architecture</span>
+            <span class="fig-title">Figure 1. Append-Only Prefix Cache vs. KVDeck Split-Plane Memory Architecture</span>
             <span class="fig-subtitle">Hybrid 30&times; Gated DeltaNet + 10&times; QSA Sparse Attention</span>
           </div>
           <div class="fig-body">
             <div class="svg-scroll">
-              <svg class="arch-svg" viewBox="0 0 1000 388" role="img" aria-label="Architecture diagram comparing conventional append-only prefix cache to KVLink split-plane memory">
+              <svg class="arch-svg" viewBox="0 0 1000 388" role="img" aria-label="Architecture diagram comparing conventional append-only prefix cache to KVDeck split-plane memory">
                 <defs>
                   <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                     <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--ink-muted)" />
@@ -2861,7 +2862,7 @@
                 <!-- Divider -->
                 <line x1="16" y1="118" x2="984" y2="118" stroke="var(--border)" />
 
-                <!-- Row B: KVLink Split-Plane -->
+                <!-- Row B: KVDeck Split-Plane -->
                 <text x="16" y="144" font-family="JetBrains Mono, monospace" font-size="11.5" fill="var(--accent)" font-weight="600">B. KVLINK SPLIT-PLANE WORKSPACE MEMORY (IN-PLACE SLOT PATCH &amp; 0.40–1.22 MS MODULAR LINK)</text>
 
                 <!-- T0 Primer -->
@@ -2926,7 +2927,7 @@
           <figcaption>
             <strong>Figure 1.</strong> By decoupling mutable workspace files from the conversational tail and reconciling
             Gated DeltaNet recurrent states via <code>DECAY_BLEND</code> (<code>γ = 0.65</code>) alongside an AST-grounded
-            Back Join-Table, KVLink eliminates full-repository re-prefills on edits, branch switches, and multi-turn queries.
+            Back Join-Table, KVDeck eliminates full-repository re-prefills on edits, branch switches, and multi-turn queries.
           </figcaption>
         </figure>
 
@@ -3012,12 +3013,12 @@
                   <text x="249" y="76" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--ink-muted)">952 ms (4.0&times;)</text>
 
                   <!-- 168.5 ms -> 8.5px -->
-                  <text x="186" y="114" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--ink-body)">KVLink Modular (llama)</text>
+                  <text x="186" y="114" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--ink-body)">KVDeck Modular (llama)</text>
                   <rect x="194" y="99" width="8.5" height="22" rx="3" fill="var(--teal)" />
                   <text x="211" y="114" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--teal)" font-weight="600">168.5 ms (22.8&times;)</text>
 
                   <!-- 167.5 ms -> 8.4px -->
-                  <text x="186" y="152" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--moss)" font-weight="600">KVLink L1 Resident v0.4.3</text>
+                  <text x="186" y="152" text-anchor="end" font-family="Inter, sans-serif" font-size="12.2" fill="var(--moss)" font-weight="600">KVDeck L1 Resident v0.4.3</text>
                   <rect x="194" y="137" width="8.4" height="22" rx="3" fill="var(--moss)" />
                   <text x="211" y="152" font-family="JetBrains Mono, monospace" font-size="11.8" fill="var(--moss)" font-weight="600">167.5 ms (22.9&times;)</text>
 
@@ -3084,7 +3085,7 @@
                     <td class="num mono-num">111.9 s / 91.1 s</td>
                   </tr>
                   <tr>
-                    <td><strong>KVLink Tier-2 Modular <code>arm4d_v2</code></strong> (<code>llama.cpp</code>)</td>
+                    <td><strong>KVDeck Tier-2 Modular <code>arm4d_v2</code></strong> (<code>llama.cpp</code>)</td>
                     <td class="num mono-num val-good">9/12 (75.0%)</td>
                     <td class="num mono-num val-good">12/12</td>
                     <td class="num mono-num">0/12</td>
@@ -3093,7 +3094,7 @@
                     <td class="num mono-num val-good">103.6 s / 74.4 s</td>
                   </tr>
                   <tr class="row-pine">
-                    <td><strong>KVLink Tier-1 L1 Resident v0.4.3</strong> (<code>BpeValid</code>, 250W)</td>
+                    <td><strong>KVDeck Tier-1 L1 Resident v0.4.3</strong> (<code>BpeValid</code>, 250W)</td>
                     <td class="num mono-num val-good">9/12 (75.0%)</td>
                     <td class="num mono-num val-good">12/12</td>
                     <td class="num mono-num">0/12</td>
@@ -3102,7 +3103,7 @@
                     <td class="num mono-num val-good">103.6 s / 64.0 s</td>
                   </tr>
                   <tr>
-                    <td><strong>KVLink Tier-2 Modular v0.4.3 daemon</strong> (<code>BpeValid</code>, strict T1)</td>
+                    <td><strong>KVDeck Tier-2 Modular v0.4.3 daemon</strong> (<code>BpeValid</code>, strict T1)</td>
                     <td class="num mono-num">8/12 (66.7%)</td>
                     <td class="num mono-num">11/12</td>
                     <td class="num mono-num">2/12</td>
@@ -3111,7 +3112,7 @@
                     <td class="num mono-num">6/6 sympy sweep</td>
                   </tr>
                   <tr class="row-pine">
-                    <td><strong>KVLink Tier-2 Modular v0.4.3 + DPO v3</strong> (<code>s=0.35</code>, strict T1)</td>
+                    <td><strong>KVDeck Tier-2 Modular v0.4.3 + DPO v3</strong> (<code>s=0.35</code>, strict T1)</td>
                     <td class="num mono-num val-good">9/12 (75.0%)</td>
                     <td class="num mono-num val-good">12/12</td>
                     <td class="num mono-num val-good">0/12</td>
@@ -3129,7 +3130,7 @@
                     <td class="num mono-num">38.0 s / 27.3 s</td>
                   </tr>
                   <tr>
-                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>404cf66</code>, <code>C=1</code>, 4-launch SM120)</td>
+                    <td><strong>KVDeck &times; Flare Phase 3</strong> (<code>404cf66</code>, <code>C=1</code>, 4-launch SM120)</td>
                     <td class="num mono-num">9/12 (75.0%)</td>
                     <td class="num mono-num">11/12</td>
                     <td class="num mono-num">1/12</td>
@@ -3138,7 +3139,7 @@
                     <td class="num mono-num">49.7 s / 31.7 s</td>
                   </tr>
                   <tr class="row-highlight">
-                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>fb22eb8</code>, <code>C=4</code>, 5.25 KiB Sensor, 2-seed)</td>
+                    <td><strong>KVDeck &times; Flare Phase 3</strong> (<code>fb22eb8</code>, <code>C=4</code>, 5.25 KiB Sensor, 2-seed)</td>
                     <td class="num mono-num val-accent">9/12 s123 (17/24)</td>
                     <td class="num mono-num val-good">24/24 (100%)</td>
                     <td class="num mono-num val-good">0/24</td>
@@ -3229,7 +3230,7 @@
                     <td class="num mono-num">790.7 s</td>
                   </tr>
                   <tr>
-                    <td><strong>KVLink Tier-1 L1 Resident + Law #6</strong></td>
+                    <td><strong>KVDeck Tier-1 L1 Resident + Law #6</strong></td>
                     <td class="num mono-num">9/12 (6/7 Hard)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">3,866 / 13,541</td>
@@ -3238,7 +3239,7 @@
                     <td class="num mono-num">654.1 s (cold+warm)</td>
                   </tr>
                   <tr class="row-highlight">
-                    <td><strong>KVLink Tier-2 Modular v0.4.2</strong> (<code>H4+H6+Laws #8/#9</code>)</td>
+                    <td><strong>KVDeck Tier-2 Modular v0.4.2</strong> (<code>H4+H6+Laws #8/#9</code>)</td>
                     <td class="num mono-num val-accent">10/12 (83.3%)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">4,855 / 15,549</td>
@@ -3256,7 +3257,7 @@
             <div class="charts-two-col">
               <div class="chart-card">
                 <div class="chart-panel-title">Mean Thinking Tokens per Query (40Q, up to 117.5k)</div>
-                <div class="chart-panel-sub">Both KVLink tiers substantially compress thinking while matching or beating Gold</div>
+                <div class="chart-panel-sub">Both KVDeck tiers substantially compress thinking while matching or beating Gold</div>
                 <svg viewBox="0 0 540 168" role="img" aria-label="RepoQA mean generation length chart">
                   <line x1="194" y1="14" x2="194" y2="152" stroke="var(--border-strong)" />
                   <line x1="289" y1="14" x2="289" y2="152" stroke="var(--gridline)" stroke-dasharray="3 3" />
@@ -3329,7 +3330,7 @@
                     <td class="num mono-num">698.6 s</td>
                   </tr>
                   <tr class="row-pine">
-                    <td><strong>KVLink Tier-1 L1 Resident + Law #6</strong></td>
+                    <td><strong>KVDeck Tier-1 L1 Resident + Law #6</strong></td>
                     <td class="num mono-num val-good">39/40 (97.5%)</td>
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num val-good">537 / 3,111</td>
@@ -3338,7 +3339,7 @@
                     <td class="num mono-num val-good">192.4 s (3.63&times;)</td>
                   </tr>
                   <tr class="row-highlight">
-                    <td><strong>KVLink Tier-2 Modular v0.4</strong> (<code>H3+H2+H6</code>)</td>
+                    <td><strong>KVDeck Tier-2 Modular v0.4</strong> (<code>H3+H2+H6</code>)</td>
                     <td class="num mono-num val-accent">40/40 (100% exact)</td>
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num val-good">1,027 / 6,538</td>
@@ -3355,10 +3356,10 @@
           <div class="fig-body tab-panel" id="panel-ood94">
             <div class="editorial-callout pine" style="margin-top: 0;">
               <strong>Beyond 12 Tasks — 94 Distinct Zero-Overlap SWE-bench Verified Tasks (276 Live Modular Runs · Flare/Helios SM120).</strong>
-              To verify that KVLink modular <code>KVB2-FP8</code> linking and the 5.25 KiB over-thinking micro-detector
+              To verify that KVDeck modular <code>KVB2-FP8</code> linking and the 5.25 KiB over-thinking micro-detector
               generalize far beyond our primary 12-task benchmark, we evaluated three strictly disjoint SWE-bench Verified
               packs (<code>0%</code> task overlap between any two splits) on live Blackwell SM120 Helios (<code>C=4</code>,
-              <code>max_tokens &ge; 65,536</code>, official Qwen4 Thinking sampling). <em>Note: Flare/Helios source is published at <a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a> (<code>kvlink-phase3</code>), and all graded JSON receipts for both backends are committed in <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>.</em>
+              <code>max_tokens &ge; 65,536</code>, official Qwen4 Thinking sampling). <em>Note: Flare/Helios source is published at <a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a> (<code>kvlink-phase3</code>), and all graded JSON receipts for both backends are committed in <a href="https://github.com/matlowai/KVDeck/tree/main/experiments/results"><code>experiments/results/</code></a>.</em>
             </div>
             <div class="table-scroll">
               <table class="booktabs">
@@ -3449,7 +3450,7 @@
                   </tr>
                   <tr class="row-pine">
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink L1 Resident v0.4.3</strong> (<code>BpeValid</code>)</td>
+                    <td><strong>KVDeck L1 Resident v0.4.3</strong> (<code>BpeValid</code>)</td>
                     <td class="num mono-num val-good">9/12 (12/12 apply)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">11,984 / 38,959</td>
@@ -3458,7 +3459,7 @@
                   </tr>
                   <tr>
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink Modular <code>arm4d_v2</code></strong> (<code>llama.cpp</code>)</td>
+                    <td><strong>KVDeck Modular <code>arm4d_v2</code></strong> (<code>llama.cpp</code>)</td>
                     <td class="num mono-num val-good">9/12 (12/12 apply)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">15,715 / 51,791</td>
@@ -3467,7 +3468,7 @@
                   </tr>
                   <tr>
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink Modular v0.4.3 daemon</strong> (<code>BpeValid</code>, strict T1)</td>
+                    <td><strong>KVDeck Modular v0.4.3 daemon</strong> (<code>BpeValid</code>, strict T1)</td>
                     <td class="num mono-num">8/12 (11/12 apply)</td>
                     <td class="num mono-num">2/12</td>
                     <td class="num mono-num">22,835 / 65,536</td>
@@ -3476,7 +3477,7 @@
                   </tr>
                   <tr class="row-pine">
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink L1 Resident v0.4.3 + DPO v4</strong> (<code>s=0.35</code>, 100% OOD)</td>
+                    <td><strong>KVDeck L1 Resident v0.4.3 + DPO v4</strong> (<code>s=0.35</code>, 100% OOD)</td>
                     <td class="num mono-num val-good">9/12 (11/12 apply)</td>
                     <td class="num mono-num val-good">0/12</td>
                     <td class="num mono-num val-good">11,408 / 7,966 pass</td>
@@ -3485,7 +3486,7 @@
                   </tr>
                   <tr class="row-pine">
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink Modular v0.4.3 + DPO v3</strong> (<code>s=0.35</code>, strict T1)</td>
+                    <td><strong>KVDeck Modular v0.4.3 + DPO v3</strong> (<code>s=0.35</code>, strict T1)</td>
                     <td class="num mono-num val-good">9/12 (12/12 apply)</td>
                     <td class="num mono-num val-good">0/12</td>
                     <td class="num mono-num val-good">15,573 / 43,833</td>
@@ -3494,7 +3495,7 @@
                   </tr>
                   <tr class="row-highlight">
                     <td>SWE-bench (12)</td>
-                    <td><strong>KVLink &times; Flare Phase 3</strong> (<code>fb22eb8</code>, <code>C=4</code>, 2-seed)</td>
+                    <td><strong>KVDeck &times; Flare Phase 3</strong> (<code>fb22eb8</code>, <code>C=4</code>, 2-seed)</td>
                     <td class="num mono-num val-accent">9/12 s123 (24/24 apply)</td>
                     <td class="num mono-num val-good">0/24</td>
                     <td class="num mono-num">17,344 / 57,042</td>
@@ -3548,7 +3549,7 @@
                   </tr>
                   <tr>
                     <td>RepoQA (40Q)</td>
-                    <td><strong>KVLink L1 Resident + Law #6</strong></td>
+                    <td><strong>KVDeck L1 Resident + Law #6</strong></td>
                     <td class="num mono-num val-good">39/40 (97.5%)</td>
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num val-good">537 / 3,111</td>
@@ -3557,7 +3558,7 @@
                   </tr>
                   <tr>
                     <td>RepoQA (40Q)</td>
-                    <td><strong>KVLink Modular v0.4</strong></td>
+                    <td><strong>KVDeck Modular v0.4</strong></td>
                     <td class="num mono-num val-accent">40/40 (100% exact)</td>
                     <td class="num mono-num">0/40</td>
                     <td class="num mono-num">1,027 / 6,538</td>
@@ -3566,7 +3567,7 @@
                   </tr>
                   <tr class="row-highlight">
                     <td>RepoQA (40Q)</td>
-                    <td><strong>KVLink &times; Flare <code>fb22eb8</code></strong> (<code>C=4</code>, Loop Sensor)</td>
+                    <td><strong>KVDeck &times; Flare <code>fb22eb8</code></strong> (<code>C=4</code>, Loop Sensor)</td>
                     <td class="num mono-num val-accent">40/40 (39/40 strict)</td>
                     <td class="num mono-num val-good">0/40</td>
                     <td class="num mono-num val-good">1,572 / 28,190</td>
@@ -3584,7 +3585,7 @@
                   </tr>
                   <tr>
                     <td>LongBench v2 (12Q)</td>
-                    <td><strong>KVLink L1 Resident + Law #6</strong></td>
+                    <td><strong>KVDeck L1 Resident + Law #6</strong></td>
                     <td class="num mono-num">9/12 (6/7 Hard)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num val-good">3,866 / 13,541</td>
@@ -3593,7 +3594,7 @@
                   </tr>
                   <tr class="row-highlight">
                     <td>LongBench v2 (12Q)</td>
-                    <td><strong>KVLink Modular v0.4.2</strong></td>
+                    <td><strong>KVDeck Modular v0.4.2</strong></td>
                     <td class="num mono-num val-accent">10/12 (83.3%)</td>
                     <td class="num mono-num">0/12</td>
                     <td class="num mono-num">4,855 / 15,549</td>
@@ -3609,16 +3610,16 @@
               Tier-1 Resident (<code>open=14.0 s</code>, <code>patch=3.8 s</code>), Tier-2 <code>.kvb3</code> round-trip (<code>335.4 MiB</code>,
               <code>81</code> sections, <code>12/12</code> <code>writer_hash_exact</code>), <code>173.5 ms</code> assembly (<code>254.5 ms</code> TTFT),
               <code>11/12</code> applied diffs, and <code>0/12</code> cutoffs — achieving <strong><code>6/12</code> (<code>50.0%</code> &middot; <code>75.0%</code> relative retention vs. <code>8/12</code> Native, including <code>3/3</code> exact Django parity!)</strong> zero-shot with no <code>Qwen3.8</code> LoRA
-              (<a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/stage31b_qwen38_27b_arch2_modular_receipt.json">Stage 31B receipt</a>).
+              (<a href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/stage31b_qwen38_27b_arch2_modular_receipt.json">Stage 31B receipt</a>).
               Consistent with the zero-GDN hypothesis (note differing models, engines, and sampling), Arch #3 <strong><code>Inkling 2 Mini</code></strong> (<code>0</code> RoPE, <code>0</code> GDN, <code>0</code> LoRA, Helios, <code>T=0.0</code>) reached <strong>exact <code>9/12 == 9/12</code> (<code>100%</code> retention) SWE-bench parity</strong> at <code>16.8&times;</code> TTFT speedup (E2E wall/gen mixed: mean favors modular via one failing outlier, median favors native) and <strong><code>40/40</code> strict RepoQA</strong> up to <code>135.6k</code> tokens
-              (<a href="https://github.com/matlowai/KVLink/blob/main/docs/STAGE33E_INKLING2_CODING.md">Stage 33E report</a>).
+              (<a href="https://github.com/matlowai/KVDeck/blob/main/docs/STAGE33E_INKLING2_CODING.md">Stage 33E report</a>).
             </div>
           </div>
 
           <figcaption>
             <strong>Figure 2.</strong> Controlled cross-engine evaluation on <code>Qwen4-35B-A3B</code> under identical
             hard <code>65,536</code>-token output ceilings. All raw <code>&lt;think&gt;</code> traces and machine-readable
-            JSON receipts are archived in <a href="https://github.com/matlowai/KVLink/tree/main/experiments/results"><code>experiments/results/</code></a>.
+            JSON receipts are archived in <a href="https://github.com/matlowai/KVDeck/tree/main/experiments/results"><code>experiments/results/</code></a>.
           </figcaption>
         </figure>
       </div>
@@ -3632,23 +3633,23 @@
         <p>
           Beyond static repository benchmarks, virtual-memory KV caches change how humans and agents interact with
           context during a live session. Instead of appending <em>&ldquo;ignore the earlier tangent&rdquo;</em> to an
-          immutable transcript—which leaves those tokens physically pinned in GPU attention—KVLink lets you inspect
+          immutable transcript—which leaves those tokens physically pinned in GPU attention—KVDeck lets you inspect
           exact <code>64</code>-token FP8 KV pages, excise a paragraph or evict an entire brick via
           <code>POST /v1/kv/evict</code>, and splice replacement context directly into the middle of the KV bus via
           SM120 RoPE relocation.
         </p>
         <p>
-          <a href="https://github.com/matlowai/KVLink/tree/main/tools/spatial_lens"><code>tools/spatial_lens/</code></a>
+          <a href="https://github.com/matlowai/KVDeck/tree/main/tools/spatial_lens"><code>tools/spatial_lens/</code></a>
           connects directly to a live Blackwell GPU 0 backend (<code>WARMIND-Qwen4-35B-A3B</code> on Helios
           <code>:8010</code>, <code>max_tokens = 65,536</code>) with interactive guided labs, real-time
-          <code>nvidia-smi</code> + Prometheus VRAM telemetry, and side-by-side Append-Only vs. KVLink A/B runs.
+          <code>nvidia-smi</code> + Prometheus VRAM telemetry, and side-by-side Append-Only vs. KVDeck A/B runs.
         </p>
       </div>
 
       <div class="wide">
         <figure class="pub-fig">
           <div class="fig-header">
-            <span class="fig-title">Figure 3. KVLink Spatial Lens — Live Blackwell GPU 0 Virtual Memory &amp; Mid-Bus Replacement</span>
+            <span class="fig-title">Figure 3. KVDeck Spatial Lens — Live Blackwell GPU 0 Virtual Memory &amp; Mid-Bus Replacement</span>
             <span class="fig-subtitle">RTX PRO 6000 96 GiB &middot; 109,888 &times; 64-tok FP8 KV Pages</span>
           </div>
           <div class="tab-bar" role="tablist" aria-label="Spatial Lens walkthrough screenshots">
@@ -3703,7 +3704,7 @@
 
           <div class="fig-body tab-panel" id="panel-lens-vram">
             <div class="shot-frame">
-              <img src="assets/spatial_lens_vram_map.png" alt="Physical 96 GiB Blackwell GPU VRAM Block Map comparing KVLink modular blocks against classic append-only blocks with stuck squirrel pages" loading="lazy" />
+              <img src="assets/spatial_lens_vram_map.png" alt="Physical 96 GiB Blackwell GPU VRAM Block Map comparing KVDeck modular blocks against classic append-only blocks with stuck squirrel pages" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -3711,11 +3712,11 @@
                 <code>nvidia-smi</code> (<code>94.92 / 95.59 GiB</code>), on-disk safetensors resident weights
                 (<code>20.05 GiB</code> in VRAM + <code>19.07 GiB</code> Engram PLE in host RAM), and Prometheus gauges
                 (<code>71.26 GiB</code> / <code>109,888</code> FP8 KV pages + <code>STATE_ROWS</code> snapshots).
-                Side-by-side: KVLink holds <code>40</code> clean modular pages while Append-Only chat stays stuck at
+                Side-by-side: KVDeck holds <code>40</code> clean modular pages while Append-Only chat stays stuck at
                 <code>49</code> pages with all <code>9</code> red squirrel pages still pinned in attention.
               </div>
               <div class="shot-kpis">
-                <span class="shot-kpi pine">KVLink: 40 pg (0 stuck)</span>
+                <span class="shot-kpi pine">KVDeck: 40 pg (0 stuck)</span>
                 <span class="shot-kpi amber">Append-Only: 49 pg (9 stuck)</span>
                 <span class="shot-kpi">Weights: 20.05 GiB VRAM + 19.07 GiB RAM</span>
               </div>
@@ -3724,7 +3725,7 @@
 
           <div class="fig-body tab-panel" id="panel-lens-workspace">
             <div class="shot-frame">
-              <img src="assets/spatial_lens_workspace.png" alt="KVLink Spatial Lens 3D Silicon Bench showing Active GPU Memory bus, Curator Manager, and Archived Vault" loading="lazy" />
+              <img src="assets/spatial_lens_workspace.png" alt="KVDeck Spatial Lens 3D Silicon Bench showing Active GPU Memory bus, Curator Manager, and Archived Vault" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -3742,7 +3743,7 @@
           </div>
 
           <figcaption>
-            <strong>Figure 3.</strong> Live captures from <a href="https://github.com/matlowai/KVLink/tree/main/tools/spatial_lens"><code>tools/spatial_lens/</code></a>
+            <strong>Figure 3.</strong> Live captures from <a href="https://github.com/matlowai/KVDeck/tree/main/tools/spatial_lens"><code>tools/spatial_lens/</code></a>
             running against <code>WARMIND-Qwen4-35B-A3B</code> on Blackwell GPU 0. Tutorial scenarios isolate cleanly on
             load and physically evict from GPU memory upon exit.
           </figcaption>
@@ -3872,7 +3873,7 @@
           eliminated that Rust FP cleanly (<strong><code>0/35 = 0.00%</code> Pass FP</strong>), while
           <code>specialist_python_combined</code> (<code>60</code> traces) hit <strong><code>0/18</code> Pass FP,
           <code>1/1</code> (<code>100%</code>) cutoffs, and <code>&minus;85,542</code> tokens saved</strong>
-          (<a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/stage30_multilang_polyglot_detector_receipt.json">Stage 30 receipt</a>).
+          (<a href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/stage30_multilang_polyglot_detector_receipt.json">Stage 30 receipt</a>).
         </div>
       </div>
 
@@ -3983,7 +3984,7 @@
     <section id="laws">
       <div class="prose">
         <span class="section-num">Section 06 &middot; Engine Specification</span>
-        <h2>The Ten Empirical KVLink Engine Laws</h2>
+        <h2>The Ten Empirical KVDeck Engine Laws</h2>
         <p>
           Each invariant below was isolated through paired causal ablations across RepoQA, LongBench v2 Code, and
           SWE-bench Verified, and verified independently across <code>llama.cpp</code>, Flare/Helios, and pure PyTorch.
@@ -4063,17 +4064,17 @@
           <strong>Cold Build vs. Warm Compose Amortization.</strong> First-time workspace compilation pays roughly
           <code>1&times;</code> prefill once per repository snapshot (<code>1.09 s</code> on Flare, <code>3.9–4.7 s</code> on
           <code>llama.cpp</code>). Every subsequent turn, single-file edit, multi-branch fork, and subagent handoff
-          executes on the warm path (<code>0.30 ms</code>–<code>168 ms</code>). On LongBench v2 Code, KVLink beat
+          executes on the warm path (<code>0.30 ms</code>–<code>168 ms</code>). On LongBench v2 Code, KVDeck beat
           Contiguous Gold total wall clock (<code>1.20&times;</code>–<code>1.21&times;</code>) even while paying full cold
           compilation on single-query repositories due to thinking-length compression.
         </div>
         <p>
           <strong>Editable / Verbatim Paging vs. Bit-Exact Contiguous Prefill.</strong> When a brick is vaulted and
-          later remounted, KVLink preserves its original compiled KV pages verbatim instead of summarizing text into a
+          later remounted, KVDeck preserves its original compiled KV pages verbatim instead of summarizing text into a
           lossy prose recap. However, modular linking is <em>not</em> mathematically bit-identical to a monolithic
           contiguous prefill: independently compiled bricks lack cross-brick causal attention during extraction, and
           Gated DeltaNet recurrent states are reconciled via <code>DECAY_BLEND</code> (<code>γ = 0.65</code>) rather than
-          replayed sequentially. KVLink's claim is therefore empirical rather than lossless-identity—under the Ten Laws
+          replayed sequentially. KVDeck's claim is therefore empirical rather than lossless-identity—under the Ten Laws
           and two-sided <code>BpeValidPagePadder</code>, linked workspaces match or outperform Contiguous Gold on RepoQA,
           LongBench v2 Code, and SWE-bench Verified while making KV memory directly editable.
         </p>
@@ -4085,7 +4086,7 @@
           &amp; <code>40/40</code> RepoQA), <code>Olmicro 2.7B</code> (<code>100% NoPE</code>, <code>0.0000 nats</code>),
           <code>Gemma 4 E4B</code> (<code>8/8 == 8/8</code> <code>D/2</code> Prop-RoPE control vs. <code>40.3&times;</code> NeoX collapse),
           and <code>Llama-3-8B</code>. Extending validation to DeepSeek MLA+DSA remains an open community track
-          (<a href="https://github.com/matlowai/KVLink/issues/3">Issue #3</a>).
+          (<a href="https://github.com/matlowai/KVDeck/issues/3">Issue #3</a>).
         </p>
         <p>
           <strong>Long-Tail Doubt Spirals &amp; Query-Side Calibration (Early Experimental WIP).</strong> Base weights with
@@ -4102,7 +4103,7 @@
           held-out <code>django</code> slice moved 2/6 &rarr; 4/6). Because <code>n = 6</code>–<code>12</code> at
           <code>temp = 1.0</code> is too small to establish accuracy gains or rule out modest drops, treat these adapters
           as early experimental prototypes — locked-scale 28-task multi-seed OOD validation with confidence intervals is
-          actively underway (<a href="https://github.com/matlowai/KVLink/issues/8">Issue #8</a>).
+          actively underway (<a href="https://github.com/matlowai/KVDeck/issues/8">Issue #8</a>).
         </p>
       </div>
 
@@ -4116,7 +4117,7 @@
             <h3>Instant Non-Compacting Context Trimming</h3>
             <p>
               After 10–20 turns of reading files and chasing dead ends, append-only agents are trapped between
-              <strong>attention rot</strong> or slow, lossy prose compaction + full re-prefill. KVLink excises or vaults
+              <strong>attention rot</strong> or slow, lossy prose compaction + full re-prefill. KVDeck excises or vaults
               stale file bricks and dead-end tangents in <code>&lt; 1 ms</code> while preserving remaining code bricks
               verbatim in KV memory — zero summarization, zero re-prefill, flat context length.
             </p>
@@ -4127,7 +4128,7 @@
             <p>
               When hunting a hard bug across uncertain candidate files, rearranging code in 4–5 different orders or
               permuting neighbor subsets drops append-only prefix caching to <code>0%</code> hit rate (4–5&times; full
-              re-prefill). KVLink compiles building-block bricks once and fans out <strong>4–5 parallel views in
+              re-prefill). KVDeck compiles building-block bricks once and fans out <strong>4–5 parallel views in
               <code>&lt; 5 ms</code> total compose</strong> (<code>C = 4..8</code>) at zero extra prefill.
             </p>
           </div>
@@ -4147,28 +4148,28 @@
       </div>
     </section>
 
-    <!-- Section 7: KVLink Studio & Open Research Roadmap -->
+    <!-- Section 7: KVDeck Studio & Open Research Roadmap -->
     <section id="roadmap">
       <div class="prose">
         <span class="section-num">Section 08 &middot; Workspace OS &amp; Open Research Agenda</span>
-        <h2>KVLink Studio &amp; Contributor Tracks</h2>
+        <h2>KVDeck Studio &amp; Contributor Tracks</h2>
         <p>
           With sub-millisecond mid-bus patching and editable KV pages proven on hardware, the next layer is a daily-driver
           workspace built natively around virtual-memory context—not an append-only chat box bolted onto an editor.
-          <a href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md"><strong>KVLink Studio (RFC v0.3)</strong></a>
-          defines a pluggable Workspace OS on top of KVLink, while longer-term systems tracks live in
-          <a href="https://github.com/matlowai/KVLink/issues">GitHub Issues (#1–#8)</a> and
-          <a href="https://github.com/matlowai/KVLink/blob/main/ROADMAP.md"><code>ROADMAP.md</code></a>.
+          <a href="https://github.com/matlowai/KVDeck/blob/main/docs/KVLINK_STUDIO_RFC.md"><strong>KVDeck Studio (RFC v0.3)</strong></a>
+          defines a pluggable Workspace OS on top of KVDeck, while longer-term systems tracks live in
+          <a href="https://github.com/matlowai/KVDeck/issues">GitHub Issues (#1–#8)</a> and
+          <a href="https://github.com/matlowai/KVDeck/blob/main/ROADMAP.md"><code>ROADMAP.md</code></a>.
         </p>
       </div>
 
       <div class="wide">
         <figure class="pub-fig" style="margin-bottom: 24px;">
           <div class="fig-header">
-            <span class="fig-title">Figure 6. KVLink Studio — Interactive Penguin Tutorials, Archmage Dark &amp; Sage Light Workspace, 3-Tier Memory &amp; Telemetry</span>
+            <span class="fig-title">Figure 6. KVDeck Studio — Interactive Penguin Tutorials, Archmage Dark &amp; Sage Light Workspace, 3-Tier Memory &amp; Telemetry</span>
             <span class="fig-subtitle">Live Blackwell GPU 0 &middot; 7 WCAG 2.2 AA/AAA Themes (0 Violations) &middot; Glowing Arrows, Hopping Coach &amp; &#9876; Coding A/B</span>
           </div>
-          <div class="tab-bar" role="tablist" aria-label="KVLink Studio screenshots">
+          <div class="tab-bar" role="tablist" aria-label="KVDeck Studio screenshots">
             <button class="tab-btn active" role="tab" aria-selected="true" data-tab="studio-tutorials">1. &#128039; Archmage Tutorials &amp; Live GPU</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-helper">2. &#129302; Built-In Helper &amp; p_loop Glow</button>
             <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-workspace">3. Sage Light 3-Pane IDE</button>
@@ -4180,7 +4181,7 @@
 
           <div class="fig-body tab-panel active" id="panel-studio-tutorials">
             <div class="shot-frame">
-              <img src="assets/studio_archmage_tutorials_live.png" alt="KVLink Studio in Archmage Dark running Interactive Penguin Track 1 live on WARMIND-Qwen4-35B-A3B-DUO at 49.88 ms TTFT and 520.2 tok/s with theme-matched glowing arrows pointing to Live Chat Composer, Live Telemetry, and p_loop Oscilloscope while the Coach Dock hops clear with zero overlap" loading="lazy" />
+              <img src="assets/studio_archmage_tutorials_live.png" alt="KVDeck Studio in Archmage Dark running Interactive Penguin Track 1 live on WARMIND-Qwen4-35B-A3B-DUO at 49.88 ms TTFT and 520.2 tok/s with theme-matched glowing arrows pointing to Live Chat Composer, Live Telemetry, and p_loop Oscilloscope while the Coach Dock hops clear with zero overlap" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -4200,7 +4201,7 @@
 
           <div class="fig-body tab-panel" id="panel-studio-helper">
             <div class="shot-frame">
-              <img src="assets/studio_archmage_helper_ploop.png" alt="KVLink Studio Built-In Helper Agent working without Chrome WebMCP: answers a question about p_loop, opens the unclipped Reasoning Oscilloscope popover, lights up 3 directional glowing arrows, and hops the Coach Dock cleanly clear with zero pixel overlap" loading="lazy" />
+              <img src="assets/studio_archmage_helper_ploop.png" alt="KVDeck Studio Built-In Helper Agent working without Chrome WebMCP: answers a question about p_loop, opens the unclipped Reasoning Oscilloscope popover, lights up 3 directional glowing arrows, and hops the Coach Dock cleanly clear with zero pixel overlap" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -4221,7 +4222,7 @@
 
           <div class="fig-body tab-panel" id="panel-studio-workspace">
             <div class="shot-frame">
-              <img src="assets/studio_sage_workspace.png" alt="KVLink Studio in Sage Light theme with collapsible VS Code folder tree, live 563.6 tok/s GPU chat, and ecs.py editor" loading="lazy" />
+              <img src="assets/studio_sage_workspace.png" alt="KVDeck Studio in Sage Light theme with collapsible VS Code folder tree, live 563.6 tok/s GPU chat, and ecs.py editor" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -4241,7 +4242,7 @@
 
           <div class="fig-body tab-panel" id="panel-studio-inspector">
             <div class="shot-frame">
-              <img src="assets/studio_sage_kv_inspector.png" alt="KVLink Studio 3-Tier Memory Telemetry bars, KQL Context Query Engine, and 64-token GPU Page Explorer with P15 highlighted" loading="lazy" />
+              <img src="assets/studio_sage_kv_inspector.png" alt="KVDeck Studio 3-Tier Memory Telemetry bars, KQL Context Query Engine, and 64-token GPU Page Explorer with P15 highlighted" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -4262,19 +4263,19 @@
 
           <div class="fig-body tab-panel" id="panel-studio-perf">
             <div class="shot-frame">
-              <img src="assets/studio_sage_perf_meter.png" alt="KVLink Studio Live Performance Telemetry popover showing separate KVLink, Indexing, Decode, and DMA history charts" loading="lazy" />
+              <img src="assets/studio_sage_perf_meter.png" alt="KVDeck Studio Live Performance Telemetry popover showing separate KVDeck, Indexing, Decode, and DMA history charts" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
                 <strong>Live Topbar Performance Telemetry Popover.</strong> Clicking the topbar sparkline pill opens
-                separate-scale history graphs for <strong>KVLink Linking (<code>M tok/s</code>)</strong>,
+                separate-scale history graphs for <strong>KVDeck Linking (<code>M tok/s</code>)</strong>,
                 <strong>Cold Indexing / Prefill (<code>k tok/s</code>)</strong>,
                 <strong>Per-Turn &amp; Aggregate Decode (<code>tok/s</code> + TTFT)</strong>, and
                 <strong>PCIe DMA Offload (<code>MB/s</code>)</strong> alongside live in-flight request counts and a
                 recent task log.
               </div>
               <div class="shot-kpis">
-                <span class="shot-kpi pine">KVLink: 7.8M tok/s (0.29 ms)</span>
+                <span class="shot-kpi pine">KVDeck: 7.8M tok/s (0.29 ms)</span>
                 <span class="shot-kpi">Indexing: 19.9k tok/s</span>
                 <span class="shot-kpi amber">Decode Avg: 524 tok/s (Peak 623)</span>
               </div>
@@ -4283,7 +4284,7 @@
 
           <div class="fig-body tab-panel" id="panel-studio-kvb3">
             <div class="shot-frame">
-              <img src="assets/studio_sage_kvb3_pinned_libraries.png" alt="KVLink Studio KV Inspector showing KVB3 O_DIRECT 22.75 GB/s bandwidth waterfall, Auto Active Spill OFF policy, and Manual Pinned Read-Only KVB3 Libraries with 0 B/read SSD wear" loading="lazy" />
+              <img src="assets/studio_sage_kvb3_pinned_libraries.png" alt="KVDeck Studio KV Inspector showing KVB3 O_DIRECT 22.75 GB/s bandwidth waterfall, Auto Active Spill OFF policy, and Manual Pinned Read-Only KVB3 Libraries with 0 B/read SSD wear" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -4305,7 +4306,7 @@
 
           <div class="fig-body tab-panel" id="panel-studio-arena">
             <div class="shot-frame">
-              <img src="assets/studio_sage_kv_os_arena.png" alt="KVLink Studio Cinema Mode KV-OS Arena showing Full-Speed Unsynchronized Race (Standard Append-Only Chat vs KV-GraphRAG OS), live AST Dependency Graph, VRAM Active Bus and RAM Warm Pool, Self-Editing W0 Working Memory with Micro-Compact Capsules, and Deterministic Flight Recorder timeline scrubber" loading="lazy" />
+              <img src="assets/studio_sage_kv_os_arena.png" alt="KVDeck Studio Cinema Mode KV-OS Arena showing Full-Speed Unsynchronized Race (Standard Append-Only Chat vs KV-GraphRAG OS), live AST Dependency Graph, VRAM Active Bus and RAM Warm Pool, Self-Editing W0 Working Memory with Micro-Compact Capsules, and Deterministic Flight Recorder timeline scrubber" loading="lazy" />
             </div>
             <div class="shot-meta">
               <div>
@@ -4329,7 +4330,7 @@
           </div>
 
           <figcaption>
-            <strong>Figure 6.</strong> Live captures of <strong>KVLink Studio</strong> (default Botanical Sage Light
+            <strong>Figure 6.</strong> Live captures of <strong>KVDeck Studio</strong> (default Botanical Sage Light
             theme) connected to Helios (<code>kvlink-phase3-v071</code> <code>6cedfd33</code>) on Blackwell GPU 0. Switch
             freely between Sage Light, Evergreen Dark, Midnight, Archmage Dark, Manila Paper, and High Contrast Dark/Light (AAA) from the topbar.
           </figcaption>
@@ -4338,9 +4339,9 @@
         <div class="roadmap-grid">
           <div class="road-card studio-featured">
             <div class="road-kicker">Shipped Wave U6 &middot; v0.5.1 &middot; 0 WCAG 2.2 AA Violations</div>
-            <h3>KVLink Studio — Interactive Penguin Tutorials, Built-In Helper, &#9876; Coding A/B &amp; Workspace OS</h3>
+            <h3>KVDeck Studio — Interactive Penguin Tutorials, Built-In Helper, &#9876; Coding A/B &amp; Workspace OS</h3>
             <p>
-              Separates the <strong>KVLink Knowledge &amp; State Kernel</strong> (pinned/active/vaulted bricks,
+              Separates the <strong>KVDeck Knowledge &amp; State Kernel</strong> (pinned/active/vaulted bricks,
               Hybrid GraphRAG <code>mem.search</code>, Self-Editing <code>W0</code> Working Memory +
               <code>kv.commit_turn</code> Micro-Compact, RAM Warm stripped offload/reload fast path, Dual-Lane
               <strong>KV-OS Arena &amp; Deterministic Flight Recorder</strong>, side-by-side
@@ -4352,31 +4353,31 @@
               Monitor guardrails) from hot-swappable <strong>UI Skins</strong> and host-governed
               <strong>WebMCP Reactive UI Piloting</strong>.
             </p>
-            <a class="issue-link" href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md">Read KVLink Studio RFC v0.3 &rarr;</a>
+            <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/docs/KVLINK_STUDIO_RFC.md">Read KVDeck Studio RFC v0.3 &rarr;</a>
           </div>
           <div class="road-card">
             <div class="road-kicker">Backends &amp; Architectures</div>
             <h3>vLLM, SGLang, MLX &amp; DeepSeek MLA+DSA</h3>
             <p>Port the <code>KVB2-FP8</code> / <code>/v1/kv/{extract,mount,patch}</code> contract to additional engines and audit BPE/SentencePiece seam padding across Llama-3, DeepSeek, and Gemma.</p>
-            <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/2">Issues #2, #3, #4 &rarr;</a>
+            <a class="issue-link" href="https://github.com/matlowai/KVDeck/issues/2">Issues #2, #3, #4 &rarr;</a>
           </div>
           <div class="road-card">
             <div class="road-kicker">Tier-3 Storage &middot; KVB3 Format &middot; Hard SSD = OFF Default</div>
             <h3>KVB3 Direct Loader (22.75 GB/s Cold Shipped) &amp; Gated Tier-3 Paging</h3>
-            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVLink/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default; Helios <code>kvlink-phase3-v071</code> (<code>6cedfd33</code>) ships <code>POST /v1/kv/register_kvb3</code> (<code>P0-3</code> direct <code>O_DIRECT</code> <code>.kvb3</code> registration) and stripped RAM Warm offload/reload, wired straight into Studio &amp; <code>python3 -m kvlink library</code> (<code>0 B</code> active SSD spill). Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
-            <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/5">Issue #5 &rarr;</a>
+            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default; Helios <code>kvlink-phase3-v071</code> (<code>6cedfd33</code>) ships <code>POST /v1/kv/register_kvb3</code> (<code>P0-3</code> direct <code>O_DIRECT</code> <code>.kvb3</code> registration) and stripped RAM Warm offload/reload, wired straight into Studio &amp; <code>python3 -m kvlink library</code> (<code>0 B</code> active SSD spill). Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
+            <a class="issue-link" href="https://github.com/matlowai/KVDeck/issues/5">Issue #5 &rarr;</a>
           </div>
           <div class="road-card">
             <div class="road-kicker">Active Reasoning Control</div>
             <h3>Mid-Turn Self-Editing KV &amp; Dead-Branch Rewind</h3>
             <p>Pause mid-<code>&lt;think&gt;</code> for 15–50 ms inline <code>&lt;kv_fetch&gt;</code> mounts, physically roll back dead reasoning branches (<code>[RULED_OUT]</code>), or rebase onto shadow golden prefixes.</p>
-            <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/6">Issue #6 &rarr;</a>
+            <a class="issue-link" href="https://github.com/matlowai/KVDeck/issues/6">Issue #6 &rarr;</a>
           </div>
           <div class="road-card">
             <div class="road-kicker">Learned Policies &amp; Ecosystem &middot; Loop Sensor v1 Shipped</div>
             <h3>Curator Micro-Models, <code>.kvb</code> Registries &amp; Subagent IPC</h3>
             <p><code>ReasoningLoopPolicy</code> v1 &amp; Stage 30 Polyglot Pack are shipped (5.25 KiB micro-MLP, <code>212/213</code> = <code>99.5%</code> cumulative v1 zero-shot spared, <code>0/35 = 0.00%</code> Pass FP on <code>pooled_multilang</code> — see <a href="#micro-detector">Section 05</a>). Next: learned <code>CuratorPolicy</code> brick selection, commit-pinned <code>.kvb</code> registries, and subagent <code>KVDelivery</code> IPC.</p>
-            <a class="issue-link" href="https://github.com/matlowai/KVLink/issues/7">Issues #7, #8 &amp; Roadmap &rarr;</a>
+            <a class="issue-link" href="https://github.com/matlowai/KVDeck/issues/7">Issues #7, #8 &amp; Roadmap &rarr;</a>
           </div>
         </div>
       </div>
@@ -4386,18 +4387,18 @@
     <section id="citation">
       <div class="prose">
         <span class="section-num">Section 09 &middot; Reproducibility &amp; Citation</span>
-        <h2>Quickstart &amp; Citing KVLink</h2>
+        <h2>Quickstart &amp; Citing KVDeck</h2>
         <p>
           Verify the Python runtime, Split-Plane ECS, Law #5/#6/#9 invariants, and OpenAI HTTP guard rails locally in ~2
           seconds without a GPU, or launch the live <strong>Spatial Lens</strong> workbench against a running Helios /
-          KVLink backend:
+          KVDeck backend:
         </p>
-        <pre><code>git clone https://github.com/matlowai/KVLink.git
-cd KVLink
+        <pre><code>git clone https://github.com/matlowai/KVDeck.git
+cd KVDeck
 python3 -m unittest discover -s tests -p "test_*.py"  # full zero-GPU unit, Studio, OS, BPE &amp; notebook suite
 python3 tests/test_kvlink_unit.py                     # 13/13 standalone core runtime &amp; KVB3 tests
 
-# Launch KVLink Studio against a live KVLink / Helios backend (http://127.0.0.1:8770)
+# Launch KVDeck Studio against a live KVDeck / Helios backend (http://127.0.0.1:8770)
 python3 -m kvlink.studio.server \
   --backend http://127.0.0.1:8010 \
   --workspace .
@@ -4423,11 +4424,11 @@ res = stream_with_loop_guard(
         <h3>BibTeX</h3>
         <pre id="bibtex" tabindex="0"><code>@software{matlow2026kvlink,
   author       = {Dylan Matlow},
-  title        = {{KVLink: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs}},
+  title        = {{KVDeck: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs}},
   year         = {2026},
   version      = {0.5.1},
-  url          = {https://github.com/matlowai/KVLink},
-  note         = {Technical Report: https://matlowai.github.io/KVLink/}
+  url          = {https://github.com/matlowai/KVDeck},
+  note         = {Technical Report: https://matlowai.github.io/KVDeck/}
 }</code></pre>
         <button class="copy-btn" id="copy-bibtex">Copy BibTeX</button>
       </div>
@@ -4437,27 +4438,27 @@ res = stream_with_loop_guard(
   <footer>
     <div class="wide footer-inner">
       <div>
-        <strong>KVLink &amp; KVBricks</strong> &middot; Copyright &copy; 2026 Dylan Matlow &middot;
-        Code dual-licensed <a href="https://github.com/matlowai/KVLink/blob/main/LICENSE-APACHE">Apache-2.0</a> OR
-        <a href="https://github.com/matlowai/KVLink/blob/main/LICENSE-MIT">MIT</a> &middot;
+        <strong>KVDeck &amp; KVBricks</strong> &middot; Copyright &copy; 2026 Dylan Matlow &middot;
+        Code dual-licensed <a href="https://github.com/matlowai/KVDeck/blob/main/LICENSE-APACHE">Apache-2.0</a> OR
+        <a href="https://github.com/matlowai/KVDeck/blob/main/LICENSE-MIT">MIT</a> &middot;
         Report &amp; figures <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY-4.0</a>.
       </div>
       <div>
-        <a href="https://github.com/matlowai/KVLink">GitHub</a> &middot;
-        <a href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md">Studio RFC</a> &middot;
-        <a href="https://github.com/matlowai/KVLink/blob/main/ROADMAP.md">Roadmap</a> &middot;
-        <a href="https://github.com/matlowai/KVLink/blob/main/docs/SCOREBOARD.md">Scoreboard</a> &middot;
-        <a href="https://github.com/matlowai/KVLink/issues">Issues</a> &middot;
-        <a href="https://github.com/matlowai/KVLink/discussions">Discussions</a>
+        <a href="https://github.com/matlowai/KVDeck">GitHub</a> &middot;
+        <a href="https://github.com/matlowai/KVDeck/blob/main/docs/KVLINK_STUDIO_RFC.md">Studio RFC</a> &middot;
+        <a href="https://github.com/matlowai/KVDeck/blob/main/ROADMAP.md">Roadmap</a> &middot;
+        <a href="https://github.com/matlowai/KVDeck/blob/main/docs/SCOREBOARD.md">Scoreboard</a> &middot;
+        <a href="https://github.com/matlowai/KVDeck/issues">Issues</a> &middot;
+        <a href="https://github.com/matlowai/KVDeck/discussions">Discussions</a>
       </div>
     </div>
     <div class="wide footer-a11y" id="accessibility-statement" aria-label="Accessibility statement">
       <strong>Accessibility Statement (v0.5.1 &middot; Updated 2026-12-10):</strong>
-      KVLink Pages targets <strong>WCAG 2.2 Level AA</strong> for keyboard navigation, skip links, focus visibility,
+      KVDeck Pages targets <strong>WCAG 2.2 Level AA</strong> for keyboard navigation, skip links, focus visibility,
       contrast, semantic tables, WebVTT video captions, and text alternatives for silent screen captures.
       Current verification covers automated checks and keyboard/visual inspection on desktop Chromium; full third-party
       assistive-technology certification is not claimed. Encounter a barrier or missing alternative? Please
-      <a href="https://github.com/matlowai/KVLink/issues/new?labels=accessibility&amp;title=Accessibility%3A%20">report an accessibility issue on GitHub</a>.
+      <a href="https://github.com/matlowai/KVDeck/issues/new?labels=accessibility&amp;title=Accessibility%3A%20">report an accessibility issue on GitHub</a>.
     </div>
   </footer>
 

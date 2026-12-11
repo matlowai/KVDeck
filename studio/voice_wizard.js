@@ -304,7 +304,7 @@ export function initVoiceAndWizard({
     const openFile = document.querySelector("#editor-filename, .editor-filename")?.textContent?.trim() || "no file open";
 
     const summary = [
-      `KVLink Studio view: theme ${theme}, skin ${skin}, workbench tab ${activeWbTab}, left rail ${activeRail}.`,
+      `KVDeck Studio view: theme ${theme}, skin ${skin}, workbench tab ${activeWbTab}, left rail ${activeRail}.`,
       adapterLive
         ? `Backend live on ${adapterName} (${modelId}).`
         : `Backend offline (${adapterName}) — press Backend status button to open Hardware Quick-Setup Wizard.`,
@@ -400,7 +400,7 @@ export function initVoiceAndWizard({
       emitSemanticPacket({
         kind: "ptt_local_weights_required",
         summary:
-          "Local WebGPU ONNX speech (Moonshine/Kokoro) requires local weights to be staged first; KVLink will never silently fall back to cloud speech.",
+          "Local WebGPU ONNX speech (Moonshine/Kokoro) requires local weights to be staged first; KVDeck will never silently fall back to cloud speech.",
         priority: "assertive",
         earcon: "error",
       });

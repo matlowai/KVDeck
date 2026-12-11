@@ -1,4 +1,4 @@
-# KVLink × Flare (Helios / Hyperflare) Backend Blueprint & Scientific Cross-Pollination
+# KVDeck × Flare (Helios / Hyperflare) Backend Blueprint & Scientific Cross-Pollination
 
 **Date:** `2026-12-06`  
 **Repos Audited:**
@@ -9,10 +9,10 @@
 
 ---
 
-## 1. Executive Verdict: Why Flare + KVLink Is a Multiplicative Superpower
+## 1. Executive Verdict: Why Flare + KVDeck Is a Multiplicative Superpower
 
 1. **Zero Core Re-Export Needed for 90% of `backends/flare/`:** Helios executes fixed CUDA graphs (`helios/src/execution/`), **but** `KV_PAGES`, `STATE_ROWS`, `PrefixCheckpointCache`, `InboundTicket`/`finish_inbound`, `Worker::park_with_tokens`, `FrameCompletion.logprobs`, `core_parameters`, and `cuModuleLoadData` (Green-Context helper cubins, matching `GpuRankCodec`) are all controlled from Rust. That means **Tier 1 (`L1 Checkpointed Resident Patch`)**, **Tier 2 (`Modular .kvb` Linker)**, **Online `<think>` Loop-Breaker**, **~46 ms Shadow Golden Rebase**, **Mid-`<think>` Dead-Branch Rewind**, and **`WARMIND DUO` sidecar toggling** can ALL run directly against the signed `WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202` core!
-2. **Compound End-to-End Speedup:** Pairing KVLink's `< 150 ms` modular/resident KV assembly + **`1.15×–4.9×` fewer `<think>` tokens** (`H2` Rich Join-Table + `H3` `kpool=4` + `Law #7–#9`) with Flare's **`383–799 tok/s` SM120 DFlash2 decode** and **`6.98M` live FP8 KV cache** on a single `RTX PRO 6000 96 GiB` collapses a `60s` SWE-bench solve down toward **`~12–20s`** end-to-end.
+2. **Compound End-to-End Speedup:** Pairing KVDeck's `< 150 ms` modular/resident KV assembly + **`1.15×–4.9×` fewer `<think>` tokens** (`H2` Rich Join-Table + `H3` `kpool=4` + `Law #7–#9`) with Flare's **`383–799 tok/s` SM120 DFlash2 decode** and **`6.98M` live FP8 KV cache** on a single `RTX PRO 6000 96 GiB` collapses a `60s` SWE-bench solve down toward **`~12–20s`** end-to-end.
 3. **DFlash2 Is Dramatically Better Than MTP-7 for Modular `.kvb` & Inline `<kv_fetch>`/`<kv_patch>`:** MTP-7 maintains a global `draft_tables` QSA KV cache at a fragile `P-1` lag (which breaks on any inline KV edit), whereas **DFlash2 (`WARMIND v2`) has ZERO global draft KV cache** — only a tiny local sliding-window FP8 ring (`draft{i}.key/value`) packed inside `HybridStatePool` (`dflash2_geometry.py:128-136`)! `.kvb` bricks need **zero draft-model KV storage**.
 
 ---
@@ -36,22 +36,22 @@
 
 ---
 
-## 3. Conceptual Cross-Pollination Back Into KVLink Science (Paper-Grade Discoveries!)
+## 3. Conceptual Cross-Pollination Back Into KVDeck Science (Paper-Grade Discoveries!)
 
-| Discovery in Flare / Hyperflare-Recipes | Exact Source | Direct Scientific Upgrade for KVLink & arXiv Paper |
+| Discovery in Flare / Hyperflare-Recipes | Exact Source | Direct Scientific Upgrade for KVDeck & arXiv Paper |
 |---|---|---|
 | **1. Rank-1 `GDNRecords` Correction-Log Replay (`88×` Smaller Exact State Rollback!)** | `components/gdn_recovery.py:141-233`, `docs/mtp-design.md:246-274` | Full DeltaNet `S` checkpoint = `60 MiB/token`, but `(delta_t, k_t, decay_t)` = **`0.68 MiB/token` (`88×` smaller!)**. **Two-Tier Exact Mid-`<think>` Dead-Branch Rewind:** take coarse `HybridStatePool` snapshots (`62 MiB`) every `128` `<think>` tokens (`< 1 GiB` for 16 checkpoints) + log `GDNRecords` in between → rewind to *any* exact token in **`< 0.20 ms`** via coarse restore + `PreparedGDNCommit` forward replay! *(Avoids algebraic inverse `(S_t - delta_t k_t^T)/decay_t`, which explodes numerically when `decay_t ~ 1e-5`!)* |
 | **2. Zero-Double-Quant Split-Precision `.kvb` (`KVB2-FP8`)** | `recipes/qwen38/attention.py:461-495, 598-610` | Rotating post-RoPE FP8 keys suffers double FP8 rounding. Exploit Qwen4's **25% Partial RoPE**: store `.kvb` dims **`0..63` (rotary) in BF16 pre-RoPE**, and dims **`64..255` (NoPE) + 100% of `V` directly in calibrated FP8 E4M3**! Assembly fuses `MRoPE(Δpos) + FP8-scale-cast` on just 64 dims (`+12.5%` size, **zero double-quant error**, raw memcpy on 75% of K + 100% of V!). |
 | **3. Zero-Extra-FLOP Live Uncertainty & Thrashing Detectors** | `helios/src/server/runtime.rs:2457`, `qsa_sharded.py:779-855`, `speculation.py:266` | Combine three live signals already computed every decode step: (a) truncated logit entropy $H_{top20}$ (available TODAY in `runtime.rs`, `0` graph changes), (b) QSA score margin `max(stable_values) - thresholds_t` & `stable_ids` Jaccard churn (flat margin = *"missing evidence → trigger `<kv_fetch>`"*), and (c) DFlash2 `acceptance.survival` collapse (rising churn + falling draft survival = *"dead-end → trigger Dead-Branch Rewind or ~46 ms Shadow Golden Rebase!"*). |
 | **4. `Worker::park_with_tokens` + `park_grammar_transition` Native Mid-Stream Rebase/Rewind** | `helios/src/server/runtime.rs:2798-3094`, `scheduler.rs:3278-3319` | Helios ALREADY pauses live SSE streams, truncates/appends tokens, re-admits against deepest prefix checkpoint, and injects forced `</think>` (`ReasoningCut`)! That gives us **Mid-Decode Rebase (~46 ms on Flare vs 320 ms on `llama.cpp`)**, **Online `<think>` Loop-Breaker**, and **Mid-`<think>` Dead-Branch Rewind** with minimal Rust plumbing. |
 | **5. `WARMIND DUO` `core_parameters` Zero-Overhead Graph Steering ABI** | `runtime_core.proto:275-285`, `docs/api.md:974-1001`, `cache/hash.rs:41-53` | Per-request FP32 scalars (`steering_scale`, future `dpo_scale`, `gdn_decay_damping`, `brick_trust_weight`) work inside mixed `C=8` CUDA-graph batches with automatic prefix-cache isolation. **Trap to enforce:** tag every `KVB2` brick header with `core_parameters` so `scale=0.0` and `scale=1.0` manifolds never cross-contaminate! |
-| **6. RoPE-Free C4 Indexer (`GLM-5.3`) vs Partial-RoPE QSA (`Qwen4`)** | `recipes/glm53/indexer.py:319-327`, `components/fp8_indexer.py` | On GLM-5.3's `index_kpool=4` Hadamard FP8 indexer, indexer keys have **ZERO RoPE** (only intra-4 APE) → `4`-aligned `.kvb` bricks need zero indexer RoPE shift! Great architectural cross-check for multi-model KVLink generalization. |
+| **6. RoPE-Free C4 Indexer (`GLM-5.3`) vs Partial-RoPE QSA (`Qwen4`)** | `recipes/glm53/indexer.py:319-327`, `components/fp8_indexer.py` | On GLM-5.3's `index_kpool=4` Hadamard FP8 indexer, indexer keys have **ZERO RoPE** (only intra-4 APE) → `4`-aligned `.kvb` bricks need zero indexer RoPE shift! Great architectural cross-check for multi-model KVDeck generalization. |
 
 ---
 
 ## 4. Complete 1-to-1 Feature & Engine-Law Parity Matrix (`backends/llama_cpp/` → `backends/flare/`)
 
-Zero features dropped when bringing `KVLink` (`0b09787` + `hq` `cb69ea7`) onto Flare:
+Zero features dropped when bringing `KVDeck` (`0b09787` + `hq` `cb69ea7`) onto Flare:
 
 ### 4.1 All 9 Empirical Engine Laws + 3 Low-Level Guards
 1. **Law #1 (Warm-Manifold Floor `>= 512t`):** In-domain Brick 0 `>= 512t` (never off-domain prose inside live Brick 0; off-domain primers sliced off).
@@ -91,7 +91,7 @@ Zero features dropped when bringing `KVLink` (`0b09787` + `hq` `cb69ea7`) onto F
 2. **[DONE] Phase 0 Baseline Gate (`12/12` Real `pytest`/`django`, `steering_scale=0.0`, `max_tokens=65536`, official `pres_pen=0.0`):**
    - Receipts: [`codebench_swebench_flare_p0.json`](../experiments/results/codebench_swebench_flare_p0.json) · [`swebench_flare_p0_graded.json`](../experiments/results/swebench_flare_p0_graded.json).
    - Stock `Flare Native`: `8/12 (67%)`, `9/12` apply, `3/12` `65k` cutoffs, `23,658` MeanGen, `521.2 tok/s` decode, `53.7s` mean (`2.08×` `llama.cpp` Gold) / `31.8s` med.
-   - **`Flare + KVLink Laws #7/#8/#9`:** **`9/12 (75% — TIES `UD-Q6_K_XL` Gold!)`**, `6/6` `sympy` sweep, `11/12` apply, `1/12` cutoff, **`16,735` MeanGen (`-29%`)**, **`533.0 tok/s` decode (`804.1` peak!)**, **`38.0s` mean (`2.95×` faster!) / `27.3s` med (`3.33×` faster!)** full E2E! On the 2 `F=1` warm prefix hits, stock Flare hit **`11–15 ms` TTFT (`2.2M–2.4M tok/s`)**.
+   - **`Flare + KVDeck Laws #7/#8/#9`:** **`9/12 (75% — TIES `UD-Q6_K_XL` Gold!)`**, `6/6` `sympy` sweep, `11/12` apply, `1/12` cutoff, **`16,735` MeanGen (`-29%`)**, **`533.0 tok/s` decode (`804.1` peak!)**, **`38.0s` mean (`2.95×` faster!) / `27.3s` med (`3.33×` faster!)** full E2E! On the 2 `F=1` warm prefix hits, stock Flare hit **`11–15 ms` TTFT (`2.2M–2.4M tok/s`)**.
 3. **[DONE] Phase 1 Helios Rust (`kvlink-phase1` `e03015e`, `35 MB` release binary, `7/7` Phase 1 + `7/7` CLI + `249/250` lib tests PASS):**
    - Implemented `selene` rolling 24h SSD TBW daily write cap (`--prefix-cache-disk-max-write-gb-per-day`), per-step $H_{top20}$ logit entropy monitor (`EntropyTracker`), Online `<think>` Loop-Breaker (`LoopBreakerMode`), `PrefixCheckpointCache::clone_with_replaced_pages` CoW L1 Patch, and `Worker::rebase_with_prefix` / `rewind_dead_branch`.
 4. **[DONE] Standalone `kvlink_flare_adapter` (`20/20` Unit Tests PASS) + 0-Spill SM120 `KVB2-FP8` Cubin (`62 KiB`):**
@@ -101,4 +101,4 @@ Zero features dropped when bringing `KVLink` (`0b09787` + `hq` `cb69ea7`) onto F
    - **Snag 2 (`checkpoints.rs:92–98`):** Add `force_boundary_snapshots: bool` on `RequestSpec` so `checkpoint_extra_work_fraction` (`0.05`) never silently skips 64-aligned file boundary snapshots.
    - **Snag 3 (`transfer.rs:9, 58`):** Run `KvLinkGpuComposer` (`kvb2_fp8_mrope_shift.cubin`) on a **normal-priority** CUDA stream **GPU-to-GPU in VRAM** (`6.98M` live FP8 KV capacity on 96 GiB!) instead of bouncing through `NICE=10` lowest-priority host offload slabs (`~2–5 ms` warm compose target!).
    - **Snag 4 (`dflash2.py:156–188`):** Short-tail (`< 16` tok) draft-prefix clamp for 2 decode steps after mid-stream patch so DFlash2's FP8 sliding ring refreshes cleanly.
-   - **Reporting Standard Locked:** Always report **Cold DB Build (`1×`)** separately from **Warm KVLink Compose** alongside **Prefill Mult**, **Decode `tok/s`**, **Mean/Median Full Wall**, and **`MeanGen`/`MaxGen`/`Cutoffs`**.
+   - **Reporting Standard Locked:** Always report **Cold DB Build (`1×`)** separately from **Warm KVDeck Compose** alongside **Prefill Mult**, **Decode `tok/s`**, **Mean/Median Full Wall**, and **`MeanGen`/`MaxGen`/`Cutoffs`**.

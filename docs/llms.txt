@@ -1,10 +1,10 @@
-# KVLink
+# KVDeck
 
-> Modular GPU KV-Cache Bricks (`T0–T4`), Zero-Recompute Mid-Bus Hot-Swap, and KVLink Studio (WCAG 2.2 AA/AAA, Blind-Friendly Local Voice, Unified WebMCP + MCP).
+> Modular GPU KV-Cache Bricks (`T0–T4`), Zero-Recompute Mid-Bus Hot-Swap, and KVDeck Studio (WCAG 2.2 AA/AAA, Blind-Friendly Local Voice, Unified WebMCP + MCP).
 
 ## Core Documentation
-- [KVLink Studio Companion KB](/docs/studio_help_kb.md): Shortcuts, WCAG 2.2 AA/AAA accessibility guide, Chrome WebMCP flag walkthrough (`chrome://flags/#enable-webmcp-testing`), settings provenance, 7 Thought Arcs, and 7-Layer Instruction Stack.
-- [KVLink Public Overview & Benchmarks](/docs/index.html): Architecture, reproducible launch videos with WebVTT captions & transcripts, and empirical benchmarks.
+- [KVDeck Studio Companion KB](/docs/studio_help_kb.md): Shortcuts, WCAG 2.2 AA/AAA accessibility guide, Chrome WebMCP flag walkthrough (`chrome://flags/#enable-webmcp-testing`), settings provenance, 7 Thought Arcs, and 7-Layer Instruction Stack.
+- [KVDeck Public Overview & Benchmarks](/docs/index.html): Architecture, reproducible launch videos with WebVTT captions & transcripts, and empirical benchmarks.
 - [Full Machine-Readable KB](/docs/llms-full.txt): Complete inlined Companion Knowledge Base for single-fetch LLM context loading.
 
 ## Local Studio Endpoints (Loopback Only)

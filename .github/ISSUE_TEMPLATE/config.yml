@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Open Research & Moonshots (Roadmap)
-    url: https://github.com/matlowai/KVLink/blob/main/ROADMAP.md
+    url: https://github.com/matlowai/KVDeck/blob/main/ROADMAP.md
     about: Check the public Roadmap & Open Research Agenda before opening a new RFC or backend issue.
   - name: Technical Report & Interactive Benchmarks
-    url: https://matlowai.github.io/KVLink/
-    about: Read the full KVLink technical report, 3x3 benchmark matrix, and the 9 Engine Laws.
+    url: https://matlowai.github.io/KVDeck/
+    about: Read the full KVDeck technical report, 3x3 benchmark matrix, and the 9 Engine Laws.

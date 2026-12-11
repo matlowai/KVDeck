@@ -98,7 +98,7 @@ ARENA_PRESET_SCENARIOS: list[dict[str, Any]] = [
     },
     {
         "id": "kvlink_hq_multiturn",
-        "title": "KVLink Workspace · Live Indexing + Multi-Turn Hot-Swap",
+        "title": "KVDeck Workspace · Live Indexing + Multi-Turn Hot-Swap",
         "subtitle": "Interactive Q&A + W0 Working Memory + RAM Warm offload/reload on this repo",
         "turns": [
             {

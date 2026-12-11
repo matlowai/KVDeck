@@ -1,5 +1,5 @@
 /**
- * KVLink Studio — Split Swarm Live Parallel Gantt Swimlane Strip (Wave 3 · Item #6)
+ * KVDeck Studio — Split Swarm Live Parallel Gantt Swimlane Strip (Wave 3 · Item #6)
  *
  * Renders a compact, theme-aware horizontal Gantt swimlane strip above `#swarm-grid`
  * tracking live `swarm_lane_tick` SSE transitions:
@@ -349,7 +349,7 @@ export function renderSwarmGanttMarkup(gantt, { collapsed = false, liveElapsedMs
             <div class="sg-lane-stats">
               <span class="sg-stat-dur">${escapeHtml(fmtMsCompact(ln.durationMs))}</span>
               <span class="sg-stat-tok">${escapeHtml(fmtTokCompact(ln.tokens_generated))}t</span>
-              <span class="sg-stat-link" title="KVLink compose latency">⚡${escapeHtml(fmtMsCompact(ln.linkSpanMs))}</span>
+              <span class="sg-stat-link" title="KVDeck compose latency">⚡${escapeHtml(fmtMsCompact(ln.linkSpanMs))}</span>
             </div>
           </div>
         `;

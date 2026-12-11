@@ -1,6 +1,6 @@
 """Hardware Probe, Curated Local Tier Catalog & Verified HF Install Proposals.
 
-Pure-stdlib, CPU-only module (`0 MiB` GPU VRAM allocated) for KVLink Studio's
+Pure-stdlib, CPU-only module (`0 MiB` GPU VRAM allocated) for KVDeck Studio's
 Hardware Quick-Setup Wizard:
   - Probes NVIDIA GPUs (`nvidia-smi`), Apple Silicon unified memory (`sysctl`),
     ROCm GPUs (`rocm-smi`), and Host RAM (`/proc/meminfo` / `sysctl`).
@@ -35,7 +35,7 @@ from kvlink.studio.adapters import DEFAULT_WEIGHTS_DIR, MIN_THINKING_MAX_TOKENS,
 LOCAL_BACKEND_PROBES: tuple[dict[str, Any], ...] = (
     {
         "id": "helios_8010",
-        "label": "Helios / Flare KVLink Engine",
+        "label": "Helios / Flare KVDeck Engine",
         "adapter": "helios",
         "port": 8010,
         "base_url": "http://127.0.0.1:8010",
@@ -43,7 +43,7 @@ LOCAL_BACKEND_PROBES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "llama_kvlink_18095",
-        "label": "KVLink llama.cpp Modular Server (18095)",
+        "label": "KVDeck llama.cpp Modular Server (18095)",
         "adapter": "llama_cpp",
         "port": 18095,
         "base_url": "http://127.0.0.1:18095",
@@ -51,7 +51,7 @@ LOCAL_BACKEND_PROBES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "llama_kvlink_8095",
-        "label": "KVLink llama.cpp Modular Server (8095)",
+        "label": "KVDeck llama.cpp Modular Server (8095)",
         "adapter": "llama_cpp",
         "port": 8095,
         "base_url": "http://127.0.0.1:8095",
@@ -128,7 +128,7 @@ MODEL_TIER_CATALOG: tuple[dict[str, Any], ...] = (
         "recommended_ctx": 98304,
         "min_output_tokens": MIN_THINKING_MAX_TOKENS,
         "filename": "Qwen3-14B-Q6_K.gguf",
-        "notes": "Strong local reasoning & coding with KVLink modular brick caching on a single 24 GiB card.",
+        "notes": "Strong local reasoning & coding with KVDeck modular brick caching on a single 24 GiB card.",
     },
     {
         "tier_id": "consumer_12g",
@@ -143,7 +143,7 @@ MODEL_TIER_CATALOG: tuple[dict[str, Any], ...] = (
         "recommended_ctx": 81920,
         "min_output_tokens": MIN_THINKING_MAX_TOKENS,
         "filename": "Qwen3-8B-Q6_K.gguf",
-        "notes": "Responsive local KVLink Studio experience for laptops and 12–16 GiB GPUs.",
+        "notes": "Responsive local KVDeck Studio experience for laptops and 12–16 GiB GPUs.",
     },
     {
         "tier_id": "cpu_compact",

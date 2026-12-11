@@ -1,6 +1,6 @@
-"""KVLink CLI (`python3 -m kvlink`) for Pinned Read-Only KVB3 Libraries & KVB Containers.
+"""KVDeck CLI (`python3 -m kvlink`) for Pinned Read-Only KVB3 Libraries & KVB Containers.
 
-Provides 100% manifest parity with KVLink Studio's Pinned Read-Only Library manifest manager
+Provides 100% manifest parity with KVDeck Studio's Pinned Read-Only Library manifest manager
 (`<state_dir>/pinned_libraries_<ws_sha>.json`, `index_state="manifest_pinned"`, live `source_sha256` drift
 checks, Auto Active Spill = OFF, plus direct `/v1/kv/register_kvb3` binary registration on Helios & llama.cpp)
 and fail-closed binary `.kvb3` inspection, CRC32C/identity verification, and `kvb1 -> kvb3` conversion.
@@ -475,7 +475,7 @@ def _cmd_kvb_convert(args: argparse.Namespace) -> int:
 
 
 def _cmd_library_register(args: argparse.Namespace) -> int:
-    """Register a verified read-only `.kvb3` brick on a live Helios or llama.cpp KVLink server."""
+    """Register a verified read-only `.kvb3` brick on a live Helios or llama.cpp KVDeck server."""
     kvb_path = Path(args.path).resolve(strict=False)
     if not kvb_path.is_file():
         _emit({"ok": False, "error": f"KVB3 file not found: {kvb_path}"}, args.json)
@@ -532,7 +532,7 @@ def _cmd_library_register(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python3 -m kvlink", description="KVLink KVB3 & Pinned Library CLI")
+    parser = argparse.ArgumentParser(prog="python3 -m kvlink", description="KVDeck KVB3 & Pinned Library CLI")
     sub = parser.add_subparsers(dest="group", required=True)
 
     # --- library ---
@@ -541,7 +541,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ll = lib_sub.add_parser("list", help="List pinned read-only library manifests with live source_sha256 drift status")
     p_ll.add_argument("--workspace", default=".", help="Workspace root directory")
-    p_ll.add_argument("--state-dir", default=None, help="External KVLink state dir override")
+    p_ll.add_argument("--state-dir", default=None, help="External KVDeck state dir override")
     p_ll.add_argument("--json", action="store_true", help="Emit JSON output")
     p_ll.set_defaults(func=_cmd_library_list)
 
@@ -552,14 +552,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_lp.add_argument("--kv-type", choices=("q8_0", "f16"), default="q8_0", help="Target KV quantization geometry")
     p_lp.add_argument("--confirm-one-time-write", action="store_true", help="Required explicit opt-in acknowledging read-only manifest/future write-once policy")
     p_lp.add_argument("--workspace", default=".", help="Workspace root directory")
-    p_lp.add_argument("--state-dir", default=None, help="External KVLink state dir override")
+    p_lp.add_argument("--state-dir", default=None, help="External KVDeck state dir override")
     p_lp.add_argument("--json", action="store_true", help="Emit JSON output")
     p_lp.set_defaults(func=_cmd_library_pin)
 
     p_lu = lib_sub.add_parser("unpin", help="Remove a pinned library pack from the manifest")
     p_lu.add_argument("pack_id", help="Pinned library pack ID (e.g. lib_xxxxxxxx)")
     p_lu.add_argument("--workspace", default=".", help="Workspace root directory")
-    p_lu.add_argument("--state-dir", default=None, help="External KVLink state dir override")
+    p_lu.add_argument("--state-dir", default=None, help="External KVDeck state dir override")
     p_lu.add_argument("--json", action="store_true", help="Emit JSON output")
     p_lu.set_defaults(func=_cmd_library_unpin)
 
@@ -572,14 +572,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_lv.add_argument("--encoding-id", type=int, default=None, help="Expected encoding_id (1=llama.cpp, 2=Flare)")
     p_lv.add_argument("--require-identity", action="store_true", help="Fail closed unless full 4-tuple identity is provided")
     p_lv.add_argument("--workspace", default=".", help="Workspace root directory")
-    p_lv.add_argument("--state-dir", default=None, help="External KVLink state dir override")
+    p_lv.add_argument("--state-dir", default=None, help="External KVDeck state dir override")
     p_lv.add_argument("--json", action="store_true", help="Emit JSON output")
     p_lv.set_defaults(func=_cmd_library_verify)
 
     p_lr = lib_sub.add_parser("register", help="Fail-closed register a verified .kvb3 library brick via POST /v1/kv/register_kvb3 (Helios or llama.cpp)")
     p_lr.add_argument("brick_id", help="Logical brick ID to register (e.g. lib:django:where)")
     p_lr.add_argument("path", help="Path to read-only .kvb3 artifact")
-    p_lr.add_argument("--backend", default="http://127.0.0.1:8095", help="KVLink server URL (Helios :8010 or llama.cpp :8095)")
+    p_lr.add_argument("--backend", default="http://127.0.0.1:8095", help="KVDeck server URL (Helios :8010 or llama.cpp :8095)")
     p_lr.add_argument("--model-id", default=None, help="Expected model_arch_id (32-char hex or raw string)")
     p_lr.add_argument("--primer-hash", default=None, help="Expected primer_hash (32-char hex or raw string, e.g. canon:code_py:v1)")
     p_lr.add_argument("--params-hash", default=None, help="Expected params_hash (32-char hex or raw string)")

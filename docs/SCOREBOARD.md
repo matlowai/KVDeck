@@ -1,4 +1,4 @@
-# KVLink Permanent A/B Benchmark Scoreboard
+# KVDeck Permanent A/B Benchmark Scoreboard
 
 All runs enforce the hard **`>= 64k` (`65536`)** output ceiling, official `Qwen4-35B-A3B` Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and default-ON full raw `<think>` trace capture.
 
@@ -16,7 +16,7 @@ All runs enforce the hard **`>= 64k` (`65536`)** output ceiling, official `Qwen4
 
 ### Critical Stage 0 Trace Autopsy Finding (**Engine Law #4**)
 Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` got `errs=1..3` on `phaseA_step1` while `A0_turn_tape` succeeded on Step 1:
-- **Every single KVLink arm (`A1`, `A2`, `A3`) solved the Python bugs verbatim on Step 1** (quoting `def compute_usable_capacity...` character-for-character from `T2_LIVE_CODE`!).
+- **Every single KVDeck arm (`A1`, `A2`, `A3`) solved the Python bugs verbatim on Step 1** (quoting `def compute_usable_capacity...` character-for-character from `T2_LIVE_CODE`!).
 - **They ONLY failed `apply_edits()` because they improvised generic JSON keys (`"file"`, `"search"`, `"replace"`, `"file_path"`) instead of `"path"`/`"old"`/`"new"`** — because `SYSTEM_PROMPT` sat `28,700` tokens back at `pos = 0..110` inside `T0` behind independently compiled bricks (diluted out of QSA's top-2,048 sparse attention window + zeroed DeltaNet `S`).
 - **Fix (**Engine Law #4**):** Always place active tool/output JSON schemas (`~45` tokens) in the **Query Tail (`S3`) / Back Binder**, never buried at `pos = 0`! Wired symmetrically for BOTH `turn_tape` and `kvlink_ecs` for **Stage 1 (`--preset stage1_law4`)**.
 - *(Note on `A3` `stale_leaks=2`: `A3` never applied any edits due to schema-key mismatch, so `MODE_ALPHA_771` was still genuinely on disk — `dpo_v4_nomoe` accurately reported ground truth!)*
@@ -35,7 +35,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 | **`S1_ecs_no_stale_flags`** *(Binder ON, `[STALE]` OFF)* | **YES** | **YES** | **YES** | `0` | `5` | `+438` | `1,170.0` | `183.7` | `4,383` | `9,887` | `0` |
 
 **Key Stage 1 Proofs:**
-- **Engine Law #4 (`Schema-in-Tail`) lifted KVLink from `1/3` arms passing (Stage 0) to `3/3` arms (`100%`, `0` stale leaks, `0` cutoffs)!**
+- **Engine Law #4 (`Schema-in-Tail`) lifted KVDeck from `1/3` arms passing (Stage 0) to `3/3` arms (`100%`, `0` stale leaks, `0` cutoffs)!**
 - **`S1_ecs_no_binder`** matched `S1_turn_tape`'s `3`-tick perfection at **`26.1×` faster total prefill (`397 ms` vs `10,352 ms`)** and **`7.1×` less context growth (`+329t` vs `+2,348t`)**.
 - **Salsa `[STALE]` flags cut `MeanGen` by `2.36×` (`1,861` vs `4,383` tokens) and wall time by `1.93×` (`95.4 s` vs `183.7 s`)** compared to `S1_ecs_no_stale_flags` (which edited the wrong file first on `phaseB#1` without `[STALE]` conflict flags).
 
@@ -56,8 +56,8 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 
 ---
 
-## Stage 3 — `124k` Real Monorepo Showdown (`Turn Tape` vs `Full 124k KVLink` vs `Paged 24k KVLink`, `GPU 1`)
-**Receipt:** [stage3_monorepo_100k_scoreboard.json](../experiments/results/stage3_monorepo_100k_scoreboard.json) (`2026-12-06 02:02 EST`, `12` real HQ × KVLink source files + `kestrel_grid/`, `n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor)
+## Stage 3 — `124k` Real Monorepo Showdown (`Turn Tape` vs `Full 124k KVDeck` vs `Paged 24k KVDeck`, `GPU 1`)
+**Receipt:** [stage3_monorepo_100k_scoreboard.json](../experiments/results/stage3_monorepo_100k_scoreboard.json) (`2026-12-06 02:02 EST`, `12` real HQ × KVDeck source files + `kestrel_grid/`, `n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor)
 
 | Arm | PhA (`pytest`) | PhB (`SPEC v2`) | Audit | Stale Leaks | Ticks | Peak Ctx | Growth | Total Link/PF ms | Wall s | MeanGen | MaxGen | Cutoffs (`64k`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -86,12 +86,12 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 ---
 
 ## Stage 3 v2 — `124k` Real Monorepo Victory With Engine Law #5 (`GPU 1`, `min_brick_tokens=256`!)
-**Receipt:** [stage3_monorepo_100k_scoreboard.json](../experiments/results/stage3_monorepo_100k_scoreboard.json) (`2026-12-06 02:23 EST`, `12` real HQ × KVLink source files + `kestrel_grid/`, `n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor)
+**Receipt:** [stage3_monorepo_100k_scoreboard.json](../experiments/results/stage3_monorepo_100k_scoreboard.json) (`2026-12-06 02:23 EST`, `12` real HQ × KVDeck source files + `kestrel_grid/`, `n_ctx=196608`, `writer_ctx=49152`, hard `64k` floor)
 
 | Arm | PhA (`pytest`) | PhB (`SPEC v2`) | Audit | Stale Leaks | Ticks | Peak Ctx | Growth | Total Link/PF ms | **Total Wall s** | MeanGen | MaxGen | Cutoffs (`64k`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`M0_turn_tape_100k`** *(append-only baseline)* | YES *(1-shot)* | YES *(1-shot)* | YES | `0` | `3` | `123,665` | `+2,467` | `55,248.1` (`18.4 s/step`) | **`90.5 s`** (`1.0×`) | `955` | `1,828` | `0` |
-| **`M1_kvlink_full_100k`** *(Full 124k KVLink + Law #5)* | **YES** *(1-shot!)* | **YES** *(1-shot!)* | **YES** | **`0`** | **`3`** | `124,432` | **`+513`** | **`1,793.6`** (**`30.8×` faster!**) | **`51.4 s` (`1.76×` faster total wall!)** | **`1,292`** | **`1,555`** | **`0`** |
+| **`M1_kvlink_full_100k`** *(Full 124k KVDeck + Law #5)* | **YES** *(1-shot!)* | **YES** *(1-shot!)* | **YES** | **`0`** | **`3`** | `124,432` | **`+513`** | **`1,793.6`** (**`30.8×` faster!**) | **`51.4 s` (`1.76×` faster total wall!)** | **`1,292`** | **`1,555`** | **`0`** |
 | **`M2_kvlink_paged_24k`** *(24k Virtual-Memory Pager + Law #5)* | **YES** *(1-shot!)* | **YES** *(1-shot!)* | **YES** | **`0`** | **`3`** | **`26,850`** (`4.6×` smaller!) | **`+515`** | **`1,099.2`** (**`50.3×` faster prefill!**) | **`34.1 s` (`2.65×` FASTER TOTAL WALL!!)** | **`1,359`** | **`1,670`** | **`0`** |
 
 **Historic Milestone:** With **Engine Law #4 (`Schema-in-Tail`) + Engine Law #5 (`min_brick_tokens = 256`)**, BOTH `M1_kvlink_full_100k` (`51.4 s`) and **`M2_kvlink_paged_24k` (`34.1 s` — `2.65×` faster total end-to-end wall time including all `<think>` generation, `pytest` execution, and `.kvb` linking!)** beat Traditional Append-Only Turn Tape (`90.5 s`) on a real `124k`-token monorepo with **100% 1-shot accuracy, `0` stale leaks, `0` cutoffs, and lower `MaxGen` than Native (`1,555`/`1,670` vs `1,828`)**!
@@ -110,7 +110,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 
 ---
 
-## Stage 4B — L1 Checkpointed Resident Patch vs. Modular `.kvb` vs. Native (`GPU 1`, `45.4k` Overlapping HQ×KVLink Repo + Engine Law #6!)
+## Stage 4B — L1 Checkpointed Resident Patch vs. Modular `.kvb` vs. Native (`GPU 1`, `45.4k` Overlapping HQ×KVDeck Repo + Engine Law #6!)
 **Receipts:** [stage4b_before_law6_receipt.json](../experiments/results/stage4b_before_law6_receipt.json) · [stage4b_resident_vs_modular_scoreboard.json](../experiments/results/stage4b_resident_vs_modular_scoreboard.json) (`2026-12-06 02:49 EST`, `10` real heavily-overlapping Python files + live variable-length GROW `+67t` on Slot 3 + SHRINK `-81t` & deleted canary on Slot 7 + `dpo_v4_nomoe` Skeptic LoRA audit)
 
 | Arm | Strict (`10Q`) | File Prov (`7Q`) | Grow (`+67t`) | Shrink Canary (`-81t`) | LoRA Audit | Stale Leaks | Patch ms | Query PF/Link ms | **Total Wall s** | **MeanGen** | MaxGen | `64k` Cutoffs | Gate-1 Bit-Exact |
@@ -153,7 +153,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 ---
 
 ## Stage 6 — `128k` Crown-Jewel Python+C++ Monorepo Showdown (`GPU 1`, `n_ctx=196608`, Sync-Fixed + Law #6!)
-**Receipt:** [stage6_124k_crown_showdown.json](../experiments/results/stage6_124k_crown_showdown.json) (`2026-12-06 03:24 EST`, `12` real HQ Python + KVLink C++/Python files = `128,388` tokens + live GROW `+65t` + SHRINK `-80t` deleted canary + cross-language Python/C++ synthesis + `dpo_v4_nomoe` Skeptic LoRA audit)
+**Receipt:** [stage6_124k_crown_showdown.json](../experiments/results/stage6_124k_crown_showdown.json) (`2026-12-06 03:24 EST`, `12` real HQ Python + KVDeck C++/Python files = `128,388` tokens + live GROW `+65t` + SHRINK `-80t` deleted canary + cross-language Python/C++ synthesis + `dpo_v4_nomoe` Skeptic LoRA audit)
 
 | Arm | Pass (`6Q`) | Stale Leaks | Initial Open ms | Live Patch ms | Query PF/Link ms | **Total Wall s** | **MeanGen** | MaxGen | `64k` Cutoffs | Gate-1 Bit-Exact |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -185,9 +185,9 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 | Arm | Pass (`8` turns) | Open + Patch ms | Total Query PF / TTFT ms | **Total Wall s** | **MeanGen** | MaxGen | `64k` Cutoffs | Gate-1 Bit-Exact |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`Native Append-Only`** *(baseline, identical prompt)* | `4/8`* | — | `41,418.2` (`1.0×`) | `94.5 s` (`1.0×`) | `813.1` | `2,589` | `0` | — |
-| **`KVLink v0.3 (L1 Resident + S2 Ring)`** | **`8/8` (`100%`!!)** | `5,836.1` + **`554.5`** | **`1,298.8` (`31.9×`!!)** | **`45.7 s` (`2.07×` FASTER WALL!!)** | **`524.8` (`1.55×` SHORTER!)** | `3,190` | **`0`** | **YES** |
+| **`KVDeck v0.3 (L1 Resident + S2 Ring)`** | **`8/8` (`100%`!!)** | `5,836.1` + **`554.5`** | **`1,298.8` (`31.9×`!!)** | **`45.7 s` (`2.07×` FASTER WALL!!)** | **`524.8` (`1.55×` SHORTER!)** | `3,190` | **`0`** | **YES** |
 
-*(*`Native` passed `M1..M3`, missed `M4`'s mid-chat mutation, and its own `M4` error message poisoned `messages[]` for `M5, M6, M8`, while **KVLink L1 + S2** seamlessly fused Turn 1–3 chat memory with Turn 4's `554.5 ms` live in-place code patch and Turn 8's `169`-tok Skeptic LoRA synthesis at `64–158 ms` base TTFT across `113 → 940` growing `S2` tokens!*)
+*(*`Native` passed `M1..M3`, missed `M4`'s mid-chat mutation, and its own `M4` error message poisoned `messages[]` for `M5, M6, M8`, while **KVDeck L1 + S2** seamlessly fused Turn 1–3 chat memory with Turn 4's `554.5 ms` live in-place code patch and Turn 8's `169`-tok Skeptic LoRA synthesis at `64–158 ms` base TTFT across `113 → 940` growing `S2` tokens!*)
 
 ---
 
@@ -263,7 +263,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 
 ---
 
-## Stage 13A — KVLink v0.4 Modular `.kvb` Causal A/B (`H3` `kpool=4` + `H2` Rich Join-Table + `H6` Cohesive Packing, `GPU 1` — **20/20 = 100% EXACT FUNC!!**)
+## Stage 13A — KVDeck v0.4 Modular `.kvb` Causal A/B (`H3` `kpool=4` + `H2` Rich Join-Table + `H6` Cohesive Packing, `GPU 1` — **20/20 = 100% EXACT FUNC!!**)
 **Receipt:** [stage13a_h3_kpool4_ab_receipt.json](../experiments/results/stage13a_h3_kpool4_ab_receipt.json) (`2026-12-06 09:36 EST`, `Ciphey` `44F` + `reactpy` `39F` = `20` blind RepoQA needle questions, hard `>= 65,536` floor, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`, sync-fixed + `parse_special=false` daemon)
 
 | Modular `.kvb` Arm (`Ciphey` + `reactpy`, `20Q`) | Bricks (`C`/`R`) | **Exact Func (`20Q`)** | **Strict Path + Func** | `64k` Cutoffs | **MeanGen** | **MaxGen** | **Total Wall s (compile + 20Q)** | **Wall Speedup vs `M0`** |
@@ -279,7 +279,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 
 ---
 
-## Stage 13B — External SWE-bench Verified (`12/12` Real `sympy` + `django` Bugs) on KVLink L1 Resident + `H2` Rich Join-Table + Engine Law #7 (`GPU 1` — **TIES GOLD NATIVE `8/12` REAL `pytest` PASS@1 + `6/6` `100%` `sympy` SWEEP!!**)
+## Stage 13B — External SWE-bench Verified (`12/12` Real `sympy` + `django` Bugs) on KVDeck L1 Resident + `H2` Rich Join-Table + Engine Law #7 (`GPU 1` — **TIES GOLD NATIVE `8/12` REAL `pytest` PASS@1 + `6/6` `100%` `sympy` SWEEP!!**)
 **Receipts:** [stage13b_swebench12_resident_richbinder_receipt.json](../experiments/results/stage13b_swebench12_resident_richbinder_receipt.json) · [stage13b_swebench12_resident_richbinder_pytest_graded.json](../experiments/results/stage13b_swebench12_resident_richbinder_pytest_graded.json) (`2026-12-06 10:06 EST`, hard `>= 65,536` floor, `n_ctx = 196608`, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`)
 
 | Arm (`12` Real `sympy` + `django` Bugs) | **`sympy` (`6`)** | **`django` (`6`)** | **Real `pytest` Pass@1 (`12`)** | Apply (`12`) | `64k` Cutoffs | **MeanGen** | **MaxGen** | **Avg `e2e` tok/s** | Speedup vs Native |
@@ -294,15 +294,15 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 
 ---
 
-## Stage 14 — Complete `40/40Q` External GitHub RepoQA Across All `4` Repos up to `111.1k` Tokens on KVLink v0.4 Modular `.kvb` (`GPU 1` — **40/40 = 100.0% EXACT FUNC!! BEATS GOLD NATIVE ON ACCURACY, CUTOFFS, THINKING LENGTH & SPEED!!**)
-**Receipt:** [stage14_repoqa40_modular_v04_receipt.json](../experiments/results/stage14_repoqa40_modular_v04_receipt.json) (`2026-12-06 10:14 EST`, KVLink v0.4 Modular `.kvb`: `llama_synchronize` + `parse_special=false` + `H3` `kpool=4` + `H2` Rich AST+Import Join-Table + `H6` Cohesive `4k–8k` Packing, hard `>= 65,536` floor, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`)
+## Stage 14 — Complete `40/40Q` External GitHub RepoQA Across All `4` Repos up to `111.1k` Tokens on KVDeck v0.4 Modular `.kvb` (`GPU 1` — **40/40 = 100.0% EXACT FUNC!! BEATS GOLD NATIVE ON ACCURACY, CUTOFFS, THINKING LENGTH & SPEED!!**)
+**Receipt:** [stage14_repoqa40_modular_v04_receipt.json](../experiments/results/stage14_repoqa40_modular_v04_receipt.json) (`2026-12-06 10:14 EST`, KVDeck v0.4 Modular `.kvb`: `llama_synchronize` + `parse_special=false` + `H3` `kpool=4` + `H2` Rich AST+Import Join-Table + `H6` Cohesive `4k–8k` Packing, hard `>= 65,536` floor, official Qwen4 `temp=1.0, top_p=0.95, top_k=20, pres_pen=0.0`)
 
 | Arm (`40` Blind RepoQA Qs, `44k → 111.1k` tok) | **Exact Func (`40Q`)** | **Strict Path + Func** | `64k` Cutoffs | **MeanGen** | **MaxGen** | **Avg `e2e` Equiv. tok/s** | Speedup vs Native |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `arm0_native_prefill` *(Gold Normal KV ref)* | `39/40` (`97.5%`) | `39/40` (`97.5%`) | `1/40` | `2,312` | `65,536` | `7,497` | `1.0×` |
 | `arm4_repomap_file_binder` *(pre-v0.4 `.kvb`)* | `39/40` (`97.5%`) | `32/40` (`80.0%`) | `0/40` | `4,503` | `32,641` | `262,641` | `35.0×` |
 | `Stage 9: L1 Resident + Law #6` *(Tier 1)* | `39/40` (`97.5%`) | `39/40` (`97.5%`) | `0/40` | **`536.9`** | **`2,329`** | **`476,281`** | **`65.4×`** |
-| **`Stage 14: KVLink v0.4 Modular .kvb (H3+H2+H6)`** *(Tier 2)* | **`40/40` (`100.0%`!! BEATS NATIVE!!)** | **`39/40` (`97.5%` TIES NATIVE!!)** | **`0/40`!!** | **`1,027.1` (`2.25×` SHORTER THAN NATIVE!!)** | **`6,538` (`10.0×` LOWER!!)** | **`167,799`** *(peaks `244k` on `black`!)* | **`22.4×`!!** |
+| **`Stage 14: KVDeck v0.4 Modular .kvb (H3+H2+H6)`** *(Tier 2)* | **`40/40` (`100.0%`!! BEATS NATIVE!!)** | **`39/40` (`97.5%` TIES NATIVE!!)** | **`0/40`!!** | **`1,027.1` (`2.25×` SHORTER THAN NATIVE!!)** | **`6,538` (`10.0×` LOWER!!)** | **`167,799`** *(peaks `244k` on `black`!)* | **`22.4×`!!** |
 
 - **Per-Repo Breakdown (`473.7 s` total for all 4 compiles + all 40 Qs!):**
   - `marshmallow-code/marshmallow` (`11F→7B`, `44.1k`t): **`10/10` (`100%` strict)** · `MeanGen = 801.7` · `MaxGen = 1,480` · `217,807 tok/s` · `80.2 s`
@@ -335,7 +335,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 
 ---
 
-## Stage 15B — Full `12/12` SWE-bench Verified Re-Run on KVLink v0.4.1 (`L1 Resident + H2 Rich Join-Table + Law #7 + Law #8 Earned-Signal Open-Tab Last`, `GPU 1` — **REPRODUCED `8/12` TIE WITH NATIVE · `11/12` APPLY · `9,823` MEDIAN GEN = `1.72×` SHORTER MEDIAN!!**)
+## Stage 15B — Full `12/12` SWE-bench Verified Re-Run on KVDeck v0.4.1 (`L1 Resident + H2 Rich Join-Table + Law #7 + Law #8 Earned-Signal Open-Tab Last`, `GPU 1` — **REPRODUCED `8/12` TIE WITH NATIVE · `11/12` APPLY · `9,823` MEDIAN GEN = `1.72×` SHORTER MEDIAN!!**)
 **Receipt:** [stage15b_swebench12_v041_opentab_graded.json](../experiments/results/stage15b_swebench12_v041_opentab_graded.json) (`2026-12-06 11:07 EST`, inline real `pytest` / `django runtests.py`, hard `>= 65,536` floor, official Qwen4 sampling)
 
 | SWE-bench Verified Arm (`12` Real Bugs) | **`sympy` (`6`)** | `django` (`6`) | **Real `pytest` Pass@1** | **Apply (`12`)** | `64k` Cutoffs | **MedianGen** | **Pass MeanGen** | MeanGen | **Avg `e2e` tok/s** | Speedup vs Native |
@@ -369,7 +369,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 | **Training Time / Peak VRAM** | **`171.4 s`** (`2.86 min`) · `72.58 GiB` | `Epoch 1 pref_acc = 53.7%` → **`Epoch 2 pref_acc = 95.1%`** (`loss 0.6926 → 0.6871`) |
 | **Lossless GGUF Export (`--no-moe`)** | **`36.91 MiB`** (`10.8 s`) | Verified `212` base weight targets (`424` GGUF tensors, `19.34M` params) → `kvlink_glue_dpo_v1_nomoe.gguf` |
 
-- **KVLink v0.4.2 Cross-Backend Contract Parity (`docs/CROSS_BACKEND_CONTRACT.md` §2):** Synced Law #9 (`build_balanced_brick0`, `verify_referential_integrity`), `CuratorPolicy`/`HeuristicCuratorPolicy`, and `extract_local_mismatch_window` into `kvlink/join_table.py` (**`8/8` zero-GPU unit tests PASS**), wired **`H4` `DECAY_BLEND` (`γ=0.65`)** + Law #7 single-brick auto-guard into `kvlink_daemon.cpp`, AND caught & fixed an Ugly-Twin `ensure_reader_lora` scale-cache bug (comparing both `path` and `scale` when sweeping LoRA scales live!).
+- **KVDeck v0.4.2 Cross-Backend Contract Parity (`docs/CROSS_BACKEND_CONTRACT.md` §2):** Synced Law #9 (`build_balanced_brick0`, `verify_referential_integrity`), `CuratorPolicy`/`HeuristicCuratorPolicy`, and `extract_local_mismatch_window` into `kvlink/join_table.py` (**`8/8` zero-GPU unit tests PASS**), wired **`H4` `DECAY_BLEND` (`γ=0.65`)** + Law #7 single-brick auto-guard into `kvlink_daemon.cpp`, AND caught & fixed an Ugly-Twin `ensure_reader_lora` scale-cache bug (comparing both `path` and `scale` when sweeping LoRA scales live!).
 
 ---
 
@@ -524,7 +524,7 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 | `Stage 24: Modular v0.4.3 (BpeValid, base s=0.00)` | `6/6` | `2/6` | `8/12` (`66.7%`) | `9/12` / `11/12` | `2/12` | `22,835` | `17,242` | `65,536` | `100.8 ms` |
 | **`Stage 27: Modular v0.4.3 + DPO v3 (scale = 0.35!!)`** | **`6/6` (`100%`!)** | **`3/6` (100% OOD!)** | **`9/12` (`75.0%` — STRICT T1 GOLD TIE!!)** | **`11/12` / `12/12` (`100%`!)** | **`0/12`!!** | **`15,573` (`-31.8%` vs S24, shorter than Gold!)** | **`12,547` (`-27.2%` vs S24, shorter than Gold!)** | **`43,833` (`-21.7k` / `-33.1%`!)** | **`99.2 ms`** (`111.2k t/s`) |
 
-- **Landmark Cross-Tier Parity Proof:** Every single KVLink architecture tier now independently ties **`9/12` (`75.0%`)** Contiguous Gold Native on real `pytest` / `runtests.py` SWE-bench Verified with **`0/12` cutoffs**:
+- **Landmark Cross-Tier Parity Proof:** Every single KVDeck architecture tier now independently ties **`9/12` (`75.0%`)** Contiguous Gold Native on real `pytest` / `runtests.py` SWE-bench Verified with **`0/12` cutoffs**:
   1. **Tier-1 L1 Resident v0.4.3 (`base`):** `9/12`, `12/12` apply, `0/12` cutoffs, `MeanGen = 11,984`, `MedianGen = 7,652`
   2. **Tier-1 L1 Resident v0.4.3 (`+ DPO v3 s=0.35`):** `9/12`, `0/12` cutoffs, **`MaxGen = 30,810`** (all-time lowest!), `12/12` Gate-1 bit-exact, `10/12` Pass@2
   3. **Tier-2 Modular `.kvb` v0.4.3 (`kvlink-daemon + DPO v3 s=0.35`):** **`9/12` strict T1**, `11/12` T1 / `12/12` apply, `0/12` cutoffs, `MeanGen = 15,573`, `99.2 ms` warm compose

@@ -1,4 +1,4 @@
-name: KVLink CI
+name: KVDeck CI
 
 on:
   push:
@@ -45,7 +45,7 @@ jobs:
           import pathlib, re, tomllib
           pyproj = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
           assert pyproj["project"]["name"] == "kvlink"
-          assert pyproj["project"]["dependencies"] == [], "Core KVLink must stay zero-dependency"
+          assert pyproj["project"]["dependencies"] == [], "Core KVDeck must stay zero-dependency"
           py_ver = pyproj["project"]["version"]
           cff = pathlib.Path("CITATION.cff").read_text(encoding="utf-8")
           m = re.search(r'^version:\s*"?([^"\n]+)"?', cff, re.M)
@@ -96,12 +96,12 @@ jobs:
             tests/cpp/test_kvlink_llama_cpp.cpp -o build/test_kvlink_llama_cpp
           ./build/test_kvlink_llama_cpp
 
-      - name: Run standalone KVLink engine, KVB3 & llama.cpp parity unit tests
+      - name: Run standalone KVDeck engine, KVB3 & llama.cpp parity unit tests
         run: |
           python tests/test_kvlink_unit.py
           python tests/test_llama_parity_unit.py
 
-      - name: Validate all KVLink Studio skins
+      - name: Validate all KVDeck Studio skins
         run: |
           python studio/validate_skin.py \
             studio/skins/code_ide \

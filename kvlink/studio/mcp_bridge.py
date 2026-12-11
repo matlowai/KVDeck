@@ -1,4 +1,4 @@
-"""Split-Authority MCP Bridge for KVLink Studio (Streamable HTTP + Stdio JSON-RPC 2.0).
+"""Split-Authority MCP Bridge for KVDeck Studio (Streamable HTTP + Stdio JSON-RPC 2.0).
 
 Implements the `comfyui-snap`-style unified single-table tool contract with strict
 split authority:
@@ -49,7 +49,7 @@ PACK_PROMPTS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "kvlink-7-thought-arcs",
-        "description": "Explain the 7 Thought Arcs of KVLink Studio with grounded Companion KB citations.",
+        "description": "Explain the 7 Thought Arcs of KVDeck Studio with grounded Companion KB citations.",
         "arguments": [],
     },
 )
@@ -139,7 +139,7 @@ class StudioMCPBridge:
         return [
             {
                 "name": "kvlink_kb_search",
-                "description": "Zero-VRAM SQLite FTS5 search over KVLink Studio Companion KB (shortcuts, WCAG 2.2 AA, Chrome WebMCP flag, 7 Thought Arcs).",
+                "description": "Zero-VRAM SQLite FTS5 search over KVDeck Studio Companion KB (shortcuts, WCAG 2.2 AA, Chrome WebMCP flag, 7 Thought Arcs).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -176,7 +176,7 @@ class StudioMCPBridge:
             },
             {
                 "name": "kvlink_studio_status",
-                "description": "Read-only summary of KVLink Studio adapter health, bus revision, mounted brick count, and skin.",
+                "description": "Read-only summary of KVDeck Studio adapter health, bus revision, mounted brick count, and skin.",
                 "inputSchema": {"type": "object", "properties": {}},
                 "annotations": {"readOnlyHint": True, "consequentialHint": False, "untrustedContentHint": False},
             },
@@ -246,7 +246,7 @@ class StudioMCPBridge:
         bus_rev = st.get("busRevision", 1)
         total_tok = sum(int(b.get("tokens") or 0) for b in bricks)
         plain = (
-            f"KVLink Studio Inspector (busRevision={bus_rev})\n"
+            f"KVDeck Studio Inspector (busRevision={bus_rev})\n"
             f"Adapter: {adapter.get('adapter', 'unknown')} ({'LIVE' if adapter.get('live') else 'OFFLINE'})\n"
             f"Mounted Bricks: {len(bricks)} ({total_tok} tokens / 196k)\n"
             f"Skin: {st.get('skinId', 'code_ide')}\n"
@@ -256,8 +256,8 @@ class StudioMCPBridge:
             for b in bricks[:12]
         )
         card_html = (
-            "<section aria-label='KVLink Studio Inspector Card' style='font-family:system-ui,sans-serif;padding:12px;'>"
-            f"<h3>KVLink Studio Inspector · rev {int(bus_rev)}</h3>"
+            "<section aria-label='KVDeck Studio Inspector Card' style='font-family:system-ui,sans-serif;padding:12px;'>"
+            f"<h3>KVDeck Studio Inspector · rev {int(bus_rev)}</h3>"
             f"<p><strong>Adapter:</strong> {html.escape(str(adapter.get('adapter', 'unknown')))} "
             f"({'LIVE' if adapter.get('live') else 'OFFLINE'}) · <strong>Mounted:</strong> {len(bricks)} brick(s) ({total_tok} tok)</p>"
             f"{f'<ul>{rows}</ul>' if rows else '<p>No active KV bricks mounted.</p>'}"
@@ -276,13 +276,13 @@ class StudioMCPBridge:
         return [
             {
                 "uri": "kvlink://kb/studio_help_kb.md",
-                "name": "KVLink Studio Companion KB",
+                "name": "KVDeck Studio Companion KB",
                 "mimeType": "text/markdown",
                 "description": "Shortcuts, WCAG 2.2 AA/AAA accessibility guide, WebMCP setup, settings provenance, and 7 Thought Arcs.",
             },
             {
                 "uri": "kvlink://kb/llms.txt",
-                "name": "KVLink llms.txt",
+                "name": "KVDeck llms.txt",
                 "mimeType": "text/plain",
                 "description": "Machine-readable documentation discovery index.",
             },
@@ -294,7 +294,7 @@ class StudioMCPBridge:
             },
             {
                 "uri": "ui://kvlink/inspector",
-                "name": "KVLink Inspector Dual Card (HTML + Plain Text)",
+                "name": "KVDeck Inspector Dual Card (HTML + Plain Text)",
                 "mimeType": "text/html",
                 "description": "Accessible live inspector summary card.",
             },
@@ -323,7 +323,7 @@ class StudioMCPBridge:
     def get_prompt(self, name: str, arguments: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
         args = dict(arguments or {})
         if name == "kvlink-a11y-audit":
-            target = str(args.get("target") or "KVLink Studio")
+            target = str(args.get("target") or "KVDeck Studio")
             return {
                 "description": "WCAG 2.2 AA/AAA & Screen-Reader audit workflow",
                 "messages": [
@@ -331,7 +331,7 @@ class StudioMCPBridge:
                         "role": "user",
                         "content": {
                             "type": "text",
-                            "text": f"Audit {target} for WCAG 2.2 AA/AAA contrast, keyboard navigation, focus traps, Screen-Reader Pass-Through (Alt+Shift+S), and Alt+D view narration using the KVLink Companion KB.",
+                            "text": f"Audit {target} for WCAG 2.2 AA/AAA contrast, keyboard navigation, focus traps, Screen-Reader Pass-Through (Alt+Shift+S), and Alt+D view narration using the KVDeck Companion KB.",
                         },
                     }
                 ],
@@ -367,13 +367,13 @@ class StudioMCPBridge:
         if name == "kvlink-7-thought-arcs":
             sec = self.kernel.docs_kb.get_section("5-the-7-thought-arcs-of-kvlink-studio")
             return {
-                "description": "Explain the 7 Thought Arcs of KVLink Studio",
+                "description": "Explain the 7 Thought Arcs of KVDeck Studio",
                 "messages": [
                     {
                         "role": "user",
                         "content": {
                             "type": "text",
-                            "text": (sec["body"] if sec else "Explain the 7 Thought Arcs of KVLink Studio."),
+                            "text": (sec["body"] if sec else "Explain the 7 Thought Arcs of KVDeck Studio."),
                         },
                     }
                 ],
@@ -651,7 +651,7 @@ def run_stdio_mcp_server(*, workspace: Path, allow_workspace: bool = False) -> i
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="KVLink Studio Split-Authority MCP Bridge (stdio)")
+    parser = argparse.ArgumentParser(description="KVDeck Studio Split-Authority MCP Bridge (stdio)")
     parser.add_argument("--workspace", default=".", help="Workspace directory path")
     parser.add_argument(
         "--mode",

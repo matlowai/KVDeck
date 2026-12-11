@@ -155,7 +155,7 @@ class CompanionKBIndex:
     def _read_kb_text(self) -> str:
         if self.kb_path.exists():
             return self.kb_path.read_text(encoding="utf-8", errors="replace")
-        return "# KVLink Studio Companion KB\n\nCompanion documentation file not found."
+        return "# KVDeck Studio Companion KB\n\nCompanion documentation file not found."
 
     def ensure_indexed(self, force: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -308,7 +308,7 @@ class CompanionKBIndex:
         return {
             "ok": True,
             "brick_id": "kb_studio_help_v1",
-            "title": "KVLink Studio Companion KB (Read-Only)",
+            "title": "KVDeck Studio Companion KB (Read-Only)",
             "scope": self.scope,
             "primer_id": CANON_DOCS_PRIMER_ID,
             "read_only": True,

@@ -1,9 +1,9 @@
 /**
- * KVLink Studio — Side-by-Side Coding A/B Workbench (`KVLink-OS` vs `Pi / Classic KV Chain`)
+ * KVDeck Studio — Side-by-Side Coding A/B Workbench (`KVDeck-OS` vs `Pi / Classic KV Chain`)
  *
  * Lets developers dogfood real Qwen4-35B coding tasks across two independent project
  * directories side by side:
- *  - Left Pane (`dir_a`): KVLink-OS Agentic Harness (composable KV bricks, W0 working
+ *  - Left Pane (`dir_a`): KVDeck-OS Agentic Harness (composable KV bricks, W0 working
  *    memory, AST slicing, bash 3-hash rescan, live Glue DPO LoRA scale & 5.25 KiB Loop
  *    Detector/Breaker overthinking controls, Amend-in-Place).
  *  - Right Pane (`dir_b`): Real `pi` CLI (`--mode rpc`, classic append-only KV prefix
@@ -60,8 +60,8 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
 
         <div class="cab-config-grid">
           <div class="cab-cfg-group">
-            <label class="cab-lbl" for="cab-dir-a">Dir A (KVLink-OS)</label>
-            <input id="cab-dir-a" class="cab-input" type="text" placeholder="/path/to/project-a" aria-label="Project Directory A for KVLink-OS Agent" />
+            <label class="cab-lbl" for="cab-dir-a">Dir A (KVDeck-OS)</label>
+            <input id="cab-dir-a" class="cab-input" type="text" placeholder="/path/to/project-a" aria-label="Project Directory A for KVDeck-OS Agent" />
           </div>
           <div class="cab-cfg-group">
             <label class="cab-lbl" for="cab-dir-b">Dir B (Pi / Classic)</label>
@@ -87,10 +87,10 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
         </div>
 
         <div class="cab-overthink-bar">
-          <span class="cab-bar-label">KVLink-OS Overthinking Controls:</span>
+          <span class="cab-bar-label">KVDeck-OS Overthinking Controls:</span>
           <label class="cab-inline-ctrl">
             <span>DPO LoRA</span>
-            <select id="cab-dpo-scale" class="select-compact" aria-label="KVLink-OS Glue DPO LoRA scale">
+            <select id="cab-dpo-scale" class="select-compact" aria-label="KVDeck-OS Glue DPO LoRA scale">
               <option value="0">0.00 (off)</option>
               <option value="0.25">0.25</option>
               <option value="0.35" selected>0.35 (default)</option>
@@ -99,7 +99,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
           </label>
           <label class="cab-inline-ctrl">
             <span>Loop Breaker</span>
-            <select id="cab-loop-mode" class="select-compact" aria-label="KVLink-OS 5.25 KiB Loop Breaker mode">
+            <select id="cab-loop-mode" class="select-compact" aria-label="KVDeck-OS 5.25 KiB Loop Breaker mode">
               <option value="monitor">monitor</option>
               <option value="nudge">nudge</option>
               <option value="cut">cut</option>
@@ -107,7 +107,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
           </label>
           <label class="cab-inline-ctrl">
             <span>Profile</span>
-            <select id="cab-loop-profile" class="select-compact" aria-label="KVLink-OS loop detector language profile">
+            <select id="cab-loop-profile" class="select-compact" aria-label="KVDeck-OS loop detector language profile">
               <option value="auto">auto</option>
               <option value="pooled_multilang">pooled (0% FP)</option>
               <option value="python">python</option>
@@ -121,20 +121,20 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
       </div>
 
       <div class="cab-split-lanes">
-        <!-- LEFT LANE: KVLink-OS Agent -->
-        <section class="cab-lane cab-lane-kvos" aria-label="KVLink-OS Agentic Harness pane">
+        <!-- LEFT LANE: KVDeck-OS Agent -->
+        <section class="cab-lane cab-lane-kvos" aria-label="KVDeck-OS Agentic Harness pane">
           <div class="cab-lane-hdr">
             <div class="cab-lane-title-wrap">
-              <strong>KVLink-OS Agent</strong>
+              <strong>KVDeck-OS Agent</strong>
               <span class="badge cab-badge-kvos">Composable Bricks · W0 · AST</span>
             </div>
             <div class="cab-lane-actions">
-              <button type="button" id="cab-steer-left" class="btn btn-xs hidden" title="Amend active KVLink-OS turn at next round boundary">✏ Amend</button>
+              <button type="button" id="cab-steer-left" class="btn btn-xs hidden" title="Amend active KVDeck-OS turn at next round boundary">✏ Amend</button>
             </div>
           </div>
           <div id="cab-left-stream" class="cab-lane-scroll"></div>
           <div class="cab-lane-solo-bar">
-            <input id="cab-left-solo-input" class="cab-input" type="text" placeholder="Talk to KVLink-OS (Dir A) only…" aria-label="Prompt for KVLink-OS Agent only" />
+            <input id="cab-left-solo-input" class="cab-input" type="text" placeholder="Talk to KVDeck-OS (Dir A) only…" aria-label="Prompt for KVDeck-OS Agent only" />
             <button type="button" id="cab-left-solo-send" class="btn btn-xs">Send A</button>
           </div>
         </section>
@@ -165,7 +165,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
           id="cab-both-prompt"
           class="cab-prompt-input"
           rows="2"
-          aria-label="Shared coding task prompt for both KVLink-OS and Pi Classic agents"
+          aria-label="Shared coding task prompt for both KVDeck-OS and Pi Classic agents"
           placeholder="Give both agents a real coding task (e.g., 'Find the bug in X, write a regression test, run pytest, and summarize your fix') — Ctrl+Enter sends to Both (A + B)…"
         ></textarea>
         <div class="cab-composer-btns">
@@ -176,7 +176,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
       <section class="cab-notes-section" aria-label="Per-turn comparison notes and harness journal">
         <div class="cab-notes-hdr">
           <strong>Turn Inspector &amp; Harness Lab Notes</strong>
-          <span class="muted-label">Score each turn, tag failure modes, and capture KVLink-OS harness upgrades</span>
+          <span class="muted-label">Score each turn, tag failure modes, and capture KVDeck-OS harness upgrades</span>
         </div>
         <div id="cab-notes-list" class="cab-notes-list"></div>
       </section>
@@ -287,7 +287,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
             <div class="cab-winner-row" role="group" aria-label="Winner for Turn ${escHtml(t.turn_idx)}">
               <span class="cab-mini-lbl">Winner:</span>
               ${[
-                ["kv_os", "KVLink-OS"],
+                ["kv_os", "KVDeck-OS"],
                 ["tie", "Tie"],
                 ["pi_classic", "Pi / Classic"],
                 ["both_failed", "Both Failed"],
@@ -308,7 +308,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
             </div>
             <div class="cab-note-inputs">
               <textarea class="cab-note-why" rows="2" aria-label="Why one agent did better on Turn ${escHtml(t.turn_idx)}" placeholder="Why did one agent do better on this turn? (tool calls, context drift, overthinking, accuracy…)">${escHtml(note.why_better || "")}</textarea>
-              <textarea class="cab-note-idea" rows="2" aria-label="KVLink-OS harness optimization idea for Turn ${escHtml(t.turn_idx)}" placeholder="What KVLink-OS superpower / harness tweak could improve this next? (SIGKV, W0 pin, AST slice, DPO scale, loop cut…)">${escHtml(note.harness_idea || "")}</textarea>
+              <textarea class="cab-note-idea" rows="2" aria-label="KVDeck-OS harness optimization idea for Turn ${escHtml(t.turn_idx)}" placeholder="What KVDeck-OS superpower / harness tweak could improve this next? (SIGKV, W0 pin, AST slice, DPO scale, loop cut…)">${escHtml(note.harness_idea || "")}</textarea>
             </div>
             <div class="cab-note-actions">
               <button type="button" class="btn btn-xs btn-accent cab-btn-save-note">Save Turn #${escHtml(t.turn_idx)} Note</button>
@@ -364,7 +364,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
     if (leftHost && !running) {
       leftHost.innerHTML = turns.length
         ? turns.map((t) => renderTurnCardHtml(t, "left")).join("")
-        : `<div class="muted-label cab-empty">KVLink-OS Agent ready on <code>${escHtml(sess.dir_a || "(workspace)")}</code>.<br/>Uses composable KV bricks, W0 working memory, AST slicing, bash 3-hash rescan &amp; overthinking controls.</div>`;
+        : `<div class="muted-label cab-empty">KVDeck-OS Agent ready on <code>${escHtml(sess.dir_a || "(workspace)")}</code>.<br/>Uses composable KV bricks, W0 working memory, AST slicing, bash 3-hash rescan &amp; overthinking controls.</div>`;
       leftHost.scrollTop = leftHost.scrollHeight;
     }
     if (rightHost && !running) {
@@ -443,7 +443,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
     const prompt = String(promptText || "").trim();
     if (!prompt || running) return;
     running = true;
-    setStatus(`Running ${target === "both" ? "KVLink-OS + Pi Classic" : target}…`);
+    setStatus(`Running ${target === "both" ? "KVDeck-OS + Pi Classic" : target}…`);
     $("#cab-btn-send-both").disabled = true;
     $("#cab-left-solo-send").disabled = true;
     $("#cab-right-solo-send").disabled = true;
@@ -565,7 +565,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
       drawer.innerHTML = `
         <div class="cab-diff-grid">
           <div class="cab-diff-col">
-            <strong>Dir A (KVLink-OS) Diff</strong>
+            <strong>Dir A (KVDeck-OS) Diff</strong>
             <pre>${escHtml(d.left_diff?.diff_stat || (d.left_diff?.changed_files?.length ? d.left_diff.changed_files.join("\n") : "Clean (no changes)"))}</pre>
           </div>
           <div class="cab-diff-col">
@@ -629,7 +629,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
   });
 
   const handleSteer = async (lane) => {
-    const label = lane === "left" ? "Amend KVLink-OS request in place (next round):" : "Send mid-turn steering message to Pi / Classic:";
+    const label = lane === "left" ? "Amend KVDeck-OS request in place (next round):" : "Send mid-turn steering message to Pi / Classic:";
     const msg = window.prompt(label, "");
     if (!msg || !msg.trim()) return;
     try {

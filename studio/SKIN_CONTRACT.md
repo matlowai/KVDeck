@@ -1,4 +1,4 @@
-# KVLink Studio Skin Authoring Contract
+# KVDeck Studio Skin Authoring Contract
 
 Any coding agent or developer can build a complete domain workspace skin (e.g., Chronicler novel studio, Knowledge Graph explorer, scientific notebook, financial modeler) in **one folder** with **zero build step** (plain ES modules + CSS, or a self-contained sandboxed iframe HTML microfrontend).
 
