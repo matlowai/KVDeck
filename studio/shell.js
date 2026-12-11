@@ -1803,23 +1803,26 @@ function renderThreads(st) {
     `);
   }
 
-  // 2. Projects (Context Lenses + Conversations Inside Each Project)
+  // 2. Projects (Context Lenses + Conversations Inside Each Project — never duplicate Pinned chats)
   if (lenses.length) {
     parts.push(`<div class="section-hdr" style="margin-top:6px;"><span>📁 Projects (Context Lenses)</span><span class="badge">${lenses.length}</span></div>`);
     for (const proj of lenses) {
-      const projThreads = threads.filter((t) => (t.project_id || t.lens_id) === proj.id);
-      if (q && !projThreads.length && !String(proj.name || "").toLowerCase().includes(q)) continue;
+      const allProjThreads = threads.filter((t) => (t.project_id || t.lens_id) === proj.id);
+      const projThreads = allProjThreads.filter((t) => !t.pinned);
+      const pinnedInProj = allProjThreads.length - projThreads.length;
+      if (q && !allProjThreads.length && !String(proj.name || "").toLowerCase().includes(q)) continue;
       const isCollapsed = collapsedProjects.has(proj.id);
       const isCurrentLens = st.activeLens?.id === proj.id;
       const nBricks = (proj.mounted_ids || []).length + (proj.hot_id ? 1 : 0);
       const projRows = buildThreadTreeRows(projThreads);
+      const projBadgeTitle = pinnedInProj ? `${allProjThreads.length} chat(s) total (${pinnedInProj} pinned above)` : `${allProjThreads.length} chat(s)`;
       parts.push(`
         <div class="project-folder ${isCurrentLens ? "is-active-proj" : ""}" data-project-folder="${esc(proj.id)}">
           <div class="project-folder-hdr">
             <button type="button" class="project-toggle-btn" data-proj-toggle="${esc(proj.id)}" aria-expanded="${isCollapsed ? "false" : "true"}">
               <span aria-hidden="true">${isCollapsed ? "▸" : "▾"}</span>
               <span class="project-name">${esc(proj.name)}</span>
-              <span class="badge">${nBricks}b · ${projThreads.length}c</span>
+              <span class="badge" title="${esc(projBadgeTitle)}">${nBricks}b · ${allProjThreads.length}c</span>
             </button>
             <button type="button" class="btn btn-xs" data-proj-new-chat="${esc(proj.id)}" aria-label="New chat in ${esc(proj.name)}" title="New chat inside ${esc(proj.name)}">+</button>
           </div>
@@ -1829,6 +1832,8 @@ function renderThreads(st) {
               : `<div class="project-folder-body fork-tree">${
                   projRows.length
                     ? projRows.map((r) => renderThreadRowHtml(r, st, lenses)).join("")
+                    : pinnedInProj
+                    ? `<div class="muted-label" style="padding:4px 6px;">${pinnedInProj} chat${pinnedInProj > 1 ? "s" : ""} pinned above</div>`
                     : `<div class="muted-label" style="padding:4px 6px;">No chats yet — click + above</div>`
                 }</div>`
           }
@@ -1837,9 +1842,9 @@ function renderThreads(st) {
     }
   }
 
-  // 3. Unassigned / Quick Chats
+  // 3. Unassigned / Quick Chats (excluding Pinned chats already shown above)
   const lensIds = new Set(lenses.map((l) => l.id));
-  const unassigned = threads.filter((t) => !t.project_id || !lensIds.has(t.project_id));
+  const unassigned = threads.filter((t) => !t.pinned && (!t.project_id || !lensIds.has(t.project_id)));
   if (unassigned.length || !lenses.length) {
     const uRows = buildThreadTreeRows(unassigned);
     parts.push(`
@@ -2605,12 +2610,20 @@ function renderShell(st) {
   $("#workspace-pill").textContent = st.workspace_name || "workspace";
 
   const bp = $("#backend-pill");
-  if (st.adapter?.live) {
-    bp.className = "pill pill-status live";
-    bp.textContent = `● ${st.adapter.adapter} · ${st.adapter.model_id || "ready"}`;
+  const engineCapsule = $("#engine-status-pill");
+  const isBackendLive = Boolean(st.adapter?.live);
+  if (engineCapsule) {
+    engineCapsule.classList.toggle("is-offline", !isBackendLive);
+  }
+  if (isBackendLive) {
+    bp.className = "pill pill-status engine-seg-btn live";
+    bp.textContent = `● ${st.adapter.model_id || st.adapter.adapter || "ready"}`;
+    bp.title = `${st.adapter.adapter || "backend"} live · ${st.adapter.model_id || "ready"} — click for backend setup`;
   } else {
-    bp.className = "pill pill-status offline";
-    bp.textContent = `○ ${st.adapter?.adapter || "backend"} offline`;
+    const adName = st.adapter?.adapter || "backend";
+    bp.className = "pill pill-status engine-seg-btn offline";
+    bp.textContent = "○ offline";
+    bp.title = `${adName} offline — click for Hardware Quick-Setup Wizard`;
   }
   if (voiceWizardCtrl) {
     voiceWizardCtrl.renderOfflineBanner(st);
@@ -2626,7 +2639,9 @@ function renderShell(st) {
     dpoVal.textContent = val.toFixed(2);
   }
   if (dpoBadge) {
-    if (rp.supports_live_dpo_scale) {
+    if (!isBackendLive) {
+      dpoBadge.className = "badge hidden";
+    } else if (rp.supports_live_dpo_scale) {
       dpoBadge.textContent = "live";
       dpoBadge.className = "badge badge-emerald";
       dpoBadge.title = rp.dpo_scale_note || "Live query adapter scaling supported";
@@ -2889,13 +2904,19 @@ function wireEvents() {
     }
   });
 
-  $("#btn-sync-kv")?.addEventListener("click", async () => {
+  $("#btn-sync-kv")?.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
     try {
       const res = await sdk.kv.sync();
       showBreadcrumb(`Synced ${res.total_pages} pages (${fmtTokens(res.total_tokens)}t) in ${res.compose_ms}ms`);
     } catch (err) {
       showBreadcrumb(`KV Sync error: ${err.message}`);
     }
+  });
+
+  $("#btn-exit-timeline-focus")?.addEventListener("click", () => {
+    document.body.classList.remove("timeline-focus-mode");
+    window.dispatchEvent(new CustomEvent("kvlink:timeline-focus-changed", { detail: { active: false } }));
   });
 
   $("#btn-undo")?.addEventListener("click", async () => {
@@ -3105,7 +3126,8 @@ function wireEvents() {
     await loadFilesList();
   });
 
-  $("#context-ribbon")?.addEventListener("click", () => {
+  $("#context-ribbon")?.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.closest && ev.target.closest("#btn-sync-kv")) return;
     sdk.ui.openTab("kv_inspector");
   });
   $("#context-ribbon")?.addEventListener("keydown", (ev) => {

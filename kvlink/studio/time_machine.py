@@ -339,6 +339,7 @@ def synthesize_turn_spans(
                     "attributes": {
                         "round": rd,
                         "p_loop": r_ploop,
+                        "p_loop_series": (rt.get("p_loop_series") if rt else None) or receipt.get("p_loop_series"),
                         "h_top20": r_h20,
                         "cutoff": r_cut,
                         "measured_timing": timed_real,
@@ -460,6 +461,7 @@ def synthesize_turn_spans(
                 "touched_files": brick_files[:12],
                 "attributes": {
                     "p_loop": p_loop,
+                    "p_loop_series": (r1.get("p_loop_series") if r1 else None) or receipt.get("p_loop_series"),
                     "h_top20": h_top20,
                     "cutoff": cutoff,
                     "dpo_scale": (world_inputs.get("runtime_params") or {}).get("dpo_scale"),
@@ -1761,6 +1763,11 @@ class StudioTimeMachineDB:
             )
             t += 160.0
             p_loop_r1 = 0.58 if idx == 4 else (0.12 + (idx % 4) * 0.05)
+            p_series_r1 = (
+                [0.09, 0.14, 0.22, 0.35, 0.49, 0.58, 0.51, 0.28, 0.16]
+                if idx == 4
+                else [round(max(0.04, p_loop_r1 * f), 3) for f in (0.45, 0.6, 0.78, 1.0, 0.85, 0.65, 0.52)]
+            )
             d_r1 = 2600.0 + (idx % 4) * 750.0
             _add(
                 span_id=f"sp_sim_{aid}_th1", track="think", kind="thinking",
@@ -1768,7 +1775,7 @@ class StudioTimeMachineDB:
                 start_ms=t, duration_ms=d_r1, status="warn" if p_loop_r1 >= 0.45 else "ok",
                 tokens=900 + idx * 110, agent_id=aid, lane_kind="agent",
                 signal_level="warn" if p_loop_r1 >= 0.45 else "info", touched_files=ag_files,
-                attributes={"synthetic_preview": True, "round": 1, "p_loop": p_loop_r1, "h_top20": 0.36},
+                attributes={"synthetic_preview": True, "round": 1, "p_loop": p_loop_r1, "p_loop_series": p_series_r1, "h_top20": 0.36},
             )
             t += d_r1 + 40.0
             d_t1 = 520.0 + (idx % 3) * 180.0
@@ -1780,12 +1787,17 @@ class StudioTimeMachineDB:
             )
             t += d_t1 + 60.0
             d_r2 = 4200.0 + (idx % 5) * 900.0
+            p_series_r2 = (
+                [0.10, 0.16, 0.24, 0.31, 0.18, 0.12, 0.09, 0.08]
+                if shared_auth
+                else [0.08, 0.11, 0.14, 0.13, 0.12, 0.10, 0.09]
+            )
             _add(
                 span_id=f"sp_sim_{aid}_th2", track="think", kind="thinking",
                 label=f"<think> R2 · {1400 + idx * 130}t" + (" · pivoted v2!" if shared_auth else ""),
                 start_ms=t, duration_ms=d_r2, status="ok", tokens=1400 + idx * 130, agent_id=aid,
                 lane_kind="agent", signal_level="hit" if shared_auth else "info", touched_files=ag_files,
-                attributes={"synthetic_preview": True, "round": 2, "p_loop": 0.14, "pivoted_v2": shared_auth, "excised": aid == "agent_auth"},
+                attributes={"synthetic_preview": True, "round": 2, "p_loop": 0.14, "p_loop_series": p_series_r2, "pivoted_v2": shared_auth, "excised": aid == "agent_auth"},
             )
             t += d_r2 + 50.0
             d_t2 = 1350.0 + (idx % 4) * 380.0
@@ -1803,7 +1815,7 @@ class StudioTimeMachineDB:
                 span_id=f"sp_sim_{aid}_th3", track="think", kind="thinking",
                 label=f"<think> verify · {620 + idx * 40}t", start_ms=t, duration_ms=d_r3,
                 tokens=620 + idx * 40, agent_id=aid, lane_kind="agent", signal_level="info", touched_files=ag_files,
-                attributes={"synthetic_preview": True, "round": 3, "p_loop": 0.09},
+                attributes={"synthetic_preview": True, "round": 3, "p_loop": 0.09, "p_loop_series": [0.07, 0.09, 0.08, 0.06, 0.05]},
             )
             t += d_r3 + 40.0
             _add(

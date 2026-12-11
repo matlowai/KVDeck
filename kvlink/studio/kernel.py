@@ -10792,6 +10792,20 @@ class StudioKernel:
         self.perf.record_vram_conservation_from_vram_map(vmap, pinned_bricks=pinned_cnt)
         vmap["vram_conservation_history"] = self.perf.get_vram_conservation_history()
         vmap["vram_conservation_status"] = self.perf.get_vram_conservation_status()
+        # Privacy hygiene: mask $HOME -> ~/ in NVMe paths before returning to Studio UI / telemetry API
+        nvme_obj = vmap.get("nvme")
+        if isinstance(nvme_obj, Mapping):
+            nvme_clean = dict(nvme_obj)
+            raw_path = nvme_clean.get("path")
+            if isinstance(raw_path, str) and raw_path:
+                home_dir = str(Path.home()).rstrip("/")
+                if home_dir and (raw_path == home_dir or raw_path.startswith(home_dir + "/")):
+                    nvme_clean["path"] = "~" + raw_path[len(home_dir):]
+                elif raw_path.startswith(("/home/", "/Users/")):
+                    parts = raw_path.split("/")
+                    if len(parts) >= 3:
+                        nvme_clean["path"] = "~" + ("/" + "/".join(parts[3:]) if len(parts) > 3 else "")
+            vmap["nvme"] = nvme_clean
         if include_zones:
             vmap["virtual_address_zones"] = self.build_virtual_address_zones(view=view, vram_map=vmap)
         return vmap

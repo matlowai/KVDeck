@@ -50,16 +50,13 @@
           <h1 class="brand-title">KVLink Studio</h1>
         </div>
         <span id="workspace-pill" class="pill pill-muted">workspace</span>
-        <label class="selector-group" title="Active Context Lens">
-          <span class="selector-label">Lens</span>
+        <label class="selector-group selector-compact-group" title="Active Context Lens">
           <select id="lens-select" class="select-compact" aria-label="Active Context Lens" data-target="studio.lens_select"></select>
         </label>
-        <label class="selector-group" title="Active UI Skin">
-          <span class="selector-label">Skin</span>
+        <label class="selector-group selector-compact-group" title="Active UI Skin">
           <select id="skin-select" class="select-compact" aria-label="Active UI Skin" data-target="studio.skin_select"></select>
         </label>
-        <label class="selector-group" title="Studio Color Theme">
-          <span class="selector-label">Theme</span>
+        <label class="selector-group selector-compact-group" title="Studio Color Theme">
           <select id="theme-select" class="select-compact" aria-label="Studio Color Theme" data-target="studio.theme_select">
             <option value="sage-light">Sage Light</option>
             <option value="evergreen-dark">Evergreen Dark</option>
@@ -76,48 +73,49 @@
           <span class="selector-label">DPO</span>
           <input id="dpo-scale-slider" type="range" min="0" max="0.60" step="0.05" value="0.35" class="dpo-slider" aria-label="DPO query adapter scale" data-target="studio.dpo_slider" />
           <span id="dpo-scale-val" class="dpo-val">0.35</span>
-          <span id="dpo-mode-badge" class="badge" title="Backend DPO capability">baked core</span>
+          <span id="dpo-mode-badge" class="badge hidden" title="Backend DPO capability">baked core</span>
         </label>
-        <div class="perf-anchor">
+        <div id="engine-status-pill" class="engine-status-pill" role="group" aria-label="Engine telemetry and status">
+          <div class="perf-anchor">
+            <button
+              id="perf-meter-btn"
+              class="perf-pill engine-seg-btn"
+              type="button"
+              data-target="studio.perf_meter"
+              aria-expanded="false"
+              aria-controls="perf-popover"
+              aria-label="Live KVLink, Indexing, and Decode telemetry"
+              title="Live KVLink, Indexing &amp; Decode telemetry — click for task history &amp; charts"
+            >
+              <span id="perf-pill-spark" class="perf-pill-spark" aria-hidden="true"></span>
+              <span id="perf-pill-kv" class="perf-metric perf-metric-kv">⚡ —</span>
+              <span class="perf-sep" aria-hidden="true">·</span>
+              <span id="perf-pill-dec" class="perf-metric perf-metric-dec">💬 —</span>
+              <span class="perf-sep" aria-hidden="true">·</span>
+              <span id="perf-pill-inflight" class="perf-metric perf-metric-inf"><span class="perf-inf-dot" aria-hidden="true"></span><span id="perf-pill-inf-num">0</span></span>
+            </button>
+            <div id="perf-popover" class="perf-popover hidden" role="dialog" aria-label="Live Performance Telemetry History"></div>
+          </div>
           <button
-            id="perf-meter-btn"
-            class="perf-pill"
+            id="sigkv-active-pill"
+            class="pill pill-sigkv engine-seg-btn"
             type="button"
-            data-target="studio.perf_meter"
-            aria-expanded="false"
-            aria-controls="perf-popover"
-            aria-label="Live KVLink, Indexing, and Decode telemetry"
-            title="Live KVLink, Indexing &amp; Decode telemetry — click for task history &amp; charts"
-          >
-            <span id="perf-pill-spark" class="perf-pill-spark" aria-hidden="true"></span>
-            <span id="perf-pill-kv" class="perf-metric perf-metric-kv">⚡ —</span>
-            <span class="perf-sep" aria-hidden="true">·</span>
-            <span id="perf-pill-dec" class="perf-metric perf-metric-dec">💬 —</span>
-            <span class="perf-sep" aria-hidden="true">·</span>
-            <span id="perf-pill-inflight" class="perf-metric perf-metric-inf"><span class="perf-inf-dot" aria-hidden="true"></span><span id="perf-pill-inf-num">0</span></span>
-          </button>
-          <div id="perf-popover" class="perf-popover hidden" role="dialog" aria-label="Live Performance Telemetry History"></div>
+            data-target="studio.sigkv_pill"
+            aria-label="Live Helios SIGKV decoding streams"
+            title="Live Helios SIGKV decoding streams — click to open Live Decoding Agents console in KV Inspector"
+          >○ 0</button>
+          <button
+            id="backend-pill"
+            class="pill pill-status engine-seg-btn"
+            type="button"
+            data-target="studio.backend_status"
+            aria-label="Backend connection status"
+            title="Backend connection status"
+          >Connecting…</button>
         </div>
-        <button
-          id="sigkv-active-pill"
-          class="pill pill-sigkv"
-          type="button"
-          data-target="studio.sigkv_pill"
-          aria-label="Live Helios SIGKV decoding streams"
-          title="Live Helios SIGKV decoding streams — click to open Live Decoding Agents console in KV Inspector"
-        >● 0 active</button>
-        <button
-          id="backend-pill"
-          class="pill pill-status"
-          type="button"
-          data-target="studio.backend_status"
-          aria-label="Backend connection status"
-          title="Backend connection status"
-        >Connecting…</button>
         <button id="btn-open-tutorials" class="btn btn-sm tut-topbar-btn" type="button" data-target="studio.tutorials.open" aria-haspopup="dialog" aria-controls="tutorial-hub-overlay" aria-label="Open interactive tutorials" title="Interactive Studio Tutorials (hands-on guides with automatic session restore)">🎓 Tutorials</button>
         <button id="btn-a11y-drawer" class="btn btn-sm" type="button" data-target="studio.a11y_drawer" aria-haspopup="dialog" aria-controls="a11y-drawer-overlay" aria-label="Accessibility settings" title="Accessibility Settings (contrast, patterns, font size, keyboard send)">♿</button>
         <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" data-target="studio.cmd_palette" aria-label="Open command palette" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
-        <button id="btn-sync-kv" class="btn btn-sm btn-accent" type="button" data-target="studio.sync_kv" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
         <button id="btn-undo" class="btn btn-sm" type="button" data-target="studio.undo" title="Undo last Studio event">↶ Undo</button>
       </div>
     </header>
@@ -276,13 +274,17 @@
 
       <!-- Center Chat & Virtual-Memory Ribbon Pane -->
       <section class="pane pane-center" id="center-chat" aria-label="Chat and virtual memory bus">
+        <button id="btn-exit-timeline-focus" class="center-focus-restore-strip" type="button" aria-label="Restore Chat pane" title="Exit Timeline Focus Mode and restore Chat pane"><span>💬 Chat ▸</span></button>
         <!-- Proportional Mid-Bus Slot Ribbon (Wave 1 Item #2) -->
         <div id="context-ribbon" class="context-ribbon" role="region" data-target="studio.context_ribbon" aria-label="Active KV bus context ribbon" title="Click or press Enter to open KV Inspector">
-          <div class="ribbon-top-row" role="button" tabindex="0" aria-label="Open KV Inspector">
-            <span class="ribbon-dot" aria-hidden="true"></span>
-            <span id="ribbon-text">No bricks mounted · click + on a file or use @path</span>
-            <span id="ribbon-blast-pills" class="ribbon-blast-pills"></span>
-            <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
+          <div class="ribbon-top-row">
+            <div class="ribbon-open-trigger" role="button" tabindex="0" aria-label="Open KV Inspector">
+              <span class="ribbon-dot" aria-hidden="true"></span>
+              <span id="ribbon-text">No bricks mounted · click + on a file or use @path</span>
+              <span id="ribbon-blast-pills" class="ribbon-blast-pills"></span>
+              <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
+            </div>
+            <button id="btn-sync-kv" class="btn btn-xs btn-accent ribbon-sync-btn" type="button" data-target="studio.sync_kv" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
           </div>
           <div id="slot-ribbon-bar" class="slot-ribbon-bar empty" role="list" aria-label="Active KV Bus Slot Ribbon"><span class="slot-seg-empty" role="listitem">Mount workspace files to visualize proportional GPU KV slots (#1 T0 | #2..#k | Hot T2)</span></div>
         </div>

@@ -590,6 +590,68 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
             self.assertEqual(kvfr_tl["counters"]["ring1_epoch"], 2)
             self.assertEqual(kvfr_tl["counters"]["vram_free_pages"], 2380)
 
+    def test_wave1_visual_calm_privacy_focus_and_kv_truth(self) -> None:
+        """Wave 1 (PR #20): $HOME -> ~/ privacy masking, 7-theme phase tokens, Focus Mode & Stale-Think/p_loop."""
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "alpha.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+            raw_nvme_path = str(Path.home() / ".local" / "state" / "kvlink")
+            ad = _FakeKVAdapter(supports_kv=True)
+            ad._vram_map_override = {
+                "nvme": {"path": raw_nvme_path, "total_gib": 500.0, "free_gib": 300.0, "used_pct": 40.0},
+            }
+            orig_vm = ad.vram_map
+            ad.vram_map = lambda: {**orig_vm(), **ad._vram_map_override}
+            k = StudioKernel(ws, ad)
+
+            # 1. Backend API masks $HOME -> ~/ without mutating adapter state
+            snap = k.get_vram_map_snapshot()
+            self.assertEqual(snap["nvme"]["path"], "~/.local/state/kvlink")
+            self.assertEqual(ad._vram_map_override["nvme"]["path"], raw_nvme_path)
+
+            # Also masks arbitrary /home/<user>/... strings cleanly
+            ad._vram_map_override = {"nvme": {"path": "/home/alice/.local/state/kvlink"}}
+            snap2 = k.get_vram_map_snapshot()
+            self.assertEqual(snap2["nvme"]["path"], "~/.local/state/kvlink")
+
+            # 2. Synthetic 10x40 preview carries p_loop_series on <think> spans for read-only 2px sparklines
+            sim = k.time_machine.build_swarm_load_preview(thread_id=k.active_thread_id or "t_sim", n_agents=10, n_transient=40)
+            think_spans = [s for s in sim["spans"] if s["track"] == "think"]
+            self.assertGreaterEqual(len(think_spans), 10)
+            self.assertTrue(
+                all(isinstance((s.get("attributes") or {}).get("p_loop_series"), list) and len(s["attributes"]["p_loop_series"]) >= 2 for s in think_spans),
+                "Every preview <think> span must expose p_loop_series for read-only 2px sparklines",
+            )
+
+        # 3. Static asset contracts across 7 themes, Focus Mode, tutorials auto-exit & Stale-Think [derived]
+        styles = (REPO_ROOT / "studio" / "styles.css").read_text(encoding="utf-8")
+        index_html = (REPO_ROOT / "studio" / "index.html").read_text(encoding="utf-8")
+        tut_js = (REPO_ROOT / "studio" / "tutorials.js").read_text(encoding="utf-8")
+        daw_js = (REPO_ROOT / "studio" / "viz_timeline_daw.js").read_text(encoding="utf-8")
+        skin_js = (REPO_ROOT / "studio" / "skins" / "code_ide" / "skin.js").read_text(encoding="utf-8")
+
+        self.assertEqual(styles.count("--phase-think:"), 7, "All 7 Studio themes must declare --phase-think")
+        self.assertEqual(styles.count("--phase-stale:"), 7, "All 7 Studio themes must declare --phase-stale")
+        self.assertEqual(styles.count("--phase-ploop:"), 7, "All 7 Studio themes must declare --phase-ploop")
+        self.assertIn("body.timeline-focus-mode", styles)
+        self.assertIn("container-type: inline-size;", styles)
+
+        self.assertIn('id="engine-status-pill"', index_html)
+        self.assertIn('id="perf-meter-btn"', index_html)
+        self.assertIn('id="sigkv-active-pill"', index_html)
+        self.assertIn('id="backend-pill"', index_html)
+        self.assertIn('id="btn-exit-timeline-focus"', index_html)
+        ribbon_slice = index_html.split('id="context-ribbon"', 1)[1].split('id="approval-chrome"', 1)[0]
+        self.assertIn('id="btn-sync-kv"', ribbon_slice, "Sync KV must live on Slot Ribbon (#context-ribbon)")
+
+        self.assertIn("timeline-focus-mode", tut_js, "tutorials.js must auto-exit timeline-focus-mode")
+        self.assertIn("computeStaleThinkWindows", daw_js)
+        self.assertIn("est. stale tok [derived]", daw_js)
+        self.assertIn("buildPloopSparklineHtml", daw_js)
+        self.assertIn('id="daw-btn-focus"', daw_js)
+        self.assertNotIn("⚡ 10×40", daw_js, "Reserve lightning bolt strictly for KV link/swap")
+        self.assertIn("maskHomePath", skin_js)
+
 
 if __name__ == "__main__":
     unittest.main()

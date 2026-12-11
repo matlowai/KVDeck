@@ -905,6 +905,7 @@ class CodingAgentRunner:
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
             round_peak_p: Optional[float] = None
+            round_p_loop_series: list[float] = []
             round_last_h20: Optional[float] = None
             round_think_start_ms = _rel_ms()
             live_th_sid = f"live_th_r{round_idx}_{int(time.time() * 1000) % 100000}"
@@ -944,7 +945,9 @@ class CodingAgentRunner:
                     if isinstance(p_l, (int, float)):
                         peak_p_loop = max(peak_p_loop, float(p_l))
                         round_peak_p = float(p_l) if round_peak_p is None else max(round_peak_p, float(p_l))
-                        p_loop_series.append(round(float(p_l), 4))
+                        val_r = round(float(p_l), 4)
+                        p_loop_series.append(val_r)
+                        round_p_loop_series.append(val_r)
                     if ev.get("nudge_close_think") or ev.get("triggered"):
                         loop_triggers += 1
                     yield ("loop_telemetry", {**ev, "round": round_idx})
@@ -988,6 +991,7 @@ class CodingAgentRunner:
                 "think_tokens": think_tok,
                 "content_tokens": gen_tok,
                 "p_loop": round(round_peak_p, 4) if round_peak_p is not None else None,
+                "p_loop_series": round_p_loop_series[-32:] if round_p_loop_series else None,
                 "h_top20": round_last_h20,
                 "cutoff": round_cut,
             })

@@ -45,6 +45,254 @@ const PHASE_ICONS = {
   output: "✦",
 };
 
+function shortBasename(p) {
+  const s = String(p || "").trim();
+  if (!s) return "";
+  const parts = s.split(/[\\/]/);
+  return parts[parts.length - 1] || s;
+}
+
+/**
+ * Compact bar label hygiene:
+ * - Transient Pool clips: glyph-only (`★` / `⚠` / `✕` / `○`) — zero clipped "S…" text!
+ * - <think> clips: drop repeated `<think>` prefix -> e.g. `R2 · 1.4k`
+ */
+function formatClipLabel(sp, opts = {}) {
+  if (opts.compactPool) {
+    if (sp.signal_level === "hit") return "★";
+    if (sp.signal_level === "warn") return "⚠";
+    if (sp.signal_level === "error") return "✕";
+    return "○";
+  }
+  if (sp.track === "think") {
+    const raw = String(sp.label || "").replace(/^<think>\s*/i, "").trim();
+    const rd = sp.attributes?.round;
+    const tokStr = sp.tokens ? fmtTok(sp.tokens) : "";
+    let base = "";
+    if (/^verify\b/i.test(raw)) {
+      base = tokStr ? `verify · ${tokStr}` : "verify";
+    } else if (/^synth\b/i.test(raw)) {
+      base = tokStr ? `synth · ${tokStr}` : "synth";
+    } else if (rd != null) {
+      base = tokStr ? `R${rd} · ${tokStr}` : `R${rd}`;
+    } else if (raw) {
+      base = raw.replace(/\s*·\s*p_loop\s+[\d.]+/i, "").replace(/\b(\d+)t\b/, (_, n) => fmtTok(Number(n)));
+    } else {
+      base = tokStr ? `think · ${tokStr}` : "think";
+    }
+    if (sp.attributes?.pivoted_v2) base += " · v2";
+    if (sp.status === "warn") base += " ⚠";
+    else if (sp.status === "error") base += " ✕";
+    return base;
+  }
+  return String(sp.label || "");
+}
+
+/**
+ * Outcome-first Waterfall child row labels so HIT / NONE / WARN / ERR never clip on narrow columns.
+ */
+function formatWaterfallChildHtml(sp) {
+  if (sp.lane_kind === "transient") {
+    const sig = String(sp.signal_level || "none");
+    const tagCls =
+      sig === "hit" ? "is-hit" : sig === "warn" ? "is-warn" : sig === "error" ? "is-err" : "is-none";
+    const tagTxt =
+      sig === "hit" ? "★ HIT" : sig === "warn" ? "⚠ WARN" : sig === "error" ? "✕ ERR" : "NONE";
+    const f0 = (sp.touched_files || [])[0];
+    const nameTxt = f0
+      ? shortBasename(f0)
+      : String(sp.label || "")
+          .replace(/^★\s*Hit\s*/i, "")
+          .replace(/^Scout\s*/i, "")
+          .replace(/^🤖\s*/i, "")
+          .replace(/\s*\(NONE\)\s*$/i, "")
+          .trim() || sp.agent_id;
+    return `<span class="wf-sig-tag ${tagCls}">${tagTxt}</span><span class="daw-clip-lbl">${esc(nameTxt)}</span>`;
+  }
+  if (sp.track === "think") {
+    return `<span class="daw-clip-lbl">${esc(formatClipLabel(sp))}</span>`;
+  }
+  return `<span class="daw-clip-lbl">${esc(sp.label || "")}</span>`;
+}
+
+/**
+ * Honest Stale-Think Shading math:
+ * `causal_edges.at_ms` currently equals `scout.end_ms`, so compute each stale window truthfully
+ * from `scout.end_ms` (when the fact became knowable) to the earliest delivery event affecting
+ * that target agent (SIGKV curtain / W0 commit / amend), OR to `think.end_ms` labeled
+ * `"unacted blind-spot window"` if un-delivered before the active `<think>` bar ended.
+ * Proportional token counts are explicitly marked `[derived]` (never `[measured]`).
+ */
+function computeStaleThinkWindows(spans, curtains) {
+  const result = new Map();
+  const scoutHits = (spans || []).filter(
+    (s) =>
+      s.lane_kind === "transient" &&
+      s.target_agent_id &&
+      (s.signal_level === "hit" || s.signal_level === "warn" || s.signal_level === "error")
+  );
+  if (!scoutHits.length) return result;
+
+  const thinkSpans = (spans || []).filter((s) => s.lane_kind === "agent" && s.track === "think");
+  for (const th of thinkSpans) {
+    const barDur = Math.max(1, Number(th.end_ms || 0) - Number(th.start_ms || 0));
+    const relevantScouts = scoutHits.filter(
+      (sc) => sc.target_agent_id === th.agent_id && Number(sc.end_ms) < Number(th.end_ms)
+    );
+    if (!relevantScouts.length) continue;
+
+    const rawIntervals = [];
+    for (const sc of relevantScouts) {
+      const knowableMs = Number(sc.end_ms || 0);
+      const scFiles = new Set((sc.touched_files || []).map((f) => String(f)));
+      const thFiles = new Set((th.touched_files || []).map((f) => String(f)));
+
+      // Find earliest delivery event strictly after scout.end_ms affecting th.agent_id
+      let bestDelivery = null;
+      for (const c of curtains || []) {
+        const cMs = Number(c.start_ms || 0);
+        if (cMs <= knowableMs) continue;
+        const regMap = c.attributes?.agent_regimes;
+        const explicitAgent = Boolean(regMap && typeof regMap === "object" && regMap[th.agent_id]);
+        const cFiles = c.touched_files || [];
+        const fileOverlap = cFiles.some((f) => scFiles.has(String(f)) || thFiles.has(String(f)));
+        if (explicitAgent || fileOverlap || c.kind === "amend") {
+          if (!bestDelivery || cMs < bestDelivery.ms) {
+            bestDelivery = {
+              ms: cMs,
+              kind: c.kind === "hotswap" ? "SIGKV broadcast" : String(c.kind || "curtain"),
+            };
+          }
+        }
+      }
+      for (const s of spans || []) {
+        if (s.agent_id !== th.agent_id) continue;
+        const sMs = Number(s.start_ms || 0);
+        if (sMs <= knowableMs) continue;
+        if (s.kind === "w0_commit" || s.kind === "hotswap" || s.kind === "amend") {
+          if (!bestDelivery || sMs < bestDelivery.ms) {
+            bestDelivery = {
+              ms: sMs,
+              kind: s.kind === "w0_commit" ? "W0 commit" : String(s.kind),
+            };
+          }
+        }
+      }
+
+      // Only intervals overlapping this <think> bar belong on this bar
+      let deliveryMs = Number(th.end_ms);
+      let unacted = true;
+      let deliveryKind = "unacted blind-spot window";
+      if (bestDelivery) {
+        if (bestDelivery.ms <= Number(th.start_ms)) {
+          // Already delivered before this <think> bar even started!
+          continue;
+        }
+        if (bestDelivery.ms < Number(th.end_ms)) {
+          deliveryMs = bestDelivery.ms;
+          unacted = false;
+          deliveryKind = `delivered via ${bestDelivery.kind} @ ${fmtMs(bestDelivery.ms)}`;
+        } else {
+          deliveryMs = Number(th.end_ms);
+          unacted = true;
+          deliveryKind = `unacted blind-spot window (until ${bestDelivery.kind} @ ${fmtMs(bestDelivery.ms)})`;
+        }
+      }
+
+      const ovStart = Math.max(Number(th.start_ms), knowableMs);
+      const ovEnd = Math.min(Number(th.end_ms), deliveryMs);
+      if (ovEnd - ovStart >= 40) {
+        rawIntervals.push({
+          start_ms: ovStart,
+          end_ms: ovEnd,
+          unacted,
+          deliveryKind,
+          fromScoutId: sc.span_id,
+          fromLabel: sc.label,
+        });
+      }
+    }
+
+    if (!rawIntervals.length) continue;
+    rawIntervals.sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
+    const merged = [];
+    for (const iv of rawIntervals) {
+      const prev = merged[merged.length - 1];
+      if (prev && iv.start_ms <= prev.end_ms + 15) {
+        prev.end_ms = Math.max(prev.end_ms, iv.end_ms);
+        prev.unacted = prev.unacted || iv.unacted;
+        if (!prev.fromScoutIds.includes(iv.fromScoutId)) {
+          prev.fromScoutIds.push(iv.fromScoutId);
+          prev.fromLabels.push(iv.fromLabel);
+        }
+      } else {
+        merged.push({
+          start_ms: iv.start_ms,
+          end_ms: iv.end_ms,
+          unacted: iv.unacted,
+          deliveryKind: iv.deliveryKind,
+          fromScoutIds: [iv.fromScoutId],
+          fromLabels: [iv.fromLabel],
+        });
+      }
+    }
+
+    let totalStaleMs = 0;
+    let totalEstStaleTok = 0;
+    let anyUnacted = false;
+    const slices = merged.map((m) => {
+      const dur = Math.max(0, m.end_ms - m.start_ms);
+      const pctLeft = Math.max(0, Math.min(100, ((m.start_ms - Number(th.start_ms)) / barDur) * 100));
+      const pctWidth = Math.max(1.5, Math.min(100 - pctLeft, (dur / barDur) * 100));
+      const estStaleTok = th.tokens ? Math.max(1, Math.round(Number(th.tokens) * (dur / barDur))) : 0;
+      totalStaleMs += dur;
+      totalEstStaleTok += estStaleTok;
+      if (m.unacted) anyUnacted = true;
+      return {
+        ...m,
+        duration_ms: dur,
+        pctLeft,
+        pctWidth,
+        estStaleTok,
+      };
+    });
+
+    result.set(th.span_id, {
+      slices,
+      totalStaleMs,
+      totalEstStaleTok,
+      anyUnacted,
+    });
+  }
+  return result;
+}
+
+/**
+ * Read-only 2px `p_loop` sparkline along bottom edge of `<think>` bars (zero lane dragging).
+ */
+function buildPloopSparklineHtml(sp) {
+  if (sp.track !== "think") return "";
+  const rawSeries = sp.attributes?.p_loop_series;
+  let pts = null;
+  if (Array.isArray(rawSeries) && rawSeries.length >= 2) {
+    pts = rawSeries.map((v) => Number(v)).filter((v) => Number.isFinite(v));
+  } else if (sp.attributes?.p_loop != null && Number.isFinite(Number(sp.attributes.p_loop))) {
+    const pv = Number(sp.attributes.p_loop);
+    pts = [Math.max(0.02, pv * 0.55), pv, Math.max(0.02, pv * 0.85)];
+  }
+  if (!pts || pts.length < 2) return "";
+  const peak = Math.max(...pts);
+  const coords = pts
+    .map((v, i) => {
+      const x = (i / (pts.length - 1)) * 100;
+      const clamped = Math.max(0, Math.min(1, v));
+      const y = 9.2 - clamped * 8.2;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return `<svg class="daw-ploop-spark ${peak >= 0.45 ? "is-hot" : ""}" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><polyline vector-effect="non-scaling-stroke" points="${coords}" /></svg>`;
+}
+
 /**
  * Pixel-aware greedy interval-packing so N overlapping ephemeral scouts/micro-agents
  * pack cleanly into K reusable horizontal slots with zero overlap even on long runs
@@ -95,28 +343,45 @@ export function mountTimelineDawPanel(container, sdk) {
   let refreshTimer = null;
   const liveActiveSpans = new Map(); // span_id -> { span_id, agent_id, track, label, startedAt }
   const causalCycleIdx = new Map(); // agent_id -> index for cycling ★ incoming hits
+  let lastStaleMap = new Map(); // think span_id -> stale window info
 
   container.innerHTML = `
     <div class="daw-root">
-      <div class="daw-transport" role="toolbar" aria-label="DAW and Waterfall Timeline transport">
-        <div class="daw-transport-left">
+      <div class="daw-toolbar" role="toolbar" aria-label="Timeline controls, zoom, filters and Focus Mode">
+        <div class="daw-toolbar-group">
           <div class="daw-mode-seg" role="tablist" aria-label="Timeline visualization mode">
-            <button type="button" class="daw-mode-btn active" role="tab" aria-selected="true" data-daw-view="tracks" title="Collapsible Agent Track Groups + Interval-Packed Transient Pool + Cross-Lane Curtains">🎞 Track Groups</button>
-            <button type="button" class="daw-mode-btn" role="tab" aria-selected="false" data-daw-view="waterfall" title="Agent Phase-Transition Waterfall (KV → Think → Tools → Think → Output)">📊 Agent Waterfall</button>
+            <button type="button" class="daw-mode-btn active" role="tab" aria-selected="true" data-daw-view="tracks" title="Collapsible Agent Track Groups + Interval-Packed Transient Pool + Cross-Lane Curtains">🎞 Tracks</button>
+            <button type="button" class="daw-mode-btn" role="tab" aria-selected="false" data-daw-view="waterfall" title="Agent Phase-Transition Waterfall (KV → Think → Tools → Think → Output)">📊 Waterfall</button>
           </div>
-          <span id="daw-playhead-badge" class="badge">Live</span>
-          <span id="daw-summary-meta" class="muted-label">0 spans</span>
         </div>
-        <div class="daw-transport-actions">
-          <div class="daw-zoom-group" role="group" aria-label="Timeline zoom">
-            <button type="button" class="btn btn-xs daw-zoom-btn active" data-daw-zoom="1">Fit</button>
-            <button type="button" class="btn btn-xs daw-zoom-btn" data-daw-zoom="2">2×</button>
-            <button type="button" class="btn btn-xs daw-zoom-btn" data-daw-zoom="4">4×</button>
+        <span class="daw-toolbar-sep" aria-hidden="true"></span>
+        <div class="daw-toolbar-group daw-zoom-group" role="group" aria-label="Timeline zoom">
+          <button type="button" class="btn btn-xs daw-zoom-btn active" data-daw-zoom="1">Fit</button>
+          <button type="button" class="btn btn-xs daw-zoom-btn" data-daw-zoom="2">2×</button>
+          <button type="button" class="btn btn-xs daw-zoom-btn" data-daw-zoom="4">4×</button>
+        </div>
+        <span class="daw-toolbar-sep" aria-hidden="true"></span>
+        <div class="daw-toolbar-filter-group">
+          <div class="daw-filter-chips" role="group" aria-label="Signal filter">
+            <button type="button" class="daw-filter-chip active" data-daw-sig="all" aria-pressed="true">All</button>
+            <button type="button" class="daw-filter-chip" data-daw-sig="hits" aria-pressed="false" title="Hide quiet NONE transient scouts — highlight hits &amp; warnings">★ Hits</button>
+            <button type="button" class="daw-filter-chip" data-daw-sig="warn" aria-pressed="false" title="Highlight p_loop spikes, cutoffs &amp; tool errors">⚠ Warn</button>
           </div>
-          <button type="button" id="daw-btn-scout" class="btn btn-xs btn-accent" title="Run a short-lived transient Blind-Spot Scout across unmounted repo files">🔭 Blind-Spot Scout</button>
-          <button type="button" id="daw-btn-simload" class="btn btn-xs" title="Open an ephemeral synthetic 10-agent × 40-scout swarm preview (does not write to your conversation thread)">⚡ 10×40 Preview</button>
-          <button type="button" id="daw-btn-kvfr" class="btn btn-xs" title="Load a headless KVFR-v1 JSONL flight-recorder trace into Timeline v2">📥 KVFR-v1</button>
-          <button type="button" id="daw-btn-refresh" class="btn btn-xs" aria-label="Refresh timeline">↻</button>
+          <input
+            id="daw-file-spotlight"
+            type="search"
+            class="input-compact daw-spotlight-input"
+            aria-label="Spotlight agents and scouts touching a file or brick"
+            placeholder="🔦 Spotlight file/brick…"
+          />
+        </div>
+        <span class="daw-toolbar-sep" aria-hidden="true"></span>
+        <div class="daw-toolbar-actions">
+          <button type="button" id="daw-btn-scout" class="btn btn-xs btn-accent" title="Run a short-lived transient Blind-Spot Scout across unmounted repo files">🔭 Scout</button>
+          <button type="button" id="daw-btn-simload" class="btn btn-xs" title="Open an ephemeral synthetic 10-agent × 40-scout swarm preview (does not write to your conversation thread)">🧪 10×40 Preview</button>
+          <button type="button" id="daw-btn-kvfr" class="btn btn-xs" title="Load a headless KVFR-v1 JSONL flight-recorder trace into Timeline v2">📥 KVFR</button>
+          <button type="button" id="daw-btn-refresh" class="btn btn-xs" aria-label="Refresh timeline" title="Refresh timeline">↻</button>
+          <button type="button" id="daw-btn-focus" class="btn btn-xs daw-focus-btn" aria-pressed="false" title="Toggle Timeline Focus Mode (collapses center chat strip for full-width inspection)">⤢ Focus</button>
         </div>
       </div>
 
@@ -140,29 +405,20 @@ export function mountTimelineDawPanel(container, sdk) {
         <div id="daw-kvfr-status" class="muted-label"></div>
       </div>
 
-      <div class="daw-filter-bar" role="toolbar" aria-label="Signal, Solo and Brick Spotlight filters">
-        <div class="daw-filter-chips" role="group" aria-label="Signal filter">
-          <button type="button" class="daw-filter-chip active" data-daw-sig="all" aria-pressed="true">All</button>
-          <button type="button" class="daw-filter-chip" data-daw-sig="hits" aria-pressed="false" title="Hide quiet NONE transient scouts — highlight hits &amp; warnings">★ Hits Only</button>
-          <button type="button" class="daw-filter-chip" data-daw-sig="warn" aria-pressed="false" title="Highlight p_loop spikes, cutoffs &amp; tool errors">⚠ Warn / Err</button>
+      <div id="daw-counter-strip" class="daw-counter-strip" role="region" aria-label="Timeline status and live KV-OS hardware counters">
+        <div class="daw-ctr-status-group">
+          <span id="daw-playhead-badge" class="badge">Live</span>
+          <span id="daw-summary-meta" class="muted-label">0 spans</span>
+          <span id="daw-solo-pill-wrap"></span>
+          <span id="daw-sim-badge-wrap"></span>
+          <span id="daw-live-pulse-wrap"></span>
         </div>
-        <span id="daw-solo-pill-wrap"></span>
-        <span id="daw-sim-badge-wrap"></span>
-        <span id="daw-live-pulse-wrap"></span>
-        <input
-          id="daw-file-spotlight"
-          type="search"
-          class="input-compact daw-spotlight-input"
-          aria-label="Spotlight agents and scouts touching a file or brick"
-          placeholder="🔦 Spotlight file/brick (e.g. auth_engine.py)…"
-        />
+        <div id="daw-ctr-hw-group" class="daw-ctr-hw-group"></div>
       </div>
-
-      <div id="daw-counter-strip" class="daw-counter-strip" role="region" aria-label="Live KV-OS hardware and memory counters"></div>
 
       <div class="daw-canvas-scroll" id="daw-canvas-scroll" tabindex="0" role="region" aria-label="Multi-agent execution timeline">
         <div class="daw-canvas-inner" id="daw-canvas-inner">
-          <div class="muted-label" style="padding:18px;">Send a chat message, run a Swarm or Blind-Spot Scout, or click <strong>⚡ 10×40 Preview</strong> to explore the multi-agent timeline.</div>
+          <div class="muted-label" style="padding:18px;">Send a chat message, run a Swarm or Blind-Spot Scout, or click <strong>🧪 10×40 Preview</strong> to explore the multi-agent timeline.</div>
         </div>
       </div>
 
@@ -186,7 +442,8 @@ export function mountTimelineDawPanel(container, sdk) {
   const soloPillWrap = container.querySelector("#daw-solo-pill-wrap");
   const simBadgeWrap = container.querySelector("#daw-sim-badge-wrap");
   const livePulseWrap = container.querySelector("#daw-live-pulse-wrap");
-  const counterStrip = container.querySelector("#daw-counter-strip");
+  const counterHwGroup = container.querySelector("#daw-ctr-hw-group");
+  const focusBtn = container.querySelector("#daw-btn-focus");
   const canvasScroll = container.querySelector("#daw-canvas-scroll");
   const canvasInner = container.querySelector("#daw-canvas-inner");
   const inspectorMeta = container.querySelector("#daw-inspector-meta");
@@ -195,6 +452,15 @@ export function mountTimelineDawPanel(container, sdk) {
   const scoutStatus = container.querySelector("#daw-scout-status");
   const kvfrDrawer = container.querySelector("#daw-kvfr-drawer");
   const kvfrStatus = container.querySelector("#daw-kvfr-status");
+
+  function syncFocusBtnUi() {
+    const active = document.body.classList.contains("timeline-focus-mode");
+    if (focusBtn) {
+      focusBtn.classList.toggle("active", active);
+      focusBtn.setAttribute("aria-pressed", active ? "true" : "false");
+      focusBtn.textContent = active ? "⤡ Split" : "⤢ Focus";
+    }
+  }
 
   function notifyBanner() {
     const st = sdk.getState();
@@ -217,9 +483,10 @@ export function mountTimelineDawPanel(container, sdk) {
   }
 
   function renderCounterStrip() {
+    if (!counterHwGroup) return;
     const c = timelineData?.counters || sdk.getState()?.timelineCounters || null;
     if (!c) {
-      counterStrip.innerHTML = `<span class="daw-ctr-pill">VRAM FreePages: <strong>—</strong></span><span class="daw-ctr-pill">RAM_WARM: <strong>0 MiB</strong></span><span class="daw-ctr-pill">Aux Tok%: <strong>0%</strong> (cap 20%)</span><span class="daw-ctr-pill">Ring 1 Epoch: <strong>0</strong></span>`;
+      counterHwGroup.innerHTML = `<span class="daw-ctr-pill">VRAM Free: <strong>—</strong></span><span class="daw-ctr-pill">RAM_WARM: <strong>0 MiB</strong></span><span class="daw-ctr-pill">Aux: <strong>0%</strong>/20%</span><span class="daw-ctr-pill">Epoch: <strong>r0</strong></span>`;
       return;
     }
     const freeP = c.vram_free_pages != null ? `${c.vram_free_pages}${c.vram_total_pages ? `/${c.vram_total_pages}p` : "p"}` : "—";
@@ -228,11 +495,11 @@ export function mountTimelineDawPanel(container, sdk) {
     const auxCls = auxPct >= 18 ? "is-warn" : "";
     const epochVal = c.ring1_epoch ?? c.bus_revision ?? 0;
     const srcTag = previewMode === "kvfr_v1" ? `<span class="badge badge-emerald">KVFR-v1 (${c.event_count || 0} ev)</span>` : "";
-    counterStrip.innerHTML = `
+    counterHwGroup.innerHTML = `
       <span class="daw-ctr-pill" title="Free KV pages in shared VRAM pool">VRAM Free: <strong>${esc(freeP)}</strong></span>
       <span class="daw-ctr-pill" title="Host RAM_WARM offloaded KV bricks">RAM_WARM: <strong>${esc(ramMib)}</strong></span>
-      <span class="daw-ctr-pill ${auxCls}" title="Auxiliary T3 + W0 share of active context (Law 20% cap)">Aux Tok: <strong>${auxPct.toFixed(1)}%</strong> / 20%</span>
-      <span class="daw-ctr-pill" title="Ring 1 bus mutation epoch">Ring 1 Epoch: <strong>r${esc(epochVal)}</strong></span>
+      <span class="daw-ctr-pill ${auxCls}" title="Auxiliary T3 + W0 share of active context (Law 20% cap)">Aux: <strong>${auxPct.toFixed(1)}%</strong>/20%</span>
+      <span class="daw-ctr-pill" title="Ring 1 bus mutation epoch">Epoch: <strong>r${esc(epochVal)}</strong></span>
       ${srcTag}
     `;
   }
@@ -357,7 +624,25 @@ export function mountTimelineDawPanel(container, sdk) {
     return null;
   }
 
-  function renderClipHtml(sp, totalMs, extraCls = "") {
+  function renderStaleSlicesHtml(sp) {
+    const info = lastStaleMap.get(sp.span_id);
+    if (!info || !info.slices?.length) return "";
+    return info.slices
+      .map(
+        (sl) =>
+          `<span class="daw-stale-slice ${sl.unacted ? "is-unacted" : ""}" style="left:${sl.pctLeft.toFixed(1)}%;width:${sl.pctWidth.toFixed(1)}%;" aria-hidden="true"></span>`
+      )
+      .join("");
+  }
+
+  function formatStaleTooltipSuffix(sp) {
+    const info = lastStaleMap.get(sp.span_id);
+    if (!info || !info.slices?.length) return "";
+    const modeLbl = info.anyUnacted ? "unacted blind-spot window" : "awaiting delivery";
+    return ` · Stale window: ${fmtMs(info.totalStaleMs)} (~${info.totalEstStaleTok} est. stale tok [derived], ${modeLbl})`;
+  }
+
+  function renderClipHtml(sp, totalMs, extraCls = "", opts = {}) {
     const leftPct = Math.max(0, Math.min(98.6, (sp.start_ms / totalMs) * 100));
     const rawW = Math.max(0.65, ((sp.end_ms - sp.start_ms) / totalMs) * 100);
     const wPct = Math.min(100 - leftPct, rawW);
@@ -368,17 +653,25 @@ export function mountTimelineDawPanel(container, sdk) {
     const mutedCls = sp.lane_kind === "transient" && sp.signal_level === "none" ? "daw-clip-muted" : "";
     const hitCls = sp.signal_level === "hit" ? "daw-clip-hit" : "";
     const excisedCls = sp.attributes?.excised ? "daw-clip-excised" : "";
+    const glyphCls = opts.compactPool ? "daw-clip-glyph" : "";
+    const displayLabel = formatClipLabel(sp, opts);
+    const staleHtml = sp.track === "think" ? renderStaleSlicesHtml(sp) : "";
+    const ploopHtml = sp.track === "think" ? buildPloopSparklineHtml(sp) : "";
+    const staleTip = sp.track === "think" ? formatStaleTooltipSuffix(sp) : "";
+    const ploopTip = sp.track === "think" && sp.attributes?.p_loop != null ? ` · p_loop ${Number(sp.attributes.p_loop).toFixed(2)}` : "";
     return `
       <button
         type="button"
-        class="daw-clip daw-clip-${esc(sp.track)} daw-status-${esc(sp.status || "ok")} ${mutedCls} ${hitCls} ${excisedCls} ${dimCls} ${isSel ? "selected" : ""} ${extraCls}"
+        class="daw-clip daw-clip-${esc(sp.track)} daw-status-${esc(sp.status || "ok")} ${mutedCls} ${hitCls} ${excisedCls} ${glyphCls} ${dimCls} ${isSel ? "selected" : ""} ${extraCls}"
         style="left:${leftPct.toFixed(2)}%; width:${wPct.toFixed(2)}%;"
         data-daw-span="${esc(sp.span_id)}"
         data-daw-frame="${esc(sp.frame_id || "")}"
-        aria-label="${esc(`${sp.agent_id} ${sp.track}: ${sp.label} (${fmtMs(sp.duration_ms)}, status ${sp.status})`)}"
-        title="${esc(`[${sp.agent_id}] ${sp.label} · ${fmtMs(sp.duration_ms)}${sp.tokens ? ` · ${fmtTok(sp.tokens)} tok` : ""}${sp.target_agent_id ? ` → ${sp.target_agent_id}` : ""}`)}"
+        aria-label="${esc(`${sp.agent_id} ${sp.track}: ${sp.label} (${fmtMs(sp.duration_ms)}, status ${sp.status}${staleTip})`)}"
+        title="${esc(`[${sp.agent_id}] ${sp.label} · ${fmtMs(sp.duration_ms)}${sp.tokens ? ` · ${fmtTok(sp.tokens)} tok` : ""}${ploopTip}${sp.target_agent_id ? ` → ${sp.target_agent_id}` : ""}${staleTip}`)}"
       >
-        <span class="daw-clip-lbl">${esc(sp.label)}</span>
+        ${staleHtml}
+        ${ploopHtml}
+        <span class="daw-clip-lbl">${esc(displayLabel)}</span>
       </button>
     `;
   }
@@ -392,15 +685,22 @@ export function mountTimelineDawPanel(container, sdk) {
     const matched = spanMatchesSpotlight(sp);
     const dimCls = spotlightOn ? (matched ? "is-spotlight" : "is-dim") : "";
     const excisedCls = sp.attributes?.excised ? "daw-clip-excised" : "";
+    const displayLabel = formatClipLabel(sp);
+    const staleHtml = sp.track === "think" ? renderStaleSlicesHtml(sp) : "";
+    const ploopHtml = sp.track === "think" ? buildPloopSparklineHtml(sp) : "";
+    const staleTip = sp.track === "think" ? formatStaleTooltipSuffix(sp) : "";
+    const ploopTip = sp.track === "think" && sp.attributes?.p_loop != null ? ` · p_loop ${Number(sp.attributes.p_loop).toFixed(2)}` : "";
     return `
       <div
         class="daw-clip daw-phase-seg daw-clip-${esc(sp.track)} daw-status-${esc(sp.status || "ok")} ${excisedCls} ${dimCls} ${isSel ? "selected" : ""}"
         style="left:${leftPct.toFixed(2)}%; width:${wPct.toFixed(2)}%;"
         data-daw-span="${esc(sp.span_id)}"
         data-daw-frame="${esc(sp.frame_id || "")}"
-        title="${esc(`[${sp.agent_id}] ${sp.label} · ${fmtMs(sp.duration_ms)}${sp.tokens ? ` · ${fmtTok(sp.tokens)} tok` : ""}${sp.attributes?.excised ? " · EXCISED" : ""}`)}"
+        title="${esc(`[${sp.agent_id}] ${sp.label} · ${fmtMs(sp.duration_ms)}${sp.tokens ? ` · ${fmtTok(sp.tokens)} tok` : ""}${ploopTip}${sp.attributes?.excised ? " · EXCISED" : ""}${staleTip}`)}"
       >
-        <span class="daw-clip-lbl">${esc(sp.label)}</span>
+        ${staleHtml}
+        ${ploopHtml}
+        <span class="daw-clip-lbl">${esc(displayLabel)}</span>
       </div>
     `;
   }
@@ -532,7 +832,7 @@ export function mountTimelineDawPanel(container, sdk) {
                 </div>
                 <div class="daw-lane-track">
                   <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-                  ${slotClips.map((sp) => renderClipHtml(sp, totalMs, "daw-clip-compact")).join("")}
+                  ${slotClips.map((sp) => renderClipHtml(sp, totalMs, "daw-clip-compact", { compactPool: true })).join("")}
                 </div>
               </div>
             `
@@ -618,11 +918,11 @@ export function mountTimelineDawPanel(container, sdk) {
                     <div class="wf-col-name wf-indent">
                       <span class="wf-branch-glyph" aria-hidden="true">${branchChar}</span>
                       <span aria-hidden="true">${icon}</span>
-                      <button type="button" class="wf-label-btn" data-daw-span="${esc(sp.span_id)}" data-daw-frame="${esc(sp.frame_id || "")}" title="${esc(sp.label)}">${esc(sp.label)}</button>
+                      <button type="button" class="wf-label-btn" data-daw-span="${esc(sp.span_id)}" data-daw-frame="${esc(sp.frame_id || "")}" title="${esc(sp.label)}">${formatWaterfallChildHtml(sp)}</button>
                     </div>
                     <div class="wf-col-bar">
                       <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-                      ${renderClipHtml(sp, totalMs, "daw-clip-compact")}
+                      ${renderClipHtml(sp, totalMs, "daw-clip-compact", isTr ? { compactPool: true } : {})}
                     </div>
                     <div class="wf-col-dur">${esc(fmtMs(sp.duration_ms))}</div>
                     <div class="wf-col-tok">${sp.tokens ? esc(fmtTok(sp.tokens)) : "—"}</div>
@@ -646,9 +946,9 @@ export function mountTimelineDawPanel(container, sdk) {
           <div class="wf-row wf-row-child wf-row-transient ${sp.span_id === selectedSpanId ? "selected" : ""}">
             <div class="wf-col-name wf-indent">
               <span aria-hidden="true">${PHASE_ICONS[sp.track] || "🔭"}</span>
-              <button type="button" class="wf-label-btn" data-daw-span="${esc(sp.span_id)}" data-daw-frame="${esc(sp.frame_id || "")}">${esc(sp.label)}</button>
+              <button type="button" class="wf-label-btn" data-daw-span="${esc(sp.span_id)}" data-daw-frame="${esc(sp.frame_id || "")}" title="${esc(sp.label)}">${formatWaterfallChildHtml(sp)}</button>
             </div>
-            <div class="wf-col-bar">${renderClipHtml(sp, totalMs, "daw-clip-compact")}</div>
+            <div class="wf-col-bar">${renderClipHtml(sp, totalMs, "daw-clip-compact", { compactPool: true })}</div>
             <div class="wf-col-dur">${esc(fmtMs(sp.duration_ms))}</div>
             <div class="wf-col-tok">${sp.tokens ? esc(fmtTok(sp.tokens)) : "—"}</div>
           </div>
@@ -687,11 +987,12 @@ export function mountTimelineDawPanel(container, sdk) {
     const curtains = timelineData?.curtains || [];
     const causalEdges = timelineData?.causal_edges || [];
     const tStats = timelineData?.transient_stats || { total_count: transients.length, hit_count: 0, peak_concurrent: 0 };
+    lastStaleMap = computeStaleThinkWindows(spans, curtains);
 
     summaryMeta.textContent = `${agents.length} agent(s) · ${tStats.total_count} transient (${tStats.hit_count}★, peak ${tStats.peak_concurrent}) · ${fmtMs(totalMs)}`;
 
     if (!spans.length) {
-      canvasInner.innerHTML = `<div class="muted-label" style="padding:18px;">No spans recorded yet. Send a prompt, run a Swarm or <strong>🔭 Blind-Spot Scout</strong>, or click <strong>⚡ 10×40 Preview</strong> to explore both views.</div>`;
+      canvasInner.innerHTML = `<div class="muted-label" style="padding:18px;">No spans recorded yet. Send a prompt, run a Swarm or <strong>🔭 Scout</strong>, or click <strong>🧪 10×40 Preview</strong> to explore both views.</div>`;
       playheadBadge.textContent = liveActiveSpans.size ? "Streaming…" : "Empty";
       return;
     }
@@ -847,7 +1148,7 @@ export function mountTimelineDawPanel(container, sdk) {
                 })
                 .join("");
               const diffBlock = d.diff_preview
-                ? `<details class="daw-diff-details"><summary>View disk diff (T${Number(frame.turn_index) + 1} → live)</summary><pre class="daw-pre">${esc(d.diff_preview)}</pre></details>`
+                ? `<details class="daw-diff-details"><summary>View disk diff (T${Number(frame.turn_index) + 1} → live)</summary><pre class="daw-pre" tabindex="0">${esc(d.diff_preview)}</pre></details>`
                 : "";
               return `
                 <div class="daw-drift-row">
@@ -893,7 +1194,7 @@ export function mountTimelineDawPanel(container, sdk) {
       inspectorBody.innerHTML = `
         ${renderDiff(`Turn ${Number(frame.turn_index) + 1} W0 Delta`, td)}
         ${renderDiff(`Drift Since Turn ${Number(frame.turn_index) + 1} → Live`, ld)}
-        ${afterMd ? `<details class="daw-diff-details" open><summary>Frozen W0 Markdown @ Turn ${Number(frame.turn_index) + 1}</summary><pre class="daw-pre">${esc(afterMd)}</pre></details>` : ""}
+        ${afterMd ? `<details class="daw-diff-details" open><summary>Frozen W0 Markdown @ Turn ${Number(frame.turn_index) + 1}</summary><pre class="daw-pre" tabindex="0">${esc(afterMd)}</pre></details>` : ""}
       `;
       return;
     }
@@ -920,8 +1221,8 @@ export function mountTimelineDawPanel(container, sdk) {
               ${selSpan.target_agent_id ? `<button type="button" class="btn btn-xs" id="daw-btn-solo-target">S Solo ${esc(selSpan.target_agent_id)}</button>` : ""}
               <span id="daw-inject-feedback" class="muted-label" role="status" aria-live="polite"></span>
             </div>
-            <pre class="daw-pre">${esc(bodyTxt)}</pre>
-            ${a.thinking ? `<details class="daw-diff-details"><summary>Transient &lt;think&gt; trace (${a.thinking.length} chars)</summary><pre class="daw-pre">${esc(a.thinking)}</pre></details>` : ""}
+            <pre class="daw-pre" tabindex="0">${esc(bodyTxt)}</pre>
+            ${a.thinking ? `<details class="daw-diff-details"><summary>Transient &lt;think&gt; trace (${a.thinking.length} chars)</summary><pre class="daw-pre" tabindex="0">${esc(a.thinking)}</pre></details>` : ""}
           </div>
         `;
         const fbEl = inspectorBody.querySelector("#daw-inject-feedback");
@@ -955,11 +1256,26 @@ export function mountTimelineDawPanel(container, sdk) {
 
       const parts = [];
       if (selSpan) {
+        const staleInfo = lastStaleMap.get(selSpan.span_id);
+        const staleBox = staleInfo?.slices?.length
+          ? `
+            <div class="daw-stale-callout">
+              <div><strong>Stale-Think Window:</strong> ${esc(fmtMs(staleInfo.totalStaleMs))} · <strong>~${esc(staleInfo.totalEstStaleTok)} est. stale tok [derived]</strong></div>
+              ${staleInfo.slices
+                .map(
+                  (sl) =>
+                    `<div class="muted-label">${esc(fmtMs(sl.start_ms))} → ${esc(fmtMs(sl.end_ms))} (${esc(sl.deliveryKind)}) · from ${esc(sl.fromLabels.join(", "))}</div>`
+                )
+                .join("")}
+            </div>
+          `
+          : "";
         parts.push(`
           <div class="daw-w0-card">
             <div class="section-hdr"><span>[${esc(selSpan.agent_id)}] ${esc(selSpan.label)}</span><span class="badge">${esc(selSpan.track)} · ${esc(fmtMs(selSpan.duration_ms))}</span></div>
             ${selSpan.touched_files?.length ? `<div class="muted-label"><strong>Files:</strong> ${esc(selSpan.touched_files.join(", "))}</div>` : ""}
-            <pre class="daw-pre">${esc(JSON.stringify(selSpan.attributes || {}, null, 2))}</pre>
+            ${staleBox}
+            <pre class="daw-pre" tabindex="0">${esc(JSON.stringify(selSpan.attributes || {}, null, 2))}</pre>
           </div>
         `);
       }
@@ -969,14 +1285,14 @@ export function mountTimelineDawPanel(container, sdk) {
         parts.push(`
           <details class="daw-diff-details" ${thinkTxt ? "open" : ""}>
             <summary>Archived &lt;think&gt; trace (${thinkTxt ? `${thinkTxt.length} chars` : "none captured"})</summary>
-            <pre class="daw-pre">${esc(thinkTxt || "(no <think> stream captured on this turn)")}</pre>
+            <pre class="daw-pre" tabindex="0">${esc(thinkTxt || "(no <think> stream captured on this turn)")}</pre>
           </details>
         `);
         if (tevs.length) {
           parts.push(`
             <details class="daw-diff-details" open>
               <summary>Tool Call Waterfall (${tevs.length} calls)</summary>
-              <pre class="daw-pre">${esc(JSON.stringify(tevs, null, 2))}</pre>
+              <pre class="daw-pre" tabindex="0">${esc(JSON.stringify(tevs, null, 2))}</pre>
             </details>
           `);
         }
@@ -1167,6 +1483,15 @@ export function mountTimelineDawPanel(container, sdk) {
     refresh();
   });
 
+  focusBtn?.addEventListener("click", () => {
+    const next = !document.body.classList.contains("timeline-focus-mode");
+    document.body.classList.toggle("timeline-focus-mode", next);
+    window.dispatchEvent(new CustomEvent("kvlink:timeline-focus-changed", { detail: { active: next } }));
+    syncFocusBtnUi();
+    // Re-render canvas after layout transitions so pixel-aware transient pool repacks for wider viewport!
+    requestAnimationFrame(() => renderCanvas());
+  });
+
   container.querySelector("#daw-btn-simload")?.addEventListener("click", async () => {
     try {
       const tid = sdk.getState()?.activeThreadId || null;
@@ -1318,15 +1643,25 @@ export function mountTimelineDawPanel(container, sdk) {
     renderCanvas();
     renderInspector();
   };
+  const onFocusChanged = () => {
+    syncFocusBtnUi();
+    requestAnimationFrame(() => renderCanvas());
+  };
   window.addEventListener("kvlink:inspect-turn", onInspectTurn);
   window.addEventListener("kvlink:timetravel-return-live", onReturnLive);
+  window.addEventListener("kvlink:timeline-focus-changed", onFocusChanged);
 
+  syncFocusBtnUi();
   refresh();
 
   return {
     refresh,
     destroy() {
       if (refreshTimer) clearTimeout(refreshTimer);
+      if (document.body.classList.contains("timeline-focus-mode")) {
+        document.body.classList.remove("timeline-focus-mode");
+        window.dispatchEvent(new CustomEvent("kvlink:timeline-focus-changed", { detail: { active: false } }));
+      }
       unsubEvents.forEach((fn) => {
         try {
           fn();
@@ -1337,6 +1672,7 @@ export function mountTimelineDawPanel(container, sdk) {
       } catch {}
       window.removeEventListener("kvlink:inspect-turn", onInspectTurn);
       window.removeEventListener("kvlink:timetravel-return-live", onReturnLive);
+      window.removeEventListener("kvlink:timeline-focus-changed", onFocusChanged);
     },
   };
 }
