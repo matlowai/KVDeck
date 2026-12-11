@@ -302,6 +302,8 @@ class StudioKernel:
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._pending_patch_ids: set[str] = set()
         self._last_mounted_brick_ids: list[str] = []
+        self._last_sync_fast_key: Optional[tuple[Any, ...]] = None
+        self._last_sync_fast_res: Optional[dict[str, Any]] = None
         self._pending_edit_context: Optional[dict[str, Any]] = None
         self._last_kvlink_sample: Optional[dict[str, Any]] = None
         self.t3_tombstones: list[str] = []
@@ -2962,6 +2964,7 @@ class StudioKernel:
         expected_revision: Optional[int] = None,
         expected_hash: Optional[str] = None,
         preserve_slot: Optional[bool] = None,
+        defer_brick_refresh: bool = False,
     ) -> dict[str, Any]:
         resolved, rel_posix, mode = self.guardrails.check_file_access(
             rel_path,
@@ -3002,7 +3005,8 @@ class StudioKernel:
                         pass
             new_rev = cur_rev + 1
             self._file_revisions[rel_posix] = new_rev
-            self.bus_revision += 1
+            if not defer_brick_refresh:
+                self.bus_revision += 1
 
         self._push_undo(
             "file_write",
@@ -3012,24 +3016,28 @@ class StudioKernel:
 
         new_hash = _content_hash(content)
         ent = self.graph.ensure_file_entity(rel_posix, content=content)
-        brick = self._refresh_mounted_file_brick(
-            rel_posix,
-            content,
-            promote_hot=auto_mount_hot,
-            entity_id=ent["id"],
-            preserve_slot=preserve_slot,
-        )
-        # Evict old brick revision from GPU if currently active (safe even if an in-flight decode holds a pinned checkpoint!)
-        if brick:
-            with self._lock:
-                self._pending_patch_ids.add(brick["id"])
-                self._active_helios_ids.pop(brick["id"], None)
-                self._active_brick_keys.pop(brick["id"], None)
-            try:
-                self.adapter.evict_brick(brick["id"])
-            except Exception:
-                pass
-        sync_res = self._try_sync_kv_nonfatal()
+        if defer_brick_refresh:
+            brick = None
+            sync_res = {}
+        else:
+            brick = self._refresh_mounted_file_brick(
+                rel_posix,
+                content,
+                promote_hot=auto_mount_hot,
+                entity_id=ent["id"],
+                preserve_slot=preserve_slot,
+            )
+            # Evict old brick revision from GPU if currently active (safe even if an in-flight decode holds a pinned checkpoint!)
+            if brick:
+                with self._lock:
+                    self._pending_patch_ids.add(brick["id"])
+                    self._active_helios_ids.pop(brick["id"], None)
+                    self._active_brick_keys.pop(brick["id"], None)
+                try:
+                    self.adapter.evict_brick(brick["id"])
+                except Exception:
+                    pass
+            sync_res = self._try_sync_kv_nonfatal()
         mid_bus_receipt: Optional[dict[str, Any]] = None
         if brick:
             ordered_meta = list(sync_res.get("brick_meta") or []) if isinstance(sync_res, dict) else []
@@ -4777,6 +4785,51 @@ class StudioKernel:
         if not gpu_bricks and inline_bricks:
             gpu_bricks.append(inline_bricks.pop())
 
+        # KVDeck-OS v3.5 Fast-Path: when skip_mount=True and bus_revision + exact GPU brick
+        # identities/hashes/system_prompt are unchanged, skip redundant HTTP extract_brick,
+        # refresh_catalog, and GET /v1/kv/bricks checks (cuts ~200ms/round -> ~0.05ms!).
+        fast_key_prefix: Optional[tuple[Any, ...]] = None
+        if override_bricks is None and not is_narrowed_view and skip_mount and gpu_bricks:
+            eff_sp_for_key = (
+                str(system_prompt)
+                if (system_prompt is not None and str(system_prompt).strip())
+                else (self._default_brick_system_prompt or STUDIO_SYS_PROMPT)
+            )
+            with self._lock:
+                brick_sig = tuple(
+                    (
+                        b["id"],
+                        b.get("tier"),
+                        b.get("rev"),
+                        b.get("content_hash") or _content_hash(str(b.get("content") or "")),
+                        self._active_helios_ids.get(b["id"]),
+                        b.get("last_mount_source"),
+                    )
+                    for b in gpu_bricks
+                )
+            fast_key_prefix = (
+                snap_rev,
+                id(self.adapter),
+                model_id,
+                _content_hash(eff_sp_for_key),
+                eff_view.principal,
+                eff_view.horizon_rank,
+                eff_view.strip_summaries,
+            )
+            fast_key = (*fast_key_prefix, brick_sig)
+            with self._lock:
+                if (
+                    not self._pending_patch_ids
+                    and fast_key == self._last_sync_fast_key
+                    and self._last_sync_fast_res is not None
+                ):
+                    cached = dict(self._last_sync_fast_res)
+                    cached["compose_ms"] = 0.0
+                    cached["extract_total_ms"] = 0.0
+                    cached["wall_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                    cached["fast_path_hit"] = True
+                    return cached
+
         if not gpu_bricks:
             with self._lock:
                 orphan_ids = list(self._active_helios_ids.keys())
@@ -5156,6 +5209,21 @@ class StudioKernel:
                 "view_cache_hit": bool(res.get("view_cache_hit", False)),
                 "brick_count": len(brick_meta),
             })
+        if fast_key_prefix is not None:
+            with self._lock:
+                post_sig = tuple(
+                    (
+                        b["id"],
+                        b.get("tier"),
+                        b.get("rev"),
+                        b.get("content_hash") or _content_hash(str(b.get("content") or "")),
+                        self._active_helios_ids.get(b["id"]),
+                        b.get("last_mount_source"),
+                    )
+                    for b in gpu_bricks
+                )
+                self._last_sync_fast_key = (*fast_key_prefix, post_sig)
+                self._last_sync_fast_res = dict(res)
         return res
 
     @contextlib.contextmanager

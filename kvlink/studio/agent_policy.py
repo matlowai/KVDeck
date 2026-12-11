@@ -40,11 +40,11 @@ from kvlink.studio.coding_tools import (
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
 
-# KVDeck-OS v3.4.1 Rust-Inspired Memory Hierarchy (Engine Law #2 Crates + 'turn Borrow Pinning + H_bus Stability)
+# KVDeck-OS v3.5 Checkpoint-Composed Frozen-H_bus Memory Hierarchy (Law #2 Crates + Zero-Shift Append Tail)
 MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
 TARGET_TAIL_TOKENS: int = 7_500
-TAIL_COMPACT_HIGH_WATER: int = 14_000
+TAIL_COMPACT_HIGH_WATER: int = 18_000
 CRATE_PACK_MIN_SINGLE_FILES: int = 5
 CRATE_MAX_SINGLE_CHARS: int = 10_000
 CRATE_TARGET_CHARS: int = 16_000
@@ -271,24 +271,20 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
     ]
     if native_tools:
         lines.extend([
-            "Use the declared tool functions directly (you may invoke 2-4 independent tools in parallel per turn). Never fabricate file contents or test results.",
-            "Execution discipline: Plan briefly ONCE, then immediately write/edit files incrementally and verify with real commands/tests. Never draft entire source files inside <think>, and never re-plan already-completed files. Before finishing, verify all module imports/exports resolve cleanly (zero SyntaxError or missing-export errors) and check live rendered output when building a web/UI/WebGL app.",
+            "Use the declared tool functions directly. Never fabricate file contents or test results.",
+            "Execution discipline: Plan briefly ONCE, then work incrementally — write or edit 1-2 files per turn (never draft 3+ large source files inside a single <think> block), run tests early, and keep <think> concise and focused on code and verification. Before finishing, verify all module imports/exports resolve cleanly (zero SyntaxError or missing-export errors) and check live rendered output when building a web/UI/WebGL app.",
         ])
     else:
         lines.extend([
             "Call tools using exact JSON inside <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>.",
-            "You may emit multiple <tool_call> blocks in one turn when independent. Never fabricate file contents or test results.",
-            "Plan briefly once, then immediately execute file-by-file instead of drafting full source code inside <think>.",
+            "Never fabricate file contents or test results.",
+            "Plan briefly once, then execute incrementally file-by-file instead of drafting full source code inside <think>.",
         ])
     if mode == "kv_os":
         lines.extend([
-            "### KV-OS MEMORY PROTOCOL (IMPORTANT — READ BEFORE CALLING TOOLS)",
-            "- Your hot working set (`VRAM_ACTIVE`, auto-managed <= 7 active bricks for peak attention fidelity) is mounted in your KV prefix; untouched/cold files automatically page to `RAM_WARM` (0 attention tokens, ~ms reload).",
-            "- Prefer `edit_file` directly when you know the lines; call `read_file(path)` or `read_file(path, start_line, end_line)` whenever you want exact numbered lines (do NOT use shell `cat`/`sed` to inspect workspace files).",
-            "- Use `kv_w0_pin` to pin durable cross-file contracts & verified invariants into `W0`, and `kv_w0_unpin` to remove outdated or superseded keys so `W0` stays accurate.",
-            "- Use `kv_offload(path)` on large cold reference/test files once you no longer need them in your active working set.",
-            "- Before changing a shared function signature or contract, check unmounted callers with `kv.scout_blindspots` or `mem.search`.",
-            "- For web/UI/Canvas/WebGL work, verify both automated tests AND a quick headless browser render/sanity check when available so visual bugs never slip past unit tests.",
+            "### KV-OS MEMORY PROTOCOL",
+            "- Prior-turn workspace files are pre-loaded in your KV context automatically; call `read_file(path)` whenever you need exact numbered lines before `edit_file` (do NOT use shell `cat`/`sed` to inspect workspace files), and prefer `edit_file` for surgical updates.",
+            "- Optionally use `kv_w0_pin` for a short cross-turn status note; verify both automated tests and live browser/runtime sanity checks before concluding.",
         ])
     if not native_tools:
         lines.append("### AVAILABLE TOOLS")
@@ -512,6 +508,14 @@ class KVOSPolicy:
         self._mut_borrows: list[str] = []
         self._turn_borrows: set[str] = set()
         self._read_counts: dict[tuple[str, str], int] = {}
+        # KVDeck-OS v3.5 Checkpoint-Composed Frozen-H_bus state:
+        # When `_freeze_h_bus_mid_turn=True` (enabled by CodingAgentRunner), mid-turn reads/edits stay
+        # strictly in the append-only tail so Helios `(H_bus, tail_token_ids)` prefix caching hits at
+        # ~25-55ms TTFT; dirty/touched files flush into fresh `&T` KV crates cleanly at checkpoints!
+        self._freeze_h_bus_mid_turn: bool = False
+        self._dirty_files: set[str] = set()
+        self._turn_touched_files: list[str] = []
+        self.checkpoint_flushes: int = 0
         self.crates_packed: int = 0
         # Persist LRU across multi-snap turns on StudioKernel (never lose track of inherited bricks!)
         shared_lru = getattr(kernel, "_coding_files_lru", None)
@@ -561,6 +565,8 @@ class KVOSPolicy:
         self._mut_borrows = []
         self._turn_borrows = set()
         self._read_counts = {}
+        self._dirty_files = set()
+        self._turn_touched_files = []
         self.command_t3_outputs = {}
         self._sync_lru_with_active_bricks()
         # Preserve rich <= 1,200-char Turn Capsules across snaps (W0 + VRAM bricks carry code state!)
@@ -779,7 +785,8 @@ class KVOSPolicy:
         cleaned = re.sub(r"<tool_call>.*?</tool_call>", "", str(reply or ""), flags=re.S).strip()
         if cleaned:
             self.round_trace.append(f"Assistant: {cleaned[:600]}")
-        self._compact_older_tail_write_args(force=False)
+        if not self._freeze_h_bus_mid_turn:
+            self._compact_older_tail_write_args(force=False)
         call_ids: list[str] = []
         if calls:
             tcs_payload: list[dict[str, Any]] = []
@@ -826,7 +833,7 @@ class KVOSPolicy:
             "role": "tool",
             "tool_call_id": str(tool_call_id),
             "name": str(tname),
-            "content": str(content or "")[:6000],
+            "content": str(content or "")[:12500],
         })
 
     def _find_mounted_file(self, rel: str) -> tuple[Optional[dict[str, Any]], bool, str]:
@@ -995,6 +1002,106 @@ class KVOSPolicy:
             "path": f"{len(new_crate_bricks)} crates ({packed_file_count} files)",
         }
 
+    def flush_dirty_bricks(self, *, sync: bool = True) -> dict[str, Any]:
+        """KVDeck-OS v3.5 Checkpoint Flush: promote dirty/touched files to KV bricks & pack cohesive `&T` crates.
+
+        Called at Mid-Turn Compaction Checkpoints and Turn/Snap Completion so mid-turn `H_bus` stays
+        100% frozen for Helios `(H_bus, tail_token_ids)` prefix caching while every completed turn/snap
+        publishes fresh relocatable KV crates into GPU VRAM!
+        """
+        candidates = sorted(self._dirty_files | set(self._turn_touched_files))
+        flushed: list[str] = []
+        if candidates:
+            defer_ctx = self.kernel.defer_kv_sync() if hasattr(self.kernel, "defer_kv_sync") else None
+            if defer_ctx is not None:
+                defer_ctx.__enter__()
+            try:
+                for rel in candidates:
+                    if not rel or is_ephemeral_scratch_path(rel):
+                        continue
+                    try:
+                        text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(
+                            rel, actor="human", max_bytes=None
+                        )
+                    except Exception:
+                        continue
+                    if not text:
+                        continue
+                    chash = _sha16(text)
+                    existing_b, _in_crate, stored_hash = self._find_mounted_file(rel_posix)
+                    if existing_b is not None and stored_hash == chash and not existing_b.get("sliced"):
+                        continue
+                    try:
+                        ent = self.kernel.graph.ensure_file_entity(rel_posix, content=text)
+                        if existing_b is not None:
+                            b = self.kernel._refresh_mounted_file_brick(
+                                rel_posix,
+                                text,
+                                promote_hot=False,
+                                entity_id=ent["id"],
+                            )
+                            if b is not None:
+                                with self.kernel._lock:
+                                    self.kernel._pending_patch_ids.add(b["id"])
+                                    self.kernel._active_helios_ids.pop(b["id"], None)
+                                    self.kernel._active_brick_keys.pop(b["id"], None)
+                        else:
+                            self.kernel.mount_file(rel_posix, tier="T1", actor="human")
+                        self._touch_file_lru(rel_posix)
+                        flushed.append(rel_posix)
+                    except Exception:
+                        pass
+            finally:
+                if defer_ctx is not None:
+                    defer_ctx.__exit__(None, None, None)
+            if flushed:
+                with self.kernel._lock:
+                    self.kernel.bus_revision += 1
+
+        self._dirty_files.clear()
+        self._turn_touched_files.clear()
+
+        # At checkpoint boundaries, release transient `&mut` pins so all small files pack cleanly into `&T` crates!
+        self._mut_borrows = []
+        pack_res = self.pack_immutable_crates()
+
+        offloaded_now = 0
+        for _ in range(4):
+            est_bricks_n = self.active_file_brick_count()
+            est_brick_tok = sum(
+                int(b.get("tokens") or 0)
+                for b in list(getattr(self.kernel, "active_bricks", []) or [])
+                if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
+            )
+            if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
+                break
+            relief = self.relieve(force=False)
+            if relief.get("action") == "none":
+                break
+            offloaded_now += 1
+
+        if sync:
+            supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
+            try:
+                sig_sync = inspect.signature(self.kernel.sync_kv).parameters
+                sync_kw: dict[str, Any] = {}
+                if "skip_mount" in sig_sync:
+                    sync_kw["skip_mount"] = supports_bids
+                if "system_prompt" in sig_sync and self._use_native_tools:
+                    sync_kw["system_prompt"] = self._brick_sys_prompt
+                self.kernel.sync_kv(**sync_kw)
+            except Exception:
+                pass
+
+        if flushed or pack_res.get("action") == "pack_crates" or offloaded_now > 0:
+            self.checkpoint_flushes += 1
+        return {
+            "action": "checkpoint_flush",
+            "flushed_files": flushed,
+            "pack_res": pack_res,
+            "offloaded": offloaded_now,
+        }
+
     def record_tool_outcome(
         self,
         call: Mapping[str, Any],
@@ -1042,9 +1149,20 @@ class KVOSPolicy:
             read_key = (rel, chash)
             self._read_counts[read_key] = self._read_counts.get(read_key, 0) + 1
             repeat_read_n = self._read_counts[read_key]
+            is_dirty_in_tail = rel in self._dirty_files
+            if is_dirty_in_tail:
+                already_vram_unchanged = False
+                already_mounted_unchanged = False
 
             reloaded_from_ram = False
-            if rel and content and not is_ephemeral and not already_mounted_unchanged:
+            if self._freeze_h_bus_mid_turn:
+                # KVDeck-OS v3.5 Frozen-H_bus Mode: NEVER mutate active_bricks mid-turn on read_file
+                # (keeps H_bus 100% invariant for Helios (H_bus, tail) prefix caching; promotes at checkpoint!)
+                if rel and not is_ephemeral:
+                    if rel not in self._turn_touched_files:
+                        self._turn_touched_files.append(rel)
+                    self._touch_file_lru(rel)
+            elif rel and content and not is_ephemeral and not already_mounted_unchanged:
                 # Fast-path zero-prefill RAM_WARM reload when this file was previously offloaded!
                 vault_b = next(
                     (
@@ -1121,11 +1239,11 @@ class KVOSPolicy:
                 for b in list(self.kernel.active_bricks)
             )
             if has_window and window_txt:
-                entry = f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{raw_numbered[:4200]}"
+                entry = f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{raw_numbered[:8000]}"
                 self.round_trace.append(entry)
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif is_ephemeral:
-                excerpt = format_head_tail(raw_numbered, max_chars=3600)
+                excerpt = format_head_tail(raw_numbered, max_chars=6000)
                 entry = f"[SCRATCH FILE {rel} (not hot-mounted)]\n{excerpt}"
                 self.round_trace.append(f"[READ_SCRATCH {rel}] {result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
@@ -1144,23 +1262,23 @@ class KVOSPolicy:
             elif already_vram_unchanged and (has_t0_already or not self._use_native_tools):
                 rev = existing_b.get("rev", 1) if existing_b else 1
                 loc_tag = f"inside {existing_b.get('title')}" if in_crate and existing_b else f"pinned {existing_b.get('tier', 'T1') if existing_b else 'VRAM'}"
-                excerpt = format_head_tail(raw_numbered, max_chars=3600)
-                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]\n{excerpt}"
+                body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
+                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]\n{body_out}"
                 self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif reloaded_from_ram:
-                excerpt = format_head_tail(raw_numbered, max_chars=2400)
-                entry = f"[RAM_WARM RELOADED -> VRAM_ACTIVE: {rel} ({est_tok}t, 0 prefill)]\n{excerpt}"
+                body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
+                entry = f"[RAM_WARM RELOADED -> VRAM_ACTIVE: {rel} ({est_tok}t, 0 prefill)]\n{body_out}"
                 self.round_trace.append(f"[RAM_RELOAD {rel}] {est_tok}t")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
-            elif rel and (not supports_kv or len(content) < 900 or (self._use_native_tools and not has_t0_already)):
-                # Micro-file (<900B), fallback adapter, or first file before T0 anchor exists: return text directly!
-                entry = f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}"
-                self.round_trace.append(entry)
-                self._append_tail_tool_result(tool_call_id, tname, raw_numbered[:4000])
+            elif self._freeze_h_bus_mid_turn or (rel and (not supports_kv or len(content) < 900 or (self._use_native_tools and not has_t0_already))):
+                body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
+                entry = f"[READ_FILE {rel} ({est_tok}t)]\n{body_out}" if self._freeze_h_bus_mid_turn else body_out
+                self.round_trace.append(f"[READ_FILE {rel}] {result.get('outline') or result.get('summary')}")
+                self._append_tail_tool_result(tool_call_id, tname, entry)
             else:
-                excerpt = format_head_tail(raw_numbered, max_chars=3200)
-                entry = f"[KV_BRICK MOUNTED: {rel} ({est_tok}t, VRAM_ACTIVE)]\n{excerpt}"
+                body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
+                entry = f"[KV_BRICK MOUNTED: {rel} ({est_tok}t, VRAM_ACTIVE)]\n{body_out}"
                 self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             return
@@ -1173,6 +1291,9 @@ class KVOSPolicy:
                 # Clear repeat-read counter since file just mutated!
                 self._read_counts = {k: v for k, v in self._read_counts.items() if k[0] != rel}
                 if not is_ephemeral_scratch_path(rel):
+                    self._dirty_files.add(rel)
+                    if rel not in self._turn_touched_files:
+                        self._turn_touched_files.append(rel)
                     self._touch_mut_borrow(rel)
                     self._touch_file_lru(rel)
                     self.extract_tokens_total += estimate_tokens(str(result.get("updated_content") or ""))
@@ -1199,11 +1320,17 @@ class KVOSPolicy:
             rescan = result.get("rescan") or {}
             for rel_m in list(result.get("mutated_paths") or []):
                 if rel_m:
-                    self.mutable_paths.add(str(rel_m))
+                    s_rel = str(rel_m)
+                    self.mutable_paths.add(s_rel)
+                    if not is_ephemeral_scratch_path(s_rel):
+                        self._dirty_files.add(s_rel)
             for ch in list(rescan.get("changed") or []):
                 p = ch.get("path") if isinstance(ch, Mapping) else None
                 if p:
-                    self.mutable_paths.add(str(p))
+                    sp = str(p)
+                    self.mutable_paths.add(sp)
+                    if not is_ephemeral_scratch_path(sp):
+                        self._dirty_files.add(sp)
             for notice in list(rescan.get("notices") or []):
                 if notice and notice not in self.mutation_notices:
                     self.mutation_notices.append(str(notice))
@@ -1300,49 +1427,51 @@ class KVOSPolicy:
 
         # Law #3 + Rust `.rmeta` Interface Visibility: Rich Join-Table across standalone bricks,
         # crate members, AND `RAM_WARM` offloaded files (zero signature blindness across crates or RAM!)
+        # In Frozen-H_bus mode, compute ONLY on opening / checkpoint rounds (where `_opening_user_text` is built).
         join_table_block = ""
-        try:
-            from kvlink.studio.kernel import build_rich_join_table
+        if not (self._freeze_h_bus_mid_turn and self.session_tail and self._opening_user_text is not None):
+            try:
+                from kvlink.studio.kernel import build_rich_join_table
 
-            file_pairs: list[tuple[str, str]] = []
-            seen_jt: set[str] = set()
-            stale_flags: dict[str, str] = {}
-            for b in mounted_bricks:
-                if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
-                    continue
-                if b.get("kind") == "crate":
-                    mc = b.get("member_contents") or {}
-                    for m in b.get("members") or []:
-                        if m not in seen_jt and mc.get(m):
-                            seen_jt.add(m)
-                            file_pairs.append((str(m), str(mc[m])))
-                elif b.get("file") and b.get("content"):
-                    fid = str(b["file"])
-                    if fid not in seen_jt:
-                        seen_jt.add(fid)
-                        file_pairs.append((fid, str(b["content"])))
-            for rb in ram_warm[:16]:
-                if rb.get("kind") == "crate":
-                    mc = rb.get("member_contents") or {}
-                    for m in rb.get("members") or []:
-                        if m not in seen_jt and mc.get(m):
-                            seen_jt.add(m)
-                            file_pairs.append((str(m), str(mc[m])))
-                            stale_flags[str(m)] = str(rb.get("residency") or "RAM_WARM")
-                elif rb.get("file") and rb.get("content"):
-                    fid = str(rb["file"])
-                    if fid not in seen_jt:
-                        seen_jt.add(fid)
-                        file_pairs.append((fid, str(rb["content"])))
-                        stale_flags[fid] = str(rb.get("residency") or "RAM_WARM")
-            if len(file_pairs) >= 2:
-                join_table_block = build_rich_join_table(
-                    file_pairs,
-                    min_files=2,
-                    stale_flags=stale_flags or None,
-                ).strip()
-        except Exception:
-            join_table_block = ""
+                file_pairs: list[tuple[str, str]] = []
+                seen_jt: set[str] = set()
+                stale_flags: dict[str, str] = {}
+                for b in mounted_bricks:
+                    if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
+                        continue
+                    if b.get("kind") == "crate":
+                        mc = b.get("member_contents") or {}
+                        for m in b.get("members") or []:
+                            if m not in seen_jt and mc.get(m):
+                                seen_jt.add(m)
+                                file_pairs.append((str(m), str(mc[m])))
+                    elif b.get("file") and b.get("content"):
+                        fid = str(b["file"])
+                        if fid not in seen_jt:
+                            seen_jt.add(fid)
+                            file_pairs.append((fid, str(b["content"])))
+                for rb in ram_warm[:16]:
+                    if rb.get("kind") == "crate":
+                        mc = rb.get("member_contents") or {}
+                        for m in rb.get("members") or []:
+                            if m not in seen_jt and mc.get(m):
+                                seen_jt.add(m)
+                                file_pairs.append((str(m), str(mc[m])))
+                                stale_flags[str(m)] = str(rb.get("residency") or "RAM_WARM")
+                    elif rb.get("file") and rb.get("content"):
+                        fid = str(rb["file"])
+                        if fid not in seen_jt:
+                            seen_jt.add(fid)
+                            file_pairs.append((fid, str(rb["content"])))
+                            stale_flags[fid] = str(rb.get("residency") or "RAM_WARM")
+                if len(file_pairs) >= 2:
+                    join_table_block = build_rich_join_table(
+                        file_pairs,
+                        min_files=2,
+                        stale_flags=stale_flags or None,
+                    ).strip()
+            except Exception:
+                join_table_block = ""
 
         # Stable-first tail ordering (Mythos 5.2 fix: static tools -> stable request -> volatile W0/T3 last!)
         w0_snap = self.kernel.working_memory.snapshot()
@@ -1427,14 +1556,20 @@ class KVOSPolicy:
         else:
             # Compact older bulky turns ONLY at high-water checkpoints (force=False) so session_tail
             # and messages[1] stay 100% append-only & byte-identical between checkpoints for Helios (H_bus, tail) prefix caching!
-            self._compact_older_tail_write_args(force=False)
+            if not self._freeze_h_bus_mid_turn:
+                self._compact_older_tail_write_args(force=False)
             # True multi-turn tail! Keep messages[1] byte-stable across rounds so Qwen4 never re-plans
-            # from scratch, and attach fresh KV-OS residency/W0/mutation deltas to the latest tail message.
+            # from scratch. In Frozen-H_bus mode, messages[1] carries the checkpoint memory/join table
+            # ONCE and tail_msgs stays 100% append-only (0 shifting 2.5k join-table re-prefills!).
             if self._opening_user_text is None:
                 opening_sections = [
                     tool_proto_block,
+                    mem_table_block if self._freeze_h_bus_mid_turn else "",
+                    join_table_block if self._freeze_h_bus_mid_turn else "",
                     f"### ACTIVE USER REQUEST\n{self.user_request}",
                     *self.amendment_notices,
+                    inline_bricks_block if self._freeze_h_bus_mid_turn else "",
+                    w0_block if self._freeze_h_bus_mid_turn else "",
                     "### PRIOR CONTEXT\n" + "\n".join(
                         ln for ln in self.round_trace[:4]
                         if ln.startswith(("[Prior turn]", "[Prior Turn Capsule"))
@@ -1443,7 +1578,10 @@ class KVOSPolicy:
                 ]
                 self._opening_user_text = "\n\n".join(s for s in opening_sections if s)
             tail_msgs = [dict(m) for m in self.session_tail]
-            delta_parts = [p for p in (mem_table_block, join_table_block, inline_bricks_block, w0_block, *self.mutation_notices[-4:]) if p]
+            if self._freeze_h_bus_mid_turn:
+                delta_parts = [p for p in self.mutation_notices[-4:] if p]
+            else:
+                delta_parts = [p for p in (mem_table_block, join_table_block, inline_bricks_block, w0_block, *self.mutation_notices[-4:]) if p]
             if delta_parts and tail_msgs and tail_msgs[-1].get("role") in ("tool", "user"):
                 last_m = dict(tail_msgs[-1])
                 last_m["content"] = f"{last_m.get('content') or ''}\n\n" + "\n\n".join(delta_parts)
@@ -1688,6 +1826,7 @@ class CodingAgentRunner:
             auto_approve_writes=auto_approve_writes,
             auto_approve_commands=auto_approve_commands,
             interactive_approvals=interactive_approvals,
+            defer_brick_refresh=(self.mode == "kv_os"),
             on_command_chunk=lambda strm, ln: self._stream_chunks.append((strm, ln)),
         )
         legacy_specs = self.toolbox.tool_specs(include_kv_tools=False)
@@ -1706,6 +1845,7 @@ class CodingAgentRunner:
                 n_ctx=self.n_ctx,
                 output_floor=self.max_tokens,
             )
+            self.policy._freeze_h_bus_mid_turn = True
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)
 
         self._pending_amendment: Optional[tuple[str, str]] = None
@@ -1803,45 +1943,73 @@ class CodingAgentRunner:
                     "notice": notice,
                 })
 
-            # KVDeck-OS v3.4 Rust-Inspired MMU:
-            # 1) First pack small untouched `&T` files into cohesive 4k-6k crates (Engine Law #2)
-            #    so 12-40 small files live in 2-4 GPU bricks with ZERO offloads & sharp GDN signal!
-            # 2) Only offload unborrowed cold bricks to RAM_WARM if STILL over brick/token budget.
+            # KVDeck-OS v3.5 Checkpoint-Composed Frozen-H_bus MMU:
+            # - Round 1: pack any inherited standalone files into cohesive `&T` crates ONCE before locking H_bus.
+            # - Mid-turn: keep H_bus 100% frozen (0ms sync_kv + 25-55ms Helios (H_bus, tail) prefix-cache hits!);
+            #   ONLY flush dirty files + repack crates + fold tail when tail exceeds TAIL_COMPACT_HIGH_WATER!
             if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy):
-                pack_res = self.policy.pack_immutable_crates()
-                if pack_res.get("action") == "pack_crates":
-                    yield ("context_relief", {"round": round_idx, "mode": self.mode, **pack_res})
-                for _mmu_step in range(4):
-                    est_bricks_n = self.policy.active_file_brick_count()
-                    est_brick_tok = sum(
-                        int(b.get("tokens") or 0)
-                        for b in list(getattr(self.kernel, "active_bricks", []) or [])
-                        if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
+                if self.policy._freeze_h_bus_mid_turn:
+                    need_compact_ckpt = (
+                        bool(self.policy.session_tail)
+                        and self.policy._estimate_session_tail_tokens() > TAIL_COMPACT_HIGH_WATER
                     )
-                    if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
-                        break
-                    relief = self.policy.relieve(force=False)
-                    if relief.get("action") == "none":
-                        break
-                    yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
-                    try:
-                        if getattr(self.kernel, "time_machine", None) is not None and getattr(self.kernel, "active_thread_id", None):
-                            r_sp = self.kernel.time_machine.record_standalone_span(
-                                thread_id=self.kernel.active_thread_id,
-                                track="kv_bus",
-                                kind="kv_relief",
-                                label=f"KV MMU: {relief.get('action', 'offload')} ({relief.get('path') or relief.get('freed_tokens', '')})",
-                                duration_ms=18.0,
-                                status="ok",
-                                agent_id="main",
-                                lane_kind="agent",
-                                signal_level="info",
-                                touched_files=[str(relief["path"])] if relief.get("path") else [],
-                                attributes={"round": round_idx, **relief},
+                    if round_idx == 1:
+                        pack_res = self.policy.pack_immutable_crates()
+                        if pack_res.get("action") == "pack_crates":
+                            yield ("context_relief", {"round": round_idx, "mode": self.mode, **pack_res})
+                        for _mmu_step in range(4):
+                            est_bricks_n = self.policy.active_file_brick_count()
+                            est_brick_tok = sum(
+                                int(b.get("tokens") or 0)
+                                for b in list(getattr(self.kernel, "active_bricks", []) or [])
+                                if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
                             )
-                            _emit_tl("timeline_span_end", {"thread_id": self.kernel.active_thread_id, "span": r_sp})
-                    except Exception:
-                        pass
+                            if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
+                                break
+                            relief = self.policy.relieve(force=False)
+                            if relief.get("action") == "none":
+                                break
+                            yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
+                    elif need_compact_ckpt:
+                        flush_res = self.policy.flush_dirty_bricks(sync=False)
+                        self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
+                        self.policy._opening_user_text = None
+                        yield ("context_relief", {"round": round_idx, "mode": self.mode, **flush_res})
+                else:
+                    pack_res = self.policy.pack_immutable_crates()
+                    if pack_res.get("action") == "pack_crates":
+                        yield ("context_relief", {"round": round_idx, "mode": self.mode, **pack_res})
+                    for _mmu_step in range(4):
+                        est_bricks_n = self.policy.active_file_brick_count()
+                        est_brick_tok = sum(
+                            int(b.get("tokens") or 0)
+                            for b in list(getattr(self.kernel, "active_bricks", []) or [])
+                            if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
+                        )
+                        if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
+                            break
+                        relief = self.policy.relieve(force=False)
+                        if relief.get("action") == "none":
+                            break
+                        yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
+                        try:
+                            if getattr(self.kernel, "time_machine", None) is not None and getattr(self.kernel, "active_thread_id", None):
+                                r_sp = self.kernel.time_machine.record_standalone_span(
+                                    thread_id=self.kernel.active_thread_id,
+                                    track="kv_bus",
+                                    kind="kv_relief",
+                                    label=f"KV MMU: {relief.get('action', 'offload')} ({relief.get('path') or relief.get('freed_tokens', '')})",
+                                    duration_ms=18.0,
+                                    status="ok",
+                                    agent_id="main",
+                                    lane_kind="agent",
+                                    signal_level="info",
+                                    touched_files=[str(relief["path"])] if relief.get("path") else [],
+                                    attributes={"round": round_idx, **relief},
+                                )
+                                _emit_tl("timeline_span_end", {"thread_id": self.kernel.active_thread_id, "span": r_sp})
+                        except Exception:
+                            pass
 
             req = self.policy.compose()
             headroom = self.n_ctx - req.prompt_tokens
@@ -2222,6 +2390,13 @@ class CodingAgentRunner:
                         ),
                     })
 
+        # KVDeck-OS v3.5 Turn-Completion Checkpoint Flush: compile all files written/edited during this turn
+        # into fresh cohesive `&T` KV crates on GPU VRAM so the next turn/snap or parallel subagent starts warm!
+        if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy) and self.policy._freeze_h_bus_mid_turn:
+            flush_end = self.policy.flush_dirty_bricks(sync=True)
+            if flush_end.get("flushed_files") or (flush_end.get("pack_res") or {}).get("action") == "pack_crates":
+                yield ("context_relief", {"round": rounds_executed, "mode": self.mode, **flush_end})
+
         wall_s = round(time.perf_counter() - t_wall0, 3)
         mean_gen = round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1)
         max_gen = max(round_gen_tokens) if round_gen_tokens else 0
@@ -2264,6 +2439,7 @@ class CodingAgentRunner:
             "compactions": int(getattr(self.policy, "compactions", 0)),
             "offloads": int(getattr(self.policy, "offloads", 0)),
             "crates_packed": int(getattr(self.policy, "crates_packed", 0)),
+            "checkpoint_flushes": int(getattr(self.policy, "checkpoint_flushes", 0)),
             "stale_edits": int(self.toolbox.stale_edit_count),
             "bash_refreshed_files": list(self.toolbox.bash_refreshed_files),
             "unverified_edits": sorted(self.toolbox.mutated_paths_since_last_test),
