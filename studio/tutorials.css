@@ -176,12 +176,50 @@
   color: var(--text);
 }
 
+.tut-audio-launch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--bg-panel);
+  font-size: 0.82rem;
+  color: var(--text);
+}
+
+.tut-audio-launch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
+.tut-audio-launch-state {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+}
+
+.tut-audio-launch-state.is-on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* Non-blocking Guided Step Coach Dock (hops cleanly away from glowing widgets & popovers!) */
 .tut-coach-dock {
   position: fixed;
   left: 18px;
   top: 64px;
-  width: min(444px, calc(100vw - 28px));
+  width: min(478px, calc(100vw - 28px));
   max-height: min(560px, calc(100vh - 80px));
   z-index: 230;
   border-radius: 12px;
@@ -538,6 +576,18 @@
   z-index: 48;
 }
 
+/* Make highlighted brick cards & small evict buttons effortless to click reliably */
+.tut-spotlight-ring[data-brick-id] {
+  cursor: pointer !important;
+}
+
+.tut-spotlight-ring[data-evict] {
+  min-width: 30px;
+  min-height: 28px;
+  padding: 2px 8px;
+  cursor: pointer !important;
+}
+
 /* Once the user's cursor reaches the target, calm the pulse into a clean crisp border */
 .tut-spotlight-ring.tut-spotlight-reached {
   animation: none !important;
@@ -548,8 +598,12 @@
 .tut-glow-layer {
   position: fixed;
   inset: 0;
-  pointer-events: none;
+  pointer-events: none !important;
   z-index: 225;
+}
+
+.tut-glow-layer * {
+  pointer-events: none !important;
 }
 
 @keyframes tutArrowBobDown {
@@ -766,8 +820,12 @@
 .tut-orb-layer {
   position: fixed;
   inset: 0;
-  pointer-events: none;
+  pointer-events: none !important;
   z-index: 235;
+}
+
+.tut-orb-layer * {
+  pointer-events: none !important;
 }
 
 @keyframes tutOrbFloat {
@@ -823,6 +881,14 @@
 
 .tut-yellow-orb.tut-orb-instant {
   transition: none !important;
+}
+
+/* Smoothly vanish the yellow orb in Interactive Mode as soon as the user's cursor gets close! */
+.tut-yellow-orb.tut-orb-evade {
+  opacity: 0 !important;
+  transform: translate(-50%, -50%) scale(0.22) !important;
+  animation: none !important;
+  transition: opacity 0.14s ease, transform 0.14s ease !important;
 }
 
 .tut-yellow-orb.tut-orb-clicking {

@@ -57,8 +57,17 @@ class StudioHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: tuple[str, int], kernel: StudioKernel) -> None:
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        kernel: StudioKernel,
+        *,
+        tutorial_audio_default: bool = True,
+        tutorial_audio_explicit: bool = False,
+    ) -> None:
         self.kernel = kernel
+        self.tutorial_audio_default = bool(tutorial_audio_default)
+        self.tutorial_audio_explicit = bool(tutorial_audio_explicit)
         super().__init__(server_address, StudioRequestHandler)
 
 
@@ -562,9 +571,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         is_iframe_asset = self._is_iframe_skin_rel_path(rel, target)
+        is_audio_asset = target.suffix.lower() in (".mp3", ".wav", ".ogg")
         if rel == "index.html":
             html = target.read_text(encoding="utf-8")
-            token_script = f'<script>window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};</script>'
+            audio_def = bool(getattr(self.server, "tutorial_audio_default", True))
+            audio_exp = bool(getattr(self.server, "tutorial_audio_explicit", False))
+            token_script = (
+                f"<script>"
+                f"window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};"
+                f"window.__STUDIO_TUTORIAL_AUDIO_DEFAULT__ = {json.dumps(audio_def)};"
+                f"window.__STUDIO_TUTORIAL_AUDIO_EXPLICIT__ = {json.dumps(audio_exp)};"
+                f"</script>"
+            )
             if "<!--__STUDIO_TOKEN__-->" in html:
                 html = html.replace("<!--__STUDIO_TOKEN__-->", token_script, 1)
             else:
@@ -575,10 +593,51 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             data = target.read_bytes()
             ctype = self._guess_mime(target)
 
+        total_len = len(data)
+        range_hdr = (self.headers.get("Range") or "").strip() if rel != "index.html" else ""
+        if range_hdr.startswith("bytes=") and total_len > 0:
+            spec = range_hdr[len("bytes=") :].split(",", 1)[0].strip()
+            start_s, _, end_s = spec.partition("-")
+            try:
+                if start_s == "" and end_s != "":
+                    suffix = int(end_s)
+                    if suffix <= 0:
+                        raise ValueError("empty suffix")
+                    start = max(0, total_len - suffix)
+                    end = total_len - 1
+                else:
+                    start = int(start_s)
+                    end = int(end_s) if end_s != "" else total_len - 1
+                if start < 0 or start >= total_len or end < start:
+                    raise ValueError("out of bounds")
+                end = min(end, total_len - 1)
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total_len}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            chunk = data[start : end + 1]
+            self.send_response(206)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total_len}")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.send_header("Cache-Control", "private, max-age=3600" if is_audio_asset else "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if is_iframe_asset:
+                self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
+                self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(chunk)
+            return
+
         self.send_response(200)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        if rel != "index.html":
+            self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(total_len))
+        self.send_header("Cache-Control", "private, max-age=3600" if is_audio_asset else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         if rel == "index.html":
             self.send_header("Content-Security-Policy", SHELL_CSP)
@@ -1810,6 +1869,8 @@ def create_server(
     hf_trust_remote_code: bool = False,
     adapter_override: Any = None,
     extra_allowed_hosts: tuple[str, ...] = (),
+    tutorial_audio_default: bool = True,
+    tutorial_audio_explicit: bool = False,
 ) -> StudioHTTPServer:
     from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
@@ -1860,7 +1921,12 @@ def create_server(
         arena_traces_dir=arena_traces_dir,
     )
     kernel.default_max_tokens = enforce_thinking_max_tokens(default_max_tokens)
-    return StudioHTTPServer((host, port), kernel)
+    return StudioHTTPServer(
+        (host, port),
+        kernel,
+        tutorial_audio_default=tutorial_audio_default,
+        tutorial_audio_explicit=tutorial_audio_explicit,
+    )
 
 
 def main() -> None:
@@ -1879,7 +1945,28 @@ def main() -> None:
     ap.add_argument("--max-tokens", type=int, default=65536, help="Default output token ceiling (enforced >= 65536)")
     ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
     ap.add_argument("--allow-host", action="append", default=None, help="Optional extra allowed Host/Origin hostname or .suffix (e.g. .hf.space for Hugging Face Spaces)")
+    ap.add_argument(
+        "--tutorial-audio",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Start tutorials with MiniMax-H3 voice narration ON (--tutorial-audio) or muted (--no-tutorial-audio)",
+    )
+    ap.add_argument(
+        "--mute-tutorial-audio",
+        action="store_true",
+        help="Alias for --no-tutorial-audio (launch Studio with tutorial voice narration muted by default)",
+    )
     args = ap.parse_args()
+
+    if args.mute_tutorial_audio:
+        tutorial_audio_default = False
+        tutorial_audio_explicit = True
+    elif args.tutorial_audio is not None:
+        tutorial_audio_default = bool(args.tutorial_audio)
+        tutorial_audio_explicit = True
+    else:
+        tutorial_audio_default = True
+        tutorial_audio_explicit = False
 
     srv = create_server(
         host=args.host,
@@ -1896,12 +1983,15 @@ def main() -> None:
         hf_dtype=args.dtype,
         hf_trust_remote_code=args.trust_remote_code,
         extra_allowed_hosts=tuple(args.allow_host or ()),
+        tutorial_audio_default=tutorial_audio_default,
+        tutorial_audio_explicit=tutorial_audio_explicit,
     )
     h = srv.kernel.adapter.health()
     print(
         f"KVLink Studio running at http://{args.host}:{args.port}/ "
         f"(workspace={srv.kernel.workspace_root}, adapter={args.adapter}, "
-        f"backend={args.backend}, live={h.get('live')}, model={h.get('model_id')})",
+        f"backend={args.backend}, live={h.get('live')}, model={h.get('model_id')}, "
+        f"tutorial_audio={'on' if tutorial_audio_default else 'muted'})",
         flush=True,
     )
     try:

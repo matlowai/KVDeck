@@ -98,7 +98,9 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
         self.assertIn("tutArrowBobLeft", css_txt)
         self.assertIn("tutArrowBobRight", css_txt)
         self.assertIn("tut-yellow-orb", css_txt)
+        self.assertIn("tut-orb-evade", css_txt)
         self.assertIn("tut-orb-ripple", css_txt)
+        self.assertIn("tut-audio-launch-bar", css_txt)
         self.assertIn("tut-coach-action-pill", css_txt)
 
         js_txt = js_path.read_text(encoding="utf-8")
@@ -107,7 +109,10 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
         self.assertIn("markTargetReached", js_txt)
         self.assertIn("activeArrowCount", js_txt)
         self.assertIn("moveOrbToElement", js_txt)
+        self.assertIn("updateOrbProximity", js_txt)
         self.assertIn("playVoiceClip", js_txt)
+        self.assertIn("toggleVoicePlayPause", js_txt)
+        self.assertIn("tut-hub-voice-chk", js_txt)
         self.assertIn("bindRealUiListenersForStep", js_txt)
         self.assertIn("try_interactive", js_txt)
 
@@ -131,6 +136,7 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
             'id="tutorial-orb-layer"',
             'id="tut-yellow-orb"',
             'id="btn-tut-autoplay"',
+            'id="btn-tut-voice-playpause"',
             'id="btn-tut-voice"',
             'id="btn-tut-skip"',
             'id="tut-coach-action-pill"',
@@ -283,17 +289,59 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
                     self.assertTrue(hdata["ok"])
                     self.assertTrue(any(a["type"] == "glow" for a in hdata["actions"]))
 
-                # Baked MiniMax-H3 p302 tutorial narration MP3s serve with audio/mpeg MIME
+                # Baked MiniMax-H3 p302 tutorial narration MP3s serve with audio/mpeg MIME + HTTP Range (206)
                 vo_dir = STUDIO / "assets" / "tutorial_vo"
                 mp3s = sorted(vo_dir.glob("*.mp3"))
                 self.assertGreaterEqual(len(mp3s), 26, f"Expected >=26 tutorial MP3 clips in {vo_dir}")
                 with urllib.request.urlopen(f"{base}/assets/tutorial_vo/t1_s1.mp3", timeout=3) as r:
                     self.assertEqual(r.status, 200)
                     self.assertIn("audio/mpeg", r.headers.get("Content-Type") or "")
-                    self.assertGreater(len(r.read()), 5000)
+                    self.assertEqual(r.headers.get("Accept-Ranges"), "bytes")
+                    full_bytes = r.read()
+                    self.assertGreater(len(full_bytes), 5000)
+
+                req_range = urllib.request.Request(
+                    f"{base}/assets/tutorial_vo/t1_s1.mp3",
+                    headers={"Range": "bytes=0-1023"},
+                )
+                with urllib.request.urlopen(req_range, timeout=3) as r:
+                    self.assertEqual(r.status, 206)
+                    self.assertEqual(r.headers.get("Accept-Ranges"), "bytes")
+                    self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-1023/{len(full_bytes)}")
+                    chunk = r.read()
+                    self.assertEqual(len(chunk), 1024)
+                    self.assertEqual(chunk, full_bytes[:1024])
+
+                # Launch-time audio default flags injected cleanly into index.html
+                with urllib.request.urlopen(f"{base}/", timeout=3) as r:
+                    idx_html = r.read().decode("utf-8")
+                    self.assertIn("window.__STUDIO_TUTORIAL_AUDIO_DEFAULT__ = true;", idx_html)
+                    self.assertIn("window.__STUDIO_TUTORIAL_AUDIO_EXPLICIT__ = false;", idx_html)
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+            # Verify --mute-tutorial-audio / tutorial_audio_default=False flag propagation
+            srv_muted = create_server(
+                host="127.0.0.1",
+                port=0,
+                workspace=ws,
+                adapter_type="openai",
+                backend="http://127.0.0.1:1",
+                tutorial_audio_default=False,
+                tutorial_audio_explicit=True,
+            )
+            port_m = srv_muted.server_address[1]
+            th_m = threading.Thread(target=srv_muted.serve_forever, daemon=True)
+            th_m.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port_m}/", timeout=3) as r:
+                    idx_m = r.read().decode("utf-8")
+                    self.assertIn("window.__STUDIO_TUTORIAL_AUDIO_DEFAULT__ = false;", idx_m)
+                    self.assertIn("window.__STUDIO_TUTORIAL_AUDIO_EXPLICIT__ = true;", idx_m)
+            finally:
+                srv_muted.shutdown()
+                srv_muted.server_close()
 
     def test_wheel_packaging_includes_assets_and_companion_kb(self) -> None:
         pyproj = (REPO / "pyproject.toml").read_text(encoding="utf-8")
