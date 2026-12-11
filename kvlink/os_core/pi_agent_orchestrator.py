@@ -387,7 +387,16 @@ class PiKVOSv3Orchestrator:
             route = self.kernel.route_reader_refresh(peer.reader_state, receipt)
             if route["action"] in ("P0_SAVEPOINT_REWIND", "P0_SBAR_SAFEPOINT", "P0_FULL_REWIND_EXCISE"):
                 # Upgrade notice to Wave 1-A `A3_new_notice_sig` (declarative notice + exact AST signature!)
-                primary_path = next((p for p in diffs if p in peer.reader_state.mounted_paths), next(iter(diffs)))
+                hit_paths = [
+                    str(s).split("::", 1)[0]
+                    for s in (route.get("hit_symbols") or ())
+                    if "::" in str(s)
+                ]
+                primary_path = (
+                    hit_paths[0]
+                    if hit_paths
+                    else next((p for p in diffs if p in peer.reader_state.mounted_paths), next(iter(diffs)))
+                )
                 a3_notice = format_declarative_tool_notice(
                     path=primary_path,
                     rev=receipt["epoch"],
@@ -395,6 +404,7 @@ class PiKVOSv3Orchestrator:
                     new_signature=sig_by_path.get(primary_path),
                     blind_mode=False,
                     preserved_work_note="Your orthogonal work stands.",
+                    tests_verified=bool(receipt.get("tests_verified", False)),
                 )
                 route = dict(route)
                 route["notice"] = a3_notice

@@ -36,8 +36,9 @@ from kvlink.os_core import (
     select_compose_mode,
     semantic_probe_key,
 )
+from kvlink.os_core.coherency_kernel import AgentReaderState, KVOSv3CoherencyKernel
 from kvlink.studio.adapters import HeliosAdapter
-from kvlink.studio.agent_policy import KVOSPolicy
+from kvlink.studio.agent_policy import KVOSPolicy, TAIL_COMPACT_HIGH_WATER
 from kvlink.studio.coding_tools import CodingToolbox
 from kvlink.studio.kernel import StudioKernel
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -327,6 +328,114 @@ class TestWave1AStudioAndPolicyIntegration(unittest.TestCase):
             # Policy hotswap router delegation matches locked matrix
             h = policy.choose_hotswap_action(read_flag=True, gen_tokens=2000, thinking_open=True)
             self.assertEqual(h["regime"], "A3_new_notice_sig")
+
+
+class TestCrateRepackingAndHBusStability(unittest.TestCase):
+    def test_displaced_member_survives_repack_exactly_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve() / "workspace"
+            ws.mkdir()
+            first = ["src/c.js", "src/d.js"] + [f"docs/{i}.txt" for i in range(4)]
+            second = ["src/a.js"] + [f"docs/{i}.txt" for i in range(4, 7)]
+            source = {}
+            for rel in first + second:
+                text = rel + "\n" + "x" * (8900 if rel.startswith("src/") else 1200)
+                (ws / rel).parent.mkdir(exist_ok=True)
+                (ws / rel).write_text(text, encoding="utf-8")
+                source[rel] = text
+            kernel = StudioKernel(
+                workspace_root=ws,
+                adapter=_MockBrickAdapter(),
+                state_dir=Path(tmp) / "state",
+            )
+            policy = KVOSPolicy(kernel, [])
+            policy.start_request("Check active file coverage")
+            expected = []
+            for batch in (first, second):
+                for rel in batch:
+                    kernel.mount_file(rel, tier="T1")
+                    policy._turn_borrows.add(rel)
+                    expected.append(rel)
+                # Adding a.js puts a.js + c.js over the target and leaves d.js alone.
+                self.assertEqual(policy.pack_immutable_crates()["action"], "pack_crates")
+                actual = []
+                for brick in kernel.active_bricks:
+                    if brick.get("kind") == "crate":
+                        for rel in brick["members"]:
+                            actual.append((rel, brick["member_contents"][rel]))
+                    elif brick.get("file"):
+                        actual.append((brick["file"], brick["content"]))
+                self.assertCountEqual([rel for rel, _ in actual], expected)
+                for rel, content in actual:
+                    self.assertEqual(content, source[rel])
+
+    def test_read_file_preserves_h_bus_order_and_append_only_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve() / "workspace"
+            ws.mkdir()
+            for name in ("src/a.js", "src/b.js", "src/c.js"):
+                p = ws / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(f"export const {p.stem.upper()} = 1;\n" + ("// pad\n" * 160), encoding="utf-8")
+            kernel = StudioKernel(workspace_root=ws, adapter=_MockBrickAdapter(), state_dir=Path(tmp) / "state")
+            tb = CodingToolbox(kernel, mode="kv_os", auto_approve_writes=True, auto_approve_commands=True)
+            policy = KVOSPolicy(kernel, tb.tool_specs(include_kv_tools=True))
+            policy.start_request("Inspect src files without thrashing H_bus")
+
+            kernel.mount_file("src/a.js", tier="T1")
+            kernel.mount_file("src/b.js", tier="T1")
+            kernel.mount_file("src/c.js", tier="T2")
+            order_before = [b.get("file") for b in kernel.active_bricks if b.get("file")]
+
+            # Reading already-mounted T1 files must NOT promote them to T2 or shuffle active_bricks order!
+            for rel in ("src/a.js", "src/b.js", "src/a.js"):
+                cids = policy.record_assistant_turn("", [{"name": "read_file", "arguments": {"path": rel}}])
+                rd = tb.read_file(path=rel)
+                policy.record_tool_outcome({"name": "read_file", "arguments": {"path": rel}}, rd, tool_call_id=cids[0])
+            order_after = [b.get("file") for b in kernel.active_bricks if b.get("file")]
+            self.assertEqual(order_before, order_after)
+            self.assertEqual(
+                [b["file"] for b in kernel.active_bricks if b.get("tier") == "T2"],
+                ["src/c.js"],
+            )
+
+            # Hysteresis: below TAIL_COMPACT_HIGH_WATER, session_tail stays append-only (0 folded notes!)
+            self.assertLess(policy._estimate_session_tail_tokens(), TAIL_COMPACT_HIGH_WATER)
+            self.assertEqual(policy._folded_step_notes, [])
+            req1 = policy.compose()
+            self.assertNotIn("EARLIER COMPLETED STEPS", req1.messages[1]["content"])
+
+    def test_coherency_notice_names_read_hit_file_and_honest_tests_status(self) -> None:
+        ck = KVOSv3CoherencyKernel(
+            {
+                "palette.py": "def color() -> str:\n    return 'red'\n",
+                "sampler.py": "def sampler(x: int) -> int:\n    return x + 1\n",
+            }
+        )
+        reader_ov = ck.spawn_overlay("reader_a")
+        reader_ov.record_read("sampler.py", ck.oids["sampler.py"], symbols=["sampler"], gen_tok=40)
+        reader = AgentReaderState(
+            agent_id="reader_a",
+            arch="pure_attn",
+            snapshot_epoch=ck.epoch,
+            thinking_open=True,
+            gen_tokens=1800,
+            mounted_paths={"palette.py", "sampler.py"},
+            overlay=reader_ov,
+        )
+        writer_ov = ck.spawn_overlay("writer_b")
+        # Writer edits palette.py FIRST and sampler.py SECOND, with NO test_gate_fn!
+        writer_ov.write("palette.py", "def color(alpha: float) -> str:\n    return f'blue:{alpha}'\n")
+        writer_ov.write("sampler.py", "def sampler(x: int, scale: float) -> float:\n    return x * scale\n")
+        receipt = ck.promote_overlay(writer_ov, test_gate_fn=None)
+        self.assertTrue(receipt["ok"])
+        self.assertFalse(receipt["tests_verified"])
+
+        route = ck.route_reader_refresh(reader, receipt)
+        self.assertIn("sampler.py", route["notice"])
+        self.assertNotIn("palette.py", route["notice"])
+        self.assertIn("def sampler(x: int, scale: float) -> float", route["notice"])
+        self.assertNotIn("tests pass", route["notice"])
 
 
 class Test376ClientDecayBlendAndTailTelemetry(unittest.TestCase):

@@ -40,10 +40,11 @@ from kvlink.studio.coding_tools import (
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
 
-# KVDeck-OS v3.4 Rust-Inspired Memory Hierarchy (Engine Law #2 Crates + 'turn Borrow Pinning)
+# KVDeck-OS v3.4.1 Rust-Inspired Memory Hierarchy (Engine Law #2 Crates + 'turn Borrow Pinning + H_bus Stability)
 MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
 TARGET_TAIL_TOKENS: int = 7_500
+TAIL_COMPACT_HIGH_WATER: int = 14_000
 CRATE_PACK_MIN_SINGLE_FILES: int = 5
 CRATE_MAX_SINGLE_CHARS: int = 10_000
 CRATE_TARGET_CHARS: int = 16_000
@@ -641,6 +642,8 @@ class KVOSPolicy:
         self,
         keep_recent_turns: int = 4,
         target_tail_tokens: int = TARGET_TAIL_TOKENS,
+        *,
+        force: bool = True,
     ) -> None:
         """Fold bulky tool spans strictly older than `keep_recent_turns` into concise prose summaries.
 
@@ -649,8 +652,14 @@ class KVOSPolicy:
         `tool_calls` arguments verbatim on the next `write_file` call! Instead, keep the most recent
         `keep_recent_turns` tool turns 100% verbatim and fold strictly older bulky spans (`write_file`,
         `edit_file`, `run_command`, `read_file`, `grep_code`, `list_files`) into compact non-tool-call
-        prose notes so `tail_tokens` stays bounded (~3k-7.5k) across 48-64 rounds.
+        prose notes so `tail_tokens` stays bounded (~6k-14k) across 48-64 rounds.
+
+        When `force=False` (checkpoint hysteresis for Helios `(H_bus, tail_token_ids)` prefix caching),
+        skip compaction while `session_tail` is below `TAIL_COMPACT_HIGH_WATER` so `messages[1]` and
+        prior tail turns remain 100% byte-identical and append-only between checkpoints!
         """
+        if not force and self._estimate_session_tail_tokens() <= TAIL_COMPACT_HIGH_WATER:
+            return
         for eff_keep in (keep_recent_turns, min(keep_recent_turns, 3), min(keep_recent_turns, 2)):
             spans: list[tuple[int, int, bool]] = []
             i = 0
@@ -754,9 +763,9 @@ class KVOSPolicy:
             if self._estimate_session_tail_tokens() <= target_tail_tokens:
                 return
 
-    def _compact_older_tail_write_args(self, keep_recent_turns: int = 4) -> None:
+    def _compact_older_tail_write_args(self, keep_recent_turns: int = 4, *, force: bool = True) -> None:
         """Backward-compatible alias delegating to full `_compact_older_tail_turns()`."""
-        self._compact_older_tail_turns(keep_recent_turns=keep_recent_turns)
+        self._compact_older_tail_turns(keep_recent_turns=keep_recent_turns, force=force)
 
     def record_assistant_reply(self, reply: str) -> None:
         # Strip tool_call payloads without inserting a `[tool_call]` token lookalike
@@ -770,7 +779,7 @@ class KVOSPolicy:
         cleaned = re.sub(r"<tool_call>.*?</tool_call>", "", str(reply or ""), flags=re.S).strip()
         if cleaned:
             self.round_trace.append(f"Assistant: {cleaned[:600]}")
-        self._compact_older_tail_write_args()
+        self._compact_older_tail_write_args(force=False)
         call_ids: list[str] = []
         if calls:
             tcs_payload: list[dict[str, Any]] = []
@@ -913,14 +922,19 @@ class KVOSPolicy:
         if kept_non_t0 + len(packed_groups) < 2:
             return {"action": "none", "packed_files": 0, "crates": len(existing_crates)}
 
-        # Only materialize crates that actually group >= 2 files (leave lone files standalone!)
+        # A singleton can keep its existing standalone brick. If it came from
+        # an old crate, that crate is being replaced and there is no standalone
+        # brick to keep. Build a one-member crate for that file instead.
+        standalone_paths = {str(b["file"]) for b in packable_singles}
         new_crate_bricks: list[dict[str, Any]] = []
         kept_single_paths: set[str] = set()
         dir_counters: dict[str, int] = {}
         for grp in packed_groups:
             members = list(grp.get("members") or [])
-            if len(members) < 2:
-                kept_single_paths.update(members)
+            if not members:
+                continue
+            if len(members) == 1 and members[0] in standalone_paths:
+                kept_single_paths.add(members[0])
                 continue
             parent_dir = str(Path(members[0]).parent.as_posix())
             dir_lbl = "root" if parent_dir in ("", ".") else parent_dir
@@ -1053,12 +1067,8 @@ class KVOSPolicy:
                             with self.kernel._lock:
                                 popped = self.kernel.vault_bricks.pop(vault_b["id"], None)
                                 if popped is not None:
-                                    target_tier = "T1" if _is_cold_eviction_candidate(rel) else "T2"
-                                    if target_tier == "T2":
-                                        for ab in self.kernel.active_bricks:
-                                            if ab.get("tier") == "T2":
-                                                ab["tier"] = "T1"
-                                    popped["tier"] = target_tier
+                                    # Keep `&T` read reloads in T1 so active `&mut` Hot T2 and H_bus order stay stable!
+                                    popped["tier"] = "T1"
                                     popped["residency"] = "VRAM_ACTIVE"
                                     popped["last_mount_source"] = "ram_reload"
                                     self.kernel.active_bricks = [
@@ -1089,32 +1099,18 @@ class KVOSPolicy:
                             mount_text = content
                             slice_meta = None
                     try:
-                        target_tier = "T1" if _is_cold_eviction_candidate(rel) else "T2"
+                        # Mount read-only `&T` files in T1 (reserve Hot T2 strictly for `&mut` writes/edits!)
                         if slice_meta is not None:
-                            self.kernel.mount_file(rel, tier=target_tier, content_override=mount_text, slice_meta=slice_meta)
+                            self.kernel.mount_file(rel, tier="T1", content_override=mount_text, slice_meta=slice_meta)
                         else:
-                            self.kernel.mount_file(rel, tier=target_tier)
+                            self.kernel.mount_file(rel, tier="T1")
                     except Exception:
                         pass
                     self.extract_tokens_total += estimate_tokens(mount_text)
                 self._touch_file_lru(rel)
             elif rel and not is_ephemeral:
-                # Promote an already-mounted standalone source file to Hot T2 (leave crates intact in T1!)
-                if (
-                    existing_b is not None
-                    and not in_crate
-                    and not _is_cold_eviction_candidate(rel)
-                    and existing_b.get("tier") != "T2"
-                ):
-                    try:
-                        with self.kernel._lock:
-                            for b in self.kernel.active_bricks:
-                                if b.get("tier") == "T2":
-                                    b["tier"] = "T1"
-                            existing_b["tier"] = "T2"
-                            self.kernel.active_bricks = self.kernel._order_bricks_by_laws(self.kernel.active_bricks)
-                    except Exception:
-                        pass
+                # H_bus stability: already-mounted VRAM bricks stay at their exact tier & bus slot on read_file
+                # so Helios `(H_bus, tail_token_ids)` prefix caching hits 100% across read-only rounds!
                 self._touch_file_lru(rel)
 
             if rel:
@@ -1147,7 +1143,7 @@ class KVOSPolicy:
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif already_vram_unchanged and (has_t0_already or not self._use_native_tools):
                 rev = existing_b.get("rev", 1) if existing_b else 1
-                loc_tag = f"inside {existing_b.get('title')}" if in_crate and existing_b else "promoted Hot T2"
+                loc_tag = f"inside {existing_b.get('title')}" if in_crate and existing_b else f"pinned {existing_b.get('tier', 'T1') if existing_b else 'VRAM'}"
                 excerpt = format_head_tail(raw_numbered, max_chars=3600)
                 entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]\n{excerpt}"
                 self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]")
@@ -1429,8 +1425,9 @@ class KVOSPolicy:
                 {"role": "user", "content": opening_text},
             ]
         else:
-            # Compact any bulky completed write_file args now mounted in VRAM_ACTIVE before building tail
-            self._compact_older_tail_write_args()
+            # Compact older bulky turns ONLY at high-water checkpoints (force=False) so session_tail
+            # and messages[1] stay 100% append-only & byte-identical between checkpoints for Helios (H_bus, tail) prefix caching!
+            self._compact_older_tail_write_args(force=False)
             # True multi-turn tail! Keep messages[1] byte-stable across rounds so Qwen4 never re-plans
             # from scratch, and attach fresh KV-OS residency/W0/mutation deltas to the latest tail message.
             if self._opening_user_text is None:
