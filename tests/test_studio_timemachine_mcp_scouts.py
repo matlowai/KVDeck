@@ -86,6 +86,21 @@ class _FakeKVAdapter(KVBackendAdapter):
     def vram_map(self) -> dict[str, Any]:
         return {}
 
+    def list_active_slots(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "supported": True,
+            "active": [{"agent_id": "agent_billing", "thinking_open": True, "decode_tokens": 128}],
+        }
+
+    def hotswap_slot(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "supported": True,
+            "total_ms": 28.4,
+            "results": [{"agent_id": a, "ok": True, "regime": "A3_SIG"} for a in (req.get("agent_ids") or ["agent_billing"])],
+        }
+
     def stream_completion(self, *, messages: Sequence[Mapping[str, Any]], max_tokens: int = 65536, **kwargs: Any) -> Iterator[dict[str, Any]]:
         assert int(max_tokens) >= 65536, f"Standing order violation: max_tokens={max_tokens}"
         yield {"type": "ttft", "ttft_ms": 12.5}
@@ -446,6 +461,134 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
             self.assertGreaterEqual(len(fork_tl["spans"]), 4)
             self.assertTrue(any(s["agent_id"] == "main" and s["lane_kind"] == "agent" for s in fork_tl["spans"]))
             self.assertTrue(any("core.py" in (s.get("touched_files") or []) for s in fork_tl["spans"]))
+            # Verify causal & parent span IDs were remapped into the forked thread's own span ID set!
+            fork_sids = {s["span_id"] for s in fork_tl["spans"]}
+            for sp in fork_tl["spans"]:
+                if sp.get("parent_span_id"):
+                    self.assertIn(sp["parent_span_id"], fork_sids)
+                if sp.get("caused_by_span_id"):
+                    self.assertIn(sp["caused_by_span_id"], fork_sids)
+
+            # Verify ephemeral build_swarm_load_preview wrote ZERO synthetic spans into SQLite!
+            live_after_sim = kernel.get_thread_timeline(tid)
+            self.assertFalse(live_after_sim["has_synthetic_preview"])
+            self.assertFalse(any(s["span_id"].startswith("sp_sim_") for s in live_after_sim["spans"]))
+
+    def test_p0_rewind_restores_historical_frame_lossless_undo_fork_isolation_and_live_producers(self) -> None:
+        from kvlink.studio.time_machine import ingest_kvfr_v1_jsonl
+
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            ws_p = Path(ws)
+            st_p = Path(st)
+            (ws_p / "alpha.py").write_text("ALPHA = 1\n", encoding="utf-8")
+            (ws_p / "beta.py").write_text("BETA = 1\n", encoding="utf-8")
+
+            # P0 #1 static check: viz_timeline_daw.js uses sdk.memory.update (never nonexistent sdk.kv.updateMemory)
+            daw_js = (REPO_ROOT / "studio" / "viz_timeline_daw.js").read_text(encoding="utf-8")
+            self.assertIn("sdk.memory.update", daw_js)
+            self.assertNotIn("sdk.kv.updateMemory", daw_js)
+
+            k = StudioKernel(ws_p, state_dir=st_p, adapter=_FakeKVAdapter(), auto_persist=True)
+            t1 = k.create_thread(title="Time Travel Rigor", select=True)
+            k.mount_file("alpha.py", tier="T1")
+            k.working_memory.apply_ops([{"op": "add", "section": "verified_facts", "text": "Fact from Turn 1"}])
+            evs1 = list(k.stream_chat("Prompt One", thread_id=t1["id"], enable_tools=False))
+            f1_id = next(p for n, p in evs1 if n == "done")["turn"]["id"]
+
+            # Turn 2 changes context: evict alpha, mount beta, add Fact 2
+            k.evict_brick("alpha.py")
+            k.mount_file("beta.py", tier="T1")
+            k.working_memory.apply_ops([{"op": "add", "section": "verified_facts", "text": "Fact from Turn 2"}])
+            evs2 = list(k.stream_chat("Prompt Two", thread_id=t1["id"], enable_tools=False))
+            f2_id = next(p for n, p in evs2 if n == "done")["turn"]["id"]
+
+            # P0 #4: Fork at Turn 1 (historical!) with isolated per-thread overrides -> hydrates Turn 1's alpha.py & returns Prompt Two!
+            orig_dpo = float(k.runtime_params.get("dpo_scale", 0.35))
+            forked = k.fork_thread(
+                t1["id"],
+                title="Fork @T1",
+                turn_index=1,
+                harness_overrides={"dpo_scale": 0.20, "loop_detector_profile": "python", "w0_note": "Fork-only note"},
+            )
+            self.assertEqual(forked["replay_prompt"], "Prompt Two")
+            fork_files = [b.get("file") for b in k.active_bricks if b.get("file")]
+            self.assertIn("alpha.py", fork_files)
+            self.assertNotIn("beta.py", fork_files)
+            self.assertAlmostEqual(float(k.runtime_params["dpo_scale"]), 0.20, places=2)
+            self.assertEqual(k.runtime_params["loop_detector_profile"], "python")
+
+            # Switching back to parent restores parent's baseline dpo_scale & beta.py (zero global clobber!)
+            k.select_thread(t1["id"], restore_context=True)
+            self.assertAlmostEqual(float(k.runtime_params["dpo_scale"]), orig_dpo, places=2)
+            self.assertIn("beta.py", [b.get("file") for b in k.active_bricks if b.get("file")])
+
+            # P0 #2: Rewind to Turn 1 -> reads Turn 2's w0_before & historical bricks BEFORE truncating!
+            rw = k.rewind_thread(t1["id"], 1)
+            self.assertTrue(rw["ok"])
+            self.assertTrue(rw["restored_from_frame"])
+            self.assertEqual(rw["restored_prompt"], "Prompt Two")
+            self.assertEqual(len(k.threads[t1["id"]]["turns"]), 1)
+
+            # P0 #3: Undo after Rewind restores Turn 2 in BOTH RAM AND SQLite (survives restart!)
+            undo = k.undo_event()
+            self.assertTrue(undo["ok"])
+            self.assertEqual(len(k.threads[t1["id"]]["turns"]), 2)
+            self.assertIsNotNone(k.inspect_turn_frame(f2_id), "Undone TurnFrame must be restored in SQLite!")
+
+            k_restarted = StudioKernel(ws_p, state_dir=st_p, adapter=_FakeKVAdapter(), auto_persist=True)
+            self.assertEqual(len(k_restarted.threads[t1["id"]]["turns"]), 2)
+            self.assertIsNotNone(k_restarted.inspect_turn_frame(f1_id))
+            self.assertIsNotNone(k_restarted.inspect_turn_frame(f2_id))
+
+            # P0 #5: get_state() carries lightweight timelineSummary + timelineCounters
+            st_pub = k_restarted.get_state()
+            self.assertIn("activeTimelineSummary", st_pub)
+            self.assertIn("timelineCounters", st_pub)
+            self.assertIn("vram_free_pages", st_pub["timelineCounters"])
+
+            # Live Producers: Swarm Fanout + Promote + SIGKV Hotswap emit real timeline spans!
+            k_restarted.select_thread(t1["id"], restore_context=True)
+            k_restarted.mount_file("alpha.py", tier="T1")
+            sw = k_restarted.run_swarm_fanout(
+                "Compare auth paths",
+                lanes=[
+                    {"id": "lane_a", "label": "Billing Lane", "brick_ids": [b["id"] for b in k_restarted.active_bricks if b.get("file")]},
+                    {"id": "lane_b", "label": "Audit Lane", "brick_ids": [b["id"] for b in k_restarted.active_bricks if b.get("file")]},
+                ],
+            )
+            self.assertTrue(sw["ok"])
+            prom = k_restarted.promote_swarm_lane(sw["run_id"], "lane_a", fork_thread=False)
+            self.assertTrue(prom["ok"])
+
+            from kvlink.studio.kernel import CallerView
+            active_sig = k_restarted.get_sigkv_active(view=CallerView(principal="human", view_id="human"))
+            code, hs = k_restarted.sigkv_hotswap({
+                "confirm_token": active_sig["confirm_token"],
+                "agent_ids": ["agent_billing"],
+                "excise_think_mode": "none",
+                "inject_text": "auth_v2 updated",
+            })
+            self.assertEqual(code, 200, f"SIGKV hotswap failed: {hs}")
+
+            live_tl = k_restarted.get_thread_timeline(t1["id"])
+            agent_ids = {a["agent_id"] for a in live_tl["agents"]}
+            self.assertIn("billing_lane", agent_ids)
+            self.assertIn("audit_lane", agent_ids)
+            self.assertTrue(any(c["kind"] == "hotswap" for c in live_tl["curtains"]))
+            self.assertTrue(any(f["kind"] == "swarm_promote" for f in live_tl["frames"]))
+
+            # KVFR-v1 JSONL Ingestion into Timeline v2 format
+            kvfr_lines = "\n".join([
+                json.dumps({"schema": "kvfr-v1", "ts_unix": 1700000000.0, "epoch": 1, "event": "kv_mount", "agent_id": "worker_0", "free_pages": 2400}),
+                json.dumps({"schema": "kvfr-v1", "ts_unix": 1700000001.5, "epoch": 2, "event": "sigkv_hotswap", "regime": "A3_SIG", "free_pages": 2380}),
+                json.dumps({"schema": "kvfr-v1", "ts_unix": 1700000003.0, "epoch": 2, "event": "scout_probe", "agent_id": "scout_0", "target_agent_id": "worker_0", "hit": True, "free_pages": 2380}),
+            ])
+            kvfr_tl = ingest_kvfr_v1_jsonl(kvfr_lines)
+            self.assertEqual(kvfr_tl["source"], "kvfr_v1")
+            self.assertEqual(len(kvfr_tl["spans"]), 3)
+            self.assertEqual(len(kvfr_tl["curtains"]), 1)
+            self.assertEqual(kvfr_tl["counters"]["ring1_epoch"], 2)
+            self.assertEqual(kvfr_tl["counters"]["vram_free_pages"], 2380)
 
 
 if __name__ == "__main__":

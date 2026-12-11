@@ -1,6 +1,7 @@
 /**
  * KVLink Studio — Multi-Agent DAW / Perfetto Track Groups + Agent Phase-Transition Waterfall,
- * Interval-Packed Transient Scout Pool, Cross-Lane SIGKV Curtains, Brick Spotlight,
+ * Interval-Packed Transient Scout Pool, Single-Layer Cross-Lane SIGKV Curtains & Regime Pills,
+ * 32px Perfetto Counter Strip, Live SSE Streaming, KVFR-v1 Trace Loader, Brick Spotlight,
  * Synchronized Time-Travel State Inspector & Harness Replay Lab.
  *
  * Pure ES module, zero external deps, 100% theme-aware CSS custom properties.
@@ -45,14 +46,16 @@ const PHASE_ICONS = {
 };
 
 /**
- * Greedy interval-packing (bin-packing) so N overlapping ephemeral scouts/micro-agents
- * pack cleanly into K = peak_concurrent reusable horizontal slots with zero overlap or jitter.
+ * Pixel-aware greedy interval-packing so N overlapping ephemeral scouts/micro-agents
+ * pack cleanly into K reusable horizontal slots with zero overlap even on long runs
+ * where short clips clamp to `min-width: 24px`.
  */
-function packIntervalSlots(spans, padMs = 60) {
+function packIntervalSlots(spans, padMs = 60, minSpanVisualMs = 0) {
   const sorted = [...spans].sort((a, b) => (a.start_ms - b.start_ms) || (a.end_ms - b.end_ms));
   const slotEnds = [];
   const slots = [];
   for (const sp of sorted) {
+    const effEnd = Math.max(sp.end_ms, sp.start_ms + minSpanVisualMs);
     let placed = -1;
     for (let i = 0; i < slotEnds.length; i++) {
       if (slotEnds[i] + padMs <= sp.start_ms) {
@@ -66,13 +69,14 @@ function packIntervalSlots(spans, padMs = 60) {
       slotEnds.push(-Infinity);
     }
     slots[placed].push(sp);
-    slotEnds[placed] = Math.max(slotEnds[placed], sp.end_ms);
+    slotEnds[placed] = Math.max(slotEnds[placed], effEnd);
   }
   return slots;
 }
 
 export function mountTimelineDawPanel(container, sdk) {
   let timelineData = null;
+  let previewMode = null; // null (live thread) | "synthetic" | "kvfr_v1"
   let viewMode = "tracks"; // "tracks" (DAW Track Groups + Packed Pool) | "waterfall" (Phase-Transition Waterfall)
   let selectedSpanId = null;
   let selectedFrameId = null;
@@ -87,6 +91,10 @@ export function mountTimelineDawPanel(container, sdk) {
   let transientPoolCollapsed = false;
   let scoutRunning = false;
   let loading = false;
+  let lastActiveThreadId = sdk.getState()?.activeThreadId || null;
+  let refreshTimer = null;
+  const liveActiveSpans = new Map(); // span_id -> { span_id, agent_id, track, label, startedAt }
+  const causalCycleIdx = new Map(); // agent_id -> index for cycling ★ incoming hits
 
   container.innerHTML = `
     <div class="daw-root">
@@ -105,8 +113,9 @@ export function mountTimelineDawPanel(container, sdk) {
             <button type="button" class="btn btn-xs daw-zoom-btn" data-daw-zoom="2">2×</button>
             <button type="button" class="btn btn-xs daw-zoom-btn" data-daw-zoom="4">4×</button>
           </div>
-          <button type="button" id="daw-btn-scout" class="btn btn-xs btn-accent" title="Run a short-lived transient KV-Remix Blind-Spot Scout across unmounted repo files">🔭 Blind-Spot Scout</button>
-          <button type="button" id="daw-btn-simload" class="btn btn-xs" title="Load a clearly labeled synthetic 10-agent × 40-transient-scout swarm preview to stress-test Track Groups &amp; Waterfall">⚡ 10×40 Preview</button>
+          <button type="button" id="daw-btn-scout" class="btn btn-xs btn-accent" title="Run a short-lived transient Blind-Spot Scout across unmounted repo files">🔭 Blind-Spot Scout</button>
+          <button type="button" id="daw-btn-simload" class="btn btn-xs" title="Open an ephemeral synthetic 10-agent × 40-scout swarm preview (does not write to your conversation thread)">⚡ 10×40 Preview</button>
+          <button type="button" id="daw-btn-kvfr" class="btn btn-xs" title="Load a headless KVFR-v1 JSONL flight-recorder trace into Timeline v2">📥 KVFR-v1</button>
           <button type="button" id="daw-btn-refresh" class="btn btn-xs" aria-label="Refresh timeline">↻</button>
         </div>
       </div>
@@ -121,6 +130,16 @@ export function mountTimelineDawPanel(container, sdk) {
         <div id="daw-scout-status" class="muted-label"></div>
       </div>
 
+      <div id="daw-kvfr-drawer" class="daw-scout-drawer hidden">
+        <div class="daw-scout-row">
+          <input id="daw-kvfr-path" class="input-compact" aria-label="Workspace KVFR-v1 JSONL path" placeholder="Workspace path to kvfr_v1_*.jsonl (or paste JSONL next →)" />
+          <input id="daw-kvfr-jsonl" class="input-compact" aria-label="Optional raw KVFR-v1 JSONL lines" placeholder="Optional raw KVFR-v1 JSONL lines" />
+          <button type="button" id="daw-kvfr-load" class="btn btn-xs btn-accent">Load Trace</button>
+          <button type="button" id="daw-kvfr-close" class="btn btn-xs">Close</button>
+        </div>
+        <div id="daw-kvfr-status" class="muted-label"></div>
+      </div>
+
       <div class="daw-filter-bar" role="toolbar" aria-label="Signal, Solo and Brick Spotlight filters">
         <div class="daw-filter-chips" role="group" aria-label="Signal filter">
           <button type="button" class="daw-filter-chip active" data-daw-sig="all" aria-pressed="true">All</button>
@@ -129,6 +148,7 @@ export function mountTimelineDawPanel(container, sdk) {
         </div>
         <span id="daw-solo-pill-wrap"></span>
         <span id="daw-sim-badge-wrap"></span>
+        <span id="daw-live-pulse-wrap"></span>
         <input
           id="daw-file-spotlight"
           type="search"
@@ -138,9 +158,11 @@ export function mountTimelineDawPanel(container, sdk) {
         />
       </div>
 
+      <div id="daw-counter-strip" class="daw-counter-strip" role="region" aria-label="Live KV-OS hardware and memory counters"></div>
+
       <div class="daw-canvas-scroll" id="daw-canvas-scroll" tabindex="0" role="region" aria-label="Multi-agent execution timeline">
         <div class="daw-canvas-inner" id="daw-canvas-inner">
-          <div class="muted-label" style="padding:18px;">Send a chat message, run a Blind-Spot Scout, or click <strong>⚡ 10×40 Preview</strong> to explore the multi-agent timeline.</div>
+          <div class="muted-label" style="padding:18px;">Send a chat message, run a Swarm or Blind-Spot Scout, or click <strong>⚡ 10×40 Preview</strong> to explore the multi-agent timeline.</div>
         </div>
       </div>
 
@@ -163,11 +185,16 @@ export function mountTimelineDawPanel(container, sdk) {
   const summaryMeta = container.querySelector("#daw-summary-meta");
   const soloPillWrap = container.querySelector("#daw-solo-pill-wrap");
   const simBadgeWrap = container.querySelector("#daw-sim-badge-wrap");
+  const livePulseWrap = container.querySelector("#daw-live-pulse-wrap");
+  const counterStrip = container.querySelector("#daw-counter-strip");
+  const canvasScroll = container.querySelector("#daw-canvas-scroll");
   const canvasInner = container.querySelector("#daw-canvas-inner");
   const inspectorMeta = container.querySelector("#daw-inspector-meta");
   const inspectorBody = container.querySelector("#daw-inspector-body");
   const scoutDrawer = container.querySelector("#daw-scout-drawer");
   const scoutStatus = container.querySelector("#daw-scout-status");
+  const kvfrDrawer = container.querySelector("#daw-kvfr-drawer");
+  const kvfrStatus = container.querySelector("#daw-kvfr-status");
 
   function notifyBanner() {
     const st = sdk.getState();
@@ -187,6 +214,36 @@ export function mountTimelineDawPanel(container, sdk) {
     } else {
       window.dispatchEvent(new CustomEvent("kvlink:timetravel-state", { detail: { active: false } }));
     }
+  }
+
+  function renderCounterStrip() {
+    const c = timelineData?.counters || sdk.getState()?.timelineCounters || null;
+    if (!c) {
+      counterStrip.innerHTML = `<span class="daw-ctr-pill">VRAM FreePages: <strong>—</strong></span><span class="daw-ctr-pill">RAM_WARM: <strong>0 MiB</strong></span><span class="daw-ctr-pill">Aux Tok%: <strong>0%</strong> (cap 20%)</span><span class="daw-ctr-pill">Ring 1 Epoch: <strong>0</strong></span>`;
+      return;
+    }
+    const freeP = c.vram_free_pages != null ? `${c.vram_free_pages}${c.vram_total_pages ? `/${c.vram_total_pages}p` : "p"}` : "—";
+    const ramMib = c.ram_warm_mib != null ? `${c.ram_warm_mib} MiB` : "0 MiB";
+    const auxPct = c.aux_tok_pct != null ? Number(c.aux_tok_pct) : 0;
+    const auxCls = auxPct >= 18 ? "is-warn" : "";
+    const epochVal = c.ring1_epoch ?? c.bus_revision ?? 0;
+    const srcTag = previewMode === "kvfr_v1" ? `<span class="badge badge-emerald">KVFR-v1 (${c.event_count || 0} ev)</span>` : "";
+    counterStrip.innerHTML = `
+      <span class="daw-ctr-pill" title="Free KV pages in shared VRAM pool">VRAM Free: <strong>${esc(freeP)}</strong></span>
+      <span class="daw-ctr-pill" title="Host RAM_WARM offloaded KV bricks">RAM_WARM: <strong>${esc(ramMib)}</strong></span>
+      <span class="daw-ctr-pill ${auxCls}" title="Auxiliary T3 + W0 share of active context (Law 20% cap)">Aux Tok: <strong>${auxPct.toFixed(1)}%</strong> / 20%</span>
+      <span class="daw-ctr-pill" title="Ring 1 bus mutation epoch">Ring 1 Epoch: <strong>r${esc(epochVal)}</strong></span>
+      ${srcTag}
+    `;
+  }
+
+  function renderLivePulse() {
+    if (!liveActiveSpans.size) {
+      livePulseWrap.innerHTML = "";
+      return;
+    }
+    const first = [...liveActiveSpans.values()][0];
+    livePulseWrap.innerHTML = `<span class="badge badge-emerald daw-live-badge" title="Live in-flight SSE span">● LIVE (${liveActiveSpans.size}): ${esc(first.label)}</span>`;
   }
 
   function spanMatchesSpotlight(sp) {
@@ -222,6 +279,27 @@ export function mountTimelineDawPanel(container, sdk) {
     });
   }
 
+  function renderPreviewBadge() {
+    if (previewMode === "synthetic" || timelineData?.has_synthetic_preview) {
+      simBadgeWrap.innerHTML = `
+        <span class="badge badge-warn" title="Ephemeral synthetic preview — zero rows written to your real conversation thread">SYNTHETIC 10×40 PREVIEW</span>
+        <button type="button" class="btn btn-xs" id="daw-btn-clear-preview" title="Exit synthetic preview and return to live conversation timeline">✕ Clear Preview</button>
+      `;
+    } else if (previewMode === "kvfr_v1" || timelineData?.source === "kvfr_v1") {
+      simBadgeWrap.innerHTML = `
+        <span class="badge badge-emerald" title="Loaded headless KVFR-v1 JSONL flight-recorder stream">KVFR-v1 TRACE</span>
+        <button type="button" class="btn btn-xs" id="daw-btn-clear-preview" title="Return to live conversation timeline">✕ Back to Live</button>
+      `;
+    } else {
+      simBadgeWrap.innerHTML = "";
+    }
+    simBadgeWrap.querySelector("#daw-btn-clear-preview")?.addEventListener("click", () => {
+      previewMode = null;
+      selectedSpanId = null;
+      refresh();
+    });
+  }
+
   async function loadFrame(frameId) {
     if (!frameId) {
       inspectedFrame = null;
@@ -240,22 +318,47 @@ export function mountTimelineDawPanel(container, sdk) {
     renderInspector();
   }
 
-  function buildCurtainsHtml(curtains, totalMs, showLabels = false) {
+  /**
+   * Single-layer cross-lane curtain overlay (rendered ONCE across the entire track stack
+   * rather than duplicated per row).
+   */
+  function buildSingleOverlayCurtainsHtml(curtains, totalMs) {
+    if (!curtains?.length) return "";
+    return `
+      <div class="daw-curtain-overlay" aria-hidden="true">
+        ${curtains
+          .map((c) => {
+            const leftPct = Math.max(0, Math.min(99.2, (c.start_ms / totalMs) * 100));
+            const dim = fileSpotlight && !(c.touched_files || []).some((f) => f.toLowerCase().includes(fileSpotlight.toLowerCase())) && !c.label.toLowerCase().includes(fileSpotlight.toLowerCase());
+            return `<div class="daw-curtain ${dim ? "is-dim" : ""}" style="left:${leftPct.toFixed(2)}%;"></div>`;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function buildCurtainFlagsHtml(curtains, totalMs) {
     return (curtains || [])
       .map((c) => {
-        const leftPct = Math.max(0, Math.min(99.2, (c.start_ms / totalMs) * 100));
-        const dim = fileSpotlight && !(c.touched_files || []).some((f) => f.toLowerCase().includes(fileSpotlight.toLowerCase())) && !c.label.toLowerCase().includes(fileSpotlight.toLowerCase());
-        return `
-          <div class="daw-curtain ${dim ? "is-dim" : ""}" style="left:${leftPct.toFixed(2)}%;" title="${esc(c.label)}">
-            ${showLabels ? `<button type="button" class="daw-curtain-flag" data-daw-span="${esc(c.span_id)}" aria-label="${esc(c.label)}">⚡</button>` : ""}
-          </div>
-        `;
+        const leftPct = Math.max(0, Math.min(98.5, (c.start_ms / totalMs) * 100));
+        const reg = c.attributes?.regime ? ` [${c.attributes.regime}]` : "";
+        return `<button type="button" class="daw-curtain-flag" style="left:${leftPct.toFixed(2)}%;" data-daw-span="${esc(c.span_id)}" title="${esc(c.label + reg)}" aria-label="${esc(c.label)}">⚡</button>`;
       })
       .join("");
   }
 
+  function agentRegimeFor(agentId, curtains) {
+    for (const c of curtains || []) {
+      const map = c.attributes?.agent_regimes;
+      if (map && typeof map === "object" && map[agentId]) {
+        return String(map[agentId]);
+      }
+    }
+    return null;
+  }
+
   function renderClipHtml(sp, totalMs, extraCls = "") {
-    const leftPct = Math.max(0, Math.min(99.1, (sp.start_ms / totalMs) * 100));
+    const leftPct = Math.max(0, Math.min(98.6, (sp.start_ms / totalMs) * 100));
     const rawW = Math.max(0.65, ((sp.end_ms - sp.start_ms) / totalMs) * 100);
     const wPct = Math.min(100 - leftPct, rawW);
     const isSel = sp.span_id === selectedSpanId;
@@ -264,10 +367,11 @@ export function mountTimelineDawPanel(container, sdk) {
     const dimCls = spotlightOn ? (matched ? "is-spotlight" : "is-dim") : "";
     const mutedCls = sp.lane_kind === "transient" && sp.signal_level === "none" ? "daw-clip-muted" : "";
     const hitCls = sp.signal_level === "hit" ? "daw-clip-hit" : "";
+    const excisedCls = sp.attributes?.excised ? "daw-clip-excised" : "";
     return `
       <button
         type="button"
-        class="daw-clip daw-clip-${esc(sp.track)} daw-status-${esc(sp.status || "ok")} ${mutedCls} ${hitCls} ${dimCls} ${isSel ? "selected" : ""} ${extraCls}"
+        class="daw-clip daw-clip-${esc(sp.track)} daw-status-${esc(sp.status || "ok")} ${mutedCls} ${hitCls} ${excisedCls} ${dimCls} ${isSel ? "selected" : ""} ${extraCls}"
         style="left:${leftPct.toFixed(2)}%; width:${wPct.toFixed(2)}%;"
         data-daw-span="${esc(sp.span_id)}"
         data-daw-frame="${esc(sp.frame_id || "")}"
@@ -287,13 +391,14 @@ export function mountTimelineDawPanel(container, sdk) {
     const spotlightOn = Boolean(fileSpotlight.trim());
     const matched = spanMatchesSpotlight(sp);
     const dimCls = spotlightOn ? (matched ? "is-spotlight" : "is-dim") : "";
+    const excisedCls = sp.attributes?.excised ? "daw-clip-excised" : "";
     return `
       <div
-        class="daw-clip daw-phase-seg daw-clip-${esc(sp.track)} daw-status-${esc(sp.status || "ok")} ${dimCls} ${isSel ? "selected" : ""}"
+        class="daw-clip daw-phase-seg daw-clip-${esc(sp.track)} daw-status-${esc(sp.status || "ok")} ${excisedCls} ${dimCls} ${isSel ? "selected" : ""}"
         style="left:${leftPct.toFixed(2)}%; width:${wPct.toFixed(2)}%;"
         data-daw-span="${esc(sp.span_id)}"
         data-daw-frame="${esc(sp.frame_id || "")}"
-        title="${esc(`[${sp.agent_id}] ${sp.label} · ${fmtMs(sp.duration_ms)}${sp.tokens ? ` · ${fmtTok(sp.tokens)} tok` : ""}`)}"
+        title="${esc(`[${sp.agent_id}] ${sp.label} · ${fmtMs(sp.duration_ms)}${sp.tokens ? ` · ${fmtTok(sp.tokens)} tok` : ""}${sp.attributes?.excised ? " · EXCISED" : ""}`)}"
       >
         <span class="daw-clip-lbl">${esc(sp.label)}</span>
       </div>
@@ -307,18 +412,18 @@ export function mountTimelineDawPanel(container, sdk) {
     const selSpan = spans.find((s) => s.span_id === selectedSpanId) || null;
     const highlightedTargetAgent = selSpan?.target_agent_id || (selSpan?.lane_kind === "agent" ? selSpan.agent_id : null);
 
-    // 1. Pinned Global Band (User, Rewinds, Forks, Cross-Lane SIGKV Broadcast Curtains)
+    // 1. Pinned Global Band (User, Rewinds, Forks + Clickable SIGKV Broadcast Curtain Flags)
     const globalRow = `
       <div class="daw-lane daw-lane-global">
         <div class="daw-lane-hdr daw-hdr-wide">
           <span class="daw-lane-icon" aria-hidden="true">◆</span>
           <span class="daw-lane-name">USER &amp; EVENTS</span>
-          <span class="daw-lane-count">${globalSpans.length}</span>
+          <span class="daw-lane-count">${globalSpans.length + curtains.length}</span>
         </div>
         <div class="daw-lane-track">
           <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-          ${buildCurtainsHtml(curtains, totalMs, true)}
-          ${globalSpans.map((sp) => renderClipHtml(sp, totalMs)).join("") || `<span class="daw-lane-empty">—</span>`}
+          ${buildCurtainFlagsHtml(curtains, totalMs)}
+          ${globalSpans.map((sp) => renderClipHtml(sp, totalMs)).join("") || (curtains.length ? "" : `<span class="daw-lane-empty">—</span>`)}
         </div>
       </div>
     `;
@@ -327,20 +432,19 @@ export function mountTimelineDawPanel(container, sdk) {
     const kvPoolSpans = sharedKvSpans.length ? sharedKvSpans : spans.filter((s) => s.track === "kv_bus").slice(0, 30);
     const kvPoolRow = `
       <div class="daw-lane daw-lane-global">
-        <div class="daw-lane-hdr daw-hdr-wide" title="Shared 1x physical VRAM mounts &amp; broadcast swaps across all agents">
+        <div class="daw-lane-hdr daw-hdr-wide" title="Shared 1x physical VRAM mounts, DMA offloads/reloads &amp; broadcast swaps across all agents">
           <span class="daw-lane-icon" aria-hidden="true">⚡</span>
           <span class="daw-lane-name">SHARED KV POOL</span>
           <span class="daw-lane-count">${kvPoolSpans.length}</span>
         </div>
         <div class="daw-lane-track">
           <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-          ${buildCurtainsHtml(curtains, totalMs, false)}
           ${kvPoolSpans.map((sp) => renderClipHtml(sp, totalMs)).join("") || `<span class="daw-lane-empty">—</span>`}
         </div>
       </div>
     `;
 
-    // 3. Collapsible Persistent Agent Track Groups (10 agents = 10 crisp 34px compound rows!)
+    // 3. Collapsible Persistent Agent Track Groups (with non-occluding top-edge causal carets & header ★ jump button!)
     const visibleAgents = soloAgentId ? agents.filter((a) => a.agent_id === soloAgentId) : agents;
     const agentRowsHtml = visibleAgents
       .map((ag) => {
@@ -349,10 +453,16 @@ export function mountTimelineDawPanel(container, sdk) {
         const isCausalTarget = highlightedTargetAgent && highlightedTargetAgent === ag.agent_id;
         const agSpans = spans.filter((s) => s.lane_kind === "agent" && s.agent_id === ag.agent_id && spanMatchesSignal(s));
         const incomingHits = (causalEdges || []).filter((e) => e.to_agent_id === ag.agent_id);
-        const landingDots = incomingHits
+        const regime = agentRegimeFor(ag.agent_id, curtains);
+        const regimeBadge = regime ? `<span class="daw-regime-pill" title="SIGKV broadcast regime">${esc(regime)}</span>` : "";
+        const hitBtn = incomingHits.length
+          ? `<button type="button" class="daw-hit-btn" data-daw-cycle-hits="${esc(ag.agent_id)}" title="Jump to ${incomingHits.length} incoming transient scout hit(s) for ${esc(ag.agent_id)}" aria-label="Inspect ${incomingHits.length} scout hits for ${esc(ag.agent_id)}">★${incomingHits.length}</button>`
+          : "";
+        // Crisp top-edge visual caret pips (never cover <think> bar labels or create overlapping button targets!)
+        const landingCarets = incomingHits
           .map((e) => {
-            const lp = Math.max(0, Math.min(99, (e.at_ms / totalMs) * 100));
-            return `<button type="button" class="daw-causal-pin" style="left:${lp.toFixed(2)}%;" data-daw-span="${esc(e.from_span_id)}" title="Causal signal from ${esc(e.from_agent_id)}: ${esc(e.label)}" aria-label="Causal scout hit into ${esc(ag.agent_id)}">★</button>`;
+            const lp = Math.max(0.5, Math.min(99, (e.at_ms / totalMs) * 100));
+            return `<span class="daw-causal-caret" style="left:${lp.toFixed(2)}%;" title="Scout hit from ${esc(e.from_agent_id)} @ ${esc(fmtMs(e.at_ms))}" aria-hidden="true"></span>`;
           })
           .join("");
         const statusDot = ag.has_error ? `<span class="daw-ag-flag is-err" title="Tool error or cutoff">✕</span>` : ag.has_warn ? `<span class="daw-ag-flag is-warn" title="Elevated p_loop (${ag.peak_p_loop})">⚠</span>` : "";
@@ -369,7 +479,6 @@ export function mountTimelineDawPanel(container, sdk) {
                   </div>
                   <div class="daw-lane-track">
                     <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-                    ${buildCurtainsHtml(curtains, totalMs, false)}
                     ${pSpans.map((sp) => renderClipHtml(sp, totalMs)).join("") || `<span class="daw-lane-empty">—</span>`}
                   </div>
                 </div>
@@ -382,15 +491,16 @@ export function mountTimelineDawPanel(container, sdk) {
             <div class="daw-lane-hdr daw-hdr-wide">
               <button type="button" class="daw-exp-btn" data-daw-expand-agent="${esc(ag.agent_id)}" aria-expanded="${isExpanded ? "true" : "false"}" aria-label="Expand ${esc(ag.agent_id)} phase sub-tracks">${isExpanded ? "▾" : "▸"}</button>
               <button type="button" class="daw-solo-btn ${isSolo ? "active" : ""}" data-daw-solo-agent="${esc(ag.agent_id)}" aria-pressed="${isSolo ? "true" : "false"}" title="Solo ${esc(ag.agent_id)} + its transient scouts">S</button>
-              <span class="daw-lane-name" title="${esc(ag.agent_id)} (${ag.touched_files.join(", ")})">${esc(ag.agent_id)}</span>
+              <button type="button" class="daw-ag-name-btn" data-daw-expand-agent="${esc(ag.agent_id)}" title="${esc(ag.agent_id)} (${ag.touched_files.join(", ")}) — press Enter to toggle sub-tracks">${esc(ag.agent_id)}</button>
+              ${regimeBadge}
+              ${hitBtn}
               ${statusDot}
               <span class="daw-lane-count">${ag.span_count}</span>
             </div>
             <div class="daw-lane-track">
               <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-              ${buildCurtainsHtml(curtains, totalMs, false)}
               ${agSpans.map((sp) => renderPhaseSegHtml(sp, totalMs)).join("") || `<span class="daw-lane-empty">—</span>`}
-              ${landingDots}
+              ${landingCarets}
             </div>
           </div>
           ${subTracksHtml}
@@ -398,14 +508,16 @@ export function mountTimelineDawPanel(container, sdk) {
       })
       .join("");
 
-    // 4. Greedy Interval-Packed Transient Pool (Scouts + Micro-Agents — 40 scouts in ~4 rows!)
+    // 4. Pixel-Aware Greedy Interval-Packed Transient Pool (zero overlap even on long runs!)
     const filteredTransients = transients.filter((s) => {
       if (!spanMatchesSignal(s)) return false;
       if (soloAgentId && s.target_agent_id && s.target_agent_id !== soloAgentId) return false;
       return true;
     });
-    const padMs = Math.max(40, totalMs * 0.008);
-    const packedSlots = packIntervalSlots(filteredTransients, padMs);
+    const availTrackPx = Math.max(320, ((canvasScroll?.clientWidth || 720) - 216) * zoomFactor);
+    const minVisualClipMs = (26 / availTrackPx) * totalMs;
+    const padMs = Math.max(35, totalMs * 0.006, (4 / availTrackPx) * totalMs);
+    const packedSlots = packIntervalSlots(filteredTransients, padMs, minVisualClipMs);
     const tStats = timelineData?.transient_stats || { total_count: transients.length, hit_count: 0, peak_concurrent: packedSlots.length };
 
     const poolRowsHtml = transientPoolCollapsed
@@ -420,7 +532,6 @@ export function mountTimelineDawPanel(container, sdk) {
                 </div>
                 <div class="daw-lane-track">
                   <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-                  ${buildCurtainsHtml(curtains, totalMs, false)}
                   ${slotClips.map((sp) => renderClipHtml(sp, totalMs, "daw-clip-compact")).join("")}
                 </div>
               </div>
@@ -445,10 +556,13 @@ export function mountTimelineDawPanel(container, sdk) {
           <div class="daw-ruler-corner">AGENT / POOL</div>
           <div class="daw-ruler-ticks">${ticksHtml}</div>
         </div>
-        ${globalRow}
-        ${kvPoolRow}
-        ${agentRowsHtml}
-        ${poolSectionHtml}
+        <div class="daw-lanes-stack">
+          ${buildSingleOverlayCurtainsHtml(curtains, totalMs)}
+          ${globalRow}
+          ${kvPoolRow}
+          ${agentRowsHtml}
+          ${poolSectionHtml}
+        </div>
       </div>
     `;
   }
@@ -469,6 +583,8 @@ export function mountTimelineDawPanel(container, sdk) {
         const mergedChrono = [...agSpans, ...childTransients].sort((a, b) => a.start_ms - b.start_ms);
         const flowChain = agSpans.map((s) => PHASE_ICONS[s.track] || "·").join("→");
         const agDur = Math.max(0, ag.last_ms - ag.first_ms);
+        const regime = agentRegimeFor(ag.agent_id, curtains);
+        const regimeBadge = regime ? `<span class="daw-regime-pill">${esc(regime)}</span>` : "";
 
         const summaryRow = `
           <div class="wf-row wf-row-group">
@@ -476,13 +592,12 @@ export function mountTimelineDawPanel(container, sdk) {
               <button type="button" class="daw-exp-btn" data-wf-toggle="${esc(ag.agent_id)}" aria-expanded="${isOpen ? "true" : "false"}" aria-label="Expand ${esc(ag.agent_id)} waterfall">${isOpen ? "▾" : "▸"}</button>
               <button type="button" class="daw-solo-btn ${soloAgentId === ag.agent_id ? "active" : ""}" data-daw-solo-agent="${esc(ag.agent_id)}" aria-pressed="${soloAgentId === ag.agent_id ? "true" : "false"}" title="Solo ${esc(ag.agent_id)}">S</button>
               <div class="wf-ag-meta">
-                <strong>${esc(ag.agent_id)}</strong>
+                <div class="wf-ag-title-line"><strong>${esc(ag.agent_id)}</strong>${regimeBadge}</div>
                 <span class="wf-flow-chain" title="Phase transitions">${esc(flowChain)}</span>
               </div>
             </div>
             <div class="wf-col-bar">
               <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-              ${buildCurtainsHtml(curtains, totalMs, false)}
               ${agSpans.map((sp) => renderPhaseSegHtml(sp, totalMs)).join("")}
             </div>
             <div class="wf-col-dur">${esc(fmtMs(agDur))}</div>
@@ -507,7 +622,6 @@ export function mountTimelineDawPanel(container, sdk) {
                     </div>
                     <div class="wf-col-bar">
                       <div class="daw-playhead-line" style="left:${playheadPct.toFixed(2)}%"></div>
-                      ${buildCurtainsHtml(curtains, totalMs, false)}
                       ${renderClipHtml(sp, totalMs, "daw-clip-compact")}
                     </div>
                     <div class="wf-col-dur">${esc(fmtMs(sp.duration_ms))}</div>
@@ -522,7 +636,6 @@ export function mountTimelineDawPanel(container, sdk) {
       })
       .join("");
 
-    // Unattached transient scouts (no target_agent_id)
     const orphanTransients = transients.filter((s) => (!s.target_agent_id || !agents.some((a) => a.agent_id === s.target_agent_id)) && spanMatchesSignal(s));
     const orphanHtml = orphanTransients.length
       ? `
@@ -553,16 +666,22 @@ export function mountTimelineDawPanel(container, sdk) {
           <div class="wf-col-dur">DUR</div>
           <div class="wf-col-tok">TOK</div>
         </div>
-        ${agentSections}
-        ${orphanHtml}
+        <div class="wf-lanes-stack">
+          ${buildSingleOverlayCurtainsHtml(curtains, totalMs)}
+          ${agentSections}
+          ${orphanHtml}
+        </div>
       </div>
     `;
   }
 
   function renderCanvas() {
+    renderCounterStrip();
+    renderPreviewBadge();
+    renderLivePulse();
+
     const spans = timelineData?.spans || [];
     const totalMs = Math.max(250, Number(timelineData?.total_ms || 0));
-    const frames = timelineData?.frames || [];
     const agents = timelineData?.agents || [];
     const transients = spans.filter((s) => s.lane_kind === "transient");
     const curtains = timelineData?.curtains || [];
@@ -570,19 +689,14 @@ export function mountTimelineDawPanel(container, sdk) {
     const tStats = timelineData?.transient_stats || { total_count: transients.length, hit_count: 0, peak_concurrent: 0 };
 
     summaryMeta.textContent = `${agents.length} agent(s) · ${tStats.total_count} transient (${tStats.hit_count}★, peak ${tStats.peak_concurrent}) · ${fmtMs(totalMs)}`;
-    if (simBadgeWrap) {
-      simBadgeWrap.innerHTML = timelineData?.has_synthetic_preview
-        ? `<span class="badge badge-warn" title="Synthetic stress-test load preview — not live GPU execution">SYNTHETIC 10×40 PREVIEW</span>`
-        : "";
-    }
 
     if (!spans.length) {
-      canvasInner.innerHTML = `<div class="muted-label" style="padding:18px;">No spans recorded yet. Send a prompt, run <strong>🔭 Blind-Spot Scout</strong>, or click <strong>⚡ 10×40 Preview</strong> to see 10 parallel agents + 40 transient scouts in both views.</div>`;
-      playheadBadge.textContent = "Empty";
+      canvasInner.innerHTML = `<div class="muted-label" style="padding:18px;">No spans recorded yet. Send a prompt, run a Swarm or <strong>🔭 Blind-Spot Scout</strong>, or click <strong>⚡ 10×40 Preview</strong> to explore both views.</div>`;
+      playheadBadge.textContent = liveActiveSpans.size ? "Streaming…" : "Empty";
       return;
     }
 
-    const tickCount = viewMode === "waterfall" ? 4 : 6;
+    const tickCount = viewMode === "waterfall" ? 3 : 6;
     const ticksHtml = Array.from({ length: tickCount + 1 }, (_, i) => {
       const pct = (i / tickCount) * 100;
       const t = (totalMs * i) / tickCount;
@@ -600,7 +714,7 @@ export function mountTimelineDawPanel(container, sdk) {
         ? renderAgentWaterfallView(spans, totalMs, agents, transients, curtains, playheadPct, ticksHtml)
         : renderTrackGroupsView(spans, totalMs, agents, transients, curtains, causalEdges, playheadPct, ticksHtml);
 
-    // Wire expand/collapse, solo, pool toggle & span click selection
+    // Wire expand/collapse, solo, ★ hit cycling, pool toggle & span click selection
     canvasInner.querySelectorAll("[data-daw-expand-agent]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const aid = btn.dataset.dawExpandAgent;
@@ -624,6 +738,22 @@ export function mountTimelineDawPanel(container, sdk) {
         soloAgentId = soloAgentId === aid ? null : aid;
         renderSoloPill();
         renderCanvas();
+      });
+    });
+    canvasInner.querySelectorAll("[data-daw-cycle-hits]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const aid = btn.dataset.dawCycleHits;
+        const hits = (timelineData?.causal_edges || []).filter((e) => e.to_agent_id === aid);
+        if (!hits.length) return;
+        const idx = causalCycleIdx.get(aid) || 0;
+        const chosen = hits[idx % hits.length];
+        causalCycleIdx.set(aid, idx + 1);
+        selectedSpanId = chosen.from_span_id;
+        activeSubTab = "span";
+        syncInspectorTabButtons();
+        renderCanvas();
+        renderInspector();
       });
     });
     canvasInner.querySelector("#daw-toggle-pool")?.addEventListener("click", () => {
@@ -788,23 +918,32 @@ export function mountTimelineDawPanel(container, sdk) {
               <button type="button" class="btn btn-xs btn-accent" id="daw-btn-inject-w0">💉 Inject Finding into W0</button>
               ${files.length ? `<button type="button" class="btn btn-xs" id="daw-btn-mount-scout-files">📦 Mount ${files.length} File(s)</button>` : ""}
               ${selSpan.target_agent_id ? `<button type="button" class="btn btn-xs" id="daw-btn-solo-target">S Solo ${esc(selSpan.target_agent_id)}</button>` : ""}
+              <span id="daw-inject-feedback" class="muted-label" role="status" aria-live="polite"></span>
             </div>
             <pre class="daw-pre">${esc(bodyTxt)}</pre>
             ${a.thinking ? `<details class="daw-diff-details"><summary>Transient &lt;think&gt; trace (${a.thinking.length} chars)</summary><pre class="daw-pre">${esc(a.thinking)}</pre></details>` : ""}
           </div>
         `;
+        const fbEl = inspectorBody.querySelector("#daw-inject-feedback");
         inspectorBody.querySelector("#daw-btn-inject-w0")?.addEventListener("click", async () => {
-          await sdk.kv.updateMemory([{ op: "add", section: "verified_facts", text: w0Fact }]);
-          await sdk.refreshState();
-          scoutStatus.textContent = "Injected scout finding into live W0 working memory.";
+          try {
+            await sdk.memory.update([{ op: "add", section: "verified_facts", text: w0Fact }]);
+            await sdk.refreshState();
+            if (fbEl) fbEl.textContent = "✓ Injected finding into live W0 working memory.";
+          } catch (err) {
+            if (fbEl) fbEl.textContent = `Inject failed: ${err?.message || "unknown error"}`;
+          }
         });
         inspectorBody.querySelector("#daw-btn-mount-scout-files")?.addEventListener("click", async () => {
+          let mounted = 0;
           for (const fp of files) {
             try {
               await sdk.kv.mountFile(fp, "T1");
+              mounted++;
             } catch {}
           }
           await sdk.refreshState();
+          if (fbEl) fbEl.textContent = mounted ? `✓ Mounted ${mounted} file(s) onto T1.` : "Files not present in current workspace.";
         });
         inspectorBody.querySelector("#daw-btn-solo-target")?.addEventListener("click", () => {
           soloAgentId = selSpan.target_agent_id;
@@ -849,21 +988,23 @@ export function mountTimelineDawPanel(container, sdk) {
     if (activeSubTab === "harness") {
       const st = sdk.getState();
       const rp = st?.runtimeParams || {};
+      const activeLoop = String(
+        (typeof rp.loop_detector_profile === "object" && rp.loop_detector_profile
+          ? rp.loop_detector_profile.configured
+          : rp.loop_detector_profile) || "auto"
+      );
       const targetTurn = frame ? Number(frame.turn_index) : Math.max(0, (timelineData?.frames?.length || 1) - 1);
+      const profiles = ["auto", "pooled_multilang", "python", "js-ts", "rust"];
       inspectorBody.innerHTML = `
         <form id="daw-harness-form" class="daw-harness-form">
-          <div class="muted-label">Fork a sibling shared-VRAM branch from <strong>Turn ${targetTurn}</strong> with a controlled harness tweak to compare Turn ${targetTurn + 1} vs Turn ${targetTurn + 1}' side by side:</div>
+          <div class="muted-label">Fork an isolated shared-VRAM branch hydrated from <strong>Turn ${targetTurn}'s exact historical state</strong> (per-thread overrides never clobber the parent thread):</div>
           <div class="daw-harness-grid">
             <label>DPO Scale
               <input id="dh-dpo" type="number" step="0.05" min="0" max="0.60" class="input-compact" value="${esc(rp.dpo_scale ?? 0.35)}" />
             </label>
             <label>Loop Profile
               <select id="dh-loop" class="select-compact">
-                <option value="auto">auto</option>
-                <option value="pooled_multilang">pooled_multilang</option>
-                <option value="python">python</option>
-                <option value="js-ts">js-ts</option>
-                <option value="rust">rust</option>
+                ${profiles.map((p) => `<option value="${esc(p)}" ${p === activeLoop ? "selected" : ""}>${esc(p)}</option>`).join("")}
               </select>
             </label>
             <label>+Mount Extra Bricks (paths, comma-separated)
@@ -877,12 +1018,15 @@ export function mountTimelineDawPanel(container, sdk) {
             </label>
           </div>
           <div class="daw-scout-actions">
-            <button type="submit" class="btn btn-xs btn-accent">⑂ Fork Branch &amp; Apply Override</button>
+            <button type="submit" class="btn btn-xs btn-accent" data-fork-action="prepare">⑂ Fork Branch &amp; Prefill Replay</button>
+            <button type="button" class="btn btn-xs" id="dh-fork-and-run">▶ Fork &amp; Re-Run Turn ${targetTurn + 1}</button>
+            <span id="dh-feedback" class="muted-label" role="status" aria-live="polite"></span>
           </div>
         </form>
       `;
-      inspectorBody.querySelector("#daw-harness-form")?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
+
+      const runHarnessFork = async (autoSend) => {
+        const fbEl = inspectorBody.querySelector("#dh-feedback");
         const extra = (inspectorBody.querySelector("#dh-extra")?.value || "")
           .split(",")
           .map((s) => s.trim())
@@ -899,24 +1043,53 @@ export function mountTimelineDawPanel(container, sdk) {
           w0_note: (inspectorBody.querySelector("#dh-w0")?.value || "").trim(),
         };
         const tid = sdk.getState()?.activeThreadId || null;
-        await sdk.chat.fork(tid, `Harness Replay @T${targetTurn}`, {
+        const forkRes = await sdk.chat.fork(tid, `Harness Replay @T${targetTurn}`, {
           turnIndex: targetTurn,
           harnessOverrides: overrides,
         });
+        const replayPrompt = String(forkRes?.thread?.replay_prompt || forkRes?.replay_prompt || "").trim();
         inspectedFrame = null;
         selectedFrameId = null;
+        previewMode = null;
         notifyBanner();
         await sdk.refreshState();
         await refresh();
+        const chatInput = document.getElementById("chat-input");
+        if (chatInput && replayPrompt) {
+          chatInput.value = replayPrompt;
+          chatInput.focus();
+          if (autoSend) {
+            document.getElementById("btn-send-chat")?.click();
+          }
+        }
+        if (fbEl) fbEl.textContent = replayPrompt ? "✓ Forked & prefilled Turn replay prompt." : "✓ Forked historical branch cleanly.";
+      };
+
+      inspectorBody.querySelector("#daw-harness-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        await runHarnessFork(false);
+      });
+      inspectorBody.querySelector("#dh-fork-and-run")?.addEventListener("click", async () => {
+        await runHarnessFork(true);
       });
     }
   }
 
+  function scheduleLiveRefresh(delayMs = 180) {
+    if (previewMode) return;
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      refresh();
+    }, delayMs);
+  }
+
   async function refresh() {
-    if (loading) return;
+    if (loading || previewMode) return;
     loading = true;
     try {
       const tid = sdk.getState()?.activeThreadId || null;
+      lastActiveThreadId = tid;
       timelineData = await sdk.timeline.get(tid);
       renderSoloPill();
       renderCanvas();
@@ -989,12 +1162,17 @@ export function mountTimelineDawPanel(container, sdk) {
     });
   });
 
-  container.querySelector("#daw-btn-refresh")?.addEventListener("click", () => refresh());
+  container.querySelector("#daw-btn-refresh")?.addEventListener("click", () => {
+    previewMode = null;
+    refresh();
+  });
+
   container.querySelector("#daw-btn-simload")?.addEventListener("click", async () => {
     try {
       const tid = sdk.getState()?.activeThreadId || null;
       timelineData = await sdk.timeline.simulateLoad({ nAgents: 10, nTransient: 40, threadId: tid });
-      expandedAgents.clear(); // Show all 10 compact agent rows + packed 4-row Transient Pool together!
+      previewMode = "synthetic";
+      expandedAgents.clear();
       selectedSpanId = "sp_sim_tr_01";
       activeSubTab = "span";
       syncInspectorTabButtons();
@@ -1003,8 +1181,37 @@ export function mountTimelineDawPanel(container, sdk) {
       renderInspector();
     } catch {}
   });
+
+  container.querySelector("#daw-btn-kvfr")?.addEventListener("click", () => {
+    kvfrDrawer.classList.toggle("hidden");
+    scoutDrawer.classList.add("hidden");
+  });
+  container.querySelector("#daw-kvfr-close")?.addEventListener("click", () => {
+    kvfrDrawer.classList.add("hidden");
+  });
+  container.querySelector("#daw-kvfr-load")?.addEventListener("click", async () => {
+    const p = (container.querySelector("#daw-kvfr-path")?.value || "").trim();
+    const raw = (container.querySelector("#daw-kvfr-jsonl")?.value || "").trim();
+    kvfrStatus.textContent = "Loading KVFR-v1 trace…";
+    try {
+      const res = await sdk.timeline.importKvfr({ path: p, jsonl: raw });
+      timelineData = res;
+      previewMode = "kvfr_v1";
+      selectedSpanId = res?.spans?.[0]?.span_id || null;
+      activeSubTab = "span";
+      syncInspectorTabButtons();
+      kvfrStatus.textContent = `Loaded ${res?.spans?.length || 0} KVFR-v1 event(s).`;
+      renderSoloPill();
+      renderCanvas();
+      renderInspector();
+    } catch (err) {
+      kvfrStatus.textContent = `KVFR-v1 error: ${err?.message || "Invalid trace"}`;
+    }
+  });
+
   container.querySelector("#daw-btn-scout")?.addEventListener("click", () => {
     scoutDrawer.classList.toggle("hidden");
+    kvfrDrawer.classList.add("hidden");
   });
   container.querySelector("#daw-scout-cancel")?.addEventListener("click", () => {
     scoutDrawer.classList.add("hidden");
@@ -1012,7 +1219,8 @@ export function mountTimelineDawPanel(container, sdk) {
   container.querySelector("#daw-scout-submit")?.addEventListener("click", async () => {
     if (scoutRunning) return;
     scoutRunning = true;
-    scoutStatus.textContent = "Running transient KV-Remix Blind-Spot Scout across unmounted files…";
+    previewMode = null;
+    scoutStatus.textContent = "Running transient Blind-Spot Scout across unmounted files…";
     try {
       const task = container.querySelector("#daw-scout-task")?.value || "";
       const paths = (container.querySelector("#daw-scout-paths")?.value || "")
@@ -1033,9 +1241,68 @@ export function mountTimelineDawPanel(container, sdk) {
     }
   });
 
+  // Live SSE Subscriptions so Timeline v2 streams real-time runs without manual refresh!
+  const unsubEvents = [];
+  if (typeof sdk.onEvent === "function") {
+    unsubEvents.push(
+      sdk.onEvent("timeline_span_start", (ev) => {
+        if (!ev?.span_id) return;
+        liveActiveSpans.set(ev.span_id, {
+          span_id: ev.span_id,
+          agent_id: ev.agent_id || "main",
+          track: ev.track || "think",
+          label: ev.label || "running…",
+          startedAt: Date.now(),
+        });
+        renderLivePulse();
+      }),
+      sdk.onEvent("timeline_span_end", (ev) => {
+        if (ev?.span_id) liveActiveSpans.delete(ev.span_id);
+        if (ev?.live_span_id) liveActiveSpans.delete(ev.live_span_id);
+        renderLivePulse();
+        scheduleLiveRefresh(150);
+      }),
+      sdk.onEvent("swarm_lane_tick", (ev) => {
+        if (!ev?.lane_id) return;
+        const key = `swarm_${ev.lane_id}`;
+        if (ev.phase === "done" || ev.phase === "error") {
+          liveActiveSpans.delete(key);
+          scheduleLiveRefresh(200);
+        } else {
+          liveActiveSpans.set(key, {
+            span_id: key,
+            agent_id: ev.label || ev.lane_id,
+            track: ev.phase === "decode" ? "think" : "kv_bus",
+            label: `${ev.label || ev.lane_id} · ${ev.phase}`,
+            startedAt: Date.now(),
+          });
+        }
+        renderLivePulse();
+      }),
+      sdk.onEvent("sigkv_hotswap", () => scheduleLiveRefresh(120)),
+      sdk.onEvent("kv_offload", () => scheduleLiveRefresh(180)),
+      sdk.onEvent("kv_evict", () => scheduleLiveRefresh(180))
+    );
+  }
+  const unsubState = typeof sdk.subscribe === "function"
+    ? sdk.subscribe((st) => {
+        renderCounterStrip();
+        if (st?.activeThreadId && st.activeThreadId !== lastActiveThreadId) {
+          lastActiveThreadId = st.activeThreadId;
+          if (!previewMode) {
+            selectedSpanId = null;
+            selectedFrameId = null;
+            inspectedFrame = null;
+            scheduleLiveRefresh(120);
+          }
+        }
+      })
+    : () => {};
+
   const onInspectTurn = async (ev) => {
     const fid = ev?.detail?.frameId;
     if (!fid) return;
+    previewMode = null;
     selectedFrameId = fid;
     selectedSpanId = null;
     activeSubTab = ev?.detail?.tab || "context";
@@ -1059,6 +1326,15 @@ export function mountTimelineDawPanel(container, sdk) {
   return {
     refresh,
     destroy() {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unsubEvents.forEach((fn) => {
+        try {
+          fn();
+        } catch {}
+      });
+      try {
+        unsubState();
+      } catch {}
       window.removeEventListener("kvlink:inspect-turn", onInspectTurn);
       window.removeEventListener("kvlink:timetravel-return-live", onReturnLive);
     },
