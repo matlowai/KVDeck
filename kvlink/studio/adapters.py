@@ -88,10 +88,23 @@ _HELIOS_LOOP_PROFILE_MAP: dict[str, str] = {
 }
 
 
+_HELIOS_LOOP_MODE_MAP: dict[str, str] = {
+    "off": "off",
+    "monitor": "off",
+    "nudge": "nudge_close_think",
+}
+
+
 def helios_loop_breaker_profile(profile: str) -> str:
     """Translate Studio profile (`auto|pooled_multilang|python|js-ts|javascript|rust|v1`) to Helios `loop_breaker_profile`."""
     val = validate_loop_detector_profile(profile)
     return _HELIOS_LOOP_PROFILE_MAP.get(val, "pooled_multilang")
+
+
+def helios_loop_breaker_mode(mode: str) -> str:
+    """Translate Studio loop mode (`off|monitor|nudge`) to Helios wire `loop_breaker_mode` (`off|soft_nudge|nudge_close_think`)."""
+    val = validate_loop_breaker_mode(mode)
+    return _HELIOS_LOOP_MODE_MAP.get(val, "off")
 
 DEFAULT_WEIGHTS_DIR = Path(
     os.environ.get("KVLINK_WEIGHTS_DIR")
@@ -1864,11 +1877,12 @@ class HeliosAdapter:
         wire_profile = helios_loop_breaker_profile(eff_profile)
         raw_mode = loop_breaker_mode if loop_breaker_mode is not None else self.loop_breaker_mode
         eff_mode = validate_loop_breaker_mode(raw_mode)
+        wire_mode = helios_loop_breaker_mode(eff_mode)
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": messages,
-            "loop_breaker_mode": eff_mode,
-            "include_loop_telemetry": True,
+            "loop_breaker_mode": wire_mode,
+            "include_loop_telemetry": eff_mode != "off",
             "loop_breaker_profile": wire_profile,
             "loop_detector_profile": eff_profile,
             "monitor_entropy": True,

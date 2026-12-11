@@ -1590,7 +1590,8 @@
       </div>
       <div class="hero-actions">
         <a class="primary-link" href="#hero-race-video">&#9654; Watch Launch Videos &darr;</a>
-        <a class="primary-link" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_midbus_yoink_playground.ipynb" target="_blank" rel="noopener">&#128640; Try 6-Cell Colab Notebook &rarr;</a>
+        <a class="primary-link" href="#studio-tutorials-showcase">&#128039; Interactive Studio Tutorials &darr;</a>
+        <a href="#multi-model-notebooks">&#128640; 9 Free Colab Notebooks &rarr;</a>
         <a href="demo/kv_os_agentic_arena_replay.html">&#9889; Interactive Flight Recorder &rarr;</a>
         <a href="#live-proof">30-Second Live Proof &rarr;</a>
         <a href="https://github.com/matlowai/KVLink">GitHub &rarr;</a>
@@ -1610,9 +1611,10 @@
         <div class="tab-bar" role="tablist" aria-label="KVLink launch videos and real Studio recordings">
           <button class="tab-btn active" id="tab-hero-launch" role="tab" aria-selected="true" aria-controls="panel-hero-launch" tabindex="0" data-tab="hero-launch">1. Flagship Overview (2:14)</button>
           <button class="tab-btn" id="tab-hero-tetris" role="tab" aria-selected="false" aria-controls="panel-hero-tetris" tabindex="-1" data-tab="hero-tetris">2. Tetris &harr; Snake Swap (0:59)</button>
-          <button class="tab-btn" id="tab-hero-agentic" role="tab" aria-selected="false" aria-controls="panel-hero-agentic" tabindex="-1" data-tab="hero-agentic">3. Agentic Race (80.5s)</button>
-          <button class="tab-btn" id="tab-hero-midbus" role="tab" aria-selected="false" aria-controls="panel-hero-midbus" tabindex="-1" data-tab="hero-midbus">4. Uncut Mid-Bus Studio</button>
-          <button class="tab-btn" id="tab-hero-take5" role="tab" aria-selected="false" aria-controls="panel-hero-take5" tabindex="-1" data-tab="hero-take5">5. Cold-Prompt Race</button>
+          <button class="tab-btn" id="tab-hero-sigkv" role="tab" aria-selected="false" aria-controls="panel-hero-sigkv" tabindex="-1" data-tab="hero-sigkv">3. SIGKV Mid-Decode Hot-Swap (1:48)</button>
+          <button class="tab-btn" id="tab-hero-agentic" role="tab" aria-selected="false" aria-controls="panel-hero-agentic" tabindex="-1" data-tab="hero-agentic">4. Agentic Race (80.5s)</button>
+          <button class="tab-btn" id="tab-hero-midbus" role="tab" aria-selected="false" aria-controls="panel-hero-midbus" tabindex="-1" data-tab="hero-midbus">5. Uncut Mid-Bus Studio</button>
+          <button class="tab-btn" id="tab-hero-take5" role="tab" aria-selected="false" aria-controls="panel-hero-take5" tabindex="-1" data-tab="hero-take5">6. Cold-Prompt Race</button>
         </div>
 
         <div class="tab-panel active" id="panel-hero-launch" role="tabpanel" aria-labelledby="tab-hero-launch">
@@ -1698,6 +1700,51 @@
                   <li><span class="cue-ts">[0:34&ndash;0:42]</span> Ask the exact same question again. It catches the tail collision bug in Snake with zero Tetris left behind.</li>
                   <li><span class="cue-ts">[0:43&ndash;0:49]</span> Evict Snake to host RAM, and Slot Four reads None while front and back rules stay word for word.</li>
                   <li><span class="cue-ts">[0:51&ndash;0:56]</span> Whole modules, different lengths, random-access VRAM. Go swap a codebase in KVLink Studio.</li>
+                </ol>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-hero-sigkv" role="tabpanel" aria-labelledby="tab-hero-sigkv">
+          <div class="hero-video-stage">
+            <video controls playsinline preload="none" poster="assets/kvlink_sigkv_v1_poster.jpg" aria-label="KVLink SIGKV 1080p Live Mid-Decode Shared-VRAM KV Hot-Swap Demo: Patching Slot 4 in 16.7 to 33.9 ms while two coding agents are actively generating on Inkling-2-Mini and WARMIND-Qwen4-35B-A3B">
+              <source src="assets/kvlink_sigkv_v1_1080p.mp4" type="video/mp4" />
+              <track kind="captions" srclang="en" label="English" src="assets/kvlink_sigkv_v1_1080p.en.vtt" />
+              Your browser does not support HTML5 video. Download <a href="assets/kvlink_sigkv_v1_1080p.mp4">kvlink_sigkv_v1_1080p.mp4</a> directly.
+            </video>
+          </div>
+          <div class="hero-video-footer">
+            <div class="hero-video-kpis">
+              <span class="hero-kpi-chip win">&#9889; Mid-Decode Broadcast Swap: 33.9 ms (0 Alloc &middot; 0 Injected Tokens)</span>
+              <span class="hero-kpi-chip win">Inkling-2 &amp; Qwen4 Hybrid-GDN: 2/2 Strict Pass (0 Cutoffs)</span>
+              <span class="hero-kpi-chip teal">Qwen4 Rewind+Excise: 16.7 ms Swap &rarr; 8.4 s (vs. 36.8k Spiral)</span>
+              <span class="hero-kpi-chip teal">Beats Cancel-and-Restart on 2-Part Tasks (&minus;17% Tokens &middot; &minus;20 s)</span>
+              <span class="hero-kpi-chip">1&times; Physical VRAM Shared Across 3 Agents &middot; 0 Page Leaks</span>
+            </div>
+            <div class="hero-video-cta-wrap">
+              <a class="hero-replay-cta" href="https://colab.research.google.com/github/matlowai/KVLink/blob/main/examples/kvlink_live_hotswap_and_3regime_router.ipynb" target="_blank" rel="noopener">&#128640; Try SIGKV &amp; 3-Regime Router Notebook in Colab &rarr;</a>
+              <a class="hero-replay-cta" href="#studio-tutorials-showcase">&#128039; Play Track #4 Live in KVLink Studio &rarr;</a>
+            </div>
+            <p class="hero-replay-note">
+              Narrated 1:48 live Blackwell receipt for <strong>SIGKV (Mid-Decode Shared-VRAM Hot-Swap)</strong> across both pure-attention <code>Inkling-2-Mini</code> (RelPos, <code>0</code> GDN, <code>49k</code> tok / <code>385</code> shared pages) and 30-layer hybrid-GDN <code>WARMIND-Qwen4-35B-A3B</code>: an ephemeral fixer spins up on the same physical VRAM in <code>117 ms</code>, patches <code>auth.py</code> v1 &rarr; v2, and broadcasts the 16-page update mid-<code>&lt;think&gt;</code> in <code>33.9 ms</code> (<code>0</code> allocated pages, <code>0</code> prompt tokens injected on pure attention). On 30-layer hybrid-GDN Qwen4, rewinding &amp; excising stale thinking pages during the <code>16.7 ms</code> swap prevents recurrent GDN state ghosting and flips Qwen4 to <code>2/2</code> strict pass in <code>8.4 s</code>; on a 2-part task after <code>2,000</code> tokens of work, silent swap preserves Part 1 and beats steelman cancel-and-restart by <code>&minus;17%</code> tokens and <code>20 s</code>. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
+            </p>
+            <details class="video-transcript">
+              <summary>Transcript &amp; Timed Captions — SIGKV Mid-Decode Hot-Swap (1:48, English WebVTT available in player)</summary>
+              <div class="video-transcript-body">
+                <ol>
+                  <li><span class="cue-ts">[0:00&ndash;0:06]</span> Two coding agents are mid-thought on the same codebase. Both hit a planted auth bug.</li>
+                  <li><span class="cue-ts">[0:07&ndash;0:14]</span> In Helios, all three hundred eighty five pages of this forty nine thousand token repo sit once in physical VRAM.</li>
+                  <li><span class="cue-ts">[0:14&ndash;0:23]</span> An ephemeral fixer spins up on that same memory in one hundred seventeen milliseconds, patches auth to version two, and extracts sixteen pages.</li>
+                  <li><span class="cue-ts">[0:24&ndash;0:32]</span> At token two hundred ninety four, while both agents are still thinking, Helios swaps slot four in thirty four milliseconds with zero allocated pages.</li>
+                  <li><span class="cue-ts">[0:33&ndash;0:41]</span> Zero tokens injected into the prompt. Yet the billing agent pauses mid-sentence, says wait let me check, actually let me re-read, and pulls version two.</li>
+                  <li><span class="cue-ts">[0:42&ndash;0:49]</span> Both agents pull the unguessable version two constants straight from VRAM and pass two for two in twenty eight seconds.</li>
+                  <li><span class="cue-ts">[0:50&ndash;0:59]</span> Every swapped mode passes two for two on Inkling 2 with zero dynamic probing, zero cutoffs, and exact free pages before and after.</li>
+                  <li><span class="cue-ts">[1:00&ndash;1:08]</span> On thirty layer hybrid GDN Qwen 4, keeping stale thinking leaves old recurrent state that spirals past thirty six thousand tokens.</li>
+                  <li><span class="cue-ts">[1:08&ndash;1:17]</span> Rewinding and excising twelve stale pages during the seventeen millisecond swap flips Qwen 4 to two for two strict pass in eight point four seconds.</li>
+                  <li><span class="cue-ts">[1:18&ndash;1:26]</span> Fair question: why not just cancel and restart on a shared version two view? We ran that exact control on a two part task.</li>
+                  <li><span class="cue-ts">[1:27&ndash;1:36]</span> After two thousand tokens of independent work, a thirty three millisecond silent swap preserves that work, saving seventeen percent of tokens and twenty seconds.</li>
+                  <li><span class="cue-ts">[1:36&ndash;1:42]</span> Shared VRAM patched mid-thought. Stale reasoning excised cleanly. Replay the trace or run it live.</li>
                 </ol>
               </div>
             </details>
@@ -1803,6 +1850,61 @@
               </div>
             </details>
           </div>
+        </div>
+      </section>
+
+      <!-- Dedicated Under-the-Reel Showcase: Penguin Tutorial-of-Tutorials (Outside the Video Carousel!) -->
+      <section class="hero-video-showcase" id="studio-tutorials-showcase" style="margin-top: 22px;" aria-label="Interactive Penguin Tutorials and Built-In Studio Helper Walkthrough">
+        <div class="hero-video-head">
+          <div>
+            <div class="hero-video-eyebrow">Interactive Hands-On Learning &middot; Built Right Into KVLink Studio &middot; Zero Files Touched on Disk</div>
+            <h2 class="hero-video-title">Don&rsquo;t Just Watch the Demos &mdash; Play All <code>5</code> Penguin Scenarios Live Inside KVLink Studio</h2>
+          </div>
+          <span class="hero-video-badge">&#128039; Glowing Arrows &middot; 0 px Hopping Coach &middot; Any Browser Helper</span>
+        </div>
+        <div class="hero-video-stage">
+          <video controls playsinline preload="metadata" poster="assets/kvlink_studio_tutorials_poster.jpg" aria-label="KVLink Studio 1080p Interactive Penguin Tutorials Walkthrough: 5 live-inference Penguin scenarios, theme-matched glowing arrows that auto-retire when your cursor arrives, zero-overlap hopping Coach Box, browser-agnostic built-in Helper Agent without WebMCP, 7 WCAG 2.2 AA themes, and 4-choice Post-Tutorial Recovery Hub">
+            <source src="assets/kvlink_studio_tutorials_1080p.mp4" type="video/mp4" />
+            <track kind="captions" srclang="en" label="English" src="assets/kvlink_studio_tutorials_1080p.en.vtt" />
+            Your browser does not support HTML5 video. Download <a href="assets/kvlink_studio_tutorials_1080p.mp4">kvlink_studio_tutorials_1080p.mp4</a> directly.
+          </video>
+        </div>
+        <div class="hero-video-footer">
+          <div class="hero-video-kpis">
+            <span class="hero-kpi-chip win">&#128039; 5 Live-Inference Penguin Tracks (Tetris&harr;Snake &middot; SPRING20 &middot; Swarm &middot; SIGKV &middot; &#9855; A11y)</span>
+            <span class="hero-kpi-chip win">&#10024; Theme-Matched Glowing Arrows (Auto-Retire on Cursor Arrival)</span>
+            <span class="hero-kpi-chip teal">&#129517; 0 px Overlap Hopping Coach Box</span>
+            <span class="hero-kpi-chip teal">&#129302; Built-In UI Helper Agent (Works Without Chrome WebMCP)</span>
+            <span class="hero-kpi-chip">&#8617; 4-Choice Recovery Hub (0 Disk Writes &middot; 0 WCAG 2.2 AA Violations)</span>
+          </div>
+          <div class="hero-video-cta-wrap">
+            <a class="hero-replay-cta" href="https://github.com/matlowai/KVLink#interactive-studio-tutorials--helper-agent" target="_blank" rel="noopener">&#128640; Launch Locally: <code>pip install -e . &amp;&amp; kvlink-studio</code> &rarr;</a>
+            <a class="hero-replay-cta" href="#roadmap">&#127912; See Studio Screenshots &amp; &#9876; Coding A/B &rarr;</a>
+            <a class="hero-replay-cta" href="#multi-model-notebooks">&#128211; Or Try All 9 Free Colab Notebooks &rarr;</a>
+          </div>
+          <p class="hero-replay-note">
+            Every Penguin video above has a matching interactive walkthrough built directly into <strong>KVLink Studio</strong>:
+            <strong>(1)</strong> Mini-Tetris &harr; Mini-Snake whole-codebase swap with live GPU inference;
+            <strong>(2)</strong> Plain-English Store Policy hot-swap (<code>SPRING20 &rarr; FLASH50 &rarr; None</code>);
+            <strong>(3)</strong> 3-Issue SymPy virtual-memory paging (<code>W0</code> + <code>T4</code> Vault) &amp; 8-Agent Swarm Gantt;
+            <strong>(4)</strong> Live <code>SIGKV</code> <code>A3_new_notice_sig</code> hot-swap, <code>[KV-OS | Legacy]</code> toggle, <code>p_loop</code> / DPO controls &amp; side-by-side <strong>&#9876; Coding A/B</strong> (KV-OS vs. real <code>pi --mode rpc</code>); and
+            <strong>(5)</strong> <strong>&#9855; Accessibility, Voice &amp; Companion KB</strong> across all <code>7</code> themes (<code>0</code> axe-core WCAG 2.2 AA violations).
+            Demo bricks stage ephemerally in memory (<strong>0 files modified on disk</strong>), your prior session is auto-banked, and the built-in <strong>Studio Helper Agent</strong> explains any widget, opens popovers, and makes controls glow in <strong>any browser</strong> — no WebMCP flag required. <em>Cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex &middot; Zero cloud rendering.</em>
+          </p>
+          <details class="video-transcript">
+            <summary>Transcript &amp; Timed Captions — Meet KVLink Studio&rsquo;s Interactive Penguin Tutorials &amp; Helper (0:47, English WebVTT available in player)</summary>
+            <div class="video-transcript-body">
+              <ol>
+                <li><span class="cue-ts">[0:02&ndash;0:06]</span> Don&rsquo;t just watch the Penguin demos &mdash; play every single scenario live inside KVLink Studio.</li>
+                <li><span class="cue-ts">[0:06&ndash;0:13]</span> Click Tutorials to launch 5 interactive walkthroughs &mdash; zero files written to disk, and your prior session is auto-saved.</li>
+                <li><span class="cue-ts">[0:13&ndash;0:20]</span> Theme-matched glowing arrows point straight to each active control &mdash; and smoothly fade away the moment your cursor reaches it.</li>
+                <li><span class="cue-ts">[0:20&ndash;0:28]</span> Step through Mini-Tetris to Mini-Snake live on GPU while the Coach Box automatically hops clear with zero pixel overlap.</li>
+                <li><span class="cue-ts">[0:28&ndash;0:37]</span> Ask the built-in Helper Agent in any browser &mdash; no WebMCP flag needed. It opens popovers, glows controls, and re-themes across all 7 WCAG 2.2 AA themes.</li>
+                <li><span class="cue-ts">[0:37&ndash;0:42]</span> When you finish or pause, return directly to your exact prior session, try another track, load a project, or start fresh.</li>
+                <li><span class="cue-ts">[0:42&ndash;0:45]</span> Five interactive Penguin tutorials and a live UI Helper &mdash; built right into KVLink Studio.</li>
+              </ol>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -4058,18 +4160,61 @@
       <div class="wide">
         <figure class="pub-fig" style="margin-bottom: 24px;">
           <div class="fig-header">
-            <span class="fig-title">Figure 6. KVLink Studio — Botanical Sage Light Workspace, 3-Tier Memory &amp; Live Performance Telemetry</span>
-            <span class="fig-subtitle">Live Blackwell GPU 0 &middot; 7 Themes (Sage Light Default + Archmage Dark + AAA High Contrast) &middot; KQL Catalog &amp; DMA Offload</span>
+            <span class="fig-title">Figure 6. KVLink Studio — Interactive Penguin Tutorials, Archmage Dark &amp; Sage Light Workspace, 3-Tier Memory &amp; Telemetry</span>
+            <span class="fig-subtitle">Live Blackwell GPU 0 &middot; 7 WCAG 2.2 AA/AAA Themes (0 Violations) &middot; Glowing Arrows, Hopping Coach &amp; &#9876; Coding A/B</span>
           </div>
-          <div class="tab-bar" role="tablist" aria-label="KVLink Studio Sage Light screenshots">
-            <button class="tab-btn active" role="tab" aria-selected="true" data-tab="studio-workspace">1. Sage Light 3-Pane IDE</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-inspector">2. 3-Tier Memory &amp; KQL Catalog</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-perf">3. Live Performance Meter</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-kvb3">4. KVB3 Waterfall &amp; Pinned Libraries</button>
-            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-arena">5. ⚡ KV-OS Arena &amp; Flight Recorder</button>
+          <div class="tab-bar" role="tablist" aria-label="KVLink Studio screenshots">
+            <button class="tab-btn active" role="tab" aria-selected="true" data-tab="studio-tutorials">1. &#128039; Archmage Tutorials &amp; Live GPU</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-helper">2. &#129302; Built-In Helper &amp; p_loop Glow</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-workspace">3. Sage Light 3-Pane IDE</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-inspector">4. 3-Tier Memory &amp; KQL Catalog</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-perf">5. Live Performance Meter</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-kvb3">6. KVB3 Waterfall &amp; Pinned Libraries</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="studio-arena">7. &#9889; KV-OS Arena &amp; Flight Recorder</button>
           </div>
 
-          <div class="fig-body tab-panel active" id="panel-studio-workspace">
+          <div class="fig-body tab-panel active" id="panel-studio-tutorials">
+            <div class="shot-frame">
+              <img src="assets/studio_archmage_tutorials_live.png" alt="KVLink Studio in Archmage Dark running Interactive Penguin Track 1 live on WARMIND-Qwen4-35B-A3B-DUO at 49.88 ms TTFT and 520.2 tok/s with theme-matched glowing arrows pointing to Live Chat Composer, Live Telemetry, and p_loop Oscilloscope while the Coach Dock hops clear with zero overlap" loading="lazy" />
+            </div>
+            <div class="shot-meta">
+              <div>
+                <strong>Interactive Penguin Tutorials Live on Blackwell GPU 0 (Archmage Dark).</strong> Running Track #1
+                (<code>Mini-Tetris &harr; Mini-Snake</code>) live against <code>WARMIND-Qwen4-35B-A3B-DUO</code>
+                (<code>TTFT 49.88 ms &middot; 520.2 tok/s &middot; 64k floor</code>): theme-matched cyan SVG arrows
+                point directly to active controls (auto-retiring on cursor arrival) while the Tutorial Coach Dock
+                automatically hops clear with <code>0 px</code> overlap and auto-snapshots your prior session.
+              </div>
+              <div class="shot-kpis">
+                <span class="shot-kpi pine">Live GPU: 49.88 ms TTFT &middot; 520.2 tok/s</span>
+                <span class="shot-kpi amber">0 px Overlap Hopping Coach</span>
+                <span class="shot-kpi">5 Live Tracks &middot; 0 Disk Writes</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="fig-body tab-panel" id="panel-studio-helper">
+            <div class="shot-frame">
+              <img src="assets/studio_archmage_helper_ploop.png" alt="KVLink Studio Built-In Helper Agent working without Chrome WebMCP: answers a question about p_loop, opens the unclipped Reasoning Oscilloscope popover, lights up 3 directional glowing arrows, and hops the Coach Dock cleanly clear with zero pixel overlap" loading="lazy" />
+            </div>
+            <div class="shot-meta">
+              <div>
+                <strong>Browser-Agnostic Studio Helper Agent &amp; Reasoning Oscilloscope.</strong> Ask
+                <em>&ldquo;What does p_loop do? Make it glow!&rdquo;</em> in any browser (zero Chrome WebMCP flag
+                required): the Helper answers from your connected LLM + zero-VRAM Companion KB, opens the live
+                <code>Reasoning Oscilloscope</code> popover, lights up 3 directional arrows (<code>&rarr;</code>,
+                <code>&larr;</code>, <code>&uarr;</code>), and hops the Coach Dock cleanly clear of both the popover
+                and every highlighted control.
+              </div>
+              <div class="shot-kpis">
+                <span class="shot-kpi pine">Works in Any Browser (No WebMCP Flag)</span>
+                <span class="shot-kpi amber">Strict Server-Side Tool Allowlist</span>
+                <span class="shot-kpi">7 Themes &middot; 0 WCAG 2.2 AA Violations</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="fig-body tab-panel" id="panel-studio-workspace">
             <div class="shot-frame">
               <img src="assets/studio_sage_workspace.png" alt="KVLink Studio in Sage Light theme with collapsible VS Code folder tree, live 563.6 tok/s GPU chat, and ecs.py editor" loading="lazy" />
             </div>
@@ -4187,16 +4332,20 @@
 
         <div class="roadmap-grid">
           <div class="road-card studio-featured">
-            <div class="road-kicker">Shipped Wave U4.1 &middot; RFC v0.3</div>
-            <h3>KVLink Studio — Pluggable Virtual-Memory Workspace OS &amp; KV-OS Arena</h3>
+            <div class="road-kicker">Shipped Wave U6 &middot; v0.5.1 &middot; 0 WCAG 2.2 AA Violations</div>
+            <h3>KVLink Studio — Interactive Penguin Tutorials, Built-In Helper, &#9876; Coding A/B &amp; Workspace OS</h3>
             <p>
               Separates the <strong>KVLink Knowledge &amp; State Kernel</strong> (pinned/active/vaulted bricks,
               Hybrid GraphRAG <code>mem.search</code>, Self-Editing <code>W0</code> Working Memory +
               <code>kv.commit_turn</code> Micro-Compact, RAM Warm stripped offload/reload fast path, Dual-Lane
-              <strong>KV-OS Arena &amp; Deterministic Flight Recorder</strong>, external SQLite + KQL Context Query
-              Engine, pluggable <code>DomainIndexer</code>, and deny-wins Reference Monitor guardrails) from hot-swappable
-              <strong>UI Skins</strong> (<code>code_ide</code>, <code>chronicler</code>, <code>chronicler_craft</code>,
-              <code>graph_explorer</code>) and host-governed <strong>WebMCP Reactive UI Piloting</strong>.
+              <strong>KV-OS Arena &amp; Deterministic Flight Recorder</strong>, side-by-side
+              <strong>&#9876; Coding A/B</strong> comparing KV-OS vs. real <code>pi --mode rpc</code> / Legacy Linear,
+              <strong>5 Interactive Penguin Live-Inference Tutorials</strong> with theme-matched auto-retiring glowing
+              arrows + <code>0 px</code> overlap hopping Coach Box + <strong>browser-agnostic Built-In UI Helper Agent</strong>
+              + 4-choice Recovery Hub, 7 WCAG 2.2 AA/AAA themes incl. <strong>Archmage Dark</strong>, Screen-Reader
+              Pass-Through + local Push-to-Talk, external SQLite + KQL Context Query Engine, and deny-wins Reference
+              Monitor guardrails) from hot-swappable <strong>UI Skins</strong> and host-governed
+              <strong>WebMCP Reactive UI Piloting</strong>.
             </p>
             <a class="issue-link" href="https://github.com/matlowai/KVLink/blob/main/docs/KVLINK_STUDIO_RFC.md">Read KVLink Studio RFC v0.3 &rarr;</a>
           </div>

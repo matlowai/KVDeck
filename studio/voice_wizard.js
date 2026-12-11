@@ -618,7 +618,7 @@ export function initVoiceAndWizard({
         if (selA) selA.value = adapterType;
         if (inpU) inpU.value = baseUrl;
         if (inpM && model) inpM.value = model;
-        await applyWizardAdapter();
+        await applyWizardAdapter(btn);
       });
     });
 
@@ -656,8 +656,17 @@ export function initVoiceAndWizard({
     if (inpMax) inpMax.value = String(Math.max(MIN_THINKING_MAX_TOKENS, Number(cur.configured_max_tokens || MIN_THINKING_MAX_TOKENS)));
   }
 
-  async function applyWizardAdapter() {
+  let wizardAutoCloseTimer = null;
+
+  async function applyWizardAdapter(triggerBtn = null) {
+    if (wizardAutoCloseTimer) {
+      clearTimeout(wizardAutoCloseTimer);
+      wizardAutoCloseTimer = null;
+    }
     const statusEl = $("#wizard-status-msg");
+    const submitBtn = $("#setup-wizard-form button[type='submit']");
+    const activeBtn = triggerBtn || submitBtn;
+    const origLabel = activeBtn ? activeBtn.textContent : "";
     const adapterType = $("#wizard-adapter-select")?.value || "helios";
     const baseUrl = ($("#wizard-url-input")?.value || "").trim();
     const defaultModel = ($("#wizard-model-input")?.value || "").trim() || null;
@@ -668,6 +677,10 @@ export function initVoiceAndWizard({
     if (!baseUrl) {
       if (statusEl) statusEl.textContent = "Please enter a valid http:// or https:// backend URL.";
       return;
+    }
+    if (activeBtn) {
+      activeBtn.disabled = true;
+      activeBtn.textContent = "Connecting…";
     }
     if (statusEl) statusEl.textContent = `Connecting ${adapterType} at ${baseUrl} (64k floor: ${maxTokens})…`;
     try {
@@ -680,7 +693,7 @@ export function initVoiceAndWizard({
       const live = Boolean(res.health?.live);
       if (statusEl) {
         statusEl.textContent = live
-          ? `Connected live to ${res.adapter} (${res.base_url}) · max_tokens ≥ ${res.max_tokens}.`
+          ? `✓ Connected live to ${res.adapter} (${res.base_url}) · max_tokens ≥ ${res.max_tokens}. Returning to Studio…`
           : `Adapter switched to ${res.adapter} (${res.base_url}, currently offline) · max_tokens ≥ ${res.max_tokens}.`;
       }
       emitSemanticPacket({
@@ -692,7 +705,35 @@ export function initVoiceAndWizard({
         earcon: live ? "mount_ok" : "error",
       });
       if (typeof refreshShell === "function") await refreshShell();
+      if (live) {
+        if (activeBtn) {
+          activeBtn.textContent = "✓ Connected!";
+          activeBtn.disabled = false;
+        }
+        showBreadcrumb(`Connected live to ${res.adapter} (${res.base_url})!`);
+        window.dispatchEvent(new CustomEvent("kvlink:backend-connected", { detail: res }));
+        const delayMs =
+          document.documentElement.dataset.a11yMotion === "reduce" ||
+          window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+            ? 180
+            : 550;
+        wizardAutoCloseTimer = setTimeout(() => {
+          wizardAutoCloseTimer = null;
+          closeSetupWizard();
+          const tutDock = $("#tutorial-coach-dock");
+          if (tutDock && !tutDock.classList.contains("hidden")) {
+            $("#btn-tut-do-step")?.focus();
+          }
+        }, delayMs);
+      } else if (activeBtn) {
+        activeBtn.textContent = origLabel || "Use URL";
+        activeBtn.disabled = false;
+      }
     } catch (err) {
+      if (activeBtn) {
+        activeBtn.textContent = origLabel || "Connect";
+        activeBtn.disabled = false;
+      }
       if (statusEl) statusEl.textContent = `Reconfigure error: ${err.message}`;
       emitSemanticPacket({
         kind: "adapter_error",
@@ -722,6 +763,10 @@ export function initVoiceAndWizard({
   }
 
   function closeSetupWizard() {
+    if (wizardAutoCloseTimer) {
+      clearTimeout(wizardAutoCloseTimer);
+      wizardAutoCloseTimer = null;
+    }
     const ov = $("#setup-wizard-overlay");
     if (!ov || ov.classList.contains("hidden")) return;
     ov.classList.add("hidden");
@@ -761,6 +806,7 @@ export function initVoiceAndWizard({
   $("#setup-wizard-overlay")?.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.preventDefault();
+      ev.stopPropagation();
       closeSetupWizard();
     } else {
       trapFocusInModal($("#setup-wizard-overlay"), ev);
