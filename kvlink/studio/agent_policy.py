@@ -14,6 +14,7 @@ Architecture grounded in Mythos 5.2's 2026-12-10 review:
 """
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import re
@@ -22,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
+from kvlink.join_table import pack_cohesive_files
 from kvlink.os_core.ast_mount import ASTSymbolIndex
 from kvlink.os_core.coherency_kernel import (
     format_declarative_tool_notice,
@@ -38,10 +40,18 @@ from kvlink.studio.coding_tools import (
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
 
-# KVDeck-OS v3.3 Hot Working-Set MMU bounds (keeps GDN decay_blend signal crisp on Qwen4!)
-MAX_HOT_GPU_BRICKS: int = 7
-MAX_HOT_BRICK_TOKENS: int = 28_000
+# KVDeck-OS v3.4 Rust-Inspired Memory Hierarchy (Engine Law #2 Crates + 'turn Borrow Pinning)
+MAX_HOT_GPU_BRICKS: int = 8
+MAX_HOT_BRICK_TOKENS: int = 36_000
 TARGET_TAIL_TOKENS: int = 7_500
+CRATE_PACK_MIN_SINGLE_FILES: int = 5
+CRATE_MAX_SINGLE_CHARS: int = 10_000
+CRATE_TARGET_CHARS: int = 16_000
+CRATE_MAX_CHARS: int = 24_000
+
+
+def _sha16(text: str) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
 def _is_cold_eviction_candidate(rel_path: str) -> bool:
@@ -494,6 +504,14 @@ class KVOSPolicy:
         self._folded_step_notes: list[str] = []
         self._tail_call_seq: int = 0
         self._opening_user_text: Optional[str] = None
+        # Rust-inspired ownership state:
+        # - `_mut_borrows`: last <=2 edited files kept standalone as Hot T2 `&mut` bricks (~150ms recompile)
+        # - `_turn_borrows`: files read/edited in the active turn ('turn lifetime pin — un-evictable mid-turn!)
+        # - `_read_counts`: per-turn `(path, hash)` read counts for thrash circuit-breaker
+        self._mut_borrows: list[str] = []
+        self._turn_borrows: set[str] = set()
+        self._read_counts: dict[tuple[str, str], int] = {}
+        self.crates_packed: int = 0
         # Persist LRU across multi-snap turns on StudioKernel (never lose track of inherited bricks!)
         shared_lru = getattr(kernel, "_coding_files_lru", None)
         if not isinstance(shared_lru, list):
@@ -539,6 +557,9 @@ class KVOSPolicy:
         self._folded_step_notes = []
         self._tail_call_seq = 0
         self._opening_user_text = None
+        self._mut_borrows = []
+        self._turn_borrows = set()
+        self._read_counts = {}
         self.command_t3_outputs = {}
         self._sync_lru_with_active_bricks()
         # Preserve rich <= 1,200-char Turn Capsules across snaps (W0 + VRAM bricks carry code state!)
@@ -799,6 +820,167 @@ class KVOSPolicy:
             "content": str(content or "")[:6000],
         })
 
+    def _find_mounted_file(self, rel: str) -> tuple[Optional[dict[str, Any]], bool, str]:
+        """Locate `rel` in active_bricks either as a standalone file brick or inside an immutable `&T` crate."""
+        for b in list(getattr(self.kernel, "active_bricks", []) or []):
+            if b.get("file") == rel:
+                return b, False, str(b.get("content_hash") or _sha16(str(b.get("content") or "")))
+            if b.get("kind") == "crate" and rel in (b.get("members") or ()):
+                mh = (b.get("member_hashes") or {}).get(rel)
+                if not mh:
+                    mc = (b.get("member_contents") or {}).get(rel, "")
+                    mh = _sha16(mc)
+                return b, True, str(mh)
+        return None, False, ""
+
+    def _touch_mut_borrow(self, rel: str) -> None:
+        if not rel:
+            return
+        if rel in self._mut_borrows:
+            self._mut_borrows.remove(rel)
+        self._mut_borrows.append(rel)
+        if len(self._mut_borrows) > 2:
+            self._mut_borrows = self._mut_borrows[-2:]
+
+    def pack_immutable_crates(self) -> dict[str, Any]:
+        """Engine Law #2 (Rust Crate Packing): pack small untouched `&T` files into cohesive 4k-6k crates.
+
+        Keeps active `&mut` edited files (`_mut_borrows`) and large files (`>= 10k` chars) standalone,
+        while packing sibling small files by directory so 12-40 small files live simultaneously inside
+        2-4 GPU bricks with sharp GDN `decay_blend` fidelity and ZERO page-fault thrashing!
+        """
+        active = list(getattr(self.kernel, "active_bricks", []) or [])
+        mut_set = set(self._mut_borrows[-2:])
+
+        # Gather standalone small packable files AND existing crates in the same directories
+        packable_singles: list[dict[str, Any]] = []
+        existing_crates: dict[str, dict[str, Any]] = {}
+        non_t0_count = 0
+        for b in active:
+            if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
+                continue
+            non_t0_count += 1
+            if b.get("kind") == "crate":
+                existing_crates[b["id"]] = b
+                continue
+            rel = str(b.get("file") or "").strip()
+            body = str(b.get("content") or "")
+            if (
+                rel
+                and not b.get("pinned")
+                and not b.get("sliced")
+                and rel not in mut_set
+                and len(body) < CRATE_MAX_SINGLE_CHARS
+            ):
+                packable_singles.append(b)
+
+        if len(packable_singles) < 3 or non_t0_count <= CRATE_PACK_MIN_SINGLE_FILES:
+            return {"action": "none", "packed_files": 0, "crates": len(existing_crates)}
+
+        # Collect all member (path, text) pairs from packable singles + existing crates (re-packing cleanly)
+        member_texts: dict[str, str] = {}
+        replaced_ids: set[str] = set()
+        for b in packable_singles:
+            rel = str(b["file"])
+            member_texts[rel] = str(b.get("content") or "")
+            replaced_ids.add(b["id"])
+        for cid, cb in existing_crates.items():
+            replaced_ids.add(cid)
+            mc = cb.get("member_contents") or {}
+            for m in cb.get("members") or []:
+                if m not in member_texts and m not in mut_set and m in mc:
+                    member_texts[m] = str(mc[m])
+
+        # Format each member with a clean `### FILE:` header for cohesive packing
+        formatted_pairs: list[tuple[str, str]] = [
+            (rel, f"### FILE: {rel}\n{txt.rstrip()}\n")
+            for rel, txt in sorted(member_texts.items())
+        ]
+        packed_groups = pack_cohesive_files(
+            formatted_pairs,
+            target_chars=CRATE_TARGET_CHARS,
+            max_chars=CRATE_MAX_CHARS,
+        )
+
+        # Ensure >= 2 non-T0 bricks remain if we started with >= 2 (keeps T0 repo anchor active!)
+        kept_non_t0 = sum(
+            1
+            for b in active
+            if b["id"] not in replaced_ids
+            and b.get("tier") not in ("T0", "W0")
+            and b.get("id") not in ("t0_repo_anchor", "w0_working_memory")
+        )
+        if kept_non_t0 + len(packed_groups) < 2:
+            return {"action": "none", "packed_files": 0, "crates": len(existing_crates)}
+
+        # Only materialize crates that actually group >= 2 files (leave lone files standalone!)
+        new_crate_bricks: list[dict[str, Any]] = []
+        kept_single_paths: set[str] = set()
+        dir_counters: dict[str, int] = {}
+        for grp in packed_groups:
+            members = list(grp.get("members") or [])
+            if len(members) < 2:
+                kept_single_paths.update(members)
+                continue
+            parent_dir = str(Path(members[0]).parent.as_posix())
+            dir_lbl = "root" if parent_dir in ("", ".") else parent_dir
+            dir_slug = re.sub(r"[^a-zA-Z0-9]+", "_", dir_lbl).strip("_") or "root"
+            p_idx = dir_counters.get(dir_slug, 0)
+            dir_counters[dir_slug] = p_idx + 1
+            cid = f"crate_{dir_slug}_{p_idx}"
+            body = str(grp.get("text") or "")
+            chash = _sha16(body)
+            prev_cb = existing_crates.get(cid)
+            if prev_cb is not None and str(prev_cb.get("content_hash") or "") == chash:
+                # Bit-identical crate already live in VRAM -> preserve GPU handle (0ms no-op!)
+                new_crate_bricks.append(prev_cb)
+                continue
+            new_crate_bricks.append({
+                "id": cid,
+                "entity_id": cid,
+                "title": f"crate:{dir_lbl} ({len(members)} files)",
+                "file": None,
+                "crate_dir": dir_lbl,
+                "tier": "T1",
+                "kind": "crate",
+                "members": members,
+                "member_contents": {m: member_texts[m] for m in members},
+                "member_hashes": {m: _sha16(member_texts[m]) for m in members},
+                "residency": "TEXT_ONLY",
+                "rev": (int(prev_cb.get("rev", 1)) + 1) if prev_cb else 1,
+                "pinned": False,
+                "tokens": max(64, estimate_tokens(body)),
+                "content": body,
+                "content_hash": chash,
+                "tags": ["crate", "immutable_t1"],
+                "excised_ranges": [],
+            })
+
+        if not new_crate_bricks:
+            return {"action": "none", "packed_files": 0, "crates": len(existing_crates)}
+
+        # Keep any lone files that didn't group with a sibling
+        unpacked_ids = {b["id"] for b in packable_singles if str(b.get("file") or "") in kept_single_paths}
+        drop_ids = replaced_ids - unpacked_ids
+        packed_file_count = sum(len(cb["members"]) for cb in new_crate_bricks)
+        before_n = len(active)
+
+        with self.kernel._lock:
+            remaining = [b for b in self.kernel.active_bricks if b["id"] not in drop_ids]
+            self.kernel.active_bricks = self.kernel._order_bricks_by_laws(remaining + new_crate_bricks)
+            self.kernel.bus_revision += 1
+
+        after_n = len(self.kernel.active_bricks)
+        self.crates_packed += 1
+        return {
+            "action": "pack_crates",
+            "packed_files": packed_file_count,
+            "crates": len(new_crate_bricks),
+            "bricks_before": before_n,
+            "bricks_after": after_n,
+            "path": f"{len(new_crate_bricks)} crates ({packed_file_count} files)",
+        }
+
     def record_tool_outcome(
         self,
         call: Mapping[str, Any],
@@ -812,26 +994,43 @@ class KVOSPolicy:
         if tname == "read_file" and result.get("ok"):
             rel = str(result.get("path") or "")
             content = str(result.get("content") or "")
+            chash = str(result.get("content_hash") or _sha16(content))
             est_tok = int(result.get("est_tokens") or estimate_tokens(content))
             has_window = call_args.get("start_line") is not None or call_args.get("end_line") is not None
             window_txt = str(result.get("window_text") or "")
             raw_numbered = str(result.get("raw_text") or window_txt or content)
             is_ephemeral = is_ephemeral_scratch_path(rel)
 
-            # Check if file is already mounted unchanged on GPU VRAM (or parked in RAM_WARM!)
-            existing_b = next(
-                (b for b in list(self.kernel.active_bricks) if b.get("file") == rel),
-                None,
-            )
+            if rel:
+                # Rust 'turn borrow pin: un-evictable for the duration of this turn!
+                self._turn_borrows.add(rel)
+
+            # Check if file is already mounted unchanged on GPU VRAM (standalone OR inside an immutable `&T` crate!)
+            existing_b, in_crate, stored_hash = self._find_mounted_file(rel) if rel else (None, False, "")
             already_vram_unchanged = bool(
                 existing_b is not None
                 and existing_b.get("residency") == "VRAM_ACTIVE"
                 and not existing_b.get("sliced")
-                and str(existing_b.get("content") or "") == content
+                and (
+                    (in_crate and stored_hash == chash)
+                    or (not in_crate and str(existing_b.get("content") or "") == content)
+                )
+            )
+            already_mounted_unchanged = bool(
+                existing_b is not None
+                and not existing_b.get("sliced")
+                and (
+                    (in_crate and stored_hash == chash)
+                    or (not in_crate and str(existing_b.get("content") or "") == content)
+                )
             )
 
+            read_key = (rel, chash)
+            self._read_counts[read_key] = self._read_counts.get(read_key, 0) + 1
+            repeat_read_n = self._read_counts[read_key]
+
             reloaded_from_ram = False
-            if rel and content and not is_ephemeral and not already_vram_unchanged:
+            if rel and content and not is_ephemeral and not already_mounted_unchanged:
                 # Fast-path zero-prefill RAM_WARM reload when this file was previously offloaded!
                 vault_b = next(
                     (
@@ -900,8 +1099,13 @@ class KVOSPolicy:
                     self.extract_tokens_total += estimate_tokens(mount_text)
                 self._touch_file_lru(rel)
             elif rel and not is_ephemeral:
-                # Promote an already-mounted active source file to Hot T2 (Engine Law #8: Open-Tab Last -> top GDN weight!)
-                if existing_b is not None and not _is_cold_eviction_candidate(rel) and existing_b.get("tier") != "T2":
+                # Promote an already-mounted standalone source file to Hot T2 (leave crates intact in T1!)
+                if (
+                    existing_b is not None
+                    and not in_crate
+                    and not _is_cold_eviction_candidate(rel)
+                    and existing_b.get("tier") != "T2"
+                ):
                     try:
                         with self.kernel._lock:
                             for b in self.kernel.active_bricks:
@@ -916,9 +1120,6 @@ class KVOSPolicy:
             if rel:
                 self.mutation_notices = [n for n in self.mutation_notices if rel not in n]
 
-            # Cooperative read_file (KVDeck-OS v3.3): NEVER refuse an explicit read_file with an empty stub!
-            # Older read_file outputs are automatically folded after 4 turns by `_compact_older_tail_turns`,
-            # so returning a concise numbered view preserves 100% disk trust & prevents bash `cat`/`sed` hacks.
             has_t0_already = any(
                 b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"
                 for b in list(self.kernel.active_bricks)
@@ -932,11 +1133,24 @@ class KVOSPolicy:
                 entry = f"[SCRATCH FILE {rel} (not hot-mounted)]\n{excerpt}"
                 self.round_trace.append(f"[READ_SCRATCH {rel}] {result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
+            elif already_vram_unchanged and repeat_read_n >= 3:
+                # Thrash circuit-breaker: stop 18x redundant full-file re-reads on unchanged VRAM-pinned files!
+                outline = str(result.get("outline") or result.get("summary") or rel)
+                loc_str = f"crate `{existing_b.get('title')}`" if in_crate and existing_b else "VRAM_ACTIVE"
+                entry = (
+                    f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX · READ {repeat_read_n}x UNCHANGED: {rel} ({loc_str}, hash={chash})]\n"
+                    f"Outline: {outline}\n"
+                    "This exact unchanged file is pinned in your live KV context for this turn. "
+                    "Do NOT call read_file on it again — immediately call edit_file/write_file to apply your changes or run_command to verify (use start_line/end_line only if you need specific line numbers)."
+                )
+                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · repeat #{repeat_read_n}]")
+                self._append_tail_tool_result(tool_call_id, tname, entry)
             elif already_vram_unchanged and (has_t0_already or not self._use_native_tools):
                 rev = existing_b.get("rev", 1) if existing_b else 1
+                loc_tag = f"inside {existing_b.get('title')}" if in_crate and existing_b else "promoted Hot T2"
                 excerpt = format_head_tail(raw_numbered, max_chars=3600)
-                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, promoted Hot T2)]\n{excerpt}"
-                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, promoted Hot T2)]")
+                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]\n{excerpt}"
+                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif reloaded_from_ram:
                 excerpt = format_head_tail(raw_numbered, max_chars=2400)
@@ -959,7 +1173,11 @@ class KVOSPolicy:
             rel = str(result.get("path") or "")
             if rel:
                 self.mutable_paths.add(rel)
+                self._turn_borrows.add(rel)
+                # Clear repeat-read counter since file just mutated!
+                self._read_counts = {k: v for k, v in self._read_counts.items() if k[0] != rel}
                 if not is_ephemeral_scratch_path(rel):
+                    self._touch_mut_borrow(rel)
                     self._touch_file_lru(rel)
                     self.extract_tokens_total += estimate_tokens(str(result.get("updated_content") or ""))
             new_sig = str(result.get("new_signature") or "").strip()
@@ -1051,13 +1269,19 @@ class KVOSPolicy:
         for b in mounted_bricks:
             if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
                 continue
-            lbl = str(b.get("file") or b.get("title") or b["id"])
             toks_b = int(b.get("tokens") or 0)
             sl_tag = ", AST_SLICED" if b.get("sliced") else ""
-            if b["id"] in gpu_ids:
-                vram_entries.append(f"{lbl} ({b.get('tier', 'T1')}, {toks_b}t{sl_tag})")
+            if b.get("kind") == "crate":
+                mem_list = ", ".join(str(m) for m in (b.get("members") or [])[:12])
+                lbl = f"{b.get('title') or b['id']} [{mem_list}]"
+                tier_lbl = f"{b.get('tier', 'T1')} &T"
             else:
-                micro_entries.append(f"{lbl} ({b.get('tier', 'T1')}, {toks_b}t, inline)")
+                lbl = str(b.get("file") or b.get("title") or b["id"])
+                tier_lbl = f"{b.get('tier', 'T1')} &mut" if lbl in self._mut_borrows else str(b.get("tier", "T1"))
+            if b["id"] in gpu_ids:
+                vram_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
+            else:
+                micro_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t, inline)")
         mem_table_lines.append("VRAM_ACTIVE (hot working set in KV prefix): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
         if micro_entries:
             mem_table_lines.append("INLINE_MICRO_BRICKS (<900B): " + "; ".join(micro_entries))
@@ -1066,7 +1290,7 @@ class KVOSPolicy:
             if str(b.get("residency") or "") in ("RAM_WARM", "NVME_COLD")
         ]
         if ram_warm:
-            rw_list = [f"{b.get('file') or b['id']} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
+            rw_list = [f"{b.get('file') or b.get('title') or b['id']} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
             mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
         try:
             g_snap = self.kernel.guardrails.get_summary() if hasattr(self.kernel, "guardrails") else {}
@@ -1078,18 +1302,49 @@ class KVOSPolicy:
             pass
         mem_table_block = "\n".join(mem_table_lines)
 
-        # Law #3: Rich Join-Table across mounted file bricks (prevents cross-file symbol blindness!)
+        # Law #3 + Rust `.rmeta` Interface Visibility: Rich Join-Table across standalone bricks,
+        # crate members, AND `RAM_WARM` offloaded files (zero signature blindness across crates or RAM!)
         join_table_block = ""
         try:
             from kvlink.studio.kernel import build_rich_join_table
 
-            file_pairs = [
-                (str(b.get("file") or b.get("title") or b["id"]), str(b.get("content") or ""))
-                for b in mounted_bricks
-                if b.get("file") and b.get("content") and b.get("tier") != "T0"
-            ]
+            file_pairs: list[tuple[str, str]] = []
+            seen_jt: set[str] = set()
+            stale_flags: dict[str, str] = {}
+            for b in mounted_bricks:
+                if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
+                    continue
+                if b.get("kind") == "crate":
+                    mc = b.get("member_contents") or {}
+                    for m in b.get("members") or []:
+                        if m not in seen_jt and mc.get(m):
+                            seen_jt.add(m)
+                            file_pairs.append((str(m), str(mc[m])))
+                elif b.get("file") and b.get("content"):
+                    fid = str(b["file"])
+                    if fid not in seen_jt:
+                        seen_jt.add(fid)
+                        file_pairs.append((fid, str(b["content"])))
+            for rb in ram_warm[:16]:
+                if rb.get("kind") == "crate":
+                    mc = rb.get("member_contents") or {}
+                    for m in rb.get("members") or []:
+                        if m not in seen_jt and mc.get(m):
+                            seen_jt.add(m)
+                            file_pairs.append((str(m), str(mc[m])))
+                            stale_flags[str(m)] = str(rb.get("residency") or "RAM_WARM")
+                elif rb.get("file") and rb.get("content"):
+                    fid = str(rb["file"])
+                    if fid not in seen_jt:
+                        seen_jt.add(fid)
+                        file_pairs.append((fid, str(rb["content"])))
+                        stale_flags[fid] = str(rb.get("residency") or "RAM_WARM")
             if len(file_pairs) >= 2:
-                join_table_block = build_rich_join_table(file_pairs, min_files=2).strip()
+                join_table_block = build_rich_join_table(
+                    file_pairs,
+                    min_files=2,
+                    stale_flags=stale_flags or None,
+                ).strip()
         except Exception:
             join_table_block = ""
 
@@ -1251,26 +1506,37 @@ class KVOSPolicy:
         return sum(
             1
             for b in list(getattr(self.kernel, "active_bricks", []) or [])
-            if b.get("file") and b.get("tier") not in ("T0", "W0") and b.get("id") not in ("t0_repo_anchor", "w0_working_memory")
+            if (b.get("file") or b.get("kind") == "crate")
+            and b.get("tier") not in ("T0", "W0")
+            and b.get("id") not in ("t0_repo_anchor", "w0_working_memory")
         )
 
     def relieve(self, *, force: bool = False) -> dict[str, Any]:
-        """KV-OS Hot Working-Set MMU relief: offload coldest untouched brick to RAM Warm (never active T2)."""
+        """KV-OS 'turn-aware Hot Working-Set MMU relief: offload coldest unborrowed brick to RAM Warm."""
         self._sync_lru_with_active_bricks()
-        if not self.mounted_files_lru:
-            return {"action": "none", "offloaded": None, "path": None}
 
-        # Map file -> active brick (excluding T0/W0)
+        # Collect evictable non-T0/non-W0 bricks (standalone files AND cold crates)
         brick_by_file: dict[str, dict[str, Any]] = {}
+        crate_bricks: list[dict[str, Any]] = []
         for b in list(self.kernel.active_bricks):
             if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
+                continue
+            if b.get("kind") == "crate":
+                crate_bricks.append(b)
                 continue
             rel = str(b.get("file") or "").strip()
             if rel:
                 brick_by_file[rel] = b
 
-        # Protect the 2 most recently touched files unless under hard context-window pressure!
-        protected = set(self.mounted_files_lru[-2:]) if (not force and len(self.mounted_files_lru) > 2) else set()
+        # Rust 'turn borrow pinning: NEVER evict a file actively borrowed in this turn (nor the 2 hottest
+        # LRU/mut-borrowed files) unless `force=True` under hard context-window overflow!
+        protected: set[str] = set()
+        if not force:
+            protected.update(self._turn_borrows)
+            protected.update(self._mut_borrows[-2:])
+            if len(self.mounted_files_lru) > 2:
+                protected.update(self.mounted_files_lru[-2:])
+
         candidates = [
             p
             for p in self.mounted_files_lru
@@ -1278,15 +1544,30 @@ class KVOSPolicy:
             and p not in protected
             and (force or not brick_by_file[p].get("pinned"))
         ]
-        if not candidates:
+
+        target_b: Optional[dict[str, Any]] = None
+        victim: Optional[str] = None
+        if candidates:
+            cold_cands = [p for p in candidates if _is_cold_eviction_candidate(p)]
+            victim = cold_cands[0] if cold_cands else candidates[0]
+            if victim in self.mounted_files_lru:
+                self.mounted_files_lru.remove(victim)
+            target_b = brick_by_file[victim]
+        elif crate_bricks:
+            # Only offload an unborrowed crate when no unborrowed single-file victims exist
+            for cb in crate_bricks:
+                if not force and cb.get("pinned"):
+                    continue
+                mems = set(cb.get("members") or ())
+                if not force and (mems & self._turn_borrows):
+                    continue
+                target_b = cb
+                victim = str(cb.get("title") or cb["id"])
+                break
+
+        if target_b is None or victim is None:
             return {"action": "none", "offloaded": None, "path": None}
 
-        # Prioritize cold docs/tests/config/scratch before core `src/` files!
-        cold_cands = [p for p in candidates if _is_cold_eviction_candidate(p)]
-        victim = cold_cands[0] if cold_cands else candidates[0]
-        if victim in self.mounted_files_lru:
-            self.mounted_files_lru.remove(victim)
-        target_b = brick_by_file[victim]
         freed_tokens = int(target_b.get("tokens") or 0)
 
         supports_offload = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
@@ -1494,6 +1775,7 @@ class CodingAgentRunner:
                 pass
 
         consecutive_cmd_only_rounds = 0
+        consecutive_read_only_rounds = 0
         wrapup_nudge_sent = False
         wrapup_round = max(8, int(self.max_rounds * 0.82)) if self.max_rounds >= 12 else -1
 
@@ -1524,15 +1806,20 @@ class CodingAgentRunner:
                     "notice": notice,
                 })
 
-            # KVDeck-OS v3.3 Proactive Hot Working-Set MMU: keep <= 7 active file bricks & <= 28k brick tokens
-            # BEFORE composing so Qwen4 GDN decay_blend stays razor-sharp (cold bricks page to RAM_WARM).
+            # KVDeck-OS v3.4 Rust-Inspired MMU:
+            # 1) First pack small untouched `&T` files into cohesive 4k-6k crates (Engine Law #2)
+            #    so 12-40 small files live in 2-4 GPU bricks with ZERO offloads & sharp GDN signal!
+            # 2) Only offload unborrowed cold bricks to RAM_WARM if STILL over brick/token budget.
             if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy):
+                pack_res = self.policy.pack_immutable_crates()
+                if pack_res.get("action") == "pack_crates":
+                    yield ("context_relief", {"round": round_idx, "mode": self.mode, **pack_res})
                 for _mmu_step in range(4):
                     est_bricks_n = self.policy.active_file_brick_count()
                     est_brick_tok = sum(
                         int(b.get("tokens") or 0)
                         for b in list(getattr(self.kernel, "active_bricks", []) or [])
-                        if b.get("file") and b.get("tier") not in ("T0", "W0")
+                        if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
                     )
                     if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
                         break
@@ -1824,6 +2111,7 @@ class CodingAgentRunner:
                 defer_ctx.__enter__()
             round_had_code_edit = False
             round_had_cmd = False
+            round_had_read = False
             try:
                 for idx_c, call in enumerate(calls):
                     if self._aborted:
@@ -1832,6 +2120,8 @@ class CodingAgentRunner:
                         round_had_code_edit = True
                     elif call["name"] == "run_command":
                         round_had_cmd = True
+                    elif call["name"] in ("read_file", "list_files", "grep_code"):
+                        round_had_read = True
                     tc_rel_start = _rel_ms()
                     live_tc_sid = f"live_tc_r{round_idx}_{len(tool_events)}_{int(time.time() * 1000) % 100000}"
                     _emit_tl("timeline_span_start", {
@@ -1902,6 +2192,19 @@ class CodingAgentRunner:
                     consecutive_cmd_only_rounds += 1
                 else:
                     consecutive_cmd_only_rounds = 0
+                if round_had_read and not round_had_code_edit and not round_had_cmd:
+                    consecutive_read_only_rounds += 1
+                else:
+                    consecutive_read_only_rounds = 0
+                if consecutive_read_only_rounds >= 5:
+                    consecutive_read_only_rounds = 0
+                    self.policy.session_tail.append({
+                        "role": "user",
+                        "content": (
+                            "[HARNESS CHECKPOINT] 5 consecutive read-only rounds with no code edits. "
+                            "Your borrowed files are pinned inside your live KV crates — stop re-reading and immediately apply concrete edit_file / write_file changes now."
+                        ),
+                    })
                 if consecutive_cmd_only_rounds >= 4:
                     consecutive_cmd_only_rounds = 0
                     self.policy.session_tail.append({
@@ -1963,6 +2266,7 @@ class CodingAgentRunner:
             ),
             "compactions": int(getattr(self.policy, "compactions", 0)),
             "offloads": int(getattr(self.policy, "offloads", 0)),
+            "crates_packed": int(getattr(self.policy, "crates_packed", 0)),
             "stale_edits": int(self.toolbox.stale_edit_count),
             "bash_refreshed_files": list(self.toolbox.bash_refreshed_files),
             "unverified_edits": sorted(self.toolbox.mutated_paths_since_last_test),

@@ -1975,6 +1975,9 @@ class StudioKernel:
                 if b.get("tier") == "T0" and b.get("auto_generated"):
                     kept_active.append(b)
                     continue
+                if b.get("kind") == "crate":
+                    kept_active.append(b)
+                    continue
                 rel_file = b.get("file") or b.get("source_file")
                 ent = self.graph.get_entity(b["id"]) or {
                     "id": b["id"],
@@ -2783,6 +2786,12 @@ class StudioKernel:
         for b in bricks:
             if b.get("tier") == "T0" and (b.get("auto_generated") or b.get("id") == "t0_repo_anchor"):
                 continue
+            if b.get("kind") == "crate":
+                members = list(b.get("members") or [])
+                if not members or not all(self.is_path_visible_in_view(m, eff_view) for m in members):
+                    continue
+                visible_non_auto.append(copy.deepcopy(dict(b)))
+                continue
             rel_file = b.get("file") or b.get("source_file")
             ent = self.graph.get_entity(str(b["id"])) or {
                 "id": str(b["id"]),
@@ -3535,6 +3544,45 @@ class StudioKernel:
         preserve_slot: Optional[bool] = None,
     ) -> Optional[dict[str, Any]]:
         with self._lock:
+            # Rust &mut exclusive split-out: if `rel_posix` is currently packed inside an immutable
+            # `&T` crate brick, split it out cleanly so VRAM never holds stale duplicate copies!
+            crates_to_drop: list[str] = []
+            for cb in self.active_bricks:
+                if cb.get("kind") != "crate":
+                    continue
+                members = list(cb.get("members") or [])
+                if rel_posix not in members:
+                    continue
+                new_members = [m for m in members if m != rel_posix]
+                m_contents = dict(cb.get("member_contents") or {})
+                m_contents.pop(rel_posix, None)
+                m_hashes = dict(cb.get("member_hashes") or {})
+                m_hashes.pop(rel_posix, None)
+                if not new_members:
+                    crates_to_drop.append(cb["id"])
+                else:
+                    rebuilt_body = "\n\n".join(
+                        f"### FILE: {m}\n{m_contents.get(m, '')}" for m in new_members
+                    ).rstrip() + "\n"
+                    cb["members"] = new_members
+                    cb["member_contents"] = m_contents
+                    cb["member_hashes"] = m_hashes
+                    cb["content"] = rebuilt_body
+                    cb["content_hash"] = _content_hash(rebuilt_body)
+                    cb["tokens"] = max(64, estimate_tokens(rebuilt_body))
+                    cb["rev"] = int(cb.get("rev", 1)) + 1
+                    dir_lbl = str(cb.get("crate_dir") or "pkg")
+                    cb["title"] = f"crate:{dir_lbl} ({len(new_members)} files)"
+                    self._pending_patch_ids.add(cb["id"])
+                    self._active_helios_ids.pop(cb["id"], None)
+                    self._active_brick_keys.pop(cb["id"], None)
+            if crates_to_drop:
+                drop_set = set(crates_to_drop)
+                self.active_bricks = [b for b in self.active_bricks if b["id"] not in drop_set]
+                for did in crates_to_drop:
+                    self._active_helios_ids.pop(did, None)
+                    self._active_brick_keys.pop(did, None)
+
             existing = next((b for b in self.active_bricks if b.get("file") == rel_posix), None)
             if existing:
                 old_id = existing["id"]
