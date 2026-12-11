@@ -472,9 +472,16 @@ def synthesize_turn_spans(
             cur_t = th_end
             prev_span = th_id
 
-    # Final OUTPUT phase + W0 commit pin
-    out_start = cur_t
-    out_end = max(out_start + 35.0, cursor + wall_ms)
+    # Final OUTPUT phase + W0 commit pin (use exact measured reply_start_ms / reply_end_ms when available!)
+    last_rt = rt_by_round.get(max(rt_by_round.keys())) if rt_by_round else None
+    if last_rt and last_rt.get("reply_start_ms") is not None and last_rt.get("reply_end_ms") is not None:
+        out_start = max(cur_t, cursor + float(last_rt["reply_start_ms"]))
+        out_end = max(out_start + 15.0, cursor + float(last_rt["reply_end_ms"]))
+        reply_measured = True
+    else:
+        out_start = cur_t
+        out_end = max(out_start + 35.0, cursor + wall_ms)
+        reply_measured = False
     w0_diff = world_inputs.get("w0_diff") or {}
     spans.append({
         "span_id": _sid("output"),
@@ -499,6 +506,7 @@ def synthesize_turn_spans(
             "decode_tps": receipt.get("decode_tps"),
             "ttft_ms": receipt.get("ttft_ms"),
             "wall_s": receipt.get("wall_s"),
+            "measured_timing": reply_measured,
             "w0_changed": bool(w0_diff.get("changed")),
             "preview": (assistant_text or "")[:240],
         },
@@ -1792,12 +1800,32 @@ class StudioTimeMachineDB:
                 if shared_auth
                 else [0.08, 0.11, 0.14, 0.13, 0.12, 0.10, 0.09]
             )
+            sample_think = None
+            if aid in ("main", "agent_auth", "agent_billing"):
+                sample_think = (
+                    "Evaluating legacy verify_session_token(raw_token, now_ts) in core/auth_engine.py.\n"
+                    "ASSERT tenant_scope == 'global' -> potential cross-tenant bypass discovered.\n"
+                    "Checking fallback validation without auth_engine.py v2 lock...\n"
+                    "... wait, let me check. Actually let me re-read core/auth_engine.py v2:\n"
+                    "Mounting auth_engine.py v2 with strict tenant_scope: str -> AuthV2Receipt.\n"
+                    "Running verification against services/ledger_store.py contract.\n"
+                    "✓ Check passed: tenant_scope verified for " + aid + ".\n"
+                    "Updating working memory W0 with verified contract assertions."
+                )
             _add(
                 span_id=f"sp_sim_{aid}_th2", track="think", kind="thinking",
                 label=f"<think> R2 · {1400 + idx * 130}t" + (" · pivoted v2!" if shared_auth else ""),
                 start_ms=t, duration_ms=d_r2, status="ok", tokens=1400 + idx * 130, agent_id=aid,
                 lane_kind="agent", signal_level="hit" if shared_auth else "info", touched_files=ag_files,
-                attributes={"synthetic_preview": True, "round": 2, "p_loop": 0.14, "p_loop_series": p_series_r2, "pivoted_v2": shared_auth, "excised": aid == "agent_auth"},
+                attributes={
+                    "synthetic_preview": True,
+                    "round": 2,
+                    "p_loop": 0.14,
+                    "p_loop_series": p_series_r2,
+                    "pivoted_v2": shared_auth,
+                    "excised": aid == "agent_auth",
+                    **({"thinking": sample_think} if sample_think else {}),
+                },
             )
             t += d_r2 + 50.0
             d_t2 = 1350.0 + (idx % 4) * 380.0
@@ -1862,14 +1890,27 @@ class StudioTimeMachineDB:
             )
 
         sim_counters = {
-            "vram_free_pages": 4820,
-            "vram_total_pages": 6144,
+            "vram_free_pages": 81920,
+            "vram_total_pages": 109312,
+            "vram_source": "synthetic",
             "ram_warm_mib": 1240,
             "aux_tok_pct": 11.4,
             "ring1_epoch": 7,
             "synthetic_preview": True,
         }
-        return build_timeline_payload(str(thread_id), spans, counters=sim_counters, source="synthetic_preview")
+        payload = build_timeline_payload(str(thread_id), spans, counters=sim_counters, source="synthetic_preview")
+        payload["lens_patch"] = {
+            "has_patch": True,
+            "synthetic": True,
+            "promote": [
+                {"file": "services/ledger_store.py", "hits": 3, "reason": "blind-spot scout hit (tenant_scope invariant)"},
+                {"file": "services/webhook_router.py", "hits": 2, "reason": "blind-spot scout hit (retry contract)"},
+            ],
+            "demote": [
+                {"id": "sim_docs_unused", "file": "docs/legacy_v1_notes.md", "tier": "T2", "tokens": 1840, "reason": "unreferenced across 10 active agents"},
+            ],
+        }
+        return payload
 
     seed_swarm_load_preview = build_swarm_load_preview
 
