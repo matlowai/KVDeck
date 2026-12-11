@@ -4754,6 +4754,52 @@ class StudioKernel:
                 self.active_bricks = copy.deepcopy(override_bricks)
                 self.bus_revision += 1
 
+        # KVDeck-OS v3.6 Pre-Filter Fast-Path: when skip_mount=True and bus_revision + active_bricks +
+        # system_prompt + view are unchanged (covering BOTH 0-brick and N-brick frozen-H_bus rounds!),
+        # short-circuit BEFORE `_ensure_t0_anchor_if_needed`, `filter_bricks_for_view`, `extract_brick`,
+        # `refresh_catalog`, and `GET /v1/kv/bricks` (~20-115ms/round -> ~0.05ms!).
+        fast_key_prefix: Optional[tuple[Any, ...]] = None
+        if override_bricks is None and not is_narrowed_view and skip_mount:
+            eff_sp_for_key = (
+                str(system_prompt)
+                if (system_prompt is not None and str(system_prompt).strip())
+                else (self._default_brick_system_prompt or STUDIO_SYS_PROMPT)
+            )
+            with self._lock:
+                pre_sig = tuple(
+                    (
+                        b["id"],
+                        b.get("tier"),
+                        b.get("rev"),
+                        b.get("residency"),
+                        b.get("content_hash") or _content_hash(str(b.get("content") or "")),
+                        self._active_helios_ids.get(b["id"]),
+                        b.get("last_mount_source"),
+                    )
+                    for b in self.active_bricks
+                )
+                pre_rev = self.bus_revision
+                fast_key_prefix = (
+                    id(self.adapter),
+                    model_id,
+                    _content_hash(eff_sp_for_key),
+                    eff_view.principal,
+                    eff_view.horizon_rank,
+                    eff_view.strip_summaries,
+                )
+                pre_fast_key = (pre_rev, *fast_key_prefix, pre_sig)
+                if (
+                    not self._pending_patch_ids
+                    and pre_fast_key == self._last_sync_fast_key
+                    and self._last_sync_fast_res is not None
+                ):
+                    cached = dict(self._last_sync_fast_res)
+                    cached["compose_ms"] = 0.0
+                    cached["extract_total_ms"] = 0.0
+                    cached["wall_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                    cached["fast_path_hit"] = True
+                    return cached
+
         if not is_narrowed_view:
             self._ensure_t0_anchor_if_needed(view=eff_view)
 
@@ -4784,51 +4830,6 @@ class StudioKernel:
 
         if not gpu_bricks and inline_bricks:
             gpu_bricks.append(inline_bricks.pop())
-
-        # KVDeck-OS v3.5 Fast-Path: when skip_mount=True and bus_revision + exact GPU brick
-        # identities/hashes/system_prompt are unchanged, skip redundant HTTP extract_brick,
-        # refresh_catalog, and GET /v1/kv/bricks checks (cuts ~200ms/round -> ~0.05ms!).
-        fast_key_prefix: Optional[tuple[Any, ...]] = None
-        if override_bricks is None and not is_narrowed_view and skip_mount and gpu_bricks:
-            eff_sp_for_key = (
-                str(system_prompt)
-                if (system_prompt is not None and str(system_prompt).strip())
-                else (self._default_brick_system_prompt or STUDIO_SYS_PROMPT)
-            )
-            with self._lock:
-                brick_sig = tuple(
-                    (
-                        b["id"],
-                        b.get("tier"),
-                        b.get("rev"),
-                        b.get("content_hash") or _content_hash(str(b.get("content") or "")),
-                        self._active_helios_ids.get(b["id"]),
-                        b.get("last_mount_source"),
-                    )
-                    for b in gpu_bricks
-                )
-            fast_key_prefix = (
-                snap_rev,
-                id(self.adapter),
-                model_id,
-                _content_hash(eff_sp_for_key),
-                eff_view.principal,
-                eff_view.horizon_rank,
-                eff_view.strip_summaries,
-            )
-            fast_key = (*fast_key_prefix, brick_sig)
-            with self._lock:
-                if (
-                    not self._pending_patch_ids
-                    and fast_key == self._last_sync_fast_key
-                    and self._last_sync_fast_res is not None
-                ):
-                    cached = dict(self._last_sync_fast_res)
-                    cached["compose_ms"] = 0.0
-                    cached["extract_total_ms"] = 0.0
-                    cached["wall_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
-                    cached["fast_path_hit"] = True
-                    return cached
 
         if not gpu_bricks:
             with self._lock:
@@ -4869,7 +4870,24 @@ class StudioKernel:
                 self.refresh_catalog(include_engine_bricks=False)
             except Exception:
                 pass
-            return {**self.last_mount_info, "brick_meta": [], "vram_map": self.adapter.vram_map()}
+            empty_res = {**self.last_mount_info, "brick_meta": [], "vram_map": self.adapter.vram_map()}
+            if fast_key_prefix is not None:
+                with self._lock:
+                    post_sig_empty = tuple(
+                        (
+                            b["id"],
+                            b.get("tier"),
+                            b.get("rev"),
+                            b.get("residency"),
+                            b.get("content_hash") or _content_hash(str(b.get("content") or "")),
+                            self._active_helios_ids.get(b["id"]),
+                            b.get("last_mount_source"),
+                        )
+                        for b in self.active_bricks
+                    )
+                    self._last_sync_fast_key = (self.bus_revision, *fast_key_prefix, post_sig_empty)
+                    self._last_sync_fast_res = dict(empty_res)
+            return empty_res
 
         # Engine Law #10: Slot-0 Primer & Repo-Anchor Subspace Coherence.
         # When Slot 0 is a T0 anchor, every non-T0 brick extracts with `primer_text == Slot 0` verbatim.
@@ -5216,13 +5234,14 @@ class StudioKernel:
                         b["id"],
                         b.get("tier"),
                         b.get("rev"),
+                        b.get("residency"),
                         b.get("content_hash") or _content_hash(str(b.get("content") or "")),
                         self._active_helios_ids.get(b["id"]),
                         b.get("last_mount_source"),
                     )
-                    for b in gpu_bricks
+                    for b in self.active_bricks
                 )
-                self._last_sync_fast_key = (*fast_key_prefix, post_sig)
+                self._last_sync_fast_key = (self.bus_revision, *fast_key_prefix, post_sig)
                 self._last_sync_fast_res = dict(res)
         return res
 

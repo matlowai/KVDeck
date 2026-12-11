@@ -457,6 +457,13 @@ class TestCrateRepackingAndHBusStability(unittest.TestCase):
 
             adapter = _CountingAdapter()
             kernel = StudioKernel(workspace_root=ws, adapter=adapter, state_dir=Path(tmp) / "state")
+            # 0) 0-brick sync_kv(skip_mount=True) fast-path (Snap 1 empty bus -> 0.05ms!)
+            r0a = kernel.sync_kv(skip_mount=True)
+            r0b = kernel.sync_kv(skip_mount=True)
+            self.assertTrue(r0b.get("fast_path_hit"))
+            self.assertEqual(r0b.get("compose_ms"), 0.0)
+            self.assertEqual(r0a.get("brick_meta"), [])
+
             kernel.mount_file("src/a.js", tier="T1")
             kernel.mount_file("src/b.js", tier="T1")
 

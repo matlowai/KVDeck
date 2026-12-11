@@ -40,11 +40,11 @@ from kvlink.studio.coding_tools import (
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
 
-# KVDeck-OS v3.5 Checkpoint-Composed Frozen-H_bus Memory Hierarchy (Law #2 Crates + Zero-Shift Append Tail)
+# KVDeck-OS v3.6 Checkpoint-Composed Frozen-H_bus Memory Hierarchy (48k Tail Window + 0.05ms Sync + Law #2 Crates)
 MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
 TARGET_TAIL_TOKENS: int = 7_500
-TAIL_COMPACT_HIGH_WATER: int = 18_000
+TAIL_COMPACT_HIGH_WATER: int = 48_000
 CRATE_PACK_MIN_SINGLE_FILES: int = 5
 CRATE_MAX_SINGLE_CHARS: int = 10_000
 CRATE_TARGET_CHARS: int = 16_000
@@ -272,7 +272,7 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
     if native_tools:
         lines.extend([
             "Use the declared tool functions directly. Never fabricate file contents or test results.",
-            "Execution discipline: Plan briefly ONCE, then work incrementally — write or edit 1-2 files per turn (never draft 3+ large source files inside a single <think> block), run tests early, and keep <think> concise and focused on code and verification. Before finishing, verify all module imports/exports resolve cleanly (zero SyntaxError or missing-export errors) and check live rendered output when building a web/UI/WebGL app.",
+            "Execution discipline: Keep planning brief (<= 10 lines inside <think>) and immediately emit your first concrete inspection or code edit/write tool call on Round 1 — never spend a giant <think> planning every file upfront. Work incrementally (1-2 files per turn), run tests early, and keep <think> concise. Before finishing, verify all imports/exports resolve cleanly (zero SyntaxError or missing exports), and for WebGL/3D/Canvas apps verify geometry actually renders (guard against inverted frustum/culling math dropping drawCalls/triangles to 0) and that all new modules/plugins are actively registered at runtime.",
         ])
     else:
         lines.extend([
@@ -284,7 +284,7 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
         lines.extend([
             "### KV-OS MEMORY PROTOCOL",
             "- Prior-turn workspace files are pre-loaded in your KV context automatically; call `read_file(path)` whenever you need exact numbered lines before `edit_file` (do NOT use shell `cat`/`sed` to inspect workspace files), and prefer `edit_file` for surgical updates.",
-            "- Optionally use `kv_w0_pin` for a short cross-turn status note; verify both automated tests and live browser/runtime sanity checks before concluding.",
+            "- Verify automated tests plus live runtime/render sanity checks before concluding (avoid wasting Round 1 on planning-only notes).",
         ])
     if not native_tools:
         lines.append("### AVAILABLE TOOLS")
