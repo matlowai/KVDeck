@@ -1,25 +1,67 @@
 WEBVTT
+Kind: captions
+Language: en
 
-1
-00:00:01.900 --> 00:00:09.805
-Want to feel KVLink work live without digging through docs? Open the built-in Studio tutorials right from the top bar.
+NOTE KVDeck Studio — Dual-Mode Watch-Me Yellow Orb & Interactive Tutorials
 
-2
-00:00:10.305 --> 00:00:19.826
-Every walkthrough has two modes. Hit Play to sit back and watch the yellow orb run the interface for you, or pick Interactive to click along yourself.
+vid_01_hook_1
+00:00:01.900 --> 00:00:05.871
+Want to feel KVDeck work live
+without digging through docs?
 
-3
-00:00:20.376 --> 00:00:29.226
-In Watch Me mode, the glowing yellow orb glides straight to each real button, stages live bricks, types the prompt, and runs real GPU inference.
+vid_01_hook_2
+00:00:05.871 --> 00:00:09.774
+Open the built-in Studio
+tutorials right from the top bar.
 
-4
-00:00:29.826 --> 00:00:38.639
-Switch to Interactive mode anytime. Follow the glowing arrows and yellow orb, click the real X to evict a brick, and the coach advances automatically.
+vid_02_two_modes_1
+00:00:10.424 --> 00:00:12.450
+Every walkthrough has two modes.
 
-5
-00:00:39.189 --> 00:00:47.873
-Curious about any knob on screen? Ask the built-in Helper Agent in any browser, and it explains the metric and makes the widget glow.
+vid_02_two_modes_2
+00:00:12.450 --> 00:00:17.009
+Hit Play to sit back and watch the
+yellow orb run the interface for you,
 
-6
-00:00:48.373 --> 00:00:56.523
-Zero files touched on disk, and your prior workspace restores cleanly when you finish. Launch KVLink Studio and hit Play.
+vid_02_two_modes_3
+00:00:17.009 --> 00:00:19.795
+or pick Interactive to click along yourself.
+
+vid_03_orb_live_1
+00:00:20.495 --> 00:00:25.180
+In Watch Me mode, the glowing yellow
+orb glides straight to each real button,
+
+vid_03_orb_live_2
+00:00:25.180 --> 00:00:29.195
+stages live bricks, types the
+prompt, and runs real GPU inference.
+
+vid_04_interactive_1
+00:00:29.945 --> 00:00:34.422
+Switch to Interactive mode anytime.
+Follow the glowing arrows and yellow orb,
+
+vid_04_interactive_2
+00:00:34.422 --> 00:00:38.608
+click the real X to evict a brick,
+and the coach advances automatically.
+
+vid_05_helper_1
+00:00:39.308 --> 00:00:44.415
+Curious about any knob on screen? Ask
+the built-in Helper Agent in any browser,
+
+vid_05_helper_2
+00:00:44.415 --> 00:00:47.842
+and it explains the metric
+and makes the widget glow.
+
+vid_06_outro_1
+00:00:48.492 --> 00:00:54.215
+Zero files touched on disk, and your prior
+workspace restores cleanly when you finish.
+
+vid_06_outro_2
+00:00:54.215 --> 00:00:56.477
+Launch KVDeck Studio and hit Play.

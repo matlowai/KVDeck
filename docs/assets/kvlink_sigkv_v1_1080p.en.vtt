@@ -2,7 +2,7 @@ WEBVTT
 Kind: captions
 Language: en
 
-NOTE KVLink SIGKV — Live Mid-Decode Shared-VRAM KV Hot-Swap v1
+NOTE KVDeck SIGKV — Live Mid-Decode Shared-VRAM KV Hot-Swap v1
 
 s2_01_open
 00:00:00.400 --> 00:00:05.999
@@ -85,40 +85,40 @@ old recurrent state that spirals
 past thirty six thousand tokens.
 
 s2_09_qwen_b_1
-00:01:08.399 --> 00:01:12.779
+00:01:08.399 --> 00:01:13.146
 Rewinding and excising twelve stale
 pages during the seventeen millisecond
 
 s2_09_qwen_b_2
-00:01:12.779 --> 00:01:17.099
+00:01:13.146 --> 00:01:17.829
 swap flips Qwen 4 to two for two strict
 pass in eight point four seconds.
 
 s2_10_rebuttal_a_1
-00:01:17.999 --> 00:01:23.127
+00:01:18.729 --> 00:01:24.420
 Fair question: why not just cancel and
 restart on a shared version two view?
 
 s2_10_rebuttal_a_2
-00:01:23.127 --> 00:01:26.163
+00:01:24.420 --> 00:01:27.789
 We ran that exact control
 on a two part task.
 
 s2_11_rebuttal_b_1
-00:01:26.813 --> 00:01:31.163
+00:01:28.439 --> 00:01:32.969
 After two thousand tokens of independent
 work, a thirty three millisecond silent
 
 s2_11_rebuttal_b_2
-00:01:31.163 --> 00:01:35.513
+00:01:32.969 --> 00:01:37.499
 swap preserves that work, saving seventeen
 percent of tokens and twenty seconds.
 
 s2_12_close_1
-00:01:36.463 --> 00:01:40.400
+00:01:38.449 --> 00:01:42.242
 Shared VRAM patched mid-thought.
 Stale reasoning excised cleanly.
 
 s2_12_close_2
-00:01:40.400 --> 00:01:42.338
+00:01:42.242 --> 00:01:44.109
 Replay the trace or run it live.

@@ -2,7 +2,7 @@ WEBVTT
 Kind: captions
 Language: en
 
-NOTE KVLink — Smug Penguin Video #2: Whole-Codebase Mid-Context Swap (Mini-Tetris <-> Mini-Snake)
+NOTE KVDeck — Smug Penguin Video #2: Whole-Codebase Mid-Context Swap (Mini-Tetris <-> Mini-Snake)
 
 v2_01_hook_1
 00:00:01.400 --> 00:00:03.331
@@ -52,19 +52,19 @@ It catches the tail collision bug in
 Snake with zero Tetris left behind.
 
 v2_06_evict_1
-00:00:43.300 --> 00:00:44.777
+00:00:43.300 --> 00:00:44.859
 Evict Snake to host RAM,
 
 v2_06_evict_2
-00:00:44.777 --> 00:00:49.146
-and Slot Four reads None while front
-and back rules stay word for word.
+00:00:44.859 --> 00:00:49.146
+and Slot Four reads None while
+front and back rules stay verbatim.
 
 v2_07_signoff_1
-00:00:50.596 --> 00:00:53.678
+00:00:50.596 --> 00:00:54.095
 Whole modules, different
 lengths, random-access VRAM.
 
 v2_07_signoff_2
-00:00:53.678 --> 00:00:55.771
-Go swap a codebase in KVLink Studio.
+00:00:54.095 --> 00:00:56.471
+Go swap a codebase in KVDeck Studio.
