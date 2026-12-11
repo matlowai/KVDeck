@@ -71,14 +71,39 @@ function saveCompletedSet(set) {
   } catch {}
 }
 
-function loadVoiceEnabled() {
+function parseBoolFlag(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim().toLowerCase();
+  if (["0", "false", "no", "off", "mute", "muted"].includes(s)) return false;
+  if (["1", "true", "yes", "on", "unmute", "unmuted"].includes(s)) return true;
+  return null;
+}
+
+function loadInitialVoicePreference() {
+  try {
+    const qs = new URLSearchParams(window.location.search || "");
+    for (const key of ["tutorial_audio", "audio", "mute_tutorial_audio"]) {
+      if (!qs.has(key)) continue;
+      const parsed = parseBoolFlag(qs.get(key));
+      if (parsed !== null) {
+        return { enabled: key === "mute_tutorial_audio" ? !parsed : parsed, source: "url" };
+      }
+    }
+  } catch {}
+  if (typeof window !== "undefined" && window.__STUDIO_TUTORIAL_AUDIO_EXPLICIT__ === true) {
+    return { enabled: window.__STUDIO_TUTORIAL_AUDIO_DEFAULT__ !== false, source: "cli" };
+  }
   try {
     const raw = localStorage.getItem(VOICE_PREF_STORAGE_KEY);
-    if (raw === null) return true;
-    return raw !== "false";
-  } catch {
-    return true;
-  }
+    if (raw !== null) {
+      return { enabled: raw !== "false", source: "saved" };
+    }
+  } catch {}
+  const serverDefault =
+    typeof window !== "undefined" && typeof window.__STUDIO_TUTORIAL_AUDIO_DEFAULT__ === "boolean"
+      ? window.__STUDIO_TUTORIAL_AUDIO_DEFAULT__
+      : true;
+  return { enabled: serverDefault, source: "default" };
 }
 
 function saveVoiceEnabled(val) {
@@ -188,7 +213,7 @@ function createTutorialCatalog(deps) {
           title: "Mount the 3-Layer Stack (Slot #4 = Mini-Tetris)",
           actionHint: 'Click "🐧 Mount Mini-Tetris Stack" below to load the demo bricks.',
           primaryTarget: "#btn-tut-do-step",
-          targets: ["#btn-tut-do-step", "studio.context_ribbon", "studio.rail.lenses"],
+          targets: ["#btn-tut-do-step"],
           body: "First, click Mount Mini-Tetris Stack to load three separate bricks behind T0: our review rules, Mini-Tetris in Slot #4, and the test harness — with zero files written to disk.",
           why: "Because each block compiles separately behind T0, changing or removing Slot #4 never collapses Front or Back.",
           actionLabel: "🐧 Mount Mini-Tetris Stack",
@@ -206,7 +231,8 @@ function createTutorialCatalog(deps) {
           title: "Run Live Inference #1 — Catch the Mini-Tetris Bug",
           actionHint: 'Click the glowing "Send ↵" button (or press Enter in Chat) to ask the GPU live.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.perf_meter", "studio.loop_oscilloscope"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.perf_meter", "studio.loop_oscilloscope"],
           livePrompt: TETRIS_PROMPT,
           body: "The question is ready in the chat box. Click Send to run live inference and watch the model catch the counter-clockwise rotation bug in Mini-Tetris.",
           why: "Notice it also echoes RUBRIC_FRONT_V9 and HARNESS_BACK_V7 from the untouched Front & Back bricks.",
@@ -226,7 +252,7 @@ function createTutorialCatalog(deps) {
           title: "Click Slot #4 in KV Bus to Hot-Swap → Longer Mini-Snake",
           actionHint: 'Click the glowing "Slot #4 · Mini-Tetris" card in the KV Bus rail to hot-swap it.',
           primaryTarget: '[data-brick-id="tut:slot4_game"]',
-          targets: ['[data-brick-id="tut:slot4_game"]', "studio.context_ribbon"],
+          targets: ['[data-brick-id="tut:slot4_game"]'],
           body: "Now click the glowing Slot #4 card in the KV Bus rail to hot-swap Mini-Tetris out for a completely different, longer Mini-Snake engine.",
           why: "Only Slot #4 re-indexes while Back shifts cleanly in place — leaving zero Mini-Tetris cross-attention bleed.",
           onEnter: async () => {
@@ -251,7 +277,8 @@ function createTutorialCatalog(deps) {
           title: "Run Live Inference #2 — Same Question, Zero Tetris Left!",
           actionHint: 'Click the glowing "Send ↵" button to ask the exact same question again.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.perf_meter", "studio.context_ribbon"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.perf_meter", "studio.context_ribbon"],
           livePrompt: TETRIS_PROMPT,
           body: "Click Send to ask the exact same question. Only Slot #4 re-indexed, and the model diagnoses SnakeEngine.step() with zero leftover Tetris details.",
           why: "Front & Back stayed cached at 0 ms re-prefill — check the live Telemetry pill.",
@@ -271,7 +298,7 @@ function createTutorialCatalog(deps) {
           title: "Click ✕ on Slot #4 to Evict Mini-Snake to T4 Vault",
           actionHint: 'Click the small glowing "✕" button on Slot #4 · Mini-Snake in the KV Bus rail.',
           primaryTarget: '[data-evict="tut:slot4_game"]',
-          targets: ['[data-evict="tut:slot4_game"]', "studio.context_ribbon"],
+          targets: ['[data-evict="tut:slot4_game"]'],
           body: "Now click the small X button right on Slot #4 in the KV Bus rail to evict Mini-Snake down to host RAM in T4 Vault (0 GPU tokens).",
           why: "That's non-destructive compaction: park finished code verbatim in RAM and recall it later with 0 prefill.",
           onEnter: async () => {
@@ -290,7 +317,8 @@ function createTutorialCatalog(deps) {
           title: "Run Live Inference #3 — Confirm NOT MOUNTED",
           actionHint: 'Click the glowing "Send ↵" button to verify Slot #4 is cleanly gone.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.context_ribbon"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.context_ribbon"],
           livePrompt: TETRIS_EVICT_PROMPT,
           body: "Click Send one more time. Slot #4 now reports NOT MOUNTED, while your Front rules and Back harness stayed word-for-word in memory.",
           why: "When finished, you can replay in Interactive Mode or hop straight back to your original workspace.",
@@ -316,7 +344,7 @@ function createTutorialCatalog(deps) {
           title: "Mount the 3 Store Policy Docs (SPRING20)",
           actionHint: 'Click "🐧 Mount Policy Stack" below to load the three policy bricks.',
           primaryTarget: "#btn-tut-do-step",
-          targets: ["#btn-tut-do-step", "studio.context_ribbon", "studio.rail.lenses"],
+          targets: ["#btn-tut-do-step"],
           body: "Let's load three plain-English policy docs behind T0: $50 free shipping, SPRING20 promo in Slot #4, and wholesale tiers.",
           why: "Each policy document sits as its own independent KV brick on the GPU bus.",
           actionLabel: "🐧 Mount Policy Stack",
@@ -334,7 +362,8 @@ function createTutorialCatalog(deps) {
           title: "Baseline Live Query (SPRING20 = 20% Off)",
           actionHint: 'Click the glowing "Send ↵" button to check the baseline store policies.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.perf_meter"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.perf_meter"],
           livePrompt: POLICY_PROMPT,
           body: "Click Send to check the baseline answer. You should see $50 free shipping, SPRING20 for 20% off, and wholesale tiers.",
           why: "Baseline established — watch what happens next when we patch only Slot #4.",
@@ -354,7 +383,7 @@ function createTutorialCatalog(deps) {
           title: "Click Slot #4 to Hot-Patch SPRING20 → FLASH50",
           actionHint: 'Click the glowing "Slot #4 · SPRING20" card in the KV Bus rail to patch it.',
           primaryTarget: '[data-brick-id="tut:pol_promo"]',
-          targets: ['[data-brick-id="tut:pol_promo"]', "studio.context_ribbon"],
+          targets: ['[data-brick-id="tut:pol_promo"]'],
           body: "Now click the glowing SPRING20 card in the KV Bus rail to hot-patch Slot #4 to FLASH50 for 50% off.",
           why: "Shipping and Wholesale stay untouched at 0 ms re-prefill.",
           onEnter: async () => {
@@ -378,7 +407,8 @@ function createTutorialCatalog(deps) {
           title: "Re-Query Live — FLASH50 Active, Zero SPRING20",
           actionHint: 'Click the glowing "Send ↵" button with the exact same question.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.perf_meter"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.perf_meter"],
           livePrompt: POLICY_PROMPT,
           body: "Click Send with the exact same question. FLASH50 appears right away, SPRING20 is gone, and Shipping and Wholesale never recomputed.",
           why: "Zero stale promo values leak into the answer.",
@@ -398,7 +428,7 @@ function createTutorialCatalog(deps) {
           title: "Click ✕ on Slot #4 to Evict Promo to T4 Vault",
           actionHint: 'Click the glowing "✕" button on Slot #4 · FLASH50 in the KV Bus rail.',
           primaryTarget: '[data-evict="tut:pol_promo"]',
-          targets: ['[data-evict="tut:pol_promo"]', "studio.context_ribbon"],
+          targets: ['[data-evict="tut:pol_promo"]'],
           body: "Click the X button on Slot #4 in the KV Bus rail to move the promo card down to T4 Vault, using zero GPU tokens.",
           why: "Evicted bricks sit ready in T4 Vault for instant zero-prefill recall.",
           onEnter: async () => {
@@ -417,7 +447,8 @@ function createTutorialCatalog(deps) {
           title: "Verify Promo Is NOT MOUNTED Live",
           actionHint: 'Click the glowing "Send ↵" button to confirm promo removal.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.context_ribbon"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.context_ribbon"],
           livePrompt: POLICY_PROMPT,
           body: "Click Send to verify. The promo reads NOT MOUNTED, while your Shipping and Wholesale policies stay intact verbatim.",
           why: "Done — pick Return to Prior State in the Recovery Hub to jump right back to your repo.",
@@ -443,7 +474,7 @@ function createTutorialCatalog(deps) {
           title: "Mount SymPy Issue #1 onto the Active Bus",
           actionHint: 'Click "🐧 Mount Issue #1" below to load sympy/polys.',
           primaryTarget: "#btn-tut-do-step",
-          targets: ["#btn-tut-do-step", "studio.context_ribbon", "studio.rail.lenses"],
+          targets: ["#btn-tut-do-step"],
           body: "Let's mount SymPy Issue #1 onto the active bus so we can see how virtual-memory paging prevents context bloat across tasks.",
           why: "Watch the active token count in the glowing Slot Ribbon before we page Issue #1 out.",
           actionLabel: "🐧 Mount Issue #1",
@@ -461,7 +492,8 @@ function createTutorialCatalog(deps) {
           title: "Diagnose Issue #1 Live",
           actionHint: 'Click the glowing "Send ↵" button to diagnose Issue #1.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.context_ribbon"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.context_ribbon"],
           livePrompt: ISSUE1_PROMPT,
           body: "Click Send to diagnose Issue #1 live while watching your active token count in the slot ribbon above.",
           why: "In append-only chats, these completed files stay piled in VRAM forever.",
@@ -480,7 +512,7 @@ function createTutorialCatalog(deps) {
           title: "Offload Issue #1 to T4 Vault, Pin W0 & Mount Issue #2",
           actionHint: 'Click "📦 Offload & Mount Issue #2" below to page Issue #1 out cleanly.',
           primaryTarget: "#btn-tut-do-step",
-          targets: ["#btn-tut-do-step", "studio.rail.lenses", "studio.context_ribbon"],
+          targets: ["#btn-tut-do-step"],
           body: "Now click Offload and Mount Issue #2. Issue #1 parks verbatim in T4 Vault (0 GPU tok), the verified fix pins to W0 Working Memory, and Issue #2 mounts cleanly.",
           why: "This pattern cuts active attention up to 81% without lossy /compact summaries.",
           actionLabel: "📦 Offload & Mount Issue #2",
@@ -499,7 +531,7 @@ function createTutorialCatalog(deps) {
           title: "Click the Real Swarm Tab (8-Agent Blast Radius)",
           actionHint: 'Click the glowing "🐝 Swarm" tab in the right workbench tab bar.',
           primaryTarget: '#skin-tabbar [data-wb-tab="swarm"]',
-          targets: ['#skin-tabbar [data-wb-tab="swarm"]', "studio.rail.threads"],
+          targets: ['#skin-tabbar [data-wb-tab="swarm"]'],
           body: "Click the glowing Swarm tab on the right to inspect the 8-agent blast radius (26× less recompute) and shared-VRAM thread forking.",
           why: "Editing 1 shared file recomputes 426k tokens under prefix caching vs 16.4k tokens with KVLink.",
           onEnter: async () => {
@@ -514,7 +546,7 @@ function createTutorialCatalog(deps) {
           title: "Click the Real Arena / Flight Recorder Tab",
           actionHint: 'Click the glowing "🎬 Arena" tab in the right workbench tab bar.',
           primaryTarget: '#skin-tabbar [data-wb-tab="arena"]',
-          targets: ['#skin-tabbar [data-wb-tab="arena"]', "studio.perf_meter"],
+          targets: ['#skin-tabbar [data-wb-tab="arena"]'],
           body: "Finally, click the glowing Arena tab to scrub the full flight recorder timeline and NVMe cold-load waterfall.",
           why: "Cold compiled bricks reload straight off NVMe as fast as your SSD can read.",
         },
@@ -539,7 +571,7 @@ function createTutorialCatalog(deps) {
           title: "Stage core_auth.py v1 → v2 (A3_new_notice_sig)",
           actionHint: 'Click "🔀 Stage v2 Hot-Swap" below to apply the declarative v2 notice.',
           primaryTarget: "#btn-tut-do-step",
-          targets: ["#btn-tut-do-step", "studio.sigkv_pill", "studio.context_ribbon"],
+          targets: ["#btn-tut-do-step"],
           body: "Click Stage Version 2 Hot-Swap to replace core_auth.py mid-session using our declarative signature notice instead of noisy tag injection.",
           why: "Under the Locked 3-Regime Router, deep reads get the exact AST signature with zero GDN ghosting.",
           actionLabel: "🔀 Stage v2 Hot-Swap",
@@ -558,7 +590,8 @@ function createTutorialCatalog(deps) {
           title: "Ask Live — Verify Immediate v2 Signature Adoption",
           actionHint: 'Click the glowing "Send ↵" button to test the hot-swapped v2 signature live.',
           primaryTarget: "studio.chat.send",
-          targets: ["studio.chat.send", "studio.sigkv_pill"],
+          targets: ["studio.chat.send"],
+          streamTargets: ["studio.sigkv_pill"],
           livePrompt: SIGKV_PROMPT,
           body: "Click Send to ask the billing caller to update its call site. Watch the model adopt the version 2 signature right away.",
           why: "No stale v1 arguments — verified directly from live VRAM + W0 notice.",
@@ -578,7 +611,7 @@ function createTutorialCatalog(deps) {
           title: "Click the Live p_loop Oscilloscope Pill",
           actionHint: 'Click the glowing "p_loop" pill near the chat composer to inspect live telemetry.',
           primaryTarget: "studio.loop_oscilloscope",
-          targets: ["studio.loop_oscilloscope", "studio.context_mode", "studio.dpo_slider"],
+          targets: ["studio.loop_oscilloscope"],
           body: "Now click the glowing p_loop oscilloscope pill to inspect real-time overthinking detection, alongside the [KV-OS | Legacy] toggle and DPO slider.",
           why: "The 5.25 KiB loop sensor hot-swaps per language in <50 µs and DPO adjusts with 0 brick invalidation.",
           postCompleteHoldMs: 1400,
@@ -591,7 +624,7 @@ function createTutorialCatalog(deps) {
           title: "Click the Real ⚔ Coding A/B Tab",
           actionHint: 'Click the glowing "⚔ Coding A/B" tab in the right workbench tab bar.',
           primaryTarget: '#skin-tabbar [data-wb-tab="coding_ab"]',
-          targets: ['#skin-tabbar [data-wb-tab="coding_ab"]', "studio.context_mode"],
+          targets: ['#skin-tabbar [data-wb-tab="coding_ab"]'],
           body: "Click the glowing Coding A/B tab on the right to pit KV-OS directly against a standard linear coding agent (or real pi --mode rpc) across two project folders.",
           why: "Dogfood your own repos side-by-side at the same hard 64k output floor.",
           onEnter: async () => {
@@ -631,7 +664,7 @@ function createTutorialCatalog(deps) {
           title: "Inspect Screen-Reader Pass-Through & Push-to-Talk",
           actionHint: 'Click the glowing "SR Pass" button near the chat composer to test it.',
           primaryTarget: "studio.voice.sr_passthrough",
-          targets: ["studio.voice.sr_passthrough", "studio.voice.ptt"],
+          targets: ["studio.voice.sr_passthrough"],
           body: "Click the SR Pass button near the chat box. Screen-Reader Pass-Through stays ON by default so Studio never talks over Orca, NVDA, JAWS, or VoiceOver.",
           why: "Push-to-Talk (Alt+V) keeps your mic OFF by default and writes editable drafts locally.",
         },
@@ -696,14 +729,24 @@ export function initTutorials(deps) {
   let stepAdvanceTimer = null;
   let stepCleanupFns = [];
 
-  let voiceEnabled = loadVoiceEnabled();
+  const initialVoicePref = loadInitialVoicePreference();
+  let voiceEnabled = initialVoicePref.enabled;
+  let voiceLaunchSource = initialVoicePref.source; // "url" | "cli" | "saved" | "default"
   let voiceAudio = null;
   let voiceToken = 0;
+  let voicePlaying = false;
+  let voicePaused = false;
+  let currentVoiceId = null;
+  let voiceSafetyTimer = null;
+  let voiceResolveFn = null;
+  const voiceBlobCache = new Map();
 
   let glowingElements = [];
   let targetCleanupListeners = [];
   let reachedTargets = new Set();
   let pointerWatchActive = false;
+  let lastPointerX = -9999;
+  let lastPointerY = -9999;
   let lastTriggerEl = null;
   let lastGlowSpecs = [];
   let glowClearTimer = null;
@@ -711,6 +754,7 @@ export function initTutorials(deps) {
   let userDraggedThisStep = false;
   let lastDockTargetRect = null;
   let orbVisible = false;
+  let orbEvaded = false;
   let orbTargetSelector = null;
 
   const glowLayer = document.getElementById("tutorial-glow-layer");
@@ -734,6 +778,7 @@ export function initTutorials(deps) {
   const coachKicker = document.getElementById("tut-coach-kicker");
   const modePill = document.getElementById("tut-mode-pill");
   const btnAutoPlay = document.getElementById("btn-tut-autoplay");
+  const btnVoicePlayPause = document.getElementById("btn-tut-voice-playpause");
   const btnVoice = document.getElementById("btn-tut-voice");
   const coachProgressFill = document.getElementById("tut-coach-progress-fill");
   const coachStepTitle = document.getElementById("tut-coach-step-title");
@@ -759,63 +804,207 @@ export function initTutorials(deps) {
   const btnClearGlow = document.getElementById("btn-tut-clear-glow");
 
   // -------------------------------------------------------------------------
-  // MiniMax-H3 CSTR VCTK p302 Voiceover Audio Player (Zero-Crash Graceful)
+  // MiniMax-H3 CSTR VCTK p302 Voiceover Audio Player (Blob-Preloaded + Play/Pause)
   // -------------------------------------------------------------------------
 
   function syncVoiceButtonUi() {
-    if (!btnVoice) return;
-    btnVoice.textContent = voiceEnabled ? "🔊" : "🔇";
-    btnVoice.setAttribute("aria-pressed", String(voiceEnabled));
-    btnVoice.title = voiceEnabled
-      ? "Voice narration ON (MiniMax-H3 p302) — click to mute"
-      : "Voice narration MUTED — click to unmute";
+    if (btnVoice) {
+      btnVoice.textContent = voiceEnabled ? "🔊" : "🔇";
+      btnVoice.setAttribute("aria-pressed", String(voiceEnabled));
+      btnVoice.title = voiceEnabled
+        ? "Voice narration ON (MiniMax-H3 p302 · 48 kHz) — click to mute"
+        : "Voice narration MUTED — click to unmute";
+    }
+    if (btnVoicePlayPause) {
+      if (voicePlaying) {
+        btnVoicePlayPause.textContent = "⏸ Voice";
+        btnVoicePlayPause.setAttribute("aria-pressed", "true");
+        btnVoicePlayPause.title = "Pause current tutorial voice clip";
+      } else if (voicePaused) {
+        btnVoicePlayPause.textContent = "▶ Voice";
+        btnVoicePlayPause.setAttribute("aria-pressed", "false");
+        btnVoicePlayPause.title = "Resume paused tutorial voice clip";
+      } else {
+        btnVoicePlayPause.textContent = "▶ Voice";
+        btnVoicePlayPause.setAttribute("aria-pressed", "false");
+        btnVoicePlayPause.title = voiceEnabled
+          ? "Replay current step voice narration"
+          : "Unmute & play current step voice narration";
+      }
+    }
+    const hubChk = document.getElementById("tut-hub-voice-chk");
+    if (hubChk && hubChk.checked !== voiceEnabled) hubChk.checked = voiceEnabled;
+    const hubState = document.getElementById("tut-hub-voice-state");
+    if (hubState) {
+      hubState.textContent = voiceEnabled
+        ? voiceLaunchSource === "cli" || voiceLaunchSource === "url"
+          ? "ON (launch flag)"
+          : "ON at launch"
+        : voiceLaunchSource === "cli" || voiceLaunchSource === "url"
+          ? "Muted (launch flag)"
+          : "Muted at launch";
+      hubState.classList.toggle("is-on", voiceEnabled);
+    }
   }
   syncVoiceButtonUi();
 
+  async function resolveVoiceBlobUrl(voiceId) {
+    const directUrl = `${VOICE_ASSET_BASE}/${encodeURIComponent(voiceId)}.mp3`;
+    if (voiceBlobCache.has(voiceId)) return voiceBlobCache.get(voiceId);
+    try {
+      const resp = await fetch(directUrl, { cache: "force-cache" });
+      if (!resp.ok) return directUrl;
+      const blob = await resp.blob();
+      if (!blob || blob.size < 256) return directUrl;
+      const objUrl = URL.createObjectURL(blob);
+      voiceBlobCache.set(voiceId, objUrl);
+      return objUrl;
+    } catch {
+      return directUrl;
+    }
+  }
+
+  function settlePendingVoice(info) {
+    if (voiceSafetyTimer) {
+      clearTimeout(voiceSafetyTimer);
+      voiceSafetyTimer = null;
+    }
+    const fn = voiceResolveFn;
+    voiceResolveFn = null;
+    voicePlaying = false;
+    voicePaused = false;
+    if (voiceAudio) {
+      voiceAudio.onended = null;
+      voiceAudio.onerror = null;
+    }
+    syncVoiceButtonUi();
+    if (typeof fn === "function") fn(info);
+  }
+
   function stopVoice() {
     voiceToken += 1;
+    currentVoiceId = null;
     if (voiceAudio) {
       try {
         voiceAudio.pause();
         voiceAudio.currentTime = 0;
-        voiceAudio.src = "";
+        voiceAudio.removeAttribute("src");
+        voiceAudio.load?.();
       } catch {}
     }
+    settlePendingVoice({ played: false, reason: "stopped" });
+  }
+
+  function pauseVoice() {
+    if (!voiceAudio || !voicePlaying) return false;
+    try {
+      voiceAudio.pause();
+    } catch {}
+    voicePlaying = false;
+    voicePaused = true;
+    if (voiceSafetyTimer) {
+      clearTimeout(voiceSafetyTimer);
+      voiceSafetyTimer = null;
+    }
+    syncVoiceButtonUi();
+    announceLive("Paused tutorial voice narration.", "polite");
+    return true;
+  }
+
+  async function resumeOrReplayVoice() {
+    if (voiceAudio && voicePaused && currentVoiceId) {
+      voicePaused = false;
+      voicePlaying = true;
+      syncVoiceButtonUi();
+      const myTok = voiceToken;
+      if (voiceSafetyTimer) clearTimeout(voiceSafetyTimer);
+      voiceSafetyTimer = setTimeout(() => {
+        if (myTok === voiceToken) settlePendingVoice({ played: false, reason: "timeout" });
+      }, 22000);
+      try {
+        await voiceAudio.play();
+        announceLive("Resumed tutorial voice narration.", "polite");
+        return true;
+      } catch {
+        settlePendingVoice({ played: false, reason: "resume_failed" });
+        return false;
+      }
+    }
+    const step = activeTutorial?.steps?.[activeStepIdx];
+    const targetVoiceId = currentVoiceId || step?.voiceId;
+    if (!targetVoiceId) return false;
+    if (!voiceEnabled) {
+      setVoiceEnabled(true, { autoPlayCurrent: false });
+    }
+    playVoiceClip(targetVoiceId).catch(() => {});
+    announceLive("Playing tutorial voice narration.", "polite");
+    return true;
+  }
+
+  function toggleVoicePlayPause() {
+    if (voicePlaying) {
+      pauseVoice();
+      return "paused";
+    }
+    resumeOrReplayVoice().catch(() => {});
+    return "playing";
+  }
+
+  function setVoiceEnabled(val, { autoPlayCurrent = true } = {}) {
+    voiceEnabled = Boolean(val);
+    voiceLaunchSource = "saved";
+    saveVoiceEnabled(voiceEnabled);
+    syncVoiceButtonUi();
+    if (!voiceEnabled) {
+      stopVoice();
+    } else if (autoPlayCurrent && activeTutorial) {
+      const step = activeTutorial.steps[activeStepIdx];
+      if (step?.voiceId) playVoiceClip(step.voiceId).catch(() => {});
+    }
+    return voiceEnabled;
   }
 
   function playVoiceClip(voiceId) {
     stopVoice();
     if (!voiceEnabled || !voiceId) return Promise.resolve({ played: false, reason: "muted" });
     const myTok = voiceToken;
+    currentVoiceId = voiceId;
     return new Promise((resolve) => {
-      if (!voiceAudio) {
-        voiceAudio = new Audio();
-        voiceAudio.preload = "auto";
-      }
-      let settled = false;
-      const done = (info) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(safetyTimer);
-        voiceAudio.onended = null;
-        voiceAudio.onerror = null;
-        resolve(info);
-      };
-      // Never hang Watch Me mode even if an audio event fails to fire
-      const safetyTimer = setTimeout(() => done({ played: false, reason: "timeout" }), 18000);
-      voiceAudio.onended = () => done({ played: true });
-      voiceAudio.onerror = () => done({ played: false, reason: "missing_or_error" });
-      voiceAudio.src = `${VOICE_ASSET_BASE}/${encodeURIComponent(voiceId)}.mp3`;
-      try {
-        const p = voiceAudio.play();
-        if (p && typeof p.catch === "function") {
-          p.catch(() => done({ played: false, reason: "autoplay_blocked" }));
+      voiceResolveFn = resolve;
+      (async () => {
+        const audioUrl = await resolveVoiceBlobUrl(voiceId);
+        if (myTok !== voiceToken) {
+          settlePendingVoice({ played: false, reason: "cancelled" });
+          return;
         }
-      } catch {
-        done({ played: false, reason: "play_throw" });
-      }
-      // If cancelled immediately
-      if (myTok !== voiceToken) done({ played: false, reason: "cancelled" });
+        if (!voiceAudio) {
+          voiceAudio = new Audio();
+          voiceAudio.preload = "auto";
+        }
+        voiceSafetyTimer = setTimeout(() => {
+          if (myTok === voiceToken) settlePendingVoice({ played: false, reason: "timeout" });
+        }, 22000);
+        voiceAudio.onended = () => {
+          if (myTok === voiceToken) settlePendingVoice({ played: true });
+        };
+        voiceAudio.onerror = () => {
+          if (myTok === voiceToken) settlePendingVoice({ played: false, reason: "missing_or_error" });
+        };
+        voiceAudio.src = audioUrl;
+        voicePlaying = true;
+        voicePaused = false;
+        syncVoiceButtonUi();
+        try {
+          const p = voiceAudio.play();
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              if (myTok === voiceToken) settlePendingVoice({ played: false, reason: "autoplay_blocked" });
+            });
+          }
+        } catch {
+          if (myTok === voiceToken) settlePendingVoice({ played: false, reason: "play_throw" });
+        }
+      })();
     });
   }
 
@@ -830,12 +1019,13 @@ export function initTutorials(deps) {
       }
     }
     if (btnAutoPlay) {
-      btnAutoPlay.textContent = autoPlayRunning ? "⏸ Pause" : "▶ Play";
+      btnAutoPlay.textContent = autoPlayRunning ? "⏸ Auto" : "▶ Auto";
       btnAutoPlay.setAttribute("aria-pressed", String(autoPlayRunning));
       btnAutoPlay.title = autoPlayRunning
         ? "Pause Watch Me auto-play and switch to Interactive mode"
         : "Start Watch Me auto-play — let the glowing yellow orb pilot Studio for you";
     }
+    syncVoiceButtonUi();
   }
 
   // -------------------------------------------------------------------------
@@ -880,12 +1070,69 @@ export function initTutorials(deps) {
     setTimeout(() => ring.remove(), 660);
   }
 
+  const ORB_EVADE_DIST = 84;
+  const ORB_TARGET_PAD = 42;
+  const ORB_RETURN_DIST = 148;
+
+  function setOrbEvaded(evade) {
+    const next = Boolean(evade) && !autoPlayRunning;
+    orbEvaded = next;
+    if (yellowOrb) {
+      yellowOrb.classList.toggle("tut-orb-evade", next);
+      yellowOrb.setAttribute("data-evaded", String(next));
+    }
+  }
+
+  function updateOrbProximity(px, py) {
+    if (!orbVisible || !yellowOrb || yellowOrb.classList.contains("hidden")) return;
+    if (autoPlayRunning) {
+      if (orbEvaded) setOrbEvaded(false);
+      return;
+    }
+    if (!Number.isFinite(px) || !Number.isFinite(py) || px < -1000 || py < -1000) return;
+
+    const orbX = parseFloat(yellowOrb.style.left);
+    const orbY = parseFloat(yellowOrb.style.top);
+    const distToOrb =
+      Number.isFinite(orbX) && Number.isFinite(orbY) ? Math.hypot(px - orbX, py - orbY) : Infinity;
+
+    const targetEl = orbTargetSelector ? resolveTargetEl(orbTargetSelector) : null;
+    const tr = targetEl ? visibleRect(targetEl) : null;
+    const inNearTarget = Boolean(
+      tr &&
+        px >= tr.left - ORB_TARGET_PAD &&
+        px <= tr.right + ORB_TARGET_PAD &&
+        py >= tr.top - ORB_TARGET_PAD &&
+        py <= tr.bottom + ORB_TARGET_PAD
+    );
+
+    if (distToOrb <= ORB_EVADE_DIST || inNearTarget) {
+      if (!orbEvaded) setOrbEvaded(true);
+      return;
+    }
+
+    if (orbEvaded && !stepDone) {
+      const farPad = ORB_TARGET_PAD + 36;
+      const outsideFarTarget =
+        !tr ||
+        px < tr.left - farPad ||
+        px > tr.right + farPad ||
+        py < tr.top - farPad ||
+        py > tr.bottom + farPad;
+      if (distToOrb >= ORB_RETURN_DIST && outsideFarTarget) {
+        setOrbEvaded(false);
+      }
+    }
+  }
+
   function hideOrb() {
     orbVisible = false;
+    orbEvaded = false;
     orbTargetSelector = null;
     if (yellowOrb) {
       yellowOrb.classList.add("hidden");
-      yellowOrb.classList.remove("tut-orb-clicking");
+      yellowOrb.classList.remove("tut-orb-clicking", "tut-orb-evade");
+      yellowOrb.setAttribute("data-evaded", "false");
     }
   }
 
@@ -895,6 +1142,8 @@ export function initTutorials(deps) {
     if (!pt) return null;
     const wasHidden = yellowOrb.classList.contains("hidden");
     const useInstant = instant || prefersReducedMotion();
+
+    if (autoPlayRunning) setOrbEvaded(false);
 
     if (wasHidden) {
       // Spawn cleanly near the Coach Dock center before gliding smoothly to the first target!
@@ -914,14 +1163,21 @@ export function initTutorials(deps) {
     orbVisible = true;
     yellowOrb.style.left = `${pt.x}px`;
     yellowOrb.style.top = `${pt.y}px`;
+    if (!autoPlayRunning) {
+      updateOrbProximity(lastPointerX, lastPointerY);
+    }
     if (useInstant) {
       void yellowOrb.offsetWidth;
       yellowOrb.classList.remove("tut-orb-instant");
     } else {
       await sleepMs(740);
     }
+    if (!autoPlayRunning) {
+      updateOrbProximity(lastPointerX, lastPointerY);
+    }
 
     if (clickPulse) {
+      setOrbEvaded(false);
       yellowOrb.classList.add("tut-orb-clicking");
       el.classList.add("tut-orb-pressing");
       spawnOrbRipple(pt.x, pt.y);
@@ -943,6 +1199,9 @@ export function initTutorials(deps) {
     yellowOrb.style.top = `${pt.y}px`;
     void yellowOrb.offsetWidth;
     yellowOrb.classList.remove("tut-orb-instant");
+    if (!autoPlayRunning) {
+      updateOrbProximity(lastPointerX, lastPointerY);
+    }
   }
 
   async function typeTextVisibly(inputEl, text, myRunId) {
@@ -1022,9 +1281,12 @@ export function initTutorials(deps) {
   }
 
   function onGlobalPointerMove(ev) {
-    if (!lastGlowSpecs.length) return;
     const px = ev.clientX;
     const py = ev.clientY;
+    lastPointerX = px;
+    lastPointerY = py;
+    updateOrbProximity(px, py);
+    if (!lastGlowSpecs.length) return;
     for (const spec of lastGlowSpecs) {
       if (reachedTargets.has(spec.id)) continue;
       const r = visibleRect(spec.el);
@@ -1049,6 +1311,19 @@ export function initTutorials(deps) {
       pointerWatchActive = false;
     }
   }
+
+  // Always keep lastPointerX/Y fresh (passive) so Step 1 orb proximity is accurate immediately!
+  document.addEventListener(
+    "pointermove",
+    (ev) => {
+      lastPointerX = ev.clientX;
+      lastPointerY = ev.clientY;
+      if (orbVisible && !pointerWatchActive) {
+        updateOrbProximity(lastPointerX, lastPointerY);
+      }
+    },
+    { passive: true }
+  );
 
   function clearSpotlight({ keepOrb = false } = {}) {
     if (glowClearTimer) {
@@ -1795,8 +2070,9 @@ export function initTutorials(deps) {
     const orbEl = resolveTargetEl(step.primaryTarget);
 
     if (step.kind === "stage") {
-      if (orbEl) await moveOrbToElement(orbEl, { clickPulse: true });
+      if (autoPlayRunning && orbEl) await moveOrbToElement(orbEl, { clickPulse: true });
       if (myStepRun !== stepRunId) return;
+      if (coachStatus) coachStatus.textContent = "⚡ Mounting ephemeral demo bricks…";
       const msg = await step.performStage();
       if (myStepRun !== stepRunId) return;
       markStepCompleted(msg, { autoAdvance: !autoPlayRunning, delayMs: 850 });
@@ -1966,6 +2242,10 @@ export function initTutorials(deps) {
     if (step.kind === "chat_send") {
       addWin("kvlink:chat-started", () => {
         if (myStepRun !== stepRunId || stepDone) return;
+        hideOrb();
+        if (Array.isArray(step.streamTargets) && step.streamTargets.length) {
+          glowTargets(step.streamTargets, { note: "Live GPU streaming telemetry", keepOrb: false });
+        }
         if (coachActionPill) {
           coachActionPill.classList.remove("is-done");
           coachActionPill.textContent = "⚡ Streaming live GPU inference (64k floor)…";
@@ -1982,25 +2262,37 @@ export function initTutorials(deps) {
     }
 
     if (step.kind === "brick_swap") {
-      const attachSwapCard = () => {
-        const card = document.querySelector(`[data-brick-id="${step.brickId}"]`);
+      let swapInFlight = false;
+      const onDocSwapClick = async (ev) => {
+        if (myStepRun !== stepRunId || stepDone || swapInFlight) return;
+        const target = ev.target;
+        if (!target || typeof target.closest !== "function") return;
+        const card = target.closest(`[data-brick-id="${step.brickId}"]`);
         if (!card) return;
-        const onSwapClick = async (ev) => {
-          if (ev.target.closest("[data-evict]")) return;
-          if (myStepRun !== stepRunId || stepDone) return;
+        if (target.closest("[data-evict]")) {
           ev.preventDefault();
           ev.stopPropagation();
-          if (coachStatus) coachStatus.textContent = "⚡ Hot-swapping Slot #4 in place…";
+          if (coachStatus) {
+            coachStatus.textContent = "Click the Slot #4 card itself to hot-swap (we'll use ✕ to evict two steps later!).";
+          }
+          return;
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        swapInFlight = true;
+        if (coachStatus) coachStatus.textContent = "⚡ Hot-swapping Slot #4 in place…";
+        try {
           const msg = await step.performSwap();
           if (myStepRun !== stepRunId) return;
           markStepCompleted(msg, { autoAdvance: !autoPlayRunning, delayMs: 950 });
-        };
-        addEl(card, "click", onSwapClick, true);
+        } finally {
+          swapInFlight = false;
+        }
       };
-      attachSwapCard();
+      document.addEventListener("click", onDocSwapClick, true);
+      stepCleanupFns.push(() => document.removeEventListener("click", onDocSwapClick, true));
       addWin("kvlink:bus-rendered", () => {
         if (myStepRun !== stepRunId || stepDone) return;
-        attachSwapCard();
         refreshStepGlowAndOrb(step, { instantOrb: true });
       });
       return;
@@ -2034,14 +2326,18 @@ export function initTutorials(deps) {
     }
 
     if (step.kind === "click_el") {
-      const el = document.querySelector(step.clickSelector);
-      addEl(el, "click", () => {
+      const onDocClickEl = (ev) => {
         if (myStepRun !== stepRunId || stepDone) return;
+        const target = ev.target;
+        if (!target || typeof target.closest !== "function") return;
+        if (!target.closest(step.clickSelector)) return;
         markStepCompleted("Nice! Control activated!", {
           autoAdvance: !autoPlayRunning,
           delayMs: step.postCompleteHoldMs || 1050,
         });
-      });
+      };
+      document.addEventListener("click", onDocClickEl, true);
+      stepCleanupFns.push(() => document.removeEventListener("click", onDocClickEl, true));
       return;
     }
 
@@ -2277,6 +2573,7 @@ export function initTutorials(deps) {
     tutorialMode = "autoplay";
     autoPlayRunning = true;
     autoPlayRunId += 1;
+    setOrbEvaded(false);
     syncModeUi();
     if (stepDone) {
       advanceToNextStep();
@@ -2462,7 +2759,25 @@ export function initTutorials(deps) {
     }
     const priorNote = priorSession
       ? `<div class="tut-safety-banner"><strong>Prior Session Banked (${escHtml(priorSession.capturedAt)}):</strong> ${priorSession.brickCount} mounted brick(s) &amp; <code>${escHtml(priorSession.tabId)}</code> tab saved. Chain tutorials freely and return anytime!</div>`
-      : `<div class="tut-safety-banner"><strong>Two Ways to Learn (0 Files Touched on Disk):</strong> Click <strong>▶ Watch Me</strong> to sit back as the glowing yellow orb &amp; voice pilot Studio for you — or pick <strong>🖱 Interactive</strong> and follow the orb yourself (steps advance automatically as you click!).</div>`;
+      : `<div class="tut-safety-banner"><strong>Two Ways to Learn (0 Files Touched on Disk):</strong> Click <strong>▶ Watch Me</strong> to sit back as the glowing yellow orb &amp; voice pilot Studio for you — or pick <strong>🖱 Interactive</strong> and follow the orb yourself (the yellow dot disappears as soon as your cursor approaches!).</div>`;
+
+    const audioLaunchLabel = voiceEnabled
+      ? voiceLaunchSource === "cli" || voiceLaunchSource === "url"
+        ? "ON (launch flag)"
+        : "ON at launch"
+      : voiceLaunchSource === "cli" || voiceLaunchSource === "url"
+        ? "Muted (launch flag)"
+        : "Muted at launch";
+
+    const audioLaunchBar = `
+      <div class="tut-audio-launch-bar" role="region" aria-label="Tutorial voice narration launch setting">
+        <label class="tut-audio-launch-toggle" for="tut-hub-voice-chk">
+          <input type="checkbox" id="tut-hub-voice-chk" ${voiceEnabled ? "checked" : ""} />
+          <span><strong>🔊 Tutorial Voice Narration</strong> (MiniMax-H3 p302 · 48 kHz · Play/Pause anytime)</span>
+        </label>
+        <span id="tut-hub-voice-state" class="tut-audio-launch-state ${voiceEnabled ? "is-on" : ""}">${escHtml(audioLaunchLabel)}</span>
+      </div>
+    `;
 
     const helperBanner = `
       <div class="tut-track-card" style="border-color: var(--accent);">
@@ -2506,7 +2821,12 @@ export function initTutorials(deps) {
       })
       .join("");
 
-    hubBody.innerHTML = `${priorNote}${helperBanner}<div class="tut-track-grid">${cards}</div>`;
+    hubBody.innerHTML = `${priorNote}${audioLaunchBar}${helperBanner}<div class="tut-track-grid">${cards}</div>`;
+    hubBody.querySelector("#tut-hub-voice-chk")?.addEventListener("change", (ev) => {
+      const checked = Boolean(ev.currentTarget?.checked);
+      setVoiceEnabled(checked, { autoPlayCurrent: false });
+      announceLive(checked ? "Tutorials will launch with voice narration ON." : "Tutorials will launch with voice narration muted.", "polite");
+    });
     hubBody.querySelector("#btn-hub-open-helper")?.addEventListener("click", () => openStandaloneHelper());
     hubBody.querySelectorAll("[data-watch-tutorial]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2715,17 +3035,13 @@ export function initTutorials(deps) {
     }
   });
 
+  btnVoicePlayPause?.addEventListener("click", () => {
+    toggleVoicePlayPause();
+  });
+
   btnVoice?.addEventListener("click", () => {
-    voiceEnabled = !voiceEnabled;
-    saveVoiceEnabled(voiceEnabled);
-    syncVoiceButtonUi();
-    if (!voiceEnabled) {
-      stopVoice();
-    } else if (activeTutorial) {
-      const step = activeTutorial.steps[activeStepIdx];
-      if (step?.voiceId) playVoiceClip(step.voiceId).catch(() => {});
-    }
-    announceLive(voiceEnabled ? "Tutorial voice narration enabled." : "Tutorial voice narration muted.", "polite");
+    const next = setVoiceEnabled(!voiceEnabled, { autoPlayCurrent: true });
+    announceLive(next ? "Tutorial voice narration enabled." : "Tutorial voice narration muted.", "polite");
   });
 
   btnCoachAction?.addEventListener("click", async () => {
@@ -2897,6 +3213,10 @@ export function initTutorials(deps) {
     start: startTutorial,
     play: startAutoPlayFromCurrentStep,
     pause: stopAutoPlay,
+    toggleVoicePlayPause,
+    pauseVoice,
+    resumeOrReplayVoice,
+    setVoiceEnabled,
     openCompletionHub,
     glow: glowTargets,
     clearGlow: clearSpotlight,
@@ -2916,7 +3236,11 @@ export function initTutorials(deps) {
       autoPlaying: autoPlayRunning,
       stepDone,
       voiceEnabled,
+      voicePlaying,
+      voicePaused,
+      voiceLaunchSource,
       orbVisible,
+      orbEvaded,
       orbRect: yellowOrb && !yellowOrb.classList.contains("hidden") ? visibleRect(yellowOrb) : null,
       hasPriorSession: priorSession !== null,
       glowingCount: glowingElements.length,
