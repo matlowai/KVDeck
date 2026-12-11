@@ -431,9 +431,11 @@ def format_declarative_tool_notice(
     new_signature: str | None = None,
     preserved_work_note: str | None = None,
     blind_mode: bool = False,
+    tests_verified: bool = False,
 ) -> str:
     """Law #15: Calm third-person tool-result register + SBAR anchor (zero imperative/STALE/KV words)."""
-    lines = [f"[file_changed {path} rev {rev} · {committer} · tests pass]"]
+    status_suffix = " · tests pass" if tests_verified else ""
+    lines = [f"[file_changed {path} rev {rev} · {committer}{status_suffix}]"]
     if new_signature and not blind_mode:
         lines.append(new_signature)
     tail = f"Earlier quotes of this file in this reasoning are from rev {max(1, rev - 1)}."
@@ -593,6 +595,7 @@ class KVOSv3CoherencyKernel:
             "committer": overlay.agent_id,
             "diffs": diffs,
             "expired_ch3": expired_ch3,
+            "tests_verified": test_gate_fn is not None,
         }
 
     def route_reader_refresh(
@@ -649,8 +652,18 @@ class KVOSv3CoherencyKernel:
             return {"action": "DEFER_REFRACTORY", "rewind_to_tok": None, "notice": ""}
 
         reader.p0_rewinds_this_turn += 1
-        primary_path = touched_mounted[0]
-        changed_syms = list((diffs.get(primary_path, {}).get("symbol_changes") or {}).keys())
+        hit_paths = [
+            s.split("::", 1)[0]
+            for s in read_hit_syms
+            if "::" in s
+        ]
+        primary_path = hit_paths[0] if hit_paths else touched_mounted[0]
+        hit_syms_on_primary = [
+            s.split("::", 1)[1]
+            for s in read_hit_syms
+            if s.startswith(f"{primary_path}::") and not s.endswith("::<file>")
+        ]
+        changed_syms = hit_syms_on_primary or list((diffs.get(primary_path, {}).get("symbol_changes") or {}).keys())
         new_sig = extract_changed_ast_signature(self.sources.get(primary_path, ""), changed_syms)
         notice = format_declarative_tool_notice(
             path=primary_path,
@@ -659,6 +672,7 @@ class KVOSv3CoherencyKernel:
             new_signature=new_sig,
             blind_mode=False if new_sig else True,
             preserved_work_note="Your orthogonal work stands.",
+            tests_verified=bool(commit_receipt.get("tests_verified", False)),
         )
 
         # Lenses 1+3+4 Unlock: Self-Adjusting Savepoint Rewind (rewind to last clean `\n\n` BEFORE first read!)
