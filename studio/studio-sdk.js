@@ -178,6 +178,9 @@ export function createStudioSDK() {
       "memory_diff",
       "sigkv_hotswap",
       "swarm_lane_tick",
+      "kv_offload",
+      "timeline_span_start",
+      "timeline_span_end",
     ];
     for (const evName of watched) {
       evtSource.addEventListener(evName, (ev) => {
@@ -894,6 +897,11 @@ export function createStudioSDK() {
         apiFetch("/api/studio/timeline/simulate_load", {
           method: "POST",
           body: { n_agents: nAgents, n_transient: nTransient, thread_id: threadId },
+        }),
+      importKvfr: ({ path = "", jsonl = "" } = {}) =>
+        apiFetch("/api/studio/timeline/import_kvfr", {
+          method: "POST",
+          body: { path, jsonl },
         }),
     },
 

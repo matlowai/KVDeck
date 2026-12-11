@@ -1723,12 +1723,36 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
             tid = str(body.get("thread_id") or self.kernel.active_thread_id)
-            tl = self.kernel.time_machine.seed_swarm_load_preview(
+            tl = self.kernel.time_machine.build_swarm_load_preview(
                 tid,
                 n_agents=int(body.get("n_agents") or 10),
                 n_transient=int(body.get("n_transient") or 40),
             )
             self.send_json(200, {"ok": True, "synthetic_preview": True, **tl})
+            return
+
+        if path == "/api/studio/timeline/import_kvfr":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            from .time_machine import ingest_kvfr_v1_jsonl
+            raw_jsonl = str(body.get("jsonl") or "").strip()
+            rel_path = str(body.get("path") or "").strip()
+            if not raw_jsonl and rel_path:
+                try:
+                    raw_jsonl, _, _, _ = self.kernel.guardrails.safe_read_text(rel_path, actor="human", max_bytes=2_000_000)
+                except Exception as exc:
+                    self.send_json(400, {"ok": False, "error": f"Failed to read KVFR-v1 file: {exc}"})
+                    return
+            if not raw_jsonl:
+                self.send_json(400, {"ok": False, "error": "Provide 'jsonl' text or workspace-relative 'path'"})
+                return
+            try:
+                tl = ingest_kvfr_v1_jsonl(raw_jsonl, thread_id=rel_path or "kvfr_v1_import")
+            except Exception as exc:
+                self.send_json(400, {"ok": False, "error": f"Invalid KVFR-v1 JSONL: {exc}"})
+                return
+            self.send_json(200, {"ok": True, **tl})
             return
 
         if path == "/api/studio/subagent/run":

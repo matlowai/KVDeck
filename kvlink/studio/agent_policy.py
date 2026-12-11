@@ -777,6 +777,7 @@ class CodingAgentRunner:
 
         round_gen_tokens: list[int] = []
         round_think_tokens: list[int] = []
+        round_timings: list[dict[str, Any]] = []
         ttft_list_ms: list[float] = []
         cutoffs = 0
         min_headroom = self.n_ctx
@@ -791,6 +792,16 @@ class CodingAgentRunner:
         h_top20_series: list[float] = []
         final_text = ""
         rounds_executed = 0
+
+        def _rel_ms() -> float:
+            return round(max(0.0, (time.perf_counter() - t_wall0) * 1000.0), 2)
+
+        def _emit_tl(ev_name: str, payload: Mapping[str, Any]) -> None:
+            try:
+                if hasattr(self.kernel, "emit"):
+                    self.kernel.emit(ev_name, dict(payload))
+            except Exception:
+                pass
 
         for round_idx in range(1, self.max_rounds + 1):
             if self._aborted:
@@ -824,6 +835,24 @@ class CodingAgentRunner:
             if headroom < self.max_tokens:
                 relief = self.policy.relieve()
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
+                try:
+                    if getattr(self.kernel, "time_machine", None) is not None and getattr(self.kernel, "active_thread_id", None):
+                        r_sp = self.kernel.time_machine.record_standalone_span(
+                            thread_id=self.kernel.active_thread_id,
+                            track="kv_bus",
+                            kind="kv_relief",
+                            label=f"KV Relief: {relief.get('action', 'offload')} ({relief.get('path') or relief.get('freed_tokens', '')})",
+                            duration_ms=28.0,
+                            status="warn",
+                            agent_id="main",
+                            lane_kind="agent",
+                            signal_level="warn",
+                            touched_files=[str(relief["path"])] if relief.get("path") else [],
+                            attributes={"round": round_idx, **relief},
+                        )
+                        _emit_tl("timeline_span_end", {"thread_id": self.kernel.active_thread_id, "span": r_sp})
+                except Exception:
+                    pass
                 req = self.policy.compose()
                 headroom = self.n_ctx - req.prompt_tokens
             min_headroom = min(min_headroom, headroom)
@@ -875,6 +904,19 @@ class CodingAgentRunner:
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
+            round_peak_p: Optional[float] = None
+            round_last_h20: Optional[float] = None
+            round_think_start_ms = _rel_ms()
+            live_th_sid = f"live_th_r{round_idx}_{int(time.time() * 1000) % 100000}"
+            _emit_tl("timeline_span_start", {
+                "thread_id": getattr(self.kernel, "active_thread_id", None),
+                "span_id": live_th_sid,
+                "agent_id": "main",
+                "lane_kind": "agent",
+                "track": "think",
+                "label": f"<think> R{round_idx} (streaming…)",
+                "rel_start_ms": round_think_start_ms,
+            })
             for ev in self.kernel.adapter.stream_completion(**stream_kwargs):
                 if self._aborted:
                     yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
@@ -901,6 +943,7 @@ class CodingAgentRunner:
                     p_l = ev.get("p_loop")
                     if isinstance(p_l, (int, float)):
                         peak_p_loop = max(peak_p_loop, float(p_l))
+                        round_peak_p = float(p_l) if round_peak_p is None else max(round_peak_p, float(p_l))
                         p_loop_series.append(round(float(p_l), 4))
                     if ev.get("nudge_close_think") or ev.get("triggered"):
                         loop_triggers += 1
@@ -908,17 +951,21 @@ class CodingAgentRunner:
                 elif etype == "entropy":
                     h_v = ev.get("h_top20") if ev.get("h_top20") is not None else ev.get("h20")
                     if isinstance(h_v, (int, float)):
-                        h_top20_series.append(round(float(h_v), 4))
+                        round_last_h20 = round(float(h_v), 4)
+                        h_top20_series.append(round_last_h20)
                     yield ("entropy", {**ev, "round": round_idx})
                 elif etype == "done":
                     last_stats = dict(ev)
                 elif etype == "error":
+                    _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "error"})
                     yield ("error", {"round": round_idx, "error": str(ev.get("error") or "adapter error")})
                     return
 
             if self._aborted:
+                _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "warn"})
                 break
 
+            round_think_end_ms = _rel_ms()
             total_model_s += time.perf_counter() - t_m0
             reply = "".join(content_parts)
             final_text = reply
@@ -930,8 +977,26 @@ class CodingAgentRunner:
             total_ttft_ms += rt_ttft
             ttft_list_ms.append(round(rt_ttft, 2))
             finish_reason = str(last_stats.get("finish_reason") or "stop")
-            if finish_reason == "length" or last_stats.get("closed_think") is False:
+            round_cut = finish_reason == "length" or last_stats.get("closed_think") is False
+            if round_cut:
                 cutoffs += 1
+            round_timings.append({
+                "round": round_idx,
+                "compose_ms": round(float(req.compose_ms or 0.0), 2),
+                "think_start_ms": round_think_start_ms,
+                "think_end_ms": round_think_end_ms,
+                "think_tokens": think_tok,
+                "content_tokens": gen_tok,
+                "p_loop": round(round_peak_p, 4) if round_peak_p is not None else None,
+                "h_top20": round_last_h20,
+                "cutoff": round_cut,
+            })
+            _emit_tl("timeline_span_end", {
+                "thread_id": getattr(self.kernel, "active_thread_id", None),
+                "span_id": live_th_sid,
+                "status": "error" if round_cut else "ok",
+                "tokens": think_tok,
+            })
 
             self.policy.record_assistant_reply(reply)
             if self.shadow is not None:
@@ -956,22 +1021,38 @@ class CodingAgentRunner:
             for call in calls:
                 if self._aborted:
                     break
+                tc_rel_start = _rel_ms()
+                live_tc_sid = f"live_tc_r{round_idx}_{len(tool_events)}_{int(time.time() * 1000) % 100000}"
+                _emit_tl("timeline_span_start", {
+                    "thread_id": getattr(self.kernel, "active_thread_id", None),
+                    "span_id": live_tc_sid,
+                    "agent_id": "main",
+                    "lane_kind": "agent",
+                    "track": "tools",
+                    "label": f"{call['name']} (running…)",
+                    "rel_start_ms": tc_rel_start,
+                })
                 yield ("tool_call", {"round": round_idx, "tool": call["name"], "arguments": call["arguments"]})
                 self._stream_chunks.clear()
                 tc_t0 = time.perf_counter()
                 out = self.toolbox.execute(call["name"], call["arguments"])
                 tc_ms = round((time.perf_counter() - tc_t0) * 1000.0, 2)
+                tc_rel_end = _rel_ms()
                 for strm, ln in self._stream_chunks[:40]:
                     yield ("tool_stream", {"round": round_idx, "tool": call["name"], "stream": strm, "chunk": ln[:400]})
                 self.policy.record_tool_outcome(call, out)
                 if self.shadow is not None:
                     self.shadow.record_tool_outcome(call, out)
+                rec_span_id = (out.get("span") or {}).get("span_id") if isinstance(out.get("span"), Mapping) else None
                 tool_events.append({
                     "round": round_idx,
                     "tool": call["name"],
                     "arguments": call["arguments"],
                     "ok": bool(out.get("ok")),
                     "duration_ms": float(out.get("duration_ms") or tc_ms),
+                    "rel_start_ms": tc_rel_start,
+                    "rel_end_ms": tc_rel_end,
+                    "recorded_span_id": rec_span_id,
                     "classification": out.get("classification"),
                     "path": out.get("path"),
                     "summary": out.get("summary") or out.get("error") or "",
@@ -979,6 +1060,12 @@ class CodingAgentRunner:
                     "mutated_paths": list(out.get("mutated_paths") or []),
                     "approval_required": bool(out.get("approval_required")),
                     "denied": bool(out.get("denied")),
+                })
+                _emit_tl("timeline_span_end", {
+                    "thread_id": getattr(self.kernel, "active_thread_id", None),
+                    "span_id": live_tc_sid,
+                    "status": "ok" if out.get("ok") else "error",
+                    "duration_ms": float(out.get("duration_ms") or tc_ms),
                 })
                 yield ("tool_result", {
                     "round": round_idx,
@@ -999,6 +1086,7 @@ class CodingAgentRunner:
             "aborted": self._aborted,
             "context_mode": self.mode,
             "rounds": rounds_executed,
+            "round_timings": round_timings,
             "max_rounds_reached": rounds_executed >= self.max_rounds,
             "max_tokens_floor": self.max_tokens,
             "mean_gen": mean_gen,
