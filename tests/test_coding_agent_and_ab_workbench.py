@@ -478,6 +478,13 @@ class TestCodingAgentAndABWorkbench(unittest.TestCase):
                     self.offloaded_ids.append(brick_id)
                     return {"ok": True, "brick_id": brick_id, "residency": "RAM_WARM"}
 
+                def offload_bricks(self, brick_ids: list[str], target: str = "ram", **kwargs: Any) -> dict[str, Any]:
+                    self.offloaded_ids.extend(brick_ids)
+                    return {"ok": True, "brick_ids": list(brick_ids), "target": target}
+
+                def reload_bricks(self, brick_ids: list[str], **kwargs: Any) -> dict[str, Any]:
+                    return {"ok": True, "brick_ids": list(brick_ids)}
+
             adapter = _CountingKVAdapter([{"content": "done"}])
             kernel = StudioKernel(ws, adapter=adapter, state_dir=Path(td) / "st")
             tb = CodingToolbox(kernel, mode="kv_os", auto_approve_writes=True, auto_approve_commands=True)
@@ -527,16 +534,29 @@ class TestCodingAgentAndABWorkbench(unittest.TestCase):
             self.assertGreater(pol2.active_file_brick_count(), MAX_HOT_GPU_BRICKS)
             relief = pol2.relieve(force=False)
             self.assertIn(relief["path"], ("README.md", "server.py", "tests/world.test.js"))
+            # Regression for PR #28 HTTP 409 ghost bug: offload -> write_file -> offload AGAIN must remove from active_bricks!
+            off_path = relief["path"]
+            self.assertFalse(any(b.get("file") == off_path for b in kernel.active_bricks))
+            tb.write_file(path=off_path, content="// re-edited after offload\n" * 60)
+            self.assertTrue(any(b.get("file") == off_path for b in kernel.active_bricks))
+            off_bid = next(b["id"] for b in kernel.active_bricks if b.get("file") == off_path)
+            self.assertNotIn(off_bid, kernel.vault_bricks, "active_bricks and vault_bricks must stay disjoint!")
+            # Even if a stale vault entry existed, apply_ids(offload) MUST still remove from active_bricks!
+            kernel.vault_bricks[off_bid] = {"id": off_bid, "file": off_path, "residency": "RAM_WARM"}
+            kernel.apply_ids(action="offload", ids=[off_bid], target="ram", actor="agent")
+            self.assertFalse(any(b["id"] == off_bid for b in kernel.active_bricks))
 
-            # 7. Cooperative read_file returns numbered lines even when already VRAM_ACTIVE
+            # 7. Cooperative read_file returns numbered lines AND real JS symbol outline (never `<file> (L0-0)`)
             kernel.sync_kv(skip_mount=True)
             pol2.start_request("Inspect src/mod0.js")
             cids = pol2.record_assistant_turn("", [{"name": "read_file", "arguments": {"path": "src/mod0.js"}}])
             rd = tb.read_file(path="src/mod0.js")
+            self.assertNotIn("<file>", rd["outline"])
+            self.assertIn("fn fn0()", rd["outline"])
             pol2.record_tool_outcome({"name": "read_file", "arguments": {"path": "src/mod0.js"}}, rd, tool_call_id=cids[0])
             self.assertIn("export function fn0()", pol2.session_tail[-1]["content"])
 
-            # 8. Full old-tool-output tail folding (run_command + read_file + write_file) while keeping last 4 verbatim
+            # 8. Full old-tool-output tail folding: ZERO synthetic role="assistant" turns (Law #20 Addendum!)
             for step_i in range(7):
                 c_ids = pol2.record_assistant_turn(
                     "",
@@ -553,9 +573,13 @@ class TestCodingAgentAndABWorkbench(unittest.TestCase):
                     tool_call_id=c_ids[0],
                 )
             pol2._compact_older_tail_turns(keep_recent_turns=4)
-            folded_prose = [m["content"] for m in pol2.session_tail if m.get("role") == "assistant" and not m.get("tool_calls")]
-            self.assertGreaterEqual(len(folded_prose), 3)
-            self.assertTrue(any("pass 42 fail 0" in p for p in folded_prose))
+            # ZERO synthetic non-tool-call assistant messages in session_tail (prevents prose imitation early exit!)
+            synth_asst = [m for m in pol2.session_tail if m.get("role") == "assistant" and not m.get("tool_calls")]
+            self.assertEqual(len(synth_asst), 0)
+            self.assertGreaterEqual(len(pol2._folded_step_notes), 3)
+            self.assertTrue(any("pass 42 fail 0" in p for p in pol2._folded_step_notes))
+            req_folded = pol2.compose()
+            self.assertIn("EARLIER COMPLETED STEPS (FOLDED)", req_folded.messages[1]["content"])
             # Law #20 guard: surviving tool_calls must remain 100% verbatim!
             surviving_tc = [m for m in pol2.session_tail if m.get("tool_calls")]
             self.assertEqual(len(surviving_tc), 4)

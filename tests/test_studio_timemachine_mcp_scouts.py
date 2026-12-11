@@ -1007,9 +1007,10 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
                 self.assertIn("export const BIG = 1;", asst_write_msg["tool_calls"][0]["function"]["arguments"])
                 self.assertNotIn("compacted from turn tail", asst_write_msg["tool_calls"][0]["function"]["arguments"])
 
-                # Verify folding when strictly older than keep_recent_turns (no fake placeholder inside any tool_call!)
+                # Verify folding when strictly older than keep_recent_turns (user-side folded notes, zero fake assistant prose!)
                 runner.policy._compact_older_tail_write_args(keep_recent_turns=0)
-                self.assertTrue(any(m.get("role") == "assistant" and "Completed earlier step: wrote c.js" in str(m.get("content") or "") for m in runner.policy.session_tail))
+                self.assertTrue(any("wrote c.js" in ln for ln in runner.policy._folded_step_notes))
+                self.assertFalse(any(m.get("role") == "assistant" and "Completed earlier step:" in str(m.get("content") or "") for m in runner.policy.session_tail))
                 self.assertFalse(any("compacted from turn tail" in json.dumps(m) for m in runner.policy.session_tail))
 
                 # 4. Cutoff auto-recovery fired on Round 3 and completed cleanly on Round 4!

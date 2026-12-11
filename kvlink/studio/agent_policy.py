@@ -261,7 +261,7 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
     if native_tools:
         lines.extend([
             "Use the declared tool functions directly (you may invoke 2-4 independent tools in parallel per turn). Never fabricate file contents or test results.",
-            "Execution discipline: Plan briefly ONCE, then immediately write/edit files incrementally and verify with real commands/tests. Never draft entire source files inside <think>, and never re-plan already-completed files.",
+            "Execution discipline: Plan briefly ONCE, then immediately write/edit files incrementally and verify with real commands/tests. Never draft entire source files inside <think>, and never re-plan already-completed files. Before finishing, verify all module imports/exports resolve cleanly (zero SyntaxError or missing-export errors) and check live rendered output when building a web/UI/WebGL app.",
         ])
     else:
         lines.extend([
@@ -491,6 +491,7 @@ class KVOSPolicy:
         self.mutable_paths: set[str] = set()
         self.round_trace: list[str] = []
         self.session_tail: list[dict[str, Any]] = []
+        self._folded_step_notes: list[str] = []
         self._tail_call_seq: int = 0
         self._opening_user_text: Optional[str] = None
         # Persist LRU across multi-snap turns on StudioKernel (never lose track of inherited bricks!)
@@ -535,6 +536,7 @@ class KVOSPolicy:
         self.mutation_notices = []
         self.round_trace = []
         self.session_tail = []
+        self._folded_step_notes = []
         self._tail_call_seq = 0
         self._opening_user_text = None
         self.command_t3_outputs = {}
@@ -714,11 +716,15 @@ class KVOSPolicy:
                             tool_summaries.append(f"{exit_ln} -> {tail_ln}")
                         else:
                             tool_summaries.append(first_ln)
-                    prose = "Completed earlier step: " + "; ".join(notes[:6]) + "."
+                    bullet = "- " + "; ".join(notes[:6])
                     if tool_summaries:
-                        prose += " Results: " + " | ".join(tool_summaries[:4])
-                    rebuilt.append({"role": "assistant", "content": prose[:520]})
-                    rebuilt.append({"role": "user", "content": "Continue with the next step."})
+                        bullet += " => " + " | ".join(tool_summaries[:3])
+                    # Empirical Law #20 Addendum: NEVER inject synthetic folded summaries into
+                    # `role="assistant"` turns (models imitate repeated assistant prose and exit early!).
+                    # Store in user-side `_folded_step_notes` and delete the old span cleanly from `session_tail`.
+                    self._folded_step_notes.append(bullet[:420])
+                    if len(self._folded_step_notes) > 48:
+                        self._folded_step_notes = self._folded_step_notes[-48:]
                     idx = end_idx
                 else:
                     rebuilt.append(self.session_tail[idx])
@@ -844,6 +850,22 @@ class KVOSPolicy:
                             actor="agent",
                         )
                         reloaded_from_ram = bool(isinstance(rel_res, dict) and rel_res.get("ok"))
+                        if reloaded_from_ram:
+                            with self.kernel._lock:
+                                popped = self.kernel.vault_bricks.pop(vault_b["id"], None)
+                                if popped is not None:
+                                    target_tier = "T1" if _is_cold_eviction_candidate(rel) else "T2"
+                                    if target_tier == "T2":
+                                        for ab in self.kernel.active_bricks:
+                                            if ab.get("tier") == "T2":
+                                                ab["tier"] = "T1"
+                                    popped["tier"] = target_tier
+                                    popped["residency"] = "VRAM_ACTIVE"
+                                    popped["last_mount_source"] = "ram_reload"
+                                    self.kernel.active_bricks = [
+                                        ab for ab in self.kernel.active_bricks if ab["id"] != popped["id"]
+                                    ] + [popped]
+                                    self.kernel.active_bricks = self.kernel._order_bricks_by_laws(self.kernel.active_bricks)
                     except Exception:
                         reloaded_from_ram = False
 
@@ -1174,9 +1196,15 @@ class KVOSPolicy:
                 last_m = dict(tail_msgs[-1])
                 last_m["content"] = f"{last_m.get('content') or ''}\n\n" + "\n\n".join(delta_parts)
                 tail_msgs[-1] = last_m
+            opening_msg = self._opening_user_text
+            if self._folded_step_notes:
+                opening_msg = (
+                    f"{opening_msg}\n\n### EARLIER COMPLETED STEPS (FOLDED)\n"
+                    + "\n".join(self._folded_step_notes[-24:])
+                )
             messages = [
                 {"role": "system", "content": self._sys_prompt},
-                {"role": "user", "content": self._opening_user_text},
+                {"role": "user", "content": opening_msg},
                 *tail_msgs,
             ]
 
