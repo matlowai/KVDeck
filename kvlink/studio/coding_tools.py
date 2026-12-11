@@ -906,14 +906,25 @@ class CodingToolbox:
             return {"ok": False, "tool": "kv_w0_pin", "error": "key and value are required", "mutated_paths": []}
         sec_map = {
             "fact": "verified_facts",
-            "decision": "decisions_made",
+            "verified_facts": "verified_facts",
+            "decision": "verified_facts",
+            "decisions_made": "verified_facts",
             "hypothesis": "active_hypotheses",
-            "open_question": "open_questions",
+            "active_hypotheses": "active_hypotheses",
+            "open_question": "active_hypotheses",
+            "open_questions": "active_hypotheses",
+            "call_graph": "call_graph_links",
+            "call_graph_links": "call_graph_links",
+            "ruled_out": "ruled_out",
+            "capsule": "turn_capsules",
+            "turn_capsules": "turn_capsules",
         }
         sec = sec_map.get(str(kind or "fact").strip().lower(), "verified_facts")
-        diff = self.kernel.working_memory.apply_ops(
-            [{"op": "add", "section": sec, "id": clean_key, "text": clean_val}]
-        )
+        ops = [{"op": "add", "section": sec, "id": clean_key, "text": clean_val}]
+        if hasattr(self.kernel, "update_working_memory"):
+            diff = self.kernel.update_working_memory(ops, actor=self.actor)
+        else:
+            diff = self.kernel.working_memory.apply_ops(ops)
         snap = diff.get("snapshot") or self.kernel.working_memory.snapshot()
         return {
             "ok": True,

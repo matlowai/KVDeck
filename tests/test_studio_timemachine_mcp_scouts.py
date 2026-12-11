@@ -783,6 +783,106 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
         self.assertIn(".daw-causal-arc-svg", styles)
         self.assertIn(".daw-lens-patch-bar", styles)
 
+    def test_pr22_p0_kvos_policy_adapter_flags_and_unified_tools(self) -> None:
+        from kvlink.studio.adapters import HeliosAdapter
+        from kvlink.studio.llama_adapter import LlamaCppAdapter
+        from kvlink.studio.agent_policy import KVOSPolicy
+        from kvlink.studio.coding_tools import CodingToolbox
+
+        # 1. Real adapters MUST expose supports_kv_bricks / supports_brick_ids truthfully!
+        self.assertTrue(HeliosAdapter.supports_kv_bricks)
+        self.assertTrue(HeliosAdapter.supports_brick_ids)
+        self.assertTrue(LlamaCppAdapter.supports_kv_bricks)
+
+        with tempfile.TemporaryDirectory(prefix="kvlink_pr22_") as td:
+            ws = Path(td)
+            (ws / "src").mkdir()
+            (ws / "src" / "big_mod.py").write_text(
+                "def compute_score(x: int) -> int:\n    return x * 2\n" + ("# padding line\n" * 80),
+                encoding="utf-8",
+            )
+            (ws / "src" / "tiny_init.py").write_text("__version__ = '0.1.0'\n", encoding="utf-8")
+            (ws / "src" / "caller.py").write_text(
+                "from src.big_mod import compute_score\ndef run_all() -> int:\n    return compute_score(21)\n" + ("# caller pad\n" * 70),
+                encoding="utf-8",
+            )
+
+            adapter = _FakeKVAdapter(supports_kv=True)
+            adapter.supports_brick_ids = True  # type: ignore[attr-defined]
+            kernel = StudioKernel(workspace_root=ws, adapter=adapter)
+            try:
+                kernel.mount_file("src/big_mod.py", tier="T1")
+                kernel.mount_file("src/caller.py", tier="T1")
+                kernel.mount_file("src/tiny_init.py", tier="T1")
+
+                tb = CodingToolbox(kernel, mode="kv_os", auto_approve_writes=True, auto_approve_commands=True)
+                pol = KVOSPolicy(kernel, tb.tool_specs(include_kv_tools=True))
+                pol.start_request("Refactor compute_score and verify callers")
+                req = pol.compose()
+                tail = req.messages[1]["content"]
+
+                # 2. Zero double-prefill of GPU bricks, while tiny <900B micro-brick is preserved inline!
+                self.assertTrue(req.tail_only)
+                self.assertNotIn("### ACTIVE WORKSPACE BRICKS", tail)
+                self.assertIn("### ACTIVE MICRO-BRICKS (<900B)", tail)
+                self.assertIn("src/tiny_init.py", tail)
+                self.assertIn("__version__ = '0.1.0'", tail)
+                self.assertIn("### LIVE KV-OS MEMORY TABLE", tail)
+                self.assertIn("VRAM_ACTIVE", tail)
+                self.assertIn("WRITABLE_PATHS (rw)", tail)
+                self.assertIn("KV-OS MEMORY PROTOCOL", tail)
+
+                # 3. Windowed read_file preserves exact lines; full re-read of unchanged VRAM_ACTIVE short-circuits cleanly
+                r_win = tb.read_file(path="src/big_mod.py", start_line=1, end_line=2)
+                pol.record_tool_outcome({"name": "read_file", "arguments": {"path": "src/big_mod.py", "start_line": 1, "end_line": 2}}, r_win)
+                self.assertTrue(any("[READ_WINDOW src/big_mod.py L1..2]" in ln and "compute_score" in ln for ln in pol.round_trace))
+
+                r_dup = tb.read_file(path="src/big_mod.py")
+                pol.record_tool_outcome({"name": "read_file", "arguments": {"path": "src/big_mod.py"}}, r_dup)
+                self.assertTrue(any("ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX" in ln for ln in pol.round_trace))
+
+                # 4. kv_w0_pin routes through kernel.update_working_memory (mounts w0_working_memory brick!)
+                w0_res = tb.kv_w0_pin(key="inv_score", value="compute_score doubles input", kind="decision")
+                self.assertTrue(w0_res["ok"])
+                self.assertTrue(any(b.get("id") == "w0_working_memory" for b in kernel.active_bricks))
+
+                # 5. All 4 previously crashing unified KV-OS tools + kv.update_memory & kv.apply_ids pass with 0 errors!
+                reg = kernel.tool_registry
+                res_mem = reg.dispatch_unified_tool("mem.search", {"query": "compute_score"}, actor="agent")
+                self.assertTrue(res_mem and res_mem["ok"])
+                res_cat = reg.dispatch_unified_tool("catalog.query", {"table": "bricks", "limit": 5}, actor="agent")
+                self.assertTrue(res_cat and res_cat["ok"])
+                res_sub = reg.dispatch_unified_tool("kv.mount_subdoc", {"path": "src/big_mod.py", "query": "compute_score"}, actor="agent")
+                self.assertTrue(res_sub and res_sub["ok"])
+                res_kb = reg.dispatch_unified_tool("docs_kb.search", {"query": "KVLink"}, actor="agent")
+                self.assertTrue(res_kb and res_kb["ok"])
+                res_w0 = reg.dispatch_unified_tool("kv.update_memory", {"ops": [{"op": "add", "section": "verified_facts", "id": "f_test", "text": "verified"}]}, actor="agent")
+                self.assertTrue(res_w0 and res_w0["ok"])
+                res_app = reg.dispatch_unified_tool("kv.apply_ids", {"action": "pin", "ids": ["src/big_mod.py"]}, actor="agent")
+                self.assertTrue(res_app and res_app["ok"])
+
+                # 6. Own-Eyes Dogfood Catches: no `[tool_call]` in-context poisoning + bracket tag recovery + Lens Patch respects kv_offload!
+                from kvlink.studio.agent_policy import parse_coding_tool_calls
+                pol.record_assistant_reply('Fixing now.\n<tool_call>{"name":"read_file","arguments":{"path":"src/big_mod.py"}}</tool_call>')
+                self.assertFalse(any("[tool_call]" in ln for ln in pol.round_trace))
+
+                rec_calls, rec_errs = parse_coding_tool_calls(
+                    'Applying fix.\n[tool_call]\n{"name":"edit_file","arguments":{"path":"src/big_mod.py","old_text":"a","new_text":"b"}}\n</tool_call>'
+                )
+                self.assertEqual(rec_errs, [])
+                self.assertEqual(len(rec_calls), 1)
+                self.assertEqual(rec_calls[0]["name"], "edit_file")
+
+                # Offload big_mod.py to RAM_WARM vault and verify Lens Patch does NOT immediately fight kv_offload!
+                tb.kv_offload(path="src/big_mod.py")
+                lp = kernel.compute_lens_patch_recommendation([
+                    {"track": "tools", "label": "kv_offload (src/big_mod.py)", "touched_files": ["src/big_mod.py"]},
+                ])
+                self.assertFalse(any(p.get("file") == "src/big_mod.py" for p in lp.get("promote") or []))
+            finally:
+                if getattr(kernel, "time_machine", None) is not None:
+                    kernel.time_machine.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -93,14 +93,32 @@ def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]
     errors: list[str] = []
     decoder = json.JSONDecoder()
     open_tag = "<tool_call>"
+    alt_open_tag = "[tool_call]"
     close_tag = "</tool_call>"
+    alt_close_tag = "[/tool_call]"
     pos = 0
 
     while True:
-        start = raw.find(open_tag, pos)
-        if start == -1:
+        start_xml = raw.find(open_tag, pos)
+        start_alt = raw.find(alt_open_tag, pos)
+        # Only treat [tool_call] as a tool call when immediately followed by JSON `{` or `<function=`
+        while start_alt != -1:
+            probe = start_alt + len(alt_open_tag)
+            while probe < len(raw) and raw[probe] in " \t\r\n":
+                probe += 1
+            if probe < len(raw) and (raw[probe] == "{" or raw.startswith("<function=", probe)):
+                break
+            start_alt = raw.find(alt_open_tag, start_alt + len(alt_open_tag))
+
+        if start_xml == -1 and start_alt == -1:
             break
-        body_start = start + len(open_tag)
+        if start_xml != -1 and (start_alt == -1 or start_xml <= start_alt):
+            start = start_xml
+            used_tag = open_tag
+        else:
+            start = start_alt
+            used_tag = alt_open_tag
+        body_start = start + len(used_tag)
         # Skip leading whitespace
         while body_start < len(raw) and raw[body_start] in " \t\r\n":
             body_start += 1
@@ -128,12 +146,14 @@ def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]
             pos = (next_close + len(close_tag)) if next_close != -1 else (body_start + 1)
             continue
 
-        # Advance past matching </tool_call> right after JSON value
+        # Advance past matching </tool_call> or [/tool_call] right after JSON value
         tail_pos = end_idx
         while tail_pos < len(raw) and raw[tail_pos] in " \t\r\n":
             tail_pos += 1
         if raw.startswith(close_tag, tail_pos):
             pos = tail_pos + len(close_tag)
+        elif raw.startswith(alt_close_tag, tail_pos):
+            pos = tail_pos + len(alt_close_tag)
         else:
             pos = end_idx
 
@@ -159,8 +179,17 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str) 
         f"You are an autonomous coding agent running inside KVLink Studio (memory_mode={mode}).",
         "Call tools using exact JSON inside <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>.",
         "You may emit multiple <tool_call> blocks in one turn when independent. Never fabricate file contents or test results.",
-        "### AVAILABLE TOOLS",
     ]
+    if mode == "kv_os":
+        lines.extend([
+            "### KV-OS MEMORY PROTOCOL (IMPORTANT — READ BEFORE CALLING TOOLS)",
+            "- Files listed under `VRAM_ACTIVE` in the Live KV-OS Memory Table are ALREADY mounted verbatim in your KV attention prefix. Do NOT re-read full `VRAM_ACTIVE` files with `read_file` or shell `cat`/`grep` unless they were modified or you need exact line numbers via `read_file(path, start_line, end_line)`.",
+            "- Files listed under `RAM_WARM` cost 0 attention tokens and reload in milliseconds via `kv.apply_ids(action='reload', ids=[...])` or `read_file(path)`.",
+            "- Use `kv_w0_pin` / `kv.update_memory` to pin durable cross-file contracts & invariants into `W0` (and resolve dead hypotheses so W0 stays concise).",
+            "- Use `kv_offload(path)` on large cold reference/lore files once you have extracted the facts you need into `W0`.",
+            "- Before changing a shared function signature or contract, check unmounted callers with `kv.scout_blindspots` or `mem.search`.",
+        ])
+    lines.append("### AVAILABLE TOOLS")
     for sp in specs:
         name = str(sp.get("name") or "")
         desc = str(sp.get("description") or "")
@@ -409,7 +438,9 @@ class KVOSPolicy:
         return notice
 
     def record_assistant_reply(self, reply: str) -> None:
-        cleaned = re.sub(r"<tool_call>.*?</tool_call>", "[tool_call]", str(reply or ""), flags=re.S).strip()
+        # Strip tool_call payloads without inserting a `[tool_call]` token lookalike
+        # (echoing `[tool_call]` into prompt history can cause models to imitate `[tool_call]` instead of `<tool_call>`).
+        cleaned = re.sub(r"<tool_call>.*?</tool_call>", "", str(reply or ""), flags=re.S).strip()
         if cleaned:
             self.round_trace.append(f"Assistant: {cleaned[:600]}")
 
@@ -420,12 +451,28 @@ class KVOSPolicy:
 
     def record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any]) -> None:
         tname = str(call.get("name") or "")
+        call_args = call.get("arguments") if isinstance(call.get("arguments"), Mapping) else {}
         if tname == "read_file" and result.get("ok"):
             rel = str(result.get("path") or "")
             content = str(result.get("content") or "")
             est_tok = int(result.get("est_tokens") or estimate_tokens(content))
-            if rel and content:
-                # Mount as reusable KV brick (auto-slice files >8k tok via ASTSymbolIndex!)
+            has_window = call_args.get("start_line") is not None or call_args.get("end_line") is not None
+            window_txt = str(result.get("window_text") or result.get("raw_text") or "")
+
+            # Check if file is already mounted unchanged on GPU VRAM (avoid redundant re-mount + guide model!)
+            existing_b = next(
+                (b for b in list(self.kernel.active_bricks) if b.get("file") == rel),
+                None,
+            )
+            already_vram_unchanged = bool(
+                existing_b is not None
+                and existing_b.get("residency") == "VRAM_ACTIVE"
+                and not existing_b.get("sliced")
+                and str(existing_b.get("content") or "") == content
+            )
+
+            if rel and content and not already_vram_unchanged:
+                # Mount as reusable KV brick (auto-slice files >slice_threshold_tokens via ASTSymbolIndex!)
                 mount_text = content
                 slice_meta = None
                 if est_tok > self.slice_threshold_tokens and rel.endswith(".py"):
@@ -453,11 +500,24 @@ class KVOSPolicy:
                     pass
                 self._touch_file_lru(rel)
                 self.extract_tokens_total += estimate_tokens(mount_text)
+            elif rel:
+                self._touch_file_lru(rel)
+
             if rel:
                 self.mutation_notices = [n for n in self.mutation_notices if rel not in n]
-            # In KV-OS mode, only concise handle + outline enters the tail (full content lives in the KV brick!).
-            # Law #15: avoid pinning mutable-file symbol outlines into persistent traces if already mutated.
-            if rel and rel in self.mutable_paths:
+
+            # If explicit line window was requested (e.g. for exact edit_file context or AST-sliced inspection),
+            # preserve the numbered window lines in round_trace so the agent never drops into blind bash grep loops!
+            if has_window and window_txt:
+                self.round_trace.append(
+                    f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{window_txt[:4000]}"
+                )
+            elif already_vram_unchanged:
+                rev = existing_b.get("rev", 1) if existing_b else 1
+                self.round_trace.append(
+                    f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t) — inspect above; pass start_line/end_line if you need line numbers]"
+                )
+            elif rel and rel in self.mutable_paths:
                 self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] live brick refreshed ({est_tok}t)")
             else:
                 self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}")
@@ -511,9 +571,15 @@ class KVOSPolicy:
 
     def compose(self) -> ComposedRequest:
         t0 = time.perf_counter()
+        supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
+        supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
         sync_res: dict[str, Any] = {}
         try:
-            sync_res = self.kernel.sync_kv() or {}
+            sig_sync = inspect.signature(self.kernel.sync_kv).parameters
+            if "skip_mount" in sig_sync:
+                sync_res = self.kernel.sync_kv(skip_mount=supports_bids) or {}
+            else:
+                sync_res = self.kernel.sync_kv() or {}
         except Exception:
             sync_res = {}
         compose_ms = float(sync_res.get("compose_ms") or round((time.perf_counter() - t0) * 1000.0, 2))
@@ -522,26 +588,101 @@ class KVOSPolicy:
         self.extract_ms_total += extract_ms
 
         mounted_bricks = list(self.kernel.active_bricks)
-        brick_ids = [str(b["helios_brick_id"]) for b in mounted_bricks if b.get("helios_brick_id")]
+        gpu_meta = list(sync_res.get("brick_meta") or [])
+        gpu_ids = {str(m["id"]) for m in gpu_meta if isinstance(m, Mapping) and m.get("id")}
+        brick_ids = list(
+            sync_res.get("helios_brick_ids")
+            or [str(b["helios_brick_id"]) for b in mounted_bricks if b.get("helios_brick_id")]
+        )
+        if not gpu_ids and brick_ids:
+            gpu_ids = {str(b["id"]) for b in mounted_bricks if b.get("helios_brick_id")}
         mounted_files = [str(b.get("file") or b.get("id")) for b in mounted_bricks]
-        brick_tokens = sum(int(b.get("tokens") or 0) for b in mounted_bricks)
+        brick_tokens = sum(int(b.get("tokens") or 0) for b in mounted_bricks if b["id"] in gpu_ids or not supports_kv)
+
+        # Build compact LIVE KV-OS MEMORY TABLE + writable-path summary so Qwen4 always sees
+        # exact VRAM_ACTIVE vs RAM_WARM vs TEXT_ONLY residency & RW permissions!
+        mem_table_lines: list[str] = ["### LIVE KV-OS MEMORY TABLE"]
+        vram_entries: list[str] = []
+        micro_entries: list[str] = []
+        for b in mounted_bricks:
+            if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
+                continue
+            lbl = str(b.get("file") or b.get("title") or b["id"])
+            toks_b = int(b.get("tokens") or 0)
+            sl_tag = ", AST_SLICED" if b.get("sliced") else ""
+            if b["id"] in gpu_ids:
+                vram_entries.append(f"{lbl} ({b.get('tier', 'T1')}, {toks_b}t{sl_tag})")
+            else:
+                micro_entries.append(f"{lbl} ({b.get('tier', 'T1')}, {toks_b}t, inline)")
+        mem_table_lines.append("VRAM_ACTIVE (in KV prefix — do NOT re-read): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
+        if micro_entries:
+            mem_table_lines.append("INLINE_MICRO_BRICKS (<900B): " + "; ".join(micro_entries))
+        ram_warm = [
+            b for b in (getattr(self.kernel, "vault_bricks", {}) or {}).values()
+            if str(b.get("residency") or "") in ("RAM_WARM", "NVME_COLD")
+        ]
+        if ram_warm:
+            rw_list = [f"{b.get('file') or b['id']} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
+            mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
+        try:
+            g_snap = self.kernel.guardrails.get_summary() if hasattr(self.kernel, "guardrails") else {}
+            rw_pats = g_snap.get("rw_patterns") or []
+            def_mode = g_snap.get("default_file_mode", "ro")
+            if rw_pats:
+                mem_table_lines.append("WRITABLE_PATHS (rw): " + ", ".join(str(p) for p in rw_pats[:10]) + f" (default: {def_mode})")
+        except Exception:
+            pass
+        mem_table_block = "\n".join(mem_table_lines)
+
+        # Law #3: Rich Join-Table across mounted file bricks (prevents cross-file symbol blindness!)
+        join_table_block = ""
+        try:
+            from kvlink.studio.kernel import build_rich_join_table
+
+            file_pairs = [
+                (str(b.get("file") or b.get("title") or b["id"]), str(b.get("content") or ""))
+                for b in mounted_bricks
+                if b.get("file") and b.get("content") and b.get("tier") != "T0"
+            ]
+            if len(file_pairs) >= 2:
+                join_table_block = build_rich_join_table(file_pairs, min_files=2).strip()
+        except Exception:
+            join_table_block = ""
 
         # Stable-first tail ordering (Mythos 5.2 fix: static tools -> stable request -> volatile W0/T3 last!)
         w0_snap = self.kernel.working_memory.snapshot()
         w0_items = w0_snap.get("pinned_items") or w0_snap.get("items") or []
+        w0_on_gpu = "w0_working_memory" in gpu_ids
         w0_block = ""
-        if w0_items:
+        if w0_items and not w0_on_gpu:
             w0_lines = [f"- [{it.get('id')}] ({it.get('section') or it.get('kind', 'fact')}): {it.get('text')}" for it in w0_items[:20]]
-            w0_block = "### W0 WORKING MEMORY (PINNED)\n" + "\n".join(w0_lines)
+            w0_block = f"### W0 WORKING MEMORY (PINNED · rev {w0_snap.get('revision', 0)})\n" + "\n".join(w0_lines)
 
         cmd_block = ""
         if self.command_t3_outputs:
             recent_cmds = list(self.command_t3_outputs.items())[-4:]
             cmd_block = "### LATEST COMMAND OUTPUTS (SUPERSEDING T3)\n" + "\n\n".join(out for _, out in recent_cmds)
 
-        # If running on fallback adapter without real KV bricks, include mounted file text cleanly in tail
+        # Inline bricks cleanly WITHOUT double-prefilling GPU KV bricks!
+        # - On real KV adapters (`supports_kv=True` + active GPU bricks): inline ONLY `<900`-char `TEXT_ONLY`
+        #   micro-bricks skipped by `sync_kv()` so small files (`__init__.py`, short tests) never vanish!
+        # - On fallback adapters (`supports_kv=False`): inline last 6 mounted workspace files cleanly.
         inline_bricks_block = ""
-        if not getattr(self.kernel.adapter, "supports_kv_bricks", False) and mounted_files:
+        will_tail_only = bool(brick_ids or sync_res.get("checkpoint_id"))
+        if supports_kv and will_tail_only:
+            micro_snippets: list[str] = []
+            for b in mounted_bricks:
+                if b.get("tier") == "T0" or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
+                    continue
+                if b["id"] in gpu_ids:
+                    continue
+                body_txt = str(b.get("content") or "").strip()
+                if body_txt:
+                    lbl = str(b.get("file") or b.get("title") or b["id"])
+                    micro_snippets.append(f"#### INLINE MICRO-BRICK: {lbl}\n{body_txt[:4000]}")
+            if micro_snippets:
+                inline_bricks_block = "### ACTIVE MICRO-BRICKS (<900B)\n" + "\n\n".join(micro_snippets[:8])
+        elif not supports_kv and mounted_files:
             snippets: list[str] = []
             for rel in self.mounted_files_lru[-6:]:
                 fp = Path(self.kernel.workspace_root) / rel
@@ -550,7 +691,6 @@ class KVOSPolicy:
             if snippets:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 
-        will_tail_only = bool(brick_ids or sync_res.get("checkpoint_id"))
         # When Helios runs `kvlink_tail_only=True`, it mounts `[T0, ...]` bricks as the prefix and skips
         # `messages[0]` (`role="system"`). Keep the compact tool-calling protocol at the top of `tail_text`
         # so live Helios coding agents always see `<tool_call>` schemas & tool signatures!
@@ -558,6 +698,8 @@ class KVOSPolicy:
 
         sections = [
             tool_proto_block,
+            mem_table_block,
+            join_table_block,
             f"### ACTIVE USER REQUEST\n{self.user_request}",
             *self.amendment_notices,
             *self.mutation_notices[-4:],
@@ -844,7 +986,12 @@ class CodingAgentRunner:
 
             req = self.policy.compose()
             headroom = self.n_ctx - req.prompt_tokens
-            if headroom < self.max_tokens:
+            needs_proactive_relief = (
+                self.mode == "kv_os"
+                and req.brick_tokens > 48_000
+                and len(getattr(self.policy, "mounted_files_lru", ())) > 6
+            )
+            if headroom < self.max_tokens or needs_proactive_relief:
                 relief = self.policy.relieve()
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
                 try:

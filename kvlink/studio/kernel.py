@@ -1673,6 +1673,26 @@ class StudioKernel:
                 round_timings=final_receipt.get("round_timings") or [],
             )
             turn_rec["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
+            # Advance Ephemeral T3 TTL at coding turn end and evict expired hydrated tool/skill bricks cleanly
+            try:
+                expired_t3 = self.graph.advance_turn_ttl()
+                if expired_t3:
+                    with self._lock:
+                        for eid in expired_t3:
+                            old_b = next((b for b in self.active_bricks if b["id"] == eid), None)
+                            if old_b:
+                                self.active_bricks = [b for b in self.active_bricks if b["id"] != eid]
+                                old_b["tier"] = "T4"
+                                old_b["residency"] = "TEXT_ONLY"
+                                self.vault_bricks[eid] = old_b
+                        self.bus_revision += 1
+                    for eid in expired_t3:
+                        try:
+                            self.adapter.evict_brick(eid)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
             self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "coding_agent_turn_done"})
             self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode})
 
@@ -7971,14 +7991,22 @@ class StudioKernel:
                         "pinned": bool(b.get("pinned")),
                         "tokens": int(b.get("tokens") or 0),
                     }
+            vault_iter = self.vault_bricks.values() if isinstance(self.vault_bricks, Mapping) else self.vault_bricks
+            vault_files: set[str] = {
+                str(b.get("file") or "").strip().lstrip("./")
+                for b in vault_iter
+                if isinstance(b, Mapping) and str(b.get("file") or "").strip()
+            }
         # Promote unmounted files discovered by hit/warn scouts or cross-agent tool reads
         promote_counts: dict[str, dict[str, Any]] = {}
         referenced_files: set[str] = set()
+        _non_promote_tool_prefixes = ("kv_offload", "kv_evict", "kv.apply_ids", "kv.offload")
         for sp in spans:
             if not isinstance(sp, Mapping):
                 continue
             track = str(sp.get("track") or "")
             sig = str(sp.get("signal_level") or "")
+            sp_label = str(sp.get("label") or sp.get("kind") or "").strip().lower()
             tfiles = [str(p).strip().lstrip("./") for p in (sp.get("touched_files") or []) if str(p).strip()]
             attrs = sp.get("attributes") if isinstance(sp.get("attributes"), Mapping) else {}
             if track in ("tools", "think", "output", "kv_bus"):
@@ -7998,8 +8026,11 @@ class StudioKernel:
                     rec = promote_counts.setdefault(fp, {"file": fp, "hits": 0, "reason": "blind-spot scout hit"})
                     rec["hits"] += 1
             elif track == "tools":
+                # Never fight explicit kv_offload/kv_evict actions or files intentionally parked in RAM_WARM vault!
+                if any(sp_label.startswith(pref) for pref in _non_promote_tool_prefixes):
+                    continue
                 for fp in tfiles:
-                    if fp not in mounted_by_file:
+                    if fp not in mounted_by_file and fp not in vault_files:
                         mode, _, resolved, _ = self.guardrails.evaluate_path_mode(fp)
                         if resolved is not None and mode != "deny" and resolved.is_file():
                             rec = promote_counts.setdefault(fp, {"file": fp, "hits": 0, "reason": "faulted in tool read/edit"})
@@ -8007,12 +8038,15 @@ class StudioKernel:
 
         promote = sorted(promote_counts.values(), key=lambda x: (-int(x["hits"]), x["file"]))[:4]
 
-        # Suggest demoting unpinned non-T0 mounted bricks that were never referenced in non-mount spans (only when >= 2 turns/spans exist)
-        has_activity = any(str(sp.get("track") or "") in ("think", "tools", "output", "scouts") for sp in spans)
+        # Suggest demoting unpinned non-T0 mounted bricks that were never referenced across >= 2 completed turns
+        # (never suggest demoting freshly created/mutated workspace files!)
+        completed_outputs = sum(1 for sp in spans if str(sp.get("track") or "") == "output")
         demote: list[dict[str, Any]] = []
-        if has_activity and referenced_files:
+        if completed_outputs >= 2 and referenced_files:
+            with self._lock:
+                recently_mutated = set(self._file_revisions.keys())
             for fp, info in sorted(mounted_by_file.items()):
-                if info["tier"] == "T0" or info["pinned"]:
+                if info["tier"] == "T0" or info["pinned"] or fp in recently_mutated:
                     continue
                 if fp not in referenced_files:
                     demote.append({
@@ -8270,7 +8304,14 @@ class StudioKernel:
 
         dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         scout_file_list = [d["path"] for d in scout_docs]
-        is_none_finding = finding_text.strip().upper() == "NONE" or finding_text.strip().upper().startswith("NONE ")
+        ft_clean = finding_text.strip()
+        ft_upper = ft_clean.upper()
+        is_none_finding = (
+            ft_upper == "NONE"
+            or ft_upper.startswith("NONE ")
+            or bool(re.search(r"(^|\n)\s*[-*#]*\s*\*{0,2}no relevant (contracts|invariants|findings|callers)", ft_clean[:320], re.IGNORECASE))
+            or bool(re.search(r"(^|\n)\s*[-*#]*\s*\*{0,2}nothing relevant", ft_clean[:320], re.IGNORECASE))
+        )
         span = self.time_machine.record_standalone_span(
             thread_id=tid,
             track="scouts",
@@ -8371,47 +8412,68 @@ class StudioKernel:
         if health.get("live"):
             model_id = str(health.get("model_id") or "default")
             sub_ckpt: Optional[str] = None
+            ex_ids: list[str] = []
             supports_kv = bool(getattr(self.adapter, "supports_kv_bricks", False)) and hasattr(self.adapter, "extract_brick") and hasattr(self.adapter, "mount_bus")
-            if supports_kv:
-                try:
-                    ex_ids: list[str] = []
-                    for d in ctx_docs:
-                        sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
-                        ex = self.adapter.extract_brick(sbid, content=f"### FILE: {d['path']}\n{d['content'][:10000]}")
-                        if isinstance(ex, Mapping) and ex.get("ok"):
-                            ex_ids.append(str(ex.get("helios_brick_id") or ex.get("brick_id") or sbid))
-                    if ex_ids:
-                        mb = self.adapter.mount_bus(ex_ids)
-                        if isinstance(mb, Mapping) and mb.get("ok") and mb.get("checkpoint_id"):
-                            sub_ckpt = str(mb["checkpoint_id"])
-                except Exception:
-                    sub_ckpt = None
-            mode_used = "live_shared_vram_subagent" if sub_ckpt else "live_text_prefill_subagent"
-            bundle = "\n\n".join(f"### FILE: {d['path']}\n```\n{d['content'][:10000]}\n```" for d in ctx_docs)
-            msgs = [
-                {"role": "system", "content": f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) in KVLink Studio. Be concise and cite exact paths/lines."},
-                {"role": "user", "content": f"Subtask: {clean_task}" + ("" if sub_ckpt else f"\n\n{bundle}")},
-            ]
-            c_parts: list[str] = []
-            t_parts: list[str] = []
             try:
-                sa_kwargs: dict[str, Any] = {
-                    "model_id": model_id,
-                    "messages": msgs,
-                    "max_tokens": enforce_thinking_max_tokens(MIN_THINKING_MAX_TOKENS),
-                }
-                if sub_ckpt:
-                    sa_kwargs["checkpoint_id"] = sub_ckpt
-                    sa_kwargs["tail_only"] = True
-                for ev in self.adapter.stream_completion(**sa_kwargs):
-                    if ev.get("type") == "content":
-                        c_parts.append(str(ev.get("delta") or ""))
-                    elif ev.get("type") in ("think", "reasoning"):
-                        t_parts.append(str(ev.get("delta") or ""))
-                output_text = "".join(c_parts).strip()
-                think_text = "".join(t_parts).strip()
-            except Exception as exc:
-                mode_used = f"fallback ({exc})"
+                if supports_kv and ctx_docs:
+                    try:
+                        sub_primer = self._stable_calibration_primer()
+                        for d in ctx_docs:
+                            sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
+                            ex = self.adapter.extract_brick(
+                                brick_id=sbid,
+                                body_text=f"### FILE: {d['path']}\n{d['content'][:10000]}",
+                                system_prompt=STUDIO_SYS_PROMPT,
+                                primer_text=sub_primer,
+                                model_id=model_id,
+                            )
+                            if isinstance(ex, Mapping) and ex.get("helios_brick_id"):
+                                ex_ids.append(str(ex["helios_brick_id"]))
+                        if ex_ids:
+                            mb = self.adapter.mount_bus(ex_ids, compose_mode="naive_last", gamma=0.65)
+                            if isinstance(mb, Mapping) and mb.get("checkpoint_id"):
+                                sub_ckpt = str(mb["checkpoint_id"])
+                    except Exception:
+                        sub_ckpt = None
+                mode_used = "live_shared_vram_subagent" if sub_ckpt else "live_text_prefill_subagent"
+                bundle = "\n\n".join(f"### FILE: {d['path']}\n```\n{d['content'][:10000]}\n```" for d in ctx_docs)
+                sub_sys = f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) in KVLink Studio. Be concise and cite exact paths/lines."
+                msgs = [
+                    {"role": "system", "content": sub_sys},
+                    {
+                        "role": "user",
+                        "content": (f"{sub_sys}\n\n" if sub_ckpt else "") + f"Subtask: {clean_task}" + ("" if sub_ckpt else f"\n\n{bundle}"),
+                    },
+                ]
+                c_parts: list[str] = []
+                t_parts: list[str] = []
+                try:
+                    sa_kwargs: dict[str, Any] = {
+                        "model_id": model_id,
+                        "messages": msgs,
+                        "max_tokens": enforce_thinking_max_tokens(MIN_THINKING_MAX_TOKENS),
+                    }
+                    if sub_ckpt:
+                        sa_kwargs["checkpoint_id"] = sub_ckpt
+                        sa_kwargs["tail_only"] = True
+                    for ev in self.adapter.stream_completion(**sa_kwargs):
+                        if ev.get("type") == "content":
+                            c_parts.append(str(ev.get("delta") or ""))
+                        elif ev.get("type") in ("think", "reasoning"):
+                            t_parts.append(str(ev.get("delta") or ""))
+                    output_text = "".join(c_parts).strip()
+                    think_text = "".join(t_parts).strip()
+                except Exception as exc:
+                    mode_used = f"fallback ({exc})"
+            finally:
+                for ebid in ex_ids:
+                    try:
+                        self.adapter.evict_brick(ebid, exact=True)
+                    except Exception:
+                        try:
+                            self.adapter.evict_brick(ebid)
+                        except Exception:
+                            pass
 
         if not output_text:
             output_text = f"[{clean_role}] Inspected {len(ctx_docs)} shared file(s) ({', '.join(d['path'] for d in ctx_docs)}) for: {clean_task[:160]}"

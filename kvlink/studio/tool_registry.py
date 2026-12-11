@@ -103,8 +103,46 @@ CORE_DISCOVERY_AND_KVOS_SPECS: list[dict[str, Any]] = [
     {
         "name": "kv.mount_subdoc",
         "group": "kvos",
-        "summary": "Mount a surgical slice (JSON key or keyword/char window) of a large file as a subdoc KV brick.",
-        "schema": {"type": "object", "properties": {"path": {"type": "string"}, "query": {"type": "string"}, "json_key": {"type": "string"}, "tier": {"type": "string"}}, "required": ["path"]},
+        "summary": "Mount a surgical slice (slice_key, JSON key, or char range) of a large file as a subdoc KV brick.",
+        "schema": {"type": "object", "properties": {"path": {"type": "string"}, "slice_key": {"type": "string"}, "query": {"type": "string"}, "json_key": {"type": "string"}, "start_char": {"type": "integer"}, "end_char": {"type": "integer"}, "tier": {"type": "string"}}, "required": ["path"]},
+    },
+    {
+        "name": "kv.update_memory",
+        "group": "kvos",
+        "summary": "Edit W0 Working Memory (add, update, resolve, remove, or compact verified facts / hypotheses / ruled-out paths).",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "ops": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"type": "string", "enum": ["add", "update", "resolve", "remove", "compact"]},
+                            "section": {"type": "string"},
+                            "id": {"type": "string"},
+                            "text": {"type": "string"},
+                        },
+                        "required": ["op"],
+                    },
+                },
+            },
+            "required": ["ops"],
+        },
+    },
+    {
+        "name": "kv.apply_ids",
+        "group": "kvos",
+        "summary": "Apply KV bus residency actions (mount, offload, reload, evict, pin) to brick IDs or file paths.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["mount", "offload", "reload", "evict", "pin"]},
+                "ids": {"type": "array", "items": {"type": "string"}},
+                "target": {"type": "string", "enum": ["ram", "nvme"]},
+            },
+            "required": ["action", "ids"],
+        },
     },
     {
         "name": "kv.scout_blindspots",
@@ -547,29 +585,70 @@ class StudioToolRegistry:
         if tname == "skills.load":
             return self.load_skill_brick(str(args.get("name") or ""), tier=str(args.get("tier") or "T3"))
         if tname == "mem.search":
-            res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), actor=actor)
+            from kvlink.studio.kernel import CallerView
+
+            eff_view = self.kernel.resolve_view(CallerView(principal=actor, view_id=f"tool_{actor}"), actor=actor)
+            res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), view=eff_view)
             hits = res.get("hits") or []
             txt = "\n".join(f"- {h.get('path')} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" for h in hits)
             return {"ok": True, "tool": "mem.search", "hits": hits, "raw_text": txt or "No hits.", "summary": f"{len(hits)} mem.search hit(s)", "mutated_paths": []}
         if tname == "catalog.query":
+            from kvlink.studio.kernel import CallerView
+
+            eff_view = self.kernel.resolve_view(CallerView(principal=actor, view_id=f"tool_{actor}"), actor=actor)
             if args.get("kql"):
-                res = self.kernel.query_catalog_kql(str(args["kql"]), actor=actor)
+                res = self.kernel.query_catalog(kql=str(args["kql"]), view=eff_view)
             else:
-                res = self.kernel.query_catalog({"table": str(args.get("table") or "bricks"), "limit": int(args.get("limit") or 20)}, actor=actor)
+                res = self.kernel.query_catalog(
+                    plan={"from": str(args.get("from") or args.get("table") or "bricks"), "limit": int(args.get("limit") or 20)},
+                    view=eff_view,
+                )
             return {"ok": bool(res.get("ok", True)), "tool": "catalog.query", "raw_text": json.dumps(res, ensure_ascii=False)[:8000], "summary": f"Catalog rows: {res.get('total', 0)}", "mutated_paths": []}
         if tname == "kv.mount_subdoc":
+            skey = args.get("slice_key") or args.get("json_key") or args.get("query")
             res = self.kernel.mount_subdoc(
                 str(args.get("path") or ""),
-                query=args.get("query"),
-                json_key=args.get("json_key"),
+                slice_key=str(skey) if skey else None,
+                start_char=int(args["start_char"]) if args.get("start_char") is not None else None,
+                end_char=int(args["end_char"]) if args.get("end_char") is not None else None,
                 tier=str(args.get("tier") or "T3"),
                 actor=actor,
             )
             return {"ok": True, "tool": "kv.mount_subdoc", "raw_text": json.dumps(res, ensure_ascii=False)[:4000], "summary": f"Mounted subdoc from {args.get('path')}", "mutated_paths": []}
+        if tname == "kv.update_memory":
+            raw_ops = args.get("ops")
+            if not isinstance(raw_ops, list) or not raw_ops:
+                return {"ok": False, "tool": "kv.update_memory", "error": "ops must be a non-empty list", "mutated_paths": []}
+            diff = self.kernel.update_working_memory(raw_ops, actor=actor)
+            return {"ok": True, "tool": "kv.update_memory", "diff": diff, "raw_text": f"W0 updated to rev {diff.get('revision', 0)} ({diff.get('tokens', 0)}t)", "summary": f"W0 rev {diff.get('revision', 0)}", "mutated_paths": []}
+        if tname == "kv.apply_ids":
+            action = str(args.get("action") or "").strip().lower()
+            raw_ids = [str(x).strip().lstrip("./") for x in (args.get("ids") or []) if str(x).strip()]
+            # Resolve file paths to active/vault brick IDs so models can pass either path or brick ID!
+            by_file: dict[str, str] = {}
+            for b in list(getattr(self.kernel, "active_bricks", ()) or ()):
+                if b.get("file") and b.get("id"):
+                    by_file[str(b["file"]).lstrip("./")] = str(b["id"])
+            for vb in list((getattr(self.kernel, "vault_bricks", {}) or {}).values()):
+                if vb.get("file") and vb.get("id"):
+                    by_file.setdefault(str(vb["file"]).lstrip("./"), str(vb["id"]))
+            ids = [by_file.get(rid, rid) for rid in raw_ids]
+            res = self.kernel.apply_ids(
+                action=action,
+                ids=ids,
+                target=str(args.get("target") or "ram"),
+                actor=actor,
+            )
+            return {"ok": bool(res.get("ok", True)), "tool": "kv.apply_ids", "result": res, "raw_text": json.dumps(res, ensure_ascii=False)[:4000], "summary": f"kv.apply_ids({action}) on {len(ids)} id(s)", "mutated_paths": []}
         if tname == "docs_kb.search":
-            hits = self.kernel.search_companion_kb(str(args.get("query") or ""), limit=int(args.get("limit") or 6))
-            txt = "\n".join(f"- [{h.get('id')}] {h.get('heading')}: {h.get('snippet', '')}" for h in hits)
-            return {"ok": True, "tool": "docs_kb.search", "hits": hits, "raw_text": txt or "No KB matches.", "summary": f"{len(hits)} KB hit(s)", "mutated_paths": []}
+            kb = getattr(self.kernel, "docs_kb", None)
+            if kb is not None and hasattr(kb, "search"):
+                sr = kb.search(str(args.get("query") or ""), top_k=int(args.get("limit") or 6))
+                hits = sr.get("hits") if isinstance(sr, Mapping) else (sr if isinstance(sr, list) else [])
+            else:
+                hits = []
+            txt = "\n".join(f"- [{h.get('id')}] {h.get('heading') or h.get('title', '')}: {h.get('snippet', '')}" for h in (hits or []))
+            return {"ok": True, "tool": "docs_kb.search", "hits": list(hits or []), "raw_text": txt or "No KB matches.", "summary": f"{len(hits or [])} KB hit(s)", "mutated_paths": []}
         if tname == "kv.scout_blindspots":
             return self.kernel.run_blindspot_scout(
                 task=str(args.get("task") or ""),
