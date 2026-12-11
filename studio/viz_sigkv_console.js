@@ -58,7 +58,7 @@ export function updateSigkvTopbarPill(pillEl, payload) {
   pillEl.classList.toggle("has-sterile", supported && sterileCount > 0);
 
   if (!supported) {
-    pillEl.textContent = "○ 0 active";
+    pillEl.textContent = "○ 0";
     pillEl.title =
       payload?.reason ||
       payload?.error ||
@@ -66,7 +66,7 @@ export function updateSigkvTopbarPill(pillEl, payload) {
     return;
   }
 
-  pillEl.textContent = `● ${count} active`;
+  pillEl.textContent = count > 0 ? `● ${count} active` : "● 0";
   if (count === 0) {
     pillEl.title = "Helios SIGKV ready · 0 active decoding streams — click to open Live Decoding Agents console";
   } else {

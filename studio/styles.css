@@ -61,6 +61,17 @@
   --tut-orb-glow: rgba(230, 149, 0, 0.45);
   --tut-orb-rim: #1f1600;
 
+  /* Timeline Phase Tokens (distinct from KV tiers --t0..--t4) */
+  --phase-user: #52429c;
+  --phase-kv: #0f6478;
+  --phase-think: #2b59a2;
+  --phase-tools: #924e0a;
+  --phase-scout: #8d3076;
+  --phase-subagent: #5a4594;
+  --phase-output: #146a4e;
+  --phase-stale: #b45309;
+  --phase-ploop: #b91c1c;
+
   --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -126,6 +137,16 @@
   --tut-orb-mid: #fbbf24;
   --tut-orb-glow: rgba(251, 191, 36, 0.52);
   --tut-orb-rim: #261800;
+
+  --phase-user: #c4b5fd;
+  --phase-kv: #38d6c4;
+  --phase-think: #7cb3ff;
+  --phase-tools: #f5b942;
+  --phase-scout: #f48fb1;
+  --phase-subagent: #b39ddb;
+  --phase-output: #6ee0b4;
+  --phase-stale: #fb923c;
+  --phase-ploop: #f87171;
 }
 
 [data-theme="midnight"] {
@@ -189,6 +210,16 @@
   --tut-orb-mid: #fbbf24;
   --tut-orb-glow: rgba(251, 191, 36, 0.52);
   --tut-orb-rim: #1a1200;
+
+  --phase-user: #b8a4fb;
+  --phase-kv: #22d3ee;
+  --phase-think: #818cf8;
+  --phase-tools: #f59e0b;
+  --phase-scout: #f472b6;
+  --phase-subagent: #c084fc;
+  --phase-output: #34d399;
+  --phase-stale: #fb923c;
+  --phase-ploop: #fb7185;
 }
 
 [data-theme="manila"] {
@@ -252,6 +283,16 @@
   --tut-orb-mid: #d97706;
   --tut-orb-glow: rgba(217, 119, 6, 0.44);
   --tut-orb-rim: #1c1712;
+
+  --phase-user: #583d9e;
+  --phase-kv: #125d73;
+  --phase-think: #255296;
+  --phase-tools: #8f4005;
+  --phase-scout: #8b2e6f;
+  --phase-subagent: #50469e;
+  --phase-output: #126a4a;
+  --phase-stale: #b44309;
+  --phase-ploop: #a92824;
 }
 
 [data-theme="archmage-dark"] {
@@ -315,6 +356,16 @@
   --tut-orb-mid: #f5b82e;
   --tut-orb-glow: rgba(245, 184, 46, 0.62);
   --tut-orb-rim: #070b18;
+
+  --phase-user: #c4b5fd;
+  --phase-kv: #67e8f9;
+  --phase-think: #7ba8ff;
+  --phase-tools: #f5b82e;
+  --phase-scout: #f472b6;
+  --phase-subagent: #a78bfa;
+  --phase-output: #3ddc84;
+  --phase-stale: #fb923c;
+  --phase-ploop: #ff7568;
 }
 
 /* AAA High-Contrast Dark (>=7:1) */
@@ -373,6 +424,15 @@
   --tut-orb-mid: #fde047;
   --tut-orb-glow: rgba(253, 224, 71, 0.65);
   --tut-orb-rim: #000000;
+  --phase-user: #e9d5ff;
+  --phase-kv: #67e8f9;
+  --phase-think: #93c5fd;
+  --phase-tools: #fde047;
+  --phase-scout: #f9a8d4;
+  --phase-subagent: #c4b5fd;
+  --phase-output: #6ee7b7;
+  --phase-stale: #fdba74;
+  --phase-ploop: #fca5a5;
 }
 
 /* AAA High-Contrast Light (>=7:1) */
@@ -431,6 +491,15 @@
   --tut-orb-mid: #b45309;
   --tut-orb-glow: rgba(180, 83, 9, 0.45);
   --tut-orb-rim: #000000;
+  --phase-user: #4c1d95;
+  --phase-kv: #0e4a6b;
+  --phase-think: #1e3a8a;
+  --phase-tools: #78350f;
+  --phase-scout: #831843;
+  --phase-subagent: #312e81;
+  --phase-output: #065f46;
+  --phase-stale: #9a3412;
+  --phase-ploop: #991b1b;
 }
 
 .brand-archmage-crest {
@@ -543,10 +612,10 @@ html, body {
 @media (max-width: 1480px) {
   .topbar {
     padding: 0 8px;
-    gap: 6px;
+    gap: 5px;
   }
   .topbar-left, .topbar-right {
-    gap: 5px;
+    gap: 4px;
   }
   #workspace-pill {
     display: none;
@@ -562,11 +631,11 @@ html, body {
     width: 44px;
   }
   .selector-group {
-    padding: 2px 5px;
-    gap: 4px;
+    padding: 2px 4px;
+    gap: 3px;
   }
   .selector-group .select-compact {
-    max-width: 106px;
+    max-width: 112px;
     text-overflow: ellipsis;
   }
   .topbar .btn-sm {
@@ -578,6 +647,82 @@ html, body {
     padding: 2px 7px;
     font-size: 10.5px;
   }
+}
+
+/* Unified Segmented Engine Status Capsule (#perf-meter-btn | #sigkv-active-pill | #backend-pill) */
+.engine-status-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.engine-status-pill .engine-seg-btn {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 10.5px;
+}
+
+.engine-status-pill .perf-anchor > .engine-seg-btn {
+  border-radius: 999px 0 0 999px;
+}
+
+.engine-status-pill > .engine-seg-btn {
+  border-left: 1px solid var(--border);
+}
+
+.engine-status-pill > .engine-seg-btn:last-child {
+  border-radius: 0 999px 999px 0;
+}
+
+.engine-status-pill .engine-seg-btn:hover {
+  background: var(--bg-hover);
+}
+
+.engine-status-pill .pill-status.live {
+  background: var(--btn-emerald-bg);
+  color: var(--btn-emerald-ink);
+}
+
+.engine-status-pill .pill-status.offline {
+  background: var(--btn-danger-bg);
+  color: var(--btn-danger-ink);
+}
+
+.engine-status-pill .pill-sigkv.has-active {
+  background: var(--btn-emerald-bg);
+  color: var(--btn-emerald-ink);
+  box-shadow: none;
+}
+
+.engine-status-pill .pill-sigkv.has-sterile {
+  background: var(--accent-soft);
+  color: var(--warn);
+  box-shadow: none;
+}
+
+.engine-status-pill.is-offline .perf-pill-spark {
+  display: none;
+}
+
+.selector-group.selector-compact-group {
+  padding: 1px 4px;
+}
+
+#dpo-mode-badge.hidden {
+  display: none;
 }
 
 .brand-dot {
@@ -1953,6 +2098,27 @@ select option:hover {
   flex-shrink: 0;
 }
 
+/* Calm Chats rail: reveal destructive ✕ button only on hover / keyboard focus (touch stays visible) */
+.fork-card-actions [data-thread-delete] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.fork-card:hover .fork-card-actions [data-thread-delete],
+.fork-card:focus-within .fork-card-actions [data-thread-delete],
+.fork-card-actions [data-thread-delete]:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .fork-card-actions [data-thread-delete] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .fork-rename-input {
   width: 100%;
   min-width: 0;
@@ -2915,6 +3081,52 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   display: none;
 }
 
+/* Timeline Focus Mode: collapses center chat into a slim toggleable strip (~1200px+ Timeline width) */
+.center-focus-restore-strip {
+  display: none;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 100%;
+  min-width: 32px;
+  border: 0;
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 0;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.center-focus-restore-strip:hover,
+.center-focus-restore-strip:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.center-focus-restore-strip span {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  white-space: nowrap;
+}
+
+body.timeline-focus-mode:not(.arena-cinema-mode) .workspace-grid {
+  grid-template-columns: 208px 32px minmax(0, 1fr);
+}
+
+body.timeline-focus-mode:not(.arena-cinema-mode) .pane-center > :not(.center-focus-restore-strip) {
+  display: none !important;
+}
+
+body.timeline-focus-mode:not(.arena-cinema-mode) .center-focus-restore-strip {
+  display: flex;
+}
+
 .arena-card-hdr {
   display: flex;
   align-items: center;
@@ -3697,6 +3909,20 @@ body.arena-cinema-mode.arena-fullscreen-mode .pane-left {
   align-items: center;
   gap: 7px;
   min-width: 0;
+}
+
+.ribbon-open-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.ribbon-sync-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .ribbon-blast-pills {
@@ -6563,6 +6789,11 @@ button.pill-status {
   white-space: nowrap;
 }
 
+.project-folder-hdr .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .project-folder-body {
   padding: 6px;
 }
@@ -6672,6 +6903,74 @@ button.pill-status {
   min-height: 0;
   background: var(--bg);
   color: var(--text);
+  container-type: inline-size;
+  container-name: daw;
+}
+
+.daw-toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  min-height: 36px;
+}
+
+.daw-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.daw-toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.daw-toolbar-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.daw-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.daw-focus-btn.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: var(--accent);
+}
+
+@container daw (max-width: 1019px) {
+  .daw-toolbar {
+    flex-wrap: wrap;
+    gap: 5px 8px;
+    padding: 5px 10px;
+  }
+  .daw-toolbar-sep {
+    display: none;
+  }
+  .daw-toolbar-filter-group {
+    flex: 1 1 260px;
+    order: 3;
+  }
+  .daw-toolbar-actions {
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
 }
 
 .daw-transport {
@@ -6810,24 +7109,41 @@ button.pill-status {
 }
 
 .daw-spotlight-input {
-  margin-left: auto;
-  min-width: 190px;
-  max-width: 280px;
-  flex: 1 1 200px;
+  min-width: 130px;
+  max-width: 240px;
+  flex: 1 1 140px;
+  padding: 3px 7px;
+  font-size: 11px;
 }
 
 .daw-counter-strip {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   min-height: 28px;
-  padding: 4px 12px;
-  background: var(--bg-panel);
+  padding: 3px 10px;
+  background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-dim);
+}
+
+.daw-ctr-status-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.daw-ctr-hw-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
 }
 
 .daw-ctr-pill {
@@ -6963,7 +7279,7 @@ button.pill-status {
 
 .daw-lane-agent.is-causal-target .daw-lane-hdr {
   background: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--t4);
+  box-shadow: inset 3px 0 0 var(--phase-scout);
 }
 
 .daw-lane-sub {
@@ -7000,8 +7316,8 @@ button.pill-status {
 }
 
 .daw-hdr-wide {
-  padding: 3px 7px;
-  gap: 4px;
+  padding: 3px 6px;
+  gap: 3px;
 }
 
 .daw-hdr-sub {
@@ -7093,7 +7409,7 @@ button.pill-status {
   height: 24px;
   padding: 0 4px;
   border-radius: 999px;
-  border: 1px solid var(--t4);
+  border: 1px solid var(--phase-scout);
   background: var(--bg-elev);
   color: var(--text);
   font-family: var(--font-mono);
@@ -7132,7 +7448,7 @@ button.pill-status {
   height: 0;
   border-left: 5px solid transparent;
   border-right: 5px solid transparent;
-  border-top: 6px solid var(--t4);
+  border-top: 6px solid var(--phase-scout);
   pointer-events: none;
   z-index: 3;
 }
@@ -7244,7 +7560,7 @@ button.pill-status {
   height: 24px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid var(--t4);
+  border: 1px solid var(--phase-scout);
   background: var(--bg-elev);
   color: var(--text);
   font-size: 11px;
@@ -7328,44 +7644,60 @@ button.pill-status {
 }
 
 .daw-clip-lbl {
+  position: relative;
+  z-index: 3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.daw-clip-glyph {
+  justify-content: center;
+  padding: 0 3px;
+  min-width: 24px;
+  min-height: 24px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.daw-clip-glyph .daw-clip-lbl {
+  text-overflow: clip;
+}
+
+/* Dedicated Timeline Phase Tokens (decoupled from KV tiers --t0..--t4) */
 .daw-clip-user {
-  border-left: 3px solid var(--t0);
-  background: color-mix(in srgb, var(--t0) 14%, var(--bg-elev));
+  border-left: 3px solid var(--phase-user);
+  background: color-mix(in srgb, var(--phase-user) 14%, var(--bg-elev));
 }
 
 .daw-clip-kv_bus {
-  border-left: 3px solid var(--t1);
-  background: color-mix(in srgb, var(--t1) 16%, var(--bg-elev));
+  border-left: 3px solid var(--phase-kv);
+  background: color-mix(in srgb, var(--phase-kv) 16%, var(--bg-elev));
 }
 
 .daw-clip-think {
-  border-left: 3px solid var(--t2);
-  background: color-mix(in srgb, var(--t2) 15%, var(--bg-elev));
+  border-left: 3px solid var(--phase-think);
+  background: color-mix(in srgb, var(--phase-think) 15%, var(--bg-elev));
 }
 
 .daw-clip-tools {
-  border-left: 3px solid var(--t3);
-  background: color-mix(in srgb, var(--t3) 16%, var(--bg-elev));
+  border-left: 3px solid var(--phase-tools);
+  background: color-mix(in srgb, var(--phase-tools) 16%, var(--bg-elev));
 }
 
 .daw-clip-scouts {
-  border-left: 3px solid var(--t4);
-  background: color-mix(in srgb, var(--t4) 16%, var(--bg-elev));
+  border-left: 3px solid var(--phase-scout);
+  background: color-mix(in srgb, var(--phase-scout) 16%, var(--bg-elev));
 }
 
 .daw-clip-subagents {
-  border-left: 3px solid var(--t0);
-  background: color-mix(in srgb, var(--t0) 14%, var(--bg-elev));
+  border-left: 3px solid var(--phase-subagent);
+  background: color-mix(in srgb, var(--phase-subagent) 15%, var(--bg-elev));
 }
 
 .daw-clip-output {
-  border-left: 3px solid var(--accent);
-  background: var(--accent-soft);
+  border-left: 3px solid var(--phase-output);
+  background: color-mix(in srgb, var(--phase-output) 15%, var(--bg-elev));
 }
 
 .daw-clip-muted {
@@ -7377,12 +7709,123 @@ button.pill-status {
 }
 
 .daw-clip-hit {
-  border-color: var(--t4);
-  border-left: 3px solid var(--t4);
-  background: color-mix(in srgb, var(--t4) 22%, var(--bg-elev));
+  border-color: var(--phase-scout);
+  border-left: 3px solid var(--phase-scout);
+  background: color-mix(in srgb, var(--phase-scout) 22%, var(--bg-elev));
   color: var(--text);
   font-weight: 700;
   z-index: 2;
+}
+
+/* Stale-Think Hatched Overlay (honest [scout.end_ms -> delivery_ms | think.end_ms] window) */
+.daw-stale-slice {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 1;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--phase-stale) 26%, transparent),
+    color-mix(in srgb, var(--phase-stale) 26%, transparent) 3px,
+    transparent 3px,
+    transparent 6px
+  );
+  border-left: 1.5px solid var(--phase-stale);
+}
+
+.daw-stale-slice.is-unacted {
+  border-right: 1.5px dashed var(--phase-stale);
+}
+
+/* Read-Only 2px p_loop Sparkline Along Bottom Edge of <think> Bars */
+.daw-ploop-spark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 8px;
+  pointer-events: none;
+  z-index: 2;
+  display: block;
+}
+
+.daw-ploop-spark polyline {
+  fill: none;
+  stroke: var(--phase-ploop);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.daw-ploop-spark.is-hot polyline {
+  stroke: var(--danger);
+}
+
+.daw-stale-callout {
+  border: 1px solid var(--phase-stale);
+  border-left: 3px solid var(--phase-stale);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: color-mix(in srgb, var(--phase-stale) 10%, var(--bg-elev));
+  font-size: 11px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* Outcome-first Waterfall tag (prevents HIT/NONE clipping on narrow label columns) */
+.wf-sig-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  margin-right: 4px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.wf-sig-tag.is-hit {
+  border-color: var(--phase-scout);
+  background: color-mix(in srgb, var(--phase-scout) 16%, var(--bg-elev));
+  color: var(--text);
+}
+
+.wf-sig-tag.is-warn {
+  border-color: var(--warn);
+  color: var(--text);
+}
+
+.wf-sig-tag.is-err {
+  border-color: var(--danger);
+  color: var(--text);
+}
+
+.wf-sig-tag.is-none {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+/* Calm Consolidated Offline Notice in KV Inspector */
+.vram-offline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font-size: 11.5px;
 }
 
 .daw-clip.is-dim {

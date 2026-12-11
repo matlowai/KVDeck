@@ -2450,8 +2450,13 @@ export function initTutorials(deps) {
         t.startsWith("studio.chat.") ||
         t.startsWith("studio.voice.")
     );
-    if (needsCenterPane && document.body.classList.contains("arena-cinema-mode")) {
-      document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
+    if (
+      needsCenterPane &&
+      (document.body.classList.contains("arena-cinema-mode") ||
+        document.body.classList.contains("timeline-focus-mode"))
+    ) {
+      document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode", "timeline-focus-mode");
+      window.dispatchEvent(new CustomEvent("kvlink:timeline-focus-changed", { detail: { active: false } }));
       await Promise.resolve(ensureCodeIdeTab?.("editor")).catch(() => {});
       if (myStepRun !== stepRunId) return;
     }

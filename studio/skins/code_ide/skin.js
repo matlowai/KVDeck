@@ -1055,13 +1055,25 @@ export async function mount(sdk, container, ctx) {
     };
 
     // Bar 1: GPU 0 VRAM & Arena
+    const maskHomePath = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return "NVMe Storage";
+      return s.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~");
+    };
     const gpuAvailable = gpu.total_mib !== null && gpu.total_mib !== undefined;
+    const cgAvail = cg.used_mib !== null && cg.used_mib !== undefined;
+    const nvmeAvail = nvme.total_gib !== null && nvme.total_gib !== undefined;
+    const backendOfflineCalm = !gpuAvailable && !cgAvail;
     const gpuHdrRight = gpuAvailable
       ? `${fmtGiB(gpu.used_mib)} / ${fmtGiB(gpu.total_mib)} (${gpu.util_pct ?? 0}% util) ${provBadge(gpu.provenance)}`
+      : backendOfflineCalm
+      ? `Offline`
       : `Unavailable ${provBadge("unavailable")}`;
     const snapText =
       snapSlots.capacity !== null && snapSlots.capacity !== undefined
         ? `${snapSlots.free} / ${snapSlots.capacity} free`
+        : backendOfflineCalm
+        ? "—"
         : "Unavailable";
 
     const gpuBarHtml = gpuSegs.length
@@ -1073,7 +1085,7 @@ export async function mount(sdk, container, ctx) {
             return `<div class="vram-seg ${segClassMap[s.id] || "vram-kv-free"}" data-seg-idx="${idx}" style="width:${w.toFixed(2)}%" title="${escHtml(tip)}"></div>`;
           })
           .join("")
-      : `<div class="muted-label" style="padding:2px 6px;font-size:10.5px;">GPU VRAM telemetry unavailable</div>`;
+      : `<div class="muted-label" style="padding:2px 6px;font-size:10.5px;">${backendOfflineCalm ? "Awaiting live backend telemetry" : "GPU VRAM telemetry unavailable"}</div>`;
 
     const gpuLegendHtml = gpuSegs
       .map(
@@ -1083,7 +1095,6 @@ export async function mount(sdk, container, ctx) {
       .join("");
 
     // Bar 2: Helios Cgroup mini-bar + Host DDR5 RAM with 14 GiB red dashed floor
-    const cgAvail = cg.used_mib !== null && cg.used_mib !== undefined;
     const cgPct = cgAvail && cg.cap_mib ? Math.min(100, (cg.used_mib / cg.cap_mib) * 100) : 0;
     const cgSwapStr = cg.swap_cap_bytes === 0 ? "swap=0" : cg.swap_cap_bytes !== null && cg.swap_cap_bytes !== undefined ? `swap=${cg.swap_cap_bytes}` : "swap=?";
     const cgSegIdx = registerSeg({
@@ -1114,26 +1125,31 @@ export async function mount(sdk, container, ctx) {
       )
       .join("");
 
-    // Bar 3: Configured NVMe & Rolling 24h TBW Guardrail
-    const nvmeAvail = nvme.total_gib !== null && nvme.total_gib !== undefined;
+    // Bar 3: Configured NVMe & Rolling 24h TBW Guardrail (with $HOME -> ~/ privacy masking)
+    const nvmeDisplayPath = maskHomePath(nvme.path);
     const nvmeUsedPct = nvmeAvail ? Math.min(100, Math.max(0, nvme.used_pct || 0)) : 0;
     const nvmeFreePct = nvmeAvail ? Math.max(0, 100 - nvmeUsedPct) : 0;
     const nvmeUsedIdx = registerSeg({
-      label: `NVMe Used (${nvme.path || "NVMe Storage"})`,
+      label: `NVMe Used (${nvmeDisplayPath})`,
       gib: nvme.used_gib,
       pct: nvmeUsedPct,
       provenance: nvme.provenance || "unavailable",
       note: "Existing weights, datasets & builds on array",
     });
     const nvmeFreeIdx = registerSeg({
-      label: `NVMe Free (${nvme.path || "NVMe Storage"})`,
+      label: `NVMe Free (${nvmeDisplayPath})`,
       gib: nvme.free_gib,
       pct: nvmeFreePct,
       provenance: nvme.provenance || "unavailable",
       note: `24h TBW budget: ${nvme.tbw_24h_gb ?? 0} / ${nvme.tbw_24h_cap_gb ?? 20} GB · immutable-only spill`,
     });
 
+    const offlineNoticeHtml = backendOfflineCalm
+      ? `<div class="vram-offline-notice" role="status"><span><strong>Inference backend offline</strong> — GPU VRAM, KV Arena, Snapshot Slots &amp; Helios Cgroup metrics will populate once connected.</span><span class="badge">Host RAM &amp; NVMe live</span></div>`
+      : "";
+
     vramEl.innerHTML = `
+      ${offlineNoticeHtml}
       <!-- Bar 1: GPU 0 VRAM & Arena -->
       <div class="tier-bar-block">
         <div class="tier-bar-hdr">
@@ -1144,9 +1160,9 @@ export async function mount(sdk, container, ctx) {
         <div class="bar-legend">${gpuLegendHtml}</div>
         <div class="vram-stats-grid">
           <div class="vram-stat"><div class="vram-stat-label">Active Bus Subset</div><div class="vram-stat-val">${fmtGiB(vm.active_mounted_bus_mib)}</div></div>
-          <div class="vram-stat"><div class="vram-stat-label">KV Arena</div><div class="vram-stat-val">${fmtGiB(vm.kv_arena_mib)} ${provBadge(prov.arena)}</div></div>
-          <div class="vram-stat"><div class="vram-stat-label">Snapshot Slots</div><div class="vram-stat-val">${escHtml(snapText)} ${provBadge(snapSlots.provenance)}</div></div>
-          <div class="vram-stat"><div class="vram-stat-label">Active Requests</div><div class="vram-stat-val">${vm.active_requests ?? "N/A"}</div></div>
+          <div class="vram-stat"><div class="vram-stat-label">KV Arena</div><div class="vram-stat-val">${vm.kv_arena_mib != null ? `${fmtGiB(vm.kv_arena_mib)} ${provBadge(prov.arena)}` : "—"}</div></div>
+          <div class="vram-stat"><div class="vram-stat-label">Snapshot Slots</div><div class="vram-stat-val">${escHtml(snapText)}${snapSlots.capacity != null ? ` ${provBadge(snapSlots.provenance)}` : ""}</div></div>
+          <div class="vram-stat"><div class="vram-stat-label">Active Requests</div><div class="vram-stat-val">${vm.active_requests ?? "—"}</div></div>
         </div>
         ${renderSharedVramChipsHtml(st)}
         <div id="kv-conservation-sparkline-host"></div>
@@ -1159,8 +1175,8 @@ export async function mount(sdk, container, ctx) {
           <span class="muted-label">${ramTotalMib ? `Avail ${fmtGiB(hostRam.available_mib)} / ${fmtGiB(ramTotalMib)} · Offload Headroom ${fmtGiB(hostRam.available_for_offload_mib)}` : "Unavailable"} ${provBadge(hostRam.provenance)}</span>
         </div>
         <div style="display:flex;justify-content:space-between;font-size:10.5px;margin-top:4px;color:var(--text-dim);">
-          <span>Helios Cgroup (${escHtml(cgSwapStr)}) ${provBadge(cg.provenance)}</span>
-          <span>${cgAvail ? `${fmtGiB(cg.used_mib)} / ${cg.cap_mib ? fmtGiB(cg.cap_mib) : "unlimited"}` : "Unavailable"}</span>
+          <span>Helios Cgroup (${escHtml(cgSwapStr)})${cgAvail ? ` ${provBadge(cg.provenance)}` : ""}</span>
+          <span>${cgAvail ? `${fmtGiB(cg.used_mib)} / ${cg.cap_mib ? fmtGiB(cg.cap_mib) : "unlimited"}` : "—"}</span>
         </div>
         <div class="vram-bar vram-bar-mini">
           <div class="vram-seg cgroup-used" data-seg-idx="${cgSegIdx}" style="width:${cgPct.toFixed(2)}%" title="Helios Cgroup memory.current / memory.max"></div>
@@ -1172,7 +1188,7 @@ export async function mount(sdk, container, ctx) {
       <!-- Bar 3: Configured NVMe & TBW Guardrail -->
       <div class="tier-bar-block">
         <div class="tier-bar-hdr">
-          <span><strong>Bar 3 · ${escHtml(nvme.path || "NVMe Storage")} NVMe &amp; TBW Guardrail</strong></span>
+          <span><strong>Bar 3 · ${escHtml(nvmeDisplayPath)} NVMe &amp; TBW Guardrail</strong></span>
           <span class="muted-label">${nvmeAvail ? `${nvme.free_gib} GiB free / ${nvme.total_gib} GiB (${nvme.used_pct}% used)` : "Unavailable"} ${provBadge(nvme.provenance)}</span>
         </div>
         <div class="vram-bar vram-bar-mini">
