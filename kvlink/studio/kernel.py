@@ -4680,6 +4680,7 @@ class StudioKernel:
         model_id: str = "",
         view: Optional[CallerView] = None,
         skip_mount: bool = False,
+        system_prompt: Optional[str] = None,
     ) -> dict[str, Any]:
         """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans."""
         t0 = time.perf_counter()
@@ -4810,7 +4811,12 @@ class StudioKernel:
                     ex_kind = "reload"
                 else:
                     eff_primer = None if b.get("tier") == "T0" else stable_primer
-                    cur_key = (_content_hash(body), "root" if not eff_primer else _content_hash(eff_primer))
+                    eff_sys_prompt = system_prompt if (system_prompt is not None and str(system_prompt).strip()) else STUDIO_SYS_PROMPT
+                    cur_key = (
+                        _content_hash(body),
+                        "root" if not eff_primer else _content_hash(eff_primer),
+                        _content_hash(eff_sys_prompt),
+                    )
                     with self._lock:
                         prev_hid = self._active_helios_ids.get(b["id"])
                         prev_key = self._active_brick_keys.get(b["id"])
@@ -4828,7 +4834,7 @@ class StudioKernel:
                     info = self.adapter.extract_brick(
                         brick_id=b["id"],
                         body_text=body,
-                        system_prompt=STUDIO_SYS_PROMPT,
+                        system_prompt=eff_sys_prompt,
                         primer_text=eff_primer,
                         model_id=model_id,
                     )

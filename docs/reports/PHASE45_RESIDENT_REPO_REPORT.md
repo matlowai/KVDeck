@@ -3,8 +3,8 @@
 **Date:** `2026-12-05`  
 **Model:** `Qwen4-35B-A3B UD-Q6_K_XL` (`30` Gated DeltaNet layers + `10` QSA/Lightning Indexer layers; `Q8_0` KV cache = `14.10 KB/token`)  
 **Hardware:** `blackforge` GPU 0 (`RTX PRO 6000 96 GiB`, Blackwell `sm_120a`), `slot_broker.py wrap` (`OMP_NUM_THREADS=8`, `MemAvailable >= 14 GiB`)  
-**Engine Patch:** [llama-kv-bricks.cpp](file:///mnt/work/AI/hq/labs/kv_bricks/phase45_llama_cpp/llama-kv-bricks.cpp) · [kv-bricks-phase45.cpp](file:///mnt/work/AI/hq/labs/kv_bricks/phase45_llama_cpp/kv-bricks-phase45.cpp)  
-**JSON Receipts:** [phase45a_oracle_q8.json](file:///mnt/work/AI/hq/labs/kv_bricks/phase45a_oracle_q8.json) · [phase45b_fixes_q8.json](file:///mnt/work/AI/hq/labs/kv_bricks/phase45b_fixes_q8.json) · [phase45c_advanced_q8.json](file:///mnt/work/AI/hq/labs/kv_bricks/phase45c_advanced_q8.json) · [phase45d_resident_stress_q8.json](file:///mnt/work/AI/hq/labs/kv_bricks/phase45d_resident_stress_q8.json) · [phase45e_checkpoint_resident_q8.json](file:///mnt/work/AI/hq/labs/kv_bricks/phase45e_checkpoint_resident_q8.json) · [phase45f_100k_resident_q8.json](file:///mnt/work/AI/hq/labs/kv_bricks/phase45f_100k_resident_q8.json)
+**Engine Patch:** `llama-kv-bricks.cpp` · `kv-bricks-phase45.cpp`  
+**JSON Receipts:** `phase45a_oracle_q8.json` · `phase45b_fixes_q8.json` · `phase45c_advanced_q8.json` · `phase45d_resident_stress_q8.json` · `phase45e_checkpoint_resident_q8.json` · `phase45f_100k_resident_q8.json`
 
 ---
 
@@ -57,7 +57,7 @@
 
 ---
 
-## Stage 4.5G — Mythos 5.2 3-Arm Production Gate Findings ([phase45g_production_gate_q8.json](file:///mnt/work/AI/hq/labs/kv_bricks/phase45g_production_gate_q8.json))
+## Stage 4.5G — Mythos 5.2 3-Arm Production Gate Findings (`phase45g_production_gate_q8.json`)
 
 After Stage 4.5F, we sent our Phase 5 blueprint back to **Claude Code Mythos 5.2 (`claude-mythos-5-2`)**, which inspected `llama-memory-hybrid-idx.cpp` directly and proposed a 3-arm empirical gate (`4.5G`) before writing any `llama-server` HTTP code. Running all 3 arms on GPU 0 overturned one hypothesis and validated three design choices:
 
@@ -99,6 +99,6 @@ Instead of shipping `/kv-bricks/compose` over independently extracted per-file b
 ---
 
 ## Addendum (`2026-12-05 22:54`): Stage 4.5H Final Gate & Warm-Canonical Independent Bricks Revival
-See the companion deep-dive report [WARM_CANONICAL_PLATO_REPORT.md](file:///mnt/work/AI/hq/labs/kv_bricks/WARM_CANONICAL_PLATO_REPORT.md) for:
+See the companion deep-dive report `WARM_CANONICAL_PLATO_REPORT.md` for:
 1. **Stage 4.5H (`phase45h_phase5_final_gate_q8.json`):** Closed `117k` `newline_pad_256` (`26/26` file, `grow=PASS`, `canary=NO`) & `4,096`-tok cross-file reasoning, while catching a real Gate 1 `cleared_lora` KV leak (`KL = 0.00783` vs `base2_vs_base1 KL = 0.000000`).
 2. **Warm-Canonical Independent Bricks Breakthrough:** Extracting independent bricks after a `512–6.8k` neutral resident warm primer (sliced off before assembly, `11.0k tok/s` `O(brick)` build) rescued independent 4-chunk reasoning to **`6/6` (100%)** on HELIOS-9 (`246k eff tok/s` e2e) and jumped 8-file `34.9k` reverse-OOD blind provenance **`4×` (`2/12 → 8/12` strict, `9/12` file)** at just `512` tokens (`315k eff tok/s`) — reviving independent bricks for dynamic mix-and-match RAG/dossiers while Checkpointed Resident Repo remains the king for exact multi-file codebases.

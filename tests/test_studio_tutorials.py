@@ -345,8 +345,8 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
 
     def test_wheel_packaging_includes_assets_and_companion_kb(self) -> None:
         pyproj = (REPO / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('"assets/*"', pyproj)
-        self.assertIn('"assets/tutorial_vo/*"', pyproj)
+        self.assertIn('"kvlink._studio_assets.assets"', pyproj)
+        self.assertIn('"kvlink._studio_assets.assets.tutorial_vo"', pyproj)
         self.assertIn('"kvlink._docs_assets"', pyproj)
         self.assertIn('"studio_help_kb.md"', pyproj)
 

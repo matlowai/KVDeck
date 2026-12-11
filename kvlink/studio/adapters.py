@@ -901,10 +901,10 @@ class HeliosAdapter:
         self.brick_ns = brick_ns
         self.resident_weight_bytes, self.engram_ram_bytes, self._weights_provenance = _measure_weight_bytes(self.weights_dir)
         self._cache_lock = threading.Lock()
-        # Cache keyed on (brick_id, content_sha, model_id, primer_sha)
-        self._extracted_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-        self._inflight_extract_locks: dict[tuple[str, str, str, str], threading.Lock] = {}
-        self._id_to_key: dict[str, tuple[str, str, str, str]] = {}
+        # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
+        self._extracted_cache: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+        self._inflight_extract_locks: dict[tuple[str, str, str, str, str], threading.Lock] = {}
+        self._id_to_key: dict[str, tuple[str, str, str, str, str]] = {}
         self._last_model_id: str = "unknown"
         self._last_alloc: dict[str, Any] = {"tokens": 0, "pages": 0, "brick_ids": []}
 
@@ -1630,9 +1630,11 @@ class HeliosAdapter:
         m_hash = sha12(eff_model)[:6]
         p_hash = "root" if not primer_text else sha12(primer_text)
         b_hash = sha12(body_text)
-        cache_key = (brick_id, b_hash, eff_model, p_hash)
+        has_tools_sys = "<tools>" in (system_prompt or "")
+        s_tag = f"t{sha12(system_prompt)[:6]}" if has_tools_sys else "std"
+        cache_key = (brick_id, b_hash, eff_model, p_hash, s_tag)
         prefix = make_delimited_brick_prefix(brick_id, ns=self.brick_ns)
-        helios_bid = f"{prefix}{b_hash}_{m_hash}_{p_hash}"
+        helios_bid = f"{prefix}{b_hash}_{m_hash}_{p_hash}_{s_tag}" if has_tools_sys else f"{prefix}{b_hash}_{m_hash}_{p_hash}"
 
         with self._cache_lock:
             cached = self._extracted_cache.get(cache_key)

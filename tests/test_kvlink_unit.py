@@ -124,9 +124,14 @@ def test_salsa_early_cutoff_and_stale_propagation() -> None:
     w.link("code:a.py", "must_match", "spec:v1")
     w.schema_dirty = False
 
-    # Body-only edit in a.py must trigger Salsa early cutoff (schema_dirty stays False!)
-    _, inv = w.upsert("code:a.py", TableKind.T2_LIVE_CODE, "a.py", "def f(x: int) -> int:\n    return x + 2\n")
+    # Cosmetic comment-only edit in a.py must trigger Salsa early cutoff (schema_dirty stays False!)
+    _, inv = w.upsert("code:a.py", TableKind.T2_LIVE_CODE, "a.py", "def f(x: int) -> int:\n    # cosmetic comment\n    return x + 1\n")
     assert not inv and not w.schema_dirty and w.early_cutoffs == 1
+
+    # Behavioral literal/contract edit in a.py MUST invalidate T0 (Law #18 d_contract!)
+    _, inv_contract = w.upsert("code:a.py", TableKind.T2_LIVE_CODE, "a.py", "def f(x: int) -> int:\n    return x + 2\n")
+    assert inv_contract and w.schema_dirty
+    w.schema_dirty = False
 
     # Signature edit in a.py MUST invalidate T0 schema!
     _, inv2 = w.upsert("code:a.py", TableKind.T2_LIVE_CODE, "a.py", "def f(x: int, y: int) -> int:\n    return x + y\n")
@@ -371,8 +376,29 @@ def test_law9_balanced_brick0_integrity_and_curator_policy() -> None:
     binder = build_rich_join_table(files, stale_flags={"pkg/beta.py": "edited"}, ruled_out=["bad_path_A"])
     assert "[STALE: edited]" in binder
     assert "[RULED_OUT_DEAD_ENDS]" in binder
+    # Stage 35B regression: passive delimiter footer (no imperative walkthrough trigger)
+    assert "### END LIVE LINKAGE JOIN-TABLE" in binder
+    assert "Use the exact mounted file paths" not in binder
     report = verify_referential_integrity(b0, binder, files)
     assert report.ok, f"Expected clean integrity report, got {report}"
+    assert report.brick0_symbol_coverage == 1.0 and not report.starved_brick0_symbols
+
+    # Stage 35B regression: M=44 adaptive Brick-0 scaling eliminates symbol starvation & old cap triggers ok=False
+    files_44 = [
+        (
+            f"src/m/mod_{i:02d}.py",
+            f"class Mod{i:02d}:\n    def tag_code_{i:02d}(self) -> str:\n        return 'SIG-{i}'\n"
+            f"    def weight_val_{i:02d}(self) -> int:\n        return {10 + i}\n",
+        )
+        for i in range(44)
+    ]
+    b0_44 = build_balanced_brick0(files_44, repo="m44")
+    binder_44 = build_rich_join_table(files_44)
+    rep_44 = verify_referential_integrity(b0_44, binder_44, files_44)
+    assert rep_44.ok and rep_44.brick0_symbol_coverage == 1.0 and not rep_44.starved_brick0_symbols, f"M=44 adaptive Brick-0 failed: {rep_44}"
+    b0_44_starved = build_balanced_brick0(files_44, repo="m44", max_chars=2750)
+    rep_44_starved = verify_referential_integrity(b0_44_starved, binder_44, files_44)
+    assert not rep_44_starved.ok and len(rep_44_starved.starved_brick0_symbols) > 0, f"Expected starved M=44 detection, got {rep_44_starved}"
 
     # Verify phantom file detection catches dropped/hallucinated file headers
     bad_report = verify_referential_integrity(b0 + "\n## pkg/ghost.py\n  class Ghost\n", binder, files)

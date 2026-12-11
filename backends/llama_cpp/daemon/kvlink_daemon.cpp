@@ -598,7 +598,7 @@ static std::string generate_toks(
 } // namespace
 
 int main(int argc, char ** argv) {
-    std::string model_path        = "/mnt/weights/ai/unsloth/models/Qwen4-35B-A3B-GGUF/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf";
+    std::string model_path;       // Required: pass --model <path/to/model.gguf>
     int32_t reader_n_ctx   = 131072;
     int32_t writer_n_ctx   = 65536;
     int32_t n_batch        = 2048;
@@ -621,6 +621,11 @@ int main(int argc, char ** argv) {
         else if (a == "--ram-floor-gib" && i + 1 < argc) ram_floor_gib = std::atof(argv[++i]);
         else if (a == "--micro-loop-weights" && i + 1 < argc) default_mlp_path = argv[++i];
         else if (a == "--micro-loop-pack-dir" && i + 1 < argc) mlp_pack_dir = argv[++i];
+    }
+
+    if (model_path.empty()) {
+        std::fprintf(stderr, "ERROR: --model <path/to/model.gguf> is required.\n");
+        return 2;
     }
 
     ggml_type kv_dtype = GGML_TYPE_Q8_0;

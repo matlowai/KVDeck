@@ -174,12 +174,72 @@ def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]
     return calls, errors
 
 
-def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str) -> str:
+def format_openai_tools(specs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Convert Studio `CodingToolbox.tool_specs()` into canonical OpenAI `tools=[...]` schemas."""
+    out: list[dict[str, Any]] = []
+    for sp in specs:
+        name = str(sp.get("name") or "").strip()
+        if not name:
+            continue
+        params = sp.get("parameters")
+        if not isinstance(params, Mapping):
+            params = {"type": "object", "properties": {}}
+        else:
+            params = dict(params)
+            params.setdefault("type", "object")
+            params.setdefault("properties", {})
+        out.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": str(sp.get("description") or "").strip(),
+                "parameters": params,
+            },
+        })
+    return out
+
+
+def render_qwen_tools_system_prompt(base_sys: str, openai_tools: Sequence[Mapping[str, Any]]) -> str:
+    """Render exact Qwen4 `<tools>...</tools>` system prompt for `T0` brick extraction (`kvlink_tail_only=True`)."""
+    base = str(base_sys or "").strip()
+    if not openai_tools:
+        return base
+    lines: list[str] = [
+        base,
+        "",
+        "# Tools",
+        "",
+        "You may call one or more functions to assist with the user query.",
+        "",
+        "You are provided with function signatures within <tools></tools> XML tags:",
+        "<tools>",
+    ]
+    for tool in openai_tools:
+        lines.append(json.dumps(tool, ensure_ascii=False))
+    lines.extend([
+        "</tools>",
+        "",
+        "If you choose to call a function, use exactly this format:",
+        "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
+    ])
+    return "\n".join(lines)
+
+
+def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, native_tools: bool = False) -> str:
     lines = [
         f"You are an autonomous coding agent running inside KVDeck Studio (memory_mode={mode}).",
-        "Call tools using exact JSON inside <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>.",
-        "You may emit multiple <tool_call> blocks in one turn when independent. Never fabricate file contents or test results.",
     ]
+    if native_tools:
+        lines.extend([
+            "Use the declared tool functions directly (you may invoke 2-4 independent tools in parallel per turn). Never fabricate file contents or test results.",
+            "Execution discipline: Plan briefly ONCE, then immediately write/edit files incrementally and verify with real commands/tests. Never draft entire source files inside <think>, and never re-plan already-completed files.",
+        ])
+    else:
+        lines.extend([
+            "Call tools using exact JSON inside <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>.",
+            "You may emit multiple <tool_call> blocks in one turn when independent. Never fabricate file contents or test results.",
+            "Plan briefly once, then immediately execute file-by-file instead of drafting full source code inside <think>.",
+        ])
     if mode == "kv_os":
         lines.extend([
             "### KV-OS MEMORY PROTOCOL (IMPORTANT — READ BEFORE CALLING TOOLS)",
@@ -189,24 +249,25 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str) 
             "- Use `kv_offload(path)` on large cold reference/lore files once you have extracted the facts you need into `W0`.",
             "- Before changing a shared function signature or contract, check unmounted callers with `kv.scout_blindspots` or `mem.search`.",
         ])
-    lines.append("### AVAILABLE TOOLS")
-    for sp in specs:
-        name = str(sp.get("name") or "")
-        desc = str(sp.get("description") or "")
-        props = (sp.get("parameters") or {}).get("properties") or {}
-        req = set((sp.get("parameters") or {}).get("required") or [])
-        params = ", ".join(
-            f"{k}{'*' if k in req else ''}: {v.get('type', 'any') if isinstance(v, dict) else 'any'}"
-            for k, v in props.items()
-        )
-        lines.append(f"- `{name}({params})`: {desc}")
+    if not native_tools:
+        lines.append("### AVAILABLE TOOLS")
+        for sp in specs:
+            name = str(sp.get("name") or "")
+            desc = str(sp.get("description") or "")
+            props = (sp.get("parameters") or {}).get("properties") or {}
+            req = set((sp.get("parameters") or {}).get("required") or [])
+            params = ", ".join(
+                f"{k}{'*' if k in req else ''}: {v.get('type', 'any') if isinstance(v, dict) else 'any'}"
+                for k, v in props.items()
+            )
+            lines.append(f"- `{name}({params})`: {desc}")
     return "\n".join(lines)
 
 
 @dataclass
 class ComposedRequest:
     mode: str
-    messages: list[dict[str, str]]
+    messages: list[dict[str, Any]]
     prompt_tokens: int
     brick_ids: list[str] = field(default_factory=list)
     checkpoint_id: Optional[str] = None
@@ -280,6 +341,15 @@ class LegacyLinearPolicy:
                 "content": "[TOOL_PARSE_ERROR]\n" + "\n".join(f"- {e}" for e in errors) + "\nPlease emit valid JSON inside <tool_call>...</tool_call>.",
             })
 
+    def record_cutoff_recovery(self, round_idx: int, think_tokens: int) -> None:
+        self.messages.append({
+            "role": "user",
+            "content": (
+                f"[OUTPUT CEILING REACHED on round {round_idx} after ~{think_tokens} reasoning tokens before emitting a tool call.]\n"
+                "Do NOT re-plan from scratch. Keep reasoning brief and immediately emit the next concrete tool call(s) (e.g., write_file for the next 1-2 files or run tests)."
+            ),
+        })
+
     def current_prompt_tokens(self) -> int:
         return sum(estimate_tokens(m.get("content", "")) + 6 for m in self.messages)
 
@@ -327,7 +397,16 @@ class LegacyLinearPolicy:
 
 
 class KVOSPolicy:
-    """Composable KV-OS memory policy backed directly by `StudioKernel` (single state owner)."""
+    """Composable KV-OS memory policy backed directly by `StudioKernel` (single state owner).
+
+    v3.1 Architecture:
+    - Workspace files live in reusable VRAM KV bricks (`[T0, file_1, ...]`) with Qwen4 native
+      `<tools>...</tools>` baked into `T0`'s `chat_prefix_system` so Helios `kvlink_tail_only=True`
+      preserves structured native OpenAI `tool_calls`.
+    - Within a turn, maintains a true multi-turn OpenAI `session_tail` (`assistant(tool_calls)` ->
+      `tool(compact KV-OS result)`) so the model plans ONCE instead of suffering single-turn
+      "Groundhog Day" re-planning, while compacting older `write_file` payloads once mounted in VRAM.
+    """
 
     mode = "kv_os"
 
@@ -344,7 +423,17 @@ class KVOSPolicy:
         self.n_ctx = int(n_ctx)
         self.output_floor = int(output_floor)
         self.slice_threshold_tokens = int(slice_threshold_tokens)
-        self._sys_prompt = _format_tool_schema_block(tool_specs, mode="kv_os")
+        self.tool_specs: list[dict[str, Any]] = [dict(sp) for sp in tool_specs]
+        self.openai_tools: list[dict[str, Any]] = format_openai_tools(self.tool_specs)
+        adapter_name = str(getattr(kernel.adapter, "name", "") or "").lower()
+        self._use_native_tools: bool = bool(
+            self.openai_tools and adapter_name in ("helios", "openai", "llama_cpp")
+        )
+        self._sys_prompt = _format_tool_schema_block(
+            self.tool_specs,
+            mode="kv_os",
+            native_tools=self._use_native_tools,
+        )
         reg = getattr(kernel, "tool_registry", None)
         if reg is not None:
             try:
@@ -354,12 +443,20 @@ class KVOSPolicy:
                     self._sys_prompt = f"{self._sys_prompt}\n\n{dir_txt}"
             except Exception:
                 pass
+        self._brick_sys_prompt: str = (
+            render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
+            if self._use_native_tools
+            else self._sys_prompt
+        )
         self._ast_index = ASTSymbolIndex(kernel.workspace_root)
         self.user_request: str = ""
         self.amendment_notices: list[str] = []
         self.mutation_notices: list[str] = []
         self.mutable_paths: set[str] = set()
         self.round_trace: list[str] = []
+        self.session_tail: list[dict[str, Any]] = []
+        self._tail_call_seq: int = 0
+        self._opening_user_text: Optional[str] = None
         self.mounted_files_lru: list[str] = []
         self.command_t3_outputs: dict[str, str] = {}
         self.offloads: int = 0
@@ -373,8 +470,11 @@ class KVOSPolicy:
         self.amendment_notices = []
         self.mutation_notices = []
         self.round_trace = []
+        self.session_tail = []
+        self._tail_call_seq = 0
+        self._opening_user_text = None
         self.command_t3_outputs = {}
-        # Keep only concise non-paged prior turn summaries (W0 carries persistent facts!)
+        # Keep only concise non-paged prior turn summaries (W0 + VRAM bricks carry persistent state!)
         for turn in list(prior_turns)[-4:]:
             if turn.get("paged_out"):
                 continue
@@ -427,6 +527,7 @@ class KVOSPolicy:
         """KV-OS Power #2: Amend the active request IN PLACE — superseded wording leaves the prompt!"""
         old_excerpt = self.user_request.strip()[:160]
         self.user_request = str(new_request or "").strip()
+        self._opening_user_text = None
         notice = format_declarative_tool_notice(
             path="user_request",
             rev=len(self.amendment_notices) + 2,
@@ -435,7 +536,93 @@ class KVOSPolicy:
             preserved_work_note=f"Superseded wording removed (was: {old_excerpt!r}); keep unaffected work.",
         )
         self.amendment_notices = [notice]
+        if self.session_tail:
+            self.session_tail.append({"role": "user", "content": notice})
         return notice
+
+    def _compact_older_tail_write_args(self, keep_recent_turns: int = 4) -> None:
+        """Fold bulky `write_file` turns strictly older than `keep_recent_turns` into plain prose summaries.
+
+        Empirical Law #20 (In-Context Imitation Guard): NEVER replace `assistant.tool_calls[].arguments`
+        with synthetic placeholder strings (`"[compacted ...]"`), because LLMs imitate their own recent
+        `tool_calls` arguments verbatim on the next `write_file` call! Instead, keep the most recent
+        `keep_recent_turns` tool turns 100% verbatim and fold strictly older bulky `write_file` turns
+        (whose files are already mounted in VRAM_ACTIVE / on disk) into a concise non-tool-call prose note.
+        """
+        # Group assistant(tool_calls) + immediately following role="tool" messages into atomic turn spans
+        spans: list[tuple[int, int, bool]] = []
+        i = 0
+        n = len(self.session_tail)
+        while i < n:
+            m = self.session_tail[i]
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                j = i + 1
+                while j < n and self.session_tail[j].get("role") == "tool":
+                    j += 1
+                has_bulky_write = False
+                for tc in m.get("tool_calls") or []:
+                    fn = tc.get("function") if isinstance(tc, Mapping) else {}
+                    if str(fn.get("name") or "") == "write_file" and len(str(fn.get("arguments") or "")) > 600:
+                        has_bulky_write = True
+                        break
+                spans.append((i, j, has_bulky_write))
+                i = j
+            else:
+                i += 1
+
+        cutoff_idx = len(spans) - max(0, int(keep_recent_turns))
+        if cutoff_idx <= 0:
+            return
+
+        vram_files = {
+            str(b.get("file") or "")
+            for b in list(getattr(self.kernel, "active_bricks", []) or [])
+            if b.get("file") and b.get("residency") == "VRAM_ACTIVE"
+        }
+        old_spans = [sp for sp in spans[:cutoff_idx] if sp[2]]
+        if not old_spans:
+            return
+
+        # Rebuild session_tail replacing only strictly-old bulky write spans with clean prose pairs
+        # (never mutating any surviving `tool_calls` JSON!).
+        old_start_map = {st: en for st, en, _ in old_spans}
+        rebuilt: list[dict[str, Any]] = []
+        idx = 0
+        while idx < n:
+            if idx in old_start_map:
+                end_idx = old_start_map[idx]
+                asst_m = self.session_tail[idx]
+                notes: list[str] = []
+                for tc in asst_m.get("tool_calls") or []:
+                    fn = tc.get("function") if isinstance(tc, Mapping) else {}
+                    fname = str(fn.get("name") or "")
+                    raw_args = str(fn.get("arguments") or "")
+                    try:
+                        parsed = json.loads(raw_args)
+                    except Exception:
+                        parsed = {}
+                    if fname == "write_file" and isinstance(parsed, dict):
+                        rel_p = str(parsed.get("path") or "")
+                        loc = str(parsed.get("content") or "").count("\n") + 1
+                        loc_tag = "mounted in VRAM_ACTIVE KV prefix" if rel_p in vram_files else "saved on disk"
+                        notes.append(f"wrote {rel_p} ({loc} lines, {loc_tag})")
+                    else:
+                        notes.append(f"ran {fname}")
+                tool_summaries = [
+                    str(tm.get("content") or "").splitlines()[0][:140]
+                    for tm in self.session_tail[idx + 1 : end_idx]
+                    if tm.get("content")
+                ]
+                prose = "Completed earlier step: " + "; ".join(notes) + "."
+                if tool_summaries:
+                    prose += " Results: " + " | ".join(tool_summaries[:4])
+                rebuilt.append({"role": "assistant", "content": prose})
+                rebuilt.append({"role": "user", "content": "Continue with the next step."})
+                idx = end_idx
+            else:
+                rebuilt.append(self.session_tail[idx])
+                idx += 1
+        self.session_tail = rebuilt
 
     def record_assistant_reply(self, reply: str) -> None:
         # Strip tool_call payloads without inserting a `[tool_call]` token lookalike
@@ -444,14 +631,71 @@ class KVOSPolicy:
         if cleaned:
             self.round_trace.append(f"Assistant: {cleaned[:600]}")
 
+    def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]]) -> list[str]:
+        """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`."""
+        cleaned = re.sub(r"<tool_call>.*?</tool_call>", "", str(reply or ""), flags=re.S).strip()
+        if cleaned:
+            self.round_trace.append(f"Assistant: {cleaned[:600]}")
+        self._compact_older_tail_write_args()
+        call_ids: list[str] = []
+        if calls:
+            tcs_payload: list[dict[str, Any]] = []
+            for c in calls:
+                self._tail_call_seq += 1
+                cid = str(c.get("id") or f"call_kvos_{self._tail_call_seq}")
+                call_ids.append(cid)
+                targs = c.get("arguments") if isinstance(c.get("arguments"), Mapping) else {}
+                tcs_payload.append({
+                    "id": cid,
+                    "type": "function",
+                    "function": {
+                        "name": str(c.get("name") or ""),
+                        "arguments": json.dumps(dict(targs), ensure_ascii=False),
+                    },
+                })
+            self.session_tail.append({
+                "role": "assistant",
+                "content": cleaned[:600] if cleaned else "",
+                "tool_calls": tcs_payload,
+            })
+        elif cleaned:
+            self.session_tail.append({"role": "assistant", "content": cleaned[:1200]})
+        return call_ids
+
+    def record_cutoff_recovery(self, round_idx: int, think_tokens: int) -> None:
+        msg = (
+            f"[OUTPUT CEILING REACHED on round {round_idx} after ~{think_tokens} reasoning tokens before emitting a tool call.]\n"
+            "Do NOT re-plan already-completed files from scratch. Keep reasoning brief and immediately emit the next concrete tool call(s) "
+            "(e.g., write_file for the next 1-2 files or run_command to verify tests)."
+        )
+        self.round_trace.append(f"[CUTOFF_RECOVERY R{round_idx}] nudged to emit concrete tool calls")
+        self.session_tail.append({"role": "user", "content": msg})
+
     def _touch_file_lru(self, rel_path: str) -> None:
         if rel_path in self.mounted_files_lru:
             self.mounted_files_lru.remove(rel_path)
         self.mounted_files_lru.append(rel_path)
 
-    def record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any]) -> None:
+    def _append_tail_tool_result(self, tool_call_id: Optional[str], tname: str, content: str) -> None:
+        if not tool_call_id:
+            return
+        self.session_tail.append({
+            "role": "tool",
+            "tool_call_id": str(tool_call_id),
+            "name": str(tname),
+            "content": str(content or "")[:6000],
+        })
+
+    def record_tool_outcome(
+        self,
+        call: Mapping[str, Any],
+        result: Mapping[str, Any],
+        *,
+        tool_call_id: Optional[str] = None,
+    ) -> None:
         tname = str(call.get("name") or "")
         call_args = call.get("arguments") if isinstance(call.get("arguments"), Mapping) else {}
+        supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         if tname == "read_file" and result.get("ok"):
             rel = str(result.get("path") or "")
             content = str(result.get("content") or "")
@@ -507,20 +751,33 @@ class KVOSPolicy:
                 self.mutation_notices = [n for n in self.mutation_notices if rel not in n]
 
             # If explicit line window was requested (e.g. for exact edit_file context or AST-sliced inspection),
-            # preserve the numbered window lines in round_trace so the agent never drops into blind bash grep loops!
+            # preserve the numbered window lines so the agent never drops into blind bash grep loops!
+            has_t0_already = any(
+                b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"
+                for b in list(self.kernel.active_bricks)
+            )
             if has_window and window_txt:
-                self.round_trace.append(
-                    f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{window_txt[:4000]}"
-                )
-            elif already_vram_unchanged:
+                entry = f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{window_txt[:4000]}"
+                self.round_trace.append(entry)
+                self._append_tail_tool_result(tool_call_id, tname, entry)
+            elif already_vram_unchanged and (has_t0_already or not self._use_native_tools):
                 rev = existing_b.get("rev", 1) if existing_b else 1
-                self.round_trace.append(
-                    f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t) — inspect above; pass start_line/end_line if you need line numbers]"
-                )
+                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t) — inspect above; pass start_line/end_line if you need line numbers]"
+                self.round_trace.append(entry)
+                self._append_tail_tool_result(tool_call_id, tname, entry)
+            elif rel and (not supports_kv or len(content) < 900 or (self._use_native_tools and not has_t0_already)):
+                # Micro-file (<900B), fallback adapter, or first file before T0 anchor exists: return text directly!
+                entry = f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}"
+                self.round_trace.append(entry)
+                self._append_tail_tool_result(tool_call_id, tname, window_txt[:4000] if window_txt else content[:4000])
             elif rel and rel in self.mutable_paths:
-                self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] live brick refreshed ({est_tok}t)")
+                entry = f"[KV_BRICK MOUNTED: {rel}] live brick refreshed ({est_tok}t) — available in VRAM_ACTIVE KV prefix"
+                self.round_trace.append(entry)
+                self._append_tail_tool_result(tool_call_id, tname, entry)
             else:
-                self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}")
+                entry = f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')} ({est_tok}t — now in VRAM_ACTIVE KV prefix; no need to re-read)"
+                self.round_trace.append(entry)
+                self._append_tail_tool_result(tool_call_id, tname, entry)
             return
 
         if tname in ("edit_file", "write_file") and result.get("ok"):
@@ -531,7 +788,9 @@ class KVOSPolicy:
                 self.extract_tokens_total += estimate_tokens(str(result.get("updated_content") or ""))
             new_sig = str(result.get("new_signature") or "").strip()
             sig_note = f" [A3_SIG: {new_sig}]" if new_sig else ""
-            self.round_trace.append(f"[{tname.upper()} OK] {result.get('summary')}{sig_note}")
+            entry = f"[{tname.upper()} OK] {result.get('summary')}{sig_note}"
+            self.round_trace.append(entry)
+            self._append_tail_tool_result(tool_call_id, tname, entry)
             return
 
         if tname == "run_command":
@@ -560,14 +819,21 @@ class KVOSPolicy:
                     self.mutation_notices.append(str(notice))
             self.mutation_notices = self.mutation_notices[-4:]
             self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary')}")
+            tail_cmd = raw_txt[:4500] if raw_txt else str(result.get("summary") or "")
+            if rescan.get("notices"):
+                tail_cmd += "\n" + "\n".join(str(n) for n in rescan["notices"][:3])
+            self._append_tail_tool_result(tool_call_id, tname, tail_cmd)
             return
 
         body = str(result.get("raw_text") or result.get("summary") or json.dumps(result, ensure_ascii=False))
         self.round_trace.append(f"[TOOL_RESULT {tname}] {body[:1600]}")
+        self._append_tail_tool_result(tool_call_id, tname, body[:3500])
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:
-            self.round_trace.append("[TOOL_PARSE_ERROR] " + " ; ".join(errors))
+            msg = "[TOOL_PARSE_ERROR] " + " ; ".join(errors)
+            self.round_trace.append(msg)
+            self.session_tail.append({"role": "user", "content": msg})
 
     def compose(self) -> ComposedRequest:
         t0 = time.perf_counter()
@@ -576,10 +842,12 @@ class KVOSPolicy:
         sync_res: dict[str, Any] = {}
         try:
             sig_sync = inspect.signature(self.kernel.sync_kv).parameters
+            sync_kw: dict[str, Any] = {}
             if "skip_mount" in sig_sync:
-                sync_res = self.kernel.sync_kv(skip_mount=supports_bids) or {}
-            else:
-                sync_res = self.kernel.sync_kv() or {}
+                sync_kw["skip_mount"] = supports_bids
+            if "system_prompt" in sig_sync and self._use_native_tools:
+                sync_kw["system_prompt"] = self._brick_sys_prompt
+            sync_res = self.kernel.sync_kv(**sync_kw) or {}
         except Exception:
             sync_res = {}
         compose_ms = float(sync_res.get("compose_ms") or round((time.perf_counter() - t0) * 1000.0, 2))
@@ -659,16 +927,28 @@ class KVOSPolicy:
             w0_block = f"### W0 WORKING MEMORY (PINNED · rev {w0_snap.get('revision', 0)})\n" + "\n".join(w0_lines)
 
         cmd_block = ""
-        if self.command_t3_outputs:
+        if self.command_t3_outputs and not self.session_tail:
             recent_cmds = list(self.command_t3_outputs.items())[-4:]
             cmd_block = "### LATEST COMMAND OUTPUTS (SUPERSEDING T3)\n" + "\n\n".join(out for _, out in recent_cmds)
 
         # Inline bricks cleanly WITHOUT double-prefilling GPU KV bricks!
-        # - On real KV adapters (`supports_kv=True` + active GPU bricks): inline ONLY `<900`-char `TEXT_ONLY`
-        #   micro-bricks skipped by `sync_kv()` so small files (`__init__.py`, short tests) never vanish!
-        # - On fallback adapters (`supports_kv=False`): inline last 6 mounted workspace files cleanly.
+        # When native tools are active (Helios/llama.cpp), only activate `kvlink_tail_only=True`
+        # once Slot 0 carries a real T0 anchor (which holds `<|im_start|>system` + `<tools>...</tools>`).
+        has_t0_gpu = any(
+            (b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor") and b["id"] in gpu_ids
+            for b in mounted_bricks
+        )
+        raw_has_bricks = bool(brick_ids or sync_res.get("checkpoint_id"))
+        eff_checkpoint_id = sync_res.get("checkpoint_id")
+        if self._use_native_tools and raw_has_bricks and not has_t0_gpu:
+            # Wait for T0 root anchor (>=2 mounted bricks) so `<|im_start|>system` + `<tools>` is never clipped!
+            will_tail_only = False
+            brick_ids = []
+            brick_tokens = 0
+            eff_checkpoint_id = None
+        else:
+            will_tail_only = raw_has_bricks
         inline_bricks_block = ""
-        will_tail_only = bool(brick_ids or sync_res.get("checkpoint_id"))
         if supports_kv and will_tail_only:
             micro_snippets: list[str] = []
             for b in mounted_bricks:
@@ -682,7 +962,7 @@ class KVOSPolicy:
                     micro_snippets.append(f"#### INLINE MICRO-BRICK: {lbl}\n{body_txt[:4000]}")
             if micro_snippets:
                 inline_bricks_block = "### ACTIVE MICRO-BRICKS (<900B)\n" + "\n\n".join(micro_snippets[:8])
-        elif not supports_kv and mounted_files:
+        elif not supports_kv and mounted_files and not self.session_tail:
             snippets: list[str] = []
             for rel in self.mounted_files_lru[-6:]:
                 fp = Path(self.kernel.workspace_root) / rel
@@ -692,33 +972,65 @@ class KVOSPolicy:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 
         # When Helios runs `kvlink_tail_only=True`, it mounts `[T0, ...]` bricks as the prefix and skips
-        # `messages[0]` (`role="system"`). Keep the compact tool-calling protocol at the top of `tail_text`
-        # so live Helios coding agents always see `<tool_call>` schemas & tool signatures!
-        tool_proto_block = f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}" if will_tail_only else ""
-
-        sections = [
-            tool_proto_block,
-            mem_table_block,
-            join_table_block,
-            f"### ACTIVE USER REQUEST\n{self.user_request}",
-            *self.amendment_notices,
-            *self.mutation_notices[-4:],
-            inline_bricks_block,
-            w0_block,
-            cmd_block,
-            "### RECENT STEPS\n" + "\n".join(self.round_trace[-10:]) if self.round_trace else "",
-        ]
-        tail_text = "\n\n".join(s for s in sections if s)
-        messages = [
-            {"role": "system", "content": self._sys_prompt},
-            {"role": "user", "content": tail_text},
-        ]
-        # Avoid double-counting `_sys_prompt` in `tail_tokens` when `will_tail_only` is True (Helios strips `messages[0]`).
-        tail_tokens = (
-            estimate_tokens(tail_text) + 6
-            if will_tail_only
-            else sum(estimate_tokens(m["content"]) + 6 for m in messages)
+        # `messages[0]` (`role="system"`). With native tools baked into T0's `chat_prefix_system`, we still
+        # keep the concise KV-OS protocol header once in the opening user turn for non-native adapters & clarity.
+        tool_proto_block = f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}" if (will_tail_only and not self._use_native_tools) else (
+            f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}" if will_tail_only else ""
         )
+
+        if not self.session_tail:
+            sections = [
+                tool_proto_block,
+                mem_table_block,
+                join_table_block,
+                f"### ACTIVE USER REQUEST\n{self.user_request}",
+                *self.amendment_notices,
+                *self.mutation_notices[-4:],
+                inline_bricks_block,
+                w0_block,
+                cmd_block,
+                "### RECENT STEPS\n" + "\n".join(self.round_trace[-10:]) if self.round_trace else "",
+            ]
+            opening_text = "\n\n".join(s for s in sections if s)
+            self._opening_user_text = opening_text
+            messages: list[dict[str, Any]] = [
+                {"role": "system", "content": self._sys_prompt},
+                {"role": "user", "content": opening_text},
+            ]
+        else:
+            # Compact any bulky completed write_file args now mounted in VRAM_ACTIVE before building tail
+            self._compact_older_tail_write_args()
+            # True multi-turn tail! Keep messages[1] byte-stable across rounds so Qwen4 never re-plans
+            # from scratch, and attach fresh KV-OS residency/W0/mutation deltas to the latest tail message.
+            if self._opening_user_text is None:
+                opening_sections = [
+                    tool_proto_block,
+                    f"### ACTIVE USER REQUEST\n{self.user_request}",
+                    *self.amendment_notices,
+                    "### PRIOR CONTEXT\n" + "\n".join(ln for ln in self.round_trace[:4] if ln.startswith("[Prior turn]"))
+                    if any(ln.startswith("[Prior turn]") for ln in self.round_trace[:4]) else "",
+                ]
+                self._opening_user_text = "\n\n".join(s for s in opening_sections if s)
+            tail_msgs = [dict(m) for m in self.session_tail]
+            delta_parts = [p for p in (mem_table_block, join_table_block, inline_bricks_block, w0_block, *self.mutation_notices[-4:]) if p]
+            if delta_parts and tail_msgs and tail_msgs[-1].get("role") in ("tool", "user"):
+                last_m = dict(tail_msgs[-1])
+                last_m["content"] = f"{last_m.get('content') or ''}\n\n" + "\n\n".join(delta_parts)
+                tail_msgs[-1] = last_m
+            messages = [
+                {"role": "system", "content": self._sys_prompt},
+                {"role": "user", "content": self._opening_user_text},
+                *tail_msgs,
+            ]
+
+        # Count tail tokens accurately across multi-turn messages (excluding messages[0] when Helios tail_only=True)
+        counted_msgs = messages[1:] if will_tail_only else messages
+        tail_tokens = 0
+        for m in counted_msgs:
+            tail_tokens += estimate_tokens(str(m.get("content") or "")) + 6
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") if isinstance(tc, Mapping) else {}
+                tail_tokens += estimate_tokens(str(fn.get("name") or "")) + estimate_tokens(str(fn.get("arguments") or "")) + 8
         total_prompt_tokens = brick_tokens + tail_tokens
         self.cumulative_prompt_tokens += total_prompt_tokens
 
@@ -738,7 +1050,7 @@ class KVOSPolicy:
             messages=messages,
             prompt_tokens=total_prompt_tokens,
             brick_ids=brick_ids,
-            checkpoint_id=sync_res.get("checkpoint_id"),
+            checkpoint_id=eff_checkpoint_id,
             tail_only=will_tail_only,
             compose_mode=eff_compose_mode,
             compose_ms=compose_ms,
@@ -934,6 +1246,9 @@ class CodingAgentRunner:
         round_timings: list[dict[str, Any]] = []
         ttft_list_ms: list[float] = []
         cutoffs = 0
+        consecutive_cutoffs = 0
+        cutoff_recoveries = 0
+        incomplete_cutoff = False
         min_headroom = self.n_ctx
         total_model_s = 0.0
         total_tool_s = 0.0
@@ -1052,6 +1367,12 @@ class CodingAgentRunner:
                 accepts_var_kw = False
             if self.mode == "kv_os" and (accepts_var_kw or "compose_mode" in sig_params):
                 stream_kwargs["compose_mode"] = req.compose_mode
+            if (
+                getattr(self.policy, "_use_native_tools", False)
+                and getattr(self.policy, "openai_tools", None)
+                and (accepts_var_kw or "tools" in sig_params)
+            ):
+                stream_kwargs["tools"] = self.policy.openai_tools
             if self.dpo_scale is not None and (accepts_var_kw or "dpo_scale" in sig_params):
                 stream_kwargs["dpo_scale"] = self.dpo_scale
             if self.loop_detector_profile is not None and (accepts_var_kw or "loop_detector_profile" in sig_params):
@@ -1116,6 +1437,7 @@ class CodingAgentRunner:
                     for tc in ev.get("tool_calls") or []:
                         if isinstance(tc, dict) and tc.get("name"):
                             native_tool_calls.append({
+                                "id": str(tc.get("id") or ""),
                                 "name": str(tc["name"]),
                                 "arguments": tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {},
                             })
@@ -1197,27 +1519,48 @@ class CodingAgentRunner:
                     "tokens": gen_tok,
                 })
 
-            self.policy.record_assistant_reply(reply)
-            if self.shadow is not None:
-                self.shadow.record_assistant_reply(reply)
-
             calls, parse_errors = parse_coding_tool_calls(reply)
             if native_tool_calls:
                 calls = native_tool_calls + calls
+
+            call_ids: list[str] = []
+            if hasattr(self.policy, "record_assistant_turn"):
+                call_ids = self.policy.record_assistant_turn(reply, calls)
+            else:
+                self.policy.record_assistant_reply(reply)
+            if self.shadow is not None:
+                self.shadow.record_assistant_reply(reply)
+
             if not calls and not parse_errors:
+                if round_cut:
+                    consecutive_cutoffs += 1
+                    if consecutive_cutoffs <= 2 and round_idx < self.max_rounds:
+                        cutoff_recoveries += 1
+                        if hasattr(self.policy, "record_cutoff_recovery"):
+                            self.policy.record_cutoff_recovery(round_idx, think_tok)
+                        yield ("cutoff_recovery", {
+                            "round": round_idx,
+                            "think_tokens": think_tok,
+                            "recovery_attempt": cutoff_recoveries,
+                        })
+                        continue
+                    incomplete_cutoff = True
+                    break
+                consecutive_cutoffs = 0
                 if self._follow_up_queue:
                     next_fu = self._follow_up_queue.pop(0)
                     notice = self.policy.apply_amendment(next_fu, note="queued follow-up")
                     yield ("agent_followup", {"round": round_idx, "message": next_fu, "notice": notice})
                     continue
                 break
+            consecutive_cutoffs = 0
 
             if parse_errors:
                 self.policy.record_parse_errors(parse_errors)
                 yield ("tool_parse_error", {"round": round_idx, "errors": parse_errors})
 
             t_t0 = time.perf_counter()
-            for call in calls:
+            for idx_c, call in enumerate(calls):
                 if self._aborted:
                     break
                 tc_rel_start = _rel_ms()
@@ -1239,7 +1582,11 @@ class CodingAgentRunner:
                 tc_rel_end = _rel_ms()
                 for strm, ln in self._stream_chunks[:40]:
                     yield ("tool_stream", {"round": round_idx, "tool": call["name"], "stream": strm, "chunk": ln[:400]})
-                self.policy.record_tool_outcome(call, out)
+                cid = call_ids[idx_c] if idx_c < len(call_ids) else None
+                if cid is not None and "tool_call_id" in inspect.signature(self.policy.record_tool_outcome).parameters:
+                    self.policy.record_tool_outcome(call, out, tool_call_id=cid)
+                else:
+                    self.policy.record_tool_outcome(call, out)
                 if self.shadow is not None:
                     self.shadow.record_tool_outcome(call, out)
                 rec_span_id = (out.get("span") or {}).get("span_id") if isinstance(out.get("span"), Mapping) else None
@@ -1281,8 +1628,10 @@ class CodingAgentRunner:
         mean_gen = round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1)
         max_gen = max(round_gen_tokens) if round_gen_tokens else 0
         receipt = {
-            "ok": not self._aborted,
+            "ok": (not self._aborted) and (not incomplete_cutoff),
             "aborted": self._aborted,
+            "incomplete_cutoff": incomplete_cutoff,
+            "cutoff_recoveries": cutoff_recoveries,
             "context_mode": self.mode,
             "rounds": rounds_executed,
             "round_timings": round_timings,

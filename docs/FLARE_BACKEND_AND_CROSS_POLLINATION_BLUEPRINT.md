@@ -87,7 +87,7 @@ Zero features dropped when bringing `KVDeck` (`0b09787` + `hq` `cb69ea7`) onto F
 ## 5. Execution Receipts & Live Phase 2 Status (`2026-12-06 12:20`)
 
 1. **[DONE] Native Linux `flare` Built (`rustc 1.98.0`) & `WARMIND v2` Pulled (`43.78 GB`):**
-   - Stock binary archived at `/mnt/weights/ai/flare/tools/flare-stock`; model at `/mnt/weights/ai/flare/models/WARMIND-Qwen4-35B-A3B-DUO-FLARE-gb202`.
+   - Stock binary archived at `<weights_dir>/...`; model at `<weights_dir>/...`.
 2. **[DONE] Phase 0 Baseline Gate (`12/12` Real `pytest`/`django`, `steering_scale=0.0`, `max_tokens=65536`, official `pres_pen=0.0`):**
    - Receipts: [`codebench_swebench_flare_p0.json`](../experiments/results/codebench_swebench_flare_p0.json) · [`swebench_flare_p0_graded.json`](../experiments/results/swebench_flare_p0_graded.json).
    - Stock `Flare Native`: `8/12 (67%)`, `9/12` apply, `3/12` `65k` cutoffs, `23,658` MeanGen, `521.2 tok/s` decode, `53.7s` mean (`2.08×` `llama.cpp` Gold) / `31.8s` med.
@@ -95,7 +95,7 @@ Zero features dropped when bringing `KVDeck` (`0b09787` + `hq` `cb69ea7`) onto F
 3. **[DONE] Phase 1 Helios Rust (`kvlink-phase1` `e03015e`, `35 MB` release binary, `7/7` Phase 1 + `7/7` CLI + `249/250` lib tests PASS):**
    - Implemented `selene` rolling 24h SSD TBW daily write cap (`--prefix-cache-disk-max-write-gb-per-day`), per-step $H_{top20}$ logit entropy monitor (`EntropyTracker`), Online `<think>` Loop-Breaker (`LoopBreakerMode`), `PrefixCheckpointCache::clone_with_replaced_pages` CoW L1 Patch, and `Worker::rebase_with_prefix` / `rewind_dead_branch`.
 4. **[DONE] Standalone `kvlink_flare_adapter` (`20/20` Unit Tests PASS) + 0-Spill SM120 `KVB2-FP8` Cubin (`62 KiB`):**
-   - Built at `/mnt/weights/ai/flare/kvlink_flare_adapter/` (all 9 Engine Laws, `CuratorPolicy` ABC, `KVB2-FP8` codec, sync/async Helios client, `edit_file` bounce-back) and compiled `kvb2_fp8_mrope_shift.cubin` with `nvcc --cubin -arch=sm_120a -O3` (`0` spills across `kvb2_mount_k_mrope_fp8` [37 regs], `kvb2_shift_compressed_k_mrope` [38 regs], `kvb2_compose_gdn_state` [30 regs — `NAIVE_ZERO`, `NAIVE_LAST`, `DECAY_BLEND` `γ=0.65`]).
+   - Built at `<weights_dir>/...` (all 9 Engine Laws, `CuratorPolicy` ABC, `KVB2-FP8` codec, sync/async Helios client, `edit_file` bounce-back) and compiled `kvb2_fp8_mrope_shift.cubin` with `nvcc --cubin -arch=sm_120a -O3` (`0` spills across `kvb2_mount_k_mrope_fp8` [37 regs], `kvb2_shift_compressed_k_mrope` [38 regs], `kvb2_compose_gdn_state` [30 regs — `NAIVE_ZERO`, `NAIVE_LAST`, `DECAY_BLEND` `γ=0.65`]).
 5. **[IN PROGRESS — `kvlink-phase2` Rust Build] Fixing 4 Under-the-Hood Helios Warm-Compose Snags:**
    - **Snag 1 (`scheduler.rs:1675`):** Bypass contiguous token-0 `PrefixHistory` lookup via `publish_synthetic_checkpoint` + `/v1/kv/{extract,mount,patch}` + `kvlink_checkpoint_id` on `/v1/chat/completions`.
    - **Snag 2 (`checkpoints.rs:92–98`):** Add `force_boundary_snapshots: bool` on `RequestSpec` so `checkpoint_extra_work_fraction` (`0.05`) never silently skips 64-aligned file boundary snapshots.

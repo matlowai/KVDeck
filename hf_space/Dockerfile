@@ -11,10 +11,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir --upgrade pip && \
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* && \
+    pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir torch "transformers>=5.5.0,<5.20.0" accelerate
 
 COPY . /app
+
+# Works cleanly both from repo root (editable/local wheel) and when hf_space/ is deployed standalone!
+RUN if [ -f /app/pyproject.toml ]; then \
+      pip install --no-cache-dir --no-deps /app; \
+    else \
+      pip install --no-cache-dir --no-deps "git+https://github.com/matlowai/KVDeck.git"; \
+    fi
 
 EXPOSE 7860
 
