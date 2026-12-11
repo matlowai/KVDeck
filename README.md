@@ -187,11 +187,11 @@ To compare directly on the **exact 3B pure-attention model** Yang et al. trained
 
 | Workload (`Llama-3.2-3B-Instruct`, BF16) | Frozen Gold | **KVDeck (Frozen Backbone)** | OG `KVLink5` (Full SFT) | Honest Takeaway |
 | :--- | :---: | :---: | :---: | :--- |
-| **HotpotQA (`N=30`, `M=5`, `<=3.4k`)** | `17/30` (`56.7%`) | **`18/30` (`60.0%`, `31.0 ms`)** | `16/30` (`53.3%`, `34.8 ms`) | Frozen KVDeck beats SFT `KVLink5` (`+6.7 pp`) on its own `<=4k` home turf with zero model training. |
-| **5-Doc Code NIAH + 2-Hop (`3.2k`)** | `13/15` (`86.7%`) | **`14/15` (`93.3%`, `30.8 ms`)** | `9/15` (`60.0%`, `34.9 ms`) | **`+33.3 pp`** higher accuracy with `0` online link tokens (vs. `25`). |
-| **Mid-Bus Edit (`M=5` / `M=20`, `+48t`)** | `10/12` / `11/12` | **`10/12` / `7/12`** (`0` cascaded) | `6/12` / `3/12` (`20` / `95` cascaded) | **`+33.3 pp`** at both `M=5` and `M=20` with zero cascading link-token recompute. |
-| **Slot Scaling (`M=12` / `M=24` @ `8k`)** | `12/12` / `11/12` | **`8/12` / `10/12`** (`No-JT 6/12`) | `5/12` / `4/12` (`60` / `120` link tok) | **`+25 pp` / `+50 pp`** past `qa_document_num=10`; OG hits hard `M=49` collision & `M=50` vocab OOB crash (`>=128256`). |
-| **Context Scaling (`8k` / `16k` / `32k`, `M=8`)** | `16/16` all | `10/16` / `10/16` / `7/16` | `9/16` / `9/16` / **`10/16`** | **Honest concession at `32k` (`M=8`):** SFT link tokens beat frozen 3B KVDeck at `32k` (`10/16` vs `7/16`, `0` vs `5` verbose cutoffs). |
+| **HotpotQA (`N=30`, `M=5`, `<=3.4k`)** | `17/30` (`56.7%`) | **`18/30` (`60.0%`, `31.4 ms`)** | `16/30` (`53.3%`, `33.6 ms`) | Frozen KVDeck beats SFT `KVLink5` (`+6.7 pp`) on its own `<=4k` home turf with zero model training. |
+| **5-Doc Code NIAH + 2-Hop (`3.2k`)** | `13/15` (`86.7%`) | **`15/15` (`100.0%`, `34.4 ms`)** | `9/15` (`60.0%`, `34.2 ms`) | **`+40.0 pp`** higher accuracy (`0` cutoffs, beats Gold!) with `0` online link tokens (vs. `25`). |
+| **Mid-Bus Edit (`M=5` / `M=20`, `+48t`)** | `10/12` / `11/12` | **`9/12` / `9/12`** (`0` cascaded) | `6/12` / `3/12` (`20` / `95` cascaded) | **`+25.0 pp`** (`M=5`) and **`+50.0 pp`** (`M=20`, `3.0×` accuracy) with zero cascading link-token recompute. |
+| **Slot Scaling (`M=12` / `M=24` @ `8k`)** | `12/12` / `11/12` | **`9/12` / `11/12`** *(ties Gold!)* | `5/12` / `4/12` (`60` / `120` link tok) | **`+33.3 pp` / `+58.4 pp`** past `qa_document_num=10`; OG hits hard `M=49` collision & `M=50` vocab OOB crash (`>=128256`). |
+| **Context Scaling (`8k` / `16k` / `32k`, `M=8`)** | `16/16` all | **`13/16` / `13/16` / `10/16`** (`0` cutoffs!) | `9/16` / `9/16` / `10/16` | **`+25.0 pp`** at `8k` & `16k` (`10.4×` faster than Gold), and **ties** SFT `KVLink5` at `32k` (`10/16`, `14.8×` faster, `0` cutoffs) after passive Join-Table footer fix (`PR #25`). Across all 10 composable axes: **`110/153` (`71.9%`) vs. `73/153` (`47.7%`, `+24.2 pp`, `9W / 1T / 0L`)**. |
 | **General Retention (GSM8K)** | `24/50` *(ours)* | Frozen (`0.0 pp` weight drift) | `30/50` *(ours, `p=0.18`)* · `-6.7 pp` *(paper)* | Single-turn `N=50` was non-significant (`p=0.18`); Yang et al.'s full `1,319`-item Table 2 shows `-6.7 pp` (3B) / `-9.4 pp` (8B) SFT drift. |
 
 ---
@@ -231,10 +231,11 @@ pip install "git+https://github.com/matlowai/KVDeck.git"
 pip install "kvlink[transformers] @ git+https://github.com/matlowai/KVDeck.git"
 ```
 
-### 1. Run the Zero-GPU Unit Tests
+### 1. Clone & Run the Zero-GPU Unit Tests
 
 ```bash
-python3 -m unittest discover -s tests -p "test_*.py"
+git clone https://github.com/matlowai/KVDeck.git && cd KVDeck
+python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
 ```
 
 ### 2. Try the Pure PyTorch / Hugging Face `transformers` Playground (No C++ Build Needed)
@@ -287,14 +288,17 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 KVDeck Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
 ```bash
-# Run the full zero-GPU test suite (136+ tests incl. Studio guardrails, adapters, BPE seam audit, OS core, regressions & notebooks)
+# Run the full zero-GPU test suite (220+ tests incl. Studio guardrails, adapters, BPE seam audit, OS core, regressions & notebooks)
 python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
 
 # Validate built-in and template skins
 python3 studio/validate_skin.py studio/skins/code_ide studio/skins/_template
 
-# Launch KVDeck Studio against a live KVDeck / Helios backend (http://127.0.0.1:8770)
-python3 -m kvlink.studio.server \
+# Zero-GPU offline launch (explore KVDeck Studio + interactive Watch-Me tutorials immediately!)
+kvlink-studio --host 127.0.0.1 --port 8770 --workspace .
+
+# Or launch against a live KVDeck / Helios / OpenAI-compatible backend (http://127.0.0.1:8770)
+kvlink-studio \
   --host 127.0.0.1 --port 8770 \
   --workspace . \
   --backend http://127.0.0.1:8010

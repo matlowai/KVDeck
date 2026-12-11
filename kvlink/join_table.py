@@ -27,7 +27,9 @@ WARM_MANIFOLD_MIN_TOKENS: int = 512
 MIN_BRICK_TOKENS: int = 256
 MIN_BRICK_CHARS: int = 1024
 DEFAULT_BRICK0_MIN_CHARS: int = 2350  # ~588 tokens (safely clears 512t Warm-Manifold cliff)
-DEFAULT_BRICK0_MAX_CHARS: int = 2750  # ~688 tokens (tight balanced index, zero bloat)
+DEFAULT_BRICK0_MAX_CHARS: int = 2750  # ~688 tokens (tight balanced index for M<=21 files)
+DEFAULT_BRICK0_CHARS_PER_FILE: int = 128  # adaptive floor so M=24..64 workspaces never starve defs
+DEFAULT_BRICK0_HARD_MAX_CHARS: int = 8192  # ~2,048t ceiling even at M>=64
 
 NOISY_DUNDERS: Set[str] = {
     "__init__", "__new__", "__repr__", "__str__", "__eq__", "__ne__",
@@ -316,11 +318,16 @@ def build_rich_join_table(
     min_files: int = 2,
     stale_flags: Optional[Dict[str, str]] = None,
     ruled_out: Optional[Sequence[str]] = None,
+    footer: Optional[str] = None,
 ) -> str:
     """Build a compact ~300-600t Rich AST-Symbol + Cross-File Import Back Join-Table (H2).
 
     Engine Law #7 (Single-File Guard): Returns empty string when len(files) < min_files
     so single-file contexts are never polluted with redundant multi-file scaffolding.
+
+    Stage 35B Forensics: Defaults to a passive structural end-delimiter rather than an
+    imperative instruction line so small instruct models do not trigger verbose multi-file
+    walkthroughs. Pass `footer="..."` to supply a custom closing note or `footer=""` for none.
     """
     if len(files) < min_files:
         return ""
@@ -335,9 +342,12 @@ def build_rich_join_table(
         lines.append(f"- ... (+{len(files) - max_entries} additional mounted files)")
     if ruled_out:
         lines.append("- [RULED_OUT_DEAD_ENDS]: " + " | ".join(str(x) for x in ruled_out[-6:]))
-    lines.append(
-        "Use the exact mounted file paths and symbol definitions above; all files are current and authoritative.\n"
-    )
+    if footer is None:
+        lines.append(f"### END {header_label}\n")
+    elif footer:
+        lines.append(footer.rstrip("\n") + "\n")
+    else:
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -476,14 +486,16 @@ def build_balanced_brick0(
     files: Sequence[Tuple[str, str]],
     repo: str = "repo",
     min_chars: int = DEFAULT_BRICK0_MIN_CHARS,
-    max_chars: int = DEFAULT_BRICK0_MAX_CHARS,
+    max_chars: Optional[int] = None,
     min_tokens: int = WARM_MANIFOLD_MIN_TOKENS,
     token_counter: Optional[TokenCounter] = None,
 ) -> str:
-    """Engine Law #9 + Law #1 + Law #7: Round-robin balanced tight Brick-0 (~580-680t).
+    """Engine Law #9 + Law #1 + Law #7: Round-robin balanced tight Brick-0 (~580-680t for M<=21).
 
     - Honors Law #7: returns "" when len(files) <= 1.
     - Every mounted file receives a header and round-robin symbol budget so late files are NEVER starved.
+    - When `max_chars` is None, scales adaptively (`max(2750, min(8192, n * 128))`) so `M <= 21`
+      stays byte-for-byte identical while `M = 24..64` never starves `def` symbols.
     - Strictly derived from the exact currently mounted files (zero phantom files/symbols).
     - Guarantees >= min_tokens (512t Warm-Manifold Floor) using strictly in-domain excerpts.
     """
@@ -491,6 +503,11 @@ def build_balanced_brick0(
         return ""
 
     n = len(files)
+    effective_max_chars = (
+        int(max_chars)
+        if max_chars is not None
+        else max(DEFAULT_BRICK0_MAX_CHARS, min(DEFAULT_BRICK0_HARD_MAX_CHARS, n * DEFAULT_BRICK0_CHARS_PER_FILE))
+    )
     mounted_bases = {Path(p).stem for p, _ in files}
     parsed = [(fp, parse_file_ast(code, mounted_bases, file_id=fp)) for fp, code in files]
 
@@ -524,10 +541,10 @@ def build_balanced_brick0(
             total += len(line) + 1
 
     progress = True
-    while progress and total < max_chars:
+    while progress and total < effective_max_chars:
         progress = False
         for i in range(n):
-            if queues[i] and total < max_chars:
+            if queues[i] and total < effective_max_chars:
                 line = queues[i].pop(0)
                 blocks[i].append(line)
                 total += len(line) + 1
@@ -572,20 +589,24 @@ class IntegrityReport:
     starved_binder_files: List[str] = field(default_factory=list)
     phantom_symbols: List[str] = field(default_factory=list)
     off_domain_detected: bool = False
+    starved_brick0_symbols: List[str] = field(default_factory=list)
+    brick0_symbol_coverage: float = 1.0
 
 
 def verify_referential_integrity(
     brick0_text: str,
     binder_text: str,
     mounted_files: Sequence[Tuple[str, str]],
+    min_symbol_coverage: float = 0.0,
 ) -> IntegrityReport:
-    """Engine Law #9 audit: verify zero phantom files, zero phantom symbols, and zero starved files."""
+    """Engine Law #9 audit: verify zero phantom files/symbols and zero starved files or callables."""
     mounted_map = {fid: src for fid, src in mounted_files}
     mounted_set = set(mounted_map.keys())
     phantom_files: List[str] = []
     starved_brick0: List[str] = []
     starved_binder: List[str] = []
     phantom_symbols: List[str] = []
+    starved_brick0_symbols: List[str] = []
 
     brick0_files: List[str] = re.findall(r"^##\s+([^\n]+)$", brick0_text or "", re.M)
     binder_files: List[str] = re.findall(r"^-\s+\[([^\]]+)\]", binder_text or "", re.M)
@@ -607,6 +628,7 @@ def verify_referential_integrity(
             if fid not in bn_set:
                 starved_binder.append(fid)
 
+    emitted_defs_by_file: Dict[str, int] = defaultdict(int)
     cur_file: Optional[str] = None
     for ln in (brick0_text or "").splitlines():
         m_hdr = re.match(r"^##\s+([^\n]+)$", ln)
@@ -619,11 +641,37 @@ def verify_referential_integrity(
             if m_cls and m_cls.group(1) not in src:
                 phantom_symbols.append(f"{cur_file}::class {m_cls.group(1)}")
             m_def = re.match(r"^\s+-\s+def\s+([A-Za-z_][A-Za-z0-9_]*)\(", ln)
-            if m_def and m_def.group(1) not in src:
-                phantom_symbols.append(f"{cur_file}::def {m_def.group(1)}")
+            if m_def:
+                emitted_defs_by_file[cur_file] += 1
+                if m_def.group(1) not in src:
+                    phantom_symbols.append(f"{cur_file}::def {m_def.group(1)}")
+
+    brick0_symbol_coverage = 1.0
+    if len(mounted_files) >= 2:
+        mounted_bases = {Path(p).stem for p, _ in mounted_files}
+        expected_total = 0
+        emitted_total = 0
+        for fid, src in mounted_files:
+            classes, funcs, _ = parse_file_ast(src, mounted_bases, file_id=fid)
+            expected_defs = sum(min(len(meths), 12) for _, _, meths in classes) + min(len(funcs), 12)
+            expected_total += expected_defs
+            emitted_here = min(expected_defs, emitted_defs_by_file.get(fid, 0))
+            emitted_total += emitted_here
+            if expected_defs > 0 and emitted_defs_by_file.get(fid, 0) == 0:
+                starved_brick0_symbols.append(fid)
+        if expected_total > 0:
+            brick0_symbol_coverage = round(emitted_total / expected_total, 4)
 
     off_dom = has_off_domain_primer(brick0_text or "")
-    ok = not (phantom_files or starved_brick0 or starved_binder or phantom_symbols or off_dom)
+    ok = not (
+        phantom_files
+        or starved_brick0
+        or starved_binder
+        or phantom_symbols
+        or off_dom
+        or starved_brick0_symbols
+        or (brick0_symbol_coverage < float(min_symbol_coverage))
+    )
     return IntegrityReport(
         ok=ok,
         phantom_files=phantom_files,
@@ -631,6 +679,8 @@ def verify_referential_integrity(
         starved_binder_files=starved_binder,
         phantom_symbols=phantom_symbols,
         off_domain_detected=off_dom,
+        starved_brick0_symbols=starved_brick0_symbols,
+        brick0_symbol_coverage=brick0_symbol_coverage,
     )
 
 

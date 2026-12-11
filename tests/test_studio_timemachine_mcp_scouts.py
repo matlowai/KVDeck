@@ -883,6 +883,152 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
                 if getattr(kernel, "time_machine", None) is not None:
                     kernel.time_machine.close()
 
+    def test_pr25_kvos_v31_multiturn_native_tools_and_cutoff_recovery(self) -> None:
+        from kvlink.studio.agent_policy import (
+            CodingAgentRunner,
+            KVOSPolicy,
+            format_openai_tools,
+            render_qwen_tools_system_prompt,
+        )
+        from kvlink.studio.coding_tools import CodingToolbox
+
+        class _NativeHeliosMock(_FakeKVAdapter):
+            name = "helios"
+            supports_kv_bricks = True
+            supports_brick_ids = True
+
+            def __init__(self, turns: list[dict[str, Any]]) -> None:
+                super().__init__(supports_kv=True)
+                self._turns = list(turns)
+                self.stream_calls: list[dict[str, Any]] = []
+                self.extract_sys_prompts: list[str] = []
+
+            def extract_brick(
+                self,
+                brick_id: str,
+                body_text: str = "",
+                system_prompt: str = "",
+                primer_text: str | None = None,
+                model_id: str = "",
+                **kwargs: Any,
+            ) -> dict[str, Any]:
+                self.extract_sys_prompts.append(system_prompt)
+                return super().extract_brick(brick_id, content=body_text, body_text=body_text)
+
+            def stream_completion(self, **kwargs: Any):
+                self.stream_calls.append(kwargs)
+                turn = self._turns.pop(0) if self._turns else {"content": "done", "finish_reason": "stop"}
+                if turn.get("think"):
+                    yield {"type": "think", "delta": turn["think"], "tokens": int(turn.get("think_tokens", 10))}
+                if turn.get("content"):
+                    yield {"type": "content", "delta": turn["content"]}
+                if turn.get("tool_calls"):
+                    yield {"type": "tool_calls", "tool_calls": turn["tool_calls"]}
+                yield {
+                    "type": "done",
+                    "completion_tokens": int(turn.get("completion_tokens", 20)),
+                    "think_tokens": int(turn.get("think_tokens", 10)),
+                    "finish_reason": str(turn.get("finish_reason", "stop")),
+                    "closed_think": turn.get("closed_think", True),
+                    "ttft_ms": 12.0,
+                }
+
+        with tempfile.TemporaryDirectory(prefix="kvlink_pr25_") as td:
+            ws = Path(td)
+            pad = "\n".join(f"// pad line {i:03d} for brick size" for i in range(45))
+            (ws / "a.js").write_text(f"export const A = 1;\n{pad}\n", encoding="utf-8")
+            (ws / "b.js").write_text(f"export const B = 2;\n{pad}\n", encoding="utf-8")
+
+            big_code = "export const BIG = 1;\n" + ("\n".join(f"export const K{i} = {i};" for i in range(60)))
+            adapter = _NativeHeliosMock([
+                # Round 1: Native tool calls to read a.js + b.js (forming T0 + 2 bricks!)
+                {
+                    "think": "Inspecting workspace files.",
+                    "tool_calls": [
+                        {"id": "c_r1_1", "name": "read_file", "arguments": {"path": "a.js"}},
+                        {"id": "c_r1_2", "name": "read_file", "arguments": {"path": "b.js"}},
+                    ],
+                    "finish_reason": "tool_calls",
+                },
+                # Round 2: Write big c.js via native tool_call (with T0 + a.js + b.js in KV prefix!)
+                {
+                    "think": "Writing c.js now.",
+                    "tool_calls": [
+                        {"id": "c_r2_1", "name": "write_file", "arguments": {"path": "c.js", "content": big_code}},
+                    ],
+                    "finish_reason": "tool_calls",
+                },
+                # Round 3: Simulated 64k cutoff with 0 tool calls -> MUST trigger automatic cutoff_recovery!
+                {
+                    "think": "Spiraling...",
+                    "think_tokens": 65536,
+                    "completion_tokens": 65536,
+                    "finish_reason": "length",
+                    "closed_think": False,
+                },
+                # Round 4: Recovers after cutoff nudge and writes final file + completes!
+                {
+                    "think": "Recovered cleanly.",
+                    "content": "All modules written and verified.",
+                    "finish_reason": "stop",
+                },
+            ])
+            kernel = StudioKernel(workspace_root=ws, adapter=adapter)
+            try:
+                runner = CodingAgentRunner(
+                    kernel,
+                    mode="kv_os",
+                    max_rounds=8,
+                    auto_approve_writes=True,
+                    auto_approve_commands=True,
+                    loop_breaker_mode="nudge",
+                )
+                events = list(runner.run("Build c.js from a.js and b.js"))
+                ev_names = [n for n, _ in events]
+                done_ev = [p for n, p in events if n == "done"][-1]
+
+                # 1. Native tools forwarded to adapter AND Qwen4 <tools> baked into extracted T0 system prompt!
+                self.assertEqual(len(adapter.stream_calls), 4)
+                self.assertTrue(adapter.stream_calls[0].get("tools"))
+                self.assertTrue(any("<tools>" in sp and "write_file" in sp for sp in adapter.extract_sys_prompts))
+
+                # 2. True multi-turn messages preserved across rounds (user -> assistant(tool_calls) -> tool -> ...)
+                r2_msgs = adapter.stream_calls[1]["messages"]
+                self.assertGreaterEqual(len(r2_msgs), 5)
+                self.assertEqual(r2_msgs[2]["role"], "assistant")
+                self.assertTrue(r2_msgs[2].get("tool_calls"))
+                self.assertEqual(r2_msgs[3]["role"], "tool")
+                self.assertEqual(r2_msgs[3]["tool_call_id"], "c_r1_1")
+
+                # 3. Law #20 guard: recent write_file tool_call args MUST remain verbatim (zero stub poisoning!),
+                # and strictly-older (>keep_recent_turns) bulky write_file turns fold to plain prose summaries (no fake tool_calls)!
+                r4_msgs = adapter.stream_calls[3]["messages"]
+                asst_write_msg = next(m for m in r4_msgs if m.get("role") == "assistant" and any(tc["function"]["name"] == "write_file" for tc in (m.get("tool_calls") or [])))
+                self.assertIn("export const BIG = 1;", asst_write_msg["tool_calls"][0]["function"]["arguments"])
+                self.assertNotIn("compacted from turn tail", asst_write_msg["tool_calls"][0]["function"]["arguments"])
+
+                # Verify folding when strictly older than keep_recent_turns (no fake placeholder inside any tool_call!)
+                runner.policy._compact_older_tail_write_args(keep_recent_turns=0)
+                self.assertTrue(any(m.get("role") == "assistant" and "Completed earlier step: wrote c.js" in str(m.get("content") or "") for m in runner.policy.session_tail))
+                self.assertFalse(any("compacted from turn tail" in json.dumps(m) for m in runner.policy.session_tail))
+
+                # 4. Cutoff auto-recovery fired on Round 3 and completed cleanly on Round 4!
+                self.assertIn("cutoff_recovery", ev_names)
+                self.assertTrue(done_ev["ok"])
+                self.assertFalse(done_ev["incomplete_cutoff"])
+                self.assertEqual(done_ev["cutoff_recoveries"], 1)
+                self.assertEqual(done_ev["cutoffs"], 1)
+                self.assertTrue((ws / "c.js").exists())
+
+                # 5. Helper schema check
+                tools_fmt = format_openai_tools(CodingToolbox(kernel, mode="kv_os").tool_specs(include_kv_tools=True))
+                sys_q = render_qwen_tools_system_prompt("Base sys.", tools_fmt)
+                self.assertIn("<tools>", sys_q)
+                self.assertIn("<function={function-name}>", sys_q)
+            finally:
+                if getattr(kernel, "time_machine", None) is not None:
+                    kernel.time_machine.close()
+
 
 if __name__ == "__main__":
     unittest.main()

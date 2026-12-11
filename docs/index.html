@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KVDeck: Composable Virtual Memory for LLM Context</title>
   <meta name="description" content="KVDeck makes LLM KV caches composable instead of append-only: independently reusable, editable, shareable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), enable non-destructive context compaction with 0 ghosts, and share across conversations and subagents." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://matlowai.github.io/KVDeck/" />
+  <meta property="og:title" content="KVDeck: Composable Virtual Memory for LLM Context" />
+  <meta property="og:description" content="Editable, relocatable KV-cache blocks for long-context LLMs — 26× fewer tokens recomputed across 8 parallel agents, 86 ms whole-codebase mid-context swap, live SIGKV mid-decode hot-swap, and 9 free Colab notebooks." />
+  <meta property="og:image" content="https://matlowai.github.io/KVDeck/assets/kvlink_flagship_composable_memory_poster.jpg" />
+  <meta property="og:image:alt" content="KVDeck Archmage Penguin showcasing composable KV-cache blocks vs fragile prefix caching" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="KVDeck: Composable Virtual Memory for LLM Context" />
+  <meta name="twitter:description" content="Treat GPU KV cache like editable RAM: 26× less fleet recompute, 86 ms whole-codebase swap, live mid-decode VRAM hot-swap, 5 architectures, and 9 free Colab notebooks." />
+  <meta name="twitter:image" content="https://matlowai.github.io/KVDeck/assets/kvlink_flagship_composable_memory_poster.jpg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />

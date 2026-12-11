@@ -1,6 +1,6 @@
 # KVDeck — Complete Companion Knowledge Base (`llms-full.txt`)
 
-URL: /docs/studio_help_kb.md
+URL: ./studio_help_kb.md
 Primer: canon:docs_md:v1
 Min Thinking Output Floor: 65536 tokens (64k)
 MCP Endpoint (Localhost): POST /api/studio/mcp (read-only kvlink-kb-mcp default)
@@ -21,7 +21,7 @@ KVDeck Studio provides a 3-pane virtual-memory IDE for modular KV-Cache Bricks (
 ## Native Browser WebMCP Setup
 1. Open chrome://flags/#enable-webmcp-testing
 2. Enable WebMCP for testing and relaunch Chrome/Chromium.
-3. Open KVDeck Studio on http://127.0.0.1:8765/ (secure loopback context).
+3. Open KVDeck Studio on http://127.0.0.1:8770/ (secure loopback context).
 4. Verify "Native WebMCP Active" in the Left Rail MCP tab.
 
 ## Split-Authority MCP
