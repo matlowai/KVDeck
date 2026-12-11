@@ -185,6 +185,24 @@ export function createCodingAgentController({
             row.textContent = `${d.ok ? "✓" : "✕"} R${d.round} ${d.tool}: ${String(d.summary || "").slice(0, 140)}`;
             stepsEl.appendChild(row);
           },
+          tool_stream(d) {
+            const row = document.createElement("div");
+            row.className = "agent-step-chip";
+            row.textContent = `↳ [${d.stream || "out"}] ${String(d.chunk || "").trim().slice(0, 140)}`;
+            stepsEl.appendChild(row);
+          },
+          aborted() {
+            const row = document.createElement("div");
+            row.className = "agent-step-chip is-amend";
+            row.textContent = "⏹ Coding Agent stopped by human";
+            stepsEl.appendChild(row);
+          },
+          agent_followup(d) {
+            const row = document.createElement("div");
+            row.className = "agent-step-chip is-amend";
+            row.textContent = `↪ Running queued follow-up: ${String(d.message || "").slice(0, 120)}`;
+            stepsEl.appendChild(row);
+          },
           tool_parse_error(d) {
             const row = document.createElement("div");
             row.className = "agent-step-chip is-err";
@@ -221,11 +239,14 @@ export function createCodingAgentController({
         {
           contextMode: mode,
           threadId: runningThreadId,
+          interactiveApprovals: true,
         },
       );
     } finally {
       runningThreadId = null;
       if (amendBtn) amendBtn.remove();
+      document.getElementById("btn-abort-agent")?.classList.add("hidden");
+      document.getElementById("btn-followup-agent")?.classList.add("hidden");
       if (typeof refreshState === "function") await refreshState();
     }
   }

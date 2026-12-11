@@ -127,16 +127,29 @@
       <!-- Left Navigation & Context Rail -->
       <aside class="pane pane-left" id="left-rail" aria-label="Workspace navigation and KV bus rail">
         <nav class="rail-tabs" role="tablist" aria-label="Left rail panels">
-          <button type="button" id="rail-tab-files" class="rail-tab active" role="tab" aria-selected="true" aria-controls="rail-panel-files" tabindex="0" data-rail="files" data-target="studio.rail.files">Files</button>
+          <button type="button" id="rail-tab-threads" class="rail-tab active" role="tab" aria-selected="true" aria-controls="rail-panel-threads" tabindex="0" data-rail="threads" data-target="studio.rail.threads" title="Projects, Pinned &amp; Shared-VRAM Conversations">Chats</button>
+          <button type="button" id="rail-tab-files" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-files" tabindex="-1" data-rail="files" data-target="studio.rail.files">Files</button>
           <button type="button" id="rail-tab-lenses" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-lenses" tabindex="-1" data-rail="lenses" data-target="studio.rail.lenses" title="KV Bus, Lenses &amp; Snapshots">KV Bus</button>
-          <button type="button" id="rail-tab-threads" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-threads" tabindex="-1" data-rail="threads" data-target="studio.rail.threads">Threads</button>
           <button type="button" id="rail-tab-guardrails" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-guardrails" tabindex="-1" data-rail="guardrails" data-target="studio.rail.guardrails">Guard</button>
           <button type="button" id="rail-tab-tools" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-tools" tabindex="-1" data-rail="tools" data-target="studio.rail.tools">MCP</button>
         </nav>
 
         <div class="rail-body">
+          <!-- Chats, Projects & Pinned Panel (Default Tab 1) -->
+          <section id="rail-panel-threads" class="rail-panel active" role="tabpanel" aria-labelledby="rail-tab-threads" data-rail-panel="threads">
+            <div class="rail-toolbar chats-toolbar">
+              <button id="btn-new-chat" type="button" class="btn btn-xs btn-accent" data-target="studio.threads.new" title="Start a new persistent conversation">+ New Chat</button>
+              <button id="btn-new-project" type="button" class="btn btn-xs" data-target="studio.projects.new" title="Create a new Project (Context Lens + KV Bundle)">+ Project</button>
+              <button id="btn-fork-thread" type="button" class="btn btn-xs" data-target="studio.threads.fork" title="Fork a shared-VRAM branch from active conversation">⑂ Fork</button>
+            </div>
+            <div class="rail-toolbar">
+              <input id="chat-search-input" type="search" class="input-compact" aria-label="Filter conversations and projects" placeholder="Search chats &amp; projects…" />
+            </div>
+            <div id="threads-list" class="brick-list"></div>
+          </section>
+
           <!-- Files Panel -->
-          <section id="rail-panel-files" class="rail-panel active" role="tabpanel" aria-labelledby="rail-tab-files" data-rail-panel="files">
+          <section id="rail-panel-files" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-files" data-rail-panel="files">
             <div class="rail-toolbar">
               <input id="file-filter" type="search" class="input-compact" aria-label="Filter workspace files" data-target="studio.files.filter" placeholder="Filter workspace files…" />
               <button id="btn-expand-all" type="button" class="btn btn-xs" aria-label="Expand all folders" data-target="studio.files.expand_all" title="Expand all folders">⊞</button>
@@ -174,15 +187,6 @@
               <button id="btn-save-snapshot" type="button" class="btn btn-xs btn-accent" data-target="studio.snapshots.save" title="Save current KV bus as a named snapshot">📸 Snapshot</button>
             </div>
             <div id="snapshots-list" class="brick-list"></div>
-          </section>
-
-          <!-- Threads Panel -->
-          <section id="rail-panel-threads" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-threads" data-rail-panel="threads">
-            <div class="rail-toolbar">
-              <span class="muted-label">Shared-VRAM Threads</span>
-              <button id="btn-fork-thread" type="button" class="btn btn-xs btn-accent" data-target="studio.threads.fork">⑂ Fork</button>
-            </div>
-            <div id="threads-list" class="brick-list"></div>
           </section>
 
           <!-- Guardrails Panel -->
@@ -229,6 +233,39 @@
               </form>
               <div id="kb-search-results" class="kb-search-results" aria-live="polite"></div>
             </div>
+            <div id="mcp-servers-card" class="webmcp-bridge-card" style="margin-top: 10px;">
+              <div class="section-hdr">
+                <span>External MCP Client Servers</span>
+                <span id="mcp-client-count" class="badge">0</span>
+              </div>
+              <form id="mcp-add-server-form" class="mcp-add-form">
+                <input id="mcp-srv-name" class="input-compact" aria-label="MCP server name" placeholder="Server name (e.g. github)" />
+                <div class="mcp-add-row">
+                  <select id="mcp-srv-transport" class="select-compact" aria-label="MCP transport">
+                    <option value="stdio">stdio</option>
+                    <option value="http">Streamable HTTP</option>
+                  </select>
+                  <select id="mcp-srv-policy" class="select-compact" aria-label="Default MCP tool policy">
+                    <option value="confirm">confirm</option>
+                    <option value="auto">auto</option>
+                    <option value="deny">deny</option>
+                  </select>
+                </div>
+                <input id="mcp-srv-target" class="input-compact" aria-label="MCP command or URL" placeholder="Command (npx ...) or http://... URL" />
+                <button id="btn-add-mcp-server" type="submit" class="btn btn-xs btn-accent">+ Connect MCP Server</button>
+              </form>
+              <div id="mcp-servers-list" class="brick-list" style="margin-top: 6px;"></div>
+            </div>
+
+            <div id="progressive-discovery-card" class="webmcp-bridge-card" style="margin-top: 10px;">
+              <div class="section-hdr">
+                <span>Progressive Discovery (0-Bloat T0)</span>
+                <button id="btn-reload-extensions" type="button" class="btn btn-xs" title="Hot-reload .kv_os/extensions/*.py">↻ Ext</button>
+              </div>
+              <div id="discovery-budget-summary" class="a11y-hint">Loading tool/skill directory…</div>
+              <div id="skills-rules-list" class="brick-list" style="margin-top: 6px;"></div>
+            </div>
+
             <div class="section-hdr" style="margin-top: 10px;">
               <span>Registered WebMCP &amp; KV Tools</span>
             </div>
@@ -255,6 +292,15 @@
 
         <!-- Quiet WebMCP / Undo Breadcrumb Strip -->
         <div id="breadcrumb-bar" class="breadcrumb-bar hidden"></div>
+
+        <!-- Synchronized Time-Travel Inspection Banner -->
+        <div id="timetravel-banner" class="timetravel-banner hidden" role="status" aria-live="polite">
+          <span id="timetravel-banner-text">🕰 Inspecting historical TurnFrame</span>
+          <div class="timetravel-banner-actions">
+            <button id="btn-tt-open-timeline" type="button" class="btn btn-xs btn-accent">🎞 Open DAW Timeline</button>
+            <button id="btn-tt-return-live" type="button" class="btn btn-xs">Return to Live</button>
+          </div>
+        </div>
 
         <!-- Non-Blocking Hardware Quick-Setup Banner (shown when backend is offline) -->
         <div id="offline-setup-banner" class="offline-setup-banner hidden" role="region" aria-label="Backend Quick-Setup notice">
@@ -358,6 +404,36 @@
                 aria-label="Toggle Screen-Reader Pass-Through (Alt+Shift+S)"
                 title="Screen-Reader Pass-Through (Alt+Shift+S) — mutes browser speech so Orca/NVDA/JAWS has priority"
               >SR Pass</button>
+              <button
+                id="btn-run-scout"
+                type="button"
+                class="btn btn-xs"
+                data-target="studio.scout.run"
+                aria-label="Run Transient KV-Remix Blind-Spot Scout"
+                title="Transient Blind-Spot Scout: scan unmounted repo files in a short-lived KV pass for hidden contracts or callers"
+              >🔭 Scout</button>
+              <button
+                id="btn-abort-agent"
+                type="button"
+                class="btn btn-xs btn-danger hidden"
+                aria-label="Stop active coding agent"
+                title="Abort active coding agent turn cleanly"
+              >⏹ Stop</button>
+              <button
+                id="btn-followup-agent"
+                type="button"
+                class="btn btn-xs hidden"
+                aria-label="Queue follow-up message"
+                title="Queue composer text as a follow-up after the current coding turn completes"
+              >+ Queue</button>
+              <select
+                id="composer-model-select"
+                class="select-compact composer-model-select"
+                aria-label="Active inference model"
+                title="Quick active model indicator & switcher"
+              >
+                <option value="">model: auto</option>
+              </select>
               <button id="btn-send-chat" type="button" class="btn btn-accent" data-target="studio.chat.send">Send ↵</button>
             </div>
           </div>

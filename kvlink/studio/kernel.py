@@ -69,6 +69,7 @@ from kvlink.studio.hardware import (
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.mcp_bridge import StudioMCPBridge
+from kvlink.studio.mcp_client import StudioMCPClientManager
 from kvlink.studio.mem_search import StudioMemSearchIndex
 from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines, load_exp_f3_gate_summary
 from kvlink.studio.primers import (
@@ -76,6 +77,8 @@ from kvlink.studio.primers import (
     list_canonical_primers,
     recommend_canonical_primer_for_files,
 )
+from kvlink.studio.time_machine import StudioTimeMachineDB, diff_w0_snapshots
+from kvlink.studio.tool_registry import StudioToolRegistry
 from kvlink.studio.working_memory import WorkingMemoryBoard
 from kvlink.studio.agent_policy import (
     CodingAgentRunner,
@@ -421,6 +424,24 @@ class StudioKernel:
         self._load_runtime_params()
         self._load_persisted_snapshots()
         self._load_persisted_pinned_libraries()
+
+        # Persistent Time-Machine SQLite DB + Pi JSONL mirror, External MCP Client & Unified Tool Registry
+        self.time_machine_path = (self.state_dir / f"timemachine_{ws_sha}.db") if self.auto_persist else Path(":memory:")
+        self.session_tree_jsonl_path = (self.state_dir / f"session_tree_{ws_sha}.jsonl") if self.auto_persist else None
+        self.time_machine = StudioTimeMachineDB(
+            self.time_machine_path,
+            workspace_root=self.workspace_root,
+            session_jsonl_path=self.session_tree_jsonl_path,
+        )
+        self.mcp_servers_path = self.state_dir / f"mcp_servers_{ws_sha}.json"
+        self.mcp_client = StudioMCPClientManager(
+            config_path=self.mcp_servers_path,
+            workspace_root=self.workspace_root,
+            guardrails=self.guardrails,
+            auto_persist=self.auto_persist,
+        )
+        self.tool_registry = StudioToolRegistry(self, mcp_client=self.mcp_client)
+        self._hydrate_persisted_threads()
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -1462,8 +1483,57 @@ class StudioKernel:
                 "error": f"No active coding agent turn running on thread {tid!r}",
             }
         runner.queue_amendment(clean_req, note=str(note or ""))
+        self.time_machine.record_standalone_span(
+            thread_id=tid,
+            track="user",
+            kind="amend",
+            label=f"Amend: {clean_req[:60]}",
+            duration_ms=40.0,
+            attributes={"new_request": clean_req, "note": note, "mode": runner.mode},
+        )
         self.emit("agent_amendment_queued", {"thread_id": tid, "mode": runner.mode, "new_request": clean_req})
         return {"ok": True, "thread_id": tid, "mode": runner.mode, "queued": True}
+
+    def queue_followup_coding_agent(self, thread_id: Optional[str], message: str) -> dict[str, Any]:
+        """Queue a Pi-style follow-up prompt onto a running coding agent turn."""
+        clean = str(message or "").strip()
+        if not clean:
+            return {"ok": False, "error": "message must be non-empty"}
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            runner = self._active_coding_runners.get(tid) if tid else None
+        if runner is None:
+            return {"ok": False, "code": "NO_ACTIVE_RUNNER", "error": f"No active coding agent turn running on thread {tid!r}"}
+        depth = runner.queue_follow_up(clean)
+        self.time_machine.record_standalone_span(
+            thread_id=tid,
+            track="user",
+            kind="follow_up",
+            label=f"Follow-up: {clean[:60]}",
+            duration_ms=35.0,
+            attributes={"message": clean, "queue_depth": depth},
+        )
+        self.emit("agent_followup_queued", {"thread_id": tid, "message": clean, "queue_depth": depth})
+        return {"ok": True, "thread_id": tid, "queue_depth": depth}
+
+    def abort_coding_agent(self, thread_id: Optional[str] = None) -> dict[str, Any]:
+        """Request clean cancellation of an active coding agent loop."""
+        tid = thread_id or self.active_thread_id
+        with self._lock:
+            runner = self._active_coding_runners.get(tid) if tid else None
+        if runner is None:
+            return {"ok": False, "code": "NO_ACTIVE_RUNNER", "error": f"No active coding agent turn running on thread {tid!r}"}
+        runner.abort()
+        self.time_machine.record_standalone_span(
+            thread_id=tid,
+            track="user",
+            kind="abort",
+            label="User aborted coding agent",
+            duration_ms=25.0,
+            status="warn",
+        )
+        self.emit("agent_abort_requested", {"thread_id": tid})
+        return {"ok": True, "thread_id": tid, "aborted": True}
 
     def run_coding_agent_turn(
         self,
@@ -1476,10 +1546,12 @@ class StudioKernel:
         n_ctx: int = 196608,
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
+        interactive_approvals: bool = False,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode."""
         eff_mode = validate_context_mode(context_mode or self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE))
         tid = thread_id or self.active_thread_id
+        w0_before = self.working_memory.snapshot()
         with self._lock:
             thr = self.threads.get(tid) if tid else None
             if thr is None:
@@ -1505,6 +1577,7 @@ class StudioKernel:
             max_tokens=max_tokens,
             auto_approve_writes=auto_approve_writes,
             auto_approve_commands=auto_approve_commands,
+            interactive_approvals=interactive_approvals,
             dpo_scale=self.runtime_params.get("dpo_scale"),
             loop_detector_profile=self.runtime_params.get("loop_detector_profile"),
             loop_breaker_mode=self.runtime_params.get("loop_breaker_mode"),
@@ -1525,20 +1598,49 @@ class StudioKernel:
                     self._active_coding_runners.pop(tid, None)
 
         if final_receipt:
+            thinking_txt = str(final_receipt.get("thinking_text") or "")
+            world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
+            turn_id = f"turn_{uuid.uuid4().hex[:8]}"
+            with self._lock:
+                turn_index = len(self.threads.get(tid, {}).get("turns") or [])
+                parent_fid = self.threads[tid]["turns"][-1]["id"] if (tid in self.threads and self.threads[tid]["turns"]) else None
             turn_rec = {
-                "id": f"turn_{uuid.uuid4().hex[:8]}",
+                "id": turn_id,
                 "user": str(message or ""),
                 "assistant": str(final_receipt.get("final_text") or ""),
                 "timestamp": round(time.time(), 3),
                 "paged_out": False,
+                "has_thinking": bool(thinking_txt),
+                "turn_index": turn_index,
+                "kind": "coding_agent",
+                "frame_summary": {
+                    "n_bricks": len(world_inputs.get("bricks") or []),
+                    "brick_tokens": sum(int(b.get("tokens") or 0) for b in (world_inputs.get("bricks") or [])),
+                    "w0_rev": int((world_inputs.get("w0_after") or {}).get("revision") or 0),
+                    "w0_changed": bool((world_inputs.get("w0_diff") or {}).get("changed")),
+                    "n_tools": len(final_receipt.get("tool_events") or []),
+                },
                 "receipt": {
                     "context_mode": eff_mode,
                     "coding_agent": True,
+                    "aborted": bool(final_receipt.get("aborted")),
+                    "bus_revision": world_inputs.get("bus_revision", self.bus_revision),
+                    "mounted_bricks": [b["id"] for b in (world_inputs.get("bricks") or []) if b.get("id")],
                     "rounds": final_receipt.get("rounds", 1),
                     "mean_gen": final_receipt.get("mean_gen", 0),
                     "max_gen": final_receipt.get("max_gen", 0),
+                    "completion_tokens": final_receipt.get("total_gen", 0),
+                    "think_tokens": final_receipt.get("think_tokens", 0),
                     "cutoffs": final_receipt.get("cutoffs", 0),
+                    "cutoff": bool(final_receipt.get("cutoffs", 0)),
+                    "max_tokens": final_receipt.get("max_tokens_floor", max_tokens),
+                    "p_loop": final_receipt.get("p_loop"),
+                    "h_top20": final_receipt.get("h_top20"),
+                    "dpo_scale": final_receipt.get("dpo_scale"),
+                    "loop_detector_profile": final_receipt.get("loop_detector_profile"),
+                    "loop_breaker_mode": final_receipt.get("loop_breaker_mode"),
                     "wall_s": final_receipt.get("wall_s", 0.0),
+                    "ttft_ms": final_receipt.get("total_ttft_ms", 0.0),
                     "cumulative_prompt_tokens": final_receipt.get("cumulative_prompt_tokens", 0),
                     "uncached_prompt_tokens": final_receipt.get("uncached_prompt_tokens", 0),
                     "stale_edits": final_receipt.get("stale_edits", 0),
@@ -1551,6 +1653,19 @@ class StudioKernel:
             with self._lock:
                 if tid in self.threads:
                     self.threads[tid]["turns"].append(turn_rec)
+                    self.threads[tid]["updated_at"] = turn_rec["timestamp"]
+            self._persist_thread_context(tid)
+            tm_res = self.time_machine.record_turn_frame(
+                thread_id=tid,
+                turn_record=turn_rec,
+                turn_index=turn_index,
+                kind="coding_agent",
+                thinking_text=thinking_txt,
+                world_inputs=world_inputs,
+                tool_events=final_receipt.get("tool_events") or [],
+                parent_frame_id=parent_fid,
+            )
+            turn_rec["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
             self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode})
 
     def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
@@ -2286,6 +2401,24 @@ class StudioKernel:
                 self._update_active_lens_membership()
                 self.bus_revision += 1
             self._save_persisted_vault()
+            self._try_sync_kv_nonfatal()
+        elif kind == "thread_rewind":
+            tid = str(rev.get("thread_id") or "")
+            with self._lock:
+                if tid in self.threads and isinstance(rev.get("previous_turns"), list):
+                    self.threads[tid]["turns"] = copy.deepcopy(rev["previous_turns"])
+                    self.threads[tid]["updated_at"] = round(time.time(), 3)
+                if isinstance(rev.get("active_bricks"), list):
+                    self.active_bricks = copy.deepcopy(rev["active_bricks"])
+                if isinstance(rev.get("vault_bricks"), dict):
+                    self.vault_bricks = copy.deepcopy(rev["vault_bricks"])
+                if rev.get("active_lens_id"):
+                    self.active_lens_id = rev["active_lens_id"]
+                self._update_active_lens_membership()
+                self.bus_revision += 1
+            if isinstance(rev.get("w0_snapshot"), dict):
+                self.working_memory.restore_snapshot(rev["w0_snapshot"])
+            self._persist_thread_context(tid)
             self._try_sync_kv_nonfatal()
         else:
             return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
@@ -3850,6 +3983,8 @@ class StudioKernel:
         actor: str = "human",
         insert_index: Optional[int] = None,
         view: Optional[CallerView] = None,
+        content_override: Optional[str] = None,
+        slice_meta: Optional[Mapping[str, Any]] = None,
     ) -> dict[str, Any]:
         eff_view = self.resolve_view(view, actor=actor)
         try:
@@ -3879,6 +4014,10 @@ class StudioKernel:
                 raise FileNotFoundError("File not found")
             raise
 
+        is_sliced = content_override is not None and bool(str(content_override).strip())
+        brick_text = str(content_override) if is_sliced else text
+        slice_info = copy.deepcopy(dict(slice_meta)) if (is_sliced and isinstance(slice_meta, Mapping)) else None
+
         with self._lock:
             self._push_undo(
                 "kv_mount",
@@ -3892,10 +4031,16 @@ class StudioKernel:
             existing = next((b for b in self.active_bricks if b["id"] == ent["id"] or b.get("file") == rel_posix), None)
             if existing:
                 existing["tier"] = tier
-                existing["content"] = text
-                existing["content_hash"] = _content_hash(text)
-                existing["tokens"] = max(64, estimate_tokens(text))
+                existing["content"] = brick_text
+                existing["content_hash"] = _content_hash(brick_text)
+                existing["full_content_hash"] = _content_hash(text)
+                existing["tokens"] = max(64, estimate_tokens(brick_text))
                 existing["residency"] = "TEXT_ONLY"
+                existing["sliced"] = is_sliced
+                if slice_info is not None:
+                    existing["slice_meta"] = slice_info
+                else:
+                    existing.pop("slice_meta", None)
                 brick = existing
             else:
                 brick = {
@@ -3908,12 +4053,16 @@ class StudioKernel:
                     "residency": "TEXT_ONLY",
                     "rev": 1,
                     "pinned": False,
-                    "tokens": max(64, estimate_tokens(text)),
-                    "content": text,
-                    "content_hash": _content_hash(text),
+                    "tokens": max(64, estimate_tokens(brick_text)),
+                    "content": brick_text,
+                    "content_hash": _content_hash(brick_text),
+                    "full_content_hash": _content_hash(text),
+                    "sliced": is_sliced,
                     "tags": list(ent.get("tags") or []),
                     "excised_ranges": [],
                 }
+                if slice_info is not None:
+                    brick["slice_meta"] = slice_info
                 if insert_index is not None and tier == "T1":
                     idx = max(0, min(len(self.active_bricks), int(insert_index)))
                     self.active_bricks.insert(idx, brick)
@@ -6679,6 +6828,23 @@ class StudioKernel:
         ):
             return self._execute_core_tool(tool_name, arguments, actor=eff_view.principal, view=eff_view, call_id=call_id, tier=tier)
 
+        # Unified Tool Registry: progressive discovery, skills, Pi extensions, external MCP client, scouts & subagents!
+        if getattr(self, "tool_registry", None) is not None and (
+            tool_name.startswith(("tools.", "skills.", "docs_kb.", "ext.", "mcp."))
+            or tool_name in ("kv.scout_blindspots", "spawn_subagent")
+        ):
+            u_res = self.tool_registry.dispatch_unified_tool(tool_name, arguments, actor=eff_view.principal)
+            if u_res is not None:
+                return {
+                    "ok": bool(u_res.get("ok")),
+                    "status": "completed" if u_res.get("ok") else "error",
+                    "tier": tier,
+                    "call_id": call_id,
+                    "tool_name": tool_name,
+                    "result": u_res,
+                    "error": u_res.get("error"),
+                }
+
         if tool_name in self.webmcp_tools:
             ev = threading.Event()
             with self._lock:
@@ -6931,8 +7097,259 @@ class StudioKernel:
         return {"ok": False, "status": "error", "tool_name": tool_name, "error": "Unhandled core tool"}
 
     # ------------------------------------------------------------------
-    # Threads: Create (Immutable Horizon), Fork, Page-Out, Save Episode & Pinned-Revision Streaming Chat
+    # Threads, Persistent Time-Machine, Projects/Pinned, Rewind/Fork & Transient Scouts
     # ------------------------------------------------------------------
+
+    def _hydrate_persisted_threads(self) -> None:
+        """Load persisted conversations & active thread from SQLite TimeMachine DB (preserving clean boot)."""
+        loaded = self.time_machine.load_all_threads()
+        if loaded:
+            with self._lock:
+                self.threads = loaded
+                saved_active = self.time_machine.get_meta("active_thread_id")
+                if saved_active and saved_active in self.threads:
+                    self.active_thread_id = saved_active
+                else:
+                    self.active_thread_id = next(iter(self.threads.keys()))
+                act_thr = self.threads.get(self.active_thread_id) or {}
+                if act_thr.get("project_id") and self.graph.get_lens(act_thr["project_id"]):
+                    self.active_lens_id = str(act_thr["project_id"])
+                if isinstance(act_thr.get("w0_snapshot"), dict) and act_thr["w0_snapshot"]:
+                    self.working_memory.restore_snapshot(act_thr["w0_snapshot"])
+        else:
+            with self._lock:
+                main_thr = self.threads.get(self.active_thread_id)
+                if main_thr is not None:
+                    main_thr.setdefault("project_id", self.active_lens_id)
+                    main_thr.setdefault("lens_id", self.active_lens_id)
+                    main_thr.setdefault("pinned", False)
+                    main_thr.setdefault("mounted_brick_ids", [])
+                    main_thr.setdefault("hot_brick_id", None)
+                    main_thr.setdefault("updated_at", main_thr.get("created_at", round(time.time(), 3)))
+                    self.time_machine.save_thread(main_thr)
+                    self.time_machine.set_meta("active_thread_id", self.active_thread_id)
+
+    def _capture_world_inputs_snapshot(
+        self,
+        *,
+        w0_before: Optional[Mapping[str, Any]] = None,
+        context_mode: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Freeze immutable per-turn world inputs (bricks + hashes + W0 + runtime params + tools SHA)."""
+        w0_after = self.working_memory.snapshot()
+        w0_b = dict(w0_before) if isinstance(w0_before, Mapping) else w0_after
+        with self._lock:
+            bricks_snap: list[dict[str, Any]] = []
+            for b in self._order_bricks_by_laws(list(self.active_bricks)):
+                if b.get("id") == "t0_repo_anchor" or (b.get("tier") == "T0" and b.get("auto_generated")):
+                    continue
+                txt = str(b.get("content") or "")
+                bricks_snap.append({
+                    "id": str(b["id"]),
+                    "tier": str(b.get("tier") or "T1"),
+                    "title": str(b.get("title") or b.get("file") or b["id"]),
+                    "file": b.get("file") or b.get("source_file"),
+                    "kind": str(b.get("kind") or "file"),
+                    "tokens": int(b.get("tokens") or 0),
+                    "content_hash": str(b.get("content_hash") or _content_hash(txt)),
+                    "full_content_hash": str(b.get("full_content_hash") or b.get("content_hash") or _content_hash(txt)),
+                    "sliced": bool(b.get("sliced")),
+                    "slice_meta": copy.deepcopy(b.get("slice_meta")),
+                    "residency": "VRAM_ACTIVE" if b["id"] in self.brick_page_map else str(b.get("residency") or "TEXT_ONLY"),
+                    "helios_brick_id": self._active_helios_ids.get(b["id"]),
+                    "rev": int(b.get("rev") or 1),
+                    "pinned": bool(b.get("pinned")),
+                    "_archive_content": txt,
+                })
+            vault_snap = [
+                {
+                    "id": str(v.get("id") or vid),
+                    "title": str(v.get("title") or vid),
+                    "file": v.get("file") or v.get("source_file"),
+                    "tokens": int(v.get("tokens") or 0),
+                    "residency": str(v.get("residency") or "TEXT_ONLY"),
+                }
+                for vid, v in self.vault_bricks.items()
+            ]
+            bus_rev = self.bus_revision
+            lens_id = self.active_lens_id
+            ckpt_id = self.last_mount_info.get("checkpoint_id")
+        reg = getattr(self, "tool_registry", None)
+        tools_sha = reg.manifest_sha() if reg is not None else ""
+        active_tools = [e["name"] for e in reg.all_tool_entries()][:64] if reg is not None else []
+        return {
+            "lens_id": lens_id,
+            "project_id": lens_id,
+            "bus_revision": bus_rev,
+            "checkpoint_id": ckpt_id,
+            "context_mode": context_mode or self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE),
+            "bricks": bricks_snap,
+            "vault_bricks": vault_snap,
+            "w0_before": w0_b,
+            "w0_after": w0_after,
+            "w0_diff": diff_w0_snapshots(w0_b, w0_after),
+            "tools_manifest_sha": tools_sha,
+            "active_tools": active_tools,
+            "runtime_params": self.get_runtime_params(),
+        }
+
+    def _persist_thread_context(self, thread_id: Optional[str]) -> None:
+        tid = str(thread_id or "")
+        if not tid:
+            return
+        with self._lock:
+            thr = self.threads.get(tid)
+            if not thr:
+                return
+            if tid == self.active_thread_id:
+                mounted_ids = [
+                    str(b.get("file") or b["id"])
+                    for b in self.active_bricks
+                    if b.get("tier") not in ("T0", "W0") and b.get("id") != "t0_repo_anchor" and not b.get("auto_generated")
+                ]
+                hot_b = next((b for b in self.active_bricks if b.get("tier") == "T2"), None)
+                thr["mounted_brick_ids"] = mounted_ids
+                thr["hot_brick_id"] = str(hot_b.get("file") or hot_b["id"]) if hot_b else None
+                if not thr.get("project_id") and self.active_lens_id:
+                    thr["project_id"] = self.active_lens_id
+                    thr["lens_id"] = self.active_lens_id
+                thr["w0_snapshot"] = self.working_memory.snapshot()
+            thr["updated_at"] = round(time.time(), 3)
+            snap = copy.deepcopy(thr)
+        self.time_machine.save_thread(snap)
+
+    def _restore_bricks_for_context(
+        self,
+        *,
+        project_id: Optional[str],
+        mounted_targets: Sequence[str],
+        hot_target: Optional[str],
+        w0_snapshot: Optional[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Switch Project/Lens, mount the conversation's exact bricks, and restore W0."""
+        t0 = time.perf_counter()
+        if project_id and self.graph.get_lens(str(project_id)) and str(project_id) != self.active_lens_id:
+            try:
+                self.activate_lens(str(project_id), actor="human")
+            except Exception:
+                pass
+
+        mounted_count = 0
+        if mounted_targets:
+            # Replace non-T0/non-W0 active bricks with this conversation's exact targets cleanly
+            with self._lock:
+                self.active_bricks = [
+                    b for b in self.active_bricks
+                    if b.get("tier") in ("T0", "W0") or b.get("id") == "t0_repo_anchor"
+                ]
+            for tgt in mounted_targets:
+                clean = str(tgt or "").strip()
+                if not clean:
+                    continue
+                tier = "T2" if (hot_target and clean == str(hot_target)) else "T1"
+                try:
+                    self.mount_file(clean, tier=tier, actor="human")
+                    mounted_count += 1
+                except Exception:
+                    try:
+                        self.mount_entity(clean, tier=tier)
+                        mounted_count += 1
+                    except Exception:
+                        pass
+        else:
+            with self._lock:
+                mounted_count = len([b for b in self.active_bricks if b.get("tier") not in ("T0", "W0")])
+
+        if isinstance(w0_snapshot, Mapping) and w0_snapshot:
+            self.working_memory.restore_snapshot(w0_snapshot)
+            try:
+                self._sync_w0_brick()
+            except Exception:
+                pass
+        else:
+            self.working_memory.reset()
+            try:
+                self._sync_w0_brick()
+            except Exception:
+                pass
+
+        sync_res = self._try_sync_kv_nonfatal()
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        compose_ms = float(sync_res.get("compose_ms") or elapsed_ms) if isinstance(sync_res, dict) else elapsed_ms
+        total_tokens = int(sync_res.get("total_tokens") or sum(int(b.get("tokens") or 0) for b in self.active_bricks)) if isinstance(sync_res, dict) else sum(int(b.get("tokens") or 0) for b in self.active_bricks)
+        return {
+            "mounted_count": mounted_count,
+            "compose_ms": round(compose_ms, 2),
+            "total_tokens": total_tokens,
+        }
+
+    def mount_ephemeral_t3(self, *, brick_id: str, title: str, content: str, ttl_turns: int = 3) -> dict[str, Any]:
+        """Mount an on-demand ephemeral T3 brick (hydrated tool schemas, skills, or scout briefs)."""
+        bid = str(brick_id or f"t3_{uuid.uuid4().hex[:8]}")
+        txt = str(content or "")
+        with self._lock:
+            self.active_bricks = [b for b in self.active_bricks if b["id"] != bid]
+            brick = {
+                "id": bid,
+                "entity_id": bid,
+                "title": str(title or bid)[:80],
+                "file": None,
+                "tier": "T3",
+                "kind": "tool_output",
+                "residency": "TEXT_ONLY",
+                "rev": 1,
+                "pinned": False,
+                "ttl_turns": max(1, int(ttl_turns)),
+                "tokens": max(64, estimate_tokens(txt)),
+                "content": txt,
+                "content_hash": _content_hash(txt),
+                "tags": ["ephemeral", "progressive_discovery"],
+            }
+            self.active_bricks.append(brick)
+            self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
+            self.bus_revision += 1
+        self._try_sync_kv_nonfatal()
+        self.emit("state_sync", {"reason": "t3_ephemeral_mounted", "brick_id": bid})
+        return {"ok": True, "brick": {k: v for k, v in brick.items() if k != "content"}}
+
+    def request_tool_approval_blocking(
+        self,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+        *,
+        timeout_s: float = 60.0,
+    ) -> bool:
+        """Route a Coding Agent or External MCP tool call cleanly through `#approval-chrome`."""
+        call_id = f"call_{uuid.uuid4().hex[:8]}"
+        args_dict = dict(arguments or {})
+        args_hash = canonical_args_sha256(args_dict)
+        approval_id = f"apr_{uuid.uuid4().hex[:10]}"
+        ev = threading.Event()
+        record = {
+            "id": approval_id,
+            "call_id": call_id,
+            "args_sha256": args_hash,
+            "tool_name": str(tool_name),
+            "arguments": args_dict,
+            "status": "pending",
+            "consumed": False,
+            "created_at": round(time.time(), 3),
+            "_event": ev,
+        }
+        with self._lock:
+            self.pending_approvals[approval_id] = record
+        self.emit("approval_required", {
+            "approval_id": approval_id,
+            "call_id": call_id,
+            "args_sha256": args_hash,
+            "tool_name": str(tool_name),
+            "arguments": args_dict,
+        })
+        self.emit("state_sync", {"reason": "approval_required", "approval_id": approval_id})
+        ev.wait(timeout=max(1.0, float(timeout_s)))
+        with self._lock:
+            final_status = self.pending_approvals.get(approval_id, {}).get("status", "timed_out")
+        return final_status == "approved"
 
     def create_thread(
         self,
@@ -6940,8 +7357,10 @@ class StudioKernel:
         horizon_rank: Optional[int] = None,
         strip_summaries: Optional[bool] = None,
         select: bool = True,
+        project_id: Optional[str] = None,
+        pinned: bool = False,
     ) -> dict[str, Any]:
-        """Create a new conversation thread with optional immutable `horizon_rank`."""
+        """Create a new persistent conversation thread bound to an optional Project (`lens_id`)."""
         hr: Optional[int] = None
         if horizon_rank is not None:
             hr = _coerce_int_rank(horizon_rank)
@@ -6949,25 +7368,198 @@ class StudioKernel:
                 raise ValueError(f"horizon_rank must be an integer (got {horizon_rank!r})")
         eff_strip = bool(strip_summaries) if strip_summaries is not None else (hr is not None)
         new_id = f"thr_{uuid.uuid4().hex[:8]}"
-        clean_title = str(title or "").strip() or (f"Capped Session (<= {hr})" if hr is not None else "New Session")
-        thr = {
-            "id": new_id,
-            "title": clean_title[:120],
-            "parent_id": None,
-            "fork_turn_index": None,
-            "base_checkpoint_id": self.last_mount_info.get("checkpoint_id"),
-            "horizon_rank": hr,
-            "horizon_immutable": hr is not None,
-            "strip_summaries": eff_strip,
-            "turns": [],
-            "created_at": round(time.time(), 3),
-        }
+        clean_title = str(title or "").strip() or (f"Capped Session (<= {hr})" if hr is not None else "New Chat")
+        eff_proj = str(project_id).strip() if project_id is not None else None
+        if eff_proj == "":
+            eff_proj = None
+        now = round(time.time(), 3)
+        # Persist outgoing active thread context before switching
+        if select and self.active_thread_id in self.threads:
+            self._persist_thread_context(self.active_thread_id)
+        if eff_proj and self.graph.get_lens(eff_proj) and select:
+            try:
+                self.activate_lens(eff_proj, actor="human")
+            except Exception:
+                pass
         with self._lock:
+            mounted_ids = [
+                str(b.get("file") or b["id"])
+                for b in self.active_bricks
+                if b.get("tier") not in ("T0", "W0") and b.get("id") != "t0_repo_anchor" and not b.get("auto_generated")
+            ]
+            hot_b = next((b for b in self.active_bricks if b.get("tier") == "T2"), None)
+            thr = {
+                "id": new_id,
+                "title": clean_title[:120],
+                "project_id": eff_proj,
+                "lens_id": eff_proj,
+                "parent_id": None,
+                "fork_turn_index": None,
+                "pinned": bool(pinned),
+                "archived": False,
+                "mounted_brick_ids": mounted_ids,
+                "hot_brick_id": str(hot_b.get("file") or hot_b["id"]) if hot_b else None,
+                "last_open_file": None,
+                "base_checkpoint_id": self.last_mount_info.get("checkpoint_id"),
+                "horizon_rank": hr,
+                "horizon_immutable": hr is not None,
+                "strip_summaries": eff_strip,
+                "w0_snapshot": {},
+                "harness_overrides": {},
+                "turns": [],
+                "created_at": now,
+                "updated_at": now,
+            }
             self.threads[new_id] = thr
             if select:
                 self.active_thread_id = new_id
-        self.emit("state_sync", {"reason": "thread_created", "thread_id": new_id})
+                self.working_memory.reset()
+        self.time_machine.save_thread(thr)
+        if select:
+            self.time_machine.set_meta("active_thread_id", new_id)
+        self.emit("state_sync", {"reason": "thread_created", "thread_id": new_id, "project_id": eff_proj})
         return copy.deepcopy(thr)
+
+    def select_thread(self, thread_id: str, *, restore_context: bool = True) -> dict[str, Any]:
+        """Select a conversation and automatically restore its Project/Lens, KV bricks, and W0 board."""
+        tid = str(thread_id or "").strip()
+        with self._lock:
+            if tid not in self.threads:
+                raise KeyError(f"Unknown thread: {tid}")
+            prev_tid = self.active_thread_id
+        if prev_tid and prev_tid != tid and prev_tid in self.threads:
+            self._persist_thread_context(prev_tid)
+        with self._lock:
+            self.active_thread_id = tid
+            thr = copy.deepcopy(self.threads[tid])
+        self.time_machine.set_meta("active_thread_id", tid)
+        ctx_res = {"mounted_count": 0, "compose_ms": 0.0, "total_tokens": 0}
+        if restore_context:
+            ctx_res = self._restore_bricks_for_context(
+                project_id=thr.get("project_id") or thr.get("lens_id"),
+                mounted_targets=list(thr.get("mounted_brick_ids") or []),
+                hot_target=thr.get("hot_brick_id"),
+                w0_snapshot=thr.get("w0_snapshot"),
+            )
+        self.emit("state_sync", {"reason": "thread_select", "thread_id": tid, **ctx_res})
+        return {"ok": True, "thread": thr, **ctx_res}
+
+    def pin_thread(self, thread_id: str, pinned: bool = True) -> dict[str, Any]:
+        tid = str(thread_id or "").strip()
+        with self._lock:
+            thr = self.threads.get(tid)
+            if not thr:
+                raise KeyError(f"Unknown thread: {tid}")
+            thr["pinned"] = bool(pinned)
+            thr["updated_at"] = round(time.time(), 3)
+            updated = copy.deepcopy(thr)
+        self.time_machine.save_thread(updated)
+        self.emit("state_sync", {"reason": "thread_pinned", "thread_id": tid, "pinned": bool(pinned)})
+        return {"ok": True, "thread": updated}
+
+    def move_thread_to_project(self, thread_id: str, project_id: Optional[str]) -> dict[str, Any]:
+        tid = str(thread_id or "").strip()
+        pid = str(project_id).strip() if project_id else None
+        if pid and not self.graph.get_lens(pid):
+            raise KeyError(f"Unknown project/lens: {pid}")
+        with self._lock:
+            thr = self.threads.get(tid)
+            if not thr:
+                raise KeyError(f"Unknown thread: {tid}")
+            thr["project_id"] = pid
+            thr["lens_id"] = pid
+            thr["updated_at"] = round(time.time(), 3)
+            updated = copy.deepcopy(thr)
+        self.time_machine.save_thread(updated)
+        self.emit("state_sync", {"reason": "thread_moved", "thread_id": tid, "project_id": pid})
+        return {"ok": True, "thread": updated}
+
+    def delete_thread(self, thread_id: str) -> dict[str, Any]:
+        tid = str(thread_id or "").strip()
+        with self._lock:
+            if tid not in self.threads:
+                raise KeyError(f"Unknown thread: {tid}")
+            self.threads.pop(tid, None)
+            if not self.threads:
+                fallback = self.create_thread(title="Main Workbench", select=True, project_id=self.active_lens_id)
+                next_tid = fallback["id"]
+            elif self.active_thread_id == tid:
+                next_tid = next(iter(self.threads.keys()))
+                self.active_thread_id = next_tid
+            else:
+                next_tid = self.active_thread_id
+        self.time_machine.delete_thread(tid)
+        self.time_machine.set_meta("active_thread_id", next_tid)
+        self.emit("state_sync", {"reason": "thread_deleted", "deleted_id": tid, "active_thread_id": next_tid})
+        return {"ok": True, "deleted_id": tid, "active_thread_id": next_tid}
+
+    def rewind_thread(
+        self,
+        thread_id: Optional[str],
+        turn_index: int,
+        *,
+        restore_context: bool = True,
+    ) -> dict[str, Any]:
+        """Rewind a conversation back to `turn_index` (keeping turns[:turn_index]), restoring KV & W0 cleanly (undoable!)."""
+        tid = str(thread_id or self.active_thread_id)
+        idx = max(0, int(turn_index))
+        with self._lock:
+            thr = self.threads.get(tid)
+            if not thr:
+                raise KeyError(f"Unknown thread: {tid}")
+            prev_turns = copy.deepcopy(thr.get("turns") or [])
+            if idx > len(prev_turns):
+                idx = len(prev_turns)
+            rewound_turn = prev_turns[idx] if idx < len(prev_turns) else None
+            target_frame_id = prev_turns[idx]["id"] if idx < len(prev_turns) else (prev_turns[-1]["id"] if prev_turns else None)
+            self._push_undo(
+                "thread_rewind",
+                f"Rewound '{thr['title']}' to Turn {idx}",
+                {
+                    "thread_id": tid,
+                    "previous_turns": prev_turns,
+                    "active_bricks": copy.deepcopy(self.active_bricks),
+                    "vault_bricks": copy.deepcopy(self.vault_bricks),
+                    "active_lens_id": self.active_lens_id,
+                    "w0_snapshot": self.working_memory.snapshot(),
+                },
+            )
+            thr["turns"] = prev_turns[:idx]
+            thr["updated_at"] = round(time.time(), 3)
+            updated = copy.deepcopy(thr)
+
+        self.time_machine.truncate_thread_frames(tid, idx)
+        ctx_res = {"mounted_count": 0, "compose_ms": 0.0, "total_tokens": 0}
+        if restore_context and target_frame_id:
+            frame = self.time_machine.get_turn_frame(target_frame_id)
+            if frame:
+                wi = frame.get("world_inputs") or {}
+                b_targets = [str(b.get("file") or b["id"]) for b in (wi.get("bricks") or []) if b.get("file") or b.get("id")]
+                hot_b = next((str(b.get("file") or b["id"]) for b in (wi.get("bricks") or []) if b.get("tier") == "T2"), None)
+                ctx_res = self._restore_bricks_for_context(
+                    project_id=wi.get("project_id") or wi.get("lens_id"),
+                    mounted_targets=b_targets,
+                    hot_target=hot_b,
+                    w0_snapshot=wi.get("w0_before") if idx < len(prev_turns) else wi.get("w0_after"),
+                )
+        self._persist_thread_context(tid)
+        self.time_machine.record_standalone_span(
+            thread_id=tid,
+            track="user",
+            kind="rewind",
+            label=f"↶ Rewound to Turn {idx}",
+            duration_ms=35.0,
+            status="warn",
+            attributes={"turn_index": idx, "removed_turns": len(prev_turns) - idx},
+        )
+        self.emit("state_sync", {"reason": "thread_rewound", "thread_id": tid, "turn_index": idx})
+        return {
+            "ok": True,
+            "thread": updated,
+            "turn_index": idx,
+            "restored_prompt": str(rewound_turn.get("user") or "") if rewound_turn else "",
+            **ctx_res,
+        }
 
     def update_thread_horizon(
         self,
@@ -6995,32 +7587,100 @@ class StudioKernel:
             thr["horizon_immutable"] = True
             thr["strip_summaries"] = True
             updated = copy.deepcopy(thr)
+        self.time_machine.save_thread(updated)
         self.emit("state_sync", {"reason": "thread_horizon_locked", "thread_id": updated["id"]})
         return updated
 
-    def fork_thread(self, thread_id: Optional[str] = None, title: Optional[str] = None) -> dict[str, Any]:
+    def fork_thread(
+        self,
+        thread_id: Optional[str] = None,
+        title: Optional[str] = None,
+        *,
+        turn_index: Optional[int] = None,
+        harness_overrides: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Fork a shared-VRAM branch from arbitrary `turn_index` (defaults to end) with optional Harness Replay overrides."""
+        parent_id = thread_id or self.active_thread_id
+        if parent_id in self.threads:
+            self._persist_thread_context(parent_id)
         with self._lock:
-            parent_id = thread_id or self.active_thread_id
             parent = self.threads.get(parent_id)
             if not parent:
                 raise KeyError(f"Unknown thread: {parent_id}")
+            parent_turns = list(parent.get("turns") or [])
+            eff_idx = len(parent_turns) if turn_index is None else max(0, min(len(parent_turns), int(turn_index)))
             new_id = f"thr_{uuid.uuid4().hex[:8]}"
+            now = round(time.time(), 3)
+            overrides = copy.deepcopy(dict(harness_overrides or {}))
             child = {
                 "id": new_id,
-                "title": title or f"Fork of {parent['title']}",
+                "title": title or (f"Fork of {parent['title']} @T{eff_idx}" if turn_index is not None else f"Fork of {parent['title']}"),
+                "project_id": parent.get("project_id") or parent.get("lens_id"),
+                "lens_id": parent.get("project_id") or parent.get("lens_id"),
                 "parent_id": parent_id,
-                "fork_turn_index": len(parent["turns"]),
+                "fork_turn_index": eff_idx,
+                "pinned": False,
+                "archived": False,
+                "mounted_brick_ids": list(parent.get("mounted_brick_ids") or []),
+                "hot_brick_id": parent.get("hot_brick_id"),
+                "last_open_file": parent.get("last_open_file"),
                 "base_checkpoint_id": self.last_mount_info.get("checkpoint_id"),
                 "horizon_rank": parent.get("horizon_rank"),
                 "horizon_immutable": bool(parent.get("horizon_immutable", parent.get("horizon_rank") is not None)),
                 "strip_summaries": bool(parent.get("strip_summaries", False)),
-                "turns": copy.deepcopy(parent["turns"]),
-                "created_at": round(time.time(), 3),
+                "w0_snapshot": copy.deepcopy(parent.get("w0_snapshot") or {}),
+                "harness_overrides": overrides,
+                "turns": copy.deepcopy(parent_turns[:eff_idx]),
+                "created_at": now,
+                "updated_at": now,
             }
             self.threads[new_id] = child
             self.active_thread_id = new_id
+
+        # Apply optional Harness Replay Lab overrides (dpo_scale, loop_profile, extra_bricks, drop_bricks, w0_note)
+        if overrides:
+            if overrides.get("dpo_scale") is not None:
+                try:
+                    self.set_dpo_scale(float(overrides["dpo_scale"]))
+                except Exception:
+                    pass
+            if overrides.get("loop_detector_profile"):
+                try:
+                    self.set_loop_detector_profile(str(overrides["loop_detector_profile"]))
+                except Exception:
+                    pass
+            drop_set = {str(x) for x in (overrides.get("drop_bricks") or [])}
+            if drop_set:
+                child["mounted_brick_ids"] = [b for b in child["mounted_brick_ids"] if b not in drop_set]
+            for extra in overrides.get("extra_bricks") or []:
+                ex = str(extra or "").strip()
+                if ex and ex not in child["mounted_brick_ids"]:
+                    child["mounted_brick_ids"].append(ex)
+            if overrides.get("w0_note"):
+                self.working_memory.apply_ops([
+                    {"op": "add", "section": "verified_facts", "text": f"[Harness Override] {overrides['w0_note']}"}
+                ])
+                child["w0_snapshot"] = self.working_memory.snapshot()
+            self._restore_bricks_for_context(
+                project_id=child.get("project_id"),
+                mounted_targets=child["mounted_brick_ids"],
+                hot_target=child.get("hot_brick_id"),
+                w0_snapshot=child.get("w0_snapshot"),
+            )
+
+        self.time_machine.save_thread(child)
+        self.time_machine.set_meta("active_thread_id", new_id)
+        self.time_machine.copy_frames_for_fork(parent_id, new_id, eff_idx)
+        self.time_machine.record_standalone_span(
+            thread_id=new_id,
+            track="user",
+            kind="fork",
+            label=f"⑂ Forked from {parent['title'][:28]} @T{eff_idx}" + (" (Harness Override)" if overrides else ""),
+            duration_ms=40.0,
+            attributes={"parent_id": parent_id, "fork_turn_index": eff_idx, "harness_overrides": overrides},
+        )
         self.emit("state_sync", {"reason": "thread_fork", "thread_id": new_id})
-        return child
+        return copy.deepcopy(child)
 
     def rename_thread(self, thread_id: str, title: str) -> dict[str, Any]:
         clean_title = str(title or "").strip()
@@ -7031,9 +7691,318 @@ class StudioKernel:
             if not thr:
                 raise KeyError(f"Unknown thread: {thread_id}")
             thr["title"] = clean_title[:120]
+            thr["updated_at"] = round(time.time(), 3)
             updated = copy.deepcopy(thr)
+        self.time_machine.save_thread(updated)
         self.emit("state_sync", {"reason": "thread_renamed", "thread_id": updated["id"], "title": updated["title"]})
         return {"ok": True, "thread": updated}
+
+    def inspect_turn_frame(self, frame_id: str, *, actor: str = "human") -> Optional[dict[str, Any]]:
+        """Inspect a historical TurnFrame with live disk/KV-bus/W0 drift diffs."""
+        def _safe_reader(rel_path: str) -> Optional[str]:
+            try:
+                txt, _, _, _ = self.guardrails.safe_read_text(rel_path, actor=actor, max_bytes=250_000)
+                return txt
+            except Exception:
+                return None
+
+        with self._lock:
+            cur_bricks = copy.deepcopy(self.active_bricks)
+        return self.time_machine.inspect_turn_frame_with_drift(
+            frame_id,
+            current_active_bricks=cur_bricks,
+            current_w0_snapshot=self.working_memory.snapshot(),
+            safe_read_file=_safe_reader,
+        )
+
+    def get_thread_timeline(self, thread_id: Optional[str] = None) -> dict[str, Any]:
+        tid = str(thread_id or self.active_thread_id)
+        return self.time_machine.get_timeline(tid)
+
+    def run_blindspot_scout(
+        self,
+        *,
+        task: str = "",
+        scout_paths: Sequence[str] = (),
+        query: str = "",
+        thread_id: Optional[str] = None,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Transient KV-Remix Blind-Spot Scout over unmounted files — logs onto DAW/OTel `scouts` track.
+
+        Answers: 'Is there anything in these unmounted files that my main agent (which only sees
+        its currently mounted bricks) would want to know to avoid bugs or inform this task?'
+        """
+        t0 = time.perf_counter()
+        tid = str(thread_id or self.active_thread_id)
+        with self._lock:
+            thr = self.threads.get(tid) or {}
+            visible_files = sorted({
+                str(b.get("file"))
+                for b in self.active_bricks
+                if b.get("file")
+            })
+            last_user = str((thr.get("turns") or [{}])[-1].get("user") or "") if thr.get("turns") else ""
+        eff_task = str(task or "").strip() or last_user or "Analyze workspace contracts and edge cases."
+        eff_query = str(query or "").strip() or eff_task
+
+        # Select candidate unmounted files (explicit `scout_paths`, else mem.search excluding already-visible files!)
+        candidates: list[str] = []
+        for p in scout_paths or ():
+            clean = str(p or "").strip().lstrip("./")
+            if clean and clean not in visible_files and clean not in candidates:
+                candidates.append(clean)
+        if not candidates:
+            try:
+                sr = self.mem_search_query(eff_query, top_k=10, actor=actor)
+                for h in sr.get("hits") or []:
+                    hp = str(h.get("path") or "").strip().lstrip("./")
+                    if hp and hp not in visible_files and hp not in candidates:
+                        candidates.append(hp)
+                    if len(candidates) >= 4:
+                        break
+            except Exception:
+                pass
+
+        # Read allowed scout files safely through Layer-1 guardrails
+        scout_docs: list[dict[str, Any]] = []
+        for rel in candidates[:5]:
+            try:
+                txt, rel_posix, _, _ = self.guardrails.safe_read_text(rel, actor=actor, max_bytes=120_000)
+                scout_docs.append({
+                    "path": rel_posix,
+                    "tokens": max(32, estimate_tokens(txt)),
+                    "content": txt[:24_000],
+                })
+            except Exception:
+                continue
+
+        if not scout_docs:
+            dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            span = self.time_machine.record_standalone_span(
+                thread_id=tid,
+                track="scouts",
+                kind="blindspot_scout",
+                label="🔭 Blind-Spot Scout (0 unmounted candidates)",
+                duration_ms=dur_ms,
+                status="warn",
+                attributes={"task": eff_task[:240], "visible_files": visible_files, "scout_files": [], "finding": "No unmounted candidate files found."},
+            )
+            return {"ok": True, "tool": "kv.scout_blindspots", "scout_files": [], "finding": "No unmounted candidate files found.", "span": span, "raw_text": "No unmounted candidate files found.", "summary": "0 scout files", "mutated_paths": []}
+
+        # Run transient inference if backend is live (respecting hard >= 65536 ceiling!), else deterministic AST/symbol digest
+        health = self.adapter.health()
+        finding_text = ""
+        think_text = ""
+        mode_used = "structural_fallback"
+        scout_tokens = sum(d["tokens"] for d in scout_docs)
+        if health.get("live"):
+            mode_used = "live_kv_remix_scout"
+            model_id = str(health.get("model_id") or "default")
+            file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {d['path']}\n```\n{d['content'][:12000]}\n```" for d in scout_docs)
+            scout_messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a transient read-only Blind-Spot Scout in KVLink Studio. "
+                        "Inspect ONLY the provided unmounted files and report concise, high-signal contracts, "
+                        "edge cases, or hidden callers that an agent WITHOUT these files needs to know. "
+                        "If nothing is relevant, output NONE."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Main agent task: {eff_task}\n"
+                        f"Files ALREADY visible to main agent: {', '.join(visible_files) or '(none)'}\n"
+                        f"Files ONLY visible to you (scout target): {', '.join(d['path'] for d in scout_docs)}\n\n"
+                        f"{file_bundle}\n\n"
+                        "Return bullet points of exact invariants/signatures/callers the main agent should know, "
+                        "citing file paths."
+                    ),
+                },
+            ]
+            c_parts: list[str] = []
+            t_parts: list[str] = []
+            try:
+                for ev in self.adapter.stream_completion(
+                    model_id=model_id,
+                    messages=scout_messages,
+                    max_tokens=enforce_thinking_max_tokens(MIN_THINKING_MAX_TOKENS),
+                ):
+                    if ev.get("type") == "content":
+                        c_parts.append(str(ev.get("delta") or ""))
+                    elif ev.get("type") in ("think", "reasoning"):
+                        t_parts.append(str(ev.get("delta") or ""))
+                finding_text = "".join(c_parts).strip()
+                think_text = "".join(t_parts).strip()
+            except Exception as exc:
+                mode_used = f"fallback_after_error ({exc})"
+
+        if not finding_text:
+            # Deterministic zero-GPU structural digest so scouts work even offline or in CPU tests
+            bullets = []
+            for d in scout_docs:
+                defs = [ln.strip() for ln in d["content"].splitlines() if ln.strip().startswith(("def ", "class ", "async def ", "export ", "function "))][:6]
+                bullets.append(f"- `{d['path']}` (~{d['tokens']}t): " + ("; ".join(defs) if defs else "non-code context file"))
+            finding_text = (
+                f"Offline structural blind-spot scan for task '{eff_task[:80]}' across {len(scout_docs)} unmounted file(s):\n"
+                + "\n".join(bullets)
+            )
+
+        dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        scout_file_list = [d["path"] for d in scout_docs]
+        is_none_finding = finding_text.strip().upper() == "NONE" or finding_text.strip().upper().startswith("NONE ")
+        span = self.time_machine.record_standalone_span(
+            thread_id=tid,
+            track="scouts",
+            kind="blindspot_scout",
+            label=(
+                f"Scout ({len(scout_file_list)}): NONE"
+                if is_none_finding
+                else f"★ Scout ({len(scout_file_list)} unmounted): {', '.join(Path(p).name for p in scout_file_list[:2])}"
+            ),
+            duration_ms=dur_ms,
+            status="ok",
+            tokens=scout_tokens,
+            lane_kind="transient",
+            signal_level="none" if is_none_finding else "hit",
+            target_agent_id="main",
+            touched_files=scout_file_list,
+            attributes={
+                "mode": mode_used,
+                "task": eff_task[:300],
+                "visible_files": visible_files,
+                "scout_files": scout_file_list,
+                "finding": finding_text[:8000],
+                "thinking": think_text[:8000],
+                "suggested_w0_fact": f"[Scout {','.join(Path(p).name for p in scout_file_list[:2])}] {finding_text[:280]}",
+            },
+        )
+        self.emit("state_sync", {"reason": "blindspot_scout_done", "thread_id": tid, "span_id": span["span_id"]})
+        return {
+            "ok": True,
+            "tool": "kv.scout_blindspots",
+            "mode": mode_used,
+            "visible_files": visible_files,
+            "scout_files": scout_file_list,
+            "duration_ms": dur_ms,
+            "finding": finding_text,
+            "thinking": think_text,
+            "span": span,
+            "raw_text": finding_text,
+            "summary": f"Scouted {len(scout_file_list)} unmounted file(s) in {dur_ms:.0f}ms",
+            "mutated_paths": [],
+        }
+
+    def run_transient_subagent(
+        self,
+        *,
+        role: str = "Codebase Scout",
+        task: str = "",
+        paths: Sequence[str] = (),
+        read_only: bool = True,
+        thread_id: Optional[str] = None,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Run a bounded transient subagent sharing 1x VRAM bricks and log it onto the DAW `subagents` track."""
+        t0 = time.perf_counter()
+        tid = str(thread_id or self.active_thread_id)
+        clean_role = str(role or "Subagent")[:48]
+        clean_task = str(task or "").strip()
+        if not clean_task:
+            return {"ok": False, "tool": "spawn_subagent", "error": "task is required", "mutated_paths": []}
+
+        # Gather allowed context files (sharing existing mounted bricks + any explicit requested paths)
+        ctx_docs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for rel in list(paths or [])[:6]:
+            clean = str(rel or "").strip().lstrip("./")
+            if not clean or clean in seen:
+                continue
+            try:
+                txt, rp, _, _ = self.guardrails.safe_read_text(clean, actor=actor, max_bytes=100_000)
+                seen.add(rp)
+                ctx_docs.append({"path": rp, "tokens": max(32, estimate_tokens(txt)), "content": txt[:16_000]})
+            except Exception:
+                continue
+        with self._lock:
+            for b in self.active_bricks:
+                fp = b.get("file")
+                if fp and fp not in seen and len(ctx_docs) < 6:
+                    seen.add(fp)
+                    ctx_docs.append({"path": fp, "tokens": int(b.get("tokens") or 64), "content": str(b.get("content") or "")[:12_000]})
+
+        health = self.adapter.health()
+        output_text = ""
+        think_text = ""
+        mode_used = "offline_summary"
+        if health.get("live"):
+            mode_used = "live_shared_vram_subagent"
+            model_id = str(health.get("model_id") or "default")
+            bundle = "\n\n".join(f"### FILE: {d['path']}\n```\n{d['content'][:10000]}\n```" for d in ctx_docs)
+            msgs = [
+                {"role": "system", "content": f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) sharing 1x KVLink VRAM. Be concise and cite exact paths/lines."},
+                {"role": "user", "content": f"Subtask: {clean_task}\n\n{bundle}"},
+            ]
+            c_parts: list[str] = []
+            t_parts: list[str] = []
+            try:
+                for ev in self.adapter.stream_completion(
+                    model_id=model_id,
+                    messages=msgs,
+                    max_tokens=enforce_thinking_max_tokens(MIN_THINKING_MAX_TOKENS),
+                ):
+                    if ev.get("type") == "content":
+                        c_parts.append(str(ev.get("delta") or ""))
+                    elif ev.get("type") in ("think", "reasoning"):
+                        t_parts.append(str(ev.get("delta") or ""))
+                output_text = "".join(c_parts).strip()
+                think_text = "".join(t_parts).strip()
+            except Exception as exc:
+                mode_used = f"fallback ({exc})"
+
+        if not output_text:
+            output_text = f"[{clean_role}] Inspected {len(ctx_docs)} shared file(s) ({', '.join(d['path'] for d in ctx_docs)}) for: {clean_task[:160]}"
+
+        dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        toks = sum(d["tokens"] for d in ctx_docs)
+        span = self.time_machine.record_standalone_span(
+            thread_id=tid,
+            track="subagents",
+            kind="subagent",
+            label=f"🤖 {clean_role}: {clean_task[:42]}",
+            duration_ms=dur_ms,
+            status="ok",
+            tokens=toks,
+            lane_kind="transient",
+            signal_level="hit",
+            target_agent_id="main",
+            touched_files=[d["path"] for d in ctx_docs],
+            attributes={
+                "role": clean_role,
+                "task": clean_task[:400],
+                "read_only": bool(read_only),
+                "mode": mode_used,
+                "files": [d["path"] for d in ctx_docs],
+                "output": output_text[:8000],
+                "thinking": think_text[:8000],
+            },
+        )
+        self.emit("state_sync", {"reason": "subagent_done", "thread_id": tid, "span_id": span["span_id"]})
+        return {
+            "ok": True,
+            "tool": "spawn_subagent",
+            "role": clean_role,
+            "mode": mode_used,
+            "files": [d["path"] for d in ctx_docs],
+            "duration_ms": dur_ms,
+            "output": output_text,
+            "span": span,
+            "raw_text": output_text,
+            "summary": f"{clean_role} completed in {dur_ms:.0f}ms",
+            "mutated_paths": [],
+        }
 
     def page_out_turn(self, thread_id: str, turn_id: str, save_episode: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -7096,6 +8065,14 @@ class StudioKernel:
             for t in wmcp:
                 props = list((t.get("inputSchema") or {}).get("properties", {}).keys())
                 lines.append(f"- `{t['name']}({', '.join(props)})` [{t.get('policy_tier', 'confirm')}] — {t.get('description', '')}")
+        reg = getattr(self, "tool_registry", None)
+        if reg is not None:
+            try:
+                dir_txt = str(reg.build_compact_directory().get("directory_text") or "").strip()
+                if dir_txt:
+                    lines.append(dir_txt)
+            except Exception:
+                pass
         lines.append("If no tool is needed, answer directly and concisely.\n")
         return "\n".join(lines)
 
@@ -7325,6 +8302,8 @@ class StudioKernel:
         model_id = str(health.get("model_id") or "qwen4")
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
+        w0_before = self.working_memory.snapshot()
+        think_acc: list[str] = []
         tool_transcript = ""
         tool_calls_log: list[dict[str, Any]] = []
         eff_max_rounds = max(1, int(max_rounds)) if enable_tools else 1
@@ -7466,6 +8445,8 @@ class StudioKernel:
                             yield ("loop_telemetry", out_loop)
                         elif etype == "think":
                             stream_tok_chunks += 1
+                            if ev.get("delta"):
+                                think_acc.append(str(ev["delta"]))
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
                             yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
                         elif etype == "content":
@@ -7648,16 +8629,44 @@ class StudioKernel:
             "tool_calls": tool_calls_log,
             "ttl_evicted": expired_t3,
         }
+        thinking_txt = "".join(think_acc)
+        world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before)
+        with self._lock:
+            turn_index = len(self.threads.get(tid, {}).get("turns") or [])
+            parent_fid = self.threads[tid]["turns"][-1]["id"] if (tid in self.threads and self.threads[tid]["turns"]) else None
         turn_record = {
             "id": turn_id,
             "user": cleaned_msg,
             "assistant": final_answer,
             "paged_out": bool(self.auto_page_turns),
+            "has_thinking": bool(thinking_txt),
+            "turn_index": turn_index,
+            "kind": "chat",
+            "frame_summary": {
+                "n_bricks": len(world_inputs.get("bricks") or []),
+                "brick_tokens": sum(int(b.get("tokens") or 0) for b in (world_inputs.get("bricks") or [])),
+                "w0_rev": int((world_inputs.get("w0_after") or {}).get("revision") or 0),
+                "w0_changed": bool((world_inputs.get("w0_diff") or {}).get("changed")),
+                "n_tools": len(tool_calls_log),
+            },
             "receipt": receipt,
             "ts": round(time.time(), 3),
         }
         with self._lock:
             self.threads[tid]["turns"].append(turn_record)
+            self.threads[tid]["updated_at"] = turn_record["ts"]
+        self._persist_thread_context(tid)
+        tm_res = self.time_machine.record_turn_frame(
+            thread_id=tid,
+            turn_record=turn_record,
+            turn_index=turn_index,
+            kind="chat",
+            thinking_text=thinking_txt,
+            world_inputs=world_inputs,
+            tool_events=tool_calls_log,
+            parent_frame_id=parent_fid,
+        )
+        turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
 
         yield ("done", {
             "ok": True,
@@ -9516,6 +10525,20 @@ class StudioKernel:
         if not is_agent:
             state["guardrailsSummary"] = self.guardrails.get_summary()
             state["recentAudit"] = self.guardrails.recent_audit(limit=25)
+            if getattr(self, "mcp_client", None) is not None:
+                state["mcpServers"] = self.mcp_client.list_servers()
+            if getattr(self, "tool_registry", None) is not None:
+                state["progressiveDiscovery"] = self.tool_registry.build_compact_directory()
+                state["skillsAndRules"] = self.tool_registry.list_skills_and_rules()
+                state["extensions"] = self.tool_registry.list_extensions()
+            if active_tid and getattr(self, "time_machine", None) is not None:
+                tl = self.time_machine.get_timeline(active_tid)
+                state["activeTimelineSummary"] = {
+                    "thread_id": active_tid,
+                    "n_spans": len(tl.get("spans") or []),
+                    "n_frames": len(tl.get("frames") or []),
+                    "total_ms": tl.get("total_ms", 0.0),
+                }
         return state
 
     # ------------------------------------------------------------------

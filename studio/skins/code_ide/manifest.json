@@ -10,6 +10,7 @@
     "sidebar": "Workspace Explorer & KV Bus",
     "workbench_tabs": [
       { "id": "editor", "label": "Editor", "icon": "✎" },
+      { "id": "timeline", "label": "Timeline", "icon": "🎞" },
       { "id": "coding_ab", "label": "Coding A/B", "icon": "⚔" },
       { "id": "preview", "label": "Preview", "icon": "◉" },
       { "id": "diff_tools", "label": "Diff & T3", "icon": "⚡" },

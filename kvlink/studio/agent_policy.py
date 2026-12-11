@@ -316,6 +316,15 @@ class KVOSPolicy:
         self.output_floor = int(output_floor)
         self.slice_threshold_tokens = int(slice_threshold_tokens)
         self._sys_prompt = _format_tool_schema_block(tool_specs, mode="kv_os")
+        reg = getattr(kernel, "tool_registry", None)
+        if reg is not None:
+            try:
+                dir_info = reg.build_compact_directory()
+                dir_txt = str(dir_info.get("directory_text") or "").strip()
+                if dir_txt:
+                    self._sys_prompt = f"{self._sys_prompt}\n\n{dir_txt}"
+            except Exception:
+                pass
         self._ast_index = ASTSymbolIndex(kernel.workspace_root)
         self.user_request: str = ""
         self.amendment_notices: list[str] = []
@@ -418,15 +427,28 @@ class KVOSPolicy:
             if rel and content:
                 # Mount as reusable KV brick (auto-slice files >8k tok via ASTSymbolIndex!)
                 mount_text = content
+                slice_meta = None
                 if est_tok > self.slice_threshold_tokens and rel.endswith(".py"):
                     try:
                         self._ast_index.sync()
                         sl = self._ast_index.extract_surgical_slice(rel, content, self.user_request)
-                        mount_text = str(sl.get("text") or content)
+                        cand = str(sl.get("text") or "")
+                        if cand.strip() and cand != content:
+                            mount_text = cand
+                            slice_meta = {
+                                "mode": "ast_surgical",
+                                "symbols": list(sl.get("symbols") or []),
+                                "full_tokens": est_tok,
+                                "sliced_tokens": estimate_tokens(mount_text),
+                            }
                     except Exception:
                         mount_text = content
+                        slice_meta = None
                 try:
-                    self.kernel.mount_file(rel, tier="T1")
+                    if slice_meta is not None:
+                        self.kernel.mount_file(rel, tier="T1", content_override=mount_text, slice_meta=slice_meta)
+                    else:
+                        self.kernel.mount_file(rel, tier="T1")
                 except Exception:
                     pass
                 self._touch_file_lru(rel)
@@ -580,18 +602,36 @@ class KVOSPolicy:
             return {"action": "none", "offloaded": None}
         victim = self.mounted_files_lru.pop(0)
         supports_offload = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
+        ram_offloaded = False
         for b in list(self.kernel.active_bricks):
             if b.get("file") == victim or b.get("id") == victim:
-                try:
-                    self.kernel.evict_brick(b["id"], to_vault=True)
-                except Exception:
-                    pass
+                if supports_offload and hasattr(self.kernel, "apply_ids"):
+                    try:
+                        off_res = self.kernel.apply_ids(
+                            action="offload",
+                            ids=[b["id"]],
+                            target="ram",
+                            actor="agent",
+                        )
+                        ram_offloaded = bool(isinstance(off_res, dict) and off_res.get("ok"))
+                    except Exception:
+                        ram_offloaded = False
+                if not ram_offloaded:
+                    try:
+                        self.kernel.evict_brick(b["id"], to_vault=True)
+                    except Exception:
+                        pass
                 break
         self.offloads += 1
         return {
-            "action": "offload_ram_warm" if supports_offload else "evict_and_reextract",
+            "action": "offload_ram_warm" if ram_offloaded else "evict_and_reextract",
             "offloaded": victim,
-            "honest_label": "RAM Warm offload (0 prefill reload)" if supports_offload else "evict and re-extract (fallback adapter)",
+            "ram_warm": ram_offloaded,
+            "honest_label": (
+                "RAM Warm offload (0 prefill reload)"
+                if ram_offloaded
+                else "evict and re-extract (fallback adapter)"
+            ),
         }
 
 
@@ -651,6 +691,7 @@ class CodingAgentRunner:
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
+        interactive_approvals: bool = False,
         model_id: Optional[str] = None,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
@@ -675,11 +716,14 @@ class CodingAgentRunner:
         self.loop_detector_profile = loop_detector_profile
         self.loop_breaker_mode = loop_breaker_mode
 
+        self._stream_chunks: list[tuple[str, str]] = []
         self.toolbox = CodingToolbox(
             kernel,
             mode=self.mode,
             auto_approve_writes=auto_approve_writes,
             auto_approve_commands=auto_approve_commands,
+            interactive_approvals=interactive_approvals,
+            on_command_chunk=lambda strm, ln: self._stream_chunks.append((strm, ln)),
         )
         legacy_specs = self.toolbox.tool_specs(include_kv_tools=False)
         kvos_specs = self.toolbox.tool_specs(include_kv_tools=True)
@@ -700,10 +744,23 @@ class CodingAgentRunner:
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)
 
         self._pending_amendment: Optional[tuple[str, str]] = None
+        self._follow_up_queue: list[str] = []
+        self._aborted: bool = False
 
     def queue_amendment(self, new_request: str, note: str = "") -> None:
         """Queue a mid-turn request amendment applied cleanly at the next round boundary."""
         self._pending_amendment = (str(new_request or "").strip(), str(note or "").strip())
+
+    def queue_follow_up(self, message: str) -> int:
+        """Queue a Pi-style follow-up message executed cleanly after the current turn completes."""
+        clean = str(message or "").strip()
+        if clean:
+            self._follow_up_queue.append(clean)
+        return len(self._follow_up_queue)
+
+    def abort(self) -> None:
+        """Request clean cancellation of the active coding agent loop."""
+        self._aborted = True
 
     def run(
         self,
@@ -729,10 +786,16 @@ class CodingAgentRunner:
         peak_p_loop = 0.0
         loop_triggers = 0
         tool_events: list[dict[str, Any]] = []
+        thinking_parts: list[str] = []
+        p_loop_series: list[float] = []
+        h_top20_series: list[float] = []
         final_text = ""
         rounds_executed = 0
 
         for round_idx in range(1, self.max_rounds + 1):
+            if self._aborted:
+                yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
+                break
             rounds_executed = round_idx
 
             # Round-boundary safepoint: apply any queued mid-turn amendment!
@@ -813,6 +876,9 @@ class CodingAgentRunner:
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
             for ev in self.kernel.adapter.stream_completion(**stream_kwargs):
+                if self._aborted:
+                    yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
+                    break
                 etype = ev.get("type")
                 if etype == "content":
                     delta = str(ev.get("delta") or "")
@@ -820,6 +886,8 @@ class CodingAgentRunner:
                     yield ("token", {"delta": delta, "round": round_idx})
                 elif etype in ("think", "reasoning"):
                     delta = str(ev.get("delta") or "")
+                    if delta:
+                        thinking_parts.append(delta)
                     round_think_chunks += 1
                     yield ("reasoning", {"delta": delta, "round": round_idx, "tokens": int(ev.get("tokens") or round_think_chunks)})
                 elif etype == "tool_calls":
@@ -833,16 +901,23 @@ class CodingAgentRunner:
                     p_l = ev.get("p_loop")
                     if isinstance(p_l, (int, float)):
                         peak_p_loop = max(peak_p_loop, float(p_l))
+                        p_loop_series.append(round(float(p_l), 4))
                     if ev.get("nudge_close_think") or ev.get("triggered"):
                         loop_triggers += 1
                     yield ("loop_telemetry", {**ev, "round": round_idx})
                 elif etype == "entropy":
+                    h_v = ev.get("h_top20") if ev.get("h_top20") is not None else ev.get("h20")
+                    if isinstance(h_v, (int, float)):
+                        h_top20_series.append(round(float(h_v), 4))
                     yield ("entropy", {**ev, "round": round_idx})
                 elif etype == "done":
                     last_stats = dict(ev)
                 elif etype == "error":
                     yield ("error", {"round": round_idx, "error": str(ev.get("error") or "adapter error")})
                     return
+
+            if self._aborted:
+                break
 
             total_model_s += time.perf_counter() - t_m0
             reply = "".join(content_parts)
@@ -866,6 +941,11 @@ class CodingAgentRunner:
             if native_tool_calls:
                 calls = native_tool_calls + calls
             if not calls and not parse_errors:
+                if self._follow_up_queue:
+                    next_fu = self._follow_up_queue.pop(0)
+                    notice = self.policy.apply_amendment(next_fu, note="queued follow-up")
+                    yield ("agent_followup", {"round": round_idx, "message": next_fu, "notice": notice})
+                    continue
                 break
 
             if parse_errors:
@@ -874,8 +954,15 @@ class CodingAgentRunner:
 
             t_t0 = time.perf_counter()
             for call in calls:
+                if self._aborted:
+                    break
                 yield ("tool_call", {"round": round_idx, "tool": call["name"], "arguments": call["arguments"]})
+                self._stream_chunks.clear()
+                tc_t0 = time.perf_counter()
                 out = self.toolbox.execute(call["name"], call["arguments"])
+                tc_ms = round((time.perf_counter() - tc_t0) * 1000.0, 2)
+                for strm, ln in self._stream_chunks[:40]:
+                    yield ("tool_stream", {"round": round_idx, "tool": call["name"], "stream": strm, "chunk": ln[:400]})
                 self.policy.record_tool_outcome(call, out)
                 if self.shadow is not None:
                     self.shadow.record_tool_outcome(call, out)
@@ -884,13 +971,20 @@ class CodingAgentRunner:
                     "tool": call["name"],
                     "arguments": call["arguments"],
                     "ok": bool(out.get("ok")),
+                    "duration_ms": float(out.get("duration_ms") or tc_ms),
+                    "classification": out.get("classification"),
+                    "path": out.get("path"),
                     "summary": out.get("summary") or out.get("error") or "",
+                    "raw_text": str(out.get("raw_text") or out.get("error") or "")[:4000],
                     "mutated_paths": list(out.get("mutated_paths") or []),
+                    "approval_required": bool(out.get("approval_required")),
+                    "denied": bool(out.get("denied")),
                 })
                 yield ("tool_result", {
                     "round": round_idx,
                     "tool": call["name"],
                     "ok": bool(out.get("ok")),
+                    "duration_ms": float(out.get("duration_ms") or tc_ms),
                     "summary": out.get("summary") or out.get("error") or "",
                     "mutated_paths": list(out.get("mutated_paths") or []),
                     "approval_required": bool(out.get("approval_required")),
@@ -901,7 +995,8 @@ class CodingAgentRunner:
         mean_gen = round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1)
         max_gen = max(round_gen_tokens) if round_gen_tokens else 0
         receipt = {
-            "ok": True,
+            "ok": not self._aborted,
+            "aborted": self._aborted,
             "context_mode": self.mode,
             "rounds": rounds_executed,
             "max_rounds_reached": rounds_executed >= self.max_rounds,
@@ -912,6 +1007,10 @@ class CodingAgentRunner:
             "think_tokens": sum(round_think_tokens),
             "cutoffs": cutoffs,
             "peak_p_loop": round(peak_p_loop, 4),
+            "p_loop": round(peak_p_loop, 4) if p_loop_series else None,
+            "h_top20": h_top20_series[-1] if h_top20_series else None,
+            "p_loop_series": p_loop_series[-64:],
+            "h_top20_series": h_top20_series[-64:],
             "loop_triggers": loop_triggers,
             "dpo_scale": self.dpo_scale,
             "loop_detector_profile": self.loop_detector_profile,
@@ -935,6 +1034,7 @@ class CodingAgentRunner:
             "unverified_edits": sorted(self.toolbox.mutated_paths_since_last_test),
             "shadow_ledger": self.shadow.snapshot() if self.shadow is not None else None,
             "tool_events": tool_events,
+            "thinking_text": "".join(thinking_parts),
             "final_text": final_text,
         }
         yield ("done", receipt)

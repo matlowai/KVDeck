@@ -1,0 +1,1676 @@
+"""Persistent Time-Machine DB, Content-Addressed TurnFrames & OTel/DAW Timeline Store.
+
+Pure Python stdlib (SQLite WAL + optional git-plumbing tree OIDs — zero `git worktree`,
+zero external dependencies, zero workspace pollution).
+
+Unifies KVLink Studio's live mutable state (`StudioKernel.active_bricks`, `WorkingMemoryBoard`,
+active Lens/Project) with immutable per-turn `TurnFrame` forensics and an OTel-style multi-track
+DAW/NLE timeline (`user`, `kv_bus`, `think`, `tools`, `scouts`, `subagents`, `output`), while
+mirroring commits into a Pi-compatible append-only JSONL `SessionTree` (`kvlink.os_core.session_tree`).
+"""
+from __future__ import annotations
+
+import copy
+import difflib
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+try:
+    from kvlink.os_core.session_tree import SessionTree as _OsCoreSessionTree
+except Exception:  # pragma: no cover - defensive fallback
+    _OsCoreSessionTree = None
+
+
+SCHEMA_VERSION = 2
+MAX_ARCHIVED_BLOB_CHARS = 250_000
+
+
+def _sha256_short(text: str, length: int = 16) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8", errors="replace")).hexdigest()[:length]
+
+
+def _json_dumps(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _json_loads(raw: Optional[str], default: Any) -> Any:
+    if not raw:
+        return copy.deepcopy(default)
+    try:
+        val = json.loads(raw)
+        return val if val is not None else copy.deepcopy(default)
+    except Exception:
+        return copy.deepcopy(default)
+
+
+def capture_workspace_tree_oid(workspace_root: Path, rel_paths: Sequence[str] = ()) -> Optional[str]:
+    """Capture a lightweight git tree OID via plumbing (temp GIT_INDEX_FILE, zero `.git/worktrees`).
+
+    Never mutates the user's real `.git/index` or working tree. Returns `None` cleanly if the
+    workspace is not a git repository or git is unavailable.
+    """
+    git_dir = workspace_root / ".git"
+    if not git_dir.exists():
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="kvlink_tm_idx_") as td:
+            idx_path = Path(td) / "index"
+            env = {
+                **os.environ,
+                "GIT_INDEX_FILE": str(idx_path),
+                "OMP_NUM_THREADS": "1",
+            }
+            # Seed temporary index from HEAD if present, then stage tracked/specified paths cleanly.
+            head_chk = subprocess.run(
+                ["git", "rev-parse", "--verify", "HEAD"],
+                cwd=str(workspace_root),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=3,
+            )
+            if head_chk.returncode == 0:
+                subprocess.run(
+                    ["git", "read-tree", "HEAD"],
+                    cwd=str(workspace_root),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=3,
+                )
+            # Hash any explicitly mounted/modified files into the temporary index without touching real index.
+            valid_paths = []
+            for rp in rel_paths:
+                clean = str(rp or "").strip().lstrip("./")
+                if not clean or ".." in Path(clean).parts:
+                    continue
+                fp = workspace_root / clean
+                if fp.is_file():
+                    valid_paths.append(clean)
+            if valid_paths:
+                subprocess.run(
+                    ["git", "add", "--", *valid_paths[:200]],
+                    cwd=str(workspace_root),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=4,
+                )
+            wt = subprocess.run(
+                ["git", "write-tree"],
+                cwd=str(workspace_root),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=3,
+            )
+            if wt.returncode == 0:
+                oid = wt.stdout.strip()
+                if len(oid) >= 7:
+                    return oid
+    except Exception:
+        return None
+    return None
+
+
+def read_file_at_tree_oid(workspace_root: Path, tree_oid: str, rel_path: str) -> Optional[str]:
+    """Read historical file text from `.git/objects` at `tree_oid` without touching disk."""
+    if not tree_oid or not rel_path:
+        return None
+    if not (workspace_root / ".git").exists():
+        return None
+    clean = str(rel_path).strip().lstrip("./")
+    try:
+        res = subprocess.run(
+            ["git", "show", f"{tree_oid}:{clean}"],
+            cwd=str(workspace_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode == 0:
+            return res.stdout
+    except Exception:
+        return None
+    return None
+
+
+def diff_w0_snapshots(before: Optional[Mapping[str, Any]], after: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute structured `+added / -removed / ~updated` diff between two `W0` board snapshots."""
+    b_items = {
+        str(it.get("id") or ""): dict(it)
+        for it in ((before or {}).get("pinned_items") or [])
+        if isinstance(it, Mapping) and it.get("id")
+    }
+    a_items = {
+        str(it.get("id") or ""): dict(it)
+        for it in ((after or {}).get("pinned_items") or [])
+        if isinstance(it, Mapping) and it.get("id")
+    }
+    added = [a_items[k] for k in a_items if k not in b_items]
+    removed = [b_items[k] for k in b_items if k not in a_items]
+    updated = []
+    for k in a_items:
+        if k in b_items and a_items[k].get("text") != b_items[k].get("text"):
+            updated.append({"id": k, "section": a_items[k].get("section"), "before": b_items[k].get("text"), "after": a_items[k].get("text")})
+    return {
+        "before_rev": int((before or {}).get("revision") or 0),
+        "after_rev": int((after or {}).get("revision") or 0),
+        "added": added,
+        "removed": removed,
+        "updated": updated,
+        "changed": bool(added or removed or updated),
+    }
+
+
+def synthesize_turn_spans(
+    *,
+    frame_id: str,
+    thread_id: str,
+    turn_index: int,
+    kind: str,
+    user_text: str,
+    assistant_text: str,
+    thinking_text: str,
+    world_inputs: Mapping[str, Any],
+    receipt: Mapping[str, Any],
+    tool_events: Sequence[Mapping[str, Any]] = (),
+    base_ms: float = 0.0,
+    agent_id: str = "main",
+) -> list[dict[str, Any]]:
+    """Build OTel-compatible multi-agent & phase-transition spans (`KV -> Think -> Tool -> Think -> Output`)."""
+    spans: list[dict[str, Any]] = []
+    cursor = float(max(0.0, base_ms))
+    compose_ms = float(receipt.get("compose_ms") or 0.0)
+    ttft_ms = float(receipt.get("ttft_ms") or 0.0)
+    wall_ms = max(float(receipt.get("wall_s") or 0.0) * 1000.0, compose_ms + ttft_ms + 120.0)
+    think_tok = int(receipt.get("think_tokens") or (len(thinking_text) // 4 if thinking_text else 0))
+    comp_tok = int(receipt.get("completion_tokens") or max(1, len(assistant_text) // 4))
+    p_loop = receipt.get("p_loop")
+    h_top20 = receipt.get("h_top20")
+    cutoff = bool(receipt.get("cutoff") or receipt.get("cutoffs"))
+    eff_agent = str(agent_id or "main")
+
+    bricks = list(world_inputs.get("bricks") or [])
+    brick_files = sorted({str(b.get("file")) for b in bricks if b.get("file")})
+
+    def _sid(suffix: str) -> str:
+        return f"sp_{frame_id}_{suffix}"
+
+    # Global Band 1: USER interaction marker
+    user_span_id = _sid("user")
+    spans.append({
+        "span_id": user_span_id,
+        "thread_id": thread_id,
+        "frame_id": frame_id,
+        "parent_span_id": None,
+        "track": "user",
+        "kind": "user_prompt" if kind != "scout" else "scout_trigger",
+        "label": f"T{turn_index + 1}: {(user_text or '').strip()[:52] or '(empty)'}",
+        "start_ms": round(cursor, 2),
+        "end_ms": round(cursor + max(25.0, min(140.0, wall_ms * 0.05)), 2),
+        "status": "ok",
+        "tokens": max(1, len(user_text) // 4),
+        "agent_id": "global",
+        "lane_kind": "global",
+        "signal_level": "info",
+        "target_agent_id": eff_agent,
+        "caused_by_span_id": None,
+        "touched_files": brick_files[:12],
+        "attributes": {
+            "turn_index": turn_index,
+            "preview": (user_text or "")[:240],
+            "context_mode": world_inputs.get("context_mode") or receipt.get("context_mode") or "kv_os",
+        },
+    })
+
+    # Shared KV Pool + Agent Phase 1: KV BUS mount / recompose clip
+    kv_dur = max(12.0, compose_ms if compose_ms > 0 else 18.0)
+    kv_span_id = _sid("kv_mount")
+    spans.append({
+        "span_id": kv_span_id,
+        "thread_id": thread_id,
+        "frame_id": frame_id,
+        "parent_span_id": user_span_id,
+        "track": "kv_bus",
+        "kind": "kv_mount",
+        "label": f"KV rev {world_inputs.get('bus_revision', 0)} · {len(bricks)}b",
+        "start_ms": round(cursor, 2),
+        "end_ms": round(cursor + kv_dur, 2),
+        "status": "ok",
+        "tokens": sum(int(b.get("tokens") or 0) for b in bricks),
+        "agent_id": eff_agent,
+        "lane_kind": "agent",
+        "signal_level": "info",
+        "target_agent_id": eff_agent,
+        "caused_by_span_id": user_span_id,
+        "touched_files": brick_files[:16],
+        "attributes": {
+            "bus_revision": world_inputs.get("bus_revision", 0),
+            "n_bricks": len(bricks),
+            "compose_ms": round(compose_ms, 2),
+            "lens_id": world_inputs.get("lens_id"),
+            "tiers": [b.get("tier") for b in bricks],
+        },
+    })
+
+    # Interleave multi-round phase transitions (`Think R1 -> Tool -> Think R2 -> Tool -> ... -> Output`)!
+    t_events = [tev for tev in (tool_events or receipt.get("tool_events") or receipt.get("tool_calls") or []) if isinstance(tev, Mapping)]
+    think_status = "error" if cutoff else ("warn" if (p_loop is not None and float(p_loop) >= 0.45) else "ok")
+    think_sig = "error" if cutoff else ("warn" if think_status == "warn" else "info")
+    cur_t = cursor + kv_dur
+    prev_span = kv_span_id
+
+    if t_events:
+        # Group tool calls by round to render authentic Think -> Tool -> Think -> Tool transitions!
+        by_round: dict[int, list[tuple[int, Mapping[str, Any]]]] = {}
+        for idx, tev in enumerate(t_events):
+            rd = int(tev.get("round") or 1)
+            by_round.setdefault(rd, []).append((idx, tev))
+        round_keys = sorted(by_round.keys())
+        n_think_segs = len(round_keys) + 1
+        est_tool_total = sum(max(18.0, float(tev.get("duration_ms") or tev.get("elapsed_ms") or 35.0)) for tev in t_events)
+        rem_budget = max(80.0, wall_ms - kv_dur - est_tool_total)
+        think_seg_ms = max(25.0, (rem_budget * 0.72) / n_think_segs)
+        tok_per_seg = max(1, think_tok // n_think_segs) if think_tok > 0 else 0
+
+        for seg_i, rd in enumerate(round_keys):
+            if tok_per_seg > 0 or thinking_text:
+                th_id = _sid(f"think_r{rd}")
+                spans.append({
+                    "span_id": th_id,
+                    "thread_id": thread_id,
+                    "frame_id": frame_id,
+                    "parent_span_id": user_span_id,
+                    "track": "think",
+                    "kind": "thinking",
+                    "label": f"<think> R{rd} · {tok_per_seg}t",
+                    "start_ms": round(cur_t, 2),
+                    "end_ms": round(cur_t + think_seg_ms, 2),
+                    "status": think_status if seg_i == len(round_keys) - 1 else "ok",
+                    "tokens": tok_per_seg,
+                    "agent_id": eff_agent,
+                    "lane_kind": "agent",
+                    "signal_level": think_sig if seg_i == len(round_keys) - 1 else "info",
+                    "target_agent_id": None,
+                    "caused_by_span_id": prev_span,
+                    "touched_files": brick_files[:12],
+                    "attributes": {"round": rd, "p_loop": p_loop, "h_top20": h_top20, "cutoff": cutoff, "has_trace": bool(thinking_text)},
+                })
+                cur_t += think_seg_ms
+                prev_span = th_id
+
+            for idx, tev in by_round[rd]:
+                tname = str(tev.get("tool") or tev.get("name") or f"tool_{idx}")
+                dur = max(18.0, min(float(tev.get("duration_ms") or tev.get("elapsed_ms") or 35.0), wall_ms))
+                ok_flag = tev.get("ok")
+                status = "denied" if tev.get("approval_required") or tev.get("denied") else ("error" if ok_flag is False else "ok")
+                is_transient = ("scout" in tname) or ("subagent" in tname)
+                track = "scouts" if "scout" in tname else ("subagents" if "subagent" in tname else "tools")
+                t_files = sorted({
+                    str(p)
+                    for p in ([tev.get("path")] + list(tev.get("mutated_paths") or []))
+                    if p
+                })
+                tool_sid = _sid(f"tool_{idx}")
+                spans.append({
+                    "span_id": tool_sid,
+                    "thread_id": thread_id,
+                    "frame_id": frame_id,
+                    "parent_span_id": prev_span,
+                    "track": track,
+                    "kind": "tool_call",
+                    "label": f"{tname}" + (f" · {Path(str(tev.get('path'))).name}" if tev.get("path") else ""),
+                    "start_ms": round(cur_t, 2),
+                    "end_ms": round(cur_t + dur, 2),
+                    "status": status,
+                    "tokens": int(tev.get("est_tokens") or tev.get("tokens") or 0),
+                    "agent_id": f"{track}_{idx}" if is_transient else eff_agent,
+                    "lane_kind": "transient" if is_transient else "agent",
+                    "signal_level": "error" if status in ("error", "denied") else ("hit" if is_transient and ok_flag is not False else "info"),
+                    "target_agent_id": eff_agent if is_transient else None,
+                    "caused_by_span_id": prev_span,
+                    "touched_files": t_files,
+                    "attributes": {
+                        "tool": tname,
+                        "round": rd,
+                        "summary": str(tev.get("summary") or tev.get("error") or "")[:240],
+                        "classification": tev.get("classification"),
+                        "mutated_paths": list(tev.get("mutated_paths") or []),
+                        "args": tev.get("args") or tev.get("arguments") or {},
+                        "output_preview": str(tev.get("raw_text") or tev.get("output") or "")[:1200],
+                    },
+                })
+                cur_t += dur
+                prev_span = tool_sid
+
+        # Final synthesis <think> segment before Output
+        if tok_per_seg > 0 or thinking_text:
+            th_fin = _sid("think_final")
+            spans.append({
+                "span_id": th_fin,
+                "thread_id": thread_id,
+                "frame_id": frame_id,
+                "parent_span_id": user_span_id,
+                "track": "think",
+                "kind": "thinking",
+                "label": f"<think> synth · {tok_per_seg}t",
+                "start_ms": round(cur_t, 2),
+                "end_ms": round(cur_t + think_seg_ms, 2),
+                "status": think_status,
+                "tokens": tok_per_seg,
+                "agent_id": eff_agent,
+                "lane_kind": "agent",
+                "signal_level": think_sig,
+                "target_agent_id": None,
+                "caused_by_span_id": prev_span,
+                "touched_files": brick_files[:12],
+                "attributes": {"p_loop": p_loop, "h_top20": h_top20, "cutoff": cutoff, "has_trace": bool(thinking_text)},
+            })
+            cur_t += think_seg_ms
+            prev_span = th_fin
+    else:
+        # Single-round chat: KV -> Think -> Output
+        think_dur = max(40.0, (wall_ms - kv_dur) * (0.58 if think_tok > 0 or thinking_text else 0.15))
+        if think_tok > 0 or thinking_text:
+            th_id = _sid("think")
+            spans.append({
+                "span_id": th_id,
+                "thread_id": thread_id,
+                "frame_id": frame_id,
+                "parent_span_id": user_span_id,
+                "track": "think",
+                "kind": "thinking",
+                "label": f"<think> {think_tok}t" + (f" · p_loop {float(p_loop):.2f}" if p_loop is not None else ""),
+                "start_ms": round(cur_t, 2),
+                "end_ms": round(cur_t + think_dur, 2),
+                "status": think_status,
+                "tokens": think_tok,
+                "agent_id": eff_agent,
+                "lane_kind": "agent",
+                "signal_level": think_sig,
+                "target_agent_id": None,
+                "caused_by_span_id": prev_span,
+                "touched_files": brick_files[:12],
+                "attributes": {
+                    "p_loop": p_loop,
+                    "h_top20": h_top20,
+                    "cutoff": cutoff,
+                    "dpo_scale": (world_inputs.get("runtime_params") or {}).get("dpo_scale"),
+                    "loop_profile": (world_inputs.get("runtime_params") or {}).get("loop_detector_profile"),
+                    "has_trace": bool(thinking_text),
+                },
+            })
+            cur_t += think_dur
+            prev_span = th_id
+
+    # Final OUTPUT phase + W0 commit pin
+    out_start = cur_t
+    out_end = max(out_start + 35.0, cursor + wall_ms)
+    w0_diff = world_inputs.get("w0_diff") or {}
+    spans.append({
+        "span_id": _sid("output"),
+        "thread_id": thread_id,
+        "frame_id": frame_id,
+        "parent_span_id": user_span_id,
+        "track": "output",
+        "kind": "assistant_response",
+        "label": f"Reply · {comp_tok}t" + (f" · W0 r{w0_diff.get('after_rev')}" if w0_diff.get("changed") else ""),
+        "start_ms": round(out_start, 2),
+        "end_ms": round(out_end, 2),
+        "status": "error" if cutoff else "ok",
+        "tokens": comp_tok,
+        "agent_id": eff_agent,
+        "lane_kind": "agent",
+        "signal_level": "error" if cutoff else ("hit" if w0_diff.get("changed") else "info"),
+        "target_agent_id": None,
+        "caused_by_span_id": prev_span,
+        "touched_files": brick_files[:12],
+        "attributes": {
+            "completion_tokens": comp_tok,
+            "decode_tps": receipt.get("decode_tps"),
+            "ttft_ms": receipt.get("ttft_ms"),
+            "wall_s": receipt.get("wall_s"),
+            "w0_changed": bool(w0_diff.get("changed")),
+            "preview": (assistant_text or "")[:240],
+        },
+    })
+    return spans
+
+
+class StudioTimeMachineDB:
+    """Thread-safe SQLite WAL store for persistent Projects/Threads, TurnFrames, Blobs & OTel Timeline."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        workspace_root: Path,
+        session_jsonl_path: Optional[Path] = None,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.workspace_root = Path(workspace_root)
+        self.session_jsonl_path = Path(session_jsonl_path) if session_jsonl_path is not None else None
+        self._lock = threading.RLock()
+        db_str = str(db_path)
+        if db_str != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_str, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+        self._session_tree = None
+        if _OsCoreSessionTree is not None and self.session_jsonl_path is not None:
+            try:
+                self._session_tree = _OsCoreSessionTree(self.session_jsonl_path)
+            except Exception:
+                self._session_tree = None
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA synchronous=NORMAL;")
+            cur.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                );
+                CREATE TABLE IF NOT EXISTS threads (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    project_id TEXT,
+                    parent_id TEXT,
+                    fork_turn_index INTEGER,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    mounted_brick_ids_json TEXT NOT NULL DEFAULT '[]',
+                    hot_brick_id TEXT,
+                    last_open_file TEXT,
+                    context_mode TEXT,
+                    horizon_rank INTEGER,
+                    horizon_immutable INTEGER NOT NULL DEFAULT 0,
+                    strip_summaries INTEGER NOT NULL DEFAULT 0,
+                    base_checkpoint_id TEXT,
+                    w0_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    harness_overrides_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS turn_frames (
+                    frame_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    parent_frame_id TEXT,
+                    turn_index INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'chat',
+                    timestamp REAL NOT NULL,
+                    user_text TEXT NOT NULL DEFAULT '',
+                    assistant_text TEXT NOT NULL DEFAULT '',
+                    thinking_text TEXT NOT NULL DEFAULT '',
+                    paged_out INTEGER NOT NULL DEFAULT 0,
+                    world_inputs_json TEXT NOT NULL DEFAULT '{}',
+                    exec_trace_json TEXT NOT NULL DEFAULT '{}',
+                    receipt_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE INDEX IF NOT EXISTS idx_turn_frames_thread ON turn_frames(thread_id, turn_index);
+                CREATE TABLE IF NOT EXISTS timeline_spans (
+                    span_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    frame_id TEXT,
+                    parent_span_id TEXT,
+                    track TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    start_ms REAL NOT NULL,
+                    end_ms REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'ok',
+                    tokens INTEGER NOT NULL DEFAULT 0,
+                    agent_id TEXT NOT NULL DEFAULT 'main',
+                    lane_kind TEXT NOT NULL DEFAULT 'agent',
+                    signal_level TEXT NOT NULL DEFAULT 'info',
+                    target_agent_id TEXT,
+                    caused_by_span_id TEXT,
+                    touched_files_json TEXT NOT NULL DEFAULT '[]',
+                    attributes_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_timeline_spans_thread ON timeline_spans(thread_id, start_ms);
+                CREATE TABLE IF NOT EXISTS content_blobs (
+                    blob_sha TEXT PRIMARY KEY,
+                    path_hint TEXT,
+                    content TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                """
+            )
+            # Safe additive migration for existing v1 SQLite DBs
+            existing_cols = {
+                str(r["name"])
+                for r in cur.execute("PRAGMA table_info(timeline_spans)").fetchall()
+            }
+            for col_name, col_def in (
+                ("agent_id", "TEXT NOT NULL DEFAULT 'main'"),
+                ("lane_kind", "TEXT NOT NULL DEFAULT 'agent'"),
+                ("signal_level", "TEXT NOT NULL DEFAULT 'info'"),
+                ("target_agent_id", "TEXT"),
+                ("caused_by_span_id", "TEXT"),
+                ("touched_files_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if col_name not in existing_cols:
+                    cur.execute(f"ALTER TABLE timeline_spans ADD COLUMN {col_name} {col_def};")
+            cur.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Meta & Content-Addressed Blob Archive (fallback when non-git)
+    # ------------------------------------------------------------------
+
+    def get_meta(self, key: str, default: Optional[str] = None) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (str(key),)).fetchone()
+            return str(row["value"]) if row and row["value"] is not None else default
+
+    def set_meta(self, key: str, value: Optional[str]) -> None:
+        with self._lock:
+            if value is None:
+                self._conn.execute("DELETE FROM meta WHERE key = ?", (str(key),))
+            else:
+                self._conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (str(key), str(value)))
+            self._conn.commit()
+
+    def archive_blob(self, content: str, path_hint: str = "") -> str:
+        text = str(content or "")
+        sha = _sha256_short(text, 24)
+        stored = text[:MAX_ARCHIVED_BLOB_CHARS]
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO content_blobs(blob_sha, path_hint, content, created_at) VALUES(?, ?, ?, ?)",
+                (sha, str(path_hint or ""), stored, round(time.time(), 3)),
+            )
+            self._conn.commit()
+        return sha
+
+    def get_blob(self, blob_sha: str) -> Optional[str]:
+        if not blob_sha:
+            return None
+        with self._lock:
+            row = self._conn.execute("SELECT content FROM content_blobs WHERE blob_sha = ?", (str(blob_sha),)).fetchone()
+            return str(row["content"]) if row else None
+
+    # ------------------------------------------------------------------
+    # Threads & Turns Persistence
+    # ------------------------------------------------------------------
+
+    def save_thread(self, thr: Mapping[str, Any]) -> None:
+        now = round(time.time(), 3)
+        tid = str(thr["id"])
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO threads(
+                    id, title, project_id, parent_id, fork_turn_index,
+                    pinned, archived, mounted_brick_ids_json, hot_brick_id,
+                    last_open_file, context_mode, horizon_rank, horizon_immutable,
+                    strip_summaries, base_checkpoint_id, w0_snapshot_json,
+                    harness_overrides_json, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tid,
+                    str(thr.get("title") or "Untitled Chat")[:120],
+                    thr.get("project_id") or thr.get("lens_id"),
+                    thr.get("parent_id"),
+                    thr.get("fork_turn_index"),
+                    1 if thr.get("pinned") else 0,
+                    1 if thr.get("archived") else 0,
+                    _json_dumps(list(thr.get("mounted_brick_ids") or [])),
+                    thr.get("hot_brick_id"),
+                    thr.get("last_open_file"),
+                    thr.get("mode") or thr.get("context_mode"),
+                    thr.get("horizon_rank"),
+                    1 if thr.get("horizon_immutable") else 0,
+                    1 if thr.get("strip_summaries") else 0,
+                    thr.get("base_checkpoint_id"),
+                    _json_dumps(thr.get("w0_snapshot") or {}),
+                    _json_dumps(thr.get("harness_overrides") or {}),
+                    float(thr.get("created_at") or now),
+                    float(thr.get("updated_at") or now),
+                ),
+            )
+            self._conn.commit()
+
+    def delete_thread(self, thread_id: str) -> None:
+        tid = str(thread_id)
+        with self._lock:
+            self._conn.execute("DELETE FROM timeline_spans WHERE thread_id = ?", (tid,))
+            self._conn.execute("DELETE FROM turn_frames WHERE thread_id = ?", (tid,))
+            self._conn.execute("DELETE FROM threads WHERE id = ?", (tid,))
+            self._conn.commit()
+
+    def record_turn_frame(
+        self,
+        *,
+        thread_id: str,
+        turn_record: Mapping[str, Any],
+        turn_index: int,
+        kind: str = "chat",
+        thinking_text: str = "",
+        world_inputs: Mapping[str, Any],
+        tool_events: Sequence[Mapping[str, Any]] = (),
+        parent_frame_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Persist an immutable TurnFrame + content-addressed brick blobs + DAW/OTel spans + JSONL mirror."""
+        frame_id = str(turn_record.get("id") or f"turn_{uuid.uuid4().hex[:8]}")
+        ts = float(turn_record.get("timestamp") or turn_record.get("ts") or round(time.time(), 3))
+        user_text = str(turn_record.get("user") or "")
+        assistant_text = str(turn_record.get("assistant") or "")
+        receipt = dict(turn_record.get("receipt") or {})
+
+        # Archive brick contents into content_blobs so Drift Diff works even without git!
+        wi = copy.deepcopy(dict(world_inputs or {}))
+        rel_paths: list[str] = []
+        for b in wi.get("bricks") or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("file"):
+                rel_paths.append(str(b["file"]))
+            raw_txt = b.pop("_archive_content", None)
+            if raw_txt is not None:
+                b["blob_sha"] = self.archive_blob(str(raw_txt), path_hint=str(b.get("file") or b.get("id") or ""))
+        if not wi.get("git_tree_oid"):
+            wi["git_tree_oid"] = capture_workspace_tree_oid(self.workspace_root, rel_paths=rel_paths)
+
+        # Compute base timeline offset from latest existing span in this thread
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(end_ms), 0.0) AS max_end FROM timeline_spans WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchone()
+            base_ms = float(row["max_end"] or 0.0)
+            if base_ms > 0:
+                base_ms += 120.0
+
+        spans = synthesize_turn_spans(
+            frame_id=frame_id,
+            thread_id=thread_id,
+            turn_index=turn_index,
+            kind=kind,
+            user_text=user_text,
+            assistant_text=assistant_text,
+            thinking_text=thinking_text,
+            world_inputs=wi,
+            receipt=receipt,
+            tool_events=tool_events,
+            base_ms=base_ms,
+        )
+        exec_trace = {
+            "tool_events": copy.deepcopy(list(tool_events or [])),
+            "spans": spans,
+            "telemetry": {
+                "ttft_ms": receipt.get("ttft_ms"),
+                "compose_ms": receipt.get("compose_ms"),
+                "wall_s": receipt.get("wall_s"),
+                "prompt_tokens": receipt.get("prompt_tokens"),
+                "completion_tokens": receipt.get("completion_tokens"),
+                "think_tokens": receipt.get("think_tokens"),
+                "decode_tps": receipt.get("decode_tps"),
+                "p_loop": receipt.get("p_loop"),
+                "h_top20": receipt.get("h_top20"),
+                "cutoff": bool(receipt.get("cutoff") or receipt.get("cutoffs")),
+                "shadow_ledger": receipt.get("shadow_ledger"),
+            },
+        }
+
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO turn_frames(
+                    frame_id, thread_id, parent_frame_id, turn_index, kind,
+                    timestamp, user_text, assistant_text, thinking_text,
+                    paged_out, world_inputs_json, exec_trace_json, receipt_json
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    frame_id,
+                    thread_id,
+                    parent_frame_id,
+                    int(turn_index),
+                    str(kind),
+                    ts,
+                    user_text,
+                    assistant_text,
+                    str(thinking_text or ""),
+                    1 if turn_record.get("paged_out") else 0,
+                    _json_dumps(wi),
+                    _json_dumps(exec_trace),
+                    _json_dumps(receipt),
+                ),
+            )
+            for sp in spans:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO timeline_spans(
+                        span_id, thread_id, frame_id, parent_span_id, track, kind,
+                        label, start_ms, end_ms, status, tokens,
+                        agent_id, lane_kind, signal_level, target_agent_id,
+                        caused_by_span_id, touched_files_json, attributes_json, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sp["span_id"],
+                        thread_id,
+                        frame_id,
+                        sp.get("parent_span_id"),
+                        sp["track"],
+                        sp["kind"],
+                        sp["label"],
+                        float(sp["start_ms"]),
+                        float(sp["end_ms"]),
+                        sp["status"],
+                        int(sp.get("tokens") or 0),
+                        str(sp.get("agent_id") or "main"),
+                        str(sp.get("lane_kind") or "agent"),
+                        str(sp.get("signal_level") or "info"),
+                        sp.get("target_agent_id"),
+                        sp.get("caused_by_span_id"),
+                        _json_dumps(list(sp.get("touched_files") or [])),
+                        _json_dumps(sp.get("attributes") or {}),
+                        ts,
+                    ),
+                )
+            self._conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (ts, thread_id))
+            self._conn.commit()
+
+        # Mirror cleanly into Pi-compatible append-only JSONL SessionTree
+        if self._session_tree is not None:
+            try:
+                kv_manifest = {
+                    "t0_handle": wi.get("checkpoint_id"),
+                    "mounted_bricks": [b.get("id") for b in (wi.get("bricks") or []) if b.get("id")],
+                    "ram_warm_bricks": [
+                        v.get("id") for v in (wi.get("vault_bricks") or []) if v.get("residency") == "RAM_WARM"
+                    ],
+                    "handles": {
+                        str(b.get("id")): str(b.get("helios_brick_id") or b.get("id"))
+                        for b in (wi.get("bricks") or [])
+                        if b.get("id")
+                    },
+                    "content_shas": {
+                        str(b.get("id")): str(b.get("content_hash") or b.get("blob_sha") or "")[:12]
+                        for b in (wi.get("bricks") or [])
+                        if b.get("id")
+                    },
+                    "w0_snapshot": wi.get("w0_after") or {},
+                    "w0_capsules": list(((wi.get("w0_after") or {}).get("sections") or {}).get("turn_capsules") or []),
+                }
+                self._session_tree.append_node(
+                    kind="turn",
+                    label=f"{thread_id}:T{turn_index + 1}",
+                    user_text=user_text,
+                    assistant_text=assistant_text,
+                    turn_summary=f"T{turn_index + 1} ({kind})",
+                    tool_events=list(tool_events or []),
+                    kv_manifest=kv_manifest,
+                )
+            except Exception:
+                pass
+
+        return {
+            "frame_id": frame_id,
+            "thread_id": thread_id,
+            "turn_index": turn_index,
+            "kind": kind,
+            "timestamp": ts,
+            "git_tree_oid": wi.get("git_tree_oid"),
+            "n_spans": len(spans),
+        }
+
+    def record_standalone_span(
+        self,
+        *,
+        thread_id: str,
+        track: str,
+        kind: str,
+        label: str,
+        duration_ms: float = 80.0,
+        status: str = "ok",
+        tokens: int = 0,
+        frame_id: Optional[str] = None,
+        parent_span_id: Optional[str] = None,
+        attributes: Optional[Mapping[str, Any]] = None,
+        start_ms: Optional[float] = None,
+        agent_id: Optional[str] = None,
+        lane_kind: Optional[str] = None,
+        signal_level: Optional[str] = None,
+        target_agent_id: Optional[str] = None,
+        caused_by_span_id: Optional[str] = None,
+        touched_files: Sequence[str] = (),
+        span_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Record a transient scout, subagent, hotswap curtain, agent phase, or user-steering span."""
+        now = round(time.time(), 3)
+        sid = str(span_id or f"sp_{uuid.uuid4().hex[:10]}")
+        eff_lane_kind = str(
+            lane_kind
+            or (
+                "transient"
+                if track in ("scouts", "subagents")
+                else ("global" if track == "user" or kind in ("hotswap", "rewind", "fork", "amend", "abort") else "agent")
+            )
+        )
+        eff_agent = str(
+            agent_id
+            or (
+                f"{track}_{sid[-4:]}"
+                if eff_lane_kind == "transient"
+                else ("global" if eff_lane_kind == "global" else "main")
+            )
+        )
+        eff_sig = str(
+            signal_level
+            or (
+                "error"
+                if status in ("error", "denied")
+                else ("warn" if status == "warn" else ("hit" if track == "scouts" and status == "ok" else "info"))
+            )
+        )
+        attr_dict = dict(attributes or {})
+        eff_files = sorted({
+            str(p)
+            for p in (
+                list(touched_files or [])
+                + list(attr_dict.get("scout_files") or [])
+                + list(attr_dict.get("files") or [])
+            )
+            if p
+        })
+        with self._lock:
+            if start_ms is None:
+                row = self._conn.execute(
+                    "SELECT COALESCE(MAX(end_ms), 0.0) AS max_end FROM timeline_spans WHERE thread_id = ?",
+                    (thread_id,),
+                ).fetchone()
+                base_ms = float(row["max_end"] or 0.0)
+                s_ms = round(base_ms + (60.0 if base_ms > 0 else 0.0), 2)
+            else:
+                s_ms = round(max(0.0, float(start_ms)), 2)
+            e_ms = round(s_ms + max(20.0, float(duration_ms)), 2)
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO timeline_spans(
+                    span_id, thread_id, frame_id, parent_span_id, track, kind,
+                    label, start_ms, end_ms, status, tokens,
+                    agent_id, lane_kind, signal_level, target_agent_id,
+                    caused_by_span_id, touched_files_json, attributes_json, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sid,
+                    thread_id,
+                    frame_id,
+                    parent_span_id,
+                    str(track),
+                    str(kind),
+                    str(label)[:140],
+                    s_ms,
+                    e_ms,
+                    str(status),
+                    int(tokens),
+                    eff_agent,
+                    eff_lane_kind,
+                    eff_sig,
+                    target_agent_id,
+                    caused_by_span_id,
+                    _json_dumps(eff_files),
+                    _json_dumps(attr_dict),
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return {
+            "span_id": sid,
+            "thread_id": thread_id,
+            "frame_id": frame_id,
+            "parent_span_id": parent_span_id,
+            "track": track,
+            "kind": kind,
+            "label": label,
+            "start_ms": s_ms,
+            "end_ms": e_ms,
+            "duration_ms": round(e_ms - s_ms, 2),
+            "status": status,
+            "tokens": int(tokens),
+            "agent_id": eff_agent,
+            "lane_kind": eff_lane_kind,
+            "signal_level": eff_sig,
+            "target_agent_id": target_agent_id,
+            "caused_by_span_id": caused_by_span_id,
+            "touched_files": eff_files,
+            "attributes": attr_dict,
+            "created_at": now,
+        }
+
+    def truncate_thread_frames(self, thread_id: str, keep_count: int) -> None:
+        """Trim turn frames after `keep_count` (used by Rewind; original data remains undoable in kernel undo stack)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT frame_id FROM turn_frames WHERE thread_id = ? AND turn_index >= ?",
+                (thread_id, int(keep_count)),
+            ).fetchall()
+            drop_ids = [str(r["frame_id"]) for r in rows]
+            if drop_ids:
+                q = ",".join("?" for _ in drop_ids)
+                self._conn.execute(f"DELETE FROM timeline_spans WHERE frame_id IN ({q})", drop_ids)
+                self._conn.execute(f"DELETE FROM turn_frames WHERE frame_id IN ({q})", drop_ids)
+            self._conn.commit()
+
+    def copy_frames_for_fork(self, source_thread_id: str, target_thread_id: str, max_turn_index_exclusive: int) -> None:
+        """Clone TurnFrames and spans up to `max_turn_index_exclusive` into a newly forked child thread."""
+        with self._lock:
+            frames = self._conn.execute(
+                "SELECT * FROM turn_frames WHERE thread_id = ? AND turn_index < ? ORDER BY turn_index ASC",
+                (source_thread_id, int(max_turn_index_exclusive)),
+            ).fetchall()
+            for r in frames:
+                new_fid = f"turn_{uuid.uuid4().hex[:8]}"
+                old_fid = str(r["frame_id"])
+                self._conn.execute(
+                    """
+                    INSERT INTO turn_frames(
+                        frame_id, thread_id, parent_frame_id, turn_index, kind,
+                        timestamp, user_text, assistant_text, thinking_text,
+                        paged_out, world_inputs_json, exec_trace_json, receipt_json
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_fid,
+                        target_thread_id,
+                        old_fid,
+                        int(r["turn_index"]),
+                        r["kind"],
+                        float(r["timestamp"]),
+                        r["user_text"],
+                        r["assistant_text"],
+                        r["thinking_text"],
+                        int(r["paged_out"]),
+                        r["world_inputs_json"],
+                        r["exec_trace_json"],
+                        r["receipt_json"],
+                    ),
+                )
+                spans = self._conn.execute(
+                    "SELECT * FROM timeline_spans WHERE frame_id = ? ORDER BY start_ms ASC",
+                    (old_fid,),
+                ).fetchall()
+                for sp in spans:
+                    self._conn.execute(
+                        """
+                        INSERT INTO timeline_spans(
+                            span_id, thread_id, frame_id, parent_span_id, track, kind,
+                            label, start_ms, end_ms, status, tokens,
+                            agent_id, lane_kind, signal_level, target_agent_id,
+                            caused_by_span_id, touched_files_json, attributes_json, created_at
+                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            f"sp_{new_fid}_{uuid.uuid4().hex[:6]}",
+                            target_thread_id,
+                            new_fid,
+                            sp["parent_span_id"],
+                            sp["track"],
+                            sp["kind"],
+                            sp["label"],
+                            float(sp["start_ms"]),
+                            float(sp["end_ms"]),
+                            sp["status"],
+                            int(sp["tokens"]),
+                            sp["agent_id"] if "agent_id" in sp.keys() else "main",
+                            sp["lane_kind"] if "lane_kind" in sp.keys() else "agent",
+                            sp["signal_level"] if "signal_level" in sp.keys() else "info",
+                            sp["target_agent_id"] if "target_agent_id" in sp.keys() else None,
+                            sp["caused_by_span_id"] if "caused_by_span_id" in sp.keys() else None,
+                            sp["touched_files_json"] if "touched_files_json" in sp.keys() else "[]",
+                            sp["attributes_json"],
+                            float(sp["created_at"]),
+                        ),
+                    )
+            self._conn.commit()
+
+    def load_all_threads(self) -> dict[str, dict[str, Any]]:
+        """Hydrate all persisted threads + lightweight turn summaries (full thinking stays on-demand in turn_frames)."""
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            t_rows = self._conn.execute("SELECT * FROM threads ORDER BY updated_at DESC, created_at DESC").fetchall()
+            for r in t_rows:
+                tid = str(r["id"])
+                f_rows = self._conn.execute(
+                    "SELECT * FROM turn_frames WHERE thread_id = ? ORDER BY turn_index ASC",
+                    (tid,),
+                ).fetchall()
+                turns: list[dict[str, Any]] = []
+                for fr in f_rows:
+                    wi = _json_loads(fr["world_inputs_json"], {})
+                    rc = _json_loads(fr["receipt_json"], {})
+                    turns.append({
+                        "id": str(fr["frame_id"]),
+                        "user": str(fr["user_text"] or ""),
+                        "assistant": str(fr["assistant_text"] or ""),
+                        "timestamp": float(fr["timestamp"]),
+                        "ts": float(fr["timestamp"]),
+                        "paged_out": bool(fr["paged_out"]),
+                        "has_thinking": bool(fr["thinking_text"]),
+                        "turn_index": int(fr["turn_index"]),
+                        "kind": str(fr["kind"] or "chat"),
+                        "frame_summary": {
+                            "n_bricks": len(wi.get("bricks") or []),
+                            "brick_tokens": sum(int(b.get("tokens") or 0) for b in (wi.get("bricks") or [])),
+                            "w0_rev": int((wi.get("w0_after") or {}).get("revision") or 0),
+                            "w0_changed": bool((wi.get("w0_diff") or {}).get("changed")),
+                            "git_tree_oid": wi.get("git_tree_oid"),
+                            "n_tools": len((_json_loads(fr["exec_trace_json"], {}).get("tool_events")) or rc.get("tool_calls") or []),
+                        },
+                        "receipt": rc,
+                    })
+                out[tid] = {
+                    "id": tid,
+                    "title": str(r["title"]),
+                    "project_id": r["project_id"],
+                    "lens_id": r["project_id"],
+                    "parent_id": r["parent_id"],
+                    "fork_turn_index": r["fork_turn_index"],
+                    "pinned": bool(r["pinned"]),
+                    "archived": bool(r["archived"]),
+                    "mounted_brick_ids": _json_loads(r["mounted_brick_ids_json"], []),
+                    "hot_brick_id": r["hot_brick_id"],
+                    "last_open_file": r["last_open_file"],
+                    "mode": r["context_mode"],
+                    "context_mode": r["context_mode"],
+                    "horizon_rank": r["horizon_rank"],
+                    "horizon_immutable": bool(r["horizon_immutable"]),
+                    "strip_summaries": bool(r["strip_summaries"]),
+                    "base_checkpoint_id": r["base_checkpoint_id"],
+                    "w0_snapshot": _json_loads(r["w0_snapshot_json"], {}),
+                    "harness_overrides": _json_loads(r["harness_overrides_json"], {}),
+                    "turns": turns,
+                    "created_at": float(r["created_at"]),
+                    "updated_at": float(r["updated_at"]),
+                }
+        return out
+
+    def get_turn_frame(self, frame_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM turn_frames WHERE frame_id = ?", (str(frame_id),)).fetchone()
+            if not row:
+                return None
+            return {
+                "frame_id": str(row["frame_id"]),
+                "thread_id": str(row["thread_id"]),
+                "parent_frame_id": row["parent_frame_id"],
+                "turn_index": int(row["turn_index"]),
+                "kind": str(row["kind"]),
+                "timestamp": float(row["timestamp"]),
+                "user_text": str(row["user_text"] or ""),
+                "assistant_text": str(row["assistant_text"] or ""),
+                "thinking_text": str(row["thinking_text"] or ""),
+                "paged_out": bool(row["paged_out"]),
+                "world_inputs": _json_loads(row["world_inputs_json"], {}),
+                "exec_trace": _json_loads(row["exec_trace_json"], {}),
+                "receipt": _json_loads(row["receipt_json"], {}),
+            }
+
+    def get_thread_frames(self, thread_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM turn_frames WHERE thread_id = ? ORDER BY turn_index ASC",
+                (str(thread_id),),
+            ).fetchall()
+            out = []
+            for row in rows:
+                wi = _json_loads(row["world_inputs_json"], {})
+                rc = _json_loads(row["receipt_json"], {})
+                et = _json_loads(row["exec_trace_json"], {})
+                out.append({
+                    "frame_id": str(row["frame_id"]),
+                    "thread_id": str(row["thread_id"]),
+                    "turn_index": int(row["turn_index"]),
+                    "kind": str(row["kind"]),
+                    "timestamp": float(row["timestamp"]),
+                    "user_preview": str(row["user_text"] or "")[:160],
+                    "assistant_preview": str(row["assistant_text"] or "")[:160],
+                    "has_thinking": bool(row["thinking_text"]),
+                    "think_chars": len(row["thinking_text"] or ""),
+                    "n_bricks": len(wi.get("bricks") or []),
+                    "brick_tokens": sum(int(b.get("tokens") or 0) for b in (wi.get("bricks") or [])),
+                    "w0_rev": int((wi.get("w0_after") or {}).get("revision") or 0),
+                    "git_tree_oid": wi.get("git_tree_oid"),
+                    "n_tools": len(et.get("tool_events") or rc.get("tool_calls") or []),
+                    "telemetry": et.get("telemetry") or {},
+                })
+            return out
+
+    def get_timeline(self, thread_id: str) -> dict[str, Any]:
+        """Return full DAW/OTel multi-agent + transient-pool + waterfall timeline payload."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM timeline_spans WHERE thread_id = ? ORDER BY start_ms ASC",
+                (str(thread_id),),
+            ).fetchall()
+            spans: list[dict[str, Any]] = []
+            for r in rows:
+                rkeys = set(r.keys())
+                attrs = _json_loads(r["attributes_json"], {})
+                t_files = _json_loads(r["touched_files_json"], []) if "touched_files_json" in rkeys else []
+                spans.append({
+                    "span_id": str(r["span_id"]),
+                    "thread_id": str(r["thread_id"]),
+                    "frame_id": r["frame_id"],
+                    "parent_span_id": r["parent_span_id"],
+                    "track": str(r["track"]),
+                    "kind": str(r["kind"]),
+                    "label": str(r["label"]),
+                    "start_ms": float(r["start_ms"]),
+                    "end_ms": float(r["end_ms"]),
+                    "duration_ms": round(max(0.0, float(r["end_ms"]) - float(r["start_ms"])), 2),
+                    "status": str(r["status"]),
+                    "tokens": int(r["tokens"]),
+                    "agent_id": str(r["agent_id"]) if "agent_id" in rkeys and r["agent_id"] else "main",
+                    "lane_kind": str(r["lane_kind"]) if "lane_kind" in rkeys and r["lane_kind"] else (
+                        "transient" if str(r["track"]) in ("scouts", "subagents") else ("global" if str(r["track"]) == "user" else "agent")
+                    ),
+                    "signal_level": str(r["signal_level"]) if "signal_level" in rkeys and r["signal_level"] else "info",
+                    "target_agent_id": r["target_agent_id"] if "target_agent_id" in rkeys else None,
+                    "caused_by_span_id": r["caused_by_span_id"] if "caused_by_span_id" in rkeys else None,
+                    "touched_files": list(t_files or []),
+                    "attributes": attrs,
+                    "created_at": float(r["created_at"]),
+                })
+
+        total_ms = max((s["end_ms"] for s in spans), default=0.0)
+        frames = self.get_thread_frames(thread_id)
+
+        # Aggregate persistent agent summaries
+        agents_map: dict[str, dict[str, Any]] = {}
+        for s in spans:
+            if s["lane_kind"] != "agent":
+                continue
+            aid = s["agent_id"]
+            rec = agents_map.setdefault(aid, {
+                "agent_id": aid,
+                "span_count": 0,
+                "total_tokens": 0,
+                "first_ms": s["start_ms"],
+                "last_ms": s["end_ms"],
+                "peak_p_loop": 0.0,
+                "has_warn": False,
+                "has_error": False,
+                "touched_files": set(),
+            })
+            rec["span_count"] += 1
+            rec["total_tokens"] += int(s["tokens"] or 0)
+            rec["first_ms"] = min(rec["first_ms"], s["start_ms"])
+            rec["last_ms"] = max(rec["last_ms"], s["end_ms"])
+            pl = (s.get("attributes") or {}).get("p_loop")
+            if isinstance(pl, (int, float)):
+                rec["peak_p_loop"] = max(rec["peak_p_loop"], float(pl))
+            if s["status"] == "warn" or s["signal_level"] == "warn":
+                rec["has_warn"] = True
+            if s["status"] in ("error", "denied") or s["signal_level"] == "error":
+                rec["has_error"] = True
+            for fp in s.get("touched_files") or []:
+                rec["touched_files"].add(fp)
+        agents = [
+            {**v, "touched_files": sorted(v["touched_files"]), "peak_p_loop": round(v["peak_p_loop"], 3)}
+            for v in sorted(agents_map.values(), key=lambda x: (0 if x["agent_id"] == "main" else 1, x["first_ms"], x["agent_id"]))
+        ]
+
+        # Sweep-line peak concurrency for Transient Pool (scouts + short-lived micro-agents)
+        transients = [s for s in spans if s["lane_kind"] == "transient"]
+        events: list[tuple[float, int]] = []
+        for s in transients:
+            events.append((s["start_ms"], 1))
+            events.append((s["end_ms"], -1))
+        events.sort(key=lambda x: (x[0], x[1]))
+        cur_c = 0
+        peak_c = 0
+        for _, delta in events:
+            cur_c += delta
+            if cur_c > peak_c:
+                peak_c = cur_c
+        transient_stats = {
+            "total_count": len(transients),
+            "hit_count": sum(1 for s in transients if s["signal_level"] in ("hit", "warn", "error")),
+            "none_count": sum(1 for s in transients if s["signal_level"] == "none"),
+            "peak_concurrent": peak_c,
+        }
+
+        # Global cross-lane curtains (SIGKV broadcast hotswaps, rewinds, forks, amends)
+        curtains = [
+            {
+                "span_id": s["span_id"],
+                "kind": s["kind"],
+                "label": s["label"],
+                "start_ms": s["start_ms"],
+                "duration_ms": s["duration_ms"],
+                "status": s["status"],
+                "touched_files": s["touched_files"],
+                "attributes": s["attributes"],
+            }
+            for s in spans
+            if s["kind"] in ("hotswap", "rewind", "fork", "amend", "abort")
+        ]
+
+        # Explicit causal edges (e.g., Transient Scout ★ Hit -> Consuming Agent, or Parent -> Child)
+        by_id = {s["span_id"]: s for s in spans}
+        causal_edges: list[dict[str, Any]] = []
+        for s in spans:
+            if s["lane_kind"] == "transient" and s.get("target_agent_id") and s["signal_level"] in ("hit", "warn", "error"):
+                causal_edges.append({
+                    "from_span_id": s["span_id"],
+                    "to_span_id": s.get("caused_by_span_id"),
+                    "from_agent_id": s["agent_id"],
+                    "to_agent_id": s["target_agent_id"],
+                    "kind": "scout_signal",
+                    "at_ms": s["end_ms"],
+                    "label": s["label"],
+                })
+            elif s.get("caused_by_span_id") and s["caused_by_span_id"] in by_id:
+                src = by_id[s["caused_by_span_id"]]
+                if src["agent_id"] != s["agent_id"] and src["lane_kind"] != "global":
+                    causal_edges.append({
+                        "from_span_id": src["span_id"],
+                        "to_span_id": s["span_id"],
+                        "from_agent_id": src["agent_id"],
+                        "to_agent_id": s["agent_id"],
+                        "kind": "cross_agent",
+                        "at_ms": s["start_ms"],
+                        "label": s["label"],
+                    })
+
+        return {
+            "thread_id": thread_id,
+            "total_ms": round(total_ms, 2),
+            "tracks": ["user", "kv_bus", "think", "tools", "scouts", "subagents", "output"],
+            "spans": spans,
+            "frames": frames,
+            "agents": agents,
+            "transient_stats": transient_stats,
+            "curtains": curtains,
+            "causal_edges": causal_edges,
+            "has_synthetic_preview": any(bool((s.get("attributes") or {}).get("synthetic_preview")) for s in spans),
+        }
+
+    def seed_swarm_load_preview(
+        self,
+        thread_id: str,
+        *,
+        n_agents: int = 10,
+        n_transient: int = 40,
+    ) -> dict[str, Any]:
+        """Populate a realistic synthetic 10-agent × 40-transient-scout timeline load preview for UX stress-testing.
+
+        Clearly tagged `synthetic_preview: True` so it is never confused with real GPU receipts.
+        """
+        n_ag = max(2, min(int(n_agents), 20))
+        n_tr = max(4, min(int(n_transient), 120))
+        agent_names = [
+            "main", "agent_billing", "agent_audit", "agent_auth", "agent_ledger",
+            "agent_router", "agent_schema", "agent_tests", "agent_docs", "agent_sec",
+        ]
+        while len(agent_names) < n_ag:
+            agent_names.append(f"worker_{len(agent_names) + 1:02d}")
+        agent_names = agent_names[:n_ag]
+        files_pool = [
+            "core/auth_engine.py", "services/billing_gateway.py", "services/audit_exporter.py",
+            "services/ledger_store.py", "core/crypto_primitives.py", "services/webhook_router.py",
+            "core/session_cache.py", "tests/test_billing.py",
+        ]
+
+        # Clear prior synthetic preview spans on this thread cleanly
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM timeline_spans WHERE thread_id = ? AND span_id LIKE 'sp_sim_%'",
+                (thread_id,),
+            )
+            self._conn.commit()
+
+        # Global User Trigger + 2 Cross-Lane SIGKV Broadcast Hotswap Curtains
+        self.record_standalone_span(
+            span_id="sp_sim_user_0",
+            thread_id=thread_id,
+            track="user",
+            kind="user_prompt",
+            label="Swarm Dispatch: Auth v2 Migration (10 parallel agents)",
+            start_ms=0.0,
+            duration_ms=90.0,
+            agent_id="global",
+            lane_kind="global",
+            signal_level="info",
+            touched_files=["core/auth_engine.py"],
+            attributes={"synthetic_preview": True},
+        )
+        self.record_standalone_span(
+            span_id="sp_sim_hotswap_1",
+            thread_id=thread_id,
+            track="kv_bus",
+            kind="hotswap",
+            label="⚡ SIGKV Broadcast Swap Slot #04 (auth_engine.py v1→v2 · 33.9ms · 0 alloc)",
+            start_ms=7200.0,
+            duration_ms=34.0,
+            status="warn",
+            agent_id="global",
+            lane_kind="global",
+            signal_level="hit",
+            touched_files=["core/auth_engine.py"],
+            attributes={"synthetic_preview": True, "policy": "SILENT_SWAP / A3_NOTICE_SIG", "allocated_pages": 0, "injected_tokens": 0},
+        )
+        self.record_standalone_span(
+            span_id="sp_sim_hotswap_2",
+            thread_id=thread_id,
+            track="kv_bus",
+            kind="hotswap",
+            label="⚡ SIGKV Broadcast Swap Slot #07 (ledger_store.py · 18.4ms · 0 alloc)",
+            start_ms=14800.0,
+            duration_ms=22.0,
+            status="warn",
+            agent_id="global",
+            lane_kind="global",
+            signal_level="hit",
+            touched_files=["services/ledger_store.py"],
+            attributes={"synthetic_preview": True, "policy": "A3_NOTICE_SIG", "allocated_pages": 0},
+        )
+
+        # 10 Persistent Agents transitioning: KV -> Think -> Tool -> Think -> Tool -> Output
+        for idx, aid in enumerate(agent_names):
+            t = 120.0 + idx * 320.0
+            primary_file = files_pool[idx % len(files_pool)]
+            shared_auth = idx in (0, 1, 2, 3, 7, 9)
+            ag_files = sorted({primary_file, *(["core/auth_engine.py"] if shared_auth else [])})
+            # Phase 1: KV Mount (shared 1x VRAM!)
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_kv",
+                thread_id=thread_id,
+                track="kv_bus",
+                kind="kv_mount",
+                label=f"KV 1× view hit · {len(ag_files) + 3}b",
+                start_ms=t,
+                duration_ms=24.0 + (idx % 3) * 8.0,
+                tokens=42000,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "compose_ms": 1.4, "shared_vram": True},
+            )
+            t += 160.0
+            # Phase 2: Think R1
+            p_loop_r1 = 0.58 if idx == 4 else (0.12 + (idx % 4) * 0.05)
+            d_r1 = 2600.0 + (idx % 4) * 750.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_th1",
+                thread_id=thread_id,
+                track="think",
+                kind="thinking",
+                label=f"<think> R1 · {900 + idx * 110}t" + (f" · p_loop {p_loop_r1:.2f}" if p_loop_r1 > 0.45 else ""),
+                start_ms=t,
+                duration_ms=d_r1,
+                status="warn" if p_loop_r1 >= 0.45 else "ok",
+                tokens=900 + idx * 110,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="warn" if p_loop_r1 >= 0.45 else "info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "round": 1, "p_loop": p_loop_r1, "h_top20": 0.36},
+            )
+            t += d_r1 + 40.0
+            # Phase 3: Tool 1 (`read_file` / `grep_code`)
+            d_t1 = 520.0 + (idx % 3) * 180.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_tool1",
+                thread_id=thread_id,
+                track="tools",
+                kind="tool_call",
+                label=f"read_file · {Path(primary_file).name}",
+                start_ms=t,
+                duration_ms=d_t1,
+                tokens=420,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=[primary_file],
+                attributes={"synthetic_preview": True, "tool": "read_file", "round": 1, "path": primary_file},
+            )
+            t += d_t1 + 60.0
+            # Phase 4: Think R2 (crossing SIGKV Swap!)
+            d_r2 = 4200.0 + (idx % 5) * 900.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_th2",
+                thread_id=thread_id,
+                track="think",
+                kind="thinking",
+                label=f"<think> R2 · {1400 + idx * 130}t" + (" · pivoted v2!" if shared_auth else ""),
+                start_ms=t,
+                duration_ms=d_r2,
+                status="ok",
+                tokens=1400 + idx * 130,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="hit" if shared_auth else "info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "round": 2, "p_loop": 0.14, "pivoted_v2": shared_auth},
+            )
+            t += d_r2 + 50.0
+            # Phase 5: Tool 2 (`edit_file` or `run_command`)
+            d_t2 = 1350.0 + (idx % 4) * 380.0
+            t2_name = "run_command" if idx % 2 == 1 else "edit_file"
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_tool2",
+                thread_id=thread_id,
+                track="tools",
+                kind="tool_call",
+                label=f"{t2_name} · {Path(primary_file).name}",
+                start_ms=t,
+                duration_ms=d_t2,
+                status="error" if idx == 6 else "ok",
+                tokens=310,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="error" if idx == 6 else "info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "tool": t2_name, "round": 2, "classification": "signature_changed" if idx == 3 else "body_only"},
+            )
+            t += d_t2 + 60.0
+            # Phase 6: Think R3 + Output
+            d_r3 = 1900.0 + (idx % 3) * 500.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_th3",
+                thread_id=thread_id,
+                track="think",
+                kind="thinking",
+                label=f"<think> verify · {620 + idx * 40}t",
+                start_ms=t,
+                duration_ms=d_r3,
+                tokens=620 + idx * 40,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "round": 3, "p_loop": 0.09},
+            )
+            t += d_r3 + 40.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_out",
+                thread_id=thread_id,
+                track="output",
+                kind="assistant_response",
+                label=f"Reply · {260 + idx * 25}t · W0 r{idx + 1}",
+                start_ms=t,
+                duration_ms=980.0 + (idx % 3) * 240.0,
+                tokens=260 + idx * 25,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "w0_changed": True},
+            )
+
+        # 40 Transient Scouts popping in & out (~4 concurrent every 2s over 20s!)
+        for j in range(n_tr):
+            wave = j // 4
+            slot_in_wave = j % 4
+            s_start = 450.0 + wave * 1850.0 + slot_in_wave * 240.0
+            s_dur = 950.0 + ((j * 211) % 750)
+            target_ag = agent_names[(j * 3) % len(agent_names)]
+            scout_file = files_pool[(j + 2) % len(files_pool)]
+            is_hit = (j % 6 == 1)  # ~17% high-signal hits, ~83% quiet NONEs!
+            is_sub = (j % 9 == 0)
+            self.record_standalone_span(
+                span_id=f"sp_sim_tr_{j:02d}",
+                thread_id=thread_id,
+                track="subagents" if is_sub else "scouts",
+                kind="subagent" if is_sub else "blindspot_scout",
+                label=(
+                    f"★ Hit ({Path(scout_file).name}) → {target_ag}"
+                    if is_hit
+                    else (f"🤖 Micro-check {Path(scout_file).name}" if is_sub else f"Scout {Path(scout_file).name} (NONE)")
+                ),
+                start_ms=s_start,
+                duration_ms=s_dur,
+                status="ok",
+                tokens=180 + (j % 5) * 90,
+                agent_id=f"{'sub' if is_sub else 'scout'}_{j:02d}",
+                lane_kind="transient",
+                signal_level="hit" if is_hit else "none",
+                target_agent_id=target_ag,
+                touched_files=[scout_file],
+                attributes={
+                    "synthetic_preview": True,
+                    "mode": "synthetic_kv_remix_scout",
+                    "task": f"Check unmounted {scout_file} for contracts affecting {target_ag}",
+                    "scout_files": [scout_file],
+                    "visible_files": [files_pool[0]],
+                    "finding": (
+                        f"FOUND CONTRACT in {scout_file}: tenant_scope required by {target_ag} (recommended W0 pin!)."
+                        if is_hit
+                        else "NONE — no hidden contracts relevant to active task."
+                    ),
+                    "suggested_w0_fact": f"[Scout {Path(scout_file).name}] tenant_scope invariant verified for {target_ag}",
+                },
+            )
+
+        return self.get_timeline(thread_id)
+
+    def inspect_turn_frame_with_drift(
+        self,
+        frame_id: str,
+        *,
+        current_active_bricks: Sequence[Mapping[str, Any]],
+        current_w0_snapshot: Mapping[str, Any],
+        safe_read_file: Optional[Callable[[str], Optional[str]]] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Return full historical TurnFrame plus live-state drift diff for Time-Travel Inspector."""
+        frame = self.get_turn_frame(frame_id)
+        if not frame:
+            return None
+        wi = frame.get("world_inputs") or {}
+        tree_oid = wi.get("git_tree_oid")
+        live_by_id = {str(b.get("id")): b for b in current_active_bricks if b.get("id")}
+        live_by_file = {str(b.get("file")): b for b in current_active_bricks if b.get("file")}
+
+        brick_drifts: list[dict[str, Any]] = []
+        for fb in wi.get("bricks") or []:
+            if not isinstance(fb, Mapping):
+                continue
+            bid = str(fb.get("id") or "")
+            rel = fb.get("file")
+            old_hash = str(fb.get("content_hash") or "")
+            old_blob = str(fb.get("blob_sha") or "")
+            live_b = live_by_id.get(bid) or (live_by_file.get(str(rel)) if rel else None)
+
+            statuses: list[str] = []
+            diff_preview = ""
+            if live_b is None:
+                statuses.append("evicted_from_bus")
+            else:
+                if str(live_b.get("tier") or "") != str(fb.get("tier") or ""):
+                    statuses.append("tier_changed")
+                if bool(live_b.get("sliced")) != bool(fb.get("sliced")):
+                    statuses.append("slice_changed")
+
+            # Compare historical content vs live disk content if file-backed
+            cur_disk_text: Optional[str] = None
+            if rel and safe_read_file is not None:
+                try:
+                    cur_disk_text = safe_read_file(str(rel))
+                except Exception:
+                    cur_disk_text = None
+            if cur_disk_text is not None:
+                cur_sha = _sha256_short(cur_disk_text, 16)
+                old_full = str(fb.get("full_content_hash") or old_hash)
+                if old_full and cur_sha != old_full[: len(cur_sha)]:
+                    statuses.append("modified_on_disk")
+                    hist_text = self.get_blob(old_blob) if old_blob else None
+                    if hist_text is None and tree_oid:
+                        hist_text = read_file_at_tree_oid(self.workspace_root, str(tree_oid), str(rel))
+                    if hist_text is not None:
+                        ud = list(
+                            difflib.unified_diff(
+                                hist_text.splitlines(),
+                                cur_disk_text.splitlines(),
+                                fromfile=f"T{frame['turn_index'] + 1}:{rel}",
+                                tofile=f"live:{rel}",
+                                lineterm="",
+                                n=2,
+                            )
+                        )
+                        diff_preview = "\n".join(ud[:80])
+            if not statuses:
+                statuses.append("unchanged")
+            brick_drifts.append({
+                "id": bid,
+                "title": fb.get("title") or rel or bid,
+                "file": rel,
+                "tier_then": fb.get("tier"),
+                "tier_now": live_b.get("tier") if live_b else None,
+                "tokens_then": int(fb.get("tokens") or 0),
+                "sliced_then": bool(fb.get("sliced")),
+                "slice_meta_then": fb.get("slice_meta"),
+                "residency_then": fb.get("residency"),
+                "statuses": statuses,
+                "diff_preview": diff_preview,
+            })
+
+        w0_before = wi.get("w0_before") or {}
+        w0_after = wi.get("w0_after") or {}
+        return {
+            **frame,
+            "drift": {
+                "bricks": brick_drifts,
+                "any_brick_drifted": any(d["statuses"] != ["unchanged"] for d in brick_drifts),
+                "w0_turn_diff": diff_w0_snapshots(w0_before, w0_after),
+                "w0_live_diff": diff_w0_snapshots(w0_after, current_w0_snapshot),
+            },
+        }
