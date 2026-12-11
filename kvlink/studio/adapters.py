@@ -883,6 +883,8 @@ class HeliosAdapter:
     """Live Flare/Helios GPU 0 KVLink Adapter (`http://127.0.0.1:8010`)."""
 
     name: str = "helios"
+    supports_kv_bricks: bool = True
+    supports_brick_ids: bool = True
 
     def __init__(
         self,

@@ -2255,7 +2255,10 @@ function renderChatMarkdown(text) {
 
 let cachedWelcomeCardEl = null;
 
+let activeChatTurnStreaming = false;
+
 function renderChatHistory(st) {
+  if (activeChatTurnStreaming) return;
   const thr = (st.threads || []).find((t) => t.id === st.activeThreadId);
   const turns = thr?.turns || [];
   const host = $("#chat-messages");
@@ -2403,6 +2406,7 @@ async function sendChatMessage(explicitMsg = null) {
   let contentAcc = "";
   let lastThinkTokens = 0;
 
+  activeChatTurnStreaming = true;
   try {
     if (codingAgentCtrl && codingAgentCtrl.isCodingAgentEnabled() && !msg.startsWith("/")) {
       await codingAgentCtrl.runTurn(msg, {
@@ -2509,6 +2513,8 @@ async function sendChatMessage(explicitMsg = null) {
   } catch (err) {
     contentEl.textContent = `Error: ${err.message}`;
     window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: false, error: err?.message || String(err) } }));
+  } finally {
+    activeChatTurnStreaming = false;
   }
 }
 

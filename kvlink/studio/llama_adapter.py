@@ -46,6 +46,8 @@ class LlamaCppAdapter:
     """Native KVLink `llama.cpp` server adapter implementing `KVBackendAdapter`."""
 
     name = "llama_cpp"
+    supports_kv_bricks: bool = True
+    supports_brick_ids: bool = False
 
     def __init__(
         self,
