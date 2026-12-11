@@ -15,6 +15,7 @@ import { mountArenaPanel } from "./arena_panel.js";
 import { mountCodingABPanel } from "./coding_ab_panel.js";
 import { renderSharedVramChipsHtml } from "/viz_slot_ribbon.js";
 import { mountSigkvConsole } from "/viz_sigkv_console.js";
+import { mountTimelineDawPanel } from "/viz_timeline_daw.js";
 import { renderVirtualAddressRuler, renderConservationSparkline } from "/viz_addr_ruler.js";
 import { createSwarmGanttController } from "/viz_swarm_gantt.js";
 
@@ -531,6 +532,11 @@ export async function mount(sdk, container, ctx) {
       <div class="ide-panel ${activeTab === "coding_ab" ? "active" : ""}" data-ide-panel="coding_ab">
         <div id="ide-coding-ab-host" class="arena-host"></div>
       </div>
+
+      <!-- Tab 8: DAW / OTel Multi-Track Timeline, Time-Travel Inspector & Harness Replay Lab -->
+      <div class="ide-panel ${activeTab === "timeline" ? "active" : ""}" data-ide-panel="timeline">
+        <div id="ide-timeline-daw-host" class="arena-host"></div>
+      </div>
     </div>
   `;
 
@@ -546,6 +552,7 @@ export async function mount(sdk, container, ctx) {
   const codingAbCtrl = mountCodingABPanel(sdk, container.querySelector("#ide-coding-ab-host"), {
     onActivateTab: () => sdk.ui.openTab("coding_ab"),
   });
+  const timelineDawCtrl = mountTimelineDawPanel(container.querySelector("#ide-timeline-daw-host"), sdk);
   const swarmGanttCtrl = createSwarmGanttController(container.querySelector("#swarm-gantt-strip"));
 
   const sigkvCtrl = mountSigkvConsole(sdk, container.querySelector("#kv-sigkv-console-host"), {
@@ -563,6 +570,9 @@ export async function mount(sdk, container, ctx) {
     container.querySelectorAll(".ide-panel").forEach((p) => {
       p.classList.toggle("active", p.dataset.idePanel === tabId);
     });
+    if (tabId === "timeline") {
+      timelineDawCtrl?.refresh();
+    }
     if (tabId === "preview") refreshPreview();
     if (tabId === "diff_tools") renderDiffAndT3(sdk.getState());
     if (tabId === "kv_inspector") {
@@ -2742,6 +2752,7 @@ export async function mount(sdk, container, ctx) {
     renderGutter();
     if (activeTab === "diff_tools") renderDiffAndT3(st);
     if (activeTab === "kv_inspector") renderKVInspector(st);
+    if (activeTab === "timeline") timelineDawCtrl?.refresh();
     if (activeTab === "swarm") {
       renderSwarmPanel(st);
       if (!swarmRunning) refreshSwarmPlan({ silent: true });
@@ -2761,6 +2772,7 @@ export async function mount(sdk, container, ctx) {
       document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
       arenaCtrl?.unmount();
       codingAbCtrl?.unmount();
+      timelineDawCtrl?.destroy();
       sigkvCtrl?.unmount();
       swarmGanttCtrl?.destroy();
       closeCtxMenu();

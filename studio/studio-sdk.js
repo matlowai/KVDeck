@@ -633,6 +633,7 @@ export function createStudioSDK() {
           maxTokens = 65536,
           autoApproveWrites = false,
           autoApproveCommands = false,
+          interactiveApprovals = false,
         } = {}
       ) => {
         const hdrs = { "Content-Type": "application/json" };
@@ -648,6 +649,7 @@ export function createStudioSDK() {
             max_tokens: Math.max(65536, Number(maxTokens || 65536)),
             auto_approve_writes: Boolean(autoApproveWrites),
             auto_approve_commands: Boolean(autoApproveCommands),
+            interactive_approvals: Boolean(interactiveApprovals),
           }),
         });
         if (!resp.ok || !resp.body) {
@@ -883,23 +885,105 @@ export function createStudioSDK() {
         }),
     },
 
+    timeline: {
+      get: (threadId = null) =>
+        apiFetch(`/api/studio/timeline${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`),
+      inspectFrame: (frameId) =>
+        apiFetch(`/api/studio/turn_frame?frame_id=${encodeURIComponent(frameId)}`),
+    },
+
+    scouts: {
+      runBlindspot: ({ task = "", scoutPaths = [], query = "", threadId = null } = {}) =>
+        apiFetch("/api/studio/scout/run", {
+          method: "POST",
+          body: { task, scout_paths: scoutPaths, query, thread_id: threadId },
+        }),
+      runSubagent: ({ role = "Codebase Scout", task = "", paths = [], readOnly = true, threadId = null } = {}) =>
+        apiFetch("/api/studio/subagent/run", {
+          method: "POST",
+          body: { role, task, paths, read_only: Boolean(readOnly), thread_id: threadId },
+        }),
+    },
+
+    agentControl: {
+      abort: (threadId = null) =>
+        apiFetch("/api/studio/agent/abort", { method: "POST", body: { thread_id: threadId } }),
+      followUp: (message, threadId = null) =>
+        apiFetch("/api/studio/agent/followup", { method: "POST", body: { message, thread_id: threadId } }),
+    },
+
+    tools: {
+      getRegistry: () => apiFetch("/api/studio/tools/registry"),
+      search: (query, limit = 12) =>
+        apiFetch("/api/studio/tools/search", { method: "POST", body: { query, limit } }),
+      describe: (names, mountT3 = true) =>
+        apiFetch("/api/studio/tools/describe", { method: "POST", body: { names, mount_t3: Boolean(mountT3) } }),
+    },
+
+    skills: {
+      list: () => apiFetch("/api/studio/skills"),
+      load: (name, tier = "T3") =>
+        apiFetch("/api/studio/skills/load", { method: "POST", body: { name, tier } }),
+      reloadExtensions: () => apiFetch("/api/studio/extensions/reload", { method: "POST", body: {} }),
+    },
+
+    mcpClient: {
+      listServers: () => apiFetch("/api/studio/mcp/servers"),
+      addServer: (cfg) => apiFetch("/api/studio/mcp/servers", { method: "POST", body: cfg }),
+      connect: (serverId) =>
+        apiFetch("/api/studio/mcp/servers/connect", { method: "POST", body: { server_id: serverId } }),
+      disconnect: (serverId) =>
+        apiFetch("/api/studio/mcp/servers/disconnect", { method: "POST", body: { server_id: serverId } }),
+      remove: (serverId) =>
+        apiFetch("/api/studio/mcp/servers/remove", { method: "POST", body: { server_id: serverId } }),
+      setPolicy: (serverId, toolName, policy) =>
+        apiFetch("/api/studio/mcp/servers/policy", {
+          method: "POST",
+          body: { server_id: serverId, tool_name: toolName, policy },
+        }),
+    },
+
     chat: {
-      createThread: ({ title = null, horizonRank = null, stripSummaries = null, select = true } = {}) =>
+      createThread: ({ title = null, projectId = null, pinned = false, horizonRank = null, stripSummaries = null, select = true } = {}) =>
         apiFetch("/api/studio/threads", {
           method: "POST",
           body: {
             title,
+            project_id: projectId,
+            pinned: Boolean(pinned),
             horizon_rank: horizonRank,
             strip_summaries: stripSummaries,
             select: Boolean(select),
           },
         }),
-      fork: (threadId = null, title = null) =>
-        apiFetch("/api/studio/threads/fork", { method: "POST", body: { thread_id: threadId, title } }),
+      fork: (threadId = null, title = null, { turnIndex = null, harnessOverrides = null } = {}) =>
+        apiFetch("/api/studio/threads/fork", {
+          method: "POST",
+          body: {
+            thread_id: threadId,
+            title,
+            turn_index: turnIndex,
+            harness_overrides: harnessOverrides,
+          },
+        }),
       renameThread: (threadId, title) =>
         apiFetch("/api/studio/threads/rename", { method: "POST", body: { thread_id: threadId, title } }),
-      selectThread: (threadId) =>
-        apiFetch("/api/studio/threads/select", { method: "POST", body: { thread_id: threadId } }),
+      selectThread: (threadId, { restoreContext = true } = {}) =>
+        apiFetch("/api/studio/threads/select", {
+          method: "POST",
+          body: { thread_id: threadId, restore_context: Boolean(restoreContext) },
+        }),
+      pinThread: (threadId, pinned = true) =>
+        apiFetch("/api/studio/threads/pin", { method: "POST", body: { thread_id: threadId, pinned: Boolean(pinned) } }),
+      moveThread: (threadId, projectId = null) =>
+        apiFetch("/api/studio/threads/move", { method: "POST", body: { thread_id: threadId, project_id: projectId } }),
+      deleteThread: (threadId) =>
+        apiFetch("/api/studio/threads/delete", { method: "POST", body: { thread_id: threadId } }),
+      rewindThread: (threadId, turnIndex, { restoreContext = true } = {}) =>
+        apiFetch("/api/studio/threads/rewind", {
+          method: "POST",
+          body: { thread_id: threadId, turn_index: Number(turnIndex || 0), restore_context: Boolean(restoreContext) },
+        }),
       pageOut: (turnId, saveEpisode = false, threadId = null) =>
         apiFetch("/api/studio/threads/page_out", {
           method: "POST",

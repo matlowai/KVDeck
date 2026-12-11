@@ -1,0 +1,402 @@
+"""Regression tests for KVLink Studio Waves 0+A+B+C:
+- Wave 0: Scrubbed SIGKV verbatim JSON receipts & GitHub Pages links
+- Bug #1-#4 regressions (get_webmcp_tier, AST slice content_override, RAM_WARM offload, empty-thread clear)
+- Persistent TurnFrame SQLite DB across restarts, Projects/Pinned, Auto-Context-Switch, Rewind+Undo, Fork-at-Turn & Harness Overrides
+- Live Drift Diff (`modified_on_disk` unified diff) & DAW/OTel multi-track timeline
+- Unified Tool Registry, KV-Native Progressive Discovery (T0 directory + T3 hydration), SKILL.md/AGENTS.md, Pi Extensions & Real Stdio MCP Client
+- Transient KV-Remix Blind-Spot Scout & Subagent spans on DAW timeline
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Optional, Sequence
+
+from kvlink.studio.adapters import KVBackendAdapter
+from kvlink.studio.agent_policy import KVOSPolicy
+from kvlink.studio.coding_tools import CodingToolbox
+from kvlink.studio.kernel import StudioKernel
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class _FakeKVAdapter(KVBackendAdapter):
+    """Minimal mock KV adapter supporting bricks + RAM offload + deterministic thinking/content stream."""
+
+    name = "fake_helios"
+    supports_kv_bricks = True
+
+    def __init__(self, *, supports_kv: bool = True) -> None:
+        self.supports_kv_bricks = supports_kv
+        self.offloaded_calls: list[tuple[list[str], str]] = []
+        self.model_id = "fake-think-model"
+
+    def health(self) -> dict[str, Any]:
+        return {"live": True, "adapter": self.name, "model_id": self.model_id}
+
+    def capabilities(self) -> dict[str, Any]:
+        return {"supports_live_dpo_scale": True, "supports_kv_bricks": self.supports_kv_bricks}
+
+    def extract_brick(self, brick_id: str, content: str = "", text: str = "", **kwargs: Any) -> dict[str, Any]:
+        toks = max(64, len(str(content or text or "")) // 4)
+        return {
+            "ok": True,
+            "helios_brick_id": f"h_{brick_id}",
+            "brick_id": f"h_{brick_id}",
+            "tokens": toks,
+            "pages": max(1, (toks + 63) // 64),
+            "extract_ms": 1.2,
+        }
+
+    def mount_bus(self, brick_ids: Sequence[str], **kwargs: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "checkpoint_id": "cp_fake_1",
+            "compose_ms": 1.4,
+            "total_tokens": max(64, len(list(brick_ids)) * 64),
+            "total_pages": max(1, len(list(brick_ids))),
+        }
+
+    def sync_bricks(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        bricks = kwargs.get("bricks") or (args[0] if args else [])
+        meta = [{"id": b["id"], "tokens": int(b.get("tokens") or 64), "pages": 1} for b in bricks]
+        return {
+            "ok": True,
+            "checkpoint_id": "cp_fake_1",
+            "compose_ms": 1.4,
+            "extract_total_ms": 2.1,
+            "total_tokens": sum(m["tokens"] for m in meta),
+            "total_pages": len(meta),
+            "brick_meta": meta,
+            "vram_map": {},
+        }
+
+    def offload_bricks(self, brick_ids: Sequence[str], target: str = "ram", **kwargs: Any) -> dict[str, Any]:
+        self.offloaded_calls.append((list(brick_ids), target))
+        return {"ok": True, "bytes_written": 65536, "io_mode": "pcie-pinned"}
+
+    def evict_brick(self, brick_id: str) -> dict[str, Any]:
+        return {"ok": True, "evicted": brick_id}
+
+    def vram_map(self) -> dict[str, Any]:
+        return {}
+
+    def stream_completion(self, *, messages: Sequence[Mapping[str, Any]], max_tokens: int = 65536, **kwargs: Any) -> Iterator[dict[str, Any]]:
+        assert int(max_tokens) >= 65536, f"Standing order violation: max_tokens={max_tokens}"
+        yield {"type": "ttft", "ttft_ms": 12.5}
+        yield {"type": "think", "delta": "Checking mounted bricks carefully... ", "tokens": 6}
+        yield {"type": "think", "delta": "Found exact contract.", "tokens": 10}
+        yield {"type": "content", "delta": "Verified response from mounted context."}
+        yield {
+            "type": "done",
+            "prompt_tokens": 512,
+            "completion_tokens": 16,
+            "think_tokens": 10,
+            "ttft_ms": 12.5,
+            "decode_tps": 120.0,
+            "wall_s": 0.25,
+            "p_loop": 0.08,
+            "h_top20": 0.42,
+            "cutoff": False,
+        }
+
+
+class TestWave0SigkvReceipts(unittest.TestCase):
+    def test_three_sigkv_receipts_scrubbed_and_linked_in_pages(self) -> None:
+        names = [
+            "exp_helios_live_hotswap_inkling2_v3_clean_receipt.json",
+            "exp_helios_live_hotswap_qwen4_v6_clean_receipt.json",
+            "exp_helios_cancel_vs_hotswap_inkling2_v3_clean_receipt.json",
+        ]
+        pages_html = (REPO_ROOT / "docs" / "index.html").read_text(encoding="utf-8")
+        sigkv_start = pages_html.index('id="panel-hero-sigkv"')
+        sigkv_end = pages_html.index('id="panel-hero-agentic"', sigkv_start)
+        sigkv_section = pages_html[sigkv_start:sigkv_end]
+
+        for name in names:
+            p = REPO_ROOT / "experiments" / "results" / name
+            self.assertTrue(p.is_file(), f"Missing SIGKV receipt in experiments/results: {name}")
+            raw = p.read_text(encoding="utf-8")
+            self.assertIsNone(re.search(r"(?:/mnt/|/home/|/Users/|/root/)", raw), f"Host path leak in {name}")
+            data = json.loads(raw)
+            self.assertIsInstance(data, dict)
+            self.assertIn(name, sigkv_section, f"{name} not linked inside #panel-hero-sigkv")
+
+        ink = json.loads((REPO_ROOT / "experiments" / "results" / names[0]).read_text(encoding="utf-8"))
+        arm1 = next(a for a in ink["arms"] if a["arm"] == "silent_hotswap_no_tag")
+        prev = arm1["agent_billing"]["reasoning_preview"]
+        self.assertIn("wait, let me check.", prev)
+        self.assertIn("Actually let me re-read:", prev)
+
+
+class TestFourLiveStudioBugFixes(unittest.TestCase):
+    def test_bug1_run_command_uses_get_webmcp_tier_no_attribute_error(self) -> None:
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            kernel = StudioKernel(Path(ws), state_dir=Path(st), adapter=_FakeKVAdapter(), auto_persist=True)
+            tb = CodingToolbox(kernel, mode="kv_os", auto_approve_commands=False, interactive_approvals=False)
+            res = tb.run_command(command="echo hello")
+            self.assertFalse(res["ok"])
+            self.assertTrue(res.get("approval_required"), f"Expected clean approval_required, got: {res}")
+            self.assertNotIn("AttributeError", str(res.get("error", "")))
+
+    def test_bug2_ast_surgical_slice_mounts_content_override(self) -> None:
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            ws_p = Path(ws)
+            big_py = "\n\n".join(
+                f"def func_{i}(x: int) -> int:\n    '''Helper {i} documentation padding text.'''\n    return x + {i}\n"
+                for i in range(180)
+            )
+            (ws_p / "big_mod.py").write_text(big_py, encoding="utf-8")
+            kernel = StudioKernel(ws_p, state_dir=Path(st), adapter=_FakeKVAdapter(), auto_persist=True)
+            pol = KVOSPolicy(kernel, [], slice_threshold_tokens=200)
+            pol.start_request("Fix func_42 return calculation")
+            pol.record_tool_outcome(
+                {"name": "read_file", "arguments": {"path": "big_mod.py"}},
+                {"ok": True, "path": "big_mod.py", "content": big_py, "est_tokens": len(big_py) // 4, "outline": "big_mod"},
+            )
+            b = next((x for x in kernel.active_bricks if x.get("file") == "big_mod.py"), None)
+            self.assertIsNotNone(b)
+            self.assertTrue(b.get("sliced"), "Expected AST surgical slice content_override to be mounted")
+            self.assertLess(len(b["content"]), len(big_py))
+
+    def test_bug3_kv_offload_and_relieve_use_ram_warm_when_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            ws_p = Path(ws)
+            (ws_p / "a.py").write_text("x = 1\n", encoding="utf-8")
+            (ws_p / "b.py").write_text("y = 2\n", encoding="utf-8")
+            ad = _FakeKVAdapter(supports_kv=True)
+            kernel = StudioKernel(ws_p, state_dir=Path(st), adapter=ad, auto_persist=True)
+            kernel.mount_file("a.py", tier="T1")
+            tb = CodingToolbox(kernel, mode="kv_os")
+            res = tb.kv_offload(path="a.py")
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["ram_warm"])
+            self.assertEqual(res["residency"], "RAM_WARM")
+            self.assertTrue(ad.offloaded_calls, "Expected adapter.offload_bricks to be invoked")
+
+            # Also verify KVOSPolicy.relieve()
+            kernel.mount_file("b.py", tier="T1")
+            pol = KVOSPolicy(kernel, [])
+            pol.mounted_files_lru = ["b.py"]
+            rel_res = pol.relieve()
+            self.assertEqual(rel_res["action"], "offload_ram_warm")
+            self.assertTrue(rel_res["ram_warm"])
+
+            # Honest fallback when supports_kv_bricks=False
+            ad_fb = _FakeKVAdapter(supports_kv=False)
+            kernel2 = StudioKernel(ws_p, state_dir=Path(st) / "s2", adapter=ad_fb, auto_persist=True)
+            kernel2.mount_file("a.py", tier="T1")
+            tb2 = CodingToolbox(kernel2, mode="kv_os")
+            res2 = tb2.kv_offload(path="a.py")
+            self.assertFalse(res2["ram_warm"])
+            self.assertEqual(res2["residency"], "TEXT_ONLY")
+
+    def test_bug4_shell_clears_stale_messages_on_empty_thread(self) -> None:
+        shell_js = (REPO_ROOT / "studio" / "shell.js").read_text(encoding="utf-8")
+        self.assertIn("cachedWelcomeCardEl", shell_js)
+        self.assertIn('host.querySelector(".msg-turn")', shell_js)
+
+
+class TestTimeMachineProjectsAndTimeline(unittest.TestCase):
+    def test_persistent_turnframe_restart_context_switch_drift_rewind_undo_and_fork(self) -> None:
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            ws_p = Path(ws)
+            st_p = Path(st)
+            (ws_p / "alpha.py").write_text("ALPHA_VER = 1\n", encoding="utf-8")
+            (ws_p / "beta.py").write_text("BETA_VER = 1\n", encoding="utf-8")
+
+            k1 = StudioKernel(ws_p, state_dir=st_p, adapter=_FakeKVAdapter(), auto_persist=True)
+            t1 = k1.create_thread(title="Auth Refactor", project_id="code_default", pinned=True)
+            k1.mount_file("alpha.py", tier="T1")
+            k1.working_memory.apply_ops([{"op": "add", "section": "verified_facts", "text": "Alpha uses v1"}])
+            # Execute a real chat turn so TurnFrame + full <think> + spans persist
+            evs = list(k1.stream_chat("Explain alpha.py", thread_id=t1["id"], enable_tools=False))
+            done_ev = next(p for name, p in evs if name == "done")
+            frame_id = done_ev["turn"]["id"]
+
+            # Create a second thread with beta.py
+            t2 = k1.create_thread(title="Beta Work", project_id="code_default", select=True)
+            k1.mount_file("beta.py", tier="T1")
+            k1._persist_thread_context(t2["id"])
+
+            # Mutate alpha.py on disk AFTER Turn 1 to test Live Drift Diff
+            (ws_p / "alpha.py").write_text("ALPHA_VER = 2\n", encoding="utf-8")
+
+            # Restart a brand-new StudioKernel against the SAME state_dir!
+            k2 = StudioKernel(ws_p, state_dir=st_p, adapter=_FakeKVAdapter(), auto_persist=True)
+            self.assertIn(t1["id"], k2.threads)
+            self.assertTrue(k2.threads[t1["id"]]["pinned"])
+            self.assertEqual(len(k2.threads[t1["id"]]["turns"]), 1)
+
+            # Switch back to t1 -> auto-mounts alpha.py and restores W0!
+            sel = k2.select_thread(t1["id"], restore_context=True)
+            self.assertTrue(sel["ok"])
+            mounted_files = [b.get("file") for b in k2.active_bricks if b.get("file")]
+            self.assertIn("alpha.py", mounted_files)
+            self.assertIn("Alpha uses v1", k2.working_memory.render_markdown())
+
+            # Inspect TurnFrame -> full <think> archived + live disk drift diff detected!
+            insp = k2.inspect_turn_frame(frame_id)
+            self.assertIsNotNone(insp)
+            self.assertIn("Checking mounted bricks carefully", insp["thinking_text"])
+            self.assertTrue(insp["drift"]["any_brick_drifted"])
+            alpha_drift = next(d for d in insp["drift"]["bricks"] if d["file"] == "alpha.py")
+            self.assertIn("modified_on_disk", alpha_drift["statuses"])
+            self.assertIn("ALPHA_VER = 1", alpha_drift["diff_preview"])
+            self.assertIn("ALPHA_VER = 2", alpha_drift["diff_preview"])
+
+            # DAW/OTel Timeline populated
+            tl = k2.get_thread_timeline(t1["id"])
+            self.assertGreaterEqual(len(tl["spans"]), 4)
+            tracks = {s["track"] for s in tl["spans"]}
+            self.assertTrue({"user", "kv_bus", "think", "output"}.issubset(tracks))
+
+            # Fork from Turn 1 with Harness Override
+            forked = k2.fork_thread(
+                t1["id"],
+                title="Harness Tweak",
+                turn_index=1,
+                harness_overrides={"w0_note": "Force strict AST checks"},
+            )
+            self.assertEqual(forked["parent_id"], t1["id"])
+            self.assertEqual(forked["fork_turn_index"], 1)
+            self.assertIn("Force strict AST checks", k2.working_memory.render_markdown())
+
+            # Rewind t1 back to Turn 0 + Undo restores Turn 1
+            k2.select_thread(t1["id"], restore_context=True)
+            rw = k2.rewind_thread(t1["id"], 0)
+            self.assertTrue(rw["ok"])
+            self.assertEqual(rw["restored_prompt"], "Explain alpha.py")
+            self.assertEqual(len(k2.threads[t1["id"]]["turns"]), 0)
+            undo = k2.undo_event()
+            self.assertTrue(undo["ok"])
+            self.assertEqual(len(k2.threads[t1["id"]]["turns"]), 1)
+
+
+class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
+    def test_progressive_discovery_skills_extensions_and_real_stdio_mcp_client(self) -> None:
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            ws_p = Path(ws)
+            st_p = Path(st)
+            (ws_p / "AGENTS.md").write_text("# Standing Rules\nAlways test cleanly.\n", encoding="utf-8")
+            sk_dir = ws_p / ".agents" / "skills" / "demo-skill"
+            sk_dir.mkdir(parents=True)
+            (sk_dir / "SKILL.md").write_text(
+                "---\nname: demo-skill\ndescription: Demo progressive skill\n---\n# Demo Skill Body\nDo step A then B.\n",
+                encoding="utf-8",
+            )
+            ext_dir = ws_p / ".kv_os" / "extensions"
+            ext_dir.mkdir(parents=True)
+            (ext_dir / "hello_ext.py").write_text(
+                "def register(api):\n"
+                "    api.register_tool('greet', 'Say hello', lambda name='world': f'hello {name}')\n",
+                encoding="utf-8",
+            )
+
+            kernel = StudioKernel(ws_p, state_dir=st_p, adapter=_FakeKVAdapter(), auto_persist=True)
+            try:
+                # 1. Progressive skills & rules + compact T0 directory
+                sk = kernel.tool_registry.list_skills_and_rules()
+                self.assertTrue(any(s["name"] == "demo-skill" for s in sk["skills"]))
+                self.assertTrue(any(r["name"] == "AGENTS.md" for r in sk["rules"]))
+                loaded = kernel.tool_registry.load_skill_brick("demo-skill", tier="T3")
+                self.assertTrue(loaded["ok"])
+                self.assertTrue(any(b.get("file") == ".agents/skills/demo-skill/SKILL.md" for b in kernel.active_bricks))
+
+                # 2. Pi extension tool works through CodingToolbox unified dispatch
+                tb = CodingToolbox(kernel, mode="kv_os")
+                ext_out = tb.execute("ext.greet", {"name": "Dylan"})
+                self.assertTrue(ext_out["ok"])
+                self.assertIn("hello Dylan", ext_out["raw_text"])
+
+                # 3. tools.search + tools.describe hydrates into ephemeral T3 brick
+                srch = tb.execute("tools.search", {"query": "scout"})
+                self.assertTrue(srch["ok"])
+                self.assertTrue(any(h["name"] == "kv.scout_blindspots" for h in srch["hits"]))
+                desc = tb.execute("tools.describe", {"names": ["kv.scout_blindspots", "mem.search"]})
+                self.assertTrue(desc["ok"])
+                self.assertIsNotNone(desc["t3_brick_id"])
+                self.assertTrue(any(b["id"] == desc["t3_brick_id"] and b["tier"] == "T3" for b in kernel.active_bricks))
+
+                # 4. Real live Stdio MCP Server round-trip via StudioMCPClientManager!
+                echo_srv = (
+                    "import json, sys\n"
+                    "for line in sys.stdin:\n"
+                    "    msg = json.loads(line)\n"
+                    "    m = msg.get('method')\n"
+                    "    rid = msg.get('id')\n"
+                    "    if m == 'initialize':\n"
+                    "        resp = {'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': '2025-03-26', 'serverInfo': {'name': 'tiny-echo', 'version': '0.1'}}}\n"
+                    "    elif m == 'tools/list':\n"
+                    "        resp = {'jsonrpc': '2.0', 'id': rid, 'result': {'tools': [{'name': 'list_tables', 'description': 'List SQL tables', 'inputSchema': {'type': 'object', 'properties': {}}}]}}\n"
+                    "    elif m == 'tools/call':\n"
+                    "        resp = {'jsonrpc': '2.0', 'id': rid, 'result': {'content': [{'type': 'text', 'text': 'tables: users, orders'}]}}\n"
+                    "    else:\n"
+                    "        continue\n"
+                    "    sys.stdout.write(json.dumps(resp) + '\\n'); sys.stdout.flush()\n"
+                )
+                srv = kernel.mcp_client.add_server(
+                    name="Tiny Echo",
+                    transport="stdio",
+                    command=[sys.executable, "-u", "-c", echo_srv],
+                    default_policy="auto",
+                )
+                srv = kernel.mcp_client.connect_server(srv["id"])
+                self.assertTrue(srv["connected"], f"MCP stdio failed: {srv.get('error')}")
+                self.assertEqual(srv["tool_count"], 1)
+
+                # Guardrail allowlisted `list_tables` executes cleanly through unified CodingToolbox!
+                mcp_res = tb.execute(f"mcp.{srv['id']}.list_tables", {})
+                self.assertTrue(mcp_res["ok"], f"MCP call failed: {mcp_res}")
+                self.assertIn("tables: users, orders", mcp_res["raw_text"])
+
+                # Progressive directory reports compact budget savings
+                pd = kernel.tool_registry.build_compact_directory()
+                self.assertGreater(pd["tokens_saved"], 0)
+                self.assertEqual(pd["mcp_connected_count"], 1)
+            finally:
+                kernel.mcp_client.close_all()
+
+    def test_transient_blindspot_scout_and_subagent_on_daw_timeline(self) -> None:
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            ws_p = Path(ws)
+            (ws_p / "mounted.py").write_text("def caller(): return helper(1)\n", encoding="utf-8")
+            (ws_p / "hidden_contract.py").write_text(
+                "def helper(x: int, tenant: str) -> int:\n    '''Requires tenant arg!'''\n    return x\n",
+                encoding="utf-8",
+            )
+            kernel = StudioKernel(ws_p, state_dir=Path(st), adapter=_FakeKVAdapter(), auto_persist=True)
+            kernel.mount_file("mounted.py", tier="T1")
+
+            # Blind-Spot Scout explicitly scans unmounted file and ignores mounted.py!
+            sc = kernel.run_blindspot_scout(
+                task="Fix caller() in mounted.py",
+                scout_paths=["mounted.py", "hidden_contract.py"],
+            )
+            self.assertTrue(sc["ok"])
+            self.assertEqual(sc["scout_files"], ["hidden_contract.py"])
+            self.assertIn("mounted.py", sc["visible_files"])
+            self.assertEqual(sc["span"]["track"], "scouts")
+
+            # Transient Subagent logs onto `subagents` track
+            sa = kernel.run_transient_subagent(
+                role="Contract Verifier",
+                task="Check signature of helper",
+                paths=["hidden_contract.py"],
+            )
+            self.assertTrue(sa["ok"])
+            self.assertEqual(sa["span"]["track"], "subagents")
+
+            tl = kernel.get_thread_timeline(kernel.active_thread_id)
+            tracks = {s["track"] for s in tl["spans"]}
+            self.assertIn("scouts", tracks)
+            self.assertIn("subagents", tracks)
+
+
+if __name__ == "__main__":
+    unittest.main()

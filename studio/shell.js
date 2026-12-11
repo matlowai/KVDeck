@@ -1724,55 +1724,138 @@ function renderForkGuides(depth, ancestorContinues, isLast) {
   return `<div class="fork-tree-guides" style="width:${width}px;">${parts.join("")}</div>`;
 }
 
+let chatSearchQuery = "";
+const collapsedProjects = new Set();
+
+function renderThreadRowHtml(row, st, lenses) {
+  const { node: t, depth, ancestorContinues, isLast } = row;
+  const isActive = t.id === st.activeThreadId;
+  const isEditing = editingThreadId === t.id;
+  const turnCount = (t.turns || []).length;
+  const brickCount = (t.mounted_brick_ids || []).length;
+  const projObj = lenses.find((l) => l.id === (t.project_id || t.lens_id));
+  const forkBadge = t.parent_id
+    ? `<span class="badge badge-fork" title="Forked at turn ${t.fork_turn_index ?? 0}">↳ @T${esc(t.fork_turn_index ?? 0)}</span>`
+    : "";
+  const ctxBadge = brickCount ? `<span class="badge" title="${brickCount} saved KV bricks">${brickCount}b</span>` : "";
+  return `
+    <div class="fork-tree-row">
+      ${renderForkGuides(depth, ancestorContinues, isLast)}
+      <div class="fork-card ${isActive ? "active" : ""} ${!t.parent_id ? "root" : ""}" data-tid="${esc(t.id)}">
+        <div class="fork-card-top">
+          <div class="fork-title-wrap">
+            <span class="fork-node-icon" aria-hidden="true">${t.pinned ? "📌" : t.parent_id ? "⑂" : "💬"}</span>
+            ${
+              isEditing
+                ? `<input class="fork-rename-input" data-rename-input="${esc(t.id)}" value="${esc(t.title)}" aria-label="Rename conversation" />`
+                : `<span class="brick-title" title="${esc(t.title)}">${esc(t.title)}</span>`
+            }
+          </div>
+          <span class="badge">${turnCount}t</span>
+        </div>
+        <div class="fork-card-meta">
+          <div class="fork-card-badges">
+            ${forkBadge}
+            ${ctxBadge}
+            ${t.pinned && projObj ? `<span class="badge">${esc(projObj.name)}</span>` : ""}
+            ${isActive ? `<span class="badge badge-emerald">active</span>` : ""}
+          </div>
+          <div class="fork-card-actions">
+            <button type="button" class="btn btn-xs" data-thread-pin="${esc(t.id)}" data-pinned="${t.pinned ? "1" : "0"}" aria-label="${t.pinned ? "Unpin conversation" : "Pin conversation"}" title="${t.pinned ? "Unpin" : "Pin to top"}">${t.pinned ? "★" : "☆"}</button>
+            <button type="button" class="btn btn-xs" data-thread-rename="${esc(t.id)}" aria-label="Rename conversation" title="Rename conversation">✎</button>
+            <button type="button" class="btn btn-xs btn-accent" data-thread-fork="${esc(t.id)}" aria-label="Fork conversation" title="Fork a shared-VRAM branch">⑂</button>
+            <button type="button" class="btn btn-xs btn-danger" data-thread-delete="${esc(t.id)}" aria-label="Delete conversation" title="Delete conversation">✕</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderThreads(st) {
   const host = $("#threads-list");
   if (!host) return;
-  const threads = st.threads || [];
-  if (!threads.length) {
-    host.innerHTML = `<div class="muted-label">No threads yet.</div>`;
+  const allThreads = st.threads || [];
+  const lenses = st.lenses || [];
+  const q = String(chatSearchQuery || "").trim().toLowerCase();
+  const matchesQuery = (t) => {
+    if (!q) return true;
+    const hay = `${t.title || ""} ${(t.turns || []).map((x) => x.user || "").join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  };
+  const threads = allThreads.filter(matchesQuery);
+  if (!allThreads.length) {
+    host.innerHTML = `<div class="muted-label">No conversations yet. Click <strong>+ New Chat</strong> to begin.</div>`;
     return;
   }
 
-  const rows = buildThreadTreeRows(threads);
-  host.className = "fork-tree";
-  host.innerHTML = rows
-    .map(({ node: t, depth, ancestorContinues, isLast }) => {
-      const isActive = t.id === st.activeThreadId;
-      const isEditing = editingThreadId === t.id;
-      const turnCount = (t.turns || []).length;
-      const forkBadge = t.parent_id
-        ? `<span class="badge badge-fork" title="Forked at turn ${t.fork_turn_index ?? 0}">↳ @T${esc(t.fork_turn_index ?? 0)}</span>`
-        : `<span class="badge">root</span>`;
-      return `
-        <div class="fork-tree-row">
-          ${renderForkGuides(depth, ancestorContinues, isLast)}
-          <div class="fork-card ${isActive ? "active" : ""} ${!t.parent_id ? "root" : ""}" data-tid="${esc(t.id)}">
-            <div class="fork-card-top">
-              <div class="fork-title-wrap">
-                <span class="fork-node-icon" aria-hidden="true">${t.parent_id ? "⑂" : "◈"}</span>
-                ${
-                  isEditing
-                    ? `<input class="fork-rename-input" data-rename-input="${esc(t.id)}" value="${esc(t.title)}" aria-label="Rename thread" />`
-                    : `<span class="brick-title" title="${esc(t.title)}">${esc(t.title)}</span>`
-                }
-              </div>
-              <span class="badge">${turnCount}t</span>
-            </div>
-            <div class="fork-card-meta">
-              <div class="fork-card-badges">
-                ${forkBadge}
-                ${isActive ? `<span class="badge badge-emerald">active</span>` : ""}
-              </div>
-              <div class="fork-card-actions">
-                <button class="btn btn-xs" data-thread-rename="${esc(t.id)}" title="Rename thread">✎</button>
-                <button class="btn btn-xs btn-accent" data-thread-fork="${esc(t.id)}" title="Fork a shared-VRAM branch from this thread">⑂ Fork</button>
-              </div>
-            </div>
+  const pinned = threads.filter((t) => t.pinned);
+  const parts = [];
+
+  // 1. Pinned Conversations Section
+  if (pinned.length) {
+    const pinRows = buildThreadTreeRows(pinned);
+    parts.push(`
+      <div class="chat-group-sec">
+        <div class="section-hdr"><span>📌 Pinned</span><span class="badge">${pinned.length}</span></div>
+        <div class="fork-tree">${pinRows.map((r) => renderThreadRowHtml(r, st, lenses)).join("")}</div>
+      </div>
+    `);
+  }
+
+  // 2. Projects (Context Lenses + Conversations Inside Each Project)
+  if (lenses.length) {
+    parts.push(`<div class="section-hdr" style="margin-top:6px;"><span>📁 Projects (Context Lenses)</span><span class="badge">${lenses.length}</span></div>`);
+    for (const proj of lenses) {
+      const projThreads = threads.filter((t) => (t.project_id || t.lens_id) === proj.id);
+      if (q && !projThreads.length && !String(proj.name || "").toLowerCase().includes(q)) continue;
+      const isCollapsed = collapsedProjects.has(proj.id);
+      const isCurrentLens = st.activeLens?.id === proj.id;
+      const nBricks = (proj.mounted_ids || []).length + (proj.hot_id ? 1 : 0);
+      const projRows = buildThreadTreeRows(projThreads);
+      parts.push(`
+        <div class="project-folder ${isCurrentLens ? "is-active-proj" : ""}" data-project-folder="${esc(proj.id)}">
+          <div class="project-folder-hdr">
+            <button type="button" class="project-toggle-btn" data-proj-toggle="${esc(proj.id)}" aria-expanded="${isCollapsed ? "false" : "true"}">
+              <span aria-hidden="true">${isCollapsed ? "▸" : "▾"}</span>
+              <span class="project-name">${esc(proj.name)}</span>
+              <span class="badge">${nBricks}b · ${projThreads.length}c</span>
+            </button>
+            <button type="button" class="btn btn-xs" data-proj-new-chat="${esc(proj.id)}" aria-label="New chat in ${esc(proj.name)}" title="New chat inside ${esc(proj.name)}">+</button>
           </div>
+          ${
+            isCollapsed
+              ? ""
+              : `<div class="project-folder-body fork-tree">${
+                  projRows.length
+                    ? projRows.map((r) => renderThreadRowHtml(r, st, lenses)).join("")
+                    : `<div class="muted-label" style="padding:4px 6px;">No chats yet — click + above</div>`
+                }</div>`
+          }
         </div>
-      `;
-    })
-    .join("");
+      `);
+    }
+  }
+
+  // 3. Unassigned / Quick Chats
+  const lensIds = new Set(lenses.map((l) => l.id));
+  const unassigned = threads.filter((t) => !t.project_id || !lensIds.has(t.project_id));
+  if (unassigned.length || !lenses.length) {
+    const uRows = buildThreadTreeRows(unassigned);
+    parts.push(`
+      <div class="chat-group-sec" style="margin-top:8px;">
+        <div class="section-hdr"><span>💬 Quick Chats</span><span class="badge">${unassigned.length}</span></div>
+        <div class="fork-tree">${
+          uRows.length
+            ? uRows.map((r) => renderThreadRowHtml(r, st, lenses)).join("")
+            : `<div class="muted-label">No matching chats.</div>`
+        }</div>
+      </div>
+    `);
+  }
+
+  host.className = "chats-sidebar-tree";
+  host.innerHTML = parts.join("");
 
   if (editingThreadId) {
     const inp = host.querySelector(`[data-rename-input="${CSS.escape(editingThreadId)}"]`);
@@ -1786,7 +1869,7 @@ function renderThreads(st) {
         if (nextTitle) {
           try {
             await sdk.chat.renameThread(tid, nextTitle);
-            showBreadcrumb(`Renamed thread to "${nextTitle}"`);
+            showBreadcrumb(`Renamed chat to "${nextTitle}"`);
           } catch (err) {
             showBreadcrumb(`Rename failed: ${err.message}`);
           }
@@ -1813,6 +1896,40 @@ function renderThreads(st) {
     }
   }
 
+  host.querySelectorAll("[data-proj-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = btn.dataset.projToggle;
+      if (collapsedProjects.has(pid)) collapsedProjects.delete(pid);
+      else collapsedProjects.add(pid);
+      renderThreads(sdk.getState() || st);
+    });
+  });
+
+  host.querySelectorAll("[data-proj-new-chat]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const pid = btn.dataset.projNewChat;
+      try {
+        const res = await sdk.chat.createThread({ title: "New Chat", projectId: pid, select: true });
+        showBreadcrumb(`Started "${res.thread?.title || "New Chat"}" in project`);
+        await sdk.refreshState();
+      } catch (err) {
+        showBreadcrumb(`New chat failed: ${err.message}`);
+      }
+    });
+  });
+
+  host.querySelectorAll("[data-thread-pin]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const tid = btn.dataset.threadPin;
+      const nextPinned = btn.dataset.pinned !== "1";
+      await sdk.chat.pinThread(tid, nextPinned);
+      showBreadcrumb(nextPinned ? "Pinned conversation" : "Unpinned conversation");
+      await sdk.refreshState();
+    });
+  });
+
   host.querySelectorAll("[data-thread-rename]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1835,11 +1952,35 @@ function renderThreads(st) {
     });
   });
 
+  host.querySelectorAll("[data-thread-delete]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const tid = btn.dataset.threadDelete;
+      try {
+        await sdk.chat.deleteThread(tid);
+        showBreadcrumb("Deleted conversation");
+        await sdk.refreshState();
+      } catch (err) {
+        showBreadcrumb(`Delete failed: ${err.message}`);
+      }
+    });
+  });
+
   host.querySelectorAll("[data-tid]").forEach((card) => {
     card.addEventListener("click", async () => {
       if (editingThreadId === card.dataset.tid) return;
-      await sdk.chat.selectThread(card.dataset.tid);
-      await sdk.refreshState();
+      try {
+        const res = await sdk.chat.selectThread(card.dataset.tid, { restoreContext: true });
+        const thr = res?.thread || {};
+        const nM = Number(res?.mounted_count || 0);
+        const ms = Number(res?.compose_ms || 0).toFixed(1);
+        const toks = fmtTokens(res?.total_tokens || 0);
+        showBreadcrumb(`Switched to "${thr.title || card.dataset.tid}" · ${nM} brick(s) (${toks} tok) in ${ms} ms`);
+        window.dispatchEvent(new CustomEvent("kvlink:timetravel-return-live"));
+        await sdk.refreshState();
+      } catch (err) {
+        showBreadcrumb(`Switch failed: ${err.message}`);
+      }
     });
   });
 }
@@ -1869,6 +2010,103 @@ function renderGuardrails(st) {
         )
         .join("")
     : `<div class="muted-label">No audit events recorded yet.</div>`;
+}
+
+function renderMcpAndDiscovery(st) {
+  const servers = st.mcpServers || [];
+  const cntEl = $("#mcp-client-count");
+  if (cntEl) cntEl.textContent = `${servers.filter((s) => s.connected).length}/${servers.length}`;
+
+  const srvHost = $("#mcp-servers-list");
+  if (srvHost) {
+    srvHost.innerHTML = servers.length
+      ? servers
+          .map(
+            (s) => `
+          <div class="brick-card">
+            <div class="brick-card-top">
+              <span class="brick-title">${esc(s.name)} <span class="badge">${esc(s.transport)}</span></span>
+              <span class="badge ${s.connected ? "badge-emerald" : "badge-warn"}">${s.connected ? `${s.tool_count} tools` : "offline"}</span>
+            </div>
+            ${s.error ? `<div class="muted-label" style="color:var(--danger);">${esc(s.error)}</div>` : ""}
+            <div class="brick-card-meta" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+              ${
+                s.connected
+                  ? `<button type="button" class="btn btn-xs" data-mcp-disconnect="${esc(s.id)}">Disconnect</button>`
+                  : `<button type="button" class="btn btn-xs btn-accent" data-mcp-connect="${esc(s.id)}">Connect</button>`
+              }
+              <button type="button" class="btn btn-xs btn-danger" data-mcp-remove="${esc(s.id)}">Remove</button>
+            </div>
+          </div>
+        `
+          )
+          .join("")
+      : `<div class="muted-label">No external MCP servers connected yet.</div>`;
+
+    srvHost.querySelectorAll("[data-mcp-connect]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await sdk.mcpClient.connect(b.dataset.mcpConnect);
+        await sdk.refreshState();
+      });
+    });
+    srvHost.querySelectorAll("[data-mcp-disconnect]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await sdk.mcpClient.disconnect(b.dataset.mcpDisconnect);
+        await sdk.refreshState();
+      });
+    });
+    srvHost.querySelectorAll("[data-mcp-remove]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await sdk.mcpClient.remove(b.dataset.mcpRemove);
+        await sdk.refreshState();
+      });
+    });
+  }
+
+  const pd = st.progressiveDiscovery || null;
+  const budgetEl = $("#discovery-budget-summary");
+  if (budgetEl && pd) {
+    budgetEl.textContent = `T0 Directory: ~${pd.compact_tokens}t (${pd.tool_count} tools, ${pd.skill_count} skills, ${pd.extension_tool_count} ext) · saves ~${pd.tokens_saved}t vs flat dump`;
+  }
+
+  const srHost = $("#skills-rules-list");
+  if (srHost) {
+    const sk = st.skillsAndRules || { skills: [], rules: [] };
+    const exts = (st.extensions || {}).tools || [];
+    const rows = [
+      ...(sk.rules || []).map((r) => ({ ...r, kind: "rule" })),
+      ...(sk.skills || []).map((s) => ({ ...s, kind: "skill" })),
+    ];
+    const itemsHtml = rows
+      .map(
+        (it) => `
+      <div class="brick-card">
+        <div class="brick-card-top">
+          <span class="brick-title">${it.kind === "rule" ? "📜" : "🧩"} ${esc(it.name)}</span>
+          ${
+            it.mounted
+              ? `<span class="badge badge-emerald">Mounted</span>`
+              : `<button type="button" class="btn btn-xs btn-accent" data-skill-load="${esc(it.name)}">Load T3</button>`
+          }
+        </div>
+        <div class="muted-label">${esc(it.description || it.summary || it.path)} · ~${esc(it.est_tokens || 64)}t</div>
+      </div>
+    `
+      )
+      .join("");
+    const extHtml = exts.length
+      ? `<div class="muted-label" style="margin-top:4px;">Pi Extensions: ${exts.map((e) => `<code>ext.${esc(e.name)}</code>`).join(", ")}</div>`
+      : "";
+    srHost.innerHTML = (itemsHtml || `<div class="muted-label">No SKILL.md / AGENTS.md discovered yet.</div>`) + extHtml;
+
+    srHost.querySelectorAll("[data-skill-load]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const res = await sdk.skills.load(btn.dataset.skillLoad, "T3");
+        showBreadcrumb(res.ok ? `Mounted ${res.name} into T3` : res.error || "Skill load failed");
+        await sdk.refreshState();
+      });
+    });
+  }
 }
 
 function renderToolsList(st) {
@@ -2010,25 +2248,58 @@ function renderChatMarkdown(text) {
   return out.join("");
 }
 
+let cachedWelcomeCardEl = null;
+
 function renderChatHistory(st) {
   const thr = (st.threads || []).find((t) => t.id === st.activeThreadId);
   const turns = thr?.turns || [];
   const host = $("#chat-messages");
-  if (!turns.length) return;
+  if (!host) return;
+  if (!cachedWelcomeCardEl) {
+    const initialWelcome = host.querySelector(".welcome-card");
+    if (initialWelcome) cachedWelcomeCardEl = initialWelcome;
+  }
+  if (!turns.length) {
+    // Bug #4 fix: never leave stale turns from a previous thread on screen when switching to an empty thread.
+    if (host.querySelector(".msg-turn") || !host.querySelector(".welcome-card")) {
+      host.innerHTML = "";
+      if (cachedWelcomeCardEl) {
+        host.appendChild(cachedWelcomeCardEl);
+      }
+    }
+    return;
+  }
 
   host.innerHTML = turns
-    .map((t) => {
+    .map((t, idx) => {
       const r = t.receipt || {};
+      const fs = t.frame_summary || {};
+      const nBricks = fs.n_bricks ?? (r.mounted_bricks || []).length;
+      const nTools = fs.n_tools ?? (r.tool_events || r.tool_calls || []).length;
+      const w0Tag = fs.w0_rev ? `🧠 W0 r${fs.w0_rev}` : "";
       return `
-        <div class="msg-turn ${t.paged_out ? "paged-out" : ""}">
-          <div class="msg-bubble msg-user">${esc(t.user)}</div>
+        <div class="msg-turn ${t.paged_out ? "paged-out" : ""}" data-turn-index="${idx}" data-frame-id="${esc(t.id)}">
+          <div class="msg-bubble msg-user">
+            <div class="msg-user-text">${esc(t.user)}</div>
+            <button type="button" class="btn btn-xs msg-edit-rewind-btn" data-edit-rewind="${idx}" title="Rewind to Turn ${idx + 1} and edit this prompt in composer">✎ Edit &amp; Rewind</button>
+          </div>
           <div class="msg-bubble msg-assistant">
             <div class="assistant-md">${renderChatMarkdown(t.assistant)}</div>
             <div class="turn-footer">
-              <span>${r.ttft_ms ? `TTFT ${r.ttft_ms}ms · ` : ""}${r.decode_tps ? `${r.decode_tps} tok/s · ` : ""}${r.completion_tokens || 0}t · max ${r.max_tokens || 65536}${r.cutoff ? " · ⚠ CUTOFF" : ""}</span>
+              <div class="turn-forensics-meta">
+                <span>${r.ttft_ms ? `TTFT ${r.ttft_ms}ms · ` : ""}${r.decode_tps ? `${r.decode_tps} tok/s · ` : ""}${r.completion_tokens || 0}t · max ${r.max_tokens || 65536}${r.cutoff ? " · ⚠ CUTOFF" : ""}</span>
+                <div class="turn-forensics-pills">
+                  ${nBricks ? `<button type="button" class="turn-pill" data-inspect-frame="${esc(t.id)}" data-inspect-tab="context" title="Inspect frozen KV Context Bus & drift at Turn ${idx + 1}">📦 ${nBricks}b</button>` : ""}
+                  ${w0Tag ? `<button type="button" class="turn-pill" data-inspect-frame="${esc(t.id)}" data-inspect-tab="w0" title="Inspect W0 Working Memory diff at Turn ${idx + 1}">${w0Tag}</button>` : ""}
+                  ${nTools ? `<button type="button" class="turn-pill" data-inspect-frame="${esc(t.id)}" data-inspect-tab="span" title="Inspect tool calls & <think> at Turn ${idx + 1}">🔧 ${nTools}</button>` : ""}
+                </div>
+              </div>
               <div class="turn-actions">
-                ${!t.paged_out ? `<button class="btn btn-xs" data-pageout="${esc(t.id)}">☁ Page Out</button>` : `<span class="badge badge-T4">Paged to Vault</span>`}
-                <button class="btn btn-xs" data-saveep="${esc(t.id)}">📦 Episode</button>
+                <button type="button" class="btn btn-xs" data-inspect-frame="${esc(t.id)}" data-inspect-tab="context" title="Open DAW Timeline & Time-Travel Inspector at Turn ${idx + 1}">🔍 Inspect</button>
+                <button type="button" class="btn btn-xs" data-rewind-turn="${idx}" title="Rewind conversation & KV context back to Turn ${idx + 1} (undoable)">↶ Rewind</button>
+                <button type="button" class="btn btn-xs" data-fork-turn="${idx + 1}" title="Fork a shared-VRAM branch from Turn ${idx + 1}">⑂ Fork</button>
+                ${!t.paged_out ? `<button type="button" class="btn btn-xs" data-pageout="${esc(t.id)}">☁ Page Out</button>` : `<span class="badge badge-T4">Paged to Vault</span>`}
+                <button type="button" class="btn btn-xs" data-saveep="${esc(t.id)}">📦 Episode</button>
               </div>
             </div>
           </div>
@@ -2037,6 +2308,43 @@ function renderChatHistory(st) {
     })
     .join("");
 
+  host.querySelectorAll("[data-inspect-frame]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const fid = btn.dataset.inspectFrame;
+      const tab = btn.dataset.inspectTab || "context";
+      sdk.ui.openTab("timeline");
+      window.dispatchEvent(new CustomEvent("kvlink:inspect-turn", { detail: { frameId: fid, tab } }));
+    });
+  });
+  host.querySelectorAll("[data-rewind-turn]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.rewindTurn || 0);
+      const res = await sdk.chat.rewindThread(st.activeThreadId, idx, { restoreContext: true });
+      showBreadcrumb(`Rewound to Turn ${idx} (undoable with ↶ Undo)`);
+      await sdk.refreshState();
+    });
+  });
+  host.querySelectorAll("[data-edit-rewind]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.editRewind || 0);
+      const res = await sdk.chat.rewindThread(st.activeThreadId, idx, { restoreContext: true });
+      const inp = $("#chat-input");
+      if (inp && res?.restored_prompt) {
+        inp.value = res.restored_prompt;
+        inp.focus();
+      }
+      showBreadcrumb(`Rewound Turn ${idx + 1} into composer for editing`);
+      await sdk.refreshState();
+    });
+  });
+  host.querySelectorAll("[data-fork-turn]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.forkTurn || 0);
+      const res = await sdk.chat.fork(st.activeThreadId, null, { turnIndex: idx });
+      showBreadcrumb(`Forked shared-VRAM branch from Turn ${idx}: ${res.thread?.title || ""}`);
+      await sdk.refreshState();
+    });
+  });
   host.querySelectorAll("[data-pageout]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await sdk.chat.pageOut(btn.dataset.pageout, false);
@@ -2063,7 +2371,10 @@ async function sendChatMessage(explicitMsg = null) {
 
   const host = $("#chat-messages");
   const welcome = host.querySelector(".welcome-card");
-  if (welcome) welcome.remove();
+  if (welcome) {
+    if (!cachedWelcomeCardEl) cachedWelcomeCardEl = welcome;
+    welcome.remove();
+  }
 
   const turnEl = document.createElement("div");
   turnEl.className = "msg-turn";
@@ -2372,7 +2683,17 @@ function renderShell(st) {
   renderLensesAndBricks(st);
   renderThreads(st);
   renderGuardrails(st);
+  renderMcpAndDiscovery(st);
   renderToolsList(st);
+  const modelSel = $("#composer-model-select");
+  if (modelSel) {
+    const mid = st.adapter?.model_id || st.adapter?.default_model || "auto";
+    const opts = [mid, ...(st.adapter?.models || [])].filter((v, i, a) => v && a.indexOf(v) === i);
+    modelSel.innerHTML = opts.map((m) => `<option value="${esc(m)}" ${m === mid ? "selected" : ""}>${esc(m)}</option>`).join("");
+  }
+  const activeCoding = (st.activeCodingThreads || []).includes(st.activeThreadId);
+  $("#btn-abort-agent")?.classList.toggle("hidden", !activeCoding);
+  $("#btn-followup-agent")?.classList.toggle("hidden", !activeCoding);
   renderContextRibbon(st);
   renderApprovalsChrome(st);
   renderChatHistory(st);
@@ -2583,10 +2904,127 @@ function wireEvents() {
     await sdk.refreshState();
   });
 
+  $("#btn-new-chat")?.addEventListener("click", async () => {
+    const st = sdk.getState();
+    const res = await sdk.chat.createThread({
+      title: "New Chat",
+      projectId: st?.activeLens?.id || null,
+      select: true,
+    });
+    showBreadcrumb(`Started "${res.thread?.title || "New Chat"}"`);
+    await sdk.refreshState();
+  });
+
+  $("#btn-new-project")?.addEventListener("click", () => {
+    $("#btn-new-lens")?.click();
+  });
+
+  $("#chat-search-input")?.addEventListener("input", (ev) => {
+    chatSearchQuery = ev.target.value || "";
+    renderThreads(sdk.getState() || {});
+  });
+
   $("#btn-fork-thread")?.addEventListener("click", async () => {
     const res = await sdk.chat.fork();
     showBreadcrumb(`Forked shared-VRAM thread: ${res.thread?.title}`);
     await sdk.refreshState();
+  });
+
+  $("#mcp-add-server-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const name = ($("#mcp-srv-name")?.value || "").trim();
+    const transport = $("#mcp-srv-transport")?.value || "stdio";
+    const policy = $("#mcp-srv-policy")?.value || "confirm";
+    const target = ($("#mcp-srv-target")?.value || "").trim();
+    if (!name || !target) {
+      showBreadcrumb("Enter both MCP server name and command/URL");
+      return;
+    }
+    try {
+      const payload = {
+        name,
+        transport,
+        default_policy: policy,
+        auto_connect: true,
+        ...(transport === "stdio" ? { command: target } : { url: target }),
+      };
+      const res = await sdk.mcpClient.addServer(payload);
+      $("#mcp-srv-name").value = "";
+      $("#mcp-srv-target").value = "";
+      showBreadcrumb(
+        res?.server?.connected
+          ? `Connected MCP server "${name}" (${res.server.tool_count} tools)`
+          : `Saved MCP server "${name}" (${res?.server?.error || "disconnected"})`
+      );
+      await sdk.refreshState();
+    } catch (err) {
+      showBreadcrumb(`MCP server add failed: ${err.message}`);
+    }
+  });
+
+  $("#btn-reload-extensions")?.addEventListener("click", async () => {
+    try {
+      const res = await sdk.skills.reloadExtensions();
+      showBreadcrumb(`Reloaded ${(res.loaded || []).length} extension(s) · ${(res.tools || []).length} tool(s)`);
+      await sdk.refreshState();
+    } catch (err) {
+      showBreadcrumb(`Extension reload failed: ${err.message}`);
+    }
+  });
+
+  $("#btn-run-scout")?.addEventListener("click", async () => {
+    const inp = $("#chat-input");
+    const task = (inp?.value || "").trim();
+    showBreadcrumb("🔭 Running transient KV-Remix Blind-Spot Scout across unmounted files…");
+    try {
+      const res = await sdk.scouts.runBlindspot({ task });
+      showBreadcrumb(`🔭 ${res.summary || "Blind-Spot Scout complete"} — opened in DAW Timeline`);
+      sdk.ui.openTab("timeline");
+      await sdk.refreshState();
+    } catch (err) {
+      showBreadcrumb(`Blind-Spot Scout failed: ${err.message}`);
+    }
+  });
+
+  $("#btn-abort-agent")?.addEventListener("click", async () => {
+    try {
+      await sdk.agentControl.abort(sdk.getState()?.activeThreadId);
+      showBreadcrumb("⏹ Requested clean abort of coding agent");
+    } catch (err) {
+      showBreadcrumb(`Abort failed: ${err.message}`);
+    }
+  });
+
+  $("#btn-followup-agent")?.addEventListener("click", async () => {
+    const inp = $("#chat-input");
+    const msg = (inp?.value || "").trim();
+    if (!msg) return;
+    try {
+      const res = await sdk.agentControl.followUp(msg, sdk.getState()?.activeThreadId);
+      inp.value = "";
+      showBreadcrumb(`↪ Queued follow-up (#${res.queue_depth || 1})`);
+    } catch (err) {
+      showBreadcrumb(`Follow-up queue failed: ${err.message}`);
+    }
+  });
+
+  $("#btn-tt-open-timeline")?.addEventListener("click", () => {
+    sdk.ui.openTab("timeline");
+  });
+  $("#btn-tt-return-live")?.addEventListener("click", () => {
+    window.dispatchEvent(new CustomEvent("kvlink:timetravel-return-live"));
+  });
+  window.addEventListener("kvlink:timetravel-state", (ev) => {
+    const d = ev?.detail || {};
+    const banner = $("#timetravel-banner");
+    const txt = $("#timetravel-banner-text");
+    if (!banner || !txt) return;
+    if (d.active) {
+      banner.classList.remove("hidden");
+      txt.textContent = `🕰 Inspecting Turn ${Number(d.turnIndex || 0) + 1} · Live state is at Turn ${Number(d.totalTurns || 0)}`;
+    } else {
+      banner.classList.add("hidden");
+    }
   });
 
   $("#btn-new-lens")?.addEventListener("click", async () => {

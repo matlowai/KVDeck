@@ -6484,4 +6484,548 @@ button.pill-status {
 .ps-point-hit.hovered .ps-pt-ttft {
   stroke-width: 2.5;
 }
+
+/* =========================================================================
+ * Projects + Pinned Chats, Turn Forensics, MCP Client & DAW/OTel Timeline
+ * (100% pure CSS custom properties — zero hardcoded hex, WCAG 2.2 AA safe)
+ * ========================================================================= */
+
+.chats-toolbar {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.chats-sidebar-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-group-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.project-folder {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+
+.project-folder.is-active-proj {
+  border-color: var(--accent);
+}
+
+.project-folder-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 6px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.project-toggle-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.project-toggle-btn:hover {
+  color: var(--accent);
+}
+
+.project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-folder-body {
+  padding: 6px;
+}
+
+.mcp-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.mcp-add-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.timetravel-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  background: var(--bg-panel);
+  border-bottom: 2px solid var(--warn);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.timetravel-banner-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.msg-user {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.msg-user-text {
+  flex: 1;
+  white-space: pre-wrap;
+}
+
+.msg-edit-rewind-btn {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.msg-edit-rewind-btn:hover,
+.msg-edit-rewind-btn:focus-visible {
+  opacity: 1;
+}
+
+.turn-forensics-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.turn-forensics-pills {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.turn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.turn-pill:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.composer-model-select {
+  max-width: 112px;
+}
+
+.composer-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* ---------------- DAW / NLE + OTel Multi-Track Timeline ---------------- */
+
+.daw-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.daw-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.daw-transport-left,
+.daw-transport-actions,
+.daw-zoom-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.daw-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.daw-zoom-btn.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: var(--accent);
+}
+
+.daw-scout-drawer {
+  padding: 8px 12px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.daw-scout-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.daw-track-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 12px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+
+.daw-filter-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.daw-filter-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.daw-canvas-scroll {
+  flex: 1 1 48%;
+  min-height: 190px;
+  overflow: auto;
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--bg);
+}
+
+.daw-grid {
+  min-width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.daw-ruler {
+  display: grid;
+  grid-template-columns: 118px 1fr;
+  height: 26px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+.daw-ruler-corner {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  border-right: 1px solid var(--border);
+}
+
+.daw-ruler-ticks {
+  position: relative;
+  overflow: hidden;
+}
+
+.daw-tick {
+  position: absolute;
+  top: 5px;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.daw-tick:first-child {
+  transform: translateX(2px);
+}
+
+.daw-tick:last-child {
+  transform: translateX(calc(-100% - 2px));
+}
+
+.daw-lane {
+  display: grid;
+  grid-template-columns: 118px 1fr;
+  min-height: 36px;
+  border-bottom: 1px solid var(--border);
+}
+
+.daw-lane-hdr {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  background: var(--bg-elev);
+  border-right: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+
+.daw-lane-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.daw-lane-track {
+  position: relative;
+  min-height: 34px;
+  background: var(--bg);
+}
+
+.daw-lane-empty {
+  position: absolute;
+  left: 10px;
+  top: 9px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.daw-playhead-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--warn);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.daw-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  min-width: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.daw-clip-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.daw-clip-user { border-left: 3px solid var(--t0); }
+.daw-clip-kv_bus { border-left: 3px solid var(--t1); }
+.daw-clip-think { border-left: 3px solid var(--t2); }
+.daw-clip-tools { border-left: 3px solid var(--t3); }
+.daw-clip-scouts { border-left: 3px solid var(--t4); background: var(--accent-soft); }
+.daw-clip-subagents { border-left: 3px solid var(--accent); }
+.daw-clip-output { border-left: 3px solid var(--accent); }
+
+.daw-status-warn { border-color: var(--warn); }
+.daw-status-error,
+.daw-status-denied { border-color: var(--danger); }
+
+.daw-clip.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
+  z-index: 4;
+}
+
+.daw-inspector {
+  flex: 1 1 52%;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+}
+
+.daw-inspector-hdr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.daw-inspector-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.daw-itab {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.daw-itab.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: var(--accent);
+}
+
+.daw-inspector-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.daw-inspector-body {
+  flex: 1;
+  overflow: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.daw-drift-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.daw-drift-row,
+.daw-w0-card,
+.daw-scout-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.daw-drift-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.daw-drift-badges {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.daw-pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  max-height: 240px;
+}
+
+.daw-w0-add { color: var(--t2); font-family: var(--font-mono); font-size: 11.5px; }
+.daw-w0-upd { color: var(--warn); font-family: var(--font-mono); font-size: 11.5px; }
+.daw-w0-rem { color: var(--danger); font-family: var(--font-mono); font-size: 11.5px; }
+
+.daw-scout-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.daw-harness-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.daw-harness-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.daw-harness-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-dim);
+  font-weight: 600;
+}
 /* === END WAVE 3 === */

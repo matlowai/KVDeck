@@ -1,0 +1,623 @@
+"""Unified Tool Registry, Pi Extensions Bridge & KV-Native Progressive Discovery.
+
+Merges all 5 Studio tool worlds into a single queryable, guardrailed registry:
+  1. Core Coding Tools (`list_files`, `grep_code`, `read_file`, `edit_file`, `write_file`,
+     `run_command`, `kv_w0_pin`, `kv_offload`, `spawn_subagent`, `kv.scout_blindspots`)
+  2. Core KV-OS & Discovery Tools (`mem.search`, `catalog.query`, `kv.mount_subdoc`,
+     `kv.apply_ids`, `kv.update_memory`, `kv.commit_turn`, `docs_kb.search`, `docs_kb.get_section`)
+  3. Meta-Discovery Tools (`tools.search`, `tools.describe`, `skills.list`, `skills.load`)
+  4. Pi-Style Workspace Extensions (`kvlink.os_core.extensions.ExtensionManager` from `.kv_os/extensions/*.py`)
+  5. External MCP Client Tools (`mcp.<server>.<tool>`) + Active Skin WebMCP Tools
+
+KV-Native Progressive Discovery:
+  - Keeps ONLY a compact ~150-token directory of available tool groups, connected MCP servers,
+    extensions, and `SKILL.md`/`AGENTS.md` files in `T0`.
+  - Full JSON schemas & `SKILL.md` bodies consume 0 prompt tokens until hydrated on demand into
+    ephemeral `T3` KV bricks via `tools.describe(...)` or `skills.load(...)`.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+from kvlink.join_table import estimate_tokens
+
+try:
+    from kvlink.os_core.extensions import ExtensionManager as _OsCoreExtensionManager
+except Exception:  # pragma: no cover
+    _OsCoreExtensionManager = None
+
+
+_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.S)
+
+
+def _parse_skill_frontmatter(text: str, fallback_name: str) -> tuple[str, str]:
+    """Extract `name` and 1-line `description` from SKILL.md YAML frontmatter without PyYAML."""
+    name = fallback_name
+    desc = ""
+    m = _FRONTMATTER_RE.match(text or "")
+    if m:
+        block = m.group(1)
+        for line in block.splitlines():
+            s = line.strip()
+            if s.lower().startswith("name:"):
+                v = s.split(":", 1)[1].strip().strip("\"'")
+                if v:
+                    name = v
+            elif s.lower().startswith("description:"):
+                v = s.split(":", 1)[1].strip().strip("\"'")
+                if v:
+                    desc = v
+    if not desc:
+        for line in (text or "").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#") and s != "---":
+                desc = s[:160]
+                break
+    return name[:64], desc[:220]
+
+
+CORE_DISCOVERY_AND_KVOS_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "tools.search",
+        "group": "discovery",
+        "summary": "Search available tools, external MCP tools, extensions, and skills by keyword.",
+        "schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    },
+    {
+        "name": "tools.describe",
+        "group": "discovery",
+        "summary": "Hydrate full JSON parameter schemas for specific tools/MCP tools into an ephemeral T3 brick.",
+        "schema": {"type": "object", "properties": {"names": {"type": "array", "items": {"type": "string"}}}, "required": ["names"]},
+    },
+    {
+        "name": "skills.list",
+        "group": "discovery",
+        "summary": "List discovered workspace SKILL.md & AGENTS.md guides (names + 1-line summaries, 0 KV bloat).",
+        "schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "skills.load",
+        "group": "discovery",
+        "summary": "Mount a workspace SKILL.md or AGENTS.md body on demand as a KV brick.",
+        "schema": {"type": "object", "properties": {"name": {"type": "string"}, "tier": {"type": "string", "enum": ["T3", "T1"]}}, "required": ["name"]},
+    },
+    {
+        "name": "mem.search",
+        "group": "kvos",
+        "summary": "Hybrid Exact + FTS5 BM25 + 1-hop PPR symbol/file search across workspace.",
+        "schema": {"type": "object", "properties": {"query": {"type": "string"}, "top_k": {"type": "integer"}}, "required": ["query"]},
+    },
+    {
+        "name": "catalog.query",
+        "group": "kvos",
+        "summary": "Query Studio structured SQLite catalog (bricks, residency, benchmarks, facts) via KQL or JSON plan.",
+        "schema": {"type": "object", "properties": {"kql": {"type": "string"}, "table": {"type": "string"}, "limit": {"type": "integer"}}},
+    },
+    {
+        "name": "kv.mount_subdoc",
+        "group": "kvos",
+        "summary": "Mount a surgical slice (JSON key or keyword/char window) of a large file as a subdoc KV brick.",
+        "schema": {"type": "object", "properties": {"path": {"type": "string"}, "query": {"type": "string"}, "json_key": {"type": "string"}, "tier": {"type": "string"}}, "required": ["path"]},
+    },
+    {
+        "name": "kv.scout_blindspots",
+        "group": "scouts",
+        "summary": "Launch a fast transient KV-Remix Scout over unmounted files to check for hidden contracts, invariants, or callers relevant to the current task.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "scout_paths": {"type": "array", "items": {"type": "string"}},
+                "query": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "spawn_subagent",
+        "group": "subagents",
+        "summary": "Delegate a bounded read-only or research coding subtask to a transient subagent sharing 1x physical VRAM bricks.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "role": {"type": "string"},
+                "task": {"type": "string"},
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "read_only": {"type": "boolean"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "docs_kb.search",
+        "group": "kvos",
+        "summary": "Search the KVLink Studio Companion Knowledge Base (0 B SSD wear).",
+        "schema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]},
+    },
+]
+
+
+class StudioToolRegistry:
+    """Unified registry + Pi ExtensionManager + Progressive Skill/Tool Discovery for KVLink Studio."""
+
+    def __init__(
+        self,
+        kernel: Any,
+        *,
+        mcp_client: Any = None,
+    ) -> None:
+        self.kernel = kernel
+        self.mcp_client = mcp_client
+        self._lock = threading.RLock()
+        self._skills_cache: dict[str, dict[str, Any]] = {}
+        self._rules_cache: list[dict[str, Any]] = []
+        self._ext_mgr = None
+        if _OsCoreExtensionManager is not None:
+            try:
+                ext_dir = Path(kernel.workspace_root) / ".kv_os" / "extensions"
+                self._ext_mgr = _OsCoreExtensionManager([ext_dir])
+                if ext_dir.is_dir():
+                    self._ext_mgr.reload()
+            except Exception:
+                self._ext_mgr = None
+        self.refresh_skills_and_rules()
+
+    # ------------------------------------------------------------------
+    # Pi Extensions (`.kv_os/extensions/*.py`)
+    # ------------------------------------------------------------------
+
+    def reload_extensions(self) -> dict[str, Any]:
+        if self._ext_mgr is None:
+            return {"ok": False, "error": "ExtensionManager unavailable", "loaded": [], "tools": [], "commands": []}
+        try:
+            res = self._ext_mgr.reload()
+            return {
+                "ok": True,
+                "loaded": list(res.get("loaded") or []),
+                "errors": list(res.get("errors") or []),
+                "tools": [
+                    {"name": t.name, "description": t.description, "source": t.source, "schema": t.schema}
+                    for t in self._ext_mgr.tools.values()
+                ],
+                "commands": [
+                    {"name": c.name, "description": c.description, "source": c.source}
+                    for c in self._ext_mgr.commands.values()
+                ],
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "loaded": [], "tools": [], "commands": []}
+
+    def list_extensions(self) -> dict[str, Any]:
+        if self._ext_mgr is None:
+            return {"loaded": [], "tools": [], "commands": []}
+        return {
+            "loaded": list(getattr(self._ext_mgr, "loaded_files", []) or []),
+            "tools": [
+                {"name": t.name, "description": t.description, "source": t.source, "schema": t.schema}
+                for t in self._ext_mgr.tools.values()
+            ],
+            "commands": [
+                {"name": c.name, "description": c.description, "source": c.source}
+                for c in self._ext_mgr.commands.values()
+            ],
+        }
+
+    def emit_extension_gate(self, event: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if self._ext_mgr is None:
+            return {"allowed": True, "action": "allow", "reasons": []}
+        try:
+            dec = self._ext_mgr.emit_gate(event, dict(payload))
+            return dec.to_dict() if hasattr(dec, "to_dict") else {"allowed": True, "action": "allow", "reasons": []}
+        except Exception:
+            return {"allowed": True, "action": "allow", "reasons": []}
+
+    # ------------------------------------------------------------------
+    # Progressive Skills (`SKILL.md`) & Rules (`AGENTS.md` / `CLAUDE.md`)
+    # ------------------------------------------------------------------
+
+    def refresh_skills_and_rules(self) -> dict[str, Any]:
+        root = Path(self.kernel.workspace_root)
+        skills: dict[str, dict[str, Any]] = {}
+        rules: list[dict[str, Any]] = []
+
+        # 1. Workspace rule files (`AGENTS.md`, `CLAUDE.md`)
+        for rname in ("AGENTS.md", "CLAUDE.md"):
+            fp = root / rname
+            if not fp.is_file():
+                continue
+            try:
+                text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rname, actor="agent", max_bytes=200_000)
+            except Exception:
+                continue
+            headings = [ln.lstrip("#").strip() for ln in text.splitlines() if ln.strip().startswith("#")][:6]
+            rules.append({
+                "name": rname,
+                "path": rel_posix,
+                "est_tokens": max(32, estimate_tokens(text)),
+                "headings": headings,
+                "summary": " · ".join(headings[:3]) or "Workspace standing rules",
+            })
+
+        # 2. Progressive SKILL.md discovery (`.agents/skills/*/SKILL.md`, `skills/*/SKILL.md`)
+        cand_roots = [root / ".agents" / "skills", root / "skills"]
+        for sroot in cand_roots:
+            if not sroot.is_dir():
+                continue
+            try:
+                children = sorted(sroot.iterdir())
+            except OSError:
+                continue
+            for child in children[:64]:
+                sm = child / "SKILL.md"
+                if not sm.is_file():
+                    continue
+                try:
+                    rel = sm.relative_to(root).as_posix()
+                    text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rel, actor="agent", max_bytes=200_000)
+                except Exception:
+                    continue
+                sname, sdesc = _parse_skill_frontmatter(text, child.name)
+                skills[sname] = {
+                    "name": sname,
+                    "description": sdesc,
+                    "path": rel_posix,
+                    "est_tokens": max(32, estimate_tokens(text)),
+                }
+
+        with self._lock:
+            self._skills_cache = skills
+            self._rules_cache = rules
+        return {"skills": list(skills.values()), "rules": list(rules)}
+
+    def list_skills_and_rules(self) -> dict[str, Any]:
+        with self._lock:
+            mounted_files = {str(b.get("file") or "") for b in (self.kernel.active_bricks or [])}
+            skills = [
+                {**copy.deepcopy(v), "mounted": v["path"] in mounted_files}
+                for v in self._skills_cache.values()
+            ]
+            rules = [
+                {**copy.deepcopy(r), "mounted": r["path"] in mounted_files}
+                for r in self._rules_cache
+            ]
+        return {"skills": skills, "rules": rules}
+
+    def load_skill_brick(self, name: str, *, tier: str = "T3") -> dict[str, Any]:
+        key = str(name or "").strip()
+        self.refresh_skills_and_rules()
+        with self._lock:
+            target = self._skills_cache.get(key)
+            if target is None:
+                # Match case-insensitively or against rules (AGENTS.md / CLAUDE.md)
+                low = key.lower()
+                for sk, sv in self._skills_cache.items():
+                    if sk.lower() == low or sv["path"].lower() == low:
+                        target = sv
+                        break
+            if target is None:
+                for rv in self._rules_cache:
+                    if rv["name"].lower() == key.lower() or rv["path"].lower() == key.lower():
+                        target = rv
+                        break
+        if target is None:
+            return {"ok": False, "error": f"Unknown skill or rule: {key!r}"}
+        eff_tier = "T1" if str(tier or "T3").upper() == "T1" else "T3"
+        try:
+            mounted = self.kernel.mount_file(target["path"], tier=eff_tier, actor="agent")
+            return {
+                "ok": True,
+                "name": target["name"],
+                "path": target["path"],
+                "tier": eff_tier,
+                "tokens": target["est_tokens"],
+                "brick_id": mounted.get("brick", {}).get("id") if isinstance(mounted, dict) else None,
+                "raw_text": f"Mounted skill/rule '{target['name']}' ({target['path']}, ~{target['est_tokens']}t) as {eff_tier} brick.",
+                "summary": f"Loaded {target['name']} ({eff_tier})",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # Unified Tool Catalog & KV-Native Progressive Discovery
+    # ------------------------------------------------------------------
+
+    def all_tool_entries(self, *, include_coding: bool = True) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        if include_coding:
+            try:
+                from kvlink.studio.coding_tools import CodingToolbox
+                tb = CodingToolbox(self.kernel, mode="kv_os")
+                for spec in tb.tool_specs():
+                    entries.append({
+                        "name": spec["name"],
+                        "group": "coding",
+                        "source": "studio_coding",
+                        "summary": str(spec.get("description") or "")[:180],
+                        "schema": copy.deepcopy(spec.get("parameters") or {}),
+                        "policy": "confirm" if spec["name"] in ("write_file", "edit_file", "run_command") else "auto",
+                    })
+            except Exception:
+                pass
+
+        for sp in CORE_DISCOVERY_AND_KVOS_SPECS:
+            entries.append({
+                "name": sp["name"],
+                "group": sp["group"],
+                "source": "studio_kvos",
+                "summary": sp["summary"],
+                "schema": copy.deepcopy(sp["schema"]),
+                "policy": "auto",
+            })
+
+        # Pi extensions
+        if self._ext_mgr is not None:
+            for t in self._ext_mgr.tools.values():
+                entries.append({
+                    "name": f"ext.{t.name}",
+                    "raw_name": t.name,
+                    "group": "extension",
+                    "source": t.source or "extension",
+                    "summary": str(t.description or "")[:180],
+                    "schema": copy.deepcopy(t.schema or {"type": "object", "properties": {}}),
+                    "policy": "confirm",
+                })
+
+        # External MCP client tools
+        if self.mcp_client is not None:
+            for mt in self.mcp_client.list_all_tools():
+                entries.append({
+                    "name": mt["qualified_name"],
+                    "raw_name": mt["raw_name"],
+                    "server_id": mt["server_id"],
+                    "group": "mcp",
+                    "source": f"mcp:{mt['server_id']}",
+                    "summary": str(mt.get("description") or "")[:180],
+                    "schema": copy.deepcopy(mt.get("input_schema") or {}),
+                    "policy": mt.get("policy", "confirm"),
+                })
+
+        # Skin WebMCP UI tools
+        for wname, wspec in list(getattr(self.kernel, "webmcp_tools", {}).items()):
+            entries.append({
+                "name": str(wname),
+                "group": "webmcp",
+                "source": f"skin:{wspec.get('skin_id', 'ui')}",
+                "summary": str(wspec.get("description") or "")[:180],
+                "schema": copy.deepcopy(wspec.get("input_schema") or wspec.get("parameters") or {}),
+                "policy": str(wspec.get("policy_tier") or "confirm"),
+            })
+
+        return entries
+
+    def manifest_sha(self) -> str:
+        names = sorted(e["name"] for e in self.all_tool_entries())
+        return hashlib.sha256("|".join(names).encode("utf-8")).hexdigest()[:16]
+
+    def build_compact_directory(self) -> dict[str, Any]:
+        """Build a ~140-token T0 Progressive Discovery Directory (0 full MCP/skill schema bloat!)."""
+        all_tools = self.all_tool_entries()
+        sk = self.list_skills_and_rules()
+        mcp_servers = self.mcp_client.list_servers() if self.mcp_client is not None else []
+        exts = self.list_extensions()
+
+        full_schema_tokens = sum(
+            estimate_tokens(json.dumps({"name": e["name"], "description": e["summary"], "schema": e["schema"]}))
+            for e in all_tools
+        ) + sum(int(s.get("est_tokens") or 0) for s in sk["skills"])
+
+        lines = [
+            "### PROGRESSIVE TOOL, MCP & SKILL DIRECTORY (0-Bloat T0 Index)",
+            "Call `tools.search(query)` / `tools.describe(names)` to hydrate exact JSON schemas into T3 on demand, or `skills.load(name)` to mount a SKILL.md/AGENTS.md brick.",
+            "- Coding Core: list_files, grep_code, read_file, edit_file, write_file, run_command, kv_w0_pin, kv_offload, spawn_subagent",
+            "- KV-OS & Scouts: mem.search, catalog.query, kv.mount_subdoc, kv.scout_blindspots, docs_kb.search",
+        ]
+        connected_mcp = [s for s in mcp_servers if s.get("connected")]
+        if connected_mcp:
+            mcp_parts = [f"{s['id']} ({s['tool_count']} tools)" for s in connected_mcp]
+            lines.append(f"- Connected MCP Servers: {', '.join(mcp_parts)}")
+        elif mcp_servers:
+            lines.append(f"- Configured MCP Servers (disconnected): {', '.join(s['id'] for s in mcp_servers)}")
+        if exts["tools"]:
+            lines.append(f"- Pi Extensions: {', '.join(t['name'] for t in exts['tools'][:12])}")
+        if sk["skills"]:
+            lines.append("- Skills (SKILL.md): " + "; ".join(f"{s['name']} ({s['description'][:48]})" for s in sk["skills"][:10]))
+        if sk["rules"]:
+            lines.append("- Workspace Rules: " + ", ".join(r["name"] for r in sk["rules"]))
+
+        compact_text = "\n".join(lines)
+        compact_tokens = estimate_tokens(compact_text)
+        return {
+            "directory_text": compact_text,
+            "compact_tokens": compact_tokens,
+            "full_schema_tokens": full_schema_tokens,
+            "tokens_saved": max(0, full_schema_tokens - compact_tokens),
+            "tool_count": len(all_tools),
+            "mcp_server_count": len(mcp_servers),
+            "mcp_connected_count": len(connected_mcp),
+            "skill_count": len(sk["skills"]),
+            "rule_count": len(sk["rules"]),
+            "extension_tool_count": len(exts["tools"]),
+            "manifest_sha": self.manifest_sha(),
+        }
+
+    def search_tools(self, query: str, *, limit: int = 12) -> dict[str, Any]:
+        q_terms = [t for t in re.split(r"[^a-z0-9_.-]+", str(query or "").lower()) if t]
+        all_tools = self.all_tool_entries()
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for entry in all_tools:
+            hay = f"{entry['name']} {entry['group']} {entry['source']} {entry['summary']}".lower()
+            if not q_terms:
+                score = 1
+            else:
+                score = sum(3 if t in entry["name"].lower() else (1 if t in hay else 0) for t in q_terms)
+            if score > 0:
+                scored.append((score, entry))
+        scored.sort(key=lambda x: (-x[0], x[1]["name"]))
+        hits = [
+            {
+                "name": e["name"],
+                "group": e["group"],
+                "source": e["source"],
+                "policy": e["policy"],
+                "summary": e["summary"],
+            }
+            for _, e in scored[: max(1, min(int(limit), 30))]
+        ]
+        return {
+            "ok": True,
+            "query": query,
+            "hits": hits,
+            "raw_text": "\n".join(f"- {h['name']} [{h['group']}/{h['policy']}]: {h['summary']}" for h in hits) or "No matching tools.",
+            "summary": f"{len(hits)} matching tool(s)",
+        }
+
+    def describe_tools(self, names: Sequence[str], *, mount_t3: bool = True) -> dict[str, Any]:
+        wanted = {str(n or "").strip() for n in (names or []) if str(n or "").strip()}
+        if not wanted:
+            return {"ok": False, "error": "names list is required"}
+        by_name = {e["name"]: e for e in self.all_tool_entries()}
+        found: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for n in sorted(wanted):
+            if n in by_name:
+                found.append(by_name[n])
+            else:
+                missing.append(n)
+        schema_doc = json.dumps(
+            [{"name": f["name"], "policy": f["policy"], "description": f["summary"], "schema": f["schema"]} for f in found],
+            indent=2,
+            ensure_ascii=False,
+        )
+        brick_id = None
+        if mount_t3 and found and hasattr(self.kernel, "mount_ephemeral_t3"):
+            try:
+                brick_id = f"t3_tools_{_short_hash(','.join(f['name'] for f in found))}"
+                self.kernel.mount_ephemeral_t3(
+                    brick_id=brick_id,
+                    title=f"Tool Schemas ({len(found)})",
+                    content=f"### HYDRATED TOOL SCHEMAS (T3 · On-Demand)\n```json\n{schema_doc}\n```\n",
+                    ttl_turns=3,
+                )
+            except Exception:
+                brick_id = None
+        return {
+            "ok": bool(found),
+            "found": [f["name"] for f in found],
+            "missing": missing,
+            "t3_brick_id": brick_id,
+            "schemas": found,
+            "raw_text": schema_doc[:12_000],
+            "summary": f"Hydrated {len(found)} tool schema(s)" + (f" into {brick_id}" if brick_id else ""),
+        }
+
+    def dispatch_unified_tool(
+        self,
+        name: str,
+        arguments: Optional[Mapping[str, Any]] = None,
+        *,
+        actor: str = "agent",
+    ) -> Optional[dict[str, Any]]:
+        """Dispatch discovery, KV-OS, extension, or external MCP tools cleanly (returns None if core coding tool)."""
+        tname = str(name or "").strip()
+        args = dict(arguments or {})
+
+        if tname == "tools.search":
+            return self.search_tools(str(args.get("query") or ""), limit=int(args.get("limit") or 12))
+        if tname == "tools.describe":
+            raw_names = args.get("names")
+            if isinstance(raw_names, str):
+                raw_names = [x.strip() for x in raw_names.split(",") if x.strip()]
+            return self.describe_tools(list(raw_names or []))
+        if tname == "skills.list":
+            sk = self.list_skills_and_rules()
+            lines = [f"- skill `{s['name']}` ({s['est_tokens']}t): {s['description']}" for s in sk["skills"]]
+            lines += [f"- rule `{r['name']}` ({r['est_tokens']}t): {r['summary']}" for r in sk["rules"]]
+            return {
+                "ok": True,
+                **sk,
+                "raw_text": "\n".join(lines) or "No workspace skills/rules discovered.",
+                "summary": f"{len(sk['skills'])} skills, {len(sk['rules'])} rules",
+            }
+        if tname == "skills.load":
+            return self.load_skill_brick(str(args.get("name") or ""), tier=str(args.get("tier") or "T3"))
+        if tname == "mem.search":
+            res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), actor=actor)
+            hits = res.get("hits") or []
+            txt = "\n".join(f"- {h.get('path')} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" for h in hits)
+            return {"ok": True, "tool": "mem.search", "hits": hits, "raw_text": txt or "No hits.", "summary": f"{len(hits)} mem.search hit(s)", "mutated_paths": []}
+        if tname == "catalog.query":
+            if args.get("kql"):
+                res = self.kernel.query_catalog_kql(str(args["kql"]), actor=actor)
+            else:
+                res = self.kernel.query_catalog({"table": str(args.get("table") or "bricks"), "limit": int(args.get("limit") or 20)}, actor=actor)
+            return {"ok": bool(res.get("ok", True)), "tool": "catalog.query", "raw_text": json.dumps(res, ensure_ascii=False)[:8000], "summary": f"Catalog rows: {res.get('total', 0)}", "mutated_paths": []}
+        if tname == "kv.mount_subdoc":
+            res = self.kernel.mount_subdoc(
+                str(args.get("path") or ""),
+                query=args.get("query"),
+                json_key=args.get("json_key"),
+                tier=str(args.get("tier") or "T3"),
+                actor=actor,
+            )
+            return {"ok": True, "tool": "kv.mount_subdoc", "raw_text": json.dumps(res, ensure_ascii=False)[:4000], "summary": f"Mounted subdoc from {args.get('path')}", "mutated_paths": []}
+        if tname == "docs_kb.search":
+            hits = self.kernel.search_companion_kb(str(args.get("query") or ""), limit=int(args.get("limit") or 6))
+            txt = "\n".join(f"- [{h.get('id')}] {h.get('heading')}: {h.get('snippet', '')}" for h in hits)
+            return {"ok": True, "tool": "docs_kb.search", "hits": hits, "raw_text": txt or "No KB matches.", "summary": f"{len(hits)} KB hit(s)", "mutated_paths": []}
+        if tname == "kv.scout_blindspots":
+            return self.kernel.run_blindspot_scout(
+                task=str(args.get("task") or ""),
+                scout_paths=list(args.get("scout_paths") or []),
+                query=str(args.get("query") or ""),
+                actor=actor,
+            )
+        if tname == "spawn_subagent":
+            return self.kernel.run_transient_subagent(
+                role=str(args.get("role") or "Codebase Scout"),
+                task=str(args.get("task") or ""),
+                paths=list(args.get("paths") or []),
+                read_only=bool(args.get("read_only", True)),
+                actor=actor,
+            )
+
+        # Pi extension tool (`ext.<name>` or raw name)
+        if self._ext_mgr is not None:
+            raw_ext = tname[4:] if tname.startswith("ext.") else tname
+            if raw_ext in self._ext_mgr.tools:
+                gate = self.emit_extension_gate("on_before_tool", {"tool": raw_ext, "arguments": args})
+                if not gate.get("allowed", True):
+                    return {"ok": False, "tool": tname, "denied": True, "error": "; ".join(gate.get("reasons") or ["Vetoed by extension"])}
+                try:
+                    out = self._ext_mgr.tools[raw_ext].handler(**args)
+                    raw_txt = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+                    return {"ok": True, "tool": tname, "raw_text": raw_txt[:12_000], "summary": raw_txt[:200], "mutated_paths": []}
+                except Exception as exc:
+                    return {"ok": False, "tool": tname, "error": str(exc), "mutated_paths": []}
+
+        # External MCP tool (`mcp.<server_id>.<tool_name>`)
+        if tname.startswith("mcp.") and self.mcp_client is not None:
+            parts = tname.split(".", 2)
+            if len(parts) == 3:
+                _, sid, raw_tool = parts
+                pol = self.mcp_client.effective_tool_policy(sid, raw_tool)
+                if pol == "deny":
+                    return {"ok": False, "tool": tname, "denied": True, "error": f"Denied by Studio MCP guardrails: {tname}"}
+                if pol == "confirm" and actor == "agent":
+                    # Gate cleanly through Shell-Chrome Approval Queue when running interactively
+                    if hasattr(self.kernel, "request_tool_approval_blocking"):
+                        approved = self.kernel.request_tool_approval_blocking(tname, args)
+                        if not approved:
+                            return {"ok": False, "tool": tname, "approval_required": True, "denied": True, "error": f"Human rejected MCP tool {tname}"}
+                return self.mcp_client.call_tool(sid, raw_tool, args)
+
+        return None
+
+
+def _short_hash(s: str) -> str:
+    return hashlib.sha256(str(s).encode("utf-8")).hexdigest()[:8]

@@ -442,6 +442,54 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "traces": self.kernel.arena.list_traces()})
             return
 
+        if path == "/api/studio/timeline":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            tid = (qs.get("thread_id") or [None])[0]
+            self.send_json(200, {"ok": True, **self.kernel.get_thread_timeline(tid)})
+            return
+
+        if path == "/api/studio/turn_frame":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            fid = (qs.get("frame_id") or [""])[0]
+            frame = self.kernel.inspect_turn_frame(fid, actor="human")
+            if frame is None:
+                self.send_json(404, {"ok": False, "error": f"Unknown turn frame: {fid}"})
+            else:
+                self.send_json(200, {"ok": True, "frame": frame})
+            return
+
+        if path == "/api/studio/tools/registry":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, {
+                "ok": True,
+                "directory": self.kernel.tool_registry.build_compact_directory(),
+                "tools": self.kernel.tool_registry.all_tool_entries(),
+                "extensions": self.kernel.tool_registry.list_extensions(),
+            })
+            return
+
+        if path == "/api/studio/skills":
+            self.kernel.tool_registry.refresh_skills_and_rules()
+            self.send_json(200, {"ok": True, **self.kernel.tool_registry.list_skills_and_rules()})
+            return
+
+        if path == "/api/studio/mcp/servers":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, {"ok": True, "servers": self.kernel.mcp_client.list_servers()})
+            return
+
         if path == "/api/studio/ab/status":
             view = self._resolve_caller_view(qs)
             if view.principal != "human":
@@ -903,6 +951,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     horizon_rank=body.get("horizon_rank"),
                     strip_summaries=body.get("strip_summaries"),
                     select=bool(body.get("select", True)),
+                    project_id=body.get("project_id") if "project_id" in body else body.get("lens_id"),
+                    pinned=bool(body.get("pinned", False)),
                 )
                 self.send_json(200, {"ok": True, "thread": thr})
             except ValueError as e:
@@ -1339,10 +1389,56 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/threads/fork":
             try:
-                child = self.kernel.fork_thread(body.get("thread_id"), title=body.get("title"))
+                child = self.kernel.fork_thread(
+                    body.get("thread_id"),
+                    title=body.get("title"),
+                    turn_index=int(body["turn_index"]) if body.get("turn_index") is not None else None,
+                    harness_overrides=body.get("harness_overrides") if isinstance(body.get("harness_overrides"), dict) else None,
+                )
                 self.send_json(200, {"ok": True, "thread": child})
             except KeyError as e:
                 self.send_json(404, {"error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"error": str(e)})
+            return
+
+        if path == "/api/studio/threads/pin":
+            try:
+                res = self.kernel.pin_thread(str(body.get("thread_id") or ""), pinned=bool(body.get("pinned", True)))
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/threads/move":
+            try:
+                pid = body.get("project_id") if "project_id" in body else body.get("lens_id")
+                res = self.kernel.move_thread_to_project(str(body.get("thread_id") or ""), pid)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/threads/delete":
+            try:
+                res = self.kernel.delete_thread(str(body.get("thread_id") or ""))
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/threads/rewind":
+            try:
+                res = self.kernel.rewind_thread(
+                    body.get("thread_id"),
+                    int(body.get("turn_index") or 0),
+                    restore_context=bool(body.get("restore_context", True)),
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/threads/rename":
@@ -1428,11 +1524,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/threads/select":
             tid = str(body.get("thread_id") or "")
-            if tid in self.kernel.threads:
-                self.kernel.active_thread_id = tid
-                self.kernel.emit("state_sync", {"reason": "thread_select", "thread_id": tid})
-                self.send_json(200, {"ok": True, "activeThreadId": tid})
-            else:
+            try:
+                res = self.kernel.select_thread(
+                    tid,
+                    restore_context=bool(body.get("restore_context", True)),
+                )
+                self.send_json(200, {"ok": True, "activeThreadId": tid, **res})
+            except KeyError:
                 self.send_json(404, {"error": f"Unknown thread: {tid}"})
             return
 
@@ -1578,6 +1676,169 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 note=str(body.get("note") or ""),
             )
             self.send_json(200 if res.get("ok") else (400 if res.get("code") == "EMPTY_AMENDMENT" else 409), res)
+            return
+
+        if path == "/api/studio/agent/followup":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.queue_followup_coding_agent(
+                thread_id=body.get("thread_id"),
+                message=str(body.get("message") or ""),
+            )
+            self.send_json(200 if res.get("ok") else 409, res)
+            return
+
+        if path == "/api/studio/agent/abort":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.abort_coding_agent(thread_id=body.get("thread_id"))
+            self.send_json(200 if res.get("ok") else 409, res)
+            return
+
+        if path == "/api/studio/scout/run":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            raw_sp = body.get("scout_paths")
+            if isinstance(raw_sp, str):
+                scout_paths = [x.strip() for x in raw_sp.split(",") if x.strip()]
+            elif isinstance(raw_sp, list):
+                scout_paths = [str(x).strip() for x in raw_sp if str(x).strip()]
+            else:
+                scout_paths = []
+            res = self.kernel.run_blindspot_scout(
+                task=str(body.get("task") or ""),
+                scout_paths=scout_paths,
+                query=str(body.get("query") or ""),
+                thread_id=body.get("thread_id"),
+                actor="human",
+            )
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/subagent/run":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.run_transient_subagent(
+                role=str(body.get("role") or "Codebase Scout"),
+                task=str(body.get("task") or ""),
+                paths=list(body.get("paths") or []),
+                read_only=bool(body.get("read_only", True)),
+                thread_id=body.get("thread_id"),
+                actor="human",
+            )
+            self.send_json(200 if res.get("ok") else 400, res)
+            return
+
+        if path == "/api/studio/tools/search":
+            res = self.kernel.tool_registry.search_tools(str(body.get("query") or ""), limit=int(body.get("limit") or 12))
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/tools/describe":
+            raw_names = body.get("names")
+            if isinstance(raw_names, str):
+                raw_names = [x.strip() for x in raw_names.split(",") if x.strip()]
+            res = self.kernel.tool_registry.describe_tools(list(raw_names or []), mount_t3=bool(body.get("mount_t3", True)))
+            self.send_json(200 if res.get("ok") else 400, res)
+            return
+
+        if path == "/api/studio/skills/load":
+            res = self.kernel.tool_registry.load_skill_brick(str(body.get("name") or ""), tier=str(body.get("tier") or "T3"))
+            self.send_json(200 if res.get("ok") else 404, res)
+            return
+
+        if path == "/api/studio/extensions/reload":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.tool_registry.reload_extensions()
+            self.kernel.emit("state_sync", {"reason": "extensions_reloaded"})
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/mcp/servers":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                raw_cmd = body.get("command")
+                if isinstance(raw_cmd, str):
+                    import shlex
+                    cmd_list = shlex.split(raw_cmd)
+                elif isinstance(raw_cmd, list):
+                    cmd_list = [str(x) for x in raw_cmd]
+                else:
+                    cmd_list = []
+                srv = self.kernel.mcp_client.add_server(
+                    name=str(body.get("name") or ""),
+                    transport=str(body.get("transport") or "stdio"),
+                    command=cmd_list,
+                    url=str(body.get("url") or ""),
+                    headers=body.get("headers") if isinstance(body.get("headers"), dict) else None,
+                    env=body.get("env") if isinstance(body.get("env"), dict) else None,
+                    default_policy=str(body.get("default_policy") or "confirm"),
+                    server_id=body.get("server_id"),
+                    project_id=body.get("project_id"),
+                )
+                if body.get("auto_connect", True):
+                    srv = self.kernel.mcp_client.connect_server(srv["id"])
+                self.kernel.emit("state_sync", {"reason": "mcp_server_added", "server_id": srv["id"]})
+                self.send_json(200, {"ok": True, "server": srv})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mcp/servers/connect":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                srv = self.kernel.mcp_client.connect_server(str(body.get("server_id") or ""))
+                self.kernel.emit("state_sync", {"reason": "mcp_server_connected", "server_id": srv["id"]})
+                self.send_json(200, {"ok": True, "server": srv})
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mcp/servers/disconnect":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.mcp_client.disconnect_server(str(body.get("server_id") or ""))
+            self.kernel.emit("state_sync", {"reason": "mcp_server_disconnected", "server_id": res["server_id"]})
+            self.send_json(200, res)
+            return
+
+        if path == "/api/studio/mcp/servers/remove":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.mcp_client.remove_server(str(body.get("server_id") or ""))
+                self.kernel.emit("state_sync", {"reason": "mcp_server_removed", "server_id": res["removed"]})
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mcp/servers/policy":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                srv = self.kernel.mcp_client.set_tool_policy(
+                    str(body.get("server_id") or ""),
+                    str(body.get("tool_name") or ""),
+                    str(body.get("policy") or "confirm"),
+                )
+                self.kernel.emit("state_sync", {"reason": "mcp_policy_updated", "server_id": srv["id"]})
+                self.send_json(200, {"ok": True, "server": srv})
+            except (KeyError, ValueError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/agent/run":
@@ -1799,6 +2060,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 n_ctx=int(body.get("n_ctx") or 196608),
                 auto_approve_writes=bool(body.get("auto_approve_writes", False)),
                 auto_approve_commands=bool(body.get("auto_approve_commands", False)),
+                interactive_approvals=bool(body.get("interactive_approvals", False)),
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

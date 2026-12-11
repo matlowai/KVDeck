@@ -38,7 +38,7 @@ function shortId(id, maxLen = 18) {
 
 const MODE_LABELS = {
   none: "Swap Slot",
-  rewind_to_prompt: "Rewind <think>",
+  rewind_to_prompt: "Rewind Live <think>",
   splice_pages: "Splice Pages",
 };
 
@@ -371,8 +371,8 @@ export function mountSigkvConsole(sdk, hostEl, opts = {}) {
                   data-sigkv-open-action="rewind_to_prompt"
                   data-sigkv-agent="${escHtml(slot.agent_id)}"
                   ${lockedOut ? "disabled" : ""}
-                  title="${lockedOut ? "Locked by Sterile Cockpit (thinking_open=false). Click Override to unlock." : "Rewind open <think> stream back to prompt boundary with optional brick/capsule update"}"
-                >↶ Rewind &lt;think&gt;</button>
+                  title="${lockedOut ? "Locked by Sterile Cockpit (thinking_open=false). Click Override to unlock." : "Rewind actively streaming live <think> back to prompt boundary with optional brick/capsule update"}"
+                >↶ Rewind Live &lt;think&gt;</button>
                 <button
                   type="button"
                   class="btn btn-xs btn-danger"

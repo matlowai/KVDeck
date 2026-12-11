@@ -387,6 +387,29 @@ class WorkingMemoryBoard:
         })
         return diff
 
+    def restore_snapshot(self, snap: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+        """Restore `W0` board state from a saved TurnFrame/thread snapshot cleanly."""
+        if not isinstance(snap, Mapping) or not snap:
+            return self.reset()
+        with self._lock:
+            raw_sections = snap.get("sections") if isinstance(snap.get("sections"), Mapping) else {}
+            restored: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
+            counters: dict[str, int] = {s: 0 for s in SECTIONS}
+            for sec in SECTIONS:
+                items = raw_sections.get(sec)
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, Mapping):
+                            restored[sec].append(copy.deepcopy(dict(it)))
+                    counters[sec] = len(restored[sec])
+            self._sections = restored
+            self._counters = counters
+            self.revision = int(snap.get("revision") or 0)
+            self.updated_at = float(snap.get("updated_at") or round(time.time(), 3))
+            ev = snap.get("recent_events")
+            self._recent_events = copy.deepcopy(list(ev))[-12:] if isinstance(ev, list) else []
+            return self.snapshot()
+
     def render_markdown(self) -> str:
         """Render a compact, <= 600-token Markdown brick for live GPU KV extraction."""
         with self._lock:

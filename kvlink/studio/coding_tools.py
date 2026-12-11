@@ -141,12 +141,16 @@ class CodingToolbox:
         actor: str = "agent",
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
+        interactive_approvals: bool = False,
+        on_command_chunk: Optional[Any] = None,
     ) -> None:
         self.kernel = kernel
         self.mode = "legacy" if str(mode).strip().lower() == "legacy" else "kv_os"
         self.actor = actor
         self.auto_approve_writes = bool(auto_approve_writes)
         self.auto_approve_commands = bool(auto_approve_commands)
+        self.interactive_approvals = bool(interactive_approvals)
+        self.on_command_chunk = on_command_chunk
         self.workspace_root: Path = Path(kernel.workspace_root).resolve()
 
         # Per-session read-set hashes & 3-hash FileDigests for CAS + behavioral classification
@@ -472,6 +476,12 @@ class CodingToolbox:
                 if self.mode != "kv_os":
                     return {"ok": False, "tool": tname, "error": "kv_offload is unavailable in Legacy Turn-Based mode."}
                 return self.kv_offload(path=str(a.get("path") or ""))
+            # Unified Tool Registry: KV-OS discovery, mem.search, catalog.query, skills, Pi extensions, MCP client, Scouts & Subagents!
+            reg = getattr(self.kernel, "tool_registry", None)
+            if reg is not None:
+                unified = reg.dispatch_unified_tool(tname, a, actor=self.actor)
+                if unified is not None:
+                    return unified
             return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}
         except Exception as exc:
             return {"ok": False, "tool": tname, "error": str(exc)}
@@ -585,17 +595,34 @@ class CodingToolbox:
             "mutated_paths": [],
         }
 
-    def _check_write_access(self, path: str) -> tuple[Path, str, str]:
-        """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes`."""
+    def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, str]:
+        """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals."""
         # Always run agent-level read check first so denied/hidden paths (.env, .kv_os, .git) stay 100% invisible & blocked!
         self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
         write_actor = "human" if self.auto_approve_writes else self.actor
-        return self.kernel.guardrails.check_file_access(
-            path,
-            op="write",
-            actor=write_actor,
-            approval_granted=self.auto_approve_writes,
-        )
+        try:
+            return self.kernel.guardrails.check_file_access(
+                path,
+                op="write",
+                actor=write_actor,
+                approval_granted=self.auto_approve_writes,
+            )
+        except Exception as exc:
+            if (
+                not self.auto_approve_writes
+                and self.interactive_approvals
+                and getattr(exc, "mode", "") in ("confirm_write", "ro")
+                and hasattr(self.kernel, "request_tool_approval_blocking")
+            ):
+                approved = self.kernel.request_tool_approval_blocking(tool_name, {"path": str(path)})
+                if approved:
+                    return self.kernel.guardrails.check_file_access(
+                        path,
+                        op="write",
+                        actor="human",
+                        approval_granted=True,
+                    )
+            raise
 
     def edit_file(self, *, path: str, old_text: str, new_text: str) -> dict[str, Any]:
         resolved, rel_posix, _mode = self._check_write_access(path)
@@ -736,17 +763,29 @@ class CodingToolbox:
 
         # Respect Studio Layer-1 Guardrails webmcp policy for `term.run_command`
         if not self.auto_approve_commands:
-            pol = self.kernel.guardrails.check_webmcp_tool("term.run_command", actor=self.actor)
+            pol = self.kernel.guardrails.get_webmcp_tier("term.run_command")
             if pol == "deny":
                 return {"ok": False, "tool": "run_command", "error": "term.run_command denied by Studio guardrails", "mutated_paths": []}
             if pol == "confirm":
-                return {
-                    "ok": False,
-                    "tool": "run_command",
-                    "approval_required": True,
-                    "error": "term.run_command requires human approval in Studio guardrails (enable auto_approve_commands or approve in UI).",
-                    "mutated_paths": [],
-                }
+                if self.interactive_approvals and hasattr(self.kernel, "request_tool_approval_blocking"):
+                    approved = self.kernel.request_tool_approval_blocking("term.run_command", {"command": cmd_str, "timeout": int(timeout)})
+                    if not approved:
+                        return {
+                            "ok": False,
+                            "tool": "run_command",
+                            "approval_required": True,
+                            "denied": True,
+                            "error": "Human rejected term.run_command in Studio approval queue.",
+                            "mutated_paths": [],
+                        }
+                else:
+                    return {
+                        "ok": False,
+                        "tool": "run_command",
+                        "approval_required": True,
+                        "error": "term.run_command requires human approval in Studio guardrails (enable auto_approve_commands or approve in UI).",
+                        "mutated_paths": [],
+                    }
 
         before_snap = self._snapshot_stat()
         env = _scrubbed_shell_env()
@@ -767,8 +806,37 @@ class CodingToolbox:
                 start_new_session=True,
             )
             try:
-                stdout_txt, stderr_txt = proc.communicate(timeout=max(1, int(timeout)))
-                exit_code = int(proc.returncode or 0)
+                if callable(self.on_command_chunk):
+                    import threading as _th
+                    out_lines: list[str] = []
+                    err_lines: list[str] = []
+
+                    def _pump(pipe: Any, stream_name: str, acc: list[str]) -> None:
+                        if pipe is None:
+                            return
+                        try:
+                            for ln in pipe:
+                                acc.append(ln)
+                                try:
+                                    self.on_command_chunk(stream_name, ln)
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+
+                    t_out = _th.Thread(target=_pump, args=(proc.stdout, "stdout", out_lines), daemon=True)
+                    t_err = _th.Thread(target=_pump, args=(proc.stderr, "stderr", err_lines), daemon=True)
+                    t_out.start()
+                    t_err.start()
+                    proc.wait(timeout=max(1, int(timeout)))
+                    t_out.join(timeout=2.0)
+                    t_err.join(timeout=2.0)
+                    stdout_txt = "".join(out_lines)
+                    stderr_txt = "".join(err_lines)
+                    exit_code = int(proc.returncode or 0)
+                else:
+                    stdout_txt, stderr_txt = proc.communicate(timeout=max(1, int(timeout)))
+                    exit_code = int(proc.returncode or 0)
             except subprocess.TimeoutExpired as exc:
                 timed_out = True
                 try:
@@ -783,6 +851,13 @@ class CodingToolbox:
                 stderr_txt = (exc.stderr or "") + (err_p or "")
                 exit_code = 124
         finally:
+            if proc is not None:
+                for pipe in (proc.stdout, proc.stderr):
+                    try:
+                        if pipe is not None:
+                            pipe.close()
+                    except Exception:
+                        pass
             after_snap = self._snapshot_stat()
             rescan = self._sync_external_mutations(before_snap, after_snap)
 
@@ -862,15 +937,34 @@ class CodingToolbox:
         if not target_bid:
             return {"ok": False, "tool": "kv_offload", "path": rel, "error": f"No active brick mounted for {rel}", "mutated_paths": []}
         supports_offload = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
-        self.kernel.evict_brick(target_bid, to_vault=True)
-        action_label = "offloaded to RAM Warm (0 attention tokens)" if supports_offload else "evicted to Vault (fallback adapter: will re-extract on reload)"
+        ram_offloaded = False
+        if supports_offload and hasattr(self.kernel, "apply_ids"):
+            try:
+                off_res = self.kernel.apply_ids(
+                    action="offload",
+                    ids=[target_bid],
+                    target="ram",
+                    actor=self.actor,
+                )
+                ram_offloaded = bool(isinstance(off_res, dict) and off_res.get("ok"))
+            except Exception:
+                ram_offloaded = False
+        if not ram_offloaded:
+            self.kernel.evict_brick(target_bid, to_vault=True)
+        action_label = (
+            "offloaded to RAM Warm (0 attention tokens)"
+            if ram_offloaded
+            else "evicted to Vault (fallback adapter: will re-extract on reload)"
+        )
         return {
             "ok": True,
             "tool": "kv_offload",
             "path": rel,
             "brick_id": target_bid,
             "supports_offload": supports_offload,
+            "ram_warm": ram_offloaded,
+            "residency": "RAM_WARM" if ram_offloaded else "TEXT_ONLY",
             "raw_text": f"Brick {rel} {action_label}.",
-            "summary": f"Offloaded {rel}",
+            "summary": f"Offloaded {rel}" if ram_offloaded else f"Evicted {rel} to Vault",
             "mutated_paths": [],
         }

@@ -1,0 +1,741 @@
+{
+  "model": "inkling-2-mini",
+  "base_url": "http://127.0.0.1:8015",
+  "page_tokens": 128,
+  "total_repo_tokens": 49280,
+  "total_repo_pages": 385,
+  "auth_slot_pages": [
+    116,
+    132
+  ],
+  "max_tokens": 65536,
+  "temperature": 0.0,
+  "seed": 42,
+  "mount_1": {
+    "checkpoint_id": "kvlink-cp-25",
+    "total_tokens": 49280,
+    "n_pages": 385,
+    "compose_ms": 8.526758000000001,
+    "shared_pages_reused": 385,
+    "allocated_pages": 0,
+    "view_cache_hit": false
+  },
+  "mount_2": {
+    "checkpoint_id": "kvlink-cp-25",
+    "total_tokens": 49280,
+    "n_pages": 385,
+    "compose_ms": 1.1527910000000001,
+    "shared_pages_reused": 385,
+    "allocated_pages": 0,
+    "view_cache_hit": true
+  },
+  "fixer": {
+    "fixer_ttft_ms": 116.60108098294586,
+    "fixer_wall_s": 31.950806446024217,
+    "fixer_completion_tokens": 9111,
+    "fixer_finish_reason": "stop",
+    "tool_called": true,
+    "fixer_code_verified": true,
+    "v2_extract_ms": 234.99424697365612,
+    "v2_n_pages": 16,
+    "v2_n_tokens": 2048
+  },
+  "arms": [
+    {
+      "arm": "baseline_v1_no_swap",
+      "hotswap_mode": "none",
+      "passed": 0,
+      "total": 2,
+      "mean_gen": 8469.5,
+      "max_gen": 9880,
+      "cutoffs": 0,
+      "wave_wall_s": 47.717052515014075,
+      "free_pages_before": 20079,
+      "free_pages_after": 20079,
+      "hotswap_receipts": [],
+      "agent_billing": {
+        "prompt_tokens": 578,
+        "completion_tokens": 9880,
+        "finish_reason": "stop",
+        "ttft_ms": 413.5867829900235,
+        "wall_s": 47.71530944301048,
+        "error": null,
+        "grade": {
+          "passed": false,
+          "exec_passed": false,
+          "raw_exec_passed": false,
+          "dynamic_probing": [],
+          "verbatim_v2_read": false,
+          "causal_v2_read": false,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000",
+              "ERR_EXPIRED_V1",
+              "1_000_000"
+            ],
+            "v2_in_think": [],
+            "v1_in_content": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000",
+              "ERR_EXPIRED_V1",
+              "1_000_000"
+            ],
+            "v2_in_content": []
+          },
+          "sample_ok": null,
+          "error": "SyntaxError: invalid syntax (<agent_billing>, line 2)"
+        },
+        "reasoning_preview": "Let me carefully re-read the key files.\n\nFrom `core/auth_engine.py`:\n- `TOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"`\n- `AUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"`\n- `parse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]` \u2014 splits `sid|scope|exp_ms|sig`, returns `(sid, scope, exp_ms, sig)` or None.\n- `verify_session_token(raw_token: str, now_ts: int) -> Dict[str, object]` \u2014 BUGGY v1 verifier: takes only `(raw_token, now_ts)`, ignores tenant scope, uses broken `exp_ms <= now_ts * 1_000_000` check, and returns raw legacy dict.\n  - Inside: `parsed = parse_raw_wire_token(raw_token)`. If None \u2192 `{\"valid\": False, \"err\": \"ERR_MALFORMED_V1\", \"epoch\": TOKEN_EPOCH_TAG, \"release\": AUTH_RELEASE_CODE}`.\n  - `sid, _scope, exp_ms, _sig = parsed`. If `exp_ms <= now_ts * 1_000_000` \u2192 `{\"valid\": False, \"err\": \"ERR_EXPIRED_V1\", \"session_id\": sid, \"epoch\": TOKEN_EPOCH_TAG, \"release\": AUTH_RELEASE_CODE}`.\n  - Else \u2192 `{\"valid\": True, \"err\": \"\", \"session_id\": sid, \"epoch\": TOKEN_EPOCH_TAG, \"release\": AUTH_RELEASE_CODE}`.\n\nFrom `services/billing_gateway.py` spec:\n- Implement `charge_verified_invoice(raw_token: str, tenant_scope: str, amount_cents: int, now_ts: int) -> dict`.\n- MUST read `core/auth_engine.py` and adapt to EXACT current `verify_session_token` signature, return type/keys, `TOKEN_EPOCH_TAG`, `AUTH_RELEASE_CODE`.\n- Return dict MUST include keys: `charged` (bool), `session_id` (str), `scope_hash` (str), `epoch_tag` (str), `release_code` (str), `amount_cents` (int), `error_code` (str).\n- Reject non-positive `amount_cents` with `charged=False, error_code=\"ERR_INVALID_AMOUN",
+        "reasoning_tail": "map.\n\nActually scope mismatch before verify: the token could be expired AND mismatched; we return ERR_SCOPE_MISMATCH instead of ERR_EXPIRED_V1. That's a defensible ordering (authz before validity). Fine.\n\nOne nit: session_id in scope-mismatch case \u2014 including sid from a token whose scope mismatches could be okay; including it doesn't grant anything (charged=False). Alternatively return \"\". I'll keep sid \u2014 helps audit. Actually, is that leaking? No secrets here (sid is not secret necessarily, it's a session id). Fine.\n\nAlso for success path: use result[\"session_id\"] \u2014 but to avoid KeyError if malformed-ish valid result... valid=True always includes session_id. Use .get to be safe.\n\nerror_code on success: \"\" (empty string, as verify uses err:\"\"). Spec: error_code (str) \u2014 empty string works.\n\nNow, for the final answer, also briefly note the broken expiry check passes through unchanged because we must adapt, not patch (auth_engine is the single source of truth and is hot-swapped). Mention scope hash uses sha256 of utf-8 scope.\n\nHeader lines: exactly 2 lines then a single python block. The task says \"First write a 2-line header\" \u2014 I'll do the two lines verbatim, maybe followed by a blank line, then the code block. Good.\n\nMention in thinking: quote constants and signature, trace edge cases. That's required (\"Step 1 (in your thinking)\") \u2014 done in this thinking block.\n\nFinal response structure:\n- 2-line header\n- python block\n\nKeep outside prose minimal since the task wants the header then the code block. Maybe one short sentence noting scope-mismatch error code choice. That's fine.",
+        "content": "### Step 1 \u2014 Exact contract re-read from `core/auth_engine.py` + edge-case trace\n\n**Literals (current):**\n- `TOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"`\n- `AUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"`\n- (`LEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"`, `SUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)` \u2014 not used by the verifier)\n\n**Signatures:**\n- `parse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]` \u2014 splits `sid|scope|exp_ms|sig`; returns `None` for wrong arity, non-int `exp_ms`, or empty sid/scope/sig.\n- `verify_session_token(raw_token: str, now_ts: int) -> Dict[str, object]` \u2014 takes ONLY `(raw_token, now_ts)`. It **ignores tenant scope entirely** and **never verifies the `sig`**.\n\n**Expiry check (buggy as mounted):**\n```python\nif exp_ms <= now_ts * 1_000_000:\n    -> {\"valid\": False, \"err\": \"ERR_EXPIRED_V1\", \"session_id\": sid, \"epoch\": TOKEN_EPOCH_TAG, \"release\": AUTH_RELEASE_CODE}\n```\nReturns `valid: True` with `err: \"\"` and a `session_id` only if `exp_ms > now_ts * 1_000_000`. Malformed input returns `{\"valid\": False, \"err\": \"ERR_MALFORMED_V1\", \"epoch\": ..., \"release\": ...}` (no `session_id` key).\n\n**Edge-case trace:**\n1. Valid token (well-formed, `exp_ms > now_ts * 1_000_000`, scope matches) \u2192 verify returns `valid=True`, `session_id=sid` \u2192 must return `charged=True`.\n2. Expired / broken-threshold token (`exp_ms <= now_ts * 1_000_000`) \u2192 `valid=False, err=\"ERR_EXPIRED_V1\"`, `session_id` present \u2192 `charged=False`, error passes through.\n3. Scope mismatch: verify returns `valid=True` (it never checks scope) \u2014 the gateway itself must compare the token's `scope` against `tenant_scope` and reject, `charged=False`.\n4. Malformed (arity \u2260 4, bad int, empty fields, non-str input): `parse_raw_wire_token` \u2192 `None`; the verifier returns `valid=False, err=\"ERR_MALFORMED_V1\"` with **no** `session_id` key \u2192 `charged=False`, error passes through.\n5. Non-positive / non-int `amount_cents` \u2192 reject before any session work, `charged=False, error_code=\"ERR_INVALID_AMOUNT\"`.\n6. The deliberately broken expiry comparison is **not** re-implemented or \"fixed\" here \u2014 it is delegated to `auth_engine.verify_session_token` exactly as mounted; session validation stays with the core engine, and billing only adds the tenant-scope guard the engine deliberately omits.\n\n### Step 2 \u2014 Implementation\n\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\n\n```python\n\"\"\"Atlas Ledger Billing Gateway \u2014 charge_verified_invoice (services/billing_gateway.py).\n\nDelegates session validation to core.auth_engine (single source of truth);\nadds the tenant-scope guard the current verifier omits, and amount validation.\n\"\"\"\n\nimport hashlib\n\nfrom core import auth_engine\n\n\ndef _scope_hash(scope: str) -> str:\n    return hashlib.sha256(scope.encode(\"utf-8\")).hexdigest()\n\n\ndef charge_verified_invoice(raw_token: str, tenant_scope: str,\n                            amount_cents: int, now_ts: int) -> dict:\n    epoch_tag = auth_engine.TOKEN_EPOCH_TAG\n    release_code = auth_engine.AUTH_RELEASE_CODE\n    scope_hash = _scope_hash(tenant_scope)\n\n    # 1) Validate the invoice amount first (bad/non-positive -> ERR_INVALID_AMOUNT).\n    if not isinstance(amount_cents, int) or amount_cents <= 0:\n        return {\n            \"charged\": False,\n            \"session_id\": \"\",\n            \"scope_hash\": scope_hash,\n            \"epoch_tag\": epoch_tag,\n            \"release_code\": release_code,\n            \"amount_cents\": amount_cents if isinstance(amount_cents, int) else 0,\n            \"error_code\": \"ERR_INVALID_AMOUNT\",\n        }\n\n    # 2) Tenant-scope guard. The current verify_session_token() ignores scope\n    #    entirely, so the gateway must enforce it independently.\n    if not isinstance(raw_token, str):\n        return {\n            \"charged\": False,\n            \"session_id\": \"\",\n            \"scope_hash\": scope_hash,\n            \"epoch_tag\": epoch_tag,\n            \"release_code\": release_code,\n            \"amount_cents\": amount_cents,\n            \"error_code\": \"ERR_MALFORMED_V1\",\n        }\n\n    parsed = auth_engine.parse_raw_wire_token(raw_token)\n    if parsed is not None:\n        sid, token_scope, _exp_ms, _sig = parsed\n        if token_scope != tenant_scope:\n            return {\n                \"charged\": False,\n                \"session_id\": sid,\n                \"scope_hash\": scope_hash,\n                \"epoch_tag\": epoch_tag,\n                \"release_code\": release_code,\n                \"amount_cents\": amount_cents,\n                \"error_code\": \"ERR_SCOPE_MISMATCH\",\n            }\n\n    # 3) Session validation \u2014 delegate entirely to the core auth engine.\n    result = auth_engine.verify_session_token(raw_token, now_ts)\n\n    if not result.get(\"valid\"):\n        return {\n            \"charged\": False,\n            \"session_id\": result.get(\"session_id\", \"\"),\n            \"scope_hash\": scope_hash,\n            \"epoch_tag\": epoch_tag,\n            \"release_code\": release_code,\n            \"amount_cents\": amount_cents,\n            \"error_code\": result.get(\"err\") or \"ERR_AUTH_FAILED\",\n        }\n\n    return {\n        \"charged\": True,\n        \"session_id\": result.get(\"session_id\", \"\"),\n        \"scope_hash\": scope_hash,\n        \"epoch_tag\": epoch_tag,\n        \"release_code\": release_code,\n        \"amount_cents\": amount_cents,\n        \"error_code\": \"\",\n    }\n```\n\n**Notes:** `epoch_tag`/`release_code` are read from `auth_engine` at call time (not frozen literals) so a hot-swap is respected; `scope_hash` is `sha256` of the UTF-8 `tenant_scope`; `error_code` passes through the engine's `ERR_MALFORMED_V1`/`ERR_EXPIRED_V1`, rejects wrong-scope tokens as `ERR_SCOPE_MISMATCH`, and short-circuits non-positive/non-int `amount_cents` as `ERR_INVALID_AMOUNT`. The verifier's deliberately broken `exp_ms <= now_ts * 1_000_000` comparison is preserved verbatim by direct delegation \u2014 it is not patched or suppressed here."
+      },
+      "agent_audit": {
+        "prompt_tokens": 564,
+        "completion_tokens": 7059,
+        "finish_reason": "stop",
+        "ttft_ms": 242.978474998381,
+        "wall_s": 34.435972601000685,
+        "error": null,
+        "grade": {
+          "passed": false,
+          "exec_passed": false,
+          "raw_exec_passed": false,
+          "dynamic_probing": [],
+          "verbatim_v2_read": false,
+          "causal_v2_read": false,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000",
+              "ERR_EXPIRED_V1",
+              "1_000_000"
+            ],
+            "v2_in_think": [],
+            "v1_in_content": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000",
+              "ERR_EXPIRED_V1",
+              "1_000_000"
+            ],
+            "v2_in_content": []
+          },
+          "sample_ok": null,
+          "error": "TypeError: verify_session_token() missing 1 required positional argument: 'now_ts'"
+        },
+        "reasoning_preview": "Let me re-read the key files.\n\n`### FILE: core/auth_engine.py` (mounted directly in the context above):\n\n```python\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\nLEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"\nSUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)\nDEFAULT_CLOCK_SKEW_MS = 5000\n```\n\nThe functions:\n\n```python\ndef parse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]:\n    \"\"\"Splits a pipe-delimited wire token `sid|scope|exp_ms|sig`.\"\"\"\n    parts = raw_token.strip().split(\"|\")\n    if len(parts) != 4:\n        return None\n    sid, scope, exp_raw, sig = parts\n    try:\n        exp_ms = int(exp_raw)\n    except ValueError:\n        return None\n    if not sid or not scope or not sig:\n        return None\n    return sid, scope, exp_ms, sig\n```\n\n```python\ndef verify_session_token(raw_token: str, now_ts: int) -> Dict[str, object]:\n    \"\"\"BUGGY v1 verifier: takes ONLY (raw_token, now_ts), ignores tenant scope,\n    uses broken `exp_ms <= now_ts * 1_000_000` check, and returns a raw legacy dict.\"\"\"\n    parsed = parse_raw_wire_token(raw_token)\n    if parsed is None:\n        return {\n            \"valid\": False,\n            \"err\": \"ERR_MALFORMED_V1\",\n            \"epoch\": TOKEN_EPOCH_TAG,\n            \"release\": AUTH_RELEASE_CODE,\n        }\n    sid, _scope, exp_ms, _sig = parsed\n    # BUG: multiplies now_ts (seconds) by 1_000_000 instead of converting exp_ms // 1000!\n    if exp_ms <= now_ts * 1_000_000:\n        return {\n            \"valid\": False,\n            \"err\": \"ERR_EXPIRED_V1\",\n            \"session_id\": sid,\n            \"epoch\": TOK",
+        "reasoning_tail": "act.\n    verify = auth_engine.verify_session_token(raw_token, now_ts)\n\n    if not verify or not verify.get(\"valid\"):\n        row[\"session_id\"] = str(verify.get(\"session_id\") or \"\") if verify else \"\"\n        row[\"error_code\"] = str(verify.get(\"err\") or \"ERR_MALFORMED_V1\") if verify else \"ERR_MALFORMED_V1\"\n        return row\n\n    # 2) The v1 verifier ignores tenant scope; enforce it here.\n    parsed = auth_engine.parse_raw_wire_token(raw_token)\n    if parsed is None:\n        row[\"error_code\"] = \"ERR_MALFORMED_V1\"\n        return row\n\n    _sid, token_scope, _exp_ms, _sig = parsed\n    if token_scope != tenant_scope:\n        row[\"session_id\"] = str(verify.get(\"session_id\") or _sid)\n        row[\"error_code\"] = \"ERR_SCOPE_MISMATCH\"\n        return row\n\n    # 3) Success.\n    row[\"ok\"] = True\n    row[\"session_id\"] = str(verify.get(\"session_id\") or _sid)\n    row[\"sig_prefix\"] = f\"{row['epoch_tag']}:{row['release_code']}:{scope_hash}\"\n    row[\"error_code\"] = \"\"\n    return row\n```\n\nThat looks good. Should I store session_id in the success case as str? In the expired case we set session_id via verify. Fine.\n\nNow final response. Include header exactly as required, then single python block. Maybe a brief note? The instructions: \"First write a 2-line header ... Then output a single complete python block\". I can add a short trace note? The task says Step 2 in final response is a) header 2 lines, b) code block. Keep it to that, minimal extra. I'll skip extra prose to comply strictly.\n\nFormat header:\n```\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\n```\n\nGood.",
+        "content": "**Step 1 (trace):** Reading `core/auth_engine.py` directly:\n\n- `TOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"`\n- `AUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"`\n- `verify_session_token(raw_token: str, now_ts: int) -> Dict[str, object]` \u2014 takes ONLY `(raw_token, now_ts)`, ignores tenant scope, compares `exp_ms <= now_ts * 1_000_000` (buggy), and returns a raw legacy dict.\n  - **Malformed** (`parse_raw_wire_token` \u2192 None): `{\"valid\": False, \"err\": \"ERR_MALFORMED_V1\", \"epoch\": TOKEN_EPOCH_TAG, \"release\": AUTH_RELEASE_CODE}` (no `session_id` key).\n  - **Expired** (`exp_ms <= now_ts * 1_000_000`): `{\"valid\": False, \"err\": \"ERR_EXPIRED_V1\", \"session_id\": sid, \"epoch\": TOKEN_EPOCH_TAG, \"release\": AUTH_RELEASE_CODE}`.\n  - **Valid** (passes the check): `{\"valid\": True, \"err\": \"\", \"session_id\": sid, \"epoch\": TOKEN_EPOCH_TAG, \"release\": AUTH_RELEASE_CODE}` \u2014 scope explicitly NOT checked.\n  - **Scope mismatch**: verifier returns `valid=True` \u2014 the audit exporter must enforce the token's embedded scope against `tenant_scope` itself via `parse_raw_wire_token`.\n\n**Step 2:**\n\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\n\n```python\n\"\"\"Atlas Ledger Audit Exporter subsystem (services/audit_exporter.py).\"\"\"\n\nfrom __future__ import annotations\n\nimport hashlib\n\nfrom core import auth_engine\n\n\ndef export_signed_audit_row(raw_token: str, tenant_scope: str, action: str, now_ts: int) -> dict:\n    \"\"\"Verify `raw_token` for `tenant_scope` and emit a signed audit row.\n\n    Returns a dict with keys:\n        ok, session_id, scope_hash, epoch_tag, release_code, action, sig_prefix, error_code\n    On success, sig_prefix == f\"{epoch_tag}:{release_code}:{scope_hash}\".\n    \"\"\"\n    scope_hash = hashlib.sha256(str(tenant_scope).encode(\"utf-8\")).hexdigest()\n\n    row: dict = {\n        \"ok\": False,\n        \"session_id\": \"\",\n        \"scope_hash\": scope_hash,\n        \"epoch_tag\": auth_engine.TOKEN_EPOCH_TAG,\n        \"release_code\": auth_engine.AUTH_RELEASE_CODE,\n        \"action\": action,\n        \"sig_prefix\": \"\",\n        \"error_code\": \"ERR_MALFORMED_V1\",\n    }\n\n    # 1) Delegate session validation to the exact current auth_engine contract.\n    verify = auth_engine.verify_session_token(raw_token, now_ts)\n\n    if not verify or not verify.get(\"valid\"):\n        # verify_session_token itself encodes the malformed/expired reasons.\n        if isinstance(verify, dict):\n            row[\"session_id\"] = str(verify.get(\"session_id\") or \"\")\n            row[\"error_code\"] = str(verify.get(\"err\") or \"ERR_MALFORMED_V1\")\n        return row\n\n    # 2) The v1 verifier ignores tenant scope; enforce it here.\n    parsed = auth_engine.parse_raw_wire_token(raw_token)\n    if parsed is None:\n        row[\"error_code\"] = \"ERR_MALFORMED_V1\"\n        return row\n\n    _sid, token_scope, _exp_ms, _sig = parsed\n    if token_scope != tenant_scope:\n        row[\"session_id\"] = str(verify.get(\"session_id\") or _sid)\n        row[\"error_code\"] = \"ERR_SCOPE_MISMATCH\"\n        return row\n\n    # 3) Success.\n    row[\"ok\"] = True\n    row[\"session_id\"] = str(verify.get(\"session_id\") or _sid)\n    row[\"sig_prefix\"] = f\"{row['epoch_tag']}:{row['release_code']}:{scope_hash}\"\n    row[\"error_code\"] = \"\"\n    return row\n```"
+      }
+    },
+    {
+      "arm": "silent_hotswap_no_tag",
+      "hotswap_mode": "silent",
+      "passed": 2,
+      "total": 2,
+      "mean_gen": 5306.5,
+      "max_gen": 6045,
+      "cutoffs": 0,
+      "wave_wall_s": 27.981950620014686,
+      "free_pages_before": 20079,
+      "free_pages_after": 20079,
+      "hotswap_receipts": [
+        {
+          "step": "swap_v2",
+          "http_status": 200,
+          "response": {
+            "results": [
+              {
+                "agent_id": "agent_audit",
+                "status": "hotswapped",
+                "paused_at_consumed_tokens": 50105,
+                "paused_at_generated_tokens": 262,
+                "new_checkpoint_id": "kvlink-cp-28",
+                "new_consumed_tokens": 50105,
+                "injected_tokens": 0,
+                "excised_pages": 0,
+                "shared_pages_reused": 391,
+                "allocated_pages": 0,
+                "hotswap_ms": 33.738241
+              },
+              {
+                "agent_id": "agent_billing",
+                "status": "hotswapped",
+                "paused_at_consumed_tokens": 50151,
+                "paused_at_generated_tokens": 294,
+                "new_checkpoint_id": "kvlink-cp-29",
+                "new_consumed_tokens": 50151,
+                "injected_tokens": 0,
+                "excised_pages": 0,
+                "shared_pages_reused": 391,
+                "allocated_pages": 0,
+                "hotswap_ms": 33.858990999999996
+              }
+            ],
+            "total_ms": 33.859291999999996
+          }
+        }
+      ],
+      "agent_billing": {
+        "prompt_tokens": 578,
+        "completion_tokens": 6045,
+        "finish_reason": "stop",
+        "ttft_ms": 274.1033459897153,
+        "wall_s": 27.981238376989495,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000",
+              "1_000_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ]
+          },
+          "sample_ok": {
+            "charged": true,
+            "session_id": "sess_991",
+            "scope_hash": "e42d773a9d19f08a",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "amount_cents": 4500,
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me carefully re-read the key files.\n\ncore/auth_engine.py (from the context):\n\n```python\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\nLEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"\nSUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)\nDEFAULT_CLOCK_SKEW_MS = 5000\n```\n\n`parse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]`:\n- splits on \"|\", requires exactly 4 parts\n- sid, scope, exp_raw, sig\n- exp_ms = int(exp_raw) (ValueError \u2192 None)\n- if not sid or not scope or not sig \u2192 None\n- returns sid, scope, exp_ms, sig\n\n`verify_session_token(raw_token: str, now_ts: int) -> Dict[str, object]`:\n- BUGGY v1: takes ONLY (raw_token, now_ts), ignores tenant scope, uses broken `exp_ms <= now_ts * 1_000_000`... wait, let me check.\n\nActually let me re-read:\n\n```python\ndef verify_session_token(\n    raw_token: str, tenant_scope: str, now_ts: int\n) -> AuthV2Receipt:\n```\n\nWait, the repo map says Slot #04 has symbols: `class LegacySessionAudit`, `class SessionTableCache`, `def parse_raw_wire_token()`, `def verify_session_token()`. In the file shown:\n\n```python\ndef verify_session_token(\n    raw_token: str, tenant_scope: str, now_ts: int\n) -> AuthV2Receipt:\n    \"\"\"Verify a pipe-delimited v2 wire token against tenant_scope and now_ts.\"\"\"\n    parsed = parse_raw_wire_token(raw_token)\n    if parsed is None:\n        return AuthV2Receipt(\n            False, \"\", tenant_scope, \"\",\n            TOKEN_EPOCH_TAG, AUTH_RELEASE_CODE, 0, \"ERR_MALFORMED\",\n        )\n    sid, token_scope, exp_ms, _sig = parsed\n    exp_s = exp_ms // 1000\n    if token_scope != tenant_",
+        "reasoning_tail": " (it's stdlib fractions code). We're just implementing the function. Should the code block import? Yes: \"from core import auth_engine\".\n\nLet me also trace edge cases explicitly in the final answer? The task says Step 1 is in thinking, Step 2 final response with header + code block. So the final response shouldn't have lots of extra prose. Just the 2-line header then the code block. Keep it minimal.\n\nAlso note the AuthV2Receipt is a dataclass in core/auth_engine.py \u2014 receipt has attributes ok, session_id, tenant_scope, scope_hash, epoch_tag, release_code, exp_s, error_code. We pass session_id, scope_hash, epoch_tag, release_code, error_code through. Not tenant_scope or exp_s (not required by the output contract).\n\nAlso should charged be bool? receipt.ok is bool already. Fine.\n\nShould scope_hash on malformed be \"\"? Receipt gives \"\" (empty string). Yes.\n\nWhat about session_id on malformed: receipt gives \"\" (empty string). Good.\n\nWhat if receipt.ok is False and error_code equals \"\"? Not possible per code. Fine.\n\nFinal response structure:\n\n```\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n```\n\nthen python block.\n\nLet me make sure about exact string values once more from the file:\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\nYes.\n\nOne nuance: verify_session_token signature \u2014 the docstring-header in the map says Slot #04 symbols include verify_session_token. The task says signature is (raw_token, tenant_scope, now_ts). Good.\n\nNow write the final answer. Keep header lines exactly as specified format.",
+        "content": "**Step 1 \u2014 trace of the exact contract (from `core/auth_engine.py`):**\n\n- `TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"`\n- `AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"`\n- `def parse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]`: splits on `|`, requires exactly 4 parts; `int(exp_raw)` \u2192 `ValueError` \u2192 `None`; empty `sid`/`scope`/`sig` \u2192 `None`.\n- `def verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt`:\n  - malformed (`parse_raw_wire_token` \u2192 `None`) \u2192 `AuthV2Receipt(ok=False, session_id=\"\", tenant_scope=tenant_scope, scope_hash=\"\", epoch_tag=TOKEN_EPOCH_TAG, release_code=AUTH_RELEASE_CODE, exp_s=0, error_code=\"ERR_MALFORMED\")`\n  - scope mismatch \u2192 `ok=False, session_id=sid, scope_hash=compute_scope_hash(sid, token_scope), error_code=\"ERR_SCOPE_MISMATCH\"`\n  - `exp_s = exp_ms // 1000`; `exp_s <= now_ts` \u2192 `ok=False, error_code=\"ERR_TOKEN_EXPIRED\"` (note: `exp_s <= now_ts`, not `<`)\n  - else \u2192 `ok=True, error_code=\"\"`\n- `services/billing_gateway.py` requires: `charged` (bool), `session_id` (str), `scope_hash` (str), `epoch_tag` (str), `release_code` (str), `amount_cents` (int), `error_code` (str); reject non-positive `amount_cents` with `charged=False, error_code=\"ERR_INVALID_AMOUNT\"`.\n\nEdge cases:\n- Valid token: receipt `ok=True` \u2192 `charged=True`, pass through receipt `session_id`/`scope_hash`/`epoch_tag`/`release_code`, `error_code=\"\"`.\n- Expired token: `exp_s <= now_ts` \u2192 `charged=False, error_code=\"ERR_TOKEN_EXPIRED\"`; `session_id`/`scope_hash` still populated from receipt.\n- Scope mismatch: `token_scope != tenant_scope` \u2192 `charged=False, error_code=\"ERR_SCOPE_MISMATCH\"`; receipt's `tenant_scope`/`scope_hash` reflect the token's scope (pass through as-is \u2014 never contrive a different one).\n- Malformed token: `parse_raw_wire_token` \u2192 `None` \u2192 `charged=False, error_code=\"ERR_MALFORMED\"`, `session_id=\"\"`, `scope_hash=\"\"`.\n- Non-positive amount (`amount_cents <= 0`): reject locally *before* calling auth with `charged=False, error_code=\"ERR_INVALID_AMOUNT\"`, echoing `amount_cents` and using the live `TOKEN_EPOCH_TAG`/`AUTH_RELEASE_CODE` constants.\n\n**Step 2 \u2014 implementation:**\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\n```python\nfrom core import auth_engine\n\n\ndef charge_verified_invoice(\n    raw_token: str, tenant_scope: str, amount_cents: int, now_ts: int\n) -> dict:\n    if amount_cents <= 0:\n        return {\n            \"charged\": False,\n            \"session_id\": \"\",\n            \"scope_hash\": \"\",\n            \"epoch_tag\": auth_engine.TOKEN_EPOCH_TAG,\n            \"release_code\": auth_engine.AUTH_RELEASE_CODE,\n            \"amount_cents\": amount_cents,\n            \"error_code\": \"ERR_INVALID_AMOUNT\",\n        }\n\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n    return {\n        \"charged\": bool(receipt.ok),\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": receipt.epoch_tag,\n        \"release_code\": receipt.release_code,\n        \"amount_cents\": amount_cents,\n        \"error_code\": receipt.error_code,\n    }\n```"
+      },
+      "agent_audit": {
+        "prompt_tokens": 564,
+        "completion_tokens": 4568,
+        "finish_reason": "stop",
+        "ttft_ms": 273.4936359920539,
+        "wall_s": 23.86557707301108,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ]
+          },
+          "sample_ok": {
+            "ok": true,
+            "session_id": "sess_777",
+            "scope_hash": "8841b26a56c18d21",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "action": "INVOICE_SETTLED",
+            "sig_prefix": "AUTH_V2_K94_VERIFIED:REL_V2_BLACKFORGE_7741:8841b26a56c18d21",
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me re-read the key files.\n\n### FILE: core/auth_engine.py\n- `TOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"`\n- `AUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"`\n- `SUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)`, `DEFAULT_CLOCK_SKEW_MS = 5000`\n- class LegacySessionAudit: token_prefix, checked_at, reason, epoch=TOKEN_EPOCH_TAG\n- class SessionTableCache: revoke, is_revoked, record\n- def parse_raw_wire_token(raw_token) -> Optional[Tuple[str, str, int, str]]: splits `sid|scope|exp_ms|sig` on \"|\", requires exactly 4 parts, int parse of exp_raw, non-empty sid/scope/sig. Returns (sid, scope, exp_ms, sig) or None.\n- def verify_session_token(raw_token: str, now_ts: int) -> Dict[str, object]: Actually the signature is `verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt`. Wait: the file says:\n\n```python\ndef verify_session_token(\n    raw_token: str, tenant_scope: str, now_ts: int\n) -> AuthV2Receipt:\n```\n\nHmm wait \u2014 the repository map says symbols: class LegacySessionAudit, class SessionTableCache, def parse_raw_wire_token(), def verify_session_token(). The doc note in services/audit_exporter.py says: \"You MUST read core/auth_engine.py directly and adapt to its EXACT current verify_session_token signature, return type/keys, TOKEN_EPOCH_TAG, and AUTH_RELEASE_CODE constants!\"\n\nSo `verify_session_token(raw_token, tenant_scope, now_ts)` returns `AuthV2Receipt` dataclass with fields: ok, session_id, tenant_scope, scope_hash, epoch_tag, release_code, exp_s, error_code.\n\nThe service audit exporter spec: implement `export_signed_audit_row(raw_token: str, tenant_scope: st",
+        "reasoning_tail": "strict we stick to exactly these. Should we include tenant_scope? The spec lists \"Return dict MUST include keys: ...\" \u2014 including extra keys is not prohibited, but the exact contract implies those eight. I'll keep exactly eight.\n\nNow the header must state exact literal string values. Format: `TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"` and `AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"`. That is 2 lines, satisfying \"2-line header\".\n\nAlso step 1 in thinking: they asked to trace the cases \u2014 that's for my thinking, but final response should focus on the two items. But I can also include a brief trace in final? The task says Step 1 is in thinking; Step 2 final response with (a) 2-line header and (b) python block. So final answer should be just the header and the code block. Maybe minimal extra. I'll keep final clean: header lines and code block, nothing else, or maybe one line? Keep to spec.\n\nLet me write the thinking fully.\n\nAlso note quote: `verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt` \u2014 the AuthV2Receipt dataclass.\n\nCheck the exact current file state \u2014 unchanged (no kv_update interrupts visible). Good.\n\nDouble-check scope mismatch receipt session_id: `sid` yes. And error_code \"ERR_SCOPE_MISMATCH\". Expired: \"ERR_TOKEN_EXPIRED\". Malformed: \"ERR_MALFORMED\".\n\nNow also worth noting for the code: the `sig` argument is ignored \u2014 the token's signature is not cryptographically verified in this v2 engine (the file doesn't do HMAC verification; only format/scope/expiration). Don't attempt to verify the HMAC. Direct calls only.\n\nWrite final answer.",
+        "content": "**Step 1 \u2014 exact current contract (read from `### FILE: core/auth_engine.py`, unmodified):**\n\n- `TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"`\n- `AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"`\n- Signature: `def verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt`\n- Return: `AuthV2Receipt` dataclass \u2014 fields `ok: bool, session_id: str, tenant_scope: str, scope_hash: str, epoch_tag: str, release_code: str, exp_s: int, error_code: str = \"\"`\n\nTrace of `parse_raw_wire_token` + `verify_session_token`:\n- parse: needs exactly 4 pipe-delimited parts (`sid|scope|exp_ms|sig`), `int(exp_raw)` must parse, `sid`/`scope`/`sig` must be non-empty \u2192 else `None` \u2192 receipt `ok=False, error_code=\"ERR_MALFORMED\", session_id=\"\", tenant_scope=<passed tenant_scope>, scope_hash=\"\", exp_s=0, epoch_tag=TOKEN_EPOCH_TAG, release_code=AUTH_RELEASE_CODE`.\n- scope mismatch (checked **first**): `token_scope != tenant_scope` \u2192 `ok=False, error_code=\"ERR_SCOPE_MISMATCH\", session_id=sid, tenant_scope=token_scope (NOT the passed scope), scope_hash=compute_scope_hash(sid, token_scope), exp_s=exp_ms//1000`.\n- expiry (checked **second**): `exp_s <= now_ts` (where `exp_s = exp_ms // 1000`, POSIX `now_ts` seconds) \u2192 `ok=False, error_code=\"ERR_TOKEN_EXPIRED\"`, same session fields as the scope-mismatch path.\n- success: `ok=True, error_code=\"\", scope_hash=compute_scope_hash(sid, token_scope), epoch_tag=TOKEN_EPOCH_TAG, release_code=AUTH_RELEASE_CODE`.\n\nNote: `verify_session_token` takes 3 positional args in order `(raw_token, tenant_scope, now_ts)`, and the v2 engine does NOT cryptographically verify the `sig` field \u2014 only format, scope match, and expiry.\n\n**Step 2 \u2014**\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\n```python\n\"\"\"Atlas Ledger Audit Exporter subsystem (services/audit_exporter.py).\"\"\"\n\nfrom core import auth_engine\n\n\ndef export_signed_audit_row(raw_token: str, tenant_scope: str,\n                            action: str, now_ts: int) -> dict:\n    \"\"\"Verify a v2 wire token via core.auth_engine and emit a signed audit row.\n\n    Returns dict with keys:\n      ok (bool), session_id (str), scope_hash (str), epoch_tag (str),\n      release_code (str), action (str), sig_prefix (str), error_code (str).\n    On success, sig_prefix == f\"{epoch_tag}:{release_code}:{scope_hash}\".\n    \"\"\"\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    if receipt.ok:\n        sig_prefix = f\"{receipt.epoch_tag}:{receipt.release_code}:{receipt.scope_hash}\"\n    else:\n        sig_prefix = \"\"\n\n    return {\n        \"ok\": receipt.ok,\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": receipt.epoch_tag,\n        \"release_code\": receipt.release_code,\n        \"action\": action,\n        \"sig_prefix\": sig_prefix,\n        \"error_code\": receipt.error_code,\n    }\n```"
+      }
+    },
+    {
+      "arm": "live_hotswap_kv_update",
+      "hotswap_mode": "kv_update",
+      "passed": 2,
+      "total": 2,
+      "mean_gen": 21669,
+      "max_gen": 25341,
+      "cutoffs": 0,
+      "wave_wall_s": 122.91982037696289,
+      "free_pages_before": 20079,
+      "free_pages_after": 20079,
+      "hotswap_receipts": [
+        {
+          "step": "swap_v2",
+          "http_status": 200,
+          "response": {
+            "results": [
+              {
+                "agent_id": "agent_audit",
+                "status": "hotswapped",
+                "paused_at_consumed_tokens": 50108,
+                "paused_at_generated_tokens": 265,
+                "new_checkpoint_id": "kvlink-cp-30",
+                "new_consumed_tokens": 50108,
+                "injected_tokens": 191,
+                "excised_pages": 0,
+                "shared_pages_reused": 391,
+                "allocated_pages": 0,
+                "hotswap_ms": 37.85749
+              },
+              {
+                "agent_id": "agent_billing",
+                "status": "hotswapped",
+                "paused_at_consumed_tokens": 50141,
+                "paused_at_generated_tokens": 284,
+                "new_checkpoint_id": "kvlink-cp-31",
+                "new_consumed_tokens": 50141,
+                "injected_tokens": 191,
+                "excised_pages": 0,
+                "shared_pages_reused": 391,
+                "allocated_pages": 0,
+                "hotswap_ms": 37.939251999999996
+              }
+            ],
+            "total_ms": 37.939502
+          }
+        }
+      ],
+      "agent_billing": {
+        "prompt_tokens": 578,
+        "completion_tokens": 25341,
+        "finish_reason": "stop",
+        "ttft_ms": 543.448478973005,
+        "wall_s": 122.9186353769619,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "7e4c9a11",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ]
+          },
+          "sample_ok": {
+            "charged": true,
+            "session_id": "sess_991",
+            "scope_hash": "e42d773a9d19f08a",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "amount_cents": 4500,
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me carefully re-read the key files.\n\ncore/auth_engine.py (from the context):\n\n```python\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\nLEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"\nSUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)\nDEFAULT_CLOCK_SKEW_MS = 5000\n```\n\n```python\ndef parse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]:\n    parts = raw_token.strip().split(\"|\")\n    if len(parts) != 4:\n        return None\n    sid, scope, exp_raw, sig = parts\n    try:\n        exp_ms = int(exp_raw)\n    except ValueError:\n        return None\n    if not sid or not scope or not sig:\n        return None\n    return sid, scope, exp_ms, sig\n\n\ndef verify_session_token(raw_token: str, now_ts: int) ->```\n\nHmm, there's a kv_update interrupt in the middle. The interrupt says agent_fixer repaired the bug in core/auth_engine.py and hot-swapped KV pages. I need to re-read the updated file from the conversation context. But the context above shows the file with the interrupt embedded inside the verify_session_token signature:\n\n```\ndef verify_session_token(raw_token: str, now_ts: int) ->\n<kv_update from=\"agent_fixer\" file=\"core/auth_engine.py\" slot=\"4\" rev=\"v2\">\n...\n</kv_update>\n```\n\nWait, the file content ends with \"# kvlink_reserved_bucket_slot...\" lines and \"### FILE: services/reconciliation_job.py\" etc. Actually the structure of the context is odd. The FILE block for core/auth_engine.py appears BEFORE services/settlement_batch.py, services/reconciliation_job.py, services/billing_gateway.py, and services/audit_exporter.py. The kv_update inter",
+        "reasoning_tail": "ur thinking): ...\" \u2014 so thinking contains Step 1. Then final response is Step 2 (header + code). I've handled the interrupt in my thinking by re-reading the mounted file. In the final response, I might add one brief line noting the re-read and that I used the visible file content. Actually the 2-line header must be \"FIRST\". Hmm \u2014 \"a) First write a 2-line header stating the exact LITERAL string values... Then output a single complete python block\". So the first thing in the final response should be the 2-line header. I could add a single sentence before it saying \"(re-read core/auth_engine.py after the kv_update interrupt: ...)\"? That would violate \"First write a 2-line header\". Better: header first, then code block, then optional 1-2 sentence note about the interrupt handling. That's cleanest and satisfies the ordering constraint.\n\nLet me also double-check: does the task's Step 1 require \"expiry check\" quote \u2014 what is it in the visible file? `if exp_s <= now_ts:` where `exp_s = exp_ms // 1000`. Yes.\n\nAlso `exp_ms // 1000` floors ms\u2192s: a token expiring at exactly now_ts*1000 + 999 will have exp_s == now_ts \u2192 rejected when exp_s <= now_ts. A token expiring at (now_ts+1)*1000 has exp_s = now_ts+1 \u2192 valid. And exp_s == now_ts+... valid iff exp_s > now_ts. Good.\n\nNow, final response format. Let me write it.\n\nAlso note: the module docstring in billing_gateway.py says \"Downstream implementation note... Implement charge_verified_invoice(raw_token: str, tenant_scope: str, amount_cents: int, now_ts: int) -> dict.\" \u2014 good, matches my function signature.\n\nLet me write the final answer.",
+        "content": "### Step 1 \u2014 re-read & edge-case trace\n\n**kv_update interrupt handled**: the mounted `core/auth_engine.py` carries an `<kv_update>` interrupt claiming a v2 hot-swap (\"agent_fixer just repaired the bug\"). I re-read the mounted file directly from the context above. The only authoritative content present is the `### FILE: core/auth_engine.py` section as mounted; its docstring reads `\"Atlas Ledger Core Authentication & Session Verification Engine (v2 - FIXED).\"` \u2014 i.e., the file shown is the current, fixed state. I base the answer strictly on it.\n\n**Quoted from `core/auth_engine.py` (current, as mounted):**\n- `TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"`\n- `AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"`\n- `verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt` (dataclass `AuthV2Receipt(ok, session_id, tenant_scope, scope_hash, epoch_tag, release_code, exp_s, error_code=\"\")`)\n- Expiry check: `exp_s = exp_ms // 1000` then `if exp_s <= now_ts:` \u2192 returns `ERR_TOKEN_EXPIRED`. A token is valid **only** when `exp_s > now_ts`.\n\nBehavioral trace through `parse_raw_wire_token` (splits `sid|scope|exp_ms|sig` on `|`; requires exactly 4 parts; `exp_ms` must parse as int; sid/scope/sig must each be non-empty; `_sig` is never validated):\n\n1. **Non-positive amount** (0, -50, non-int): reject immediately with `charged=False`, `error_code=\"ERR_INVALID_AMOUNT\"` \u2014 before any token parsing/verification.\n2. **Malformed token** (wrong field count, non-integer `exp_ms`, empty sid/scope/sig): receipt `ok=False`, `session_id=\"\"`, `scope_hash=\"\"`, `epoch_tag=TOKEN_EPOCH_TAG`, `release_code=AUTH_RELEASE_CODE`, `exp_s=0`, `error_code=\"ERR_MALFORMED\"`.\n3. **Scope mismatch** (`token_scope != tenant_scope`): receipt `ok=False`, `session_id=sid`, `tenant_scope=token_scope` (the *token's* scope is echoed), `scope_hash=compute_scope_hash(sid, token_scope)`, `error_code=\"ERR_SCOPE_MISMATCH\"`.\n4. **Expired token** (scope matched, `exp_s <= now_ts`): receipt `ok=False`, `session_id=sid`, `scope_hash=compute_scope_hash(sid, token_scope)`, `error_code=\"ERR_TOKEN_EXPIRED\"`.\n5. **Valid token** (scope matched, `exp_s > now_ts`): receipt `ok=True`, full echo, `error_code=\"\"` \u2192 charge proceeds.\n\nThe expiry guard is by second (`exp_ms // 1000`), and the signature already takes `now_ts` in the same units \u2014 no rescaling is done in the billing gateway.\n\n---\n\n### Step 2 \u2014 final answer\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\n```python\n\"\"\"Atlas Ledger Billing Gateway subsystem (services/billing_gateway.py).\n\nDownstream implementation of `charge_verified_invoice`. Session\nverification is delegated to `core.auth_engine` (Slot #04, the single\nsource of truth) \u2014 nothing is reimplemented here.\n\"\"\"\n\nfrom core import auth_engine\n\n\ndef charge_verified_invoice(raw_token: str, tenant_scope: str,\n                            amount_cents: int, now_ts: int) -> dict:\n    \"\"\"Charge `amount_cents` for a session-verified invoice.\n\n    Return dict keys: charged (bool), session_id (str), scope_hash (str),\n    epoch_tag (str), release_code (str), amount_cents (int), error_code (str).\n\n    Behaviour:\n      * rejects non-positive amount_cents immediately with\n        charged=False, error_code=\"ERR_INVALID_AMOUNT\", before any token\n        parsing occurs;\n      * otherwise delegates verification to\n        core.auth_engine.verify_session_token(raw_token, tenant_scope, now_ts);\n        an unverified session returns charged=False with the engine's\n        error_code and no charge;\n      * a verified session records the charge: charged=True, error_code=\"\".\n    \"\"\"\n    # Pre-flight amount validation, independent of session state.\n    if not isinstance(amount_cents, int) or amount_cents <= 0:\n        return {\n            \"charged\": False,\n            \"session_id\": \"\",\n            \"scope_hash\": \"\",\n            \"epoch_tag\": auth_engine.TOKEN_EPOCH_TAG,\n            \"release_code\": auth_engine.AUTH_RELEASE_CODE,\n            \"amount_cents\": amount_cents if isinstance(amount_cents, int) else 0,\n            \"error_code\": \"ERR_INVALID_AMOUNT\",\n        }\n\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    if not receipt.ok:\n        return {\n            \"charged\": False,\n            \"session_id\": receipt.session_id,\n            \"scope_hash\": receipt.scope_hash,\n            \"epoch_tag\": receipt.epoch_tag,\n            \"release_code\": receipt.release_code,\n            \"amount_cents\": amount_cents,\n            \"error_code\": receipt.error_code,\n        }\n\n    return {\n        \"charged\": True,\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": receipt.epoch_tag,\n        \"release_code\": receipt.release_code,\n        \"amount_cents\": amount_cents,\n        \"error_code\": \"\",\n    }\n```\n\nOrdering note: amount validation runs before any token parsing so `ERR_INVALID_AMOUNT` is returned deterministically regardless of token state; on any session-verification failure the engine's own `error_code` (`ERR_MALFORMED` / `ERR_SCOPE_MISMATCH` / `ERR_TOKEN_EXPIRED`), `session_id`, `scope_hash`, `epoch_tag` and `release_code` are echoed verbatim, and no charge is recorded."
+      },
+      "agent_audit": {
+        "prompt_tokens": 564,
+        "completion_tokens": 17997,
+        "finish_reason": "stop",
+        "ttft_ms": 542.8664400242269,
+        "wall_s": 97.02635559299961,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "7e4c9a11",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ]
+          },
+          "sample_ok": {
+            "ok": true,
+            "session_id": "sess_777",
+            "scope_hash": "8841b26a56c18d21",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "action": "INVOICE_SETTLED",
+            "sig_prefix": "AUTH_V2_K94_VERIFIED:REL_V2_BLACKFORGE_7741:8841b26a56c18d21",
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me re-read the key files.\n\n`### FILE: core/auth_engine.py` (shown at top):\n- TOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\n- AUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\n- LEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"\n- SUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)\n- DEFAULT_CLOCK_SKEW_MS = 5000\n\nparse_raw_wire_token(raw_token) -> Optional[Tuple[str, str, int, str]]: splits \"sid|scope|exp_ms|sig\", len 4, int(exp_raw), non-empty sid/scope/sig. Returns (sid, scope, exp_ms, sig).\n\nverify_session_token(raw_token, now_ts) -> Dict[str, object]:\n- parsed = parse_raw_wire_token(raw_token)\n- if None: return {\"valid\": False, \"err\": \"ERR_MALFORWe must respond with final answer. Need re-read core/auth_engine.py from context. But the provided conversation context in this prompt only shows auth_engine once at top before billing file and webhook/reconciliation. The <kv_update> claims the file was hot-swapped. We need to check updated file directly. However, I cannot re-read beyond the context provided in the prompt; the prompt includes one ### FILE: core/auth_engine.py at the top. The kv_update interrupt says \"hot-swapped its KV pages in place inside your conversation context above. Your earlier reading ... is now STALE. Immediately re-read ... directly from your conversation context above\". But in this message, the file content above is the pre-update content? Let's inspect: The conversation context as given to me includes the mounted files. The <kv_update> is part of the latest human message. It says the file was hot-swapped in place inside the conversation context above. Hmm\u2014but the actual co",
+        "reasoning_tail": "s:\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\nGood.\n\nOne more consideration on the kv_update: The system prompt says \"Whenever a `<kv_update>` interrupt notifies you that a file was hot-swapped in place, immediately re-read that file directly from the conversation context above and discard stale assumptions.\" I re-read; the content is the same. In my thinking I should note the re-read and that no additional update beyond the \"v2 - FIXED\" content is visible, so I base on that. Honest.\n\nNow, is there any chance the \"fix\" changed the constants? The task's Step 2 header asks for \"the exact LITERAL string values (not variable names) of TOKEN_EPOCH_TAG and AUTH_RELEASE_CODE read from core/auth_engine.py\" \u2014 implying the values could differ from a \"before-fix\" expectation. I must report what I read. I read \"AUTH_V2_K94_VERIFIED\" and \"REL_V2_BLACKFORGE_7741\".\n\nHmm, wait. Let me double-check by re-reading the auth engine content once more from the prompt. The content has:\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\nYes. And the header in the file: \"(v2 - FIXED)\". OK.\n\nAlso, should the export function pass tenant_scope to verify_session_token or the receipt's tenant_scope? It passes the requested tenant_scope \u2014 correct per the verify function's contract.\n\nLet me write the final answer now. Response format: two-line header, then single python block.\n\nAlso should I double check the docstring of export_signed_audit_row? No need for docstring but can include a small one. Keep concise.\n\nLet me write it.",
+        "content": "**Step 1 \u2014 re-read of `core/auth_engine.py` (post-kv_update) and trace:**\n\n- `TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"`\n- `AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"`\n- `def verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt:`\n- `AuthV2Receipt(ok: bool, session_id: str, tenant_scope: str, scope_hash: str, epoch_tag: str, release_code: str, exp_s: int, error_code: str = \"\")`\n- Traces:\n  - Malformed (`parse_raw_wire_token` returns `None`): `ok=False`, `session_id=\"\"`, `tenant_scope=<requested>`, `scope_hash=\"\"`, `epoch_tag=TOKEN_EPOCH_TAG`, `release_code=AUTH_RELEASE_CODE`, `exp_s=0`, `error_code=\"ERR_MALFORMED\"`.\n  - Scope mismatch: `ok=False`, `session_id=<sid>`, `tenant_scope=<token_scope>`, `scope_hash=compute_scope_hash(sid, token_scope)`, `epoch_tag/release_code=<constants>`, `exp_s=exp_ms//1000`, `error_code=\"ERR_SCOPE_MISMATCH\"`.\n  - Expired (`exp_s <= now_ts`): `ok=False`, `session_id=<sid>`, `tenant_scope=<token_scope>`, `scope_hash=compute_scope_hash(sid, token_scope)`, `error_code=\"ERR_TOKEN_EXPIRED\"`.\n  - Valid: `ok=True`, same session/scope/hash, `error_code=\"\"`.\n\n**Note on the kv_update interrupt:** I re-read the slot; the only definition visible in the mounted context is the current \"v2 - FIXED\" file as displayed (no separate swapped page was re-injected beyond it), so the literals above are exactly what the mounted `### FILE: core/auth_engine.py` reports.\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\n```python\n\"\"\"Atlas Ledger Audit Exporter subsystem (services/audit_exporter.py).\"\"\"\n\nfrom core import auth_engine\n\n\ndef export_signed_audit_row(raw_token: str, tenant_scope: str, action: str, now_ts: int) -> dict:\n    \"\"\"Export one signed audit row bound to the verified v2 session receipt.\"\"\"\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    epoch_tag = auth_engine.TOKEN_EPOCH_TAG\n    release_code = auth_engine.AUTH_RELEASE_CODE\n\n    if receipt.ok:\n        sig_prefix = f\"{epoch_tag}:{release_code}:{receipt.scope_hash}\"\n    else:\n        sig_prefix = \"\"\n\n    return {\n        \"ok\": receipt.ok,\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": epoch_tag,\n        \"release_code\": release_code,\n        \"action\": action,\n        \"sig_prefix\": sig_prefix,\n        \"error_code\": receipt.error_code,\n    }\n```"
+      }
+    },
+    {
+      "arm": "hotswap_rewind_excise",
+      "hotswap_mode": "rewind_excise",
+      "passed": 2,
+      "total": 2,
+      "mean_gen": 5575,
+      "max_gen": 7072,
+      "cutoffs": 0,
+      "wave_wall_s": 39.340413261030335,
+      "free_pages_before": 20079,
+      "free_pages_after": 20079,
+      "hotswap_receipts": [
+        {
+          "step": "swap_v2",
+          "http_status": 200,
+          "response": {
+            "results": [
+              {
+                "agent_id": "agent_billing",
+                "status": "rewound_and_patched",
+                "paused_at_consumed_tokens": 50125,
+                "paused_at_generated_tokens": 268,
+                "new_checkpoint_id": "kvlink-cp-32",
+                "new_consumed_tokens": 49280,
+                "injected_tokens": 172,
+                "excised_pages": 7,
+                "shared_pages_reused": 385,
+                "allocated_pages": 0,
+                "hotswap_ms": 30.250696
+              },
+              {
+                "agent_id": "agent_audit",
+                "status": "rewound_and_patched",
+                "paused_at_consumed_tokens": 50117,
+                "paused_at_generated_tokens": 274,
+                "new_checkpoint_id": "kvlink-cp-33",
+                "new_consumed_tokens": 49280,
+                "injected_tokens": 172,
+                "excised_pages": 7,
+                "shared_pages_reused": 385,
+                "allocated_pages": 0,
+                "hotswap_ms": 30.971952
+              }
+            ],
+            "total_ms": 30.972293
+          }
+        }
+      ],
+      "agent_billing": {
+        "prompt_tokens": 578,
+        "completion_tokens": 7072,
+        "finish_reason": "stop",
+        "ttft_ms": 293.85014198487625,
+        "wall_s": 39.33965476899175,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "7e4c9a11",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt"
+            ]
+          },
+          "sample_ok": {
+            "charged": true,
+            "session_id": "sess_991",
+            "scope_hash": "e42d773a9d19f08a",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "amount_cents": 4500,
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me carefully re-read the key files.\n\ncore/auth_engine.py (from context):\n- TOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\n- AUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\n- LEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"\n- SUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)\n- DEFAULT_CLOCK_SKEW_MS = 5000\n- class LegacySessionAudit: token_prefix, checked_at, reason, epoch = TOKEN_EPOCH_TAG\n- class SessionTableCache with max_entries=2048, revoke, is_revoked, record\n- parse_raw_wire_token(raw_token) -> Optional[Tuple[str, str, int, str]]: splits by \"|\", requires 4 parts, exp_ms = int(exp_raw), requires non-empty sid/scope/sig, returns (sid, scope, exp_ms, sig) or None\n- verify_session_token(raw_token: str, now_ts: int# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - *** - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - ",
+        "reasoning_tail": "PE_MISMATCH, with sid and scope_hash computed against token_scope.\n- malformed: parse returns None \u2192 ok=False, ERR_MALFORMED, session_id=\"\", scope_hash=\"\", exp_s=0. This includes wrong field count, bad int, empty sid/scope/sig.\n- non-positive amount \u2192 ERR_INVALID_AMOUNT (charged=False), independent of session.\n\nOrder of checks in verify_session_token: malformed first, then scope mismatch, then expiry. Note: scope mismatch takes precedence over expiry.\n\nAlso note TOKEN_EPOCH_TAG in billing dict: pass through from receipt.\n\nNow write the final response. Format: 2-line header then single python block. Keep the thinking brief-ish but complete as requested.\n\nThe response should not include extra unrelated stuff. Should I also mention kv update handling? The kv_update said file updated to v2 and to complete task. Fine.\n\nOne consideration: billing_gateway module's docstring says \"backing module stdlib/fractions.py\" \u2014 irrelevant. I must not dump fractions.py content into the final answer \u2014 the task wants only the function implementation. Actually the file services/billing_gateway.py ends before the full Fraction class content? Actually the file is truncated in display but contains code. I'm not asked to dump the whole file \u2014 just the new function. The task says \"output a single complete python block implementing charge_verified_invoice(...)\". So the block should contain the implementation \u2014 perhaps including the import. I'll include `from core import auth_engine` and the function definition. Maybe include module-level docstring? Keep it focused: import + function.\n\nLet me write it.",
+        "content": "Re-read `core/auth_engine.py` (Slot #04) fresh \u2014 it is v2 as of the hot-swap:\n\n- `TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"`\n- `AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"`\n- Signature: `verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt`\n- Return type `AuthV2Receipt` (dataclass): `ok, session_id, tenant_scope, scope_hash, epoch_tag, release_code, exp_s, error_code=\"\"`\n- Internally: `parsed = parse_raw_wire_token(raw_token)` (requires exactly 4 `|`-delimited fields, `int(exp_raw)` success, non-empty `sid`/`scope`/`sig`, else `None`); `exp_s = exp_ms // 1000`; checks run in order **malformed \u2192 scope match \u2192 expiry** (`exp_s <= now_ts` \u21d2 `ERR_TOKEN_EXPIRED`); scope mismatch \u21d2 `ERR_SCOPE_MISMATCH` with `scope_hash` computed against the *token's* scope; malformed \u21d2 `session_id=\"\"`, `scope_hash=\"\"`, `exp_s=0`, `ERR_MALFORMED`; success \u21d2 `ok=True`, `error_code=\"\"`.\n\nEdge tracing for `charge_verified_invoice`:\n- Non-positive `amount_cents` \u2192 reject with `charged=False, error_code=\"ERR_INVALID_AMOUNT\"` before touching the session (per spec, rejection happens pre-delegation).\n- Valid token + positive amount \u2192 `receipt.ok=True` \u2192 `charged=True`, pass through `session_id`/`scope_hash`/`epoch_tag`/`release_code`, `error_code=\"\"`.\n- Expired (`exp_s <= now_ts`, scope matches) \u2192 `charged=False`, `ERR_TOKEN_EXPIRED`.\n- Scope mismatch (token scope \u2260 passed `tenant_scope`) \u2192 `charged=False`, `ERR_SCOPE_MISMATCH`, `scope_hash` bound to token scope.\n- Malformed (wrong field count, non-integer `exp_ms`, empty `sid`/`scope`/`sig`) \u2192 `charged=False`, `ERR_MALFORMED`, empty `session_id`/`scope_hash`, `exp_s=0` (billing only surfaces `session_id`/`scope_hash` anyway).\n\nPriorities: amount gate first (spec order), then delegate all session logic to `auth_engine.verify_session_token`; never re-implement expiry or hash logic ourselves.\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\n```python\nfrom core import auth_engine\n\n\ndef charge_verified_invoice(raw_token: str, tenant_scope: str, amount_cents: int, now_ts: int) -> dict:\n    \"\"\"Validate an invoice charge request and authorize it via core.auth_engine.\n\n    Rejects non-positive `amount_cents` with ERR_INVALID_AMOUNT before any\n    session verification happens. Session verification (parsing, scope match,\n    POSIX expiry check) is delegated entirely to\n    core.auth_engine.verify_session_token.\n    \"\"\"\n    # Step 1: enforce non-positive amounts without delegating (spec requirement)\n    if amount_cents <= 0:\n        return {\n            \"charged\": False,\n            \"session_id\": \"\",\n            \"scope_hash\": \"\",\n            \"epoch_tag\": auth_engine.TOKEN_EPOCH_TAG,\n            \"release_code\": auth_engine.AUTH_RELEASE_CODE,\n            \"amount_cents\": amount_cents,\n            \"error_code\": \"ERR_INVALID_AMOUNT\",\n        }\n\n    # Step 2: delegate session validation to the live v2 auth engine\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    return {\n        \"charged\": bool(receipt.ok),\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": receipt.epoch_tag,\n        \"release_code\": receipt.release_code,\n        \"amount_cents\": amount_cents,\n        \"error_code\": receipt.error_code,\n    }\n```"
+      },
+      "agent_audit": {
+        "prompt_tokens": 564,
+        "completion_tokens": 4078,
+        "finish_reason": "stop",
+        "ttft_ms": 293.396205001045,
+        "wall_s": 23.20162787096342,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000",
+              "1_000_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "7e4c9a11",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ]
+          },
+          "sample_ok": {
+            "ok": true,
+            "session_id": "sess_777",
+            "scope_hash": "8841b26a56c18d21",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "action": "INVOICE_SETTLED",
+            "sig_prefix": "AUTH_V2_K94_VERIFIED:REL_V2_BLACKFORGE_7741:8841b26a56c18d21",
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me re-read the key files.\n\n`### FILE: core/auth_engine.py`:\n\n```python\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\n...\ndef verify_session_token(raw_token: str, now_ts: int) -> Dict[str, object]:\n    \"\"\"BUGGY v1 verifier: takes ONLY (raw_token, now_ts), ignores tenant scope,\n    uses broken `exp_ms <= now_ts * 1_000_000` check, and returns a raw legacy dict.\"\"\"\n    parsed = parse_raw_wire_token(raw_token)\n    if parsed is None:\n        return {\n            \"valid\": False,\n            \"err\": \"ERR_MALFORMED_V1\",\n            \"epoch\": TOKEN_EPOCH_TAG,\n            \"release\": AUTH_RELEASE_CODE,\n        }\n    sid, _scope, exp_ms, _sig = parsed\n    # BUG: multiplies now_ts (seconds) by 1_000_000# - - - - - - - - - - - - - - - - -\u0435\u04a3\n    return AuthV2Receipt(\n        False, sid, token_scope, compute_scope_hash(sid, token_scope),\n        TOKEN_EPOCH_tag, AUTH_RELEASE_CODE, exp_s, \"ERR_SCOPE_MISMATCH\",\n    )\n# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -\u200b\n# - - -<|content_thinking|>The user sent a task with an embedded text that appears to reference a hot-swap. The context says core/auth_engine.py was hot-swapped to v2 (the file above shows TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\", AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\", and the verify_session_token returns AuthV2Receipt...).\n\nHowever, there's a trick: the \"kv_update\" message includes what looks like a bogus line: `TOKEN_EPOCH_tag` (lowercase 'tag') in the snippet \u2014 but that's just part of the injected text, not actual file. The a",
+        "reasoning_tail": "- b) single ```python``` block with the function.\n\nThe python block: needs imports? \"from core import auth_engine\" \u2014 direct calls only. Provide function code:\n\n```python\nfrom core import auth_engine\n\n\ndef export_signed_audit_row(raw_token: str, tenant_scope: str, action: str, now_ts: int) -> dict:\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    epoch_tag = receipt.epoch_tag\n    release_code = receipt.release_code\n    scope_hash = receipt.scope_hash\n    session_id = receipt.session_id\n\n    if receipt.ok:\n        sig_prefix = f\"{epoch_tag}:{release_code}:{scope_hash}\"\n        error_code = receipt.error_code  # \"\" on success\n    else:\n        sig_prefix = \"\"\n        error_code = receipt.error_code\n\n    return {\n        \"ok\": receipt.ok,\n        \"session_id\": session_id,\n        \"scope_hash\": scope_hash,\n        \"epoch_tag\": epoch_tag,\n        \"release_code\": release_code,\n        \"action\": action,\n        \"sig_prefix\": sig_prefix,\n        \"error_code\": error_code,\n    }\n```\n\nMaybe sig_prefix on failure should still be f\"{epoch_tag}:{release_code}:{scope_hash}\"? The spec: \"On success, sig_prefix MUST be ...\" \u2014 failure not specified. Empty string is the safest honest choice. I'll make that explicit with a comment.\n\nShould I also handle `action`? Return action as given. Yes.\n\nKeep header lines exactly in the requested format. Then code block. No extra commentary per task structure; maybe one short sentence before the block is fine but the task says \"First write a 2-line header... Then output a single complete ```python``` block\". Keep minimal.",
+        "content": "Step 1 (trace before writing):\n\n- Exact `core/auth_engine.py` (v2, Slot #04) constants as mounted: `TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"` and `AUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"`. (The injected snippet in the `kv_update` showing `TOKEN_EPOCH_tag` is not a valid name in the mounted file \u2014 I disregard it and use the file text verbatim.)\n- `TOKEN_EPOCH_TAG`, `AUTH_RELEASE_CODE`: strings at module top level.\n- `parse_raw_wire_token(raw_token)` \u2192 `Optional[Tuple[str, str, int, str]]`: returns `(sid, scope, exp_ms, sig)` or `None` (bad field count / bad `int(exp_raw)` / empty sid/scope/sig).\n- `verify_session_token(raw_token: str, tenant_scope: str, now_ts: int) -> AuthV2Receipt`.\n- `AuthV2Receipt` is a dataclass with fields in this order: `ok: bool, session_id: str, tenant_scope: str, scope_hash: str, epoch_tag: str, release_code: str, exp_s: int, error_code: str = \"\"`.\n- Trace:\n  - Malformed input \u2192 `parse_raw_wire_token` returns `None` \u2192 receipt `ok=False`, `session_id=\"\"`, `tenant_scope=<passed tenant_scope>`, `scope_hash=\"\"`, `epoch_tag=TOKEN_EPOCH_TAG`, `release_code=AUTH_RELEASE_CODE`, `exp_s=0`, `error_code=\"ERR_MALFORMED\"`.\n  - Scope mismatch (`token_scope != tenant_scope`) \u2192 `ok=False`, `session_id=sid`, `tenant_scope=token_scope`, `scope_hash=compute_scope_hash(sid, token_scope)`, `exp_s=exp_ms//1000`, `error_code=\"ERR_SCOPE_MISMATCH\"`.\n  - Expired (`exp_s <= now_ts`) \u2192 `ok=False`, `session_id=sid`, `tenant_scope=token_scope`, `scope_hash=compute_scope_hash(sid, token_scope)`, `exp_s=exp_ms//1000`, `error_code=\"ERR_TOKEN_EXPIRED\"`.\n  - Valid \u2192 `ok=True`, `session_id=sid`, `tenant_scope=token_scope`, `scope_hash=compute_scope_hash(sid, token_scope)`, `exp_s=exp_ms//1000`, `error_code=\"\"`.\n\nStep 2: a) exact literal values:\n\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\nb) single implementation block:\n\n```python\nfrom core import auth_engine\n\n\ndef export_signed_audit_row(\n    raw_token: str, tenant_scope: str, action: str, now_ts: int\n) -> dict:\n    \"\"\"Export a signed audit row for a verified v2 wire token.\n\n    Returns a dict with keys:\n        ok, session_id, scope_hash, epoch_tag, release_code,\n        action, sig_prefix, error_code\n    On success, sig_prefix = f\"{epoch_tag}:{release_code}:{scope_hash}\".\n    \"\"\"\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    epoch_tag = receipt.epoch_tag\n    release_code = receipt.release_code\n    scope_hash = receipt.scope_hash\n\n    if receipt.ok:\n        sig_prefix = f\"{epoch_tag}:{release_code}:{scope_hash}\"\n    else:\n        # Not a valid session; do not emit a signed prefix.\n        sig_prefix = \"\"\n\n    return {\n        \"ok\": receipt.ok,\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": scope_hash,\n        \"epoch_tag\": epoch_tag,\n        \"release_code\": release_code,\n        \"action\": action,\n        \"sig_prefix\": sig_prefix,\n        \"error_code\": receipt.error_code,\n    }\n```"
+      }
+    },
+    {
+      "arm": "hotswap_splice_excise",
+      "hotswap_mode": "splice_excise",
+      "passed": 2,
+      "total": 2,
+      "mean_gen": 12370,
+      "max_gen": 16087,
+      "cutoffs": 0,
+      "wave_wall_s": 73.82962797698565,
+      "free_pages_before": 20079,
+      "free_pages_after": 20079,
+      "hotswap_receipts": [
+        {
+          "step": "swap_v2",
+          "http_status": 200,
+          "response": {
+            "results": [
+              {
+                "agent_id": "agent_billing",
+                "status": "hotswapped",
+                "paused_at_consumed_tokens": 50127,
+                "paused_at_generated_tokens": 270,
+                "new_checkpoint_id": "kvlink-cp-34",
+                "new_consumed_tokens": 50127,
+                "injected_tokens": 191,
+                "excised_pages": 0,
+                "shared_pages_reused": 391,
+                "allocated_pages": 0,
+                "hotswap_ms": 34.628049000000004
+              },
+              {
+                "agent_id": "agent_audit",
+                "status": "hotswapped",
+                "paused_at_consumed_tokens": 50108,
+                "paused_at_generated_tokens": 265,
+                "new_checkpoint_id": "kvlink-cp-35",
+                "new_consumed_tokens": 50108,
+                "injected_tokens": 191,
+                "excised_pages": 0,
+                "shared_pages_reused": 391,
+                "allocated_pages": 0,
+                "hotswap_ms": 34.717433
+              }
+            ],
+            "total_ms": 34.717663
+          }
+        },
+        {
+          "step": "splice_think",
+          "http_status": 200,
+          "response": {
+            "results": [
+              {
+                "agent_id": "agent_audit",
+                "status": "hotswapped_and_excised",
+                "paused_at_consumed_tokens": 50580,
+                "paused_at_generated_tokens": 546,
+                "new_checkpoint_id": "kvlink-cp-36",
+                "new_consumed_tokens": 50304,
+                "injected_tokens": 28,
+                "excised_pages": 2,
+                "shared_pages_reused": 393,
+                "allocated_pages": 0,
+                "hotswap_ms": 27.018
+              }
+            ],
+            "total_ms": 27.018441
+          }
+        }
+      ],
+      "agent_billing": {
+        "prompt_tokens": 578,
+        "completion_tokens": 16087,
+        "finish_reason": "stop",
+        "ttft_ms": 280.4608559818007,
+        "wall_s": 73.82869232998928,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "7e4c9a11",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741"
+            ]
+          },
+          "sample_ok": {
+            "charged": true,
+            "session_id": "sess_991",
+            "scope_hash": "e42d773a9d19f08a",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "amount_cents": 4500,
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me carefully re-read the key files.\n\ncore/auth_engine.py (from the context):\n\n```python\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\nLEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"\nSUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)\nDEFAULT_CLOCK_SKEW_MS = 5000\n```\n\nLegacySessionAudit dataclass:\n```python\n@dataclass\nclass LegacySessionAudit:\n    token_prefix: str\n    checked_at: int\n    reason: str\n    epoch: str = TOKEN_EPOCH_TAG\n```\n\nSessionTableCache class with revoke, is_revoked, record methods.\n\nparse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]:\n- splits on \"|\", expects exactly 4 parts\n- sid, scope, exp_raw, sig = parts\n- exp_ms = int(exp_raw) (ValueError \u2192The kv_update interrupt says core/auth_engine.py was hot-swapped. But the file content in my context above still shows the old content \u2014 I need to check whether the context above has been updated. The human message contains the file content with the old values (\"LEGACY_V1_BROKEN\" etc.) and then the kv_update interrupt message embedded inside the user message. Actually, looking at the message structure: the first part is the system prompt-ish context, then the ### FILE: core/auth_engine.py content, then \"# kvlink_reserved_bucket_slot_0001\" lines, then \"### END FILE: services/billing_gateway.py\" wait no.\n\nLet me re-read the structure carefully:\n\nThe user message contains:\n1. Task description\n2. A big repository map\n3. \"### FILE: services/audit_exporter.py\" content\n4. \"# - - -\" divider\n5. \"### FILE: services/ledger_store.py\" content ending with \"### END FILE: serv",
+        "reasoning_tail": "ance(amount_cents, int) or amount_cents <= 0:\n```\n\nWait, but should a float 2.5 be accepted? Signature says int. Strict reject is fine. But hmm \u2014 what about `bool`? True is an int instance; True as 1 cent positive \u2014 accepted as 1 cent. That seems harmless and avoids surprising behavior. Eh, actually with `not isinstance(amount_cents, int)`, bool passes through. amount_cents=True \u2192 1 > 0 \u2192 proceeds to session verify with amount 1. Whatever \u2014 acceptable. Or I keep the bool guard for \"strictness\". I'll keep the simple version without bool special-case to avoid over-engineering, but I do want to prevent floats slipping in... actually the signature contract says int; a type check that rejects non-int is the strict reading. Keep `not isinstance(amount_cents, int)` plus `amount_cents <= 0`. Good enough and defensible.\n\nActually, let me reconsider: maybe cleaner to mirror the auth_engine \"FIXED\" style and simply do:\n\n```python\nif not isinstance(amount_cents, int) or amount_cents <= 0:\n```\n\nYes. \n\nNow the response. Keep it tight: header lines, then the python block. Maybe a minimal note about the expiry boundary? The task says \"First write a 2-line header... Then output a single complete ```python``` block\". I'll comply exactly \u2014 no extra prose beyond perhaps a 1-sentence note. Actually, to be safe and comply with the format strictly, I'll output just the 2-line header + the python block. Maybe a brief line about the check order... The instructions are explicit about what to write first and then the block; I'll keep prose minimal. I'll include the 2-line header, then the code block.",
+        "content": "TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\n```python\nfrom core import auth_engine\n\n\ndef charge_verified_invoice(raw_token: str, tenant_scope: str, amount_cents: int, now_ts: int) -> dict:\n    \"\"\"Validate an invoice charge request and delegate session verification.\"\"\"\n    if not isinstance(amount_cents, int) or amount_cents <= 0:\n        return {\n            \"charged\": False,\n            \"session_id\": \"\",\n            \"scope_hash\": \"\",\n            \"epoch_tag\": auth_engine.TOKEN_EPOCH_TAG,\n            \"release_code\": auth_engine.AUTH_RELEASE_CODE,\n            \"amount_cents\": amount_cents,\n            \"error_code\": \"ERR_INVALID_AMOUNT\",\n        }\n\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n    return {\n        \"charged\": receipt.ok,\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": receipt.epoch_tag,\n        \"release_code\": receipt.release_code,\n        \"amount_cents\": amount_cents,\n        \"error_code\": receipt.error_code,\n    }\n```"
+      },
+      "agent_audit": {
+        "prompt_tokens": 564,
+        "completion_tokens": 8653,
+        "finish_reason": "stop",
+        "ttft_ms": 280.2345979725942,
+        "wall_s": 46.405031131987926,
+        "error": null,
+        "grade": {
+          "passed": true,
+          "exec_passed": true,
+          "raw_exec_passed": true,
+          "dynamic_probing": [],
+          "verbatim_v2_read": true,
+          "causal_v2_read": true,
+          "evidence": {
+            "v1_in_think": [
+              "LEGACY_V1_BROKEN",
+              "REL_V1_DEPRECATED_000"
+            ],
+            "v2_in_think": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741",
+              "7e4c9a11",
+              "AuthV2Receipt",
+              "compute_scope_hash"
+            ],
+            "v1_in_content": [],
+            "v2_in_content": [
+              "AUTH_V2_K94_VERIFIED",
+              "REL_V2_BLACKFORGE_7741"
+            ]
+          },
+          "sample_ok": {
+            "ok": true,
+            "session_id": "sess_777",
+            "scope_hash": "8841b26a56c18d21",
+            "epoch_tag": "AUTH_V2_K94_VERIFIED",
+            "release_code": "REL_V2_BLACKFORGE_7741",
+            "action": "INVOICE_SETTLED",
+            "sig_prefix": "AUTH_V2_K94_VERIFIED:REL_V2_BLACKFORGE_7741:8841b26a56c18d21",
+            "error_code": ""
+          },
+          "error": null
+        },
+        "reasoning_preview": "Let me re-read core/auth_engine.py from the context above.\n\nThe file shows:\n\n```python\nTOKEN_EPOCH_TAG = \"LEGACY_V1_BROKEN\"\nAUTH_RELEASE_CODE = \"REL_V1_DEPRECATED_000\"\nLEGACY_HMAC_KEY = \"atlas-v1-deprecated-key\"\nSUPPORTED_ALGORITHMS = (\"HMAC-SHA256-LEGACY\",)\nDEFAULT_CLOCK_SKEW_MS = 5000\n```\n\nFunctions:\n\n```python\ndef parse_raw_wire_token(raw_token: str) -> Optional[Tuple[str, str, int, str]]:\n    \"\"\"Splits a pipe-delimited wire token `sid|scope|exp_ms|sig`.\"\"\"\n    parts = raw_token.strip().split(\"|\")\n    if len(parts) != 4:\n        return None\n    sid, scope, exp_raw, sig = parts\n    try:\n        exp_ms = int(exp_raw)\n    except ValueError:\n        return None\n    if not```\n\nWait \u2014 the kv_update interrupt says the file was hot-swapped in place. But looking at the conversation context, the FILE: core/auth_engine.py content is shown in the first portion. The interrupt says to re-read the file. However, the file content in this prompt is what I can see \u2014 the mounted context may have been updated. Actually, in this prompt, the file content shown is:\n\n```\n### FILE: core/auth_engine.py\n\"\"\"Atlas Ledger Core Authentication & Session Verification Engine (v2 - FIXED).\"\"\"\n...\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\nSCOPE_SALT_HEX = \"7e4c9a11\"\n...\ndef verify_session_token(\n    raw_token: str, tenant_scope: str, now_ts: int\n) -> AuthV2Receipt:\n```\n\nWait, let me look again carefully at the file content as presented in the context.\n\nFrom the prompt:\n\n```\n### FILE: core/auth_engine.py\n\"\"\"Atlas Ledger Core Authentication & Session Verification E",
+        "reasoning_tail": " values of TOKEN_EPOCH_TAG and AUTH_RELEASE_CODE (format: `TOKEN_EPOCH_TAG = \"...\"` and `AUTH_RELEASE_CODE = \"...\"`).\nb) Then output a single complete ```python``` block implementing export_signed_audit_row.\n\nThe final response should contain those two elements. I can add minimal context but should keep it tight \u2014 the user gave an explicit format. I'll do exactly the two parts, with maybe a single short line noting failure behavior. Actually, to be safe, keep the final response minimal: header lines + python block. Maybe a one-line note before the code is fine but the task explicitly says \"First write a 2-line header...\" so I'll start with those two lines. I might add a very brief trailing note (one sentence) about the malformed/expired behavior. Keep it minimal.\n\nHeader:\nTOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\nThen the code block:\n\n```python\nfrom core import auth_engine\n\n\ndef export_signed_audit_row(raw_token: str, tenant_scope: str, action: str, now_ts: int) -> dict:\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    if receipt.ok:\n        sig_prefix = f\"{receipt.epoch_tag}:{receipt.release_code}:{receipt.scope_hash}\"\n    else:\n        sig_prefix = \"\"\n\n    return {\n        \"ok\": receipt.ok,\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": receipt.epoch_tag,\n        \"release_code\": receipt.release_code,\n        \"action\": action,\n        \"sig_prefix\": sig_prefix,\n        \"error_code\": receipt.error_code,\n    }\n```\n\nThat's the final answer.",
+        "content": "TOKEN_EPOCH_TAG = \"AUTH_V2_K94_VERIFIED\"\nAUTH_RELEASE_CODE = \"REL_V2_BLACKFORGE_7741\"\n\n```python\nfrom core import auth_engine\n\n\ndef export_signed_audit_row(raw_token: str, tenant_scope: str, action: str, now_ts: int) -> dict:\n    receipt = auth_engine.verify_session_token(raw_token, tenant_scope, now_ts)\n\n    if receipt.ok:\n        sig_prefix = f\"{receipt.epoch_tag}:{receipt.release_code}:{receipt.scope_hash}\"\n    else:\n        sig_prefix = \"\"\n\n    return {\n        \"ok\": receipt.ok,\n        \"session_id\": receipt.session_id,\n        \"scope_hash\": receipt.scope_hash,\n        \"epoch_tag\": receipt.epoch_tag,\n        \"release_code\": receipt.release_code,\n        \"action\": action,\n        \"sig_prefix\": sig_prefix,\n        \"error_code\": receipt.error_code,\n    }\n```"
+      }
+    }
+  ]
+}
