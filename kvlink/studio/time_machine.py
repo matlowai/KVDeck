@@ -30,7 +30,7 @@ except Exception:  # pragma: no cover - defensive fallback
     _OsCoreSessionTree = None
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_ARCHIVED_BLOB_CHARS = 250_000
 
 
@@ -190,23 +190,28 @@ def synthesize_turn_spans(
     receipt: Mapping[str, Any],
     tool_events: Sequence[Mapping[str, Any]] = (),
     base_ms: float = 0.0,
+    agent_id: str = "main",
 ) -> list[dict[str, Any]]:
-    """Build OTel-compatible DAW multi-track spans for a committed turn."""
+    """Build OTel-compatible multi-agent & phase-transition spans (`KV -> Think -> Tool -> Think -> Output`)."""
     spans: list[dict[str, Any]] = []
     cursor = float(max(0.0, base_ms))
     compose_ms = float(receipt.get("compose_ms") or 0.0)
     ttft_ms = float(receipt.get("ttft_ms") or 0.0)
-    wall_ms = max(float(receipt.get("wall_s") or 0.0) * 1000.0, compose_ms + ttft_ms + 80.0)
+    wall_ms = max(float(receipt.get("wall_s") or 0.0) * 1000.0, compose_ms + ttft_ms + 120.0)
     think_tok = int(receipt.get("think_tokens") or (len(thinking_text) // 4 if thinking_text else 0))
     comp_tok = int(receipt.get("completion_tokens") or max(1, len(assistant_text) // 4))
     p_loop = receipt.get("p_loop")
     h_top20 = receipt.get("h_top20")
     cutoff = bool(receipt.get("cutoff") or receipt.get("cutoffs"))
+    eff_agent = str(agent_id or "main")
+
+    bricks = list(world_inputs.get("bricks") or [])
+    brick_files = sorted({str(b.get("file")) for b in bricks if b.get("file")})
 
     def _sid(suffix: str) -> str:
         return f"sp_{frame_id}_{suffix}"
 
-    # Track 1: USER interaction marker
+    # Global Band 1: USER interaction marker
     user_span_id = _sid("user")
     spans.append({
         "span_id": user_span_id,
@@ -220,6 +225,12 @@ def synthesize_turn_spans(
         "end_ms": round(cursor + max(25.0, min(140.0, wall_ms * 0.05)), 2),
         "status": "ok",
         "tokens": max(1, len(user_text) // 4),
+        "agent_id": "global",
+        "lane_kind": "global",
+        "signal_level": "info",
+        "target_agent_id": eff_agent,
+        "caused_by_span_id": None,
+        "touched_files": brick_files[:12],
         "attributes": {
             "turn_index": turn_index,
             "preview": (user_text or "")[:240],
@@ -227,21 +238,27 @@ def synthesize_turn_spans(
         },
     })
 
-    # Track 2: KV BUS mount / recompose clip
-    bricks = list(world_inputs.get("bricks") or [])
+    # Shared KV Pool + Agent Phase 1: KV BUS mount / recompose clip
     kv_dur = max(12.0, compose_ms if compose_ms > 0 else 18.0)
+    kv_span_id = _sid("kv_mount")
     spans.append({
-        "span_id": _sid("kv_mount"),
+        "span_id": kv_span_id,
         "thread_id": thread_id,
         "frame_id": frame_id,
         "parent_span_id": user_span_id,
         "track": "kv_bus",
         "kind": "kv_mount",
-        "label": f"KV Bus rev {world_inputs.get('bus_revision', 0)} · {len(bricks)}b",
+        "label": f"KV rev {world_inputs.get('bus_revision', 0)} · {len(bricks)}b",
         "start_ms": round(cursor, 2),
         "end_ms": round(cursor + kv_dur, 2),
         "status": "ok",
         "tokens": sum(int(b.get("tokens") or 0) for b in bricks),
+        "agent_id": eff_agent,
+        "lane_kind": "agent",
+        "signal_level": "info",
+        "target_agent_id": eff_agent,
+        "caused_by_span_id": user_span_id,
+        "touched_files": brick_files[:16],
         "attributes": {
             "bus_revision": world_inputs.get("bus_revision", 0),
             "n_bricks": len(bricks),
@@ -250,73 +267,159 @@ def synthesize_turn_spans(
             "tiers": [b.get("tier") for b in bricks],
         },
     })
-    t_after_kv = cursor + kv_dur
 
-    # Track 3: THINK reasoning clip (color-coded by p_loop / cutoff in DAW UI)
-    think_dur = max(40.0, (wall_ms - kv_dur) * (0.48 if think_tok > 0 or thinking_text else 0.15))
+    # Interleave multi-round phase transitions (`Think R1 -> Tool -> Think R2 -> Tool -> ... -> Output`)!
+    t_events = [tev for tev in (tool_events or receipt.get("tool_events") or receipt.get("tool_calls") or []) if isinstance(tev, Mapping)]
     think_status = "error" if cutoff else ("warn" if (p_loop is not None and float(p_loop) >= 0.45) else "ok")
-    if think_tok > 0 or thinking_text:
-        spans.append({
-            "span_id": _sid("think"),
-            "thread_id": thread_id,
-            "frame_id": frame_id,
-            "parent_span_id": user_span_id,
-            "track": "think",
-            "kind": "thinking",
-            "label": f"<think> {think_tok}t" + (f" · p_loop {float(p_loop):.2f}" if p_loop is not None else ""),
-            "start_ms": round(t_after_kv, 2),
-            "end_ms": round(t_after_kv + think_dur, 2),
-            "status": think_status,
-            "tokens": think_tok,
-            "attributes": {
-                "p_loop": p_loop,
-                "h_top20": h_top20,
-                "cutoff": cutoff,
-                "dpo_scale": (world_inputs.get("runtime_params") or {}).get("dpo_scale"),
-                "loop_profile": (world_inputs.get("runtime_params") or {}).get("loop_detector_profile"),
-                "has_trace": bool(thinking_text),
-            },
-        })
+    think_sig = "error" if cutoff else ("warn" if think_status == "warn" else "info")
+    cur_t = cursor + kv_dur
+    prev_span = kv_span_id
 
-    # Track 4: TOOLS waterfall spans (file ops, bash, MCP, discovery, scouts, subagents)
-    tool_cursor = t_after_kv + max(15.0, think_dur * 0.25)
-    t_events = list(tool_events or receipt.get("tool_events") or receipt.get("tool_calls") or [])
-    per_tool_budget = max(25.0, (wall_ms * 0.45) / max(1, len(t_events)))
-    for idx, tev in enumerate(t_events):
-        if not isinstance(tev, Mapping):
-            continue
-        tname = str(tev.get("tool") or tev.get("name") or f"tool_{idx}")
-        dur = float(tev.get("duration_ms") or tev.get("elapsed_ms") or per_tool_budget)
-        dur = max(15.0, min(dur, wall_ms))
-        ok_flag = tev.get("ok")
-        status = "denied" if tev.get("approval_required") or tev.get("denied") else ("error" if ok_flag is False else "ok")
-        track = "scouts" if "scout" in tname else ("subagents" if "subagent" in tname else "tools")
-        spans.append({
-            "span_id": _sid(f"tool_{idx}"),
-            "thread_id": thread_id,
-            "frame_id": frame_id,
-            "parent_span_id": user_span_id,
-            "track": track,
-            "kind": "tool_call",
-            "label": f"{tname}" + (f" · {tev.get('path')}" if tev.get("path") else ""),
-            "start_ms": round(tool_cursor, 2),
-            "end_ms": round(tool_cursor + dur, 2),
-            "status": status,
-            "tokens": int(tev.get("est_tokens") or tev.get("tokens") or 0),
-            "attributes": {
-                "tool": tname,
-                "round": tev.get("round"),
-                "summary": str(tev.get("summary") or tev.get("error") or "")[:240],
-                "classification": tev.get("classification"),
-                "mutated_paths": list(tev.get("mutated_paths") or []),
-                "args": tev.get("args") or tev.get("arguments") or {},
-                "output_preview": str(tev.get("raw_text") or tev.get("output") or "")[:1200],
-            },
-        })
-        tool_cursor += dur * 0.85
+    if t_events:
+        # Group tool calls by round to render authentic Think -> Tool -> Think -> Tool transitions!
+        by_round: dict[int, list[tuple[int, Mapping[str, Any]]]] = {}
+        for idx, tev in enumerate(t_events):
+            rd = int(tev.get("round") or 1)
+            by_round.setdefault(rd, []).append((idx, tev))
+        round_keys = sorted(by_round.keys())
+        n_think_segs = len(round_keys) + 1
+        est_tool_total = sum(max(18.0, float(tev.get("duration_ms") or tev.get("elapsed_ms") or 35.0)) for tev in t_events)
+        rem_budget = max(80.0, wall_ms - kv_dur - est_tool_total)
+        think_seg_ms = max(25.0, (rem_budget * 0.72) / n_think_segs)
+        tok_per_seg = max(1, think_tok // n_think_segs) if think_tok > 0 else 0
 
-    # Track 6: OUTPUT final response + W0 commit pin
-    out_start = max(t_after_kv + think_dur * 0.65, cursor + wall_ms * 0.65)
+        for seg_i, rd in enumerate(round_keys):
+            if tok_per_seg > 0 or thinking_text:
+                th_id = _sid(f"think_r{rd}")
+                spans.append({
+                    "span_id": th_id,
+                    "thread_id": thread_id,
+                    "frame_id": frame_id,
+                    "parent_span_id": user_span_id,
+                    "track": "think",
+                    "kind": "thinking",
+                    "label": f"<think> R{rd} · {tok_per_seg}t",
+                    "start_ms": round(cur_t, 2),
+                    "end_ms": round(cur_t + think_seg_ms, 2),
+                    "status": think_status if seg_i == len(round_keys) - 1 else "ok",
+                    "tokens": tok_per_seg,
+                    "agent_id": eff_agent,
+                    "lane_kind": "agent",
+                    "signal_level": think_sig if seg_i == len(round_keys) - 1 else "info",
+                    "target_agent_id": None,
+                    "caused_by_span_id": prev_span,
+                    "touched_files": brick_files[:12],
+                    "attributes": {"round": rd, "p_loop": p_loop, "h_top20": h_top20, "cutoff": cutoff, "has_trace": bool(thinking_text)},
+                })
+                cur_t += think_seg_ms
+                prev_span = th_id
+
+            for idx, tev in by_round[rd]:
+                tname = str(tev.get("tool") or tev.get("name") or f"tool_{idx}")
+                dur = max(18.0, min(float(tev.get("duration_ms") or tev.get("elapsed_ms") or 35.0), wall_ms))
+                ok_flag = tev.get("ok")
+                status = "denied" if tev.get("approval_required") or tev.get("denied") else ("error" if ok_flag is False else "ok")
+                is_transient = ("scout" in tname) or ("subagent" in tname)
+                track = "scouts" if "scout" in tname else ("subagents" if "subagent" in tname else "tools")
+                t_files = sorted({
+                    str(p)
+                    for p in ([tev.get("path")] + list(tev.get("mutated_paths") or []))
+                    if p
+                })
+                tool_sid = _sid(f"tool_{idx}")
+                spans.append({
+                    "span_id": tool_sid,
+                    "thread_id": thread_id,
+                    "frame_id": frame_id,
+                    "parent_span_id": prev_span,
+                    "track": track,
+                    "kind": "tool_call",
+                    "label": f"{tname}" + (f" · {Path(str(tev.get('path'))).name}" if tev.get("path") else ""),
+                    "start_ms": round(cur_t, 2),
+                    "end_ms": round(cur_t + dur, 2),
+                    "status": status,
+                    "tokens": int(tev.get("est_tokens") or tev.get("tokens") or 0),
+                    "agent_id": f"{track}_{idx}" if is_transient else eff_agent,
+                    "lane_kind": "transient" if is_transient else "agent",
+                    "signal_level": "error" if status in ("error", "denied") else ("hit" if is_transient and ok_flag is not False else "info"),
+                    "target_agent_id": eff_agent if is_transient else None,
+                    "caused_by_span_id": prev_span,
+                    "touched_files": t_files,
+                    "attributes": {
+                        "tool": tname,
+                        "round": rd,
+                        "summary": str(tev.get("summary") or tev.get("error") or "")[:240],
+                        "classification": tev.get("classification"),
+                        "mutated_paths": list(tev.get("mutated_paths") or []),
+                        "args": tev.get("args") or tev.get("arguments") or {},
+                        "output_preview": str(tev.get("raw_text") or tev.get("output") or "")[:1200],
+                    },
+                })
+                cur_t += dur
+                prev_span = tool_sid
+
+        # Final synthesis <think> segment before Output
+        if tok_per_seg > 0 or thinking_text:
+            th_fin = _sid("think_final")
+            spans.append({
+                "span_id": th_fin,
+                "thread_id": thread_id,
+                "frame_id": frame_id,
+                "parent_span_id": user_span_id,
+                "track": "think",
+                "kind": "thinking",
+                "label": f"<think> synth · {tok_per_seg}t",
+                "start_ms": round(cur_t, 2),
+                "end_ms": round(cur_t + think_seg_ms, 2),
+                "status": think_status,
+                "tokens": tok_per_seg,
+                "agent_id": eff_agent,
+                "lane_kind": "agent",
+                "signal_level": think_sig,
+                "target_agent_id": None,
+                "caused_by_span_id": prev_span,
+                "touched_files": brick_files[:12],
+                "attributes": {"p_loop": p_loop, "h_top20": h_top20, "cutoff": cutoff, "has_trace": bool(thinking_text)},
+            })
+            cur_t += think_seg_ms
+            prev_span = th_fin
+    else:
+        # Single-round chat: KV -> Think -> Output
+        think_dur = max(40.0, (wall_ms - kv_dur) * (0.58 if think_tok > 0 or thinking_text else 0.15))
+        if think_tok > 0 or thinking_text:
+            th_id = _sid("think")
+            spans.append({
+                "span_id": th_id,
+                "thread_id": thread_id,
+                "frame_id": frame_id,
+                "parent_span_id": user_span_id,
+                "track": "think",
+                "kind": "thinking",
+                "label": f"<think> {think_tok}t" + (f" · p_loop {float(p_loop):.2f}" if p_loop is not None else ""),
+                "start_ms": round(cur_t, 2),
+                "end_ms": round(cur_t + think_dur, 2),
+                "status": think_status,
+                "tokens": think_tok,
+                "agent_id": eff_agent,
+                "lane_kind": "agent",
+                "signal_level": think_sig,
+                "target_agent_id": None,
+                "caused_by_span_id": prev_span,
+                "touched_files": brick_files[:12],
+                "attributes": {
+                    "p_loop": p_loop,
+                    "h_top20": h_top20,
+                    "cutoff": cutoff,
+                    "dpo_scale": (world_inputs.get("runtime_params") or {}).get("dpo_scale"),
+                    "loop_profile": (world_inputs.get("runtime_params") or {}).get("loop_detector_profile"),
+                    "has_trace": bool(thinking_text),
+                },
+            })
+            cur_t += think_dur
+            prev_span = th_id
+
+    # Final OUTPUT phase + W0 commit pin
+    out_start = cur_t
     out_end = max(out_start + 35.0, cursor + wall_ms)
     w0_diff = world_inputs.get("w0_diff") or {}
     spans.append({
@@ -331,6 +434,12 @@ def synthesize_turn_spans(
         "end_ms": round(out_end, 2),
         "status": "error" if cutoff else "ok",
         "tokens": comp_tok,
+        "agent_id": eff_agent,
+        "lane_kind": "agent",
+        "signal_level": "error" if cutoff else ("hit" if w0_diff.get("changed") else "info"),
+        "target_agent_id": None,
+        "caused_by_span_id": prev_span,
+        "touched_files": brick_files[:12],
         "attributes": {
             "completion_tokens": comp_tok,
             "decode_tps": receipt.get("decode_tps"),
@@ -437,6 +546,12 @@ class StudioTimeMachineDB:
                     end_ms REAL NOT NULL,
                     status TEXT NOT NULL DEFAULT 'ok',
                     tokens INTEGER NOT NULL DEFAULT 0,
+                    agent_id TEXT NOT NULL DEFAULT 'main',
+                    lane_kind TEXT NOT NULL DEFAULT 'agent',
+                    signal_level TEXT NOT NULL DEFAULT 'info',
+                    target_agent_id TEXT,
+                    caused_by_span_id TEXT,
+                    touched_files_json TEXT NOT NULL DEFAULT '[]',
                     attributes_json TEXT NOT NULL DEFAULT '{}',
                     created_at REAL NOT NULL
                 );
@@ -449,6 +564,21 @@ class StudioTimeMachineDB:
                 );
                 """
             )
+            # Safe additive migration for existing v1 SQLite DBs
+            existing_cols = {
+                str(r["name"])
+                for r in cur.execute("PRAGMA table_info(timeline_spans)").fetchall()
+            }
+            for col_name, col_def in (
+                ("agent_id", "TEXT NOT NULL DEFAULT 'main'"),
+                ("lane_kind", "TEXT NOT NULL DEFAULT 'agent'"),
+                ("signal_level", "TEXT NOT NULL DEFAULT 'info'"),
+                ("target_agent_id", "TEXT"),
+                ("caused_by_span_id", "TEXT"),
+                ("touched_files_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if col_name not in existing_cols:
+                    cur.execute(f"ALTER TABLE timeline_spans ADD COLUMN {col_name} {col_def};")
             cur.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -645,8 +775,10 @@ class StudioTimeMachineDB:
                     """
                     INSERT OR REPLACE INTO timeline_spans(
                         span_id, thread_id, frame_id, parent_span_id, track, kind,
-                        label, start_ms, end_ms, status, tokens, attributes_json, created_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        label, start_ms, end_ms, status, tokens,
+                        agent_id, lane_kind, signal_level, target_agent_id,
+                        caused_by_span_id, touched_files_json, attributes_json, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         sp["span_id"],
@@ -660,6 +792,12 @@ class StudioTimeMachineDB:
                         float(sp["end_ms"]),
                         sp["status"],
                         int(sp.get("tokens") or 0),
+                        str(sp.get("agent_id") or "main"),
+                        str(sp.get("lane_kind") or "agent"),
+                        str(sp.get("signal_level") or "info"),
+                        sp.get("target_agent_id"),
+                        sp.get("caused_by_span_id"),
+                        _json_dumps(list(sp.get("touched_files") or [])),
                         _json_dumps(sp.get("attributes") or {}),
                         ts,
                     ),
@@ -724,55 +862,115 @@ class StudioTimeMachineDB:
         frame_id: Optional[str] = None,
         parent_span_id: Optional[str] = None,
         attributes: Optional[Mapping[str, Any]] = None,
+        start_ms: Optional[float] = None,
+        agent_id: Optional[str] = None,
+        lane_kind: Optional[str] = None,
+        signal_level: Optional[str] = None,
+        target_agent_id: Optional[str] = None,
+        caused_by_span_id: Optional[str] = None,
+        touched_files: Sequence[str] = (),
+        span_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Record a transient scout, subagent, hotswap, rewind, or user-steering span onto the DAW timeline."""
+        """Record a transient scout, subagent, hotswap curtain, agent phase, or user-steering span."""
         now = round(time.time(), 3)
-        span_id = f"sp_{uuid.uuid4().hex[:10]}"
+        sid = str(span_id or f"sp_{uuid.uuid4().hex[:10]}")
+        eff_lane_kind = str(
+            lane_kind
+            or (
+                "transient"
+                if track in ("scouts", "subagents")
+                else ("global" if track == "user" or kind in ("hotswap", "rewind", "fork", "amend", "abort") else "agent")
+            )
+        )
+        eff_agent = str(
+            agent_id
+            or (
+                f"{track}_{sid[-4:]}"
+                if eff_lane_kind == "transient"
+                else ("global" if eff_lane_kind == "global" else "main")
+            )
+        )
+        eff_sig = str(
+            signal_level
+            or (
+                "error"
+                if status in ("error", "denied")
+                else ("warn" if status == "warn" else ("hit" if track == "scouts" and status == "ok" else "info"))
+            )
+        )
+        attr_dict = dict(attributes or {})
+        eff_files = sorted({
+            str(p)
+            for p in (
+                list(touched_files or [])
+                + list(attr_dict.get("scout_files") or [])
+                + list(attr_dict.get("files") or [])
+            )
+            if p
+        })
         with self._lock:
-            row = self._conn.execute(
-                "SELECT COALESCE(MAX(end_ms), 0.0) AS max_end FROM timeline_spans WHERE thread_id = ?",
-                (thread_id,),
-            ).fetchone()
-            base_ms = float(row["max_end"] or 0.0)
-            start_ms = round(base_ms + (60.0 if base_ms > 0 else 0.0), 2)
-            end_ms = round(start_ms + max(25.0, float(duration_ms)), 2)
+            if start_ms is None:
+                row = self._conn.execute(
+                    "SELECT COALESCE(MAX(end_ms), 0.0) AS max_end FROM timeline_spans WHERE thread_id = ?",
+                    (thread_id,),
+                ).fetchone()
+                base_ms = float(row["max_end"] or 0.0)
+                s_ms = round(base_ms + (60.0 if base_ms > 0 else 0.0), 2)
+            else:
+                s_ms = round(max(0.0, float(start_ms)), 2)
+            e_ms = round(s_ms + max(20.0, float(duration_ms)), 2)
             self._conn.execute(
                 """
-                INSERT INTO timeline_spans(
+                INSERT OR REPLACE INTO timeline_spans(
                     span_id, thread_id, frame_id, parent_span_id, track, kind,
-                    label, start_ms, end_ms, status, tokens, attributes_json, created_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    label, start_ms, end_ms, status, tokens,
+                    agent_id, lane_kind, signal_level, target_agent_id,
+                    caused_by_span_id, touched_files_json, attributes_json, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    span_id,
+                    sid,
                     thread_id,
                     frame_id,
                     parent_span_id,
                     str(track),
                     str(kind),
                     str(label)[:140],
-                    start_ms,
-                    end_ms,
+                    s_ms,
+                    e_ms,
                     str(status),
                     int(tokens),
-                    _json_dumps(dict(attributes or {})),
+                    eff_agent,
+                    eff_lane_kind,
+                    eff_sig,
+                    target_agent_id,
+                    caused_by_span_id,
+                    _json_dumps(eff_files),
+                    _json_dumps(attr_dict),
                     now,
                 ),
             )
             self._conn.commit()
         return {
-            "span_id": span_id,
+            "span_id": sid,
             "thread_id": thread_id,
             "frame_id": frame_id,
             "parent_span_id": parent_span_id,
             "track": track,
             "kind": kind,
             "label": label,
-            "start_ms": start_ms,
-            "end_ms": end_ms,
+            "start_ms": s_ms,
+            "end_ms": e_ms,
+            "duration_ms": round(e_ms - s_ms, 2),
             "status": status,
             "tokens": int(tokens),
-            "attributes": dict(attributes or {}),
+            "agent_id": eff_agent,
+            "lane_kind": eff_lane_kind,
+            "signal_level": eff_sig,
+            "target_agent_id": target_agent_id,
+            "caused_by_span_id": caused_by_span_id,
+            "touched_files": eff_files,
+            "attributes": attr_dict,
             "created_at": now,
         }
 
@@ -833,8 +1031,10 @@ class StudioTimeMachineDB:
                         """
                         INSERT INTO timeline_spans(
                             span_id, thread_id, frame_id, parent_span_id, track, kind,
-                            label, start_ms, end_ms, status, tokens, attributes_json, created_at
-                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            label, start_ms, end_ms, status, tokens,
+                            agent_id, lane_kind, signal_level, target_agent_id,
+                            caused_by_span_id, touched_files_json, attributes_json, created_at
+                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             f"sp_{new_fid}_{uuid.uuid4().hex[:6]}",
@@ -848,6 +1048,12 @@ class StudioTimeMachineDB:
                             float(sp["end_ms"]),
                             sp["status"],
                             int(sp["tokens"]),
+                            sp["agent_id"] if "agent_id" in sp.keys() else "main",
+                            sp["lane_kind"] if "lane_kind" in sp.keys() else "agent",
+                            sp["signal_level"] if "signal_level" in sp.keys() else "info",
+                            sp["target_agent_id"] if "target_agent_id" in sp.keys() else None,
+                            sp["caused_by_span_id"] if "caused_by_span_id" in sp.keys() else None,
+                            sp["touched_files_json"] if "touched_files_json" in sp.keys() else "[]",
                             sp["attributes_json"],
                             float(sp["created_at"]),
                         ),
@@ -967,14 +1173,18 @@ class StudioTimeMachineDB:
             return out
 
     def get_timeline(self, thread_id: str) -> dict[str, Any]:
-        """Return full DAW/OTel multi-track timeline payload for a thread."""
+        """Return full DAW/OTel multi-agent + transient-pool + waterfall timeline payload."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM timeline_spans WHERE thread_id = ? ORDER BY start_ms ASC",
                 (str(thread_id),),
             ).fetchall()
-            spans = [
-                {
+            spans: list[dict[str, Any]] = []
+            for r in rows:
+                rkeys = set(r.keys())
+                attrs = _json_loads(r["attributes_json"], {})
+                t_files = _json_loads(r["touched_files_json"], []) if "touched_files_json" in rkeys else []
+                spans.append({
                     "span_id": str(r["span_id"]),
                     "thread_id": str(r["thread_id"]),
                     "frame_id": r["frame_id"],
@@ -987,21 +1197,391 @@ class StudioTimeMachineDB:
                     "duration_ms": round(max(0.0, float(r["end_ms"]) - float(r["start_ms"])), 2),
                     "status": str(r["status"]),
                     "tokens": int(r["tokens"]),
-                    "attributes": _json_loads(r["attributes_json"], {}),
+                    "agent_id": str(r["agent_id"]) if "agent_id" in rkeys and r["agent_id"] else "main",
+                    "lane_kind": str(r["lane_kind"]) if "lane_kind" in rkeys and r["lane_kind"] else (
+                        "transient" if str(r["track"]) in ("scouts", "subagents") else ("global" if str(r["track"]) == "user" else "agent")
+                    ),
+                    "signal_level": str(r["signal_level"]) if "signal_level" in rkeys and r["signal_level"] else "info",
+                    "target_agent_id": r["target_agent_id"] if "target_agent_id" in rkeys else None,
+                    "caused_by_span_id": r["caused_by_span_id"] if "caused_by_span_id" in rkeys else None,
+                    "touched_files": list(t_files or []),
+                    "attributes": attrs,
                     "created_at": float(r["created_at"]),
-                }
-                for r in rows
-            ]
+                })
+
         total_ms = max((s["end_ms"] for s in spans), default=0.0)
         frames = self.get_thread_frames(thread_id)
-        tracks = ["user", "kv_bus", "think", "tools", "scouts", "subagents", "output"]
+
+        # Aggregate persistent agent summaries
+        agents_map: dict[str, dict[str, Any]] = {}
+        for s in spans:
+            if s["lane_kind"] != "agent":
+                continue
+            aid = s["agent_id"]
+            rec = agents_map.setdefault(aid, {
+                "agent_id": aid,
+                "span_count": 0,
+                "total_tokens": 0,
+                "first_ms": s["start_ms"],
+                "last_ms": s["end_ms"],
+                "peak_p_loop": 0.0,
+                "has_warn": False,
+                "has_error": False,
+                "touched_files": set(),
+            })
+            rec["span_count"] += 1
+            rec["total_tokens"] += int(s["tokens"] or 0)
+            rec["first_ms"] = min(rec["first_ms"], s["start_ms"])
+            rec["last_ms"] = max(rec["last_ms"], s["end_ms"])
+            pl = (s.get("attributes") or {}).get("p_loop")
+            if isinstance(pl, (int, float)):
+                rec["peak_p_loop"] = max(rec["peak_p_loop"], float(pl))
+            if s["status"] == "warn" or s["signal_level"] == "warn":
+                rec["has_warn"] = True
+            if s["status"] in ("error", "denied") or s["signal_level"] == "error":
+                rec["has_error"] = True
+            for fp in s.get("touched_files") or []:
+                rec["touched_files"].add(fp)
+        agents = [
+            {**v, "touched_files": sorted(v["touched_files"]), "peak_p_loop": round(v["peak_p_loop"], 3)}
+            for v in sorted(agents_map.values(), key=lambda x: (0 if x["agent_id"] == "main" else 1, x["first_ms"], x["agent_id"]))
+        ]
+
+        # Sweep-line peak concurrency for Transient Pool (scouts + short-lived micro-agents)
+        transients = [s for s in spans if s["lane_kind"] == "transient"]
+        events: list[tuple[float, int]] = []
+        for s in transients:
+            events.append((s["start_ms"], 1))
+            events.append((s["end_ms"], -1))
+        events.sort(key=lambda x: (x[0], x[1]))
+        cur_c = 0
+        peak_c = 0
+        for _, delta in events:
+            cur_c += delta
+            if cur_c > peak_c:
+                peak_c = cur_c
+        transient_stats = {
+            "total_count": len(transients),
+            "hit_count": sum(1 for s in transients if s["signal_level"] in ("hit", "warn", "error")),
+            "none_count": sum(1 for s in transients if s["signal_level"] == "none"),
+            "peak_concurrent": peak_c,
+        }
+
+        # Global cross-lane curtains (SIGKV broadcast hotswaps, rewinds, forks, amends)
+        curtains = [
+            {
+                "span_id": s["span_id"],
+                "kind": s["kind"],
+                "label": s["label"],
+                "start_ms": s["start_ms"],
+                "duration_ms": s["duration_ms"],
+                "status": s["status"],
+                "touched_files": s["touched_files"],
+                "attributes": s["attributes"],
+            }
+            for s in spans
+            if s["kind"] in ("hotswap", "rewind", "fork", "amend", "abort")
+        ]
+
+        # Explicit causal edges (e.g., Transient Scout ★ Hit -> Consuming Agent, or Parent -> Child)
+        by_id = {s["span_id"]: s for s in spans}
+        causal_edges: list[dict[str, Any]] = []
+        for s in spans:
+            if s["lane_kind"] == "transient" and s.get("target_agent_id") and s["signal_level"] in ("hit", "warn", "error"):
+                causal_edges.append({
+                    "from_span_id": s["span_id"],
+                    "to_span_id": s.get("caused_by_span_id"),
+                    "from_agent_id": s["agent_id"],
+                    "to_agent_id": s["target_agent_id"],
+                    "kind": "scout_signal",
+                    "at_ms": s["end_ms"],
+                    "label": s["label"],
+                })
+            elif s.get("caused_by_span_id") and s["caused_by_span_id"] in by_id:
+                src = by_id[s["caused_by_span_id"]]
+                if src["agent_id"] != s["agent_id"] and src["lane_kind"] != "global":
+                    causal_edges.append({
+                        "from_span_id": src["span_id"],
+                        "to_span_id": s["span_id"],
+                        "from_agent_id": src["agent_id"],
+                        "to_agent_id": s["agent_id"],
+                        "kind": "cross_agent",
+                        "at_ms": s["start_ms"],
+                        "label": s["label"],
+                    })
+
         return {
             "thread_id": thread_id,
             "total_ms": round(total_ms, 2),
-            "tracks": tracks,
+            "tracks": ["user", "kv_bus", "think", "tools", "scouts", "subagents", "output"],
             "spans": spans,
             "frames": frames,
+            "agents": agents,
+            "transient_stats": transient_stats,
+            "curtains": curtains,
+            "causal_edges": causal_edges,
+            "has_synthetic_preview": any(bool((s.get("attributes") or {}).get("synthetic_preview")) for s in spans),
         }
+
+    def seed_swarm_load_preview(
+        self,
+        thread_id: str,
+        *,
+        n_agents: int = 10,
+        n_transient: int = 40,
+    ) -> dict[str, Any]:
+        """Populate a realistic synthetic 10-agent × 40-transient-scout timeline load preview for UX stress-testing.
+
+        Clearly tagged `synthetic_preview: True` so it is never confused with real GPU receipts.
+        """
+        n_ag = max(2, min(int(n_agents), 20))
+        n_tr = max(4, min(int(n_transient), 120))
+        agent_names = [
+            "main", "agent_billing", "agent_audit", "agent_auth", "agent_ledger",
+            "agent_router", "agent_schema", "agent_tests", "agent_docs", "agent_sec",
+        ]
+        while len(agent_names) < n_ag:
+            agent_names.append(f"worker_{len(agent_names) + 1:02d}")
+        agent_names = agent_names[:n_ag]
+        files_pool = [
+            "core/auth_engine.py", "services/billing_gateway.py", "services/audit_exporter.py",
+            "services/ledger_store.py", "core/crypto_primitives.py", "services/webhook_router.py",
+            "core/session_cache.py", "tests/test_billing.py",
+        ]
+
+        # Clear prior synthetic preview spans on this thread cleanly
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM timeline_spans WHERE thread_id = ? AND span_id LIKE 'sp_sim_%'",
+                (thread_id,),
+            )
+            self._conn.commit()
+
+        # Global User Trigger + 2 Cross-Lane SIGKV Broadcast Hotswap Curtains
+        self.record_standalone_span(
+            span_id="sp_sim_user_0",
+            thread_id=thread_id,
+            track="user",
+            kind="user_prompt",
+            label="Swarm Dispatch: Auth v2 Migration (10 parallel agents)",
+            start_ms=0.0,
+            duration_ms=90.0,
+            agent_id="global",
+            lane_kind="global",
+            signal_level="info",
+            touched_files=["core/auth_engine.py"],
+            attributes={"synthetic_preview": True},
+        )
+        self.record_standalone_span(
+            span_id="sp_sim_hotswap_1",
+            thread_id=thread_id,
+            track="kv_bus",
+            kind="hotswap",
+            label="⚡ SIGKV Broadcast Swap Slot #04 (auth_engine.py v1→v2 · 33.9ms · 0 alloc)",
+            start_ms=7200.0,
+            duration_ms=34.0,
+            status="warn",
+            agent_id="global",
+            lane_kind="global",
+            signal_level="hit",
+            touched_files=["core/auth_engine.py"],
+            attributes={"synthetic_preview": True, "policy": "SILENT_SWAP / A3_NOTICE_SIG", "allocated_pages": 0, "injected_tokens": 0},
+        )
+        self.record_standalone_span(
+            span_id="sp_sim_hotswap_2",
+            thread_id=thread_id,
+            track="kv_bus",
+            kind="hotswap",
+            label="⚡ SIGKV Broadcast Swap Slot #07 (ledger_store.py · 18.4ms · 0 alloc)",
+            start_ms=14800.0,
+            duration_ms=22.0,
+            status="warn",
+            agent_id="global",
+            lane_kind="global",
+            signal_level="hit",
+            touched_files=["services/ledger_store.py"],
+            attributes={"synthetic_preview": True, "policy": "A3_NOTICE_SIG", "allocated_pages": 0},
+        )
+
+        # 10 Persistent Agents transitioning: KV -> Think -> Tool -> Think -> Tool -> Output
+        for idx, aid in enumerate(agent_names):
+            t = 120.0 + idx * 320.0
+            primary_file = files_pool[idx % len(files_pool)]
+            shared_auth = idx in (0, 1, 2, 3, 7, 9)
+            ag_files = sorted({primary_file, *(["core/auth_engine.py"] if shared_auth else [])})
+            # Phase 1: KV Mount (shared 1x VRAM!)
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_kv",
+                thread_id=thread_id,
+                track="kv_bus",
+                kind="kv_mount",
+                label=f"KV 1× view hit · {len(ag_files) + 3}b",
+                start_ms=t,
+                duration_ms=24.0 + (idx % 3) * 8.0,
+                tokens=42000,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "compose_ms": 1.4, "shared_vram": True},
+            )
+            t += 160.0
+            # Phase 2: Think R1
+            p_loop_r1 = 0.58 if idx == 4 else (0.12 + (idx % 4) * 0.05)
+            d_r1 = 2600.0 + (idx % 4) * 750.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_th1",
+                thread_id=thread_id,
+                track="think",
+                kind="thinking",
+                label=f"<think> R1 · {900 + idx * 110}t" + (f" · p_loop {p_loop_r1:.2f}" if p_loop_r1 > 0.45 else ""),
+                start_ms=t,
+                duration_ms=d_r1,
+                status="warn" if p_loop_r1 >= 0.45 else "ok",
+                tokens=900 + idx * 110,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="warn" if p_loop_r1 >= 0.45 else "info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "round": 1, "p_loop": p_loop_r1, "h_top20": 0.36},
+            )
+            t += d_r1 + 40.0
+            # Phase 3: Tool 1 (`read_file` / `grep_code`)
+            d_t1 = 520.0 + (idx % 3) * 180.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_tool1",
+                thread_id=thread_id,
+                track="tools",
+                kind="tool_call",
+                label=f"read_file · {Path(primary_file).name}",
+                start_ms=t,
+                duration_ms=d_t1,
+                tokens=420,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=[primary_file],
+                attributes={"synthetic_preview": True, "tool": "read_file", "round": 1, "path": primary_file},
+            )
+            t += d_t1 + 60.0
+            # Phase 4: Think R2 (crossing SIGKV Swap!)
+            d_r2 = 4200.0 + (idx % 5) * 900.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_th2",
+                thread_id=thread_id,
+                track="think",
+                kind="thinking",
+                label=f"<think> R2 · {1400 + idx * 130}t" + (" · pivoted v2!" if shared_auth else ""),
+                start_ms=t,
+                duration_ms=d_r2,
+                status="ok",
+                tokens=1400 + idx * 130,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="hit" if shared_auth else "info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "round": 2, "p_loop": 0.14, "pivoted_v2": shared_auth},
+            )
+            t += d_r2 + 50.0
+            # Phase 5: Tool 2 (`edit_file` or `run_command`)
+            d_t2 = 1350.0 + (idx % 4) * 380.0
+            t2_name = "run_command" if idx % 2 == 1 else "edit_file"
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_tool2",
+                thread_id=thread_id,
+                track="tools",
+                kind="tool_call",
+                label=f"{t2_name} · {Path(primary_file).name}",
+                start_ms=t,
+                duration_ms=d_t2,
+                status="error" if idx == 6 else "ok",
+                tokens=310,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="error" if idx == 6 else "info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "tool": t2_name, "round": 2, "classification": "signature_changed" if idx == 3 else "body_only"},
+            )
+            t += d_t2 + 60.0
+            # Phase 6: Think R3 + Output
+            d_r3 = 1900.0 + (idx % 3) * 500.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_th3",
+                thread_id=thread_id,
+                track="think",
+                kind="thinking",
+                label=f"<think> verify · {620 + idx * 40}t",
+                start_ms=t,
+                duration_ms=d_r3,
+                tokens=620 + idx * 40,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "round": 3, "p_loop": 0.09},
+            )
+            t += d_r3 + 40.0
+            self.record_standalone_span(
+                span_id=f"sp_sim_{aid}_out",
+                thread_id=thread_id,
+                track="output",
+                kind="assistant_response",
+                label=f"Reply · {260 + idx * 25}t · W0 r{idx + 1}",
+                start_ms=t,
+                duration_ms=980.0 + (idx % 3) * 240.0,
+                tokens=260 + idx * 25,
+                agent_id=aid,
+                lane_kind="agent",
+                signal_level="info",
+                touched_files=ag_files,
+                attributes={"synthetic_preview": True, "w0_changed": True},
+            )
+
+        # 40 Transient Scouts popping in & out (~4 concurrent every 2s over 20s!)
+        for j in range(n_tr):
+            wave = j // 4
+            slot_in_wave = j % 4
+            s_start = 450.0 + wave * 1850.0 + slot_in_wave * 240.0
+            s_dur = 950.0 + ((j * 211) % 750)
+            target_ag = agent_names[(j * 3) % len(agent_names)]
+            scout_file = files_pool[(j + 2) % len(files_pool)]
+            is_hit = (j % 6 == 1)  # ~17% high-signal hits, ~83% quiet NONEs!
+            is_sub = (j % 9 == 0)
+            self.record_standalone_span(
+                span_id=f"sp_sim_tr_{j:02d}",
+                thread_id=thread_id,
+                track="subagents" if is_sub else "scouts",
+                kind="subagent" if is_sub else "blindspot_scout",
+                label=(
+                    f"★ Hit ({Path(scout_file).name}) → {target_ag}"
+                    if is_hit
+                    else (f"🤖 Micro-check {Path(scout_file).name}" if is_sub else f"Scout {Path(scout_file).name} (NONE)")
+                ),
+                start_ms=s_start,
+                duration_ms=s_dur,
+                status="ok",
+                tokens=180 + (j % 5) * 90,
+                agent_id=f"{'sub' if is_sub else 'scout'}_{j:02d}",
+                lane_kind="transient",
+                signal_level="hit" if is_hit else "none",
+                target_agent_id=target_ag,
+                touched_files=[scout_file],
+                attributes={
+                    "synthetic_preview": True,
+                    "mode": "synthetic_kv_remix_scout",
+                    "task": f"Check unmounted {scout_file} for contracts affecting {target_ag}",
+                    "scout_files": [scout_file],
+                    "visible_files": [files_pool[0]],
+                    "finding": (
+                        f"FOUND CONTRACT in {scout_file}: tenant_scope required by {target_ag} (recommended W0 pin!)."
+                        if is_hit
+                        else "NONE — no hidden contracts relevant to active task."
+                    ),
+                    "suggested_w0_fact": f"[Scout {Path(scout_file).name}] tenant_scope invariant verified for {target_ag}",
+                },
+            )
+
+        return self.get_timeline(thread_id)
 
     def inspect_turn_frame_with_drift(
         self,

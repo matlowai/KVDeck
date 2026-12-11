@@ -7852,14 +7852,23 @@ class StudioKernel:
 
         dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         scout_file_list = [d["path"] for d in scout_docs]
+        is_none_finding = finding_text.strip().upper() == "NONE" or finding_text.strip().upper().startswith("NONE ")
         span = self.time_machine.record_standalone_span(
             thread_id=tid,
             track="scouts",
             kind="blindspot_scout",
-            label=f"🔭 Scout ({len(scout_file_list)} unmounted): {', '.join(Path(p).name for p in scout_file_list[:2])}",
+            label=(
+                f"Scout ({len(scout_file_list)}): NONE"
+                if is_none_finding
+                else f"★ Scout ({len(scout_file_list)} unmounted): {', '.join(Path(p).name for p in scout_file_list[:2])}"
+            ),
             duration_ms=dur_ms,
             status="ok",
             tokens=scout_tokens,
+            lane_kind="transient",
+            signal_level="none" if is_none_finding else "hit",
+            target_agent_id="main",
+            touched_files=scout_file_list,
             attributes={
                 "mode": mode_used,
                 "task": eff_task[:300],
@@ -7966,6 +7975,10 @@ class StudioKernel:
             duration_ms=dur_ms,
             status="ok",
             tokens=toks,
+            lane_kind="transient",
+            signal_level="hit",
+            target_agent_id="main",
+            touched_files=[d["path"] for d in ctx_docs],
             attributes={
                 "role": clean_role,
                 "task": clean_task[:400],

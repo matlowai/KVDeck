@@ -396,6 +396,56 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
             tracks = {s["track"] for s in tl["spans"]}
             self.assertIn("scouts", tracks)
             self.assertIn("subagents", tracks)
+            tr_spans = [s for s in tl["spans"] if s["lane_kind"] == "transient"]
+            self.assertEqual(len(tr_spans), 2)
+            self.assertTrue(all(s["target_agent_id"] == "main" for s in tr_spans))
+
+    def test_multi_agent_10x40_swarm_timeline_curtains_causal_edges_and_fork_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as st:
+            ws_p = Path(ws)
+            (ws_p / "core.py").write_text("X = 1\n", encoding="utf-8")
+            kernel = StudioKernel(ws_p, state_dir=Path(st), adapter=_FakeKVAdapter(), auto_persist=True)
+            tid = kernel.active_thread_id
+
+            tl = kernel.time_machine.seed_swarm_load_preview(tid, n_agents=10, n_transient=40)
+            self.assertTrue(tl["has_synthetic_preview"])
+            self.assertEqual(len(tl["agents"]), 10)
+            self.assertEqual(tl["transient_stats"]["total_count"], 40)
+            self.assertGreaterEqual(tl["transient_stats"]["peak_concurrent"], 4)
+            self.assertGreaterEqual(tl["transient_stats"]["hit_count"], 6)
+            self.assertEqual(len(tl["curtains"]), 2)
+            self.assertGreaterEqual(len(tl["causal_edges"]), 6)
+
+            # Verify every persistent agent shows full multi-round phase transitions:
+            # kv_bus -> think -> tools -> think -> tools -> think -> output
+            for ag in tl["agents"]:
+                ag_spans = sorted(
+                    [s for s in tl["spans"] if s["lane_kind"] == "agent" and s["agent_id"] == ag["agent_id"]],
+                    key=lambda s: s["start_ms"],
+                )
+                seq = [s["track"] for s in ag_spans]
+                self.assertEqual(
+                    seq,
+                    ["kv_bus", "think", "tools", "think", "tools", "think", "output"],
+                    f"Unexpected phase transition chain for {ag['agent_id']}: {seq}",
+                )
+
+            # Verify synthesize_turn_spans interleaves multi-round Think -> Tool -> Think -> Output
+            # and copy_frames_for_fork preserves agent_id, lane_kind, signal_level, touched_files
+            t_fork_src = kernel.create_thread(title="Multi-round Src", select=True)
+            kernel.mount_file("core.py", tier="T1")
+            evs = list(kernel.stream_chat("Inspect core.py", thread_id=t_fork_src["id"], enable_tools=False))
+            done_ev = next(p for name, p in evs if name == "done")
+            self.assertTrue(done_ev["turn"]["id"])
+            src_tl = kernel.get_thread_timeline(t_fork_src["id"])
+            self.assertFalse(src_tl["has_synthetic_preview"])
+            self.assertTrue(any(s["agent_id"] == "main" and s["lane_kind"] == "agent" for s in src_tl["spans"]))
+
+            forked = kernel.fork_thread(t_fork_src["id"], title="Forked Child", turn_index=1)
+            fork_tl = kernel.get_thread_timeline(forked["id"])
+            self.assertGreaterEqual(len(fork_tl["spans"]), 4)
+            self.assertTrue(any(s["agent_id"] == "main" and s["lane_kind"] == "agent" for s in fork_tl["spans"]))
+            self.assertTrue(any("core.py" in (s.get("touched_files") or []) for s in fork_tl["spans"]))
 
 
 if __name__ == "__main__":

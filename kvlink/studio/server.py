@@ -1718,6 +1718,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, res)
             return
 
+        if path == "/api/studio/timeline/simulate_load":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            tid = str(body.get("thread_id") or self.kernel.active_thread_id)
+            tl = self.kernel.time_machine.seed_swarm_load_preview(
+                tid,
+                n_agents=int(body.get("n_agents") or 10),
+                n_transient=int(body.get("n_transient") or 40),
+            )
+            self.send_json(200, {"ok": True, "synthetic_preview": True, **tl})
+            return
+
         if path == "/api/studio/subagent/run":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})

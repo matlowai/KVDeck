@@ -890,6 +890,11 @@ export function createStudioSDK() {
         apiFetch(`/api/studio/timeline${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`),
       inspectFrame: (frameId) =>
         apiFetch(`/api/studio/turn_frame?frame_id=${encodeURIComponent(frameId)}`),
+      simulateLoad: ({ nAgents = 10, nTransient = 40, threadId = null } = {}) =>
+        apiFetch("/api/studio/timeline/simulate_load", {
+          method: "POST",
+          body: { n_agents: nAgents, n_transient: nTransient, thread_id: threadId },
+        }),
     },
 
     scouts: {
