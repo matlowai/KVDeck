@@ -587,6 +587,114 @@ class TestCodingAgentAndABWorkbench(unittest.TestCase):
                 for tc in m["tool_calls"]:
                     self.assertNotIn("[compacted", tc["function"]["arguments"])
 
+    def test_kvos_v34_rust_crates_borrow_pinning_mut_split_rmeta_and_thrash_guard(self) -> None:
+        """Regression suite for KVDeck-OS v3.4 (Rust Crate Packing, &mut split-out, 'turn pin, .rmeta, thrash guard)."""
+        from kvlink.studio.agent_policy import KVOSPolicy
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "rust_ws"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "tests").mkdir()
+            for i in range(10):
+                (ws / "src" / f"m{i}.js").write_text(
+                    f"export const CONST_{i} = {i};\nexport function calc{i}(x) {{ return x + {i}; }}\n" + (f"// pad {i}\n" * 40),
+                    encoding="utf-8",
+                )
+            (ws / "tests" / "suite.test.js").write_text("export function runSuite() { return true; }\n" * 30, encoding="utf-8")
+
+            class _CrateAdapter(_ScriptedCodingAdapter):
+                name = "helios"
+                supports_kv_bricks = True
+                supports_brick_ids = True
+
+                def __init__(self) -> None:
+                    super().__init__([{"content": "ok"}])
+                    self._cache: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+                def vram_map(self) -> dict[str, Any]:
+                    return {"bricks": [], "pages_used": 0, "total_pages": 1024}
+
+                def extract_brick(self, brick_id: str, system_prompt: str, body_text: str, **kwargs: Any) -> dict[str, Any]:
+                    ck = (brick_id, system_prompt, body_text)
+                    if ck in self._cache:
+                        return {**self._cache[ck], "cached": True, "extract_ms": 0.0}
+                    info = {
+                        "ok": True,
+                        "helios_brick_id": f"hid_{brick_id}_{len(self._cache)}",
+                        "brick_id": brick_id,
+                        "tokens": max(64, len(body_text) // 4),
+                        "pages": max(1, len(body_text) // 256),
+                        "cached": False,
+                        "extract_ms": 1.0,
+                    }
+                    self._cache[ck] = info
+                    return info
+
+                def mount_bus(self, brick_ids: list[str], **kwargs: Any) -> dict[str, Any]:
+                    return {"checkpoint_id": "ckpt_cr", "compose_ms": 0.4, "total_tokens": 512, "total_pages": 8}
+
+                def offload_bricks(self, brick_ids: list[str], target: str = "ram", **kwargs: Any) -> dict[str, Any]:
+                    return {"ok": True, "brick_ids": list(brick_ids), "target": target}
+
+            adapter = _CrateAdapter()
+            kernel = StudioKernel(ws, adapter=adapter, state_dir=Path(td) / "st")
+            tb = CodingToolbox(kernel, mode="kv_os", auto_approve_writes=True, auto_approve_commands=True)
+            pol = KVOSPolicy(kernel, tb.tool_specs(include_kv_tools=True))
+            pol.start_request("Refactor src/m0.js and wire src/m1.js")
+
+            # Mount all 10 small src/*.js files + 1 test file -> 11 standalone bricks
+            with kernel.defer_kv_sync():
+                for i in range(10):
+                    kernel.mount_file(f"src/m{i}.js", tier="T1")
+                kernel.mount_file("tests/suite.test.js", tier="T1")
+            self.assertEqual(pol.active_file_brick_count(), 11)
+
+            # 1. Rust Crate Packing collapses 10 tiny src/*.js files into 1-2 cohesive `&T` crates (0 offloads!)
+            pack_res = pol.pack_immutable_crates()
+            self.assertEqual(pack_res["action"], "pack_crates")
+            self.assertGreaterEqual(pack_res["packed_files"], 10)
+            self.assertLessEqual(pol.active_file_brick_count(), 4)
+            self.assertEqual(pol.offloads, 0)
+
+            # Compose -> crates show member lists AND Join-Table includes all 10 member symbols!
+            req = pol.compose()
+            user_txt = req.messages[1]["content"]
+            self.assertIn("crate:src", user_txt)
+            self.assertIn("fn calc0()", user_txt)
+            self.assertIn("fn calc9()", user_txt)
+
+            # 2. Reading a crate member does NOT create a duplicate standalone brick; 3rd repeat fires thrash guard!
+            before_n = pol.active_file_brick_count()
+            for r_i in range(3):
+                cids = pol.record_assistant_turn("", [{"name": "read_file", "arguments": {"path": "src/m2.js"}}])
+                rd = tb.read_file(path="src/m2.js")
+                pol.record_tool_outcome({"name": "read_file", "arguments": {"path": "src/m2.js"}}, rd, tool_call_id=cids[0])
+            self.assertEqual(pol.active_file_brick_count(), before_n, "read of crate member must not duplicate brick")
+            self.assertIn("READ 3x UNCHANGED", pol.session_tail[-1]["content"])
+
+            # 3. Exclusive &mut split-out: editing src/m2.js removes it from the crate and mounts standalone Hot T2!
+            ed = tb.edit_file(path="src/m2.js", old_text="export const CONST_2 = 2;", new_text="export const CONST_2 = 200;")
+            self.assertTrue(ed["ok"])
+            pol.record_tool_outcome({"name": "edit_file", "arguments": {"path": "src/m2.js"}}, ed)
+            crates = [b for b in kernel.active_bricks if b.get("kind") == "crate"]
+            self.assertFalse(any("src/m2.js" in (c.get("members") or []) for c in crates))
+            self.assertTrue(any(b.get("file") == "src/m2.js" and b.get("tier") == "T2" for b in kernel.active_bricks))
+
+            # 4. 'turn borrow pinning: reading tests/suite.test.js pins it so relieve(force=False) will NOT evict it!
+            rd_t = tb.read_file(path="tests/suite.test.js")
+            pol.record_tool_outcome({"name": "read_file", "arguments": {"path": "tests/suite.test.js"}}, rd_t)
+            rel_pinned = pol.relieve(force=False)
+            self.assertNotEqual(rel_pinned.get("path"), "tests/suite.test.js")
+
+            # 5. .rmeta visibility for RAM_WARM offloaded bricks
+            suite_bid = next(b["id"] for b in kernel.active_bricks if b.get("file") == "tests/suite.test.js")
+            kernel.apply_ids(action="offload", ids=[suite_bid], target="ram", actor="agent")
+            req2 = pol.compose()
+            combined_tail = "\n".join(str(m.get("content") or "") for m in req2.messages[1:])
+            self.assertIn("fn runSuite()", combined_tail)
+            self.assertIn("RAM_WARM", combined_tail)
+
 
 if __name__ == "__main__":
     unittest.main()
