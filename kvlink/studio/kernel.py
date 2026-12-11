@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import deque
 import concurrent.futures
+import contextlib
 import copy
 import hashlib
 import hmac
@@ -294,7 +295,10 @@ class StudioKernel:
         self.snapshots: list[dict[str, Any]] = []
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
-        self._active_brick_keys: dict[str, tuple[str, str]] = {}
+        self._active_brick_keys: dict[str, tuple[str, ...]] = {}
+        self._default_brick_system_prompt: Optional[str] = None
+        self._coding_files_lru: list[str] = []
+        self._defer_kv_sync_depth: int = 0
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._pending_patch_ids: set[str] = set()
         self._last_mounted_brick_ids: list[str] = []
@@ -4811,7 +4815,13 @@ class StudioKernel:
                     ex_kind = "reload"
                 else:
                     eff_primer = None if b.get("tier") == "T0" else stable_primer
-                    eff_sys_prompt = system_prompt if (system_prompt is not None and str(system_prompt).strip()) else STUDIO_SYS_PROMPT
+                    if system_prompt is not None and str(system_prompt).strip():
+                        eff_sys_prompt = str(system_prompt)
+                        with self._lock:
+                            self._default_brick_system_prompt = eff_sys_prompt
+                    else:
+                        with self._lock:
+                            eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
                     cur_key = (
                         _content_hash(body),
                         "root" if not eff_primer else _content_hash(eff_primer),
@@ -5096,7 +5106,25 @@ class StudioKernel:
             })
         return res
 
+    @contextlib.contextmanager
+    def defer_kv_sync(self) -> Iterator[None]:
+        """Defer automatic `_try_sync_kv_nonfatal()` calls during batched coding-agent tool execution.
+
+        Prevents redundant full-bus re-extraction on every `write_file`/`mount_file` inside a tool round;
+        `KVOSPolicy.compose()` then syncs once per round, re-extracting ONLY mutated bricks.
+        """
+        with self._lock:
+            self._defer_kv_sync_depth += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._defer_kv_sync_depth = max(0, self._defer_kv_sync_depth - 1)
+
     def _try_sync_kv_nonfatal(self) -> dict[str, Any]:
+        with self._lock:
+            if self._defer_kv_sync_depth > 0:
+                return {"ok": True, "deferred": True}
         try:
             return self.sync_kv()
         except Exception as e:

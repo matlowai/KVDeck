@@ -29,10 +29,39 @@ from kvlink.os_core.coherency_kernel import (
 )
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
-from kvlink.studio.coding_tools import CodingToolbox
+from kvlink.studio.coding_tools import (
+    CodingToolbox,
+    format_head_tail,
+    is_ephemeral_scratch_path,
+)
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
+
+# KVDeck-OS v3.3 Hot Working-Set MMU bounds (keeps GDN decay_blend signal crisp on Qwen4!)
+MAX_HOT_GPU_BRICKS: int = 7
+MAX_HOT_BRICK_TOKENS: int = 28_000
+TARGET_TAIL_TOKENS: int = 7_500
+
+
+def _is_cold_eviction_candidate(rel_path: str) -> bool:
+    """Identify cold reference/doc/test/scratch files to offload to RAM_WARM before active `src/` files."""
+    p = str(rel_path or "").strip().lower()
+    if not p:
+        return True
+    if is_ephemeral_scratch_path(p):
+        return True
+    name = Path(p).name
+    if name in ("readme.md", "package.json", "package-lock.json", "server.py", "license", "pyproject.toml"):
+        return True
+    if p.endswith((".md", ".txt", ".lock")):
+        return True
+    parts = Path(p).parts
+    if any(seg in ("tests", "test", "docs", "__tests__") for seg in parts):
+        return True
+    if ".test." in name or name.startswith("test_"):
+        return True
+    return False
 
 
 def validate_context_mode(mode: Optional[str]) -> str:
@@ -243,11 +272,12 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
     if mode == "kv_os":
         lines.extend([
             "### KV-OS MEMORY PROTOCOL (IMPORTANT — READ BEFORE CALLING TOOLS)",
-            "- Files listed under `VRAM_ACTIVE` in the Live KV-OS Memory Table are ALREADY mounted verbatim in your KV attention prefix. Do NOT re-read full `VRAM_ACTIVE` files with `read_file` or shell `cat`/`grep` unless they were modified or you need exact line numbers via `read_file(path, start_line, end_line)`.",
-            "- Files listed under `RAM_WARM` cost 0 attention tokens and reload in milliseconds via `kv.apply_ids(action='reload', ids=[...])` or `read_file(path)`.",
-            "- Use `kv_w0_pin` / `kv.update_memory` to pin durable cross-file contracts & invariants into `W0` (and resolve dead hypotheses so W0 stays concise).",
-            "- Use `kv_offload(path)` on large cold reference/lore files once you have extracted the facts you need into `W0`.",
+            "- Your hot working set (`VRAM_ACTIVE`, auto-managed <= 7 active bricks for peak attention fidelity) is mounted in your KV prefix; untouched/cold files automatically page to `RAM_WARM` (0 attention tokens, ~ms reload).",
+            "- Prefer `edit_file` directly when you know the lines; call `read_file(path)` or `read_file(path, start_line, end_line)` whenever you want exact numbered lines (do NOT use shell `cat`/`sed` to inspect workspace files).",
+            "- Use `kv_w0_pin` to pin durable cross-file contracts & verified invariants into `W0`, and `kv_w0_unpin` to remove outdated or superseded keys so `W0` stays accurate.",
+            "- Use `kv_offload(path)` on large cold reference/test files once you no longer need them in your active working set.",
             "- Before changing a shared function signature or contract, check unmounted callers with `kv.scout_blindspots` or `mem.search`.",
+            "- For web/UI/Canvas/WebGL work, verify both automated tests AND a quick headless browser render/sanity check when available so visual bugs never slip past unit tests.",
         ])
     if not native_tools:
         lines.append("### AVAILABLE TOOLS")
@@ -448,6 +478,12 @@ class KVOSPolicy:
             if self._use_native_tools
             else self._sys_prompt
         )
+        # Lock default brick system prompt on StudioKernel to prevent prompt ping-pong re-extractions!
+        if self._use_native_tools and hasattr(kernel, "_default_brick_system_prompt"):
+            try:
+                kernel._default_brick_system_prompt = self._brick_sys_prompt
+            except Exception:
+                pass
         self._ast_index = ASTSymbolIndex(kernel.workspace_root)
         self.user_request: str = ""
         self.amendment_notices: list[str] = []
@@ -457,13 +493,41 @@ class KVOSPolicy:
         self.session_tail: list[dict[str, Any]] = []
         self._tail_call_seq: int = 0
         self._opening_user_text: Optional[str] = None
-        self.mounted_files_lru: list[str] = []
+        # Persist LRU across multi-snap turns on StudioKernel (never lose track of inherited bricks!)
+        shared_lru = getattr(kernel, "_coding_files_lru", None)
+        if not isinstance(shared_lru, list):
+            shared_lru = []
+            try:
+                kernel._coding_files_lru = shared_lru
+            except Exception:
+                pass
+        self.mounted_files_lru: list[str] = shared_lru
+        self._sync_lru_with_active_bricks()
         self.command_t3_outputs: dict[str, str] = {}
         self.offloads: int = 0
         self.extract_tokens_total: int = 0
         self.extract_ms_total: float = 0.0
         self.compose_ms_total: float = 0.0
         self.cumulative_prompt_tokens: int = 0
+
+    def _sync_lru_with_active_bricks(self) -> None:
+        """Keep `mounted_files_lru` synchronized with mounted non-T0 file bricks (cold files front-loaded)."""
+        active_files: list[str] = []
+        for b in list(getattr(self.kernel, "active_bricks", []) or []):
+            if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
+                continue
+            rel = str(b.get("file") or "").strip()
+            if rel and rel not in active_files:
+                active_files.append(rel)
+        active_set = set(active_files)
+        # Drop evicted/offloaded entries no longer in active_bricks
+        self.mounted_files_lru[:] = [p for p in self.mounted_files_lru if p in active_set]
+        # Backfill inherited bricks not yet tracked (cold docs/tests first so src/ stays hot!)
+        missing = [p for p in active_files if p not in self.mounted_files_lru]
+        if missing:
+            cold_missing = [p for p in missing if _is_cold_eviction_candidate(p)]
+            hot_missing = [p for p in missing if not _is_cold_eviction_candidate(p)]
+            self.mounted_files_lru[:0] = cold_missing + hot_missing
 
     def start_request(self, user_prompt: str, prior_turns: Sequence[Mapping[str, Any]] = ()) -> None:
         self.user_request = str(user_prompt or "")
@@ -474,14 +538,15 @@ class KVOSPolicy:
         self._tail_call_seq = 0
         self._opening_user_text = None
         self.command_t3_outputs = {}
-        # Keep only concise non-paged prior turn summaries (W0 + VRAM bricks carry persistent state!)
-        for turn in list(prior_turns)[-4:]:
+        self._sync_lru_with_active_bricks()
+        # Preserve rich <= 1,200-char Turn Capsules across snaps (W0 + VRAM bricks carry code state!)
+        for idx_t, turn in enumerate(list(prior_turns)[-4:], start=1):
             if turn.get("paged_out"):
                 continue
-            u = str(turn.get("user") or "").strip()[:240]
-            a = str(turn.get("assistant") or "").strip()[:240]
+            u = str(turn.get("user") or "").strip()[:400]
+            a = str(turn.get("assistant") or "").strip()[:1200]
             if u or a:
-                self.round_trace.append(f"[Prior turn] User: {u} | Assistant: {a}")
+                self.round_trace.append(f"[Prior Turn Capsule #{idx_t}]\nGoal: {u}\nOutcome: {a}")
 
     def render_safe_t0_manifest(
         self,
@@ -540,89 +605,131 @@ class KVOSPolicy:
             self.session_tail.append({"role": "user", "content": notice})
         return notice
 
-    def _compact_older_tail_write_args(self, keep_recent_turns: int = 4) -> None:
-        """Fold bulky `write_file` turns strictly older than `keep_recent_turns` into plain prose summaries.
+    def _estimate_session_tail_tokens(self) -> int:
+        tok = 0
+        for m in self.session_tail:
+            tok += estimate_tokens(str(m.get("content") or "")) + 6
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") if isinstance(tc, Mapping) else {}
+                tok += estimate_tokens(str(fn.get("name") or "")) + estimate_tokens(str(fn.get("arguments") or "")) + 8
+        return tok
+
+    def _compact_older_tail_turns(
+        self,
+        keep_recent_turns: int = 4,
+        target_tail_tokens: int = TARGET_TAIL_TOKENS,
+    ) -> None:
+        """Fold bulky tool spans strictly older than `keep_recent_turns` into concise prose summaries.
 
         Empirical Law #20 (In-Context Imitation Guard): NEVER replace `assistant.tool_calls[].arguments`
         with synthetic placeholder strings (`"[compacted ...]"`), because LLMs imitate their own recent
         `tool_calls` arguments verbatim on the next `write_file` call! Instead, keep the most recent
-        `keep_recent_turns` tool turns 100% verbatim and fold strictly older bulky `write_file` turns
-        (whose files are already mounted in VRAM_ACTIVE / on disk) into a concise non-tool-call prose note.
+        `keep_recent_turns` tool turns 100% verbatim and fold strictly older bulky spans (`write_file`,
+        `edit_file`, `run_command`, `read_file`, `grep_code`, `list_files`) into compact non-tool-call
+        prose notes so `tail_tokens` stays bounded (~3k-7.5k) across 48-64 rounds.
         """
-        # Group assistant(tool_calls) + immediately following role="tool" messages into atomic turn spans
-        spans: list[tuple[int, int, bool]] = []
-        i = 0
-        n = len(self.session_tail)
-        while i < n:
-            m = self.session_tail[i]
-            if m.get("role") == "assistant" and m.get("tool_calls"):
-                j = i + 1
-                while j < n and self.session_tail[j].get("role") == "tool":
-                    j += 1
-                has_bulky_write = False
-                for tc in m.get("tool_calls") or []:
-                    fn = tc.get("function") if isinstance(tc, Mapping) else {}
-                    if str(fn.get("name") or "") == "write_file" and len(str(fn.get("arguments") or "")) > 600:
-                        has_bulky_write = True
-                        break
-                spans.append((i, j, has_bulky_write))
-                i = j
-            else:
-                i += 1
+        for eff_keep in (keep_recent_turns, min(keep_recent_turns, 3), min(keep_recent_turns, 2)):
+            spans: list[tuple[int, int, bool]] = []
+            i = 0
+            n = len(self.session_tail)
+            while i < n:
+                m = self.session_tail[i]
+                if m.get("role") == "assistant" and m.get("tool_calls"):
+                    j = i + 1
+                    while j < n and self.session_tail[j].get("role") == "tool":
+                        j += 1
+                    span_chars = sum(
+                        len(str((tc.get("function") or {}).get("arguments") or ""))
+                        for tc in (m.get("tool_calls") or [])
+                        if isinstance(tc, Mapping)
+                    ) + sum(
+                        len(str(tm.get("content") or ""))
+                        for tm in self.session_tail[i + 1 : j]
+                    )
+                    spans.append((i, j, span_chars > 500))
+                    i = j
+                else:
+                    i += 1
 
-        cutoff_idx = len(spans) - max(0, int(keep_recent_turns))
-        if cutoff_idx <= 0:
-            return
+            cutoff_idx = len(spans) - max(0, int(eff_keep))
+            if cutoff_idx <= 0:
+                return
 
-        vram_files = {
-            str(b.get("file") or "")
-            for b in list(getattr(self.kernel, "active_bricks", []) or [])
-            if b.get("file") and b.get("residency") == "VRAM_ACTIVE"
-        }
-        old_spans = [sp for sp in spans[:cutoff_idx] if sp[2]]
-        if not old_spans:
-            return
+            vram_files = {
+                str(b.get("file") or "")
+                for b in list(getattr(self.kernel, "active_bricks", []) or [])
+                if b.get("file") and b.get("residency") == "VRAM_ACTIVE"
+            }
+            old_spans = [sp for sp in spans[:cutoff_idx] if sp[2]]
+            if not old_spans:
+                if self._estimate_session_tail_tokens() <= target_tail_tokens:
+                    return
+                continue
 
-        # Rebuild session_tail replacing only strictly-old bulky write spans with clean prose pairs
-        # (never mutating any surviving `tool_calls` JSON!).
-        old_start_map = {st: en for st, en, _ in old_spans}
-        rebuilt: list[dict[str, Any]] = []
-        idx = 0
-        while idx < n:
-            if idx in old_start_map:
-                end_idx = old_start_map[idx]
-                asst_m = self.session_tail[idx]
-                notes: list[str] = []
-                for tc in asst_m.get("tool_calls") or []:
-                    fn = tc.get("function") if isinstance(tc, Mapping) else {}
-                    fname = str(fn.get("name") or "")
-                    raw_args = str(fn.get("arguments") or "")
-                    try:
-                        parsed = json.loads(raw_args)
-                    except Exception:
-                        parsed = {}
-                    if fname == "write_file" and isinstance(parsed, dict):
-                        rel_p = str(parsed.get("path") or "")
-                        loc = str(parsed.get("content") or "").count("\n") + 1
-                        loc_tag = "mounted in VRAM_ACTIVE KV prefix" if rel_p in vram_files else "saved on disk"
-                        notes.append(f"wrote {rel_p} ({loc} lines, {loc_tag})")
-                    else:
-                        notes.append(f"ran {fname}")
-                tool_summaries = [
-                    str(tm.get("content") or "").splitlines()[0][:140]
-                    for tm in self.session_tail[idx + 1 : end_idx]
-                    if tm.get("content")
-                ]
-                prose = "Completed earlier step: " + "; ".join(notes) + "."
-                if tool_summaries:
-                    prose += " Results: " + " | ".join(tool_summaries[:4])
-                rebuilt.append({"role": "assistant", "content": prose})
-                rebuilt.append({"role": "user", "content": "Continue with the next step."})
-                idx = end_idx
-            else:
-                rebuilt.append(self.session_tail[idx])
-                idx += 1
-        self.session_tail = rebuilt
+            # Rebuild session_tail replacing only strictly-old bulky spans with clean prose pairs
+            # (never mutating any surviving `tool_calls` JSON!).
+            old_start_map = {st: en for st, en, _ in old_spans}
+            rebuilt: list[dict[str, Any]] = []
+            idx = 0
+            while idx < n:
+                if idx in old_start_map:
+                    end_idx = old_start_map[idx]
+                    asst_m = self.session_tail[idx]
+                    notes: list[str] = []
+                    for tc in asst_m.get("tool_calls") or []:
+                        fn = tc.get("function") if isinstance(tc, Mapping) else {}
+                        fname = str(fn.get("name") or "")
+                        raw_args = str(fn.get("arguments") or "")
+                        try:
+                            parsed = json.loads(raw_args)
+                        except Exception:
+                            parsed = {}
+                        if fname == "write_file" and isinstance(parsed, dict):
+                            rel_p = str(parsed.get("path") or "")
+                            loc = str(parsed.get("content") or "").count("\n") + 1
+                            loc_tag = "in VRAM_ACTIVE" if rel_p in vram_files else "on disk"
+                            notes.append(f"wrote {rel_p} ({loc}L, {loc_tag})")
+                        elif fname == "edit_file" and isinstance(parsed, dict):
+                            notes.append(f"edited {parsed.get('path') or '?'}")
+                        elif fname == "read_file" and isinstance(parsed, dict):
+                            notes.append(f"read {parsed.get('path') or '?'}")
+                        elif fname == "run_command" and isinstance(parsed, dict):
+                            cmd_s = re.sub(r"\s+", " ", str(parsed.get("command") or "")).strip()[:72]
+                            notes.append(f"ran `{cmd_s}`")
+                        else:
+                            notes.append(f"ran {fname}")
+                    tool_summaries: list[str] = []
+                    for tm in self.session_tail[idx + 1 : end_idx]:
+                        txt = str(tm.get("content") or "").strip()
+                        if not txt:
+                            continue
+                        nz_lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+                        if not nz_lines:
+                            continue
+                        first_ln = nz_lines[0][:110]
+                        if str(tm.get("name") or "") == "run_command" and len(nz_lines) >= 2:
+                            # Keep exit line + final summary line (pass/fail count or error tail)
+                            exit_ln = next((ln for ln in nz_lines[:3] if ln.startswith("exit=")), nz_lines[0])[:80]
+                            tail_ln = nz_lines[-1][:110]
+                            tool_summaries.append(f"{exit_ln} -> {tail_ln}")
+                        else:
+                            tool_summaries.append(first_ln)
+                    prose = "Completed earlier step: " + "; ".join(notes[:6]) + "."
+                    if tool_summaries:
+                        prose += " Results: " + " | ".join(tool_summaries[:4])
+                    rebuilt.append({"role": "assistant", "content": prose[:520]})
+                    rebuilt.append({"role": "user", "content": "Continue with the next step."})
+                    idx = end_idx
+                else:
+                    rebuilt.append(self.session_tail[idx])
+                    idx += 1
+            self.session_tail = rebuilt
+            if self._estimate_session_tail_tokens() <= target_tail_tokens:
+                return
+
+    def _compact_older_tail_write_args(self, keep_recent_turns: int = 4) -> None:
+        """Backward-compatible alias delegating to full `_compact_older_tail_turns()`."""
+        self._compact_older_tail_turns(keep_recent_turns=keep_recent_turns)
 
     def record_assistant_reply(self, reply: str) -> None:
         # Strip tool_call payloads without inserting a `[tool_call]` token lookalike
@@ -701,9 +808,11 @@ class KVOSPolicy:
             content = str(result.get("content") or "")
             est_tok = int(result.get("est_tokens") or estimate_tokens(content))
             has_window = call_args.get("start_line") is not None or call_args.get("end_line") is not None
-            window_txt = str(result.get("window_text") or result.get("raw_text") or "")
+            window_txt = str(result.get("window_text") or "")
+            raw_numbered = str(result.get("raw_text") or window_txt or content)
+            is_ephemeral = is_ephemeral_scratch_path(rel)
 
-            # Check if file is already mounted unchanged on GPU VRAM (avoid redundant re-mount + guide model!)
+            # Check if file is already mounted unchanged on GPU VRAM (or parked in RAM_WARM!)
             existing_b = next(
                 (b for b in list(self.kernel.active_bricks) if b.get("file") == rel),
                 None,
@@ -715,68 +824,112 @@ class KVOSPolicy:
                 and str(existing_b.get("content") or "") == content
             )
 
-            if rel and content and not already_vram_unchanged:
-                # Mount as reusable KV brick (auto-slice files >slice_threshold_tokens via ASTSymbolIndex!)
-                mount_text = content
-                slice_meta = None
-                if est_tok > self.slice_threshold_tokens and rel.endswith(".py"):
+            reloaded_from_ram = False
+            if rel and content and not is_ephemeral and not already_vram_unchanged:
+                # Fast-path zero-prefill RAM_WARM reload when this file was previously offloaded!
+                vault_b = next(
+                    (
+                        b
+                        for b in (getattr(self.kernel, "vault_bricks", {}) or {}).values()
+                        if b.get("file") == rel and str(b.get("residency") or "") in ("RAM_WARM", "NVME_COLD")
+                        and str(b.get("content") or "") == content
+                    ),
+                    None,
+                )
+                if vault_b is not None and supports_kv and hasattr(self.kernel, "apply_ids"):
                     try:
-                        self._ast_index.sync()
-                        sl = self._ast_index.extract_surgical_slice(rel, content, self.user_request)
-                        cand = str(sl.get("text") or "")
-                        if cand.strip() and cand != content:
-                            mount_text = cand
-                            slice_meta = {
-                                "mode": "ast_surgical",
-                                "symbols": list(sl.get("symbols") or []),
-                                "full_tokens": est_tok,
-                                "sliced_tokens": estimate_tokens(mount_text),
-                            }
+                        rel_res = self.kernel.apply_ids(
+                            action="reload",
+                            ids=[vault_b["id"]],
+                            actor="agent",
+                        )
+                        reloaded_from_ram = bool(isinstance(rel_res, dict) and rel_res.get("ok"))
                     except Exception:
-                        mount_text = content
-                        slice_meta = None
-                try:
-                    if slice_meta is not None:
-                        self.kernel.mount_file(rel, tier="T1", content_override=mount_text, slice_meta=slice_meta)
-                    else:
-                        self.kernel.mount_file(rel, tier="T1")
-                except Exception:
-                    pass
+                        reloaded_from_ram = False
+
+                if not reloaded_from_ram:
+                    # Mount as reusable KV brick (auto-slice files >slice_threshold_tokens via ASTSymbolIndex!)
+                    mount_text = content
+                    slice_meta = None
+                    if est_tok > self.slice_threshold_tokens and rel.endswith(".py"):
+                        try:
+                            self._ast_index.sync()
+                            sl = self._ast_index.extract_surgical_slice(rel, content, self.user_request)
+                            cand = str(sl.get("text") or "")
+                            if cand.strip() and cand != content:
+                                mount_text = cand
+                                slice_meta = {
+                                    "mode": "ast_surgical",
+                                    "symbols": list(sl.get("symbols") or []),
+                                    "full_tokens": est_tok,
+                                    "sliced_tokens": estimate_tokens(mount_text),
+                                }
+                        except Exception:
+                            mount_text = content
+                            slice_meta = None
+                    try:
+                        target_tier = "T1" if _is_cold_eviction_candidate(rel) else "T2"
+                        if slice_meta is not None:
+                            self.kernel.mount_file(rel, tier=target_tier, content_override=mount_text, slice_meta=slice_meta)
+                        else:
+                            self.kernel.mount_file(rel, tier=target_tier)
+                    except Exception:
+                        pass
+                    self.extract_tokens_total += estimate_tokens(mount_text)
                 self._touch_file_lru(rel)
-                self.extract_tokens_total += estimate_tokens(mount_text)
-            elif rel:
+            elif rel and not is_ephemeral:
+                # Promote an already-mounted active source file to Hot T2 (Engine Law #8: Open-Tab Last -> top GDN weight!)
+                if existing_b is not None and not _is_cold_eviction_candidate(rel) and existing_b.get("tier") != "T2":
+                    try:
+                        with self.kernel._lock:
+                            for b in self.kernel.active_bricks:
+                                if b.get("tier") == "T2":
+                                    b["tier"] = "T1"
+                            existing_b["tier"] = "T2"
+                            self.kernel.active_bricks = self.kernel._order_bricks_by_laws(self.kernel.active_bricks)
+                    except Exception:
+                        pass
                 self._touch_file_lru(rel)
 
             if rel:
                 self.mutation_notices = [n for n in self.mutation_notices if rel not in n]
 
-            # If explicit line window was requested (e.g. for exact edit_file context or AST-sliced inspection),
-            # preserve the numbered window lines so the agent never drops into blind bash grep loops!
+            # Cooperative read_file (KVDeck-OS v3.3): NEVER refuse an explicit read_file with an empty stub!
+            # Older read_file outputs are automatically folded after 4 turns by `_compact_older_tail_turns`,
+            # so returning a concise numbered view preserves 100% disk trust & prevents bash `cat`/`sed` hacks.
             has_t0_already = any(
                 b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"
                 for b in list(self.kernel.active_bricks)
             )
             if has_window and window_txt:
-                entry = f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{window_txt[:4000]}"
+                entry = f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{raw_numbered[:4200]}"
                 self.round_trace.append(entry)
+                self._append_tail_tool_result(tool_call_id, tname, entry)
+            elif is_ephemeral:
+                excerpt = format_head_tail(raw_numbered, max_chars=3600)
+                entry = f"[SCRATCH FILE {rel} (not hot-mounted)]\n{excerpt}"
+                self.round_trace.append(f"[READ_SCRATCH {rel}] {result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif already_vram_unchanged and (has_t0_already or not self._use_native_tools):
                 rev = existing_b.get("rev", 1) if existing_b else 1
-                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t) — inspect above; pass start_line/end_line if you need line numbers]"
-                self.round_trace.append(entry)
+                excerpt = format_head_tail(raw_numbered, max_chars=3600)
+                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, promoted Hot T2)]\n{excerpt}"
+                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, promoted Hot T2)]")
+                self._append_tail_tool_result(tool_call_id, tname, entry)
+            elif reloaded_from_ram:
+                excerpt = format_head_tail(raw_numbered, max_chars=2400)
+                entry = f"[RAM_WARM RELOADED -> VRAM_ACTIVE: {rel} ({est_tok}t, 0 prefill)]\n{excerpt}"
+                self.round_trace.append(f"[RAM_RELOAD {rel}] {est_tok}t")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif rel and (not supports_kv or len(content) < 900 or (self._use_native_tools and not has_t0_already)):
                 # Micro-file (<900B), fallback adapter, or first file before T0 anchor exists: return text directly!
                 entry = f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}"
                 self.round_trace.append(entry)
-                self._append_tail_tool_result(tool_call_id, tname, window_txt[:4000] if window_txt else content[:4000])
-            elif rel and rel in self.mutable_paths:
-                entry = f"[KV_BRICK MOUNTED: {rel}] live brick refreshed ({est_tok}t) — available in VRAM_ACTIVE KV prefix"
-                self.round_trace.append(entry)
-                self._append_tail_tool_result(tool_call_id, tname, entry)
+                self._append_tail_tool_result(tool_call_id, tname, raw_numbered[:4000])
             else:
-                entry = f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')} ({est_tok}t — now in VRAM_ACTIVE KV prefix; no need to re-read)"
-                self.round_trace.append(entry)
+                excerpt = format_head_tail(raw_numbered, max_chars=3200)
+                entry = f"[KV_BRICK MOUNTED: {rel} ({est_tok}t, VRAM_ACTIVE)]\n{excerpt}"
+                self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             return
 
@@ -784,8 +937,9 @@ class KVOSPolicy:
             rel = str(result.get("path") or "")
             if rel:
                 self.mutable_paths.add(rel)
-                self._touch_file_lru(rel)
-                self.extract_tokens_total += estimate_tokens(str(result.get("updated_content") or ""))
+                if not is_ephemeral_scratch_path(rel):
+                    self._touch_file_lru(rel)
+                    self.extract_tokens_total += estimate_tokens(str(result.get("updated_content") or ""))
             new_sig = str(result.get("new_signature") or "").strip()
             sig_note = f" [A3_SIG: {new_sig}]" if new_sig else ""
             entry = f"[{tname.upper()} OK] {result.get('summary')}{sig_note}"
@@ -882,7 +1036,7 @@ class KVOSPolicy:
                 vram_entries.append(f"{lbl} ({b.get('tier', 'T1')}, {toks_b}t{sl_tag})")
             else:
                 micro_entries.append(f"{lbl} ({b.get('tier', 'T1')}, {toks_b}t, inline)")
-        mem_table_lines.append("VRAM_ACTIVE (in KV prefix — do NOT re-read): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
+        mem_table_lines.append("VRAM_ACTIVE (hot working set in KV prefix): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
         if micro_entries:
             mem_table_lines.append("INLINE_MICRO_BRICKS (<900B): " + "; ".join(micro_entries))
         ram_warm = [
@@ -1007,8 +1161,11 @@ class KVOSPolicy:
                     tool_proto_block,
                     f"### ACTIVE USER REQUEST\n{self.user_request}",
                     *self.amendment_notices,
-                    "### PRIOR CONTEXT\n" + "\n".join(ln for ln in self.round_trace[:4] if ln.startswith("[Prior turn]"))
-                    if any(ln.startswith("[Prior turn]") for ln in self.round_trace[:4]) else "",
+                    "### PRIOR CONTEXT\n" + "\n".join(
+                        ln for ln in self.round_trace[:4]
+                        if ln.startswith(("[Prior turn]", "[Prior Turn Capsule"))
+                    )
+                    if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:4]) else "",
                 ]
                 self._opening_user_text = "\n\n".join(s for s in opening_sections if s)
             tail_msgs = [dict(m) for m in self.session_tail]
@@ -1062,36 +1219,72 @@ class KVOSPolicy:
             mounted_files=mounted_files,
         )
 
-    def relieve(self) -> dict[str, Any]:
-        """KV-OS overflow relief: LRU offload oldest mounted brick to RAM Warm (or evict on fallback)."""
+    def active_file_brick_count(self) -> int:
+        return sum(
+            1
+            for b in list(getattr(self.kernel, "active_bricks", []) or [])
+            if b.get("file") and b.get("tier") not in ("T0", "W0") and b.get("id") not in ("t0_repo_anchor", "w0_working_memory")
+        )
+
+    def relieve(self, *, force: bool = False) -> dict[str, Any]:
+        """KV-OS Hot Working-Set MMU relief: offload coldest untouched brick to RAM Warm (never active T2)."""
+        self._sync_lru_with_active_bricks()
         if not self.mounted_files_lru:
-            return {"action": "none", "offloaded": None}
-        victim = self.mounted_files_lru.pop(0)
+            return {"action": "none", "offloaded": None, "path": None}
+
+        # Map file -> active brick (excluding T0/W0)
+        brick_by_file: dict[str, dict[str, Any]] = {}
+        for b in list(self.kernel.active_bricks):
+            if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
+                continue
+            rel = str(b.get("file") or "").strip()
+            if rel:
+                brick_by_file[rel] = b
+
+        # Protect the 2 most recently touched files unless under hard context-window pressure!
+        protected = set(self.mounted_files_lru[-2:]) if (not force and len(self.mounted_files_lru) > 2) else set()
+        candidates = [
+            p
+            for p in self.mounted_files_lru
+            if p in brick_by_file
+            and p not in protected
+            and (force or not brick_by_file[p].get("pinned"))
+        ]
+        if not candidates:
+            return {"action": "none", "offloaded": None, "path": None}
+
+        # Prioritize cold docs/tests/config/scratch before core `src/` files!
+        cold_cands = [p for p in candidates if _is_cold_eviction_candidate(p)]
+        victim = cold_cands[0] if cold_cands else candidates[0]
+        if victim in self.mounted_files_lru:
+            self.mounted_files_lru.remove(victim)
+        target_b = brick_by_file[victim]
+        freed_tokens = int(target_b.get("tokens") or 0)
+
         supports_offload = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         ram_offloaded = False
-        for b in list(self.kernel.active_bricks):
-            if b.get("file") == victim or b.get("id") == victim:
-                if supports_offload and hasattr(self.kernel, "apply_ids"):
-                    try:
-                        off_res = self.kernel.apply_ids(
-                            action="offload",
-                            ids=[b["id"]],
-                            target="ram",
-                            actor="agent",
-                        )
-                        ram_offloaded = bool(isinstance(off_res, dict) and off_res.get("ok"))
-                    except Exception:
-                        ram_offloaded = False
-                if not ram_offloaded:
-                    try:
-                        self.kernel.evict_brick(b["id"], to_vault=True)
-                    except Exception:
-                        pass
-                break
+        if supports_offload and hasattr(self.kernel, "apply_ids"):
+            try:
+                off_res = self.kernel.apply_ids(
+                    action="offload",
+                    ids=[target_b["id"]],
+                    target="ram",
+                    actor="agent",
+                )
+                ram_offloaded = bool(isinstance(off_res, dict) and off_res.get("ok"))
+            except Exception:
+                ram_offloaded = False
+        if not ram_offloaded:
+            try:
+                self.kernel.evict_brick(target_b["id"], to_vault=True)
+            except Exception:
+                pass
         self.offloads += 1
         return {
             "action": "offload_ram_warm" if ram_offloaded else "evict_and_reextract",
             "offloaded": victim,
+            "path": victim,
+            "freed_tokens": freed_tokens,
             "ram_warm": ram_offloaded,
             "honest_label": (
                 "RAM Warm offload (0 prefill reload)"
@@ -1272,6 +1465,10 @@ class CodingAgentRunner:
             except Exception:
                 pass
 
+        consecutive_cmd_only_rounds = 0
+        wrapup_nudge_sent = False
+        wrapup_round = max(8, int(self.max_rounds * 0.82)) if self.max_rounds >= 12 else -1
+
         for round_idx in range(1, self.max_rounds + 1):
             if self._aborted:
                 yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
@@ -1299,15 +1496,45 @@ class CodingAgentRunner:
                     "notice": notice,
                 })
 
+            # KVDeck-OS v3.3 Proactive Hot Working-Set MMU: keep <= 7 active file bricks & <= 28k brick tokens
+            # BEFORE composing so Qwen4 GDN decay_blend stays razor-sharp (cold bricks page to RAM_WARM).
+            if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy):
+                for _mmu_step in range(4):
+                    est_bricks_n = self.policy.active_file_brick_count()
+                    est_brick_tok = sum(
+                        int(b.get("tokens") or 0)
+                        for b in list(getattr(self.kernel, "active_bricks", []) or [])
+                        if b.get("file") and b.get("tier") not in ("T0", "W0")
+                    )
+                    if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
+                        break
+                    relief = self.policy.relieve(force=False)
+                    if relief.get("action") == "none":
+                        break
+                    yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
+                    try:
+                        if getattr(self.kernel, "time_machine", None) is not None and getattr(self.kernel, "active_thread_id", None):
+                            r_sp = self.kernel.time_machine.record_standalone_span(
+                                thread_id=self.kernel.active_thread_id,
+                                track="kv_bus",
+                                kind="kv_relief",
+                                label=f"KV MMU: {relief.get('action', 'offload')} ({relief.get('path') or relief.get('freed_tokens', '')})",
+                                duration_ms=18.0,
+                                status="ok",
+                                agent_id="main",
+                                lane_kind="agent",
+                                signal_level="info",
+                                touched_files=[str(relief["path"])] if relief.get("path") else [],
+                                attributes={"round": round_idx, **relief},
+                            )
+                            _emit_tl("timeline_span_end", {"thread_id": self.kernel.active_thread_id, "span": r_sp})
+                    except Exception:
+                        pass
+
             req = self.policy.compose()
             headroom = self.n_ctx - req.prompt_tokens
-            needs_proactive_relief = (
-                self.mode == "kv_os"
-                and req.brick_tokens > 48_000
-                and len(getattr(self.policy, "mounted_files_lru", ())) > 6
-            )
-            if headroom < self.max_tokens or needs_proactive_relief:
-                relief = self.policy.relieve()
+            if headroom < self.max_tokens:
+                relief = self.policy.relieve(force=True) if isinstance(self.policy, KVOSPolicy) else self.policy.relieve()
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
                 try:
                     if getattr(self.kernel, "time_machine", None) is not None and getattr(self.kernel, "active_thread_id", None):
@@ -1560,69 +1787,112 @@ class CodingAgentRunner:
                 yield ("tool_parse_error", {"round": round_idx, "errors": parse_errors})
 
             t_t0 = time.perf_counter()
-            for idx_c, call in enumerate(calls):
-                if self._aborted:
-                    break
-                tc_rel_start = _rel_ms()
-                live_tc_sid = f"live_tc_r{round_idx}_{len(tool_events)}_{int(time.time() * 1000) % 100000}"
-                _emit_tl("timeline_span_start", {
-                    "thread_id": getattr(self.kernel, "active_thread_id", None),
-                    "span_id": live_tc_sid,
-                    "agent_id": "main",
-                    "lane_kind": "agent",
-                    "track": "tools",
-                    "label": f"{call['name']} (running…)",
-                    "rel_start_ms": tc_rel_start,
-                })
-                yield ("tool_call", {"round": round_idx, "tool": call["name"], "arguments": call["arguments"]})
-                self._stream_chunks.clear()
-                tc_t0 = time.perf_counter()
-                out = self.toolbox.execute(call["name"], call["arguments"])
-                tc_ms = round((time.perf_counter() - tc_t0) * 1000.0, 2)
-                tc_rel_end = _rel_ms()
-                for strm, ln in self._stream_chunks[:40]:
-                    yield ("tool_stream", {"round": round_idx, "tool": call["name"], "stream": strm, "chunk": ln[:400]})
-                cid = call_ids[idx_c] if idx_c < len(call_ids) else None
-                if cid is not None and "tool_call_id" in inspect.signature(self.policy.record_tool_outcome).parameters:
-                    self.policy.record_tool_outcome(call, out, tool_call_id=cid)
-                else:
-                    self.policy.record_tool_outcome(call, out)
-                if self.shadow is not None:
-                    self.shadow.record_tool_outcome(call, out)
-                rec_span_id = (out.get("span") or {}).get("span_id") if isinstance(out.get("span"), Mapping) else None
-                tool_events.append({
-                    "round": round_idx,
-                    "tool": call["name"],
-                    "arguments": call["arguments"],
-                    "ok": bool(out.get("ok")),
-                    "duration_ms": float(out.get("duration_ms") or tc_ms),
-                    "rel_start_ms": tc_rel_start,
-                    "rel_end_ms": tc_rel_end,
-                    "recorded_span_id": rec_span_id,
-                    "classification": out.get("classification"),
-                    "path": out.get("path"),
-                    "summary": out.get("summary") or out.get("error") or "",
-                    "raw_text": str(out.get("raw_text") or out.get("error") or "")[:4000],
-                    "mutated_paths": list(out.get("mutated_paths") or []),
-                    "approval_required": bool(out.get("approval_required")),
-                    "denied": bool(out.get("denied")),
-                })
-                _emit_tl("timeline_span_end", {
-                    "thread_id": getattr(self.kernel, "active_thread_id", None),
-                    "span_id": live_tc_sid,
-                    "status": "ok" if out.get("ok") else "error",
-                    "duration_ms": float(out.get("duration_ms") or tc_ms),
-                })
-                yield ("tool_result", {
-                    "round": round_idx,
-                    "tool": call["name"],
-                    "ok": bool(out.get("ok")),
-                    "duration_ms": float(out.get("duration_ms") or tc_ms),
-                    "summary": out.get("summary") or out.get("error") or "",
-                    "mutated_paths": list(out.get("mutated_paths") or []),
-                    "approval_required": bool(out.get("approval_required")),
-                })
+            defer_ctx = (
+                self.kernel.defer_kv_sync()
+                if (self.mode == "kv_os" and hasattr(self.kernel, "defer_kv_sync"))
+                else None
+            )
+            if defer_ctx is not None:
+                defer_ctx.__enter__()
+            round_had_code_edit = False
+            round_had_cmd = False
+            try:
+                for idx_c, call in enumerate(calls):
+                    if self._aborted:
+                        break
+                    if call["name"] in ("write_file", "edit_file"):
+                        round_had_code_edit = True
+                    elif call["name"] == "run_command":
+                        round_had_cmd = True
+                    tc_rel_start = _rel_ms()
+                    live_tc_sid = f"live_tc_r{round_idx}_{len(tool_events)}_{int(time.time() * 1000) % 100000}"
+                    _emit_tl("timeline_span_start", {
+                        "thread_id": getattr(self.kernel, "active_thread_id", None),
+                        "span_id": live_tc_sid,
+                        "agent_id": "main",
+                        "lane_kind": "agent",
+                        "track": "tools",
+                        "label": f"{call['name']} (running…)",
+                        "rel_start_ms": tc_rel_start,
+                    })
+                    yield ("tool_call", {"round": round_idx, "tool": call["name"], "arguments": call["arguments"]})
+                    self._stream_chunks.clear()
+                    tc_t0 = time.perf_counter()
+                    out = self.toolbox.execute(call["name"], call["arguments"])
+                    tc_ms = round((time.perf_counter() - tc_t0) * 1000.0, 2)
+                    tc_rel_end = _rel_ms()
+                    for strm, ln in self._stream_chunks[:40]:
+                        yield ("tool_stream", {"round": round_idx, "tool": call["name"], "stream": strm, "chunk": ln[:400]})
+                    cid = call_ids[idx_c] if idx_c < len(call_ids) else None
+                    if cid is not None and "tool_call_id" in inspect.signature(self.policy.record_tool_outcome).parameters:
+                        self.policy.record_tool_outcome(call, out, tool_call_id=cid)
+                    else:
+                        self.policy.record_tool_outcome(call, out)
+                    if self.shadow is not None:
+                        self.shadow.record_tool_outcome(call, out)
+                    rec_span_id = (out.get("span") or {}).get("span_id") if isinstance(out.get("span"), Mapping) else None
+                    tool_events.append({
+                        "round": round_idx,
+                        "tool": call["name"],
+                        "arguments": call["arguments"],
+                        "ok": bool(out.get("ok")),
+                        "duration_ms": float(out.get("duration_ms") or tc_ms),
+                        "rel_start_ms": tc_rel_start,
+                        "rel_end_ms": tc_rel_end,
+                        "recorded_span_id": rec_span_id,
+                        "classification": out.get("classification"),
+                        "path": out.get("path"),
+                        "summary": out.get("summary") or out.get("error") or "",
+                        "raw_text": str(out.get("raw_text") or out.get("error") or "")[:4000],
+                        "mutated_paths": list(out.get("mutated_paths") or []),
+                        "approval_required": bool(out.get("approval_required")),
+                        "denied": bool(out.get("denied")),
+                    })
+                    _emit_tl("timeline_span_end", {
+                        "thread_id": getattr(self.kernel, "active_thread_id", None),
+                        "span_id": live_tc_sid,
+                        "status": "ok" if out.get("ok") else "error",
+                        "duration_ms": float(out.get("duration_ms") or tc_ms),
+                    })
+                    yield ("tool_result", {
+                        "round": round_idx,
+                        "tool": call["name"],
+                        "ok": bool(out.get("ok")),
+                        "duration_ms": float(out.get("duration_ms") or tc_ms),
+                        "summary": out.get("summary") or out.get("error") or "",
+                        "mutated_paths": list(out.get("mutated_paths") or []),
+                        "approval_required": bool(out.get("approval_required")),
+                    })
+            finally:
+                if defer_ctx is not None:
+                    defer_ctx.__exit__(None, None, None)
             total_tool_s += time.perf_counter() - t_t0
+
+            # Lightweight macro-loop & round-budget steering nudges (only in KV-OS mode)
+            if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy):
+                if round_had_cmd and not round_had_code_edit:
+                    consecutive_cmd_only_rounds += 1
+                else:
+                    consecutive_cmd_only_rounds = 0
+                if consecutive_cmd_only_rounds >= 4:
+                    consecutive_cmd_only_rounds = 0
+                    self.policy.session_tail.append({
+                        "role": "user",
+                        "content": (
+                            "[HARNESS CHECKPOINT] 4 consecutive command-only rounds with no code edits. "
+                            "Apply a concrete fix to the relevant source/test file now, or if everything passes cleanly, deliver your concise final summary."
+                        ),
+                    })
+                if wrapup_round > 0 and not wrapup_nudge_sent and round_idx == wrapup_round:
+                    wrapup_nudge_sent = True
+                    rem = max(1, self.max_rounds - round_idx)
+                    self.policy.session_tail.append({
+                        "role": "user",
+                        "content": (
+                            f"[HARNESS CHECKPOINT] {rem} rounds remaining in this turn. "
+                            "Prioritize finishing end-to-end wiring/visual fixes, run one final verification pass, and provide a concise summary."
+                        ),
+                    })
 
         wall_s = round(time.perf_counter() - t_wall0, 3)
         mean_gen = round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1)

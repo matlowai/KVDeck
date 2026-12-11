@@ -392,6 +392,177 @@ class TestCodingAgentAndABWorkbench(unittest.TestCase):
             self.assertTrue(run["grade"]["passed"], msg=str(run["grade"]))
             self.assertGreaterEqual(run["max_tokens_floor"], MIN_THINKING_MAX_TOKENS)
 
+    def test_kvos_v33_harness_fixes_pingpong_mmu_tail_fold_globs_w0_and_js_join_table(self) -> None:
+        """Regression suite for KVDeck-OS v3.3 (zero ping-pong, persistent LRU <=7 MMU, tail fold, brace globs, JS join-table, W0 unpin)."""
+        from kvlink.join_table import extract_file_join_entry
+        from kvlink.studio.agent_policy import KVOSPolicy, MAX_HOT_GPU_BRICKS
+
+        # 1. JS/TS Join-Table extraction (no more `(data/config)` on JS repos!)
+        js_src = (
+            "import { CHUNK_SIZE } from './constants.js';\n"
+            "import { World } from './world.js';\n"
+            "export const MAX_VOXELS = 4096;\n"
+            "export class ChunkMesher { build() {} }\n"
+            "export function meshChunk(chunk) { return []; }\n"
+            "export const packVertex = (x, y, z) => [x, y, z];\n"
+        )
+        jt_entry = extract_file_join_entry("src/mesher.js", js_src)
+        self.assertNotIn("(data/config)", jt_entry)
+        self.assertIn("class ChunkMesher", jt_entry)
+        self.assertIn("fn meshChunk()", jt_entry)
+        self.assertIn("fn packVertex()", jt_entry)
+        self.assertIn("MAX_VOXELS", jt_entry)
+        self.assertIn("./constants.js", jt_entry)
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "mv_ws"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "tests").mkdir()
+            (ws / "index.html").write_text("<html><body>MicroVoxel</body></html>\n", encoding="utf-8")
+            (ws / "README.md").write_text("# MicroVoxel\n" + ("doc line\n" * 60), encoding="utf-8")
+            (ws / "package.json").write_text('{"name":"mv","type":"module"}\n', encoding="utf-8")
+            (ws / "server.py").write_text("print('ok')\n" * 50, encoding="utf-8")
+            (ws / "tests" / "world.test.js").write_text("// test\n" * 80, encoding="utf-8")
+            for idx in range(6):
+                (ws / "src" / f"mod{idx}.js").write_text(
+                    f"export function fn{idx}() {{ return {idx}; }}\n" + (f"// pad {idx}\n" * 60),
+                    encoding="utf-8",
+                )
+
+            class _CountingKVAdapter(_ScriptedCodingAdapter):
+                name = "helios"
+                supports_kv_bricks = True
+                supports_brick_ids = True
+
+                def __init__(self, steps: list[dict[str, Any]]) -> None:
+                    super().__init__(steps)
+                    self.extract_calls: list[tuple[str, str]] = []
+                    self.real_extracts: list[tuple[str, str]] = []
+                    self._cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+                    self.offloaded_ids: list[str] = []
+
+                def vram_map(self) -> dict[str, Any]:
+                    return {"bricks": [], "pages_used": 0, "total_pages": 1024}
+
+                def extract_brick(
+                    self,
+                    brick_id: str,
+                    system_prompt: str,
+                    body_text: str,
+                    primer_text: str | None = None,
+                    **kwargs: Any,
+                ) -> dict[str, Any]:
+                    self.extract_calls.append((brick_id, system_prompt))
+                    ck = (brick_id, system_prompt, body_text, str(primer_text or ""))
+                    if ck in self._cache:
+                        return {**self._cache[ck], "cached": True, "extract_ms": 0.0}
+                    self.real_extracts.append((brick_id, system_prompt))
+                    self._bricks[brick_id] = body_text
+                    info = {
+                        "ok": True,
+                        "helios_brick_id": f"hid_{brick_id}_{len(self.real_extracts)}",
+                        "brick_id": brick_id,
+                        "tokens": max(64, len(body_text) // 4),
+                        "pages": max(1, len(body_text) // 256),
+                        "cached": False,
+                        "extract_ms": 1.0,
+                    }
+                    self._cache[ck] = info
+                    return info
+
+                def mount_bus(self, brick_ids: list[str], **kwargs: Any) -> dict[str, Any]:
+                    return {"checkpoint_id": "ckpt_cnt", "compose_ms": 0.5, "total_tokens": 512, "total_pages": 8}
+
+                def offload_brick(self, brick_id: str, target: str = "ram", **kwargs: Any) -> dict[str, Any]:
+                    self.offloaded_ids.append(brick_id)
+                    return {"ok": True, "brick_id": brick_id, "residency": "RAM_WARM"}
+
+            adapter = _CountingKVAdapter([{"content": "done"}])
+            kernel = StudioKernel(ws, adapter=adapter, state_dir=Path(td) / "st")
+            tb = CodingToolbox(kernel, mode="kv_os", auto_approve_writes=True, auto_approve_commands=True)
+
+            # 2. Brace-glob list_files matches root index.html + README.md + nested .js & .py!
+            lf = tb.list_files(pattern="**/*.{js,html,py,md}")
+            self.assertTrue(lf["ok"])
+            self.assertIn("index.html", lf["files"])
+            self.assertIn("README.md", lf["files"])
+            self.assertIn("server.py", lf["files"])
+            self.assertIn("src/mod0.js", lf["files"])
+            self.assertNotIn("package.json", lf["files"])
+
+            # 3. kv_w0_pin + kv_w0_unpin cleanly removes stale W0 entries
+            pin_res = tb.kv_w0_pin(key="bad_belief", value="old stale belief", kind="fact")
+            self.assertTrue(pin_res["ok"])
+            unpin_res = tb.kv_w0_unpin(key="bad_belief")
+            self.assertTrue(unpin_res["ok"])
+            self.assertTrue(unpin_res["removed"])
+            w0_ids = [it.get("id") for it in (kernel.working_memory.snapshot().get("pinned_items") or [])]
+            self.assertNotIn("bad_belief", w0_ids)
+
+            # 4. Ephemeral scratch `_probe.js` does NOT hot-mount into active_bricks
+            wr_probe = tb.write_file(path="src/_probe.js", content="console.log('probe');\n" * 60)
+            self.assertTrue(wr_probe["ok"])
+            self.assertFalse(any(b.get("file") == "src/_probe.js" for b in kernel.active_bricks))
+
+            # 5. Zero system-prompt ping-pong + defer_kv_sync prevents double re-extraction
+            pol = KVOSPolicy(kernel, tb.tool_specs(include_kv_tools=True))
+            before_defer = len(adapter.real_extracts)
+            with kernel.defer_kv_sync():
+                tb.write_file(path="src/mod0.js", content="export function fn0() { return 100; }\n" + ("// x\n" * 120))
+                tb.write_file(path="src/mod1.js", content="export function fn1() { return 101; }\n" + ("// y\n" * 120))
+            self.assertEqual(len(adapter.real_extracts), before_defer, "defer_kv_sync must suppress mid-round syncs")
+            pol.compose()
+            first_extracts = len(adapter.real_extracts)
+            self.assertGreater(first_extracts, before_defer)
+            # An unparameterized sync_kv() must reuse the locked brick system prompt (0 re-extractions!)
+            kernel.sync_kv(skip_mount=True)
+            self.assertEqual(len(adapter.real_extracts), first_extracts, "no system-prompt ping-pong re-extraction!")
+
+            # 6. Persistent cross-snap LRU + cold-first offloading (<= MAX_HOT_GPU_BRICKS)
+            for rel in ("README.md", "server.py", "tests/world.test.js", "src/mod2.js", "src/mod3.js", "src/mod4.js", "src/mod5.js"):
+                kernel.mount_file(rel, tier="T1")
+            # Fresh policy instance (simulating Snap 2!) must inherit persisted LRU + backfill cold bricks first
+            pol2 = KVOSPolicy(kernel, tb.tool_specs(include_kv_tools=True))
+            self.assertGreater(pol2.active_file_brick_count(), MAX_HOT_GPU_BRICKS)
+            relief = pol2.relieve(force=False)
+            self.assertIn(relief["path"], ("README.md", "server.py", "tests/world.test.js"))
+
+            # 7. Cooperative read_file returns numbered lines even when already VRAM_ACTIVE
+            kernel.sync_kv(skip_mount=True)
+            pol2.start_request("Inspect src/mod0.js")
+            cids = pol2.record_assistant_turn("", [{"name": "read_file", "arguments": {"path": "src/mod0.js"}}])
+            rd = tb.read_file(path="src/mod0.js")
+            pol2.record_tool_outcome({"name": "read_file", "arguments": {"path": "src/mod0.js"}}, rd, tool_call_id=cids[0])
+            self.assertIn("export function fn0()", pol2.session_tail[-1]["content"])
+
+            # 8. Full old-tool-output tail folding (run_command + read_file + write_file) while keeping last 4 verbatim
+            for step_i in range(7):
+                c_ids = pol2.record_assistant_turn(
+                    "",
+                    [{"name": "run_command", "arguments": {"command": f"node --test step{step_i}"}}],
+                )
+                pol2.record_tool_outcome(
+                    {"name": "run_command", "arguments": {"command": f"node --test step{step_i}"}},
+                    {
+                        "ok": True,
+                        "raw_text": f"$ node --test step{step_i}\nexit=0 elapsed=120ms\n" + ("verbose log line\n" * 90) + f"pass 42 fail 0 (step{step_i})",
+                        "summary": f"cmd exit=0 (step{step_i})",
+                        "rescan": {},
+                    },
+                    tool_call_id=c_ids[0],
+                )
+            pol2._compact_older_tail_turns(keep_recent_turns=4)
+            folded_prose = [m["content"] for m in pol2.session_tail if m.get("role") == "assistant" and not m.get("tool_calls")]
+            self.assertGreaterEqual(len(folded_prose), 3)
+            self.assertTrue(any("pass 42 fail 0" in p for p in folded_prose))
+            # Law #20 guard: surviving tool_calls must remain 100% verbatim!
+            surviving_tc = [m for m in pol2.session_tail if m.get("tool_calls")]
+            self.assertEqual(len(surviving_tc), 4)
+            for m in surviving_tc:
+                for tc in m["tool_calls"]:
+                    self.assertNotIn("[compacted", tc["function"]["arguments"])
+
 
 if __name__ == "__main__":
     unittest.main()
