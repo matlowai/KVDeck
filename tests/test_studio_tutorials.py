@@ -97,12 +97,19 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
         self.assertIn("tutArrowBobUp", css_txt)
         self.assertIn("tutArrowBobLeft", css_txt)
         self.assertIn("tutArrowBobRight", css_txt)
+        self.assertIn("tut-yellow-orb", css_txt)
+        self.assertIn("tut-orb-ripple", css_txt)
+        self.assertIn("tut-coach-action-pill", css_txt)
 
         js_txt = js_path.read_text(encoding="utf-8")
         self.assertIn("positionCoachDockNoOverlap", js_txt)
         self.assertIn("buildPointerArrowSvg", js_txt)
         self.assertIn("markTargetReached", js_txt)
         self.assertIn("activeArrowCount", js_txt)
+        self.assertIn("moveOrbToElement", js_txt)
+        self.assertIn("playVoiceClip", js_txt)
+        self.assertIn("bindRealUiListenersForStep", js_txt)
+        self.assertIn("try_interactive", js_txt)
 
         if shutil.which("node"):
             for jsf in (js_path, shell_path, sdk_path, webmcp_path):
@@ -121,6 +128,12 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
             'id="btn-welcome-helper"',
             'id="tutorial-coach-dock"',
             'id="tutorial-glow-layer"',
+            'id="tutorial-orb-layer"',
+            'id="tut-yellow-orb"',
+            'id="btn-tut-autoplay"',
+            'id="btn-tut-voice"',
+            'id="btn-tut-skip"',
+            'id="tut-coach-action-pill"',
             'id="tut-helper-box"',
             'id="tut-helper-form"',
             'id="tutorial-hub-overlay"',
@@ -269,6 +282,15 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
                     hdata = json.loads(r.read().decode("utf-8"))
                     self.assertTrue(hdata["ok"])
                     self.assertTrue(any(a["type"] == "glow" for a in hdata["actions"]))
+
+                # Baked MiniMax-H3 p302 tutorial narration MP3s serve with audio/mpeg MIME
+                vo_dir = STUDIO / "assets" / "tutorial_vo"
+                mp3s = sorted(vo_dir.glob("*.mp3"))
+                self.assertGreaterEqual(len(mp3s), 26, f"Expected >=26 tutorial MP3 clips in {vo_dir}")
+                with urllib.request.urlopen(f"{base}/assets/tutorial_vo/t1_s1.mp3", timeout=3) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertIn("audio/mpeg", r.headers.get("Content-Type") or "")
+                    self.assertGreater(len(r.read()), 5000)
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -276,6 +298,7 @@ class TestStudioTutorialsAndPackaging(unittest.TestCase):
     def test_wheel_packaging_includes_assets_and_companion_kb(self) -> None:
         pyproj = (REPO / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('"assets/*"', pyproj)
+        self.assertIn('"assets/tutorial_vo/*"', pyproj)
         self.assertIn('"kvlink._docs_assets"', pyproj)
         self.assertIn('"studio_help_kb.md"', pyproj)
 
