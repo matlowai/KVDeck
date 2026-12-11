@@ -83,6 +83,46 @@ def _is_binary_bytes(raw: bytes) -> bool:
     return b"\x00" in raw[:4096]
 
 
+_EPHEMERAL_SCRATCH_PREFIXES = ("_probe", "_tmp", "_diag", "_scratch", "tmp_", "probe_")
+
+
+def is_ephemeral_scratch_path(rel_posix: str) -> bool:
+    """Detect throwaway scratch/probe scripts that should never be hot-mounted into GPU VRAM."""
+    name = Path(str(rel_posix or "")).name.lower()
+    if not name:
+        return False
+    if name.startswith(_EPHEMERAL_SCRATCH_PREFIXES):
+        return True
+    parts = [p.lower() for p in Path(str(rel_posix or "")).parts]
+    return any(p in ("_tmp", "_scratch", ".tmp") for p in parts)
+
+
+def _expand_glob_braces(pattern: str) -> list[str]:
+    """Expand shell-style `{a,b,c}` brace globs and `**/` prefixes for Python `fnmatch`."""
+    raw = str(pattern or "").strip()
+    if not raw:
+        return []
+    m = re.search(r"\{([^{}]+)\}", raw)
+    if m:
+        expanded: list[str] = []
+        prefix = raw[: m.start()]
+        suffix = raw[m.end() :]
+        for alt in m.group(1).split(","):
+            expanded.extend(_expand_glob_braces(f"{prefix}{alt.strip()}{suffix}"))
+    else:
+        expanded = [raw]
+    # Ensure `**/*.js` also matches top-level `index.js` under fnmatch!
+    out: list[str] = []
+    for pat in expanded:
+        if pat not in out:
+            out.append(pat)
+        if pat.startswith("**/"):
+            stripped = pat[3:]
+            if stripped and stripped not in out:
+                out.append(stripped)
+    return out
+
+
 def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
     lines = content.splitlines()
     if digest.symbols:
@@ -92,6 +132,16 @@ def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
         ]
         more = f" (+{len(digest.symbols) - 24} more)" if len(digest.symbols) > 24 else ""
         return f"{rel_path} ({len(lines)} lines, {len(digest.symbols)} symbols): " + ", ".join(syms) + more
+    try:
+        from kvlink.join_table import extract_file_join_entry
+
+        entry = extract_file_join_entry(rel_path, content)
+        if "(data/config)" not in entry:
+            idx_sym = entry.find("symbols:")
+            if idx_sym >= 0:
+                return f"{rel_path} ({len(lines)} lines): {entry[idx_sym:]}"
+    except Exception:
+        pass
     return f"{rel_path} ({len(lines)} lines, {len(content)} chars)"
 
 
@@ -254,6 +304,17 @@ class CodingToolbox:
                             "kind": {"type": "string"},
                         },
                         "required": ["key", "value"],
+                    },
+                },
+                {
+                    "name": "kv_w0_unpin",
+                    "description": "Remove an outdated or superseded key from W0 working memory.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"},
+                        },
+                        "required": ["key"],
                     },
                 },
                 {
@@ -462,7 +523,7 @@ class CodingToolbox:
             if tname == "run_command":
                 return self.run_command(
                     command=str(a.get("command") or ""),
-                    timeout=int(a.get("timeout") or 30),
+                    timeout=int(a.get("timeout") or 60),
                 )
             if tname == "kv_w0_pin":
                 if self.mode != "kv_os":
@@ -472,6 +533,10 @@ class CodingToolbox:
                     value=str(a.get("value") or ""),
                     kind=str(a.get("kind") or "fact"),
                 )
+            if tname == "kv_w0_unpin":
+                if self.mode != "kv_os":
+                    return {"ok": False, "tool": tname, "error": "kv_w0_unpin is unavailable in Legacy Turn-Based mode."}
+                return self.kv_w0_unpin(key=str(a.get("key") or ""))
             if tname == "kv_offload":
                 if self.mode != "kv_os":
                     return {"ok": False, "tool": tname, "error": "kv_offload is unavailable in Legacy Turn-Based mode."}
@@ -489,11 +554,15 @@ class CodingToolbox:
     def list_files(self, *, subdir: str = "", pattern: str = "", limit: int = 200) -> dict[str, Any]:
         snap = self._snapshot_stat(max_files=max(1, min(limit * 4, 2500)))
         sub = subdir.strip().strip("/")
+        patterns = _expand_glob_braces(pattern)
         matched: list[str] = []
         for rel in sorted(snap.keys()):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
-            if pattern and not (fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(Path(rel).name, pattern)):
+            if patterns and not any(
+                fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(Path(rel).name, pat)
+                for pat in patterns
+            ):
                 continue
             matched.append(rel)
             if len(matched) >= max(1, min(limit, 500)):
@@ -735,7 +804,7 @@ class CodingToolbox:
             content,
             actor=write_actor,
             approval_granted=self.auto_approve_writes,
-            auto_mount_hot=(self.mode == "kv_os"),
+            auto_mount_hot=(self.mode == "kv_os" and not is_ephemeral_scratch_path(rel_posix)),
             expected_hash=expected_hash,
         )
         new_digest = compute_file_digest(rel_posix, content)
@@ -756,7 +825,7 @@ class CodingToolbox:
             "updated_content": content,
         }
 
-    def run_command(self, *, command: str, timeout: int = 30) -> dict[str, Any]:
+    def run_command(self, *, command: str, timeout: int = 60) -> dict[str, Any]:
         cmd_str = str(command or "").strip()
         if not cmd_str:
             return {"ok": False, "tool": "run_command", "error": "command is required", "mutated_paths": []}
@@ -933,6 +1002,32 @@ class CodingToolbox:
             "w0_revision": snap.get("revision", 0),
             "raw_text": f"Pinned W0[{clean_key}] (rev {snap.get('revision', 0)}): {clean_val}",
             "summary": f"W0[{clean_key}] pinned",
+            "mutated_paths": [],
+        }
+
+    def kv_w0_unpin(self, *, key: str) -> dict[str, Any]:
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return {"ok": False, "tool": "kv_w0_unpin", "error": "key is required", "mutated_paths": []}
+        ops = [{"op": "remove", "id": clean_key}]
+        if hasattr(self.kernel, "update_working_memory"):
+            diff = self.kernel.update_working_memory(ops, actor=self.actor)
+        else:
+            diff = self.kernel.working_memory.apply_ops(ops)
+        snap = diff.get("snapshot") or self.kernel.working_memory.snapshot()
+        removed = diff.get("removed") or []
+        return {
+            "ok": True,
+            "tool": "kv_w0_unpin",
+            "key": clean_key,
+            "removed": bool(removed),
+            "w0_revision": snap.get("revision", 0),
+            "raw_text": (
+                f"Removed W0[{clean_key}] (rev {snap.get('revision', 0)})."
+                if removed
+                else f"W0[{clean_key}] was not present (rev {snap.get('revision', 0)})."
+            ),
+            "summary": f"W0[{clean_key}] unpinned" if removed else f"W0[{clean_key}] not found",
             "mutated_paths": [],
         }
 

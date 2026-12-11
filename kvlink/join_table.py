@@ -57,7 +57,16 @@ _CPP_FN_RE = re.compile(
 )
 _RUST_FN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]", re.M)
 _RUST_STRUCT_RE = re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.M)
-_JS_FN_RE = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.M)
+_JS_CLASS_RE = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b", re.M)
+_JS_FN_RE = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", re.M)
+_JS_ARROW_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>",
+    re.M,
+)
+_JS_CONST_RE = re.compile(r"^\s*export\s+(?:const|let|var)\s+([A-Z][A-Z0-9_]{2,})\b", re.M)
+_JS_IMPORT_RE = re.compile(r"""^\s*import\s+[^;\n]*?\s+from\s+['"]([^'"]+)['"]""", re.M)
+_GO_TYPE_RE = re.compile(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b", re.M)
+_GO_FN_RE = re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.M)
 _SR_BLOCK_RE = re.compile(
     r"(?:(?:###\s*FILE:\s*|\*\*|`)?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)(?:\*\*|`)?\s*\n)?"
     r"(?:```[a-zA-Z0-9_+-]*\n)?<<<<<<< SEARCH\n(.*?)\n=======\n(.*?)\n>>>>>>> REPLACE",
@@ -162,8 +171,23 @@ def parse_file_ast(
                 for name in _CPP_FN_RE.findall(clean_src):
                     if name not in ("if", "for", "while", "switch", "return"):
                         funcs.append((f"{name}()", ""))
-            elif file_id.endswith((".js", ".ts", ".jsx", ".tsx")):
-                for name in _JS_FN_RE.findall(clean_src):
+            elif file_id.endswith((".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx")):
+                for name in _JS_CLASS_RE.findall(clean_src):
+                    classes.append((name, "", []))
+                seen_js: Set[str] = set()
+                for name in _JS_FN_RE.findall(clean_src) + _JS_ARROW_RE.findall(clean_src):
+                    if name not in seen_js:
+                        seen_js.add(name)
+                        funcs.append((f"{name}()", ""))
+                for imp in _JS_IMPORT_RE.findall(clean_src):
+                    base = Path(imp).stem
+                    if (not mounted_bases) or base in mounted_bases or imp not in imports:
+                        if imp not in imports:
+                            imports.append(imp)
+            elif file_id.endswith(".go"):
+                for name in _GO_TYPE_RE.findall(clean_src):
+                    classes.append((name, "", []))
+                for name in _GO_FN_RE.findall(clean_src):
                     funcs.append((f"{name}()", ""))
     return classes, funcs, imports
 
@@ -302,8 +326,28 @@ def extract_file_join_entry(
             for fn in _CPP_FN_RE.findall(clean_src)[:max_funcs]:
                 if fn not in ("if", "for", "while", "switch", "return"):
                     sym_parts.append(f"fn {fn}()")
+        if not sym_parts and file_id.endswith((".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx")):
+            for cls in _JS_CLASS_RE.findall(clean_src)[:max_classes]:
+                sym_parts.append(f"class {cls}")
+            seen_js: Set[str] = set()
+            for fn in _JS_FN_RE.findall(clean_src) + _JS_ARROW_RE.findall(clean_src):
+                if fn not in seen_js and len(seen_js) < max_funcs:
+                    seen_js.add(fn)
+                    sym_parts.append(f"fn {fn}()")
+            for cn in _JS_CONST_RE.findall(clean_src)[:max_consts]:
+                if cn not in sym_parts:
+                    sym_parts.append(cn)
+            for imp in _JS_IMPORT_RE.findall(clean_src):
+                if imp not in imports and len(imports) < max_imports:
+                    imports.append(imp)
+        if not sym_parts and file_id.endswith(".go"):
+            for st in _GO_TYPE_RE.findall(clean_src)[:max_classes]:
+                sym_parts.append(f"type {st}")
+            for fn in _GO_FN_RE.findall(clean_src)[:max_funcs]:
+                sym_parts.append(f"func {fn}()")
         for cn in _CONST_RE.findall(clean_src)[:max_consts]:
-            sym_parts.append(cn)
+            if cn not in sym_parts:
+                sym_parts.append(cn)
 
     sym_str = "; ".join(sym_parts) if sym_parts else "(data/config)"
     imp_str = f" | imports: {','.join(imports)}" if imports else ""
