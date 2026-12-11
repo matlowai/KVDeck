@@ -1,4 +1,4 @@
-# KVLink — Complete Companion Knowledge Base (`llms-full.txt`)
+# KVDeck — Complete Companion Knowledge Base (`llms-full.txt`)
 
 URL: /docs/studio_help_kb.md
 Primer: canon:docs_md:v1
@@ -9,7 +9,7 @@ WebMCP Flag: chrome://flags/#enable-webmcp-testing
 ---
 
 ## Summary
-KVLink Studio provides a 3-pane virtual-memory IDE for modular KV-Cache Bricks (T0-T4), mid-bus hot-swap editing, Layer-1 security guardrails, Hardware Quick-Setup Wizard (SNAP-R301 human-press-only proposals), blind-friendly local voice stack (mic OFF by default, Alt+D Describe View, Alt+Shift+S Screen-Reader Pass-Through, Alt+V Push-to-Talk draft, Web Audio earcons, smart <think> filtering), and a unified single-table WebMCP + MCP bridge.
+KVDeck Studio provides a 3-pane virtual-memory IDE for modular KV-Cache Bricks (T0-T4), mid-bus hot-swap editing, Layer-1 security guardrails, Hardware Quick-Setup Wizard (SNAP-R301 human-press-only proposals), blind-friendly local voice stack (mic OFF by default, Alt+D Describe View, Alt+Shift+S Screen-Reader Pass-Through, Alt+V Push-to-Talk draft, Web Audio earcons, smart <think> filtering), and a unified single-table WebMCP + MCP bridge.
 
 ## Shortcuts
 - Ctrl+K / Cmd+K: Command Palette
@@ -21,7 +21,7 @@ KVLink Studio provides a 3-pane virtual-memory IDE for modular KV-Cache Bricks (
 ## Native Browser WebMCP Setup
 1. Open chrome://flags/#enable-webmcp-testing
 2. Enable WebMCP for testing and relaunch Chrome/Chromium.
-3. Open KVLink Studio on http://127.0.0.1:8765/ (secure loopback context).
+3. Open KVDeck Studio on http://127.0.0.1:8765/ (secure loopback context).
 4. Verify "Native WebMCP Active" in the Left Rail MCP tab.
 
 ## Split-Authority MCP

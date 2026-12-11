@@ -1,5 +1,5 @@
 ---
-title: KVLink Studio — Editable KV-Block Memory Playground
+title: KVDeck Studio — Editable KV-Block Memory Playground
 emoji: ⚡
 colorFrom: emerald
 colorTo: slate
@@ -7,9 +7,9 @@ sdk: docker
 app_port: 7860
 ---
 
-# KVLink Studio — Hugging Face Space (Pure PyTorch / Transformers Backend)
+# KVDeck Studio — Hugging Face Space (Pure PyTorch / Transformers Backend)
 
-Run **KVLink Studio** on any standard GPU Space (`T4`, `L4`, `A10G`, `ZeroGPU`) or CPU using the
+Run **KVDeck Studio** on any standard GPU Space (`T4`, `L4`, `A10G`, `ZeroGPU`) or CPU using the
 pluggable `TransformersKVAdapter` + `KVArchAdapter` registry (`NoPE`, `RelativeBias`, `RoPE`, `MRoPE`).
 
 ## Supported Out-of-the-Box Playground Models

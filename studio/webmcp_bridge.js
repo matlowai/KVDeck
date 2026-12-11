@@ -1,7 +1,7 @@
 /**
  * Wave 3 — Unified `comfyui-snap`-Style Native Browser WebMCP Mirror & Companion KB UI
  *
- * Mirrors KVLink Studio's canonical tool table directly onto native browser WebMCP
+ * Mirrors KVDeck Studio's canonical tool table directly onto native browser WebMCP
  * (`document.modelContext ?? navigator.modelContext`) with:
  *   - Top-level `window.isSecureContext` guard
  *   - Clean `AbortController` registration lifecycle (zero stale duplicate tools)
@@ -113,7 +113,7 @@ export function initWebMCPAndCompanionKB({
     return [
       {
         name: "kvlink_kb_search",
-        description: "Zero-VRAM SQLite FTS5 search over KVLink Studio Companion KB (shortcuts, WCAG 2.2 AA, Chrome WebMCP flag, 7 Thought Arcs).",
+        description: "Zero-VRAM SQLite FTS5 search over KVDeck Studio Companion KB (shortcuts, WCAG 2.2 AA, Chrome WebMCP flag, 7 Thought Arcs).",
         inputSchema: {
           type: "object",
           properties: {
@@ -132,11 +132,11 @@ export function initWebMCPAndCompanionKB({
       },
       {
         name: "kvlink_describe_view",
-        description: "Return the blind-friendly canonical semantic summary of the current KVLink Studio view.",
+        description: "Return the blind-friendly canonical semantic summary of the current KVDeck Studio view.",
         inputSchema: { type: "object", properties: {} },
         annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
         async execute() {
-          const pkt = voiceWizardCtrl ? voiceWizardCtrl.describeCurrentView() : { summary: "KVLink Studio active." };
+          const pkt = voiceWizardCtrl ? voiceWizardCtrl.describeCurrentView() : { summary: "KVDeck Studio active." };
           return normalizeToolResultForMCP({ ok: true, packet: pkt });
         },
       },
@@ -203,7 +203,7 @@ export function initWebMCPAndCompanionKB({
       },
       {
         name: "kvlink_ui_glow",
-        description: "Make one or more KVLink Studio UI widgets glow with numbered callout tags (e.g. studio.context_ribbon, studio.perf_meter, studio.loop_oscilloscope, studio.context_mode).",
+        description: "Make one or more KVDeck Studio UI widgets glow with numbered callout tags (e.g. studio.context_ribbon, studio.perf_meter, studio.loop_oscilloscope, studio.context_mode).",
         inputSchema: {
           type: "object",
           properties: {
@@ -274,7 +274,7 @@ export function initWebMCPAndCompanionKB({
         );
         mirroredNames.push(t.name);
       } catch (err) {
-        console.warn(`[KVLink WebMCP] registerTool(${t.name}) skipped:`, err);
+        console.warn(`[KVDeck WebMCP] registerTool(${t.name}) skipped:`, err);
       }
     }
     renderWebMCPStatusCard();

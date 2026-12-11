@@ -1,7 +1,7 @@
 /**
- * KVLink Studio — Live "Off-the-Curve" Scaling & Regression Scatter (Wave 3 · Item #7)
+ * KVDeck Studio — Live "Off-the-Curve" Scaling & Regression Scatter (Wave 3 · Item #7)
  *
- * Plots live KVLink `compose_ms` (cyan dots) and `ttft_ms` (amber hollow rings)
+ * Plots live KVDeck `compose_ms` (cyan dots) and `ttft_ms` (amber hollow rings)
  * against the theoretical Standard Prefix-Cache Baseline curve (`(1 - pos) * ctx_tokens / prefill_tps`)
  * with automatic regression detection (`> 3x` expected floor OR approaching standard prefill curve).
  *
@@ -73,8 +73,8 @@ export function resolveSampleTtftMs(item) {
 }
 
 /**
- * Detect whether a live KVLink point is a latency regression:
- *  - jumps > 3x above the expected KVLink floor (when >= 3 samples exist), OR
+ * Detect whether a live KVDeck point is a latency regression:
+ *  - jumps > 3x above the expected KVDeck floor (when >= 3 samples exist), OR
  *  - approaches the theoretical standard prefix-cache recompute curve.
  */
 export function detectRegression(item, { medianComposeMs = 0, sampleCount = 1, slopeMsPerTok = DEFAULT_SLOPE_MS_PER_TOK } = {}) {
@@ -183,7 +183,7 @@ export function renderPerfScatterPanel({
     return {
       html: `
         ${subToggleHtml}
-        <div class="perf-chart-empty">No KVLink mount samples yet. Mount files, edit with Ctrl+S, or run Split Swarm to plot live scaling vs standard prefix cache.</div>
+        <div class="perf-chart-empty">No KVDeck mount samples yet. Mount files, edit with Ctrl+S, or run Split Swarm to plot live scaling vs standard prefix cache.</div>
       `,
       points: [],
       regressions: [],
@@ -299,7 +299,7 @@ export function renderPerfScatterPanel({
   const curveLblAnchor = mode === "context_size" ? "end" : "start";
   const curveLblY = Math.max(padT + 11, Math.min(padT + plotH - 8, (mode === "context_size" ? by2 : by1) + 12));
 
-  // Expected KVLink flat floor band (dashed subtle cyan reference at medianComposeMs)
+  // Expected KVDeck flat floor band (dashed subtle cyan reference at medianComposeMs)
   const floorY = mapY(medianComposeMs);
   const floorLineSvg = `
     <line x1="${padL}" y1="${floorY.toFixed(1)}" x2="${W - padR}" y2="${floorY.toFixed(1)}" stroke="var(--chart-kv)" stroke-width="1" stroke-opacity="0.45" stroke-dasharray="3 3" />
@@ -354,7 +354,7 @@ export function renderPerfScatterPanel({
     `
     : `
       <div class="ps-healthy-strip">
-        <span>✓ On-floor O(1) KVLink scaling</span>
+        <span>✓ On-floor O(1) KVDeck scaling</span>
         <span>Median link <strong>${escapeHtml(fmtMs(medianComposeMs))}</strong> · ${escapeHtml(enriched.length)} sample${enriched.length === 1 ? "" : "s"} · 0 regressions</span>
       </div>
     `;
@@ -368,7 +368,7 @@ export function renderPerfScatterPanel({
   const html = `
     ${subToggleHtml}
     ${regBannerHtml}
-    <svg class="perf-chart-svg ps-scatter-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="KVLink Off-the-Curve Scaling and Regression Scatter">
+    <svg class="perf-chart-svg ps-scatter-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="KVDeck Off-the-Curve Scaling and Regression Scatter">
       ${yTicks}
       ${xTicks}
       ${floorLineSvg}

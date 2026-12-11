@@ -1,9 +1,9 @@
 """Interactive Penguin Video Tutorial Scenes & In-UI Helper Agent Runtime (`kvlink.studio.tutorial_runtime`).
 
-Provides two strictly bounded, zero-disk-pollution capabilities for KVLink Studio:
+Provides two strictly bounded, zero-disk-pollution capabilities for KVDeck Studio:
   1. **Ephemeral Penguin Video Tutorial Bricks (`stage_tutorial_scene`):**
      Mounts, hot-swaps, evicts, reloads, and cleans up realistic in-memory demo bricks
-     mirroring the flagship KVLink Penguin videos (`Mini-Tetris <-> Mini-Snake` whole-codebase
+     mirroring the flagship KVDeck Penguin videos (`Mini-Tetris <-> Mini-Snake` whole-codebase
      swap, `SPRING20 -> FLASH50 -> None` store policy, 3-issue SymPy virtual-memory paging,
      and live SIGKV `core_auth.py` v1 -> v2 + `A3_new_notice_sig`).
      - NEVER creates, modifies, or deletes any file on disk in the user's workspace.
@@ -12,7 +12,7 @@ Provides two strictly bounded, zero-disk-pollution capabilities for KVLink Studi
 
   2. **Built-In Browser-Agnostic UI Helper Agent (`run_tutorial_helper`):**
      Gives users a live helper agent right inside the Tutorial modal/coach dock that can
-     explain KVLink concepts, make Studio widgets glow, navigate tabs/rails/popovers, stage
+     explain KVDeck concepts, make Studio widgets glow, navigate tabs/rails/popovers, stage
      tutorial scenes, or run live demo inference — working in EVERY browser even when Chrome's
      native WebMCP flag (`navigator.modelContext`) is unsupported or disabled!
      - Grounded in `StudioKernel.docs_kb` (Companion KB SQLite FTS5) + live Studio state.
@@ -50,7 +50,7 @@ STUDIO_UI_TARGETS: dict[str, dict[str, Any]] = {
     "studio.perf_meter": {
         "label": "Live Telemetry & Waterfall Pill",
         "selector": '[data-target="studio.perf_meter"]',
-        "summary": "Live KVLink link speed (M tok/s), indexing, decode tok/s, in-flight requests, and KVB3 O_DIRECT SSD waterfall.",
+        "summary": "Live KVDeck link speed (M tok/s), indexing, decode tok/s, in-flight requests, and KVB3 O_DIRECT SSD waterfall.",
         "keywords": ("perf", "telemetry", "ttft", "speed", "waterfall", "ssd", "kvb3", "latency", "tok/s", "sparkline", "chart"),
     },
     "studio.sigkv_pill": {
@@ -890,7 +890,7 @@ def _deterministic_helper_plan(
         actions.append({"type": "open_perf_popover"})
         actions.append({"type": "glow", "targets": ["studio.perf_meter", "studio.context_ribbon"], "note": "Live Telemetry & KVB3 SSD Waterfall"})
         reply = (
-            "Opened the **Topbar Live Telemetry** popover! It tracks real-time KVLink link latency, indexing throughput, decode tok/s, and the **KVB3 `O_DIRECT` SSD waterfall** — cold bricks stream as fast as your SSD can rip (`0.25 s` on 1× Gen5 NVMe, `0.14 s` on 2× RAID-0)."
+            "Opened the **Topbar Live Telemetry** popover! It tracks real-time KVDeck link latency, indexing throughput, decode tok/s, and the **KVB3 `O_DIRECT` SSD waterfall** — cold bricks stream as fast as your SSD can rip (`0.25 s` on 1× Gen5 NVMe, `0.14 s` on 2× RAID-0)."
         )
         return reply, actions
 
@@ -931,11 +931,11 @@ def _deterministic_helper_plan(
         reply = "I highlighted the matching controls on your screen:\n" + "\n".join(parts) + kb_note
         return reply, actions
 
-    # General overview + glow the 3 signature KVLink widgets!
+    # General overview + glow the 3 signature KVDeck widgets!
     actions.append({
         "type": "glow",
         "targets": ["studio.context_ribbon", "studio.perf_meter", "studio.context_mode"],
-        "note": "Core KVLink Studio Controls",
+        "note": "Core KVDeck Studio Controls",
     })
     backend_str = f"connected live (`{model_id}`)" if backend_live else "currently offline (click the backend pill for Quick-Setup)"
     kb_excerpt = ""
@@ -1027,8 +1027,8 @@ def run_tutorial_helper(
         ) or "(no direct KB hit)"
         tut_str = json.dumps(dict(tutorial_context or {}), ensure_ascii=False)[:300]
         sys_prompt = (
-            "You are the friendly, concise KVLink Studio Interactive Tutorial Helper embedded directly in the Web UI.\n"
-            "You can explain KVLink clearly (separately compiled object files + linker, zero ghosts, 64k floor) AND drive the UI even without browser WebMCP.\n"
+            "You are the friendly, concise KVDeck Studio Interactive Tutorial Helper embedded directly in the Web UI.\n"
+            "You can explain KVDeck clearly (separately compiled object files + linker, zero ghosts, 64k floor) AND drive the UI even without browser WebMCP.\n"
             "Return ONLY a JSON object with keys:\n"
             '  "reply": "<2-4 concise plain-English sentences answering the user>",\n'
             '  "actions": [ ... safe UI actions to execute right now ... ]\n'

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""KVLink v0.5.1 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
+"""KVDeck v0.5.1 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
 
-Exposes ALL THREE planes of the KVLink Split-Plane Engine over HTTP JSON + SSE:
+Exposes ALL THREE planes of the KVDeck Split-Plane Engine over HTTP JSON + SSE:
 
 1. Helios-Compatible Modular KVBrick Control Surface (`/v1/kv/*` + `/metrics`):
   GET  /v1/kv/bricks                  Live RAM/NVMe brick inventory + arena/TBW/GDSF stats
@@ -63,7 +63,7 @@ from kvlink.join_table import ensure_warm_manifold_floor
 from kvlink.systems import IN_DOMAIN_WARM_FLOOR_PROTOCOL
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are an engineering assistant running on the KVLink Split-Plane Workspace Engine. "
+    "You are an engineering assistant running on the KVDeck Split-Plane Workspace Engine. "
     "Mounted [T1_REFERENCE], [T2_LIVE_CODE], [T3_WORKING_MEM], and [T4_TRAJECTORY] tables "
     "hold the live authoritative state; check LIVE LINKAGE BINDER for [STALE] conflict flags "
     "and [RULED_OUT_DEAD_ENDS]."
@@ -72,7 +72,7 @@ DEFAULT_SYSTEM_PROMPT = (
 DEFAULT_RESIDENT_SYSTEM = (
     "<|im_start|>system\n"
     "You are an expert software engineering assistant inspecting a live multi-file repository "
-    "mounted directly in KVLink L1 Checkpointed Resident Memory.\n"
+    "mounted directly in KVDeck L1 Checkpointed Resident Memory.\n"
     "All repository files are already provided verbatim inline below. "
     "Answer directly from the mounted files in plain text or JSON as requested, "
     "rely strictly on current live values, and never report deleted symbols or stale pre-edit values.\n"
@@ -485,7 +485,7 @@ class KVLinkServerState:
             "# HELP kvlink_disk_bytes Total bytes of NVMe storage held by KVBricks",
             "# TYPE kvlink_disk_bytes gauge",
             f"kvlink_disk_bytes {disk_bytes}",
-            "# HELP kvlink_tbw_24h_bytes Rolling 24h bytes written to NVMe by KVLink",
+            "# HELP kvlink_tbw_24h_bytes Rolling 24h bytes written to NVMe by KVDeck",
             "# TYPE kvlink_tbw_24h_bytes gauge",
             f"kvlink_tbw_24h_bytes {tbw_bytes}",
             "# HELP kvlink_mem_available_bytes Host MemAvailable in bytes",
@@ -1445,7 +1445,7 @@ def make_handler(state: KVLinkServerState):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=f"KVLink v{__version__} Stateful HTTP & OpenAI-Compatible Workspace Server")
+    ap = argparse.ArgumentParser(description=f"KVDeck v{__version__} Stateful HTTP & OpenAI-Compatible Workspace Server")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8095)
     ap.add_argument("--gpu", type=int, default=1)

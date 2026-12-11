@@ -118,7 +118,7 @@ Receipts: [`codebench_swebench_gencomp_2x2.json`](../experiments/results/codeben
 
 Receipts: [`codebench_swebench_v2_k4_law7.json`](../experiments/results/codebench_swebench_v2_k4_law7.json) · [`swebench_v2_k4_law7_graded.json`](../experiments/results/swebench_v2_k4_law7_graded.json) (`max_new = 65536`, exact official Qwen4 `pres_pen = 0.0`, **`0/48` cutoffs**)
 
-| Arm (`12` Real `sympy` + `django` Tasks) | **Real `pytest` Pass@1** | Apply | Cut (`64k`) | **Cold DB Build (`1×`)** | **Warm KVLink Compose** (**Mult**) | **Warm Total PF (w/ TTFT)** (**Mult**) | MeanGen / MaxGen | **Mean Wall** (**Full Mult**) | **Median Wall** (**Med Mult**) |
+| Arm (`12` Real `sympy` + `django` Tasks) | **Real `pytest` Pass@1** | Apply | Cut (`64k`) | **Cold DB Build (`1×`)** | **Warm KVDeck Compose** (**Mult**) | **Warm Total PF (w/ TTFT)** (**Mult**) | MeanGen / MaxGen | **Mean Wall** (**Full Mult**) | **Median Wall** (**Med Mult**) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `arm0_native_prefill` *(Gold)* | **9/12 (75%)** | 12/12 | 0/12 | `—` *(3.78s every turn)* | 3,780.2 ms (**1.0×**) | 3,838.3 ms (**1.0×**) | `16,476` / `43,635` | 111.9s (1.00×) | 91.1s (1.00×) |
 | **`arm4d_v2_k4_law7_decayS`** *(H4 `DECAY_BLEND` `γ=0.65` + v2!)* | **9/12 (75% — TIE!)** | **12/12 (100%)** | **0/12** | **3.91 s** *(1.03× of 1 PF)* | **87.3 ms (44.2×)** | **168.5 ms (23.3×)** | **`15,715`** / `51,791` | **103.6s (1.08× faster!)** | **74.4s (1.22× faster!)** |
@@ -127,18 +127,18 @@ Receipts: [`codebench_swebench_v2_k4_law7.json`](../experiments/results/codebenc
 
 - **Full-Sweep Milestone:** **`arm4d_v2_k4_law7_decayS`** simultaneously **(1) ties Gold Native's all-time high `9/12 (75%)` real `pytest`/`django` Pass@1** (`6/6 = 100%` `sympy` clean sweep beating Native `5/6` + `3/6` `django`), **(2) hits `12/12 (100%)` apply with `0/12` cutoffs**, **(3) generates `-761` fewer thinking tokens than Native (`15,715` vs `16,476`)**, AND **(4) beats Gold Native on BOTH Mean (`1.08×`: `103.6s` vs `111.9s`) AND Median (`1.22×`: `74.4s` vs `91.1s`) full end-to-end wall clock at `44.2×` assembly / `23.3×` E2E TTFT!**
 
-### 4.3 Cross-Engine Validation: Flare SM120 (`WARMIND-Qwen4-35B-A3B-DUO v2`, `NVFP4 + MXFP8 + FP8 PLE + DFlash2`) × KVLink Laws #7/#8/#9
+### 4.3 Cross-Engine Validation: Flare SM120 (`WARMIND-Qwen4-35B-A3B-DUO v2`, `NVFP4 + MXFP8 + FP8 PLE + DFlash2`) × KVDeck Laws #7/#8/#9
 
 Receipts: [`codebench_swebench_flare_p0.json`](../experiments/results/codebench_swebench_flare_p0.json) · [`swebench_flare_p0_graded.json`](../experiments/results/swebench_flare_p0_graded.json) (`steering_scale = 0.0` stock weight parity, `max_tokens = 65536`, official Qwen4 `pres_pen = 0.0`)
 
 | Engine & Arm (`12` Real `sympy` + `django` Tasks) | **Real `pytest` Pass@1** | Apply | Cut (`64k`) | **Cold DB Build (`1×`)** | **Warm Compose / PF** (**Mult**) | **Decode `tok/s`** (**Mult**) | MeanGen / MaxGen | **Mean Full Wall** (**Mult**) | **Median Full Wall** (**Mult**) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `llama.cpp UD-Q6_K_XL` Native *(Gold)* | **9/12 (75%)** | 12/12 | 0/12 | `—` *(3.84s/turn)* | 3,838.3 ms (**1.0×**) | 156.3 (**1.00×**) | `16,476` / `43,635` | 111.9s (1.00×) | 91.1s (1.00×) |
-| **`llama.cpp UD-Q6_K_XL` + KVLink `arm4d_v2`** *(Modular `.kvb`)* | **9/12 (75% — TIE!)** | **12/12** | **0/12** | **3.91 s** *(1.03×)* | **168.5 ms (22.8×)** | 156.2 (1.00×) | **`15,715`** / `51,791` | **103.6s (1.08×!)** | **74.4s (1.22×!)** |
+| **`llama.cpp UD-Q6_K_XL` + KVDeck `arm4d_v2`** *(Modular `.kvb`)* | **9/12 (75% — TIE!)** | **12/12** | **0/12** | **3.91 s** *(1.03×)* | **168.5 ms (22.8×)** | 156.2 (1.00×) | **`15,715`** / `51,791` | **103.6s (1.08×!)** | **74.4s (1.22×!)** |
 | `Flare WARMIND v2` Native *(stock cold)* | 8/12 (67%) | 9/12 | 3/12 | `—` *(1.11s/turn)* | 1,105.3 ms (**3.5×**) | 521.2 (**3.33×**) | `23,658` / `65,536` | 53.7s (2.08×) | 31.8s (2.86×) |
-| **`Flare WARMIND v2` + KVLink Laws #7/#8/#9** | **9/12 (75% — TIE!)** | **11/12** | **1/12** | `—` *(~1.1s once `.kvb` wired)* | **951.7 ms (4.0×)** | **533.0 (3.41×)** *(peak **804.1**!)* | **`16,735`** / `65,536` | **38.0s (2.95×!)** | **27.3s (3.33×!)** |
+| **`Flare WARMIND v2` + KVDeck Laws #7/#8/#9** | **9/12 (75% — TIE!)** | **11/12** | **1/12** | `—` *(~1.1s once `.kvb` wired)* | **951.7 ms (4.0×)** | **533.0 (3.41×)** *(peak **804.1**!)* | **`16,735`** / `65,536` | **38.0s (2.95×!)** | **27.3s (3.33×!)** |
 
-- **Key Proof:** Stock PTQ `Flare WARMIND v2` dropped to `8/12` with `3/12` `65k` cutoffs (`23,658` MeanGen), whereas applying **KVLink Laws #7/#8/#9 + `H2` Balanced Rich Join-Table** immediately restored **`9/12 (75%)` (`6/6` `sympy` clean sweep!)**, slashed cutoffs `3/12 → 1/12`, cut `MeanGen` **`-29%` (`23,658 → 16,735`)**, and achieved **`38.0s` mean (`2.95×` faster than `llama.cpp` Gold!) / `27.3s` median (`3.33×` faster!) full end-to-end wall clock** — BEFORE even plugging in `backends/flare/` L1 Resident / `KVB2-FP8` brick mounting and Phase 1's Helios Loop-Breaker!
+- **Key Proof:** Stock PTQ `Flare WARMIND v2` dropped to `8/12` with `3/12` `65k` cutoffs (`23,658` MeanGen), whereas applying **KVDeck Laws #7/#8/#9 + `H2` Balanced Rich Join-Table** immediately restored **`9/12 (75%)` (`6/6` `sympy` clean sweep!)**, slashed cutoffs `3/12 → 1/12`, cut `MeanGen` **`-29%` (`23,658 → 16,735`)**, and achieved **`38.0s` mean (`2.95×` faster than `llama.cpp` Gold!) / `27.3s` median (`3.33×` faster!) full end-to-end wall clock** — BEFORE even plugging in `backends/flare/` L1 Resident / `KVB2-FP8` brick mounting and Phase 1's Helios Loop-Breaker!
 
 ---
 
@@ -152,7 +152,7 @@ Cross-pollinating GPU 0's per-task SWE-bench traces (`django-17084`, `sympy-2456
    - **`H3` (`kpool = 4` `len % 4 == 0` `\n`-padding)** on Brick 0 + every `.kvb` brick (`0 ms` cost; Stage 13A proved **`3.52×` shorter `reactpy` thinking** from pure `H3` alone and **`20/20 = 100%`, `4.93×` shorter thinking, `4.29×` faster wall** with `H3 + H2 + H6`).
    - **`parse_special = false`** on all repo files, skeletons, and binders (stops literal `<|im_end|>`/`<think>` strings in code from hijacking the KV plane).
    - **`llama_synchronize(ctx)`** before live-range brick snapshotting (eliminates Blackwell async CUDA stream bleed across `L31–L39`).
-4. **Future Architectural Roadmap — Tiny Learned Curator Micro-Model + Relational KV-DB:** Deterministic invariants (`Laws #1–#8`) plug obvious edge cases today at zero latency; next-gen KVLink pairs the **Relational KV-DB** with a **tiny learned Curator Micro-Model (`0.5B–2B` / MTP-class)** that dynamically curates brick selection, cohesive packing, hot-file ordering, binder density, and state-contradiction pruning per query.
+4. **Future Architectural Roadmap — Tiny Learned Curator Micro-Model + Relational KV-DB:** Deterministic invariants (`Laws #1–#8`) plug obvious edge cases today at zero latency; next-gen KVDeck pairs the **Relational KV-DB** with a **tiny learned Curator Micro-Model (`0.5B–2B` / MTP-class)** that dynamically curates brick selection, cohesive packing, hot-file ordering, binder density, and state-contradiction pruning per query.
 
 ### Next Experiment (GPU 0)
 Run **SWE-bench Verified `v2` Hardened Modular `.kvb`** combining `H2` (Rich Join-Table) + `H3` (`kpool = 4`) + `H5` (Tight `~550–650t` Brick 0) + `Law #7` (Single-File Guard) + `llama_synchronize` + `parse_special = false`, comparing **`arm4rz_v2` (`zeroS`) vs `arm4r_v2` (`lastS`) vs `arm4d_v2` (`H4` normalized `DECAY_BLEND`)** head-to-head against `arm0_native_prefill` on all 12 real `pytest`/`django` tasks.

@@ -34,7 +34,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-# Core KVLink runtime, CLI, Studio server, and KV-OS kernel use pure Python stdlib.
+# Core KVDeck runtime, CLI, Studio server, and KV-OS kernel use pure Python stdlib.
 dependencies = []
 
 [project.optional-dependencies]
@@ -55,9 +55,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://matlowai.github.io/KVLink/"
-Repository = "https://github.com/matlowai/KVLink"
-Issues = "https://github.com/matlowai/KVLink/issues"
+Homepage = "https://matlowai.github.io/KVDeck/"
+Repository = "https://github.com/matlowai/KVDeck"
+Issues = "https://github.com/matlowai/KVDeck/issues"
 "Hugging Face" = "https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b"
 
 [project.scripts]

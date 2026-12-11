@@ -1,5 +1,5 @@
 /**
- * KVLink Studio — Dual-Mode Interactive + Watch-Me Yellow-Orb Tutorials,
+ * KVDeck Studio — Dual-Mode Interactive + Watch-Me Yellow-Orb Tutorials,
  * Real-UI Auto-Advance Listeners, MiniMax-H3 p302 Narration, Multi-Widget
  * Glow Beacons & Built-In Browser-Agnostic UI Helper Agent (`tutorials.js`).
  *
@@ -533,7 +533,7 @@ function createTutorialCatalog(deps) {
           primaryTarget: '#skin-tabbar [data-wb-tab="swarm"]',
           targets: ['#skin-tabbar [data-wb-tab="swarm"]'],
           body: "Click the glowing Swarm tab on the right to inspect the 8-agent blast radius (26× less recompute) and shared-VRAM thread forking.",
-          why: "Editing 1 shared file recomputes 426k tokens under prefix caching vs 16.4k tokens with KVLink.",
+          why: "Editing 1 shared file recomputes 426k tokens under prefix caching vs 16.4k tokens with KVDeck.",
           onEnter: async () => {
             await ensureCodeIdeTab("editor");
           },
@@ -1944,7 +1944,7 @@ export function initTutorials(deps) {
     if (!coachDock) return;
     const wasHidden = coachDock.classList.contains("hidden");
     userDraggedThisStep = false;
-    if (coachKicker) coachKicker.textContent = "🤖 KVLink Studio Helper Agent · Any Browser";
+    if (coachKicker) coachKicker.textContent = "🤖 KVDeck Studio Helper Agent · Any Browser";
     if (modePill) {
       modePill.textContent = "🤖 Helper";
       modePill.classList.remove("is-autoplay");
@@ -1977,7 +1977,7 @@ export function initTutorials(deps) {
     coachDock.classList.remove("hidden");
     positionCoachDockNoOverlap({ instant: wasHidden, repositionArrows: true });
     helperInput?.focus();
-    announceLive("Opened KVLink Studio Helper Agent.", "polite");
+    announceLive("Opened KVDeck Studio Helper Agent.", "polite");
   }
 
   // -------------------------------------------------------------------------
@@ -2889,8 +2889,8 @@ export function initTutorials(deps) {
 
     if (completeTitle) {
       completeTitle.textContent = finished
-        ? `🎉 Tutorial Complete: ${tut?.title || "KVLink Studio"}`
-        : `Tutorial Paused: ${tut?.title || "KVLink Studio"}`;
+        ? `🎉 Tutorial Complete: ${tut?.title || "KVDeck Studio"}`
+        : `Tutorial Paused: ${tut?.title || "KVDeck Studio"}`;
     }
     if (completeSub) {
       completeSub.textContent =

@@ -13,7 +13,7 @@ A concise description of the bug and what you expected to happen.
 - **Backend:** (`llama.cpp` / `Flare` / `vLLM` / `SGLang` / `MLX` / Python runtime)
 - **Model & Quant:** (e.g., `Qwen4-35B-A3B UD-Q6_K_XL`, KV cache quant)
 - **Hardware & OS:** (GPU model, VRAM, RAM, OS/CUDA version)
-- **KVLink Commit / Version:** (`git rev-parse --short HEAD`)
+- **KVDeck Commit / Version:** (`git rev-parse --short HEAD`)
 
 ## Reproduction Steps
 1. Command or minimal script to reproduce

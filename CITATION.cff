@@ -1,13 +1,13 @@
 cff-version: 1.2.0
-title: "KVLink: Dynamic Virtual-Memory KV-Cache Linking, Ten Empirical Composition Laws, and Multi-Architecture KV Bricks for Long-Context LLMs"
-message: "If you use KVLink, KVBricks (.kvb / KVB3 / KVB2-FP8), the 10 Engine Laws, BPE-valid seam padding, or the multi-architecture KV adapters in your research or inference engine, please cite this repository."
+title: "KVDeck: Dynamic Virtual-Memory KV-Cache Linking, Ten Empirical Composition Laws, and Multi-Architecture KV Bricks for Long-Context LLMs"
+message: "If you use KVDeck, KVBricks (.kvb / KVB3 / KVB2-FP8), the 10 Engine Laws, BPE-valid seam padding, or the multi-architecture KV adapters in your research or inference engine, please cite this repository."
 type: software
 authors:
   - family-names: "Matlow"
     given-names: "Dylan"
     alias: "matlowai"
-repository-code: "https://github.com/matlowai/KVLink"
-url: "https://matlowai.github.io/KVLink/"
+repository-code: "https://github.com/matlowai/KVDeck"
+url: "https://matlowai.github.io/KVDeck/"
 license:
   - Apache-2.0
   - MIT
@@ -29,11 +29,11 @@ keywords:
   - "KV-OS v2"
   - "CUDA"
 abstract: >-
-  KVLink is a dynamic linker, Split-Plane Workspace Engine, pluggable multi-architecture
+  KVDeck (originally published Dec 5, 2026 as KVLink; renamed in place to avoid collision with Yang et al., NeurIPS 2025 arXiv:2502.16002) is a dynamic linker, Split-Plane Workspace Engine, pluggable multi-architecture
   adapter system (kvlink/arch/), and KV-block-native Agent OS (KV-OS v2) for LLM KV caches.
   By compiling files into warm-canonical Modular KVBricks (.kvb / KVB3 / KVB2-FP8) or L1
   Checkpointed Resident Slots behind an immutable T0 anchor (10 empirical engine laws plus
-  seam-verified BPE-valid padding eliminating unmerged [nl, nl] OOD BPE shock), KVLink
+  seam-verified BPE-valid padding eliminating unmerged [nl, nl] OOD BPE shock), KVDeck
   enables 0.947 ms sm_120a CUDA K-shift (f16 KV) in open llama.cpp, 22.75 GB/s cold O_DIRECT
   KVB3 loading, 0.93-1.83 ms GPU-to-GPU compose on Flare/Helios across Qwen4-35B-A3B and
   zero-RoPE Inkling 2 Mini (23/23), and 0.000000 nats NoPE shift invariance on Olmicro 2.7B,

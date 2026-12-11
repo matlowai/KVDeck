@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-KVLink Spatial Lens — Live Helios GPU Bridge
+KVDeck Spatial Lens — Live Helios GPU Bridge
 
 Every operation runs directly against live Helios (`http://127.0.0.1:8010`) on Blackwell GPU 0:
   - GET  /api/health          : Live Helios model ID + real Prometheus GPU gauges
   - GET  /api/gpu_vram_map    : Exact physical 96 GiB VRAM block breakdown (resident weights from disk,
-                                CUDA runtime, KVLink New-Way pages, Old-Way append-only pages,
+                                CUDA runtime, KVDeck New-Way pages, Old-Way append-only pages,
                                 cached prefix pages, free KV pages, STATE_ROWS snapshots, nvidia-smi)
   - GET  /api/files, /api/file: Safe read-only workspace file browser confined to WORKSPACE_ROOT
   - POST /api/kv/sync         : Real `/v1/kv/extract` + `/v1/kv/mount` in exact UI slot order (returns real page spans!)
   - POST /api/kv/evict        : Real `/v1/kv/evict` unpinning BrickRegistry entries + live GPU metric deltas
   - POST /api/chat            : Real streaming `/v1/chat/completions` (max_tokens=65536, official Qwen4 sampling,
                                 live H_top20 entropy, real agentic KV tools, automatic BrickRegistry recovery)
-  - POST /api/compare_live    : Real side-by-side GPU 0 proof: Old Append-Only Chat Tape vs. New KVLink Eviction
+  - POST /api/compare_live    : Real side-by-side GPU 0 proof: Old Append-Only Chat Tape vs. New KVDeck Eviction
   - POST /api/fanout          : Real concurrent shared-VRAM parallel requests on Helios (streaming real tok/s & answers)
 """
 
@@ -58,7 +58,7 @@ def _use_core_parameters() -> bool:
 KV_BYTES_PER_PAGE = 10 * (64 * 2 * 256 * 2 + 16 * 128 * 2)  # 696,320 B (~0.664 MiB/page)
 
 SYS_PROMPT = (
-    "You are a sharp software engineering assistant running inside the KVLink Spatial Workspace on Blackwell GPU 0. "
+    "You are a sharp software engineering assistant running inside the KVDeck Spatial Workspace on Blackwell GPU 0. "
     "Your active working memory is composed dynamically from modular KVB2-FP8 bricks mounted in GPU VRAM. "
     "Ground every answer strictly in the exact files and bricks currently mounted in your context — never guess missing values."
 )
@@ -565,7 +565,7 @@ def run_live_old_vs_new_comparison(
     """Live GPU 0 side-by-side A/B comparison:
     - OLD WAY: Monolithic append-only chat transcript containing Mice/Project + Squirrels + Raccoons
       + 'Forget squirrels!' (+ optional Rabbits appended at the end).
-    - NEW WAY: KVLink mounts [...before, Squirrels, ...after] -> runs real POST /v1/kv/evict('squirrels')
+    - NEW WAY: KVDeck mounts [...before, Squirrels, ...after] -> runs real POST /v1/kv/evict('squirrels')
       -> splices optional Rabbits right into Squirrels' middle slot via SM120 RoPE -> mounts -> queries!
     """
     health = helios_health()
@@ -627,7 +627,7 @@ def run_live_old_vs_new_comparison(
     old_res = run_single_helios_completion(model_id, old_messages)
     est_sq_pages = max(1, (int(len(sq_text) / 3.8) + 63) // 64)
 
-    # --- ARM B: NEW WAY (KVLink Modular Bus -> Real Extract -> Real GPU /v1/kv/evict -> Real Mid-Bus Swap!) ---
+    # --- ARM B: NEW WAY (KVDeck Modular Bus -> Real Extract -> Real GPU /v1/kv/evict -> Real Mid-Bus Swap!) ---
     before_list = before_bricks + [sq_brick] + after_bricks
     with_sq_gpu, _ = split_gpu_vs_inline_bricks(before_list)
     mount_before = mount_active_bus(with_sq_gpu)
@@ -1154,11 +1154,11 @@ class SpatialLensHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     global WORKSPACE_ROOT, MODEL_WEIGHTS_DIR, HELIOS_BASE, ADAPTER_TYPE, RESIDENT_WEIGHT_BYTES, ENGRAM_RAM_BYTES
-    ap = argparse.ArgumentParser(description="KVLink Spatial Lens — Real GPU KV Virtual Memory Workspace")
+    ap = argparse.ArgumentParser(description="KVDeck Spatial Lens — Real GPU KV Virtual Memory Workspace")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--adapter", choices=["helios", "llama_cpp"], default=ADAPTER_TYPE, help="Backend protocol adapter (helios or llama_cpp)")
-    ap.add_argument("--backend", default=HELIOS_BASE, help="KVLink / Helios HTTP endpoint (default: http://127.0.0.1:8010)")
+    ap.add_argument("--backend", default=HELIOS_BASE, help="KVDeck / Helios HTTP endpoint (default: http://127.0.0.1:8010)")
     ap.add_argument("--workspace", default=str(WORKSPACE_ROOT), help="Workspace root exposed to the read-only file injector")
     ap.add_argument("--weights-dir", default=str(MODEL_WEIGHTS_DIR) if MODEL_WEIGHTS_DIR else "", help="Optional model weights directory for VRAM weight sizing")
     args = ap.parse_args()
@@ -1169,7 +1169,7 @@ def main() -> None:
     RESIDENT_WEIGHT_BYTES, ENGRAM_RAM_BYTES = compute_model_weight_bytes()
     srv = ThreadingHTTPServer((args.host, args.port), SpatialLensHandler)
     print(
-        f"KVLink Spatial Lens running at http://{args.host}:{args.port}/ "
+        f"KVDeck Spatial Lens running at http://{args.host}:{args.port}/ "
         f"(adapter={ADAPTER_TYPE}, backend={HELIOS_BASE}, workspace={WORKSPACE_ROOT}, resident_weights={RESIDENT_WEIGHT_BYTES/(1024**3):.2f} GiB, engram_ram={ENGRAM_RAM_BYTES/(1024**3):.2f} GiB)",
         flush=True,
     )

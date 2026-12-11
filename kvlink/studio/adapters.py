@@ -806,7 +806,7 @@ def _reconcile_gpu_and_arena(
         },
         {
             "id": "snapshot_backing",
-            "label": "Snapshot & KVLink Bricks",
+            "label": "Snapshot & KVDeck Bricks",
             "mib": vis_snap_mib,
             "gib": round(vis_snap_mib / 1024.0, 2) if vis_snap_mib is not None else None,
             "pct": _pct(vis_snap_mib),
@@ -880,7 +880,7 @@ def _reconcile_gpu_and_arena(
 
 
 class HeliosAdapter:
-    """Live Flare/Helios GPU 0 KVLink Adapter (`http://127.0.0.1:8010`)."""
+    """Live Flare/Helios GPU 0 KVDeck Adapter (`http://127.0.0.1:8010`)."""
 
     name: str = "helios"
     supports_kv_bricks: bool = True

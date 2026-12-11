@@ -12,7 +12,7 @@ const TABLE_META = {
   BINDER: { label: 'AST Binder', color: 0xc084fc, css: '#c084fc', soft: 'rgba(192,132,252,0.22)' },
 };
 
-const B0_WARM_ANCHOR_TEXT = `### MOUNTED REPOSITORY INDEX (django/django · KVLink Warm-Manifold Anchor >= 512 tokens)
+const B0_WARM_ANCHOR_TEXT = `### MOUNTED REPOSITORY INDEX (django/django · KVDeck Warm-Manifold Anchor >= 512 tokens)
 Every file listed below is mounted verbatim in modular GPU KV bricks that follow this anchor.
 This pinned T0 Brick 0 establishes the shared structural namespace and warm attention manifold
 (clearing Qwen4's L35-L39 cold-start attention-sink cliff so all downstream KVB2-FP8 bricks
@@ -394,7 +394,7 @@ const TUTORIAL_CLASSES = [
       {
         step: 'LAB 1 · STEP 3 / 4',
         title: 'Excise 🐿️ Squirrels & Splice 🐇 Rabbits Into Its Exact Middle Slot!',
-        text: 'Now watch real mid-bus KV surgery on GPU 0: KVLink calls POST /v1/kv/evict("squirrels") to drop all 9 squirrel pages, splices [🐇 Rabbits Garden] into that EXACT middle slot between Mice and Raccoons, shifts Raccoons downstream via SM120 RoPE, and asks REAL WARMIND about all 4 animals!',
+        text: 'Now watch real mid-bus KV surgery on GPU 0: KVDeck calls POST /v1/kv/evict("squirrels") to drop all 9 squirrel pages, splices [🐇 Rabbits Garden] into that EXACT middle slot between Mice and Raccoons, shifts Raccoons downstream via SM120 RoPE, and asks REAL WARMIND about all 4 animals!',
         concept: 'Watch WARMIND recall Mice (BEFORE) + Rabbits (SPLICED MIDDLE) + Raccoons (AFTER) accurately while reporting Squirrels = NOT IN CONTEXT! (When you leave Lab 1, all wildlife bricks automatically evict & unload cleanly.)',
         spotlight: '.chat-pane',
         cam: 'bus',
@@ -410,9 +410,9 @@ const TUTORIAL_CLASSES = [
       },
       {
         step: 'LAB 1 · STEP 4 / 4',
-        title: 'Run A/B Benchmark: Append-Only vs. KVLink Mid-Bus Swap',
+        title: 'Run A/B Benchmark: Append-Only vs. KVDeck Mid-Bus Swap',
         text: 'Finally, run POST /api/compare_live on live Blackwell GPU 0! Arm A sends Mice + Squirrels + Raccoons + "forget squirrels, talk about rabbits" as one classic append-only tape, while Arm B runs real /v1/kv/evict + mid-bus Rabbits splice. When you click Finish Lab or Close, every wildlife brick unloads cleanly from GPU 0 & your workspace!',
-        concept: 'Old Way keeps all 9 squirrel pages stuck forever (and leaks them!). New KVLink drops all 9 squirrel pages cleanly with 0 ghosts.',
+        concept: 'Old Way keeps all 9 squirrel pages stuck forever (and leaks them!). New KVDeck drops all 9 squirrel pages cleanly with 0 ghosts.',
         spotlight: '#btn-run-compare',
         cam: 'overview',
         tryLabel: '⚡ Run Real GPU 0 Old-vs-New Swap Proof Now',
@@ -449,8 +449,8 @@ const TUTORIAL_CLASSES = [
       },
       {
         step: 'LAB 2 · STEP 2 / 3',
-        title: 'New-Way KVLink Blocks vs. Old-Way Append-Only Blocks',
-        text: 'Inside the VRAM Map, compare the two live block pools: Green/Blue tiles are KVLink New-Way modular 64-tok pages (clickable to jump straight into Block Explorer!), while Rose/Amber tiles show Old-Way append-only pages including stuck squirrel pages that classic chat can never unpin without invalidating the whole cache.',
+        title: 'New-Way KVDeck Blocks vs. Old-Way Append-Only Blocks',
+        text: 'Inside the VRAM Map, compare the two live block pools: Green/Blue tiles are KVDeck New-Way modular 64-tok pages (clickable to jump straight into Block Explorer!), while Rose/Amber tiles show Old-Way append-only pages including stuck squirrel pages that classic chat can never unpin without invalidating the whole cache.',
         concept: 'Also watch STATE_ROWS Snapshots (out of 972): each mounted brick checkpoint uses a recurrent GDN snapshot slot freed when evicted.',
         spotlight: '#btn-refresh-vram',
         cam: 'bus',
@@ -483,7 +483,7 @@ const TUTORIAL_CLASSES = [
       {
         step: 'LAB 3 · STEP 1 / 2',
         title: 'Pick Any Real Workspace File & Choose a Middle Slot',
-        text: 'In classic LLMs, inserting a multi-thousand-token file in the middle invalidates every downstream KV token. KVLink extracts just the new file and shifts downstream keys in VRAM via SM120 RoPE in ~0.3–1.2 ms.',
+        text: 'In classic LLMs, inserting a multi-thousand-token file in the middle invalidates every downstream KV token. KVDeck extracts just the new file and shifts downstream keys in VRAM via SM120 RoPE in ~0.3–1.2 ms.',
         concept: 'Open the File Injector to browse real files in the active workspace or paste your own verification canary.',
         spotlight: '#btn-inject',
         cam: 'bus',
@@ -533,7 +533,7 @@ const TUTORIAL_CLASSES = [
         step: 'LAB 4 · STEP 1 / 2',
         title: 'Edit query.py Verbatim & Live-Sync Onto GPU 0',
         text: 'Click below to open the Full Brick Editor for query.py. Change QUERY_ENGINE_CODENAME (for example to "BLACKFORGE_ORM_V99") and click "⚡ Save & Live-Sync Into GPU KV" — only query.py re-extracts while all earlier bricks stay untouched!',
-        concept: 'Unlike classic chat logs where old file versions linger in history and cause ghost-edit bugs, KVLink replaces the brick cleanly in VRAM.',
+        concept: 'Unlike classic chat logs where old file versions linger in history and cause ghost-edit bugs, KVDeck replaces the brick cleanly in VRAM.',
         spotlight: '#btn-xray',
         cam: 'bus',
         tryLabel: '✎ Open Live Editor for query.py',
@@ -1344,7 +1344,7 @@ class KVWorkspaceStore {
       const slotNote = act !== undefined && free !== undefined ? ` · GPU 0 load: ${act}/${act + free} slots` : '';
       if (stEl) {
         stEl.className = 'compare-status running';
-        stEl.innerHTML = `⏳ Running live A/B comparison on GPU 0 (${elapsed}s${slotNote}): Arm A (Old Append-Only: Mice+Squirrels+Raccoons+Rabbits) → Arm B (KVLink Evict Squirrels + Splice Rabbits In-Place)…`;
+        stEl.innerHTML = `⏳ Running live A/B comparison on GPU 0 (${elapsed}s${slotNote}): Arm A (Old Append-Only: Mice+Squirrels+Raccoons+Rabbits) → Arm B (KVDeck Evict Squirrels + Splice Rabbits In-Place)…`;
       }
     }, 300);
 
@@ -1394,7 +1394,7 @@ class KVWorkspaceStore {
         'compare.real_gpu',
         `Old=${data.old_way.prompt_tokens}t (${data.old_way.kv_pages}pg, ${data.old_way.squirrel_pages_stuck} squirrel pg stuck) vs New=${data.new_way.tokens_after_evict}t (${data.new_way.pages_dropped} pg dropped, zero_ghosts=${data.new_way.zero_squirrel_ghosts})`
       );
-      toast(`✓ Real GPU 0 Proof Done! Old kept ${data.old_way.squirrel_pages_stuck} squirrel pages stuck; KVLink dropped ${data.new_way.pages_dropped} pages!`);
+      toast(`✓ Real GPU 0 Proof Done! Old kept ${data.old_way.squirrel_pages_stuck} squirrel pages stuck; KVDeck dropped ${data.new_way.pages_dropped} pages!`);
       return data;
     } catch (e) {
       toast(`Real GPU 0 comparison failed: ${e.message}`);
@@ -2501,7 +2501,7 @@ function renderTranscript() {
             <span class="turn-tag ${t.pagedOut ? 'paged' : ''}">TURN ${t.num}${t.pagedOut ? ' · PAGED' : ' · LIVE TAIL'}</span>
             <button class="turn-page-btn" data-page-turn="${t.id}" title="Toggle whether this turn stays in the active conversation tail or pages out">${t.pagedOut ? '↺ Recall' : '☁ Page Out'}</button>
           </div>
-          <button class="receipt-pill" data-turn="${t.id}" title="Snap KVLink Lens to this turn's exact KVReceipt">${pill}</button>
+          <button class="receipt-pill" data-turn="${t.id}" title="Snap KVDeck Lens to this turn's exact KVReceipt">${pill}</button>
         </div>
         <div class="turn-user">${escapeHtml(t.user)}</div>
         ${thinkHtml}
@@ -3216,7 +3216,7 @@ function renderVramModal() {
         const cls = bm.id === 'squirrels' ? 'SQUIRREL' : bm.table;
         let out = '';
         for (let p = bm.page_start; p < bm.page_end; p++) {
-          out += `<div class="kv-page-tile ${cls}" data-jump-brick="${bm.id}" title="KVLink New-Way Page P${p} (64t · 0.664 MiB) — ${escapeHtml(bm.name)}">P${p}</div>`;
+          out += `<div class="kv-page-tile ${cls}" data-jump-brick="${bm.id}" title="KVDeck New-Way Page P${p} (64t · 0.664 MiB) — ${escapeHtml(bm.name)}">P${p}</div>`;
         }
         return out;
       }).join('')
@@ -3279,7 +3279,7 @@ function renderVramModal() {
         <div class="vram-seg runtime" style="width:${rtPct.toFixed(2)}%" title="CUDA Runtime, Graphs & Scratchpads: ${(v.runtime_graphs_mib/1024).toFixed(2)} GiB">
           RT ${(v.runtime_graphs_mib / 1024).toFixed(1)}G
         </div>
-        ${newPages > 0 ? `<div class="vram-seg kv-new" style="width:${kvArenaNewPct.toFixed(2)}%" title="KVLink New-Way Active Bus: ${newPages} pages (${alloc.new_way_tokens} tok · ${(newPages * 0.664).toFixed(1)} MiB)">New</div>` : ''}
+        ${newPages > 0 ? `<div class="vram-seg kv-new" style="width:${kvArenaNewPct.toFixed(2)}%" title="KVDeck New-Way Active Bus: ${newPages} pages (${alloc.new_way_tokens} tok · ${(newPages * 0.664).toFixed(1)} MiB)">New</div>` : ''}
         ${oldPages > 0 ? `<div class="vram-seg kv-old" style="width:${kvArenaOldPct.toFixed(2)}%" title="Old-Way Append-Only Chat: ${oldPages} pages (${alloc.old_way_tokens} tok, ${oldSqPages} stuck squirrel pages)">Old</div>` : ''}
         ${kvArenaCachedPct > 0.5 ? `<div class="vram-seg kv-cached" style="width:${kvArenaCachedPct.toFixed(2)}%" title="Other Helios Cached Prefix Pages: ${cachedOtherPages.toLocaleString()} pages (${((cachedOtherPages * 696320)/(1024**3)).toFixed(2)} GiB)">Cached KV ${((cachedOtherPages * 696320) / (1024 ** 3)).toFixed(1)}G</div>` : ''}
         ${kvArenaInflightPct > 0.5 ? `<div class="vram-seg kv-inflight" style="width:${kvArenaInflightPct.toFixed(2)}%" title="Active In-Flight Request Pages: ${inflightPages.toLocaleString()} pages">Active</div>` : ''}
@@ -3290,7 +3290,7 @@ function renderVramModal() {
       <div class="vram-legend">
         <span><i class="vram-dot" style="background:#c97a16"></i>Resident Weights (${(v.weights_resident_mib / 1024).toFixed(2)} GiB)</span>
         <span><i class="vram-dot" style="background:#3e4c66"></i>CUDA Runtime (${(v.runtime_graphs_mib / 1024).toFixed(2)} GiB)</span>
-        <span><i class="vram-dot" style="background:#10b981"></i>KVLink New-Way (${newPages} pg · ${(newPages * 0.664).toFixed(1)} MiB)</span>
+        <span><i class="vram-dot" style="background:#10b981"></i>KVDeck New-Way (${newPages} pg · ${(newPages * 0.664).toFixed(1)} MiB)</span>
         <span><i class="vram-dot" style="background:#e11d48"></i>Old-Way Append-Only (${oldPages} pg · ${oldSqPages} stuck)</span>
         <span><i class="vram-dot" style="background:#3b82f6"></i>Other Cached KV (${cachedOtherPages.toLocaleString()} pg)</span>
         <span><i class="vram-dot" style="background:#1e2636;border:1px solid #445"></i>Free KV Arena (${freePages.toLocaleString()} pg)</span>
@@ -3307,7 +3307,7 @@ function renderVramModal() {
     <div class="vram-compare-blocks">
       <div class="vram-lane-box new-way">
         <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11px">
-          <b style="color:var(--emerald)">⚡ NEW WAY: KVLink Modular GPU KV Blocks</b>
+          <b style="color:var(--emerald)">⚡ NEW WAY: KVDeck Modular GPU KV Blocks</b>
           <span>${newPages} × 64t pages (${(alloc.new_way_tokens || 0).toLocaleString()} tok · ${(newPages * 0.664).toFixed(2)} MiB)</span>
         </div>
         <div style="font-size:11px;color:var(--muted)">
@@ -3549,7 +3549,7 @@ function renderContrastModal() {
   if (!res) {
     if (stEl && !store.compareRunning) {
       stEl.className = 'compare-status';
-      stEl.innerHTML = 'Ready — click <b>⚡ Run Real GPU 0 Proof</b> to execute BOTH Arm A (Old Append-Only Chat) and Arm B (KVLink Extract → /v1/kv/evict → /v1/kv/mount) live on Blackwell GPU 0.';
+      stEl.innerHTML = 'Ready — click <b>⚡ Run Real GPU 0 Proof</b> to execute BOTH Arm A (Old Append-Only Chat) and Arm B (KVDeck Extract → /v1/kv/evict → /v1/kv/mount) live on Blackwell GPU 0.';
     }
     grid.innerHTML = `
       <div class="contrast-col bad">
@@ -3560,7 +3560,7 @@ function renderContrastModal() {
         </div>
       </div>
       <div class="contrast-col good">
-        <strong style="color:var(--emerald)">ARM B · NEW WAY (KVLink Evict Squirrels + Splice 🐇 Rabbits In-Place!)</strong>
+        <strong style="color:var(--emerald)">ARM B · NEW WAY (KVDeck Evict Squirrels + Splice 🐇 Rabbits In-Place!)</strong>
         <div class="chat-sim-log">
           <div class="chat-sim-line">1. Mounts 🐭 Mice → 🐿️ Squirrels → 🦝 Raccoons on GPU 0 → executes real <code>POST /v1/kv/evict("squirrels")</code> → splices 🐇 Rabbits right into Squirrels' middle slot via SM120 RoPE → asks the exact same 4-animal question!</div>
           <div class="chat-sim-line ok"><b>What we will measure live:</b> real squirrel pages dropped, Mice (BEFORE) + Rabbits (SPLICED MIDDLE) + Raccoons (AFTER) recall, real <code>compose_ms</code>, and 0 squirrel ghosts!</div>
@@ -3575,7 +3575,7 @@ function renderContrastModal() {
   if (stEl && !store.compareRunning) {
     stEl.className = 'compare-status ok';
     const swapTxt = res.replaced_with ? ` & spliced <b>${escapeHtml(res.replaced_with)}</b> into its middle slot` : '';
-    stEl.innerHTML = `✓ <b>A/B Benchmark Completed</b> on <code>${escapeHtml(res.model_id)}</code> — Old Way kept <b>${o.squirrel_pages_stuck} squirrel 64-tok pages stuck</b> (${o.prompt_tokens}t total); KVLink evicted <b>${n.evicted_gpu_bricks} GPU brick</b> (−${n.pages_dropped} squirrel pg)${swapTxt} in <b>${n.compose_ms} ms</b>!`;
+    stEl.innerHTML = `✓ <b>A/B Benchmark Completed</b> on <code>${escapeHtml(res.model_id)}</code> — Old Way kept <b>${o.squirrel_pages_stuck} squirrel 64-tok pages stuck</b> (${o.prompt_tokens}t total); KVDeck evicted <b>${n.evicted_gpu_bricks} GPU brick</b> (−${n.pages_dropped} squirrel pg)${swapTxt} in <b>${n.compose_ms} ms</b>!`;
   }
 
   const oldCleanPg = Math.max(0, o.kv_pages - o.squirrel_pages_stuck);
@@ -3608,7 +3608,7 @@ function renderContrastModal() {
 
     <div class="contrast-col good">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong style="color:var(--emerald)">ARM B · NEW WAY (Real KVLink /v1/kv/evict + Mount)</strong>
+        <strong style="color:var(--emerald)">ARM B · NEW WAY (Real KVDeck /v1/kv/evict + Mount)</strong>
         <span style="font-family:var(--mono);font-size:11px;color:var(--emerald)">${n.zero_squirrel_ghosts ? '✓ 0 SQUIRREL GHOSTS!' : 'EVICTED FROM GPU'}</span>
       </div>
       <div class="kv-page-grid" style="max-height:92px">${newTiles}</div>

@@ -1,12 +1,12 @@
-# Contributing to KVLink
+# Contributing to KVDeck
 
-Welcome! KVLink is dual-licensed under **Apache-2.0 OR MIT** (code) and **CC-BY-4.0** (documentation & figures). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in KVLink is dual-licensed under `Apache-2.0 OR MIT`, without any additional terms or conditions.
+Welcome! KVDeck is dual-licensed under **Apache-2.0 OR MIT** (code) and **CC-BY-4.0** (documentation & figures). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in KVDeck is dual-licensed under `Apache-2.0 OR MIT`, without any additional terms or conditions.
 
 ## Quickstart (Zero-GPU Verification in 5 Seconds)
 
 ```bash
-git clone https://github.com/matlowai/KVLink.git
-cd KVLink
+git clone https://github.com/matlowai/KVDeck.git
+cd KVDeck
 python3 -m unittest discover -s tests -p "test_*.py"
 python3 tests/test_kvlink_unit.py
 ```
@@ -36,7 +36,7 @@ export KVLINK_GPU_ID=0
 2. **Cross-Architecture Validation:**
    - Validating the 10 Engine Laws, two-sided `BpeValidPagePadder` (zero seam BPE corruption), and Back Join-Table Binder across additional architectures (DeepSeek-V3/MLA, Qwen3 dense, Llama-4, Jamba/Mamba hybrids).
 3. **Tier-3 Host-RAM / Optane / TBW-Guarded NVMe Block Paging:**
-   - Pairing KVLink's warm `.kvb` bricks with QSA pooled-indexer demand paging (`64 B/tok` in VRAM) for `1M+`-token workspaces on single consumer GPUs — with strict SSD write-endurance budgets!
+   - Pairing KVDeck's warm `.kvb` bricks with QSA pooled-indexer demand paging (`64 B/tok` in VRAM) for `1M+`-token workspaces on single consumer GPUs — with strict SSD write-endurance budgets!
 4. **Learned `CuratorPolicy` & `ReasoningLoopPolicy` Micro-Models:**
    - Plugging tiny (`1M–2B`) learned policies into the existing `CuratorPolicy` and `ReasoningLoopPolicy` seams to automate mid-stream KV fetch/evict and long-tail doubt-spiral early stopping.
 
@@ -44,6 +44,6 @@ export KVLINK_GPU_ID=0
 
 Every benchmark PR targeting thinking/reasoning models MUST:
 - Set **`max_tokens` / `--max-new` >= `65536` (`64k`)** (no `2k`/`4k`/`8k`/`16k`/`32k` caps!).
-- Report **Cold DB Build (`1×`)** separately from **Warm KVLink Compose (`ms`)** and **Warm Total PF w/ TTFT (`ms`)**.
+- Report **Cold DB Build (`1×`)** separately from **Warm KVDeck Compose (`ms`)** and **Warm Total PF w/ TTFT (`ms`)**.
 - Report **`MeanGen`**, **`MedianGen`**, **`MaxGen`**, **`Cutoffs`**, and real execution Pass@1 (`pytest`) alongside throughput.
 - Pass `python3 tests/test_kvlink_unit.py` (and the 5/6-gate math regression barrier before multi-minute sweeps).

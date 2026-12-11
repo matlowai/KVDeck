@@ -1,7 +1,7 @@
-# RFC: KVLink Split-Plane Workspace Engine (Forward Architecture Trajectory)
+# RFC: KVDeck Split-Plane Workspace Engine (Forward Architecture Trajectory)
 
 **Status:** Active Design Trajectory (`2026-12-05`)  
-**Applies To:** `KVLink` runtime, `backends/llama_cpp` (`kvlink-llama`), future `kvlink-basalt` / `kvlink-vllm` / DeepSeek V4.1 (`MLA + DSA`) backends, and Orithra agent integration.
+**Applies To:** `KVDeck` runtime, `backends/llama_cpp` (`kvlink-llama`), future `kvlink-basalt` / `kvlink-vllm` / DeepSeek V4.1 (`MLA + DSA`) backends, and Orithra agent integration.
 
 ---
 
@@ -18,9 +18,9 @@ Even modern prefix caches (SGLang RadixAttention, vLLM APC) only deduplicate ide
 
 ---
 
-## 2. The KVLink Paradigm: Split Address Space (State Plane vs. Trajectory Plane)
+## 2. The KVDeck Paradigm: Split Address Space (State Plane vs. Trajectory Plane)
 
-With **KVLink Resident Patch** (`24/24` at `117k`, `0` stale leaks, `383 ms` mid-repo edit) and **KVLink Modular Link** (Warm-Canonical `.kvb` KVBricks + Shared AST Repo-Map Brick 0, `5/5` on LongBench v2 Code up to `56k` at `224k–333k eff tok/s`), we can stop treating code state as chat history and instead organize the GPU KV cache like **OS virtual memory**:
+With **KVDeck Resident Patch** (`24/24` at `117k`, `0` stale leaks, `383 ms` mid-repo edit) and **KVDeck Modular Link** (Warm-Canonical `.kvb` KVBricks + Shared AST Repo-Map Brick 0, `5/5` on LongBench v2 Code up to `56k` at `224k–333k eff tok/s`), we can stop treating code state as chat history and instead organize the GPU KV cache like **OS virtual memory**:
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -48,7 +48,7 @@ With **KVLink Resident Patch** (`24/24` at `117k`, `0` stale leaks, `383 ms` mid
 
 ## 2.5 The Relational Attention Database & Cross-Table KV Binding
 
-Generalizing beyond source code alone, a non-turn-based KVLink engine stops looking like a chat log and becomes a **Relational Attention Database** — a set of typed KV tables with distinct mutation cadences whose foreign-key joins are compiled directly into GPU attention space:
+Generalizing beyond source code alone, a non-turn-based KVDeck engine stops looking like a chat log and becomes a **Relational Attention Database** — a set of typed KV tables with distinct mutation cadences whose foreign-key joins are compiled directly into GPU attention space:
 
 | KV Table | Contents | Mutation Cadence | Backing Mode |
 | :--- | :--- | :--- | :--- |
@@ -59,7 +59,7 @@ Generalizing beyond source code alone, a non-turn-based KVLink engine stops look
 | **`T4` Trajectory Tables** | Split cleanly into **Recently Done** (verified receipts), **Recent General Trajectory** (macro arc / ruled-out dead ends), and **Future Plans** (ordered next steps) | Compact delta per milestone (`~50–100t`) | Causally resynced tail (`1k–3k` tok) |
 
 ### The Front-Registry + Back-Join-Table Linkage Trick
-Because `T1` (Reference), `T2` (Current Code), `T3` (Working Memory), and `T4` (Trajectory) are compiled into independent bricks, their internal KV rows never directly attended to each other during prefill. To maintain sharp cross-table attention as live linkages mutate, KVLink generalizes the **AST Repo-Map + Binder** discovery into a two-sided sandwich:
+Because `T1` (Reference), `T2` (Current Code), `T3` (Working Memory), and `T4` (Trajectory) are compiled into independent bricks, their internal KV rows never directly attended to each other during prefill. To maintain sharp cross-table attention as live linkages mutate, KVDeck generalizes the **AST Repo-Map + Binder** discovery into a two-sided sandwich:
 
 1. **Front Anchor (`T0` Brick 0, `>= 512t`):** Assigns stable primary keys (`[SPEC:R4]`, `[CODE:slot_broker.py]`, `[PLAN:P2]`) *before* bricks are compiled so every table's headers land on the same warm manifold.
 2. **Back Join-Table (`Live Linkage Binder`, `~200–400` tokens, decoded fresh at the tail in `~30 ms`):**
@@ -78,7 +78,7 @@ Because `T1` (Reference), `T2` (Current Code), `T3` (Working Memory), and `T4` (
 ### 2.6 Data Model Selection: Relational Planes × Typed Graph × Incremental ECS Kernel
 Comparing data models against GPU KV memory & sparse-attention mechanics:
 
-| Data Model | Strength | Weakness Alone | Role in KVLink |
+| Data Model | Strength | Weakness Alone | Role in KVDeck |
 | :--- | :--- | :--- | :--- |
 | **Pure Relational (Tables)** | Hard memory lifecycles & hygiene (immutable vs. in-place patched vs. ephemeral overwrite) | Clunky multi-hop dependency walks | **Storage & eviction planes (`T0..T4`)** |
 | **Pure Knowledge Graph** | Natural code/reasoning topology; 1–2 hop working-set paging & binder projection | Mushy lifecycles; stale nodes accumulate | **Typed edges & hyperedges (Orithra folds)** |
@@ -111,7 +111,7 @@ Interim LongBench v2 Code benchmarks (`26.5k–56.0k` tokens, see [CODEBENCH_PRE
 ### 3.3 Cheap Causal Resync of Segment 2 (Conversation History)
 When Segment 1 changes underneath Segment 2, Segment 2's KV was previously computed attending to the older code state.
 - In an append-only engine, fixing that requires re-prefilling `150k` tokens (`~15 s`).
-- In KVLink's Split-Plane engine, because `read_file` mounts bricks into Segment 1 instead of pasting raw code into chat, Segment 2 stays tiny (`2k–4k` tokens of pure decisions/diffs/test outputs).
+- In KVDeck's Split-Plane engine, because `read_file` mounts bricks into Segment 1 instead of pasting raw code into chat, Segment 2 stays tiny (`2k–4k` tokens of pure decisions/diffs/test outputs).
 - **Result:** After patching a file in Segment 1 (`~380 ms`), the engine can **re-decode just Segment 2 (`~200 ms`)** on top of the updated Segment 1 — delivering a **100% causally consistent `150k`-token workspace + conversation in ~0.6 seconds** with zero stale code anywhere in VRAM.
 
 ### 3.4 Replacing Stateless `messages[]` With a Stateful Workspace Daemon API
@@ -144,14 +144,14 @@ Can a non-turn-based Split-Plane engine work zero-shot on base models, or will i
      - **`kvlink-navigator` LoRA (`36.9 MiB`):** Handles `PagerSystem` decisions (`mount`/`unmount`), emits crisp `T4` ledger deltas, and navigates `[STALE]`/`[LINK]` graph edges.
      - **Base Model (`0` LoRA):** Runs pure code synthesis / deep `<think>` reasoning steps (mathematically guaranteed `0%` degradation on base coding capability!).
      - **`skeptic / verifier` LoRA (`dpo_v4_nomoe`):** Audits generated patches against `T1` Reference Specs & `T3` Test Outputs.
-3. **Why KVLink Can *Beat* Native Append-Only Quality:** On sparse-attention models (`Qwen4` `2,048`-tok QSA window, `DeepSeek V4.1` DSA), append-only transcripts waste a large fraction of the top-`k` attention budget on obsolete file versions and old tool dumps. Scrubbing dead state + injecting an explicit Back Join-Table Binder concentrates the Lightning Indexer's `2,048` slots strictly onto live code and active causal links — making KVLink a potential **quality upgrade**, not just a `40–55×` speedup.
+3. **Why KVDeck Can *Beat* Native Append-Only Quality:** On sparse-attention models (`Qwen4` `2,048`-tok QSA window, `DeepSeek V4.1` DSA), append-only transcripts waste a large fraction of the top-`k` attention budget on obsolete file versions and old tool dumps. Scrubbing dead state + injecting an explicit Back Join-Table Binder concentrates the Lightning Indexer's `2,048` slots strictly onto live code and active causal links — making KVDeck a potential **quality upgrade**, not just a `40–55×` speedup.
 
 ### 3.7 Horizon Concept (Phase 7): KV-Native Subagent IPC & Self-Curating Block Manager
 Once Modular Warm-Canonical `.kvb` linking + the ECS/Graph Workspace Kernel are proven, two higher-order unlocks fall straight out of the architecture:
 
 1. **Zero-Loss Subagent Handoffs ("KV-Native Swarm IPC"):**
    - Today, parallel research subagents read `30k–50k` tokens each and compress their findings into lossy English prose summaries (dropping subtle signatures, line numbers, and edge cases), forcing the coordinator to re-read and re-prefill files anyway.
-   - Under KVLink, subagents explore a `2M`-token codebase, discard dead ends, and deliver a **`KVDelivery` bundle**: the exact minimal set of **pre-warmed `.kvb` bricks** (already aligned to the shared `>= 512t` Brick-0 manifold) + a tiny `50–150`-token **Linkage Delta** (graph edges + `[FINDING]` / `[CONFLICT]` / `[RULED_OUT]` nodes).
+   - Under KVDeck, subagents explore a `2M`-token codebase, discard dead ends, and deliver a **`KVDelivery` bundle**: the exact minimal set of **pre-warmed `.kvb` bricks** (already aligned to the shared `>= 512t` Brick-0 manifold) + a tiny `50–150`-token **Linkage Delta** (graph edges + `[FINDING]` / `[CONFLICT]` / `[RULED_OUT]` nodes).
    - The coordinator mounts all subagents' curated `.kvb` blocks directly into GPU VRAM in **`~40–80 ms`** — inheriting verbatim sensory memory with **zero re-prefill cost and zero lossy-summary amnesia**.
 2. **RL-Trained Self-Curating Block Manager (`36.9 MiB` `kvlink-curator` LoRA):**
    - A tiny, fast (`141 tok/s`, `< 1 ms` hot-swap) Surgical No-MoE LoRA trained strictly for **memory curation** (`keep` / `evict` bricks, `link` cross-table edges, `promote` crisp `T4` ledger deltas, `package_handoff` for subagent deliveries).
@@ -165,7 +165,7 @@ Motivation: On `64k`-budget thinking runs (`Qwen4-35B-A3B` on RepoQA `arm2_warm5
 Candidate detector options to evaluate later:
 - **Option A — Tier 0 Zero-Model Stream Detector (`< 0.1 ms` in C++ `generate_toks`):** Rolling token n-gram / paragraph SimHash similarity over the last ~`1k` `<think>` tokens to catch verbatim and near-verbatim loops at zero GPU cost.
 - **Option B — Tier 1 Semantic Indecision Classifier (Hidden-State Probe / Nudge Flywheel):** Lightweight linear probe over Qwen4's own sentence-end hidden states (or a tiny `Nudge Flywheel`-trained classifier) to catch paraphrased oscillation loops (*"maybe A... wait maybe B... wait A..."*).
-- **Option C — KVLink Pager Escalation Hook:** When a loop keeps referencing an unmounted symbol, instead of only nudging the model to guess, trigger `PagerSystem` to hot-mount the missing `.kvb` brick or retry `S3` with a `[RULED_OUT]` breadcrumb.
+- **Option C — KVDeck Pager Escalation Hook:** When a loop keeps referencing an unmounted symbol, instead of only nudging the model to guess, trigger `PagerSystem` to hot-mount the missing `.kvb` brick or retry `S3` with a `[RULED_OUT]` breadcrumb.
 
 ---
 
@@ -175,10 +175,10 @@ Candidate detector options to evaluate later:
    - `30` Gated DeltaNet + `10` QSA Lightning Indexer (`Q8_0` KV = `14.10 KB/tok` → `~1.7 GiB` @ `120k`, `~14 GiB` @ `1M`).
    - Requires `S[k]` boundary checkpoints for Resident Patch and `>= 512t` Brick 0 warm floor for Modular Link.
 2. **DeepSeek V4.1 / MLA + DSA Sparse-Attention Family (High-Priority Next Backend):**
-   - Uses **Multi-Head Latent Attention (MLA)** + **DeepSeek Sparse Attention (DSA)** Lightning Indexer with partial-RoPE/NoPE keys — the exact same sparse-indexer + NoPE geometry that makes KVLink shine, *and* **zero recurrent SSM state `S` to checkpoint**.
+   - Uses **Multi-Head Latent Attention (MLA)** + **DeepSeek Sparse Attention (DSA)** Lightning Indexer with partial-RoPE/NoPE keys — the exact same sparse-indexer + NoPE geometry that makes KVDeck shine, *and* **zero recurrent SSM state `S` to checkpoint**.
    - In-place patching and Warm-Canonical `.kvb` linking should be both smaller per token (compressed latent KV) and structurally even simpler than hybrid DeltaNet models.
 3. **Orithra Control-Plane Integration:**
-   - Orithra already separates *live workspace state* from *episodic fold trajectories* at the orchestration layer (`orithra/typed-fold/v0`). KVLink brings that identical Split-Plane architecture directly into GPU KV memory, letting Orithra agents keep live multi-repo state resident across turns while keeping conversation logs tiny and drift-free.
+   - Orithra already separates *live workspace state* from *episodic fold trajectories* at the orchestration layer (`orithra/typed-fold/v0`). KVDeck brings that identical Split-Plane architecture directly into GPU KV memory, letting Orithra agents keep live multi-repo state resident across turns while keeping conversation logs tiny and drift-free.
 
 ---
 
@@ -192,7 +192,7 @@ Candidate detector options to evaluate later:
 | **Phase 5B** | Split-Plane Agent Harness Prototype (`Segment 0..3` + `mount`/`unmount` tools + automatic Segment 2 resync) | Multi-turn (`20+` turn) edit-and-test coding loop with `0` stale-file hallucinations and `< 6k` Segment 2 growth. |
 | **Phase 6** | Second architecture validation (**DeepSeek V4.1** MLA+DSA or second hybrid/sparse backend) | Confirm Warm-Canonical + Resident Patch laws generalize beyond `Qwen4-35B-A3B`. |
 | **Phase 7 (Horizon)** | **KV-Native Subagent IPC (`KVDelivery` bundles) & RL-Trained `36.9 MiB` `kvlink-curator` LoRA** | Subagents deliver curated `.kvb` blocks + graph edges into coordinator VRAM in `< 80 ms`; Curator LoRA trained against frozen-base-model pass rate beats manual/heuristic paging with `0%` base coding degradation. |
-| **Phase 8 (Cross-Lab Research)** | **`KVLink × DeTangle × Plato's Key` Mechanistic Weight Surgery** (`M1` activation X-ray of Check-Before-Assuming / Loop-Escape / Edge-Following circuits → `M2` DeTangle orthogonal online steering → `M3` gradient-free `~10–36 MiB` Surgical No-MoE GGUF LoRA baking → `M4` Plato's Key cross-model transfer to DeepSeek V4.1) | `M1` localizes clean control layers (`L27–L39`); `M2` flips knee-jerk assumptions to real tool calls with `0` coding/JSON bleed; `M3` bakes into zero-KV-invalidation query-side GGUF LoRA. |
+| **Phase 8 (Cross-Lab Research)** | **`KVDeck × DeTangle × Plato's Key` Mechanistic Weight Surgery** (`M1` activation X-ray of Check-Before-Assuming / Loop-Escape / Edge-Following circuits → `M2` DeTangle orthogonal online steering → `M3` gradient-free `~10–36 MiB` Surgical No-MoE GGUF LoRA baking → `M4` Plato's Key cross-model transfer to DeepSeek V4.1) | `M1` localizes clean control layers (`L27–L39`); `M2` flips knee-jerk assumptions to real tool calls with `0` coding/JSON bleed; `M3` bakes into zero-KV-invalidation query-side GGUF LoRA. |
 
 ---
 

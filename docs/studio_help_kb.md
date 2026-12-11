@@ -1,4 +1,4 @@
-# KVLink Studio Companion Knowledge Base (`studio_help_kb.md`)
+# KVDeck Studio Companion Knowledge Base (`studio_help_kb.md`)
 
 > Canonical Primer: `canon:docs_md:v1` · Read-Only `.kvb3` Pin Target (`0 B` SSD wear, `<50 ms` mount contract) · Updated `2026-12-10`
 
@@ -6,7 +6,7 @@
 
 ## 1. Quick Start & Standing Orders
 
-KVLink Studio is a 3-pane local-first virtual-memory workbench for modular KV-Cache Bricks (`T0–T4`), live mid-bus edits, Layer-1 security guardrails, and dual WebMCP/MCP agent orchestration.
+KVDeck Studio (formerly KVLink Studio; internal package `kvlink`) is a 3-pane local-first virtual-memory workbench for modular KV-Cache Bricks (`T0–T4`), live mid-bus edits, Layer-1 security guardrails, and dual WebMCP/MCP agent orchestration.
 
 - **Hard `64k` (`65,536`) Thinking Output Floor:** Every thinking/reasoning inference request and live adapter hot-swap enforces `max_tokens >= 65536`. Requests below `65536` are automatically clamped upward so reasoning models never truncate mid-thought.
 - **Localhost Security Boundary:** Studio validates `Host`, rejects non-localhost `Origin`, enforces per-boot `X-Studio-Human-Token` on privileged writes, locks `SHELL_CSP` to `connect-src 'self'` (allowing local `media-src 'self' blob: data:` and `worker-src 'self' blob:`), and isolates external/iframe skins under `sandbox="allow-scripts"`.
@@ -16,7 +16,7 @@ KVLink Studio is a 3-pane local-first virtual-memory workbench for modular KV-Ca
 
 ## 2. Keyboard Shortcuts & Accessibility (WCAG 2.2 AA / AAA)
 
-KVLink Studio supports full keyboard navigation, screen readers (Orca, NVDA, JAWS, VoiceOver), and motor/vision accommodations:
+KVDeck Studio supports full keyboard navigation, screen readers (Orca, NVDA, JAWS, VoiceOver), and motor/vision accommodations:
 
 - **`Ctrl+K` / `Cmd+K`**: Open Command Palette (actions, themes, skins, lenses, snapshots, files). `Esc` closes and restores focus.
 - **`Alt+D`**: **Describe Current View** — announces a concise canonical summary of active theme, skin, backend status, mounted KV bricks, token budget, and editor state.
@@ -33,13 +33,13 @@ KVLink Studio supports full keyboard navigation, screen readers (Orca, NVDA, JAW
 
 ## 3. Enabling Native Browser WebMCP (`chrome://flags/#enable-webmcp-testing`)
 
-KVLink Studio mirrors its unified tool table directly onto the browser's native **`document.modelContext ?? navigator.modelContext`** API whenever available in a secure context (`https://` or `http://127.0.0.1` / `localhost`).
+KVDeck Studio mirrors its unified tool table directly onto the browser's native **`document.modelContext ?? navigator.modelContext`** API whenever available in a secure context (`https://` or `http://127.0.0.1` / `localhost`).
 
 ### Step-by-Step Chrome / Chromium Setup
 1. Open **`chrome://flags/#enable-webmcp-testing`** in Chrome or Chromium (`v136+` / Chromium Canary / Playwright Chromium 1234+).
 2. Set **WebMCP for testing** (`#enable-webmcp-testing`) to **Enabled**.
 3. Click **Relaunch** to restart the browser.
-4. Open KVLink Studio on loopback **`http://127.0.0.1:8765/`** (loopback qualifies as a `window.isSecureContext === true` origin).
+4. Open KVDeck Studio on loopback **`http://127.0.0.1:8765/`** (loopback qualifies as a `window.isSecureContext === true` origin).
 5. Open the Left Rail **MCP** tab — the **WebMCP Status Pill** will display **`● Native WebMCP Active`** with the exact mirrored tool count.
 
 ### Fallback & External MCP Clients
@@ -61,7 +61,7 @@ KVLink Studio mirrors its unified tool table directly onto the browser's native 
 
 ---
 
-## 5. The 7 Thought Arcs of KVLink Studio
+## 5. The 7 Thought Arcs of KVDeck Studio
 
 1. **Virtual-Memory Attention Bus (`T0–T4`):** Treat context as addressable, immutable-or-hot GPU KV pages (`T0` anchor, `T1` cached bricks, `T2` live-editable hot slot, `T3` ephemeral outputs, `T4` paged RAM/NVMe vault).
 2. **Mid-Bus Hot-Swap & Zero-Recompute RoPE Shift:** Editing a file in the middle of the bus re-extracts ONLY the dirty slot (`FRONT 0ms` untouched, `BACK 0ms` RoPE-shifted in place).
@@ -75,7 +75,7 @@ KVLink Studio mirrors its unified tool table directly onto the browser's native 
 
 ## 6. 7-Layer Scoped Instruction Stack
 
-When assisting inside KVLink Studio, agents compose context in strict precedence order:
+When assisting inside KVDeck Studio, agents compose context in strict precedence order:
 1. **L1 Global Standing Orders** (`>= 65,536` output floor, zero silent fallbacks, local privacy).
 2. **L2 Kernel Guardrails Floor** (`deny`/`ro`/`confirm_write` rules, uniform 404 noninterference).
 3. **L3 Active Workspace Lens** (ordered entities, horizon rank, graph neighborhoods).

@@ -1,4 +1,4 @@
-# `llama.cpp` ↔ `Flare / Helios` KVLink Feature-Parity Architecture & Verification Guide
+# `llama.cpp` ↔ `Flare / Helios` KVDeck Feature-Parity Architecture & Verification Guide
 
 > **Status:** Merged into `main` — verified across `15/15` live Blackwell GPU gates (`Qwen4-35B-A3B` FP16 & `q8_0` KV + `Qwen3.8-27B-Q8_0` dense Arch #2) with `0.947 ms` (`6.09×`) `sm_120a` CUDA K-shift.
 > **Portability Guarantee:** Every Blackwell (`sm_120a`) / CUDA optimization is strictly compile-time & runtime guarded with seamless fallback to standard `llama.cpp` CPU/Metal/Vulkan/ROCm/older-CUDA paths — zero regressions for non-Blackwell users.
@@ -107,7 +107,7 @@ All gates run with `max_new >= 65,536` (`0` cutoffs) across both hybrid Gated De
 
 ---
 
-### WS5 — Native KVLink Studio `LlamaCppAdapter` (Merge-Conflict-Free)
+### WS5 — Native KVDeck Studio `LlamaCppAdapter` (Merge-Conflict-Free)
 **Files:**
 - `kvlink/studio/llama_adapter.py` *(new standalone file — zero overlap with `@ux` Wave U2.5!)*
 - `kvlink/studio/server.py` *(minimal 4-line `--adapter llama_cpp` wiring)*

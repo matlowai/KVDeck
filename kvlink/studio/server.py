@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVLink Studio HTTP + SSE Server (`python3 -m kvlink.studio.server`).
+"""KVDeck Studio HTTP + SSE Server (`python3 -m kvlink.studio.server`).
 
 Hardened Localhost Security Boundary:
   - Validates `Host` header against localhost / 127.0.0.1 / [::1] on EVERY request
@@ -2229,7 +2229,7 @@ def create_server(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="KVLink Studio — Virtual-Memory AI Workspace Platform")
+    ap = argparse.ArgumentParser(description="KVDeck Studio — Virtual-Memory AI Workspace Platform")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--workspace", default=".")
@@ -2287,7 +2287,7 @@ def main() -> None:
     )
     h = srv.kernel.adapter.health()
     print(
-        f"KVLink Studio running at http://{args.host}:{args.port}/ "
+        f"KVDeck Studio running at http://{args.host}:{args.port}/ "
         f"(workspace={srv.kernel.workspace_root}, adapter={args.adapter}, "
         f"backend={args.backend}, live={h.get('live')}, model={h.get('model_id')}, "
         f"tutorial_audio={'on' if tutorial_audio_default else 'muted'})",

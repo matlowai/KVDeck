@@ -85,7 +85,7 @@ def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]
     """String-aware parser for `<tool_call>{...}</tool_call>` AND Qwen4 `<function=...>` tags.
 
     Never breaks when edited code itself contains the literal string `</tool_call>`
-    (e.g. when self-dogfooding KVLink!). Returns `(valid_calls, parse_errors)` so
+    (e.g. when self-dogfooding KVDeck!). Returns `(valid_calls, parse_errors)` so
     malformed calls bounce back to the agent as observations instead of silently ending the turn.
     """
     raw = str(text or "")
@@ -176,7 +176,7 @@ def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]
 
 def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str) -> str:
     lines = [
-        f"You are an autonomous coding agent running inside KVLink Studio (memory_mode={mode}).",
+        f"You are an autonomous coding agent running inside KVDeck Studio (memory_mode={mode}).",
         "Call tools using exact JSON inside <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>.",
         "You may emit multiple <tool_call> blocks in one turn when independent. Never fabricate file contents or test results.",
     ]

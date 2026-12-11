@@ -322,7 +322,7 @@ class TestCodingAgentAndABWorkbench(unittest.TestCase):
 
                 st_exp, exp_res = _req("GET", "/api/studio/ab/export")
                 self.assertEqual(st_exp, 200)
-                self.assertIn("KVLink Coding A/B Lab Journal", exp_res["markdown"])
+                self.assertIn("KVDeck Coding A/B Lab Journal", exp_res["markdown"])
                 self.assertIn("Add live SIGKV notification", exp_res["markdown"])
                 self.assertIn("KV Reuse Win", exp_res["markdown"])
             finally:
