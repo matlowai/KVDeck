@@ -176,8 +176,8 @@ def _start_mock_helios_server() -> tuple[ThreadingHTTPServer, _MockHeliosState, 
                             "wait_governor_applied": 2,
                             "wait_governor_spared_high_conf": 1,
                             "triggered": True,
-                            "nudge_close_think": body.get("loop_breaker_mode") == "nudge",
-                            "mode": body.get("loop_breaker_mode", "monitor"),
+                            "nudge_close_think": body.get("loop_breaker_mode") in ("nudge", "nudge_close_think"),
+                            "mode": body.get("loop_breaker_mode", "off"),
                             "profile": "python",
                             "reasoning_tokens": 256,
                         },
@@ -266,17 +266,22 @@ class TestWave1AdaptersTelemetry(unittest.TestCase):
         ad = HeliosAdapter("http://127.0.0.1:8010")
         self.assertEqual(ad.loop_breaker_mode, DEFAULT_LOOP_BREAKER_MODE)
         p0 = ad.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}])
-        self.assertEqual(p0["loop_breaker_mode"], DEFAULT_LOOP_BREAKER_MODE)
+        # Studio `monitor` maps to Helios wire `off` + `include_loop_telemetry=True`
+        self.assertEqual(p0["loop_breaker_mode"], "off")
+        self.assertTrue(p0["include_loop_telemetry"])
 
-        for mode in ("off", "monitor", "nudge"):
+        expected_wire = {"off": ("off", False), "monitor": ("off", True), "nudge": ("nudge_close_think", True)}
+        for mode, (wire_mode, want_telem) in expected_wire.items():
             ad.set_loop_breaker_mode(mode)
             payload = ad.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}])
-            self.assertEqual(payload["loop_breaker_mode"], mode)
+            self.assertEqual(payload["loop_breaker_mode"], wire_mode)
+            self.assertEqual(payload["include_loop_telemetry"], want_telem)
             self.assertEqual(ad.capabilities()["loop_breaker_mode"], mode)
 
         # Explicit per-call override also works
         p_ov = ad.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}], loop_breaker_mode="off")
         self.assertEqual(p_ov["loop_breaker_mode"], "off")
+        self.assertFalse(p_ov["include_loop_telemetry"])
 
     def test_mount_bus_preserves_shared_vram_fields_and_fallback_defaults(self) -> None:
         # OpenAIFallbackAdapter graceful defaults
@@ -300,10 +305,10 @@ class TestWave1AdaptersTelemetry(unittest.TestCase):
             gm = ad.metrics()
             self.assertEqual(gm.get("flare_wait_governor_applied_total"), 3)
 
-            # Streaming completion propagates loop_breaker_mode & WFG fields to done_ev
+            # Streaming completion propagates wire loop_breaker_mode & WFG fields to done_ev
             ad.set_loop_breaker_mode("nudge")
             evs = list(ad.stream_completion("qwen4-mock-helios", [{"role": "user", "content": "test"}]))
-            self.assertEqual(mock_state.last_chat_payload["loop_breaker_mode"], "nudge")
+            self.assertEqual(mock_state.last_chat_payload["loop_breaker_mode"], "nudge_close_think")
             loop_evs = [e for e in evs if e.get("type") == "loop_telemetry"]
             self.assertEqual(len(loop_evs), 2)
             self.assertEqual(loop_evs[1]["wait_governor_applied"], 2)

@@ -3561,6 +3561,7 @@ function wireA11yDrawer(applyStudioTheme) {
   $("#a11y-drawer-overlay")?.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.preventDefault();
+      ev.stopPropagation();
       closeA11yDrawer();
     }
   });
@@ -3643,6 +3644,7 @@ function openPromptDialog({ title = "Input", label = "Value", placeholder = "", 
     const onKey = (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
+        ev.stopPropagation();
         cleanup(null);
       }
     };

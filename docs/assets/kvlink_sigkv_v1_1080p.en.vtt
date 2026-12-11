@@ -1,0 +1,124 @@
+WEBVTT
+Kind: captions
+Language: en
+
+NOTE KVLink SIGKV — Live Mid-Decode Shared-VRAM KV Hot-Swap v1
+
+s2_01_open
+00:00:00.400 --> 00:00:05.999
+Two coding agents are mid-thought on the
+same codebase. Both hit a planted auth bug.
+
+s2_02_shared_1
+00:00:06.549 --> 00:00:10.029
+In Helios, all three hundred
+eighty five pages of this
+
+s2_02_shared_2
+00:00:10.029 --> 00:00:13.702
+forty nine thousand token repo
+sit once in physical VRAM.
+
+s2_03_surgeon_1
+00:00:14.352 --> 00:00:19.599
+An ephemeral fixer spins up on that same
+memory in one hundred seventeen
+milliseconds,
+
+s2_03_surgeon_2
+00:00:19.599 --> 00:00:23.016
+patches auth to version two,
+and extracts sixteen pages.
+
+s2_04_pivot_a_1
+00:00:23.716 --> 00:00:27.756
+At token two hundred ninety four,
+while both agents are still thinking,
+
+s2_04_pivot_a_2
+00:00:27.756 --> 00:00:32.137
+Helios swaps slot four in thirty four
+milliseconds with zero allocated pages.
+
+s2_05_pivot_b_1
+00:00:32.687 --> 00:00:34.829
+Zero tokens injected into the prompt.
+
+s2_05_pivot_b_2
+00:00:34.829 --> 00:00:38.650
+Yet the billing agent pauses
+mid-sentence, says wait let me check,
+
+s2_05_pivot_b_3
+00:00:38.650 --> 00:00:41.371
+actually let me re-read,
+and pulls version two.
+
+s2_06_pivot_c_1
+00:00:42.021 --> 00:00:45.918
+Both agents pull the unguessable
+version two constants straight
+
+s2_06_pivot_c_2
+00:00:45.918 --> 00:00:49.321
+from VRAM and pass two for
+two in twenty eight seconds.
+
+s2_07_inkling_1
+00:00:50.171 --> 00:00:55.326
+Every swapped mode passes two for two
+on Inkling 2 with zero dynamic probing,
+
+s2_07_inkling_2
+00:00:55.326 --> 00:00:58.808
+zero cutoffs, and exact
+free pages before and after.
+
+s2_08_qwen_a_1
+00:00:59.658 --> 00:01:03.623
+On thirty layer hybrid GDN Qwen
+4, keeping stale thinking leaves
+
+s2_08_qwen_a_2
+00:01:03.623 --> 00:01:07.649
+old recurrent state that spirals
+past thirty six thousand tokens.
+
+s2_09_qwen_b_1
+00:01:08.399 --> 00:01:12.779
+Rewinding and excising twelve stale
+pages during the seventeen millisecond
+
+s2_09_qwen_b_2
+00:01:12.779 --> 00:01:17.099
+swap flips Qwen 4 to two for two strict
+pass in eight point four seconds.
+
+s2_10_rebuttal_a_1
+00:01:17.999 --> 00:01:23.127
+Fair question: why not just cancel and
+restart on a shared version two view?
+
+s2_10_rebuttal_a_2
+00:01:23.127 --> 00:01:26.163
+We ran that exact control
+on a two part task.
+
+s2_11_rebuttal_b_1
+00:01:26.813 --> 00:01:31.163
+After two thousand tokens of independent
+work, a thirty three millisecond silent
+
+s2_11_rebuttal_b_2
+00:01:31.163 --> 00:01:35.513
+swap preserves that work, saving seventeen
+percent of tokens and twenty seconds.
+
+s2_12_close_1
+00:01:36.463 --> 00:01:40.400
+Shared VRAM patched mid-thought.
+Stale reasoning excised cleanly.
+
+s2_12_close_2
+00:01:40.400 --> 00:01:42.338
+Replay the trace or run it live.

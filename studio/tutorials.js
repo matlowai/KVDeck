@@ -719,7 +719,9 @@ export function initTutorials(deps) {
       const continuity = lastDockTargetRect
         ? Math.hypot(c.left - lastDockTargetRect.left, c.top - lastDockTargetRect.top) * 0.03
         : 0;
-      const total = hardOverlap * 10000 + topbarPenalty + proxScore + continuity;
+      // Gentle tie-breaker: when left vs right are both 0-overlap, avoid covering the left KV Bus rail (<250px)
+      const leftRailSoft = c.left < 240 ? 24 : 0;
+      const total = hardOverlap * 10000 + topbarPenalty + proxScore + continuity + leftRailSoft;
       if (total < bestScore) {
         bestScore = total;
         best = c;
@@ -820,9 +822,10 @@ export function initTutorials(deps) {
       const cx = (rect.left + rect.right) / 2;
       const cy = (rect.top + rect.bottom) / 2;
 
+      const nearBottom = rect.bottom > vh - 140;
       const sideChoices = [
-        { dir: "up", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.bottom + offset, pref: 0 },
-        { dir: "down", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.top - offset - vertH, pref: 1 },
+        { dir: "down", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.top - offset - vertH, pref: nearBottom ? 0 : 1 },
+        { dir: "up", w: vertW, h: vertH, left: cx - vertW / 2, top: rect.bottom + offset, pref: nearBottom ? 2 : 0 },
         { dir: "left", w: horizW, h: horizH, left: rect.right + offset, top: cy - horizH / 2, pref: 2 },
         { dir: "right", w: horizW, h: horizH, left: rect.left - offset - horizW, top: cy - horizH / 2, pref: 3 },
       ];
@@ -975,13 +978,27 @@ export function initTutorials(deps) {
   // -------------------------------------------------------------------------
 
   async function runLiveInference(promptText) {
-    const st = sdk.getState() || {};
-    const backendLive = Boolean(st.backend_live || st.backend?.live || st.health?.live);
+    let st = sdk.getState() || {};
+    let backendLive = Boolean(
+      st.adapter?.live || st.backend_live || st.backend?.live || st.health?.live
+    );
+    if (!backendLive) {
+      try {
+        st = (await sdk.refreshState()) || st;
+        backendLive = Boolean(
+          st.adapter?.live || st.backend_live || st.backend?.live || st.health?.live
+        );
+      } catch {}
+    }
     if (!backendLive) {
       glowTargets(["studio.backend_status", "studio.chat.input"], {
-        note: "Connect a backend in Quick-Setup to run live inference",
+        note: "Connect a live backend in Hardware Quick-Setup to run live inference",
       });
-      return "Backend is currently offline — click the glowing Backend pill (Quick-Setup Wizard) to connect Helios/llama.cpp/Ollama, or continue stepping through!";
+      return "Backend is currently offline — click the glowing Backend pill (Quick-Setup Wizard) to connect Helios/llama.cpp/Ollama, or click Next → to keep stepping through!";
+    }
+    const modelName = st.adapter?.model_id || st.adapter?.adapter || "live GPU backend";
+    if (coachStatus) {
+      coachStatus.textContent = `⚡ Streaming live inference on ${modelName} (64k output floor)…`;
     }
     if (typeof sendChatPrompt === "function") {
       glowTargets(["studio.chat.input", "studio.perf_meter", "studio.loop_oscilloscope"], {
@@ -989,7 +1006,7 @@ export function initTutorials(deps) {
       });
       await sendChatPrompt(promptText);
       await sdk.refreshState();
-      return "Live inference complete! Check the glowing Chat response, Telemetry pill (TTFT / compose ms), and p_loop Oscilloscope.";
+      return `Live inference complete on ${modelName}! Check the chat response, Telemetry pill (TTFT / compose ms), and p_loop Oscilloscope.`;
     }
     const inp = document.getElementById("chat-input");
     if (inp) {
@@ -1199,6 +1216,15 @@ export function initTutorials(deps) {
     if (priorSession !== null) return priorSession;
     const st = sdk.getState() || {};
     const codingChk = document.getElementById("chk-coding-agent");
+    // Clean up any stale prior-state auto-snapshots left from interrupted tutorial sessions
+    const staleSnaps = (Array.isArray(st.snapshots) ? st.snapshots : []).filter(
+      (s) => s && s.name === "__tutorial_prior_state__" && s.id
+    );
+    for (const stale of staleSnaps) {
+      try {
+        await sdk.snapshots.remove(stale.id);
+      } catch {}
+    }
     let snapshotId = null;
     try {
       const saved = await sdk.snapshots.save(
@@ -1209,15 +1235,20 @@ export function initTutorials(deps) {
     } catch {
       snapshotId = null;
     }
+    const activeBricksList = Array.isArray(st.activeBricks)
+      ? st.activeBricks
+      : Array.isArray(st.active_bricks)
+        ? st.active_bricks
+        : [];
     priorSession = {
       snapshotId,
-      threadId: st.active_thread_id || null,
+      threadId: st.activeThreadId || st.active_thread_id || null,
       skinId: st.skinId || st.skin_id || "code_ide",
       tabId: activeRightTabId(),
       leftRail: activeLeftRailId(),
-      contextMode: st.context_mode || "kv_os",
+      contextMode: st.contextMode || st.context_mode || "kv_os",
       codingAgentChecked: Boolean(codingChk?.checked),
-      brickCount: Array.isArray(st.active_bricks) ? st.active_bricks.length : 0,
+      brickCount: activeBricksList.length,
       workspaceName: st.workspace_name || "current workspace",
       capturedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
@@ -1291,7 +1322,12 @@ export function initTutorials(deps) {
     await cleanupPriorSnapshotOnly();
     try {
       const st = sdk.getState() || {};
-      const nonT0Ids = (st.active_bricks || [])
+      const activeList = Array.isArray(st.activeBricks)
+        ? st.activeBricks
+        : Array.isArray(st.active_bricks)
+          ? st.active_bricks
+          : [];
+      const nonT0Ids = activeList
         .filter((b) => b && b.tier !== "T0" && b.id && b.id !== "t0_repo_anchor")
         .map((b) => b.id);
       if (nonT0Ids.length) {
@@ -1447,6 +1483,19 @@ export function initTutorials(deps) {
     coachDock.classList.remove("hidden");
 
     const targets = step.targets || (step.target ? [step.target] : []);
+    // If any target lives in the center chat pane and Arena / Coding A/B Cinema Mode is hiding it, exit Cinema Mode first!
+    const needsCenterPane = targets.some((t) =>
+      t === "studio.context_ribbon" ||
+      t === "studio.context_mode" ||
+      t === "studio.loop_oscilloscope" ||
+      t === "studio.loop_profile" ||
+      t.startsWith("studio.chat.") ||
+      t.startsWith("studio.voice.")
+    );
+    if (needsCenterPane && document.body.classList.contains("arena-cinema-mode")) {
+      document.body.classList.remove("arena-cinema-mode", "arena-fullscreen-mode");
+      Promise.resolve(ensureCodeIdeTab?.("editor")).then(() => scheduleDockSettle(80)).catch(() => {});
+    }
     if (targets.length) {
       glowTargets(targets, {
         note: step.title,
@@ -1622,14 +1671,38 @@ export function initTutorials(deps) {
     if (coachStatus) coachStatus.textContent = "Running step…";
     try {
       const msg = await step.perform();
-      if (coachStatus) coachStatus.textContent = `✓ ${msg || "Done!"}`;
+      const suffix = activeStepIdx < activeTutorial.steps.length - 1 ? " Click Next → to continue!" : " Click Finish ✓ for recovery options!";
+      if (coachStatus) coachStatus.textContent = `✓ ${msg || "Done!"}${suffix}`;
       scheduleDockSettle(60);
       announceLive(msg || "Step completed.", "polite");
+      // Only shift focus to Next if the step didn't intentionally open a blocking dialog (e.g., A11y Drawer)
+      const blockingOpen = ["#a11y-drawer-overlay", "#setup-wizard-overlay"].some((sel) => {
+        const el = document.querySelector(sel);
+        return el && !el.classList.contains("hidden");
+      });
+      if (!blockingOpen && btnCoachNext && !String(msg || "").includes("currently offline")) {
+        btnCoachNext.focus();
+      }
     } catch (e) {
       if (coachStatus) coachStatus.textContent = `Note: ${e?.message || e}`;
     } finally {
       btnCoachAction.disabled = false;
     }
+  });
+
+  // Seamless flow-back whenever Hardware Quick-Setup Wizard connects a live backend mid-tutorial
+  window.addEventListener("kvlink:backend-connected", (ev) => {
+    if (!activeTutorial || !coachDock || coachDock.classList.contains("hidden")) return;
+    const d = ev?.detail || {};
+    const step = activeTutorial.steps[activeStepIdx];
+    if (coachStatus) {
+      coachStatus.textContent = `✓ Connected live to ${d.adapter || "backend"} (${d.base_url || "live"}) — press "${step?.actionLabel || "Do This Step"}" to run live now!`;
+    }
+    if (step) {
+      const targets = step.targets || (step.target ? [step.target] : []);
+      if (targets.length) glowTargets(targets, { note: step.title });
+    }
+    scheduleDockSettle(60);
   });
 
   btnCoachBack?.addEventListener("click", () => {
@@ -1725,6 +1798,7 @@ export function initTutorials(deps) {
       ev.preventDefault();
       btnCoachBack?.click();
     } else if (ev.key === "Escape") {
+      if (ev.defaultPrevented) return;
       const anyBlockingOpen = [
         "#cmd-palette-overlay",
         "#a11y-drawer-overlay",
