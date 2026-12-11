@@ -437,6 +437,89 @@ class TestCrateRepackingAndHBusStability(unittest.TestCase):
         self.assertIn("def sampler(x: int, scale: float) -> float", route["notice"])
         self.assertNotIn("tests pass", route["notice"])
 
+    def test_sync_kv_fast_path_and_frozen_h_bus_checkpoint_flush(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve() / "workspace"
+            ws.mkdir()
+            for name in ("src/a.js", "src/b.js", "src/c.js"):
+                p = ws / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(f"export const {p.stem.upper()} = 1;\n" + ("// line\n" * 160), encoding="utf-8")
+
+            class _CountingAdapter(_MockBrickAdapter):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.extract_calls = 0
+
+                def extract_brick(self, brick_id: str, body_text: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+                    self.extract_calls += 1
+                    return super().extract_brick(brick_id, body_text, *args, **kwargs)
+
+            adapter = _CountingAdapter()
+            kernel = StudioKernel(workspace_root=ws, adapter=adapter, state_dir=Path(tmp) / "state")
+            kernel.mount_file("src/a.js", tier="T1")
+            kernel.mount_file("src/b.js", tier="T1")
+
+            # 1) sync_kv(skip_mount=True) fast-path: 2nd identical call makes 0 adapter extract calls!
+            r1 = kernel.sync_kv(skip_mount=True)
+            calls_after_first = adapter.extract_calls
+            self.assertGreater(calls_after_first, 0)
+            r2 = kernel.sync_kv(skip_mount=True)
+            self.assertTrue(r2.get("fast_path_hit"))
+            self.assertEqual(r2.get("compose_ms"), 0.0)
+            self.assertEqual(adapter.extract_calls, calls_after_first)
+
+            # 2) Frozen-H_bus mid-turn: edit_file + write_file + read_file keep H_bus & messages[1] 100% invariant!
+            tb = CodingToolbox(
+                kernel,
+                mode="kv_os",
+                auto_approve_writes=True,
+                auto_approve_commands=True,
+                defer_brick_refresh=True,
+            )
+            pol = KVOSPolicy(kernel, tb.tool_specs(include_kv_tools=True))
+            pol._freeze_h_bus_mid_turn = True
+            pol.start_request("Edit src/a.js and add src/d.js without busting H_bus")
+
+            req_r1 = pol.compose()
+            bids_r1 = list(req_r1.brick_ids)
+            rev_r1 = kernel.bus_revision
+            msg1_r1 = req_r1.messages[1]["content"]
+
+            cids1 = pol.record_assistant_turn("", [{"name": "edit_file", "arguments": {"path": "src/a.js"}}])
+            ed = tb.edit_file(path="src/a.js", old_text="export const A = 1;", new_text="export const A = 42;")
+            self.assertTrue(ed["ok"])
+            pol.record_tool_outcome({"name": "edit_file", "arguments": {"path": "src/a.js"}}, ed, tool_call_id=cids1[0])
+
+            cids2 = pol.record_assistant_turn("", [{"name": "write_file", "arguments": {"path": "src/d.js"}}])
+            wr = tb.write_file(path="src/d.js", content="export const D = 99;\n" + ("// d\n" * 160))
+            self.assertTrue(wr["ok"])
+            pol.record_tool_outcome({"name": "write_file", "arguments": {"path": "src/d.js"}}, wr, tool_call_id=cids2[0])
+
+            # Reading dirty src/a.js returns fresh live disk content (A = 42), NOT stale VRAM stub!
+            cids3 = pol.record_assistant_turn("", [{"name": "read_file", "arguments": {"path": "src/a.js"}}])
+            rd = tb.read_file(path="src/a.js")
+            pol.record_tool_outcome({"name": "read_file", "arguments": {"path": "src/a.js"}}, rd, tool_call_id=cids3[0])
+            self.assertIn("export const A = 42;", pol.session_tail[-1]["content"])
+
+            req_r2 = pol.compose()
+            self.assertEqual(req_r2.brick_ids, bids_r1, "Mid-turn edits/reads must keep H_bus frozen")
+            self.assertEqual(kernel.bus_revision, rev_r1, "bus_revision must not bump while H_bus is frozen")
+            self.assertEqual(req_r2.messages[1]["content"], msg1_r1, "messages[1] must remain byte-identical")
+            self.assertNotIn("### LIVE KV-OS MEMORY TABLE", req_r2.messages[-1]["content"], "No shifting 2.5k table bolted onto tail_msgs[-1]")
+
+            # 3) Checkpoint flush promotes all dirty/new files into fresh KV bricks!
+            fl = pol.flush_dirty_bricks(sync=True)
+            self.assertIn("src/a.js", fl["flushed_files"])
+            self.assertIn("src/d.js", fl["flushed_files"])
+            all_mounted_paths = set()
+            for b in kernel.active_bricks:
+                if b.get("kind") == "crate":
+                    all_mounted_paths.update(b.get("members") or [])
+                elif b.get("file"):
+                    all_mounted_paths.add(b["file"])
+            self.assertIn("src/d.js", all_mounted_paths)
+
 
 class Test376ClientDecayBlendAndTailTelemetry(unittest.TestCase):
     def test_select_compose_mode_guard(self) -> None:

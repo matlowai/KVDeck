@@ -197,6 +197,7 @@ class CodingToolbox:
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
         interactive_approvals: bool = False,
+        defer_brick_refresh: bool = False,
         on_command_chunk: Optional[Any] = None,
     ) -> None:
         self.kernel = kernel
@@ -205,6 +206,7 @@ class CodingToolbox:
         self.auto_approve_writes = bool(auto_approve_writes)
         self.auto_approve_commands = bool(auto_approve_commands)
         self.interactive_approvals = bool(interactive_approvals)
+        self.defer_brick_refresh = bool(defer_brick_refresh)
         self.on_command_chunk = on_command_chunk
         self.workspace_root: Path = Path(kernel.workspace_root).resolve()
 
@@ -442,10 +444,10 @@ class CodingToolbox:
                 else None
             )
 
-            # Refresh Studio graph & any already-mounted brick (without inflating slices or mounting unread files)
+            # Refresh Studio graph & any already-mounted brick (unless frozen mid-turn until checkpoint!)
             try:
                 ent = self.kernel.graph.ensure_file_entity(rel_posix, content=text)
-                if self.mode == "kv_os":
+                if self.mode == "kv_os" and not self.defer_brick_refresh:
                     self.kernel._refresh_mounted_file_brick(
                         rel_posix,
                         text,
@@ -736,8 +738,9 @@ class CodingToolbox:
             updated,
             actor=write_actor,
             approval_granted=self.auto_approve_writes,
-            auto_mount_hot=(self.mode == "kv_os"),
+            auto_mount_hot=(self.mode == "kv_os" and not self.defer_brick_refresh),
             expected_hash=expected_hash,
+            defer_brick_refresh=self.defer_brick_refresh,
         )
         new_digest = compute_file_digest(rel_posix, updated)
         delta = classify_file_change(prev_digest, new_digest)
@@ -809,8 +812,13 @@ class CodingToolbox:
             content,
             actor=write_actor,
             approval_granted=self.auto_approve_writes,
-            auto_mount_hot=(self.mode == "kv_os" and not is_ephemeral_scratch_path(rel_posix)),
+            auto_mount_hot=(
+                self.mode == "kv_os"
+                and not self.defer_brick_refresh
+                and not is_ephemeral_scratch_path(rel_posix)
+            ),
             expected_hash=expected_hash,
+            defer_brick_refresh=self.defer_brick_refresh,
         )
         new_digest = compute_file_digest(rel_posix, content)
         classification = "CREATED" if prev_digest is None else classify_file_change(prev_digest, new_digest)["classification"]
