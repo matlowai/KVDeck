@@ -1319,3 +1319,7 @@ envelopes. Accept feasibility only if net rescues plus the observed
 text envelope count reach 14 with complete accounting and zero
 negative-control rescues. Actual closure requires a measured tie or
 better. Blind functional checks remain independent.
+
+## Direct file editing research direction
+
+[Experiment plan](direct_edits/PLAN.md). Keep canonical file bytes as the reference. Test direct KV updates against full prefill and checkpoint replay. A correct follow-up edit and safe invalidation after an early change are the first gates. Training remains a separate proposed experiment.
