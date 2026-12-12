@@ -285,6 +285,8 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 
 ### 6. Launch KVDeck Studio (Pluggable Virtual-Memory Workspace)
 
+**Try the [visible Codex / Astra pilot walkthrough](docs/STUDIO_PILOT.md).** Use the left coding lane with your local model, follow the [Glasswater Vale prompts](https://github.com/matlowai/glasswater-vale/blob/main/RECREATE.md), and check a playable voxel scene. The guide covers private browser notes, prerequisites and isolation.
+
 KVDeck Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
 ```bash
