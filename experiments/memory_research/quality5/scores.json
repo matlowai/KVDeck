@@ -1,0 +1,192 @@
+{
+  "allocate": {
+    "C": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "one-fence",
+      "fresh": 256,
+      "gen": 2005,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 124,
+      "passed": 124
+    },
+    "D": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "one-fence",
+      "fresh": 279,
+      "gen": 1348,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 124,
+      "passed": 124
+    },
+    "S": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 256,
+      "gen": 6182,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 124,
+      "passed": 124
+    }
+  },
+  "edits": {
+    "C": {
+      "cutoff": false,
+      "errors": 0,
+      "fmt": "invalid",
+      "fresh": 326,
+      "gen": 66327,
+      "generated_extra": 0,
+      "logical_extra": 65861,
+      "n": 125,
+      "passed": 0,
+      "reason": "format"
+    },
+    "D": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 278,
+      "gen": 16154,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 125,
+      "passed": 125
+    },
+    "S": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 324,
+      "gen": 22519,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 125,
+      "passed": 125
+    }
+  },
+  "jobs": {
+    "C": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 298,
+      "gen": 14107,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 124,
+      "passed": 124
+    },
+    "D": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 278,
+      "gen": 12721,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 124,
+      "passed": 124
+    },
+    "S": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": 2,
+      "fmt": "raw",
+      "fresh": 298,
+      "gen": 11544,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 124,
+      "passed": 117
+    }
+  },
+  "journey": {
+    "C": {
+      "cutoff": false,
+      "errors": 0,
+      "fmt": "raw",
+      "fresh": 323,
+      "gen": 26771,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 125,
+      "passed": 0,
+      "reason": "private"
+    },
+    "D": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "one-fence",
+      "fresh": 278,
+      "gen": 53169,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 125,
+      "passed": 125
+    },
+    "S": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 325,
+      "gen": 66319,
+      "generated_extra": 0,
+      "logical_extra": 65860,
+      "n": 125,
+      "passed": 125
+    }
+  },
+  "waves": {
+    "C": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 328,
+      "gen": 12297,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 123,
+      "passed": 123
+    },
+    "D": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "one-fence",
+      "fresh": 278,
+      "gen": 4481,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 123,
+      "passed": 123
+    },
+    "S": {
+      "cutoff": false,
+      "errors": 0,
+      "first_miss": null,
+      "fmt": "raw",
+      "fresh": 328,
+      "gen": 2991,
+      "generated_extra": 0,
+      "logical_extra": 0,
+      "n": 123,
+      "passed": 123
+    }
+  }
+}
