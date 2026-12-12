@@ -66,3 +66,19 @@ The server reported more prefill work for KVDeck, including initial preparation 
 2. Use repeated paired trials with equal elapsed-time budgets, alternating order, an unseen edit and unchanged tests. As a minimum screen, require at least four verified successes out of five, no fewer than pi, no silent timeouts and median time within 10% on paired successes. Report unsuccessful attempts too. Five pairs cannot establish broad equivalence.
 3. Before tagging a candidate, repeat the earlier coding and long-context regressions with their pinned inputs. Check cold creation, warm composition, prefix-only reuse, restart recovery, stale source rejection, concurrent reader isolation, memory accounting and clean teardown. Resolve material regressions and skipped coverage before making claims about those paths.
 4. Verify installation and rollback from a clean package, inspect security and licensing and review the report before publication. Evaluate research features separately with targeted interventions, controls and held-out tasks.
+
+### Interpreting the prefill counters
+
+The edit receipt at revision `6e98c94` includes a studio checkpoint at the end of the capped turn. Helios counts new input positions when prefill work completes. An extraction also performs prefill, so the server's cumulative counter covers more than chat. The aggregate identity below reconciles every input position from this run.
+
+| Interval | Model admissions | New prefill | Reused positions | All input positions |
+|---|---:|---:|---:|---:|
+| KVDeck preparation | 8 extractions | 35,771 | 14,349 | 50,120 |
+| KVDeck turn through final publication | 64 chats and 8 extractions | 88,536 | 5,255,060 | 5,343,596 |
+| Native pi | 51 chats | 46,682 | 3,499,917 | 3,546,599 |
+
+Each KVDeck chat used the same ordered eight handles covering 35,776 tokens. Refilling those blocks from scratch on every call would alone require 2,289,664 tokens. The measured 124,307 over the entire lifecycle rules that out. The 64 prompt usage records sum to 5,287,204. The remaining 56,392 logical positions equal 40,000 published body tokens, eight 2,048-token primers and eight sentinel positions. Published body sizes are not measurements of uncached work. Chat and publication cannot be split exactly because the receipt omitted per-response cache reads and an intermediate counter sample.
+
+The frozen coding policy returns numbered file excerpts in addition to mounted blocks. A tokenizer reconstruction of 15 reads gives 33,585 tokens of numbered text before wrappers, including 12,855 from unchanged mounted files. Read-only tests also became publication candidates through the touched-file list. They accounted for 12,288 of the 40,000 published body tokens. These values describe different stages and must not be added to the prefill counter. The receipt field `uncached_prompt_tokens` in the measured KVDeck policy accumulated estimates of whole updated file sizes after edits. Replaying the 32 mutations exactly reproduced its 108,227 estimate. Use native counters for performance claims.
+
+For the next comparison, retain per-response cached prompt usage and sample immediately before and after final publication. Report chat-only, first-use and amortized totals. Compare clean-file excerpts against narrow windows and evaluate deferred read-only publication with an unchanged following-reader workload. Keep dirty-file refresh and stale-read checks in every arm.
