@@ -32,6 +32,157 @@ function fmtMs(n) {
   return `${Math.round(v)}ms`;
 }
 
+// Keep reviewer observations entirely outside the SDK, model context and journal.
+function mountPrivateNotes(host) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "cab-private-dialog";
+  dialog.setAttribute("aria-labelledby", "cab-private-title");
+  dialog.innerHTML = `
+    <h3 id="cab-private-title">Private note</h3>
+    <p class="cab-private-target"></p>
+    <label>Observation
+      <textarea rows="5" maxlength="4000" autocomplete="off" spellcheck="false"
+        placeholder="What went wrong? Which evidence would have helped?"></textarea>
+    </label>
+    <p>Notes only · This browser profile on this Studio origin. Excluded from model requests and journal exports.</p>
+    <details><summary>Previous versions</summary><ol></ol></details>
+    <p role="status"></p>
+    <div class="cab-private-actions">
+      <button type="button" class="btn" data-action="delete">Delete history</button>
+      <button type="button" class="btn" data-action="cancel">Cancel</button>
+      <button type="button" class="btn btn-accent" data-action="save">Save privately</button>
+    </div>`;
+  host.append(dialog);
+  const find = selector => dialog.querySelector(selector);
+  const text = find("textarea");
+  const status = find('[role="status"]');
+  const remove = find('[data-action="delete"]');
+  const save = find('[data-action="save"]');
+  let active, pending = false;
+  let dbPromise;
+  function database() {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        const open = indexedDB.open("kvdeck-private-observations", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("notes");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+        open.onblocked = () => reject(new Error("Storage blocked"));
+      }).catch(error => { dbPromise = null; throw error; });
+    }
+    return dbPromise;
+  }
+  async function access(key, change) {
+    const db = await database();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("notes", change ? "readwrite" : "readonly");
+      const store = tx.objectStore("notes");
+      const read = store.get(key);
+      let record;
+      tx.oncomplete = () => resolve(record);
+      tx.onabort = () => reject(tx.error || new Error("Conflict"));
+      read.onsuccess = () => {
+        record = read.result;
+        if (!change) return;
+        if (record?.version !== change.expected) {
+          tx.abort();
+          return;
+        }
+        if (change.erase) {
+          store.delete(key);
+          record = undefined;
+        } else {
+          record = { visibility: "notes_only", version: crypto.randomUUID(),
+            history: [...(record?.history || []), { at: new Date().toISOString(), comment: change.comment }] };
+          store.put(record, key);
+        }
+      };
+    });
+  }
+  async function show(button) {
+    if (dialog.open || pending) return;
+    const target = { button, key: button.dataset.privateKey };
+    active = target;
+    find(".cab-private-target").textContent = button.title;
+    text.disabled = save.disabled = true;
+    remove.hidden = true;
+    status.textContent = "Loading…";
+    dialog.showModal();
+    try {
+      const record = await access(target.key);
+      if (active !== target) return;
+      target.version = record?.version;
+      const history = record?.history || [];
+      text.value = history.at(-1)?.comment || "";
+      remove.hidden = !record;
+      find("details").hidden = history.length < 2;
+      for (const item of history.slice(0, -1).reverse()) {
+        const li = document.createElement("li");
+        li.textContent = new Date(item.at).toLocaleString() + " · " + item.comment;
+        find("ol").append(li);
+      }
+      text.disabled = save.disabled = false;
+      status.textContent = record ? "Saved on this browser" : "";
+      text.focus();
+    } catch {
+      if (active === target) status.textContent = "Local storage unavailable. No note saved.";
+    }
+  }
+  async function write(erase) {
+    if (pending || !active || text.disabled) return;
+    if (!erase && !text.value.trim()) {
+      status.textContent = "Write an observation or cancel.";
+      return;
+    }
+    if (erase && !active.confirm) {
+      active.confirm = true;
+      remove.textContent = "Confirm deletion";
+      status.textContent = "This removes this note and all its versions.";
+      return;
+    }
+    pending = true;
+    try {
+      const record = await access(active.key, {
+        expected: active.version, erase, comment: text.value.trim()
+      });
+      active.button.textContent = record ? "● Private note" : "+ Private note";
+      dialog.close();
+    } catch {
+      status.textContent = "Could not save. Check browser storage or reopen to review a newer version.";
+    } finally { pending = false; }
+  }
+  save.onclick = () => write(false);
+  remove.onclick = () => write(true);
+  find('[data-action="cancel"]').onclick = () => { if (!pending) dialog.close(); };
+  dialog.oncancel = event => { if (pending) event.preventDefault(); };
+  dialog.onclose = () => {
+    active = null;
+    text.value = "";
+    find("ol").replaceChildren();
+    find("details").open = false;
+    remove.textContent = "Delete history";
+  };
+  const handler = event => {
+    const button = event.target.closest("[data-private-key]");
+    if (button) show(button);
+  };
+  host.addEventListener("click", handler);
+  return {
+    refresh() {
+      for (const button of host.querySelectorAll("[data-private-key]")) {
+        access(button.dataset.privateKey).then(record => {
+          if (record && button.isConnected) button.textContent = "● Private note";
+        }).catch(() => {});
+      }
+    },
+    destroy() {
+      host.removeEventListener("click", handler);
+      dialog.remove();
+      dbPromise?.then(db => db.close()).catch(() => {});
+    }
+  };
+}
+
 export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
   if (!hostEl) {
     return { refresh: () => {}, unmount: () => {} };
@@ -207,6 +358,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
     </div>
   `;
 
+  const privateNotes = mountPrivateNotes(hostEl);
   const $ = (sel) => hostEl.querySelector(sel);
 
   function setStatus(msg) {
@@ -273,10 +425,16 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
       `;
     }
     const tools = Array.isArray(rec.tool_events) ? rec.tool_events : [];
+    const privateButton = (index, label) => {
+      const key = JSON.stringify([1, statusData.session.session_id, turn.turn_idx, turn.timestamp, lane, index]);
+      const caption = `Lane ${lane === "left" ? "A" : "B"} · Turn ${turn.turn_idx} · ${label}`;
+      return `<button type="button" class="btn btn-xs cab-private-open" data-private-key="${escHtml(key)}"
+        title="${escHtml(caption)}" aria-label="Private note for ${escHtml(caption)}">+ Private note</button>`;
+    };
     const toolRows = tools
       .map(
-        (te) =>
-          `<div class="agent-step-chip ${te.ok ? "is-ok" : "is-err"}">${te.ok ? "✓" : "✕"} R${escHtml(te.round || 1)} ${escHtml(te.tool)}: ${escHtml(String(te.summary || "").slice(0, 120))}</div>`
+        (te, i) =>
+          `<div class="cab-private-row"><div class="agent-step-chip ${te.ok ? "is-ok" : "is-err"}">${te.ok ? "✓" : "✕"} R${escHtml(te.round || 1)} ${escHtml(te.tool)}: ${escHtml(String(te.summary || "").slice(0, 120))}</div>${privateButton(i, `Tool ${i + 1} · ${te.tool}`)}</div>`
       )
       .join("");
     const diff = lane === "left" ? turn.left_diff : turn.right_diff;
@@ -294,6 +452,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
         ${toolRows ? `<div class="agent-steps-feed">${toolRows}</div>` : ""}
         <div class="cab-turn-answer">${escHtml(rec.final_text || (rec.error ? `Error: ${rec.error}` : "(no text reply)"))}</div>
         ${changedHtml}
+        ${privateButton(-1, "Response")}
       </article>
     `;
   }
@@ -430,6 +589,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
     }
 
     renderNotesList(sess, statusData.diagnostic_tags || []);
+    privateNotes.refresh();
   }
 
   async function refresh() {
@@ -801,6 +961,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
   return {
     refresh,
     unmount() {
+      privateNotes.destroy();
       if (activeLiveTurn) activeLiveTurn = null;
     },
   };

@@ -8501,3 +8501,23 @@ button.pill-status {
   color: var(--text-dim);
 }
 /* === END WAVE 3 === */
+
+.cab-private-row { display: flex; gap: 5px; align-items: center; }
+.cab-private-row .agent-step-chip { flex: 1; min-width: 0; }
+.cab-private-open { white-space: nowrap; }
+.cab-private-dialog {
+  width: min(460px, 90vw); padding: 22px; color: var(--text);
+  background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px;
+  line-height: 1.5; font-size: 13px; overflow-wrap: anywhere;
+}
+.cab-private-dialog::backdrop { background: rgb(12 25 32 / 45%); }
+.cab-private-dialog h3 { margin: 0; }
+.cab-private-dialog textarea {
+  display: block; width: 100%; resize: vertical; margin-top: 5px; padding: 9px;
+  border: 1px solid var(--border); border-radius: 6px; font: inherit;
+  background: var(--bg-elev); color: inherit; box-sizing: border-box;
+}
+.cab-private-dialog summary { cursor: pointer; }
+.cab-private-actions { display: flex; justify-content: end; gap: 8px; }
+.cab-private-actions [data-action="delete"] { margin-right: auto; }
+.cab-private-actions [hidden] { display: none; }

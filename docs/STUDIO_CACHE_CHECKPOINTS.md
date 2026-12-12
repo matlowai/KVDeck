@@ -98,3 +98,11 @@ Each KVDeck chat used the same ordered eight handles covering 35,776 tokens. Ref
 The frozen coding policy returns numbered file excerpts in addition to mounted blocks. A tokenizer reconstruction of 15 reads gives 33,585 tokens of numbered text before wrappers, including 12,855 from unchanged mounted files. Read-only tests also became publication candidates through the touched-file list. They accounted for 12,288 of the 40,000 published body tokens. These values describe different stages and must not be added to the prefill counter. The receipt field `uncached_prompt_tokens` in the measured KVDeck policy accumulated estimates of whole updated file sizes after edits. Replaying the 32 mutations exactly reproduced its 108,227 estimate. Use native counters for performance claims.
 
 For the next comparison, retain per-response cached prompt usage and sample immediately before and after final publication. Report chat-only, first-use and amortized totals. Compare clean-file excerpts against narrow windows and evaluate deferred read-only publication with an unchanged following-reader workload. Keep dirty-file refresh and stale-read checks in every arm.
+
+## Private observations in Coding A/B
+
+Choose **+ Private note** beside a completed tool event or below a response. The note belongs to that session, turn, lane and event. Reopen it to amend it or review older versions. **Delete history** asks for confirmation and removes the entire note and its revisions from the local store.
+
+This first version stores observations in IndexedDB in the current browser profile and Studio origin (scheme, hostname and port). Use a dedicated, trusted profile and origin. Other programs with access to that origin or profile may read the data. Clearing site storage can erase notes. They do not travel with a copied session. Delete notes before retiring a session. There is no remote backup or model delivery. The separate Turn Inspector lab journal is still exportable.
+
+The visible browser regression test uses synthetic sessions and an intercepted local mock. Run `node tests/test_studio_private_notes.cjs` with Chrome, playwright-core and KVLINK_TEST_SCRATCH set to a dedicated project-local scratch directory. It checks request equality, export exclusion, edit history, response and tool targets, lane separation, a different session and deletion.

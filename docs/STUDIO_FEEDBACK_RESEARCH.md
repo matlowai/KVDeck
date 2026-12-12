@@ -71,7 +71,7 @@ Split by repository, task family, time and shared branch ancestry before generat
 
 For a longer validation, reserve a held-out multi-file order-management project. Explore, repair inventory, add reservations, persist state, revise a requirement, diagnose a regression and review the complete change. Test each stage and the next reader. Rotate branch order, preserve a no-hint sibling and check whether interventions help as the conversation grows.
 
-All nodes are proposed. Output names below denote future local artifacts. No node authorizes execution.
+F01 has a synthetic design and F02 has an initial A/B implementation. The remaining nodes are proposals. Output names below denote future local artifacts. No node authorizes execution.
 
 | ID | Inputs → owned output | Blocked by | Acceptance gate |
 |---|---|---|---|
@@ -128,4 +128,6 @@ The following synthetic records describe two alternatives at the same point. The
 
 **First acceptance test.** Save the private canary on lane A, reload, and confirm the reviewer can find it on the exact edit. Fork the session. Inspect both agents' serialized requests, tool results, search index, exported journal and diagnostic logs. Compare each with a no-note control. Fail if the canary or note metadata appears, or if the note changes model inputs. Amend and delete the comment, restart, and verify that neither version is recoverable through the application. Use a synthetic workspace and a local mock server. No inference or training is needed.
 
-**Decision after review.** If the boundary holds, move to F02 and F03. Use recurring, manually verified failures to decide whether the first optimization needs a rule, a specialist or a tuned model. Start with the batch-shape checker and measure false alarms on valid tests before collecting training pairs.
+**December 12 implementation update.** [Private A/B observations](STUDIO_CACHE_CHECKPOINTS.md#private-observations-in-coding-ab) cover responses and individual tool events in the current browser profile. [Synthetic browser checks](../tests/test_studio_private_notes.cjs) exercise reload, revisions, lane and session separation, deletion and exclusion from mock requests and journal exports. This is partial F02 evidence. The prototype keys an event by its position within a timestamped turn. Stable event IDs, real fork isolation, session retirement, and coverage of diagnostics and retrieval remain open. Context delivery, training and contribution remain disabled for these notes.
+
+**Next review.** Complete F02 isolation tests before relying on the boundary for F03 replay. Use recurring, manually verified failures to decide whether the first optimization needs a rule, a specialist or a tuned model. Start with the batch-shape checker and measure false alarms on valid tests before collecting training pairs.
