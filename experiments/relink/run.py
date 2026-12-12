@@ -52,12 +52,23 @@ def counts(api):
     return result
 
 
+def letter_case(case):
+    """Change one decision ID. Keep the whitespace and all other IDs fixed."""
+    label = {5: "A", 8: "B"}[case["label"]]
+    tape = case["tape"].copy()
+    require(tape[7] == 15 + case["label"], "unexpected marker")
+    tape[7] = {"A": 32, "B": 33}[label]
+    work = case["work"].replace("export label: " + str(case["label"]), "export label: " + label, 1)
+    return dict(case, tape=tape, work=work, label=label)
+
+
 def grammar(case):
     def literal(tokens):
         return " ".join(f"<[{t}]>" for t in tokens)
     rule = "start: " + literal(case["tape"]) + " /[0-9]/"
     if case["middle"]:
-        rule += " " + literal(case["middle"]) + " /[0-9]/"
+        suffix = " /[A-J]/" if isinstance(case["label"], str) else " /[0-9]/"
+        rule += " " + literal(case["middle"]) + suffix
     return rule
 
 
@@ -71,7 +82,7 @@ def complete(api, model, keys, case, condition, timeout=35):
             "answer labels must distinguish three revisions")
     payload = dict(model=model, prompt=case["prompt"], temperature=0.0, seed=42,
                    max_tokens=69632, core_parameters=params, stream=False, logprobs=0,
-                   logprob_token_ids=candidates, return_tokens_as_token_ids=True,
+                   logprob_token_ids=list(range(15, 25)), return_tokens_as_token_ids=True,
                    grammar=grammar(case), kvlink_agent_id=agent, kvlink_brick_ids=[keys[index]],
                    kvlink_tail_only=True, kvlink_compose_mode="naive_last")
     before = counts(api)
@@ -113,11 +124,14 @@ def complete(api, model, keys, case, condition, timeout=35):
             and ids[free+1:free+1+len(middle)] == middle, "forced tokens differ")
     expected_text = case["work"] + str(ids[free] - 15)
     if middle:
-        expected_text += case["separator"] + str(ids[-1] - 15)
+        label = chr(ids[-1] - 32 + ord("A")) if isinstance(case["label"], str) else str(ids[-1] - 15)
+        expected_text += case["separator"] + label
     require(choice["text"] == expected_text, "text disagrees with token IDs")
     scores = [lp["top_logprobs"][free][f"token_id:{i}"] for i in candidates]
     require(all(math.isfinite(x) and -9999 < x <= 0 for x in scores), "missing probability")
-    return dict(name=name, answer=ids[free], recall=ids[-1] if middle else None,
+    all_digits = [lp["top_logprobs"][free][f"token_id:{i}"] for i in range(15, 25)]
+    require(all(math.isfinite(x) and -9999 < x <= 0 for x in all_digits), "missing digit probability")
+    return dict(name=name, digit_logp=all_digits, answer=ids[free], recall=ids[-1] if middle else None,
                 logp=scores, emitted=len(ids), forced_sha256=digest(ids[:free]),
                 middle_sha256=digest(ids[free+1:free+1+len(middle)]),
                 completion=response["usage"]["completion_tokens"], engine=diff["generated_tokens_total"],
@@ -128,7 +142,10 @@ def complete(api, model, keys, case, condition, timeout=35):
 
 def run(study, out, port, guard=lambda: None):
     api = lambda route, body=None: request(port, route, body)
-    config = json.loads((Path(__file__).parent / (study + ".json")).read_bytes())
+    fixture = "transfer" if study == "letters" else study
+    config = json.loads((Path(__file__).parent / (fixture + ".json")).read_bytes())
+    if study == "letters":
+        config["cases"] = [letter_case(c) for c in config["cases"]]
     model, = api("v1/models")["data"]
     require(model["id"] == "WARMIND-Qwen4-35B-A3B-DUO" and model["max_model_len"] >= 70000,
             "unexpected model or capacity")
@@ -174,7 +191,7 @@ def run(study, out, port, guard=lambda: None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("study", choices=("pilot", "transfer"))
+    parser.add_argument("study", choices=("pilot", "transfer", "letters"))
     parser.add_argument("out", type=Path)
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()

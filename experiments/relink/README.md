@@ -1,6 +1,6 @@
 # Live revision checks
 
-Can a model still use a file after its pages change during generation? The [lab note](../../docs/lab_notes/RELINKING_2026-12-12.md) gives the motivation and limits. This directory publishes synthetic inputs and selected measurements. It contains no private conversations or deployment credentials.
+Can a model still use a file after its pages change during generation? Start with the [72-request transfer results and separate label controls](TRANSFER.md). The [lab note](../../docs/lab_notes/RELINKING_2026-12-12.md) gives the motivation and limits. This directory publishes synthetic inputs and selected measurements. It contains no private conversations or deployment credentials.
 
 ## Recalculate the 23 matched positions
 
@@ -8,6 +8,8 @@ From the repository root, using Python 3.10 or later, run
 
 ```sh
 python3 -B experiments/relink/verify.py
+python3 -B experiments/relink/markers.py
+python3 -B experiments/relink/sensitivity.py
 python3 -B -m unittest discover -s experiments/relink -p 'test_*.py'
 python3 -B experiments/relink/paired_sources.py unique_run_name
 ```
@@ -25,14 +27,15 @@ The source fixture uses synthetic Python modules and the checkout's read-only so
 
 ## Run on compatible hardware
 
-Use a dedicated empty Helios fork server on loopback and an approved resource allocation. The client never starts or stops a server. It requires the exact WARMIND Qwen4 35B A3B DUO tokenizer and matching core, model and adapter configuration. The recorded core digest is in the row files. The protocol uses adapter scale 0.35, MTP off, concurrency two, greedy generation, seed 42 and a 69,632 output allowance. GPU measurements were taken on a Blackwell RTX PRO 6000 Max-Q with one request in flight. Exact wall times and intervention cursors depend on scheduling.
+Use a dedicated empty Helios fork server on loopback and an approved resource allocation. The client never starts or stops a server. It requires the exact WARMIND Qwen4 35B A3B DUO tokenizer and matching core, model and adapter configuration. The recorded core digest is in the row files. The protocol uses adapter scale 0.35, MTP off, concurrency two, a requested temperature of zero clamped by the core to 0.7, seed 42 and a 69,632 output allowance. GPU measurements were taken on a Blackwell RTX PRO 6000 Max-Q with one request in flight. Exact wall times and intervention cursors depend on scheduling.
 
 ```sh
 python3 -B experiments/relink/run.py pilot tmp/relink-pilot --port 18091
 python3 -B experiments/relink/run.py transfer tmp/relink-transfer --port 18091
+python3 -B experiments/relink/run.py letters tmp/relink-letters --port 18091
 ```
 
-Choose fresh output directories under an existing ignored parent. The portable client reconstructs the requests from [pilot.json](pilot.json) or [transfer.json](transfer.json) using the frozen token IDs. It supplies no hidden solution, uses a fresh identifier per run, targets only its own active request and releases its own blocks. It aborts on an unexpected registry or tape. The archived 23-position rows are a reduced export from the original client. The portable replay exercises the same conditions without host-specific launch code or a private model path.
+For comparable independent runs use a fresh instance for each command. The client requests all ten digit log probabilities. For the earlier three-score instrumentation use the [frozen original client](https://github.com/matlowai/KVDeck/blob/394d8ae3ba0661ad49aabfb2435d806a31931722/experiments/relink/run.py). Choose fresh output directories under an existing ignored parent. The portable client reconstructs the requests from [pilot.json](pilot.json) or [transfer.json](transfer.json) using the frozen token IDs. It supplies no hidden solution, uses a fresh identifier per run, targets only its own active request and releases its own blocks. It aborts on an unexpected registry or tape. The archived 23-position rows are a reduced export from the original client. The portable replay exercises the same conditions without host-specific launch code or a private model path.
 
 ## Transfer protocol
 

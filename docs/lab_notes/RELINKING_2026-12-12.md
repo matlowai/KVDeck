@@ -2,6 +2,8 @@
 
 December 12, 2026 · KVDeck lab notes · experimental development
 
+**Transfer check.** The single corrected example passed all 23 positions. Across three additional signed calculations, only 33 of 72 requests returned both the right answer and the earlier label. A follow-up with letters scored 57 of 72. Late unchanged controls still failed. [Read the full breakdown and limitations](../../experiments/relink/TRANSFER.md).
+
 ## What inspired the question
 
 Dylan connected three observations from building and using Studio.

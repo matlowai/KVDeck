@@ -6,7 +6,7 @@ from pathlib import Path
 import statistics
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run import answer, digest, require
+from run import answer, digest, require, letter_case
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,7 +23,8 @@ def validate(case, row, condition, *, strict):
     require(row["forced_sha256"] == digest(case["tape"]), "forced prefix changed")
     if case["middle"]:
         require(row["middle_sha256"] == digest(case["middle"]), "separator changed")
-        require(15 <= row["recall"] <= 24, "missing recall digit")
+        base = 32 if isinstance(case["label"], str) else 15
+        require(base <= row["recall"] < base + 10, "missing recall token")
     length = len(case["tape"]) + len(case["middle"]) + 1 + int(bool(case["middle"]))
     require(length == row["emitted"] and 15 <= row["answer"] <= 24, "invalid output")
     require(row["completion"] == row["engine"], "counter mismatch")
@@ -40,7 +41,10 @@ def validate(case, row, condition, *, strict):
             "incomplete score vector")
     target = 2 if action == "change" else old
     correct = (row["answer"] - 15 == answer(case, target))
-    recall = case["label"] is None or row["recall"] - 15 == case["label"]
+    if isinstance(case["label"], str):
+        recall = row["recall"] == {"A": 32, "B": 33}[case["label"]]
+    else:
+        recall = case["label"] is None or row["recall"] - 15 == case["label"]
     return correct, recall
 
 
@@ -66,8 +70,10 @@ def pilot():
               "MaxGen", max(gen), "Cutoffs 0", "median resident swap ms", round(statistics.median(times), 3))
 
 
-def transfer(reports):
+def transfer(reports, letters=False):
     cases = read("transfer.json")["cases"]
+    if letters:
+        cases = [letter_case(c) for c in cases]
     require(len(reports) == len(cases) == 6, "incomplete study")
     total = collections.Counter()
     by_type = collections.defaultdict(collections.Counter)
@@ -110,3 +116,10 @@ if __name__ == "__main__":
     pilot()
     if (ROOT / "transfer_results.json").exists():
         transfer(read("transfer_results.json"))
+
+    if (ROOT / "numeric_repeat.json").exists():
+        print("Numeric repeat with all digit scores")
+        transfer(read("numeric_repeat.json"))
+    if (ROOT / "letter_results.json").exists():
+        print("Exploratory letter follow-up")
+        transfer(read("letter_results.json"), letters=True)
