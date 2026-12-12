@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kvlink-flare-adapter"
+version = "0.1.0"
+description = "KVLink Engine Laws, Flare (Helios) OpenAI/SSE Adapter, KVB2-FP8 Split-Precision Codec, and SM120 MRoPE Kernels"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["kvlink_flare_adapter*"]
