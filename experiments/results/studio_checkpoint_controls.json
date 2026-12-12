@@ -1,0 +1,205 @@
+{
+  "scope": "Single shared Studio adapter. Synthetic histories, simulated model responses and simulated two-reader edit streams. Separate live local Helios registry exercise without generation.",
+  "policy_sha256": "64ca13e8ba56ecf0d7cea8bab0ced6482fa5c6824a37a48bed95a857696b0f40",
+  "tail_limit": 48000,
+  "tail": [
+    {
+      "exchanges": 6,
+      "enlarged": 1,
+      "before": 47999,
+      "after": 47999,
+      "folded": 0,
+      "again": 47999,
+      "folds_second_try": 0
+    },
+    {
+      "exchanges": 6,
+      "enlarged": 1,
+      "before": 48000,
+      "after": 48000,
+      "folded": 0,
+      "again": 48000,
+      "folds_second_try": 0
+    },
+    {
+      "exchanges": 6,
+      "enlarged": 1,
+      "before": 48001,
+      "after": 896,
+      "folded": 2,
+      "again": 896,
+      "folds_second_try": 0
+    },
+    {
+      "exchanges": 4,
+      "enlarged": 1,
+      "before": 48001,
+      "after": 48001,
+      "folded": 0,
+      "again": 48001,
+      "folds_second_try": 0
+    },
+    {
+      "exchanges": 6,
+      "enlarged": 6,
+      "before": 48001,
+      "after": 47105,
+      "folded": 4,
+      "again": 47105,
+      "folds_second_try": 0
+    },
+    {
+      "exchanges": 6,
+      "enlarged": 6,
+      "before": 51000,
+      "after": 50104,
+      "folded": 4,
+      "again": 50104,
+      "folds_second_try": 0
+    }
+  ],
+  "final_round": [
+    {
+      "output": "tool",
+      "maximum": 1,
+      "calls": 1,
+      "ok": false,
+      "rounds": 1,
+      "max_rounds_reached": true,
+      "incomplete_cutoff": false,
+      "cutoffs": 0
+    },
+    {
+      "output": "answer",
+      "maximum": 1,
+      "calls": 0,
+      "ok": true,
+      "rounds": 1,
+      "max_rounds_reached": false,
+      "incomplete_cutoff": false,
+      "cutoffs": 0
+    },
+    {
+      "output": "empty",
+      "maximum": 1,
+      "calls": 0,
+      "ok": false,
+      "rounds": 1,
+      "max_rounds_reached": true,
+      "incomplete_cutoff": false,
+      "cutoffs": 0
+    },
+    {
+      "output": "length",
+      "maximum": 1,
+      "calls": 0,
+      "ok": false,
+      "rounds": 1,
+      "max_rounds_reached": false,
+      "incomplete_cutoff": true,
+      "cutoffs": 1
+    },
+    {
+      "output": "answer",
+      "maximum": 2,
+      "calls": 0,
+      "ok": true,
+      "rounds": 1,
+      "max_rounds_reached": false,
+      "incomplete_cutoff": false,
+      "cutoffs": 0
+    }
+  ],
+  "two_reader": {
+    "before": {
+      "trials": 24,
+      "totals": {
+        "writer_missing_or_stale": 9,
+        "reader_missing_or_stale_after_refresh": 6,
+        "registry_only_at_end": 116,
+        "fast_hits_with_absent_id": 0,
+        "missing_active_at_end": 0,
+        "writer_version_replaced_by_follower": 0,
+        "unrelated_crate_hash_changes": 0,
+        "extracts": 128,
+        "prefix_requests": 0
+      },
+      "controls": {
+        "different_plain_system_same_handle": true,
+        "different_primer_same_handle": false,
+        "prefix_removed_other_logical_name": true
+      }
+    },
+    "final": {
+      "trials": 24,
+      "totals": {
+        "writer_missing_or_stale": 0,
+        "reader_missing_or_stale_after_refresh": 0,
+        "registry_only_at_end": 0,
+        "fast_hits_with_absent_id": 0,
+        "missing_active_at_end": 0,
+        "writer_version_replaced_by_follower": 0,
+        "unrelated_crate_hash_changes": 0,
+        "extracts": 128,
+        "prefix_requests": 0
+      },
+      "controls": {
+        "different_plain_system_same_handle": false,
+        "different_primer_same_handle": false,
+        "prefix_removed_other_logical_name": false
+      }
+    }
+  },
+  "live_registry": {
+    "pages_before": 97088,
+    "steps": [
+      {
+        "step": "edit",
+        "pinned": true,
+        "adopted": true,
+        "arena": {
+          "total_pages": 97088,
+          "free_pages": 96257,
+          "prefix_cached_pages": 0,
+          "snapshot_backing_pages": 768,
+          "kvlink_brick_pages": 63,
+          "kvlink_brick_count": 3,
+          "host_cache_bytes": 0,
+          "host_cache_cap_bytes": 7516078080
+        }
+      },
+      {
+        "step": "growth",
+        "pinned": true,
+        "adopted": true,
+        "arena": {
+          "total_pages": 97088,
+          "free_pages": 96019,
+          "prefix_cached_pages": 0,
+          "snapshot_backing_pages": 960,
+          "kvlink_brick_pages": 109,
+          "kvlink_brick_count": 4,
+          "host_cache_bytes": 0,
+          "host_cache_cap_bytes": 7516078080
+        }
+      },
+      {
+        "step": "revert",
+        "pinned": true,
+        "adopted": true,
+        "arena": {
+          "total_pages": 97088,
+          "free_pages": 96257,
+          "prefix_cached_pages": 0,
+          "snapshot_backing_pages": 768,
+          "kvlink_brick_pages": 63,
+          "kvlink_brick_count": 3,
+          "host_cache_bytes": 0,
+          "host_cache_cap_bytes": 7516078080
+        }
+      }
+    ],
+    "pages_after": 97088,
+    "registrations_after": 0
+  }
+}

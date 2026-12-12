@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
+from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -2093,8 +2094,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 thread_id=body.get("thread_id"),
                 context_mode=body.get("context_mode"),
                 max_rounds=int(body.get("max_rounds") or 24),
-                max_tokens=int(body.get("max_tokens") or 65536),
-                n_ctx=int(body.get("n_ctx") or 196608),
+                max_tokens=int(body.get("max_tokens") or DEFAULT_CODING_MAX_TOKENS),
+                n_ctx=int(body.get("n_ctx") or KVOS_CONTEXT_WINDOW),
+                compact_high_water=body.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER),
+                compact_scope=body.get("compact_scope", "prompt"),
                 auto_approve_writes=bool(body.get("auto_approve_writes", False)),
                 auto_approve_commands=bool(body.get("auto_approve_commands", False)),
                 interactive_approvals=bool(body.get("interactive_approvals", False)),

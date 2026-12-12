@@ -38,7 +38,7 @@ from kvlink.os_core import (
 )
 from kvlink.os_core.coherency_kernel import AgentReaderState, KVOSv3CoherencyKernel
 from kvlink.studio.adapters import HeliosAdapter
-from kvlink.studio.agent_policy import KVOSPolicy, TAIL_COMPACT_HIGH_WATER
+from kvlink.studio.agent_policy import CodingAgentRunner, KVOSPolicy, TAIL_COMPACT_HIGH_WATER
 from kvlink.studio.coding_tools import CodingToolbox
 from kvlink.studio.kernel import StudioKernel
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -331,6 +331,105 @@ class TestWave1AStudioAndPolicyIntegration(unittest.TestCase):
 
 
 class TestCrateRepackingAndHBusStability(unittest.TestCase):
+    def test_tail_limit_is_per_session_and_reserves_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kernel = StudioKernel(root, adapter=_MockBrickAdapter(), state_dir=root / "state")
+            matched = CodingAgentRunner(kernel)
+            self.assertEqual(matched.max_tokens, 69632)
+            self.assertEqual(CodingAgentRunner(kernel, max_tokens=65536).max_tokens, 65536)
+            self.assertEqual(matched.policy.compact_scope, "prompt")
+            self.assertEqual(matched.policy.compact_high_water, 180224)
+            self.assertFalse(matched.policy.checkpoint_due(180224, 49000))
+            self.assertTrue(matched.policy.checkpoint_due(180225, 49000))
+            default = CodingAgentRunner(kernel, compact_scope="tail", compact_high_water=48000)
+            large = CodingAgentRunner(kernel, n_ctx=524288, compact_scope="tail", compact_high_water=300000)
+            self.assertFalse(large.policy.checkpoint_due(365536, 300000))
+            self.assertTrue(large.policy.checkpoint_due(365537, 300001))
+            self.assertEqual(default.policy.compact_high_water, 48000)
+            self.assertEqual(large.policy.compact_high_water, 300000)
+            for bad in (0, -1, True, 1.5, "48000", 131072, 300000):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    CodingAgentRunner(kernel, n_ctx=196608, compact_high_water=bad)
+            for runner in (default, large):
+                p = runner.policy
+                for i in range(6):
+                    p.session_tail.extend([
+                        {"role": "assistant", "tool_calls": [{"function": {"name": "read_file", "arguments": "{}"}}]},
+                        {"role": "tool", "content": "x" * (200000 if i == 0 else 800)},
+                    ])
+                p._compact_older_tail_turns(force=False)
+            self.assertEqual(len(default.policy.session_tail), 8)
+            self.assertEqual(len(large.policy.session_tail), 12)
+
+    def test_prompt_checkpoint_uses_composed_estimate_and_counts_once(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            k = StudioKernel(root, adapter=_MockBrickAdapter(), state_dir=root / "state")
+            runner = CodingAgentRunner(k, max_rounds=2)
+            p = runner.policy
+            original = p.compose
+            emitted = []
+            def compose():
+                req = original()
+                if len(emitted) == 1:
+                    p.cumulative_prompt_tokens += 180225 - req.prompt_tokens
+                    req.prompt_tokens = 180225
+                emitted.append(req.prompt_tokens)
+                return req
+
+            def stream(**kwargs):
+                text = '<tool_call>{"name":"list_files","arguments":{}}</tool_call>' if len(emitted) == 1 else "OK"
+                yield {"type": "content", "delta": text}
+                yield {"type": "done", "completion_tokens": 10, "finish_reason": "stop"}
+
+            with patch.object(p, "compose", side_effect=compose), patch.object(k.adapter, "stream_completion", stream):
+                events = list(runner.run("Check"))
+            checkpoints = [d for e, d in events if e == "context_relief" and "trigger_prompt_tokens" in d]
+            self.assertEqual([d["trigger_prompt_tokens"] for d in checkpoints], [180225])
+            self.assertEqual(len(emitted), 3)
+            self.assertEqual(p.cumulative_prompt_tokens, emitted[0] + emitted[2])
+            self.assertTrue(events[-1][1]["ok"])
+
+    def test_ab_tail_controls_reach_left_runner(self):
+        from kvlink.studio.coding_ab import CodingABCoordinator
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            k = StudioKernel(root, adapter=_MockBrickAdapter(), state_dir=root / "state")
+            coord = CodingABCoordinator(k)
+            self.addCleanup(coord.close)
+            with self.assertRaises(ValueError):
+                coord.configure({"left_controls": {"n_ctx": 196608, "compact_high_water": 300000}})
+            for limit in (300000, 48000, 180224):
+                scope = "prompt" if limit == 180224 else "tail"
+                coord.configure({"left_controls": {"n_ctx": 524288, "compact_high_water": limit, "compact_scope": scope}})
+                events = list(coord._run_left_lane("Check", max_rounds=1, max_tokens=65536))
+                receipt = events[-1][1]
+                self.assertEqual(receipt["n_ctx"], 524288)
+                self.assertEqual(receipt["compact_high_water"], limit)
+                self.assertEqual(receipt["compact_scope"], scope)
+                self.assertEqual(receipt["max_tokens_floor"], 65536)
+
+    def test_last_round_tool_is_incomplete_but_last_round_answer_is_complete(self):
+        for tool in (False, True):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp:
+                adapter = _MockBrickAdapter()
+                if tool:
+                    def stream_completion(**kwargs):
+                        yield {"type":"content", "delta":'<tool_call>{"name":"list_files","arguments":{}}</tool_call>'}
+                        yield {"type":"done", "completion_tokens":10, "finish_reason":"stop"}
+                    adapter.stream_completion = stream_completion
+                ws = Path(tmp) / "workspace"
+                ws.mkdir()
+                kernel = StudioKernel(workspace_root=ws, adapter=adapter, state_dir=Path(tmp)/"state")
+                events = list(CodingAgentRunner(kernel, mode="kv_os", max_rounds=1).run("Check"))
+                self.assertEqual(events[-1][0], "done")
+                receipt = events[-1][1]
+                self.assertEqual(receipt["ok"], not tool)
+                self.assertEqual(receipt["max_rounds_reached"], tool)
+                self.assertEqual(any(e == "tool_call" for e, _ in events), tool)
+
     def test_displaced_member_survives_repack_exactly_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp).resolve() / "workspace"
@@ -436,6 +535,108 @@ class TestCrateRepackingAndHBusStability(unittest.TestCase):
         self.assertNotIn("palette.py", route["notice"])
         self.assertIn("def sampler(x: int, scale: float) -> float", route["notice"])
         self.assertNotIn("tests pass", route["notice"])
+
+    def _frozen_package(self, tmp):
+        ws = Path(tmp) / "workspace"
+        paths = [f"{pkg}/{letter}.js" for pkg in ("src", "util") for letter in "abc"]
+        for rel in paths:
+            fp = ws / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(f"// {rel} OLD\n" + "// padding\n" * 140)
+        k = StudioKernel(workspace_root=ws, adapter=_MockBrickAdapter(), state_dir=Path(tmp)/"state")
+        tools = CodingToolbox(k, mode="kv_os", auto_approve_writes=True, defer_brick_refresh=True)
+        p = KVOSPolicy(k, tools.tool_specs(include_kv_tools=True))
+        p._freeze_h_bus_mid_turn = True
+        p.start_request("Verify that checkpointed sources stay coherent")
+        p._turn_touched_files.extend(paths)
+        p.flush_dirty_bricks()
+        self.assertTrue(p._find_mounted_file("src/a.js")[1])
+        return ws, k, tools, p
+
+    def test_checkpoint_updates_crate_member_exactly_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws, k, tools, p = self._frozen_package(tmp)
+            rel = "src/a.js"
+            old_group = p._find_mounted_file(rel)[0]
+            result = tools.edit_file(path=rel, old_text="OLD", new_text="NEW")
+            self.assertTrue(result["ok"])
+            p.record_tool_outcome({"name": "edit_file"}, result, tool_call_id="c1")
+            self.assertIn("src/a.js OLD", old_group["content"])
+            receipt = p.flush_dirty_bricks()
+            active = [b for b in k.active_bricks if b.get("file") == rel or rel in b.get("members", ())]
+            self.assertEqual(len(active), 1, receipt)
+            self.assertIn("src/a.js NEW", active[0]["content"])
+            self.assertNotIn("src/a.js OLD", str(k.active_bricks))
+            self.assertIsNotNone(p._find_mounted_file("src/b.js")[0])
+            self.assertTrue(k.sync_kv(skip_mount=True).get("fast_path_hit"))
+
+    def test_published_growth_then_revert_restores_crate_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws, k, _, policy = self._frozen_package(tmp)
+            path = ws / "src/a.js"
+            prior = path.read_text()
+
+            def layout():
+                return [(b["id"], b["content_hash"]) for b in k.active_bricks]
+
+            initial = layout()
+            for content in (prior * 10, prior):
+                path.write_text(content)
+                policy._dirty_files.add("src/a.js")
+                policy.flush_dirty_bricks()
+                self.assertEqual(policy._find_mounted_file("src/a.js")[1], content == prior)
+            self.assertEqual(layout(), initial)
+
+    def test_checkpoint_empty_and_deleted_members_leave_no_stale_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws, k, tools, p = self._frozen_package(tmp)
+            (ws / "src/a.js").write_text("")
+            (ws / "src/b.js").unlink()
+            p.record_tool_outcome({"name":"run_command"}, {
+                "ok":True, "mutated_paths":["src/a.js", "src/b.js"],
+                "rescan":{"deleted":["src/b.js"]},
+            }, tool_call_id="c1")
+            p.flush_dirty_bricks()
+            self.assertNotIn("src/a.js OLD", str(k.active_bricks))
+            self.assertIsNone(p._find_mounted_file("src/b.js")[0])
+            self.assertIsNotNone(p._find_mounted_file("src/c.js")[0])
+
+    def test_deferred_shell_edits_keep_bus_stable_then_promote_grown_member(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws, k, tools, p = self._frozen_package(tmp)
+            before = tools._snapshot_stat()
+            old_revision = k.bus_revision
+            (ws/"src/a.js").write_text("// new version\n" * 1100)
+            (ws/"src/b.js").unlink()
+            rescan = tools._sync_external_mutations(before, tools._snapshot_stat())
+            self.assertEqual(rescan["deleted"], ["src/b.js"])
+            self.assertEqual(k.bus_revision, old_revision)
+            self.assertTrue(k.sync_kv(skip_mount=True).get("fast_path_hit"))
+            p.record_tool_outcome({"name":"run_command"}, {
+                "ok":True, "rescan":rescan, "mutated_paths":["src/a.js","src/b.js"],
+            }, tool_call_id="c1")
+            p.flush_dirty_bricks()
+            self.assertGreater(k.bus_revision, old_revision)
+            new, packed, _ = p._find_mounted_file("src/a.js")
+            self.assertFalse(packed)
+            self.assertIn("new version", new["content"])
+            self.assertIsNone(p._find_mounted_file("src/b.js")[0])
+            self.assertIsNotNone(p._find_mounted_file("src/c.js")[0])
+
+    def test_failed_checkpoint_does_not_acknowledge_pending_work(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ws, k, tools, p = self._frozen_package(tmp)
+            (ws/"src/a.js").write_text("// changed")
+            p._dirty_files.add("src/a.js")
+            with patch.object(k, "sync_kv", side_effect=RuntimeError("backend down")):
+                with self.assertRaisesRegex(RuntimeError, "backend down"):
+                    p.flush_dirty_bricks()
+            self.assertIn("src/a.js", p._dirty_files)
+            p.flush_dirty_bricks()
+            self.assertFalse(p._dirty_files)
+            self.assertIn("changed", p._find_mounted_file("src/a.js")[0]["content"])
+
 
     def test_sync_kv_fast_path_and_frozen_h_bus_checkpoint_flush(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

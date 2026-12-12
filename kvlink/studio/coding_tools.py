@@ -403,7 +403,8 @@ class CodingToolbox:
                 self.mutated_paths_since_last_test.add(rel_posix)
                 with self.kernel._lock:
                     self.kernel._file_revisions[rel_posix] = self.kernel._file_revisions.get(rel_posix, 1) + 1
-                    self.kernel.bus_revision += 1
+                    if not self.defer_brick_refresh:
+                        self.kernel.bus_revision += 1
                 continue
 
             full = self.workspace_root / rel_posix
@@ -420,7 +421,8 @@ class CodingToolbox:
             with self.kernel._lock:
                 new_rev = self.kernel._file_revisions.get(rel_posix, 1) + 1
                 self.kernel._file_revisions[rel_posix] = new_rev
-                self.kernel.bus_revision += 1
+                if not self.defer_brick_refresh:
+                    self.kernel.bus_revision += 1
 
             prev_digest = self.file_digests.get(rel_posix)
             new_digest = compute_file_digest(rel_posix, text)

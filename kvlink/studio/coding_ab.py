@@ -25,7 +25,9 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
-from kvlink.studio.agent_policy import CodingAgentRunner
+from kvlink.studio.agent_policy import (
+    CONTEXT_COMPACT_HIGH_WATER, KVOS_CONTEXT_WINDOW, CodingAgentRunner, validate_compaction,
+)
 from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary
 
 SENSITIVE_DIR_PREFIXES: tuple[str, ...] = (
@@ -395,6 +397,15 @@ class CodingABCoordinator:
                     lc["loop_breaker_mode"] = str(left_controls["loop_breaker_mode"])
                 if "loop_detector_profile" in left_controls:
                     lc["loop_detector_profile"] = str(left_controls["loop_detector_profile"])
+                if any(k in left_controls for k in ("n_ctx", "compact_high_water", "compact_scope")):
+                    window = left_controls.get("n_ctx", lc.get("n_ctx", KVOS_CONTEXT_WINDOW))
+                    if type(window) is not int or window <= MIN_THINKING_MAX_TOKENS:
+                        raise ValueError("n_ctx must be an integer larger than the output allowance")
+                    limit = left_controls.get("compact_high_water", lc.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER))
+                    scope = left_controls.get("compact_scope", lc.get("compact_scope", "prompt"))
+                    lc["compact_high_water"] = validate_compaction(limit, scope, window, MIN_THINKING_MAX_TOKENS)
+                    lc["compact_scope"] = scope
+                    lc["n_ctx"] = window
                 self._session["left_controls"] = lc
 
             self._save_session()
@@ -500,6 +511,9 @@ class CodingABCoordinator:
             k_left,
             mode="kv_os",
             max_rounds=max_rounds,
+            n_ctx=lc.get("n_ctx", KVOS_CONTEXT_WINDOW),
+            compact_high_water=lc.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER),
+            compact_scope=lc.get("compact_scope", "prompt"),
             max_tokens=max(MIN_THINKING_MAX_TOKENS, int(max_tokens)),
             auto_approve_writes=True,
             auto_approve_commands=True,

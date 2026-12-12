@@ -31,6 +31,7 @@ from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import (
     build_balanced_brick0,
+    parse_file_ast,
     build_rich_join_table,
     ensure_warm_manifold_floor,
     estimate_tokens,
@@ -45,6 +46,7 @@ from kvlink.studio.adapters import (
     VALID_LOOP_DETECTOR_PROFILES,
     VALID_SIGKV_EXCISE_MODES,
     HeliosAdapter,
+    _ReaderPlan,
     KVBackendAdapter,
     OpenAIFallbackAdapter,
     enforce_thinking_max_tokens,
@@ -82,6 +84,9 @@ from kvlink.studio.time_machine import StudioTimeMachineDB, diff_w0_snapshots
 from kvlink.studio.tool_registry import StudioToolRegistry
 from kvlink.studio.working_memory import WorkingMemoryBoard
 from kvlink.studio.agent_policy import (
+    CONTEXT_COMPACT_HIGH_WATER,
+    DEFAULT_CODING_MAX_TOKENS,
+    KVOS_CONTEXT_WINDOW,
     CodingAgentRunner,
     DEFAULT_CONTEXT_MODE,
     VALID_CONTEXT_MODES,
@@ -299,6 +304,7 @@ class StudioKernel:
         self._default_brick_system_prompt: Optional[str] = None
         self._coding_files_lru: list[str] = []
         self._defer_kv_sync_depth: int = 0
+        self._coding_symbol_anchor = False
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._pending_patch_ids: set[str] = set()
         self._last_mounted_brick_ids: list[str] = []
@@ -1551,8 +1557,10 @@ class StudioKernel:
         thread_id: Optional[str] = None,
         context_mode: Optional[str] = None,
         max_rounds: int = 24,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
-        n_ctx: int = 196608,
+        max_tokens: int = DEFAULT_CODING_MAX_TOKENS,
+        n_ctx: int = KVOS_CONTEXT_WINDOW,
+        compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
+        compact_scope: str = "prompt",
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
         interactive_approvals: bool = False,
@@ -1583,6 +1591,8 @@ class StudioKernel:
             mode=eff_mode,
             max_rounds=max_rounds,
             n_ctx=n_ctx,
+            compact_high_water=compact_high_water,
+            compact_scope=compact_scope,
             max_tokens=max_tokens,
             auto_approve_writes=auto_approve_writes,
             auto_approve_commands=auto_approve_commands,
@@ -3543,6 +3553,72 @@ class StudioKernel:
                     return b
         return None
 
+    def _replace_checkpoint_source(
+        self, rel: str, text: Optional[str], *, restore_limit: int = 0, group_id: Optional[str] = None,
+    ) -> bool:
+        """Publish a file revision in place. None deletes, an empty string remains mounted."""
+        with self._lock:
+            old = next((
+                b for b in self.active_bricks
+                if (group_id is None and b.get("file") == rel)
+                or (b.get("kind") == "crate" and rel in b["members"]
+                    and (group_id is None or b["id"] == group_id))
+            ), None)
+            if old is None:
+                return False
+
+            # A published size spike need not permanently move a file behind
+            # unrelated crates. Rejoin only if the original siblings still fit.
+            origin = old.get("packed_origin")
+            if origin and restore_limit and text is not None and not old.get("pinned"):
+                group_id, order = origin
+                siblings = [m for m in order if m != rel]
+                group = next((b for b in self.active_bricks if b["id"] == group_id
+                              and b.get("kind") == "crate" and b["members"] == siblings), None)
+                if group and len(group["content"]) + len(f"### FILE: {rel}\n{text.rstrip()}\n\n") <= restore_limit:
+                    self.active_bricks.remove(old)
+                    self._pending_patch_ids.discard(old["id"])
+                    self.vault_bricks.pop(old["id"], None)
+                    old = dict(group, members=order)
+                    self.active_bricks[self.active_bricks.index(group)] = old
+
+            updated = dict(old)
+            body = text
+            if old.get("kind") == "crate":
+                members = list(old["members"])
+                bodies = dict(old["member_contents"])
+                if text is None:
+                    members.remove(rel)
+                    bodies.pop(rel)
+                else:
+                    bodies[rel] = text
+                if members:
+                    body = "\n".join(f"### FILE: {m}\n{bodies[m].rstrip()}\n" for m in members) + "\n"
+                    updated.update(
+                        members=members, member_contents=bodies,
+                        member_hashes={m: _content_hash(bodies[m]) for m in members},
+                        title=f"crate:{old.get('crate_dir', 'pkg')} ({len(members)} files)",
+                    )
+            elif text is not None:
+                updated.update(full_content_hash=_content_hash(text), sliced=False)
+
+            if body is None:
+                self.active_bricks.remove(old)
+            else:
+                for key in ("last_mount_source", "helios_brick_id", "slice_meta", "pages",
+                            "page_start", "page_end", "pages_provenance", "tokens_provenance"):
+                    updated.pop(key, None)
+                updated.update(
+                    content=body, content_hash=_content_hash(body), rev=int(old.get("rev", 1)) + 1,
+                    tokens=max(64, estimate_tokens(body)), residency="TEXT_ONLY", excised_ranges=[],
+                )
+                self.active_bricks[self.active_bricks.index(old)] = updated
+            self.vault_bricks.pop(old["id"], None)
+            self._pending_patch_ids.discard(old["id"])
+            self.bus_revision += 1
+            self._update_active_lens_membership()
+            return True
+
     def _refresh_mounted_file_brick(
         self,
         rel_posix: str,
@@ -3690,6 +3766,23 @@ class StudioKernel:
             text = ensure_warm_manifold_floor(text, floor_pairs, min_tokens=512)
         return text
 
+    def enable_coding_symbol_anchor(self) -> None:
+        """Freeze identifiers, never live source excerpts, for this coding workspace."""
+        with self._lock:
+            if not self._coding_symbol_anchor:
+                self._coding_symbol_anchor = True
+                self._last_sync_fast_key = None
+                self._immutable_t0_by_view.clear()
+                self._ensure_t0_anchor_if_needed()
+
+    @staticmethod
+    def _anchor_symbols(path: str, source: str) -> str:
+        # Both the indexer and its 512-token padding can copy arbitrary source lines.
+        # Project to identifiers first, also for sibling files and non-Python sources.
+        classes, funcs, _ = parse_file_ast(source, file_id=path)
+        names = [entry[0].partition("(")[0].strip() for entry in (*classes, *funcs)]
+        return "\n".join([path] + [name for name in names if name.isidentifier()][:64])
+
     def _t0_view_key(self, eff_view: CallerView) -> tuple[Any, ...]:
         return (
             eff_view.principal,
@@ -3719,6 +3812,13 @@ class StudioKernel:
 
         for b in file_bricks:
             if b.get("tier") == "W0":
+                continue
+            if self._coding_symbol_anchor and b.get("kind") == "crate":
+                for member in b.get("members", []):
+                    src = (b.get("member_contents") or {}).get(member, "")
+                    if member not in seen_paths and self.is_path_visible_in_view(member, eff_view, content=src):
+                        pairs.append((member, src))
+                        seen_paths.add(member)
                 continue
             rel = str(b.get("file") or b.get("title") or b.get("id") or "")
             content = str(b.get("content") or "")
@@ -3802,6 +3902,8 @@ class StudioKernel:
         pairs = self._collect_static_anchor_pairs(file_bricks, eff_view)
         if len(pairs) < 2:
             return ""
+        if self._coding_symbol_anchor:
+            pairs = [(name, self._anchor_symbols(name, source)) for name, source in pairs]
         anchor_text = self._build_domain_aware_brick0(pairs, strip_summaries=eff_view.strip_summaries)
         if not anchor_text:
             return ""
@@ -4745,6 +4847,32 @@ class StudioKernel:
         system_prompt: Optional[str] = None,
     ) -> dict[str, Any]:
         """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans."""
+        adapter = self.adapter
+        narrowed = view is not None and (view.horizon_rank is not None or view.strip_summaries)
+        plan = adapter.begin_plan() if isinstance(adapter, HeliosAdapter) and not narrowed else None
+        published = None
+        try:
+            result = self._sync_kv(override_bricks, model_id, view, skip_mount, system_prompt, plan)
+            if plan is not None:
+                with self._lock:
+                    if self.bus_revision != result["bus_revision"] or self.adapter is not adapter:
+                        self._last_sync_fast_key = None
+                        raise RuntimeError("Studio bus changed before Helios publication")
+                    published = [m["helios_brick_id"] for m in result["brick_meta"]]
+            return result
+        finally:
+            if plan is not None:
+                plan.adapter.finish_plan(plan, self, published)
+
+    def _sync_kv(
+        self,
+        override_bricks: Optional[list[dict[str, Any]]],
+        model_id: str,
+        view: Optional[CallerView],
+        skip_mount: bool,
+        system_prompt: Optional[str],
+        plan: Optional[_ReaderPlan],
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
         is_narrowed_view = view is not None and (view.horizon_rank is not None or view.strip_summaries)
         eff_view = self.resolve_view(view, actor="agent")
@@ -4754,10 +4882,7 @@ class StudioKernel:
                 self.active_bricks = copy.deepcopy(override_bricks)
                 self.bus_revision += 1
 
-        # KVDeck-OS v3.6 Pre-Filter Fast-Path: when skip_mount=True and bus_revision + active_bricks +
-        # system_prompt + view are unchanged (covering BOTH 0-brick and N-brick frozen-H_bus rounds!),
-        # short-circuit BEFORE `_ensure_t0_anchor_if_needed`, `filter_bricks_for_view`, `extract_brick`,
-        # `refresh_catalog`, and `GET /v1/kv/bricks` (~20-115ms/round -> ~0.05ms!).
+        # A local plan can skip extraction only after checking registry liveness.
         fast_key_prefix: Optional[tuple[Any, ...]] = None
         if override_bricks is None and not is_narrowed_view and skip_mount:
             eff_sp_for_key = (
@@ -4781,7 +4906,8 @@ class StudioKernel:
                 pre_rev = self.bus_revision
                 fast_key_prefix = (
                     id(self.adapter),
-                    model_id,
+                    plan.adapter.registry_revision if plan else None,
+                    model_id or getattr(self.adapter, "_last_model_id", ""),
                     _content_hash(eff_sp_for_key),
                     eff_view.principal,
                     eff_view.horizon_rank,
@@ -4902,7 +5028,7 @@ class StudioKernel:
             pending_edit_ctx = self._pending_edit_context
             self._pending_edit_context = None
 
-        def _do_extract_and_mount() -> tuple[dict[str, Any], list[dict[str, Any]], float]:
+        def _do_extract_and_mount(retry: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
             helios_ids: list[str] = []
             extract_total_ms = 0.0
             meta_list: list[dict[str, Any]] = []
@@ -4919,6 +5045,7 @@ class StudioKernel:
                 is_fast_reloaded = (
                     str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
                     and bool(reloaded_hid)
+                    and (plan is None or plan.resident is None or reloaded_hid in plan.resident)
                     and not is_patch_pending
                 )
                 content_changed = False
@@ -4954,8 +5081,8 @@ class StudioKernel:
                         prev_hid = self._active_helios_ids.get(b["id"])
                         prev_key = self._active_brick_keys.get(b["id"])
                     content_changed = bool(prev_hid) and prev_key != cur_key
-                    # Wave U6.3 fix: evict stale revision STRICTLY BEFORE extracting new revision (never after!)
-                    if content_changed and not is_patch_pending:
+                    # Helios retires exact revisions only after all readers let go.
+                    if content_changed and not is_patch_pending and not isinstance(self.adapter, HeliosAdapter):
                         try:
                             self.adapter.evict_brick(b["id"])
                         except Exception:
@@ -4964,7 +5091,8 @@ class StudioKernel:
                             self._active_helios_ids.pop(b["id"], None)
                             self._active_brick_keys.pop(b["id"], None)
                     t_ex = time.perf_counter()
-                    info = self.adapter.extract_brick(
+                    extract = plan.extract if plan else self.adapter.extract_brick
+                    info = extract(
                         brick_id=b["id"],
                         body_text=body,
                         system_prompt=eff_sys_prompt,
@@ -5108,9 +5236,9 @@ class StudioKernel:
                     with self._lock:
                         self._last_kvlink_sample = kv_samp
             except RuntimeError as e:
-                if "unknown brick_id" in str(e).lower() and hasattr(self.adapter, "invalidate_cache_ids"):
+                if retry and "unknown brick_id" in str(e).lower() and hasattr(self.adapter, "invalidate_cache_ids"):
                     self.adapter.invalidate_cache_ids(helios_ids)  # type: ignore[attr-defined]
-                    return _do_extract_and_mount()
+                    return _do_extract_and_mount(retry=False)
                 raise
             return mount_res, meta_list, extract_total_ms
 
@@ -5120,6 +5248,8 @@ class StudioKernel:
         # Evict any orphan bricks that were previously tracked on the GPU bus but are no longer active
         new_active_ids = {m["id"] for m in brick_meta}
         with self._lock:
+            if plan and (self.bus_revision != snap_rev or self.adapter is not plan.adapter):
+                raise RuntimeError("Studio bus changed while extracting the Helios plan")
             if not is_narrowed_view:
                 self._last_mounted_brick_ids = [m["id"] for m in brick_meta]
             orphan_ids = [] if is_narrowed_view else [bid for bid in self._active_helios_ids if bid not in new_active_ids]
@@ -11578,12 +11708,15 @@ class StudioKernel:
                 except Exception:
                     pass
 
+            previous = self.adapter
             self.adapter = new_adapter
             self.default_max_tokens = eff_max_tokens
             self._active_helios_ids.clear()
             self._active_brick_keys.clear()
             self.bus_revision += 1
 
+        if isinstance(previous, HeliosAdapter):
+            previous.release_reader(self)
         health = self.adapter.health()
         self.guardrails.record_audit(
             event="adapter.reconfigure",

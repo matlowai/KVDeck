@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Protocol, runtime_checkable
 
@@ -879,6 +880,24 @@ def _reconcile_gpu_and_arena(
     }
 
 
+class _ReaderPlan:
+    """Pin candidate handles until a Studio kernel publishes or abandons its plan."""
+
+    def __init__(self, adapter: HeliosAdapter) -> None:
+        self.adapter = adapter
+        self.handles: set[str] = set()
+        self.resident: Optional[set[str]] = None
+
+    def extract(self, **kwargs: Any) -> dict[str, Any]:
+        # Retirement must not race the interval between lookup and pinning.
+        with self.adapter._reader_lock:
+            info = self.adapter.extract_brick(**kwargs)
+            handle = info["helios_brick_id"]
+            self.handles.add(handle)
+            self.adapter._managed.add(handle)
+            return info
+
+
 class HeliosAdapter:
     """Live Flare/Helios GPU 0 KVDeck Adapter (`http://127.0.0.1:8010`)."""
 
@@ -901,6 +920,13 @@ class HeliosAdapter:
         self.brick_ns = brick_ns
         self.resident_weight_bytes, self.engram_ram_bytes, self._weights_provenance = _measure_weight_bytes(self.weights_dir)
         self._cache_lock = threading.Lock()
+        # One adapter can serve several kernels. Keep the previous plan pinned
+        # until its replacement has been completely extracted and mounted.
+        self._reader_lock = threading.RLock()
+        self._readers: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
+        self._plans: set[_ReaderPlan] = set()
+        self._managed: set[str] = set()
+        self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
         self._extracted_cache: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self._inflight_extract_locks: dict[tuple[str, str, str, str, str], threading.Lock] = {}
@@ -1090,6 +1116,10 @@ class HeliosAdapter:
                 self._supports_kv_offload = False
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
             return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
+        if st == 200:
+            # The vault now owns these handles until an explicit reload or eviction.
+            with self._reader_lock:
+                self._managed.difference_update(brick_ids)
         if st == 200 and tgt == "nvme":
             written = int(res.get("bytes_written") or res.get("disk_bytes") or 0)
             if written > 0:
@@ -1617,6 +1647,48 @@ class HeliosAdapter:
             return {"steering_scale": 0.0}
         return None
 
+    def begin_plan(self) -> _ReaderPlan:
+        """Check the remote registry before reusing any locally cached handles."""
+        with self._reader_lock:
+            with self._cache_lock:
+                known = set(self._id_to_key)
+            plan = _ReaderPlan(self)
+            known.update(self._pinned())
+            if known:
+                inventory = self.list_engine_bricks()
+                rows = inventory.get("data", inventory).get("bricks")
+                if isinstance(rows, list):
+                    plan.resident = {row["brick_id"] for row in rows}
+                    missing = known - plan.resident
+                    if missing:
+                        self.invalidate_cache_ids(list(missing))
+                elif inventory.get("status") != 404:
+                    raise RuntimeError("Cannot validate the Helios brick registry")
+            self._plans.add(plan)
+            return plan
+
+    def _pinned(self) -> set[str]:
+        return set().union(*self._readers.values(), *(plan.handles for plan in self._plans))
+
+    def finish_plan(self, plan: _ReaderPlan, reader: Any, handles: Optional[list[str]]) -> None:
+        """None aborts publication. An empty list releases this reader's last plan."""
+        with self._reader_lock:
+            if handles is not None:
+                self._readers[reader] = set(handles)
+            self._plans.remove(plan)
+            self._retire_unused()
+
+    def release_reader(self, reader: Any) -> None:
+        with self._reader_lock:
+            if self._readers.pop(reader, None):
+                self.registry_revision += 1
+            self._retire_unused()
+
+    def _retire_unused(self) -> None:
+        unused = self._managed - self._pinned()
+        if unused:
+            self._evict_handles(sorted(unused))
+
     def extract_brick(
         self,
         brick_id: str,
@@ -1630,11 +1702,10 @@ class HeliosAdapter:
         m_hash = sha12(eff_model)[:6]
         p_hash = "root" if not primer_text else sha12(primer_text)
         b_hash = sha12(body_text)
-        has_tools_sys = "<tools>" in (system_prompt or "")
-        s_tag = f"t{sha12(system_prompt)[:6]}" if has_tools_sys else "std"
+        s_tag = sha12(system_prompt or "")
         cache_key = (brick_id, b_hash, eff_model, p_hash, s_tag)
         prefix = make_delimited_brick_prefix(brick_id, ns=self.brick_ns)
-        helios_bid = f"{prefix}{b_hash}_{m_hash}_{p_hash}_{s_tag}" if has_tools_sys else f"{prefix}{b_hash}_{m_hash}_{p_hash}"
+        helios_bid = f"{prefix}{b_hash}_{m_hash}_{p_hash}_{s_tag}"
 
         with self._cache_lock:
             cached = self._extracted_cache.get(cache_key)
@@ -1815,53 +1886,47 @@ class HeliosAdapter:
         with self._cache_lock:
             self._last_alloc = {"tokens": 0, "pages": 0, "brick_ids": []}
 
-    def invalidate_cache_ids(self, helios_ids: list[str]) -> None:
-        with self._cache_lock:
+    def invalidate_cache_ids(self, helios_ids: list[str], *, retired: bool = False) -> None:
+        with self._reader_lock, self._cache_lock:
+            if not retired:
+                self.registry_revision += 1
             for hid in helios_ids:
-                k = self._id_to_key.pop(hid, None)
-                if k is not None:
-                    self._extracted_cache.pop(k, None)
+                key = self._id_to_key.pop(hid, None)
+                if key is not None:
+                    self._extracted_cache.pop(key, None)
+                    self._inflight_extract_locks.pop(key, None)
+                self._managed.discard(hid)
 
-    def evict_brick(self, brick_id: str, *, exact: bool = False) -> dict[str, Any]:
+    def _evict_handles(self, handles: list[str]) -> dict[str, Any]:
+        # Only exact IDs are safe. Prefixes also match siblings such as api_helpers.
         before = self.metrics()
-        raw_id = str(brick_id or "").strip()
-        with self._cache_lock:
-            is_exact_handle = bool(
-                exact
-                or raw_id in self._id_to_key
-                or (raw_id.startswith(f"{self.brick_ns}_") and not raw_id.endswith("_") and "_" in raw_id[len(self.brick_ns) + 1 :])
-            )
-            if is_exact_handle:
-                k = self._id_to_key.pop(raw_id, None)
-                if k is not None:
-                    self._extracted_cache.pop(k, None)
-                payload: dict[str, Any] = {"brick_ids": [raw_id]}
-                evict_key = raw_id
-            else:
-                full_prefix = make_delimited_brick_prefix(raw_id, ns=self.brick_ns)
-                stale_hids = [hid for hid in self._id_to_key if hid.startswith(full_prefix)]
-                for hid in stale_hids:
-                    k = self._id_to_key.pop(hid, None)
-                    if k is not None:
-                        self._extracted_cache.pop(k, None)
-                payload = {"prefix": full_prefix}
-                evict_key = full_prefix
-        st, res = self._post("/v1/kv/evict", payload, timeout=30)
-        # Fallback for older Helios builds supporting only prefix eviction on exact handles
-        if is_exact_handle and st == 400:
-            st, res = self._post("/v1/kv/evict", {"prefix": raw_id}, timeout=30)
+        st, res = self._post("/v1/kv/evict", {"brick_ids": handles}, timeout=30)
+        if st == 200:
+            self.invalidate_cache_ids(handles, retired=True)
         after = self.metrics()
         return {
-            "ok": st == 200,
-            "status": st,
-            "prefix": evict_key,
-            "exact": is_exact_handle,
+            "ok": st == 200, "status": st,
             "evicted": int(res.get("evicted", 0)) if isinstance(res, dict) else 0,
             "remaining": int(res.get("remaining", 0)) if isinstance(res, dict) else 0,
             "delta_free_snapshots": after.get("flare_free_snapshots", 0) - before.get("flare_free_snapshots", 0),
             "delta_cached_checkpoints": after.get("flare_cached_checkpoints", 0) - before.get("flare_cached_checkpoints", 0),
             "delta_cached_kv_pages": after.get("flare_cached_kv_pages", 0) - before.get("flare_cached_kv_pages", 0),
         }
+
+    def evict_brick(self, brick_id: str, *, exact: bool = False) -> dict[str, Any]:
+        raw_id = str(brick_id or "").strip()
+        with self._reader_lock:
+            with self._cache_lock:
+                is_handle = exact or raw_id in self._id_to_key
+                ids = {raw_id} if is_handle else {
+                    hid for hid, key in self._id_to_key.items() if key[0] == raw_id
+                }
+            eligible = ids - self._pinned()
+            result = self._evict_handles(sorted(eligible)) if eligible else {
+                "ok": True, "status": 200, "evicted": 0,
+            }
+            return {**result, "prefix": raw_id if is_handle else make_delimited_brick_prefix(
+                raw_id, ns=self.brick_ns), "exact": is_handle, "deferred": len(ids - eligible)}
 
     def evict_exact_handle(self, handle: str) -> dict[str, Any]:
         return self.evict_brick(handle, exact=True)

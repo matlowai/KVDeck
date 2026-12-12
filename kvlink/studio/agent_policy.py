@@ -40,15 +40,30 @@ from kvlink.studio.coding_tools import (
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
 
-# KVDeck-OS v3.6 Checkpoint-Composed Frozen-H_bus Memory Hierarchy (48k Tail Window + 0.05ms Sync + Law #2 Crates)
+# KVDeck-OS checkpoint policy and file working set
 MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
 TARGET_TAIL_TOKENS: int = 7_500
-TAIL_COMPACT_HIGH_WATER: int = 48_000
+TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
+# Match the absolute trigger in the pi 1.9.0 benchmark (196608 minus 16384).
+CONTEXT_COMPACT_HIGH_WATER: int = 180_224
+KVOS_CONTEXT_WINDOW: int = 524_288
+DEFAULT_CODING_MAX_TOKENS: int = MIN_THINKING_MAX_TOKENS + 4096
 CRATE_PACK_MIN_SINGLE_FILES: int = 5
 CRATE_MAX_SINGLE_CHARS: int = 10_000
 CRATE_TARGET_CHARS: int = 16_000
 CRATE_MAX_CHARS: int = 24_000
+
+
+def validate_compaction(value: int, scope: str, n_ctx: int, output: int) -> int:
+    """Reserve the requested generation budget when setting a history checkpoint."""
+    if scope not in ("prompt", "tail"):
+        raise ValueError("compact_scope must be prompt or tail")
+    if type(value) is not int or value <= 0:
+        raise ValueError("compact_high_water must be a positive integer")
+    if value >= n_ctx - max(output, MIN_THINKING_MAX_TOKENS):
+        raise ValueError("compact_high_water must leave room for generation and prompt framing in n_ctx")
+    return value
 
 
 def _sha16(text: str) -> str:
@@ -452,13 +467,19 @@ class KVOSPolicy:
         kernel: Any,
         tool_specs: Sequence[Mapping[str, Any]],
         *,
-        n_ctx: int = 196608,
+        n_ctx: int = KVOS_CONTEXT_WINDOW,
         output_floor: int = MIN_THINKING_MAX_TOKENS,
         slice_threshold_tokens: int = 8000,
+        compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
+        compact_scope: str = "prompt",
     ) -> None:
         self.kernel = kernel
         self.n_ctx = int(n_ctx)
         self.output_floor = int(output_floor)
+        self.compact_scope = compact_scope
+        self.compact_high_water = validate_compaction(
+            compact_high_water, compact_scope, self.n_ctx, self.output_floor
+        )
         self.slice_threshold_tokens = int(slice_threshold_tokens)
         self.tool_specs: list[dict[str, Any]] = [dict(sp) for sp in tool_specs]
         self.openai_tools: list[dict[str, Any]] = format_openai_tools(self.tool_specs)
@@ -554,6 +575,8 @@ class KVOSPolicy:
             self.mounted_files_lru[:0] = cold_missing + hot_missing
 
     def start_request(self, user_prompt: str, prior_turns: Sequence[Mapping[str, Any]] = ()) -> None:
+        if self._freeze_h_bus_mid_turn and hasattr(self.kernel, "enable_coding_symbol_anchor"):
+            self.kernel.enable_coding_symbol_anchor()
         self.user_request = str(user_prompt or "")
         self.amendment_notices = []
         self.mutation_notices = []
@@ -644,6 +667,11 @@ class KVOSPolicy:
                 tok += estimate_tokens(str(fn.get("name") or "")) + estimate_tokens(str(fn.get("arguments") or "")) + 8
         return tok
 
+    def checkpoint_due(self, prompt_tokens: int, tail_tokens: int) -> bool:
+        """Use the assembled prompt estimate or just retained tool history, never reasoning length."""
+        tokens = prompt_tokens if self.compact_scope == "prompt" else tail_tokens
+        return tokens > self.compact_high_water
+
     def _compact_older_tail_turns(
         self,
         keep_recent_turns: int = 4,
@@ -661,10 +689,11 @@ class KVOSPolicy:
         prose notes so `tail_tokens` stays bounded (~6k-14k) across 48-64 rounds.
 
         When `force=False` (checkpoint hysteresis for Helios `(H_bus, tail_token_ids)` prefix caching),
-        skip compaction while `session_tail` is below `TAIL_COMPACT_HIGH_WATER` so `messages[1]` and
+        skip compaction while `session_tail` is at or below the configured tail limit so `messages[1]` and
         prior tail turns remain 100% byte-identical and append-only between checkpoints!
         """
-        if not force and self._estimate_session_tail_tokens() <= TAIL_COMPACT_HIGH_WATER:
+        if not force and (self.compact_scope != "tail"
+                          or self._estimate_session_tail_tokens() <= self.compact_high_water):
             return
         for eff_keep in (keep_recent_turns, min(keep_recent_turns, 3), min(keep_recent_turns, 2)):
             spans: list[tuple[int, int, bool]] = []
@@ -1012,54 +1041,45 @@ class KVOSPolicy:
         candidates = sorted(self._dirty_files | set(self._turn_touched_files))
         flushed: list[str] = []
         if candidates:
-            defer_ctx = self.kernel.defer_kv_sync() if hasattr(self.kernel, "defer_kv_sync") else None
-            if defer_ctx is not None:
-                defer_ctx.__enter__()
-            try:
+            # Never compact away tool evidence if the source checkpoint cannot be built.
+            # Leave dirty candidates pending on failure, and let the runner record the error.
+            with self.kernel.defer_kv_sync():
                 for rel in candidates:
                     if not rel or is_ephemeral_scratch_path(rel):
                         continue
                     try:
                         text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(
-                            rel, actor="human", max_bytes=None
+                            rel, actor="agent", max_bytes=None
                         )
-                    except Exception:
+                    except FileNotFoundError:
+                        if self.kernel._replace_checkpoint_source(rel, None):
+                            flushed.append(rel)
                         continue
-                    if not text:
+                    existing, in_crate, stored_hash = self._find_mounted_file(rel_posix)
+                    if existing is not None and stored_hash == _sha16(text) and not existing.get("sliced"):
                         continue
-                    chash = _sha16(text)
-                    existing_b, _in_crate, stored_hash = self._find_mounted_file(rel_posix)
-                    if existing_b is not None and stored_hash == chash and not existing_b.get("sliced"):
-                        continue
-                    try:
-                        ent = self.kernel.graph.ensure_file_entity(rel_posix, content=text)
-                        if existing_b is not None:
-                            b = self.kernel._refresh_mounted_file_brick(
-                                rel_posix,
-                                text,
-                                promote_hot=False,
-                                entity_id=ent["id"],
-                            )
-                            if b is not None:
-                                with self.kernel._lock:
-                                    self.kernel._pending_patch_ids.add(b["id"])
-                                    self.kernel._active_helios_ids.pop(b["id"], None)
-                                    self.kernel._active_brick_keys.pop(b["id"], None)
+                    self.kernel.graph.ensure_file_entity(rel_posix, content=text)
+                    small = len(text) < CRATE_MAX_SINGLE_CHARS
+                    if in_crate and existing is not None:
+                        prior = existing["member_contents"][rel_posix]
+                        group_size = len(existing["content"]) - len(prior.rstrip()) + len(text.rstrip())
+                        if not small or group_size > CRATE_MAX_CHARS:
+                            # Mount first so a failed read cannot drop the original member.
+                            with self.kernel._lock:
+                                origin = (existing["id"], list(existing["members"]))
+                                self.kernel.mount_file(rel_posix, tier="T1", actor="agent")
+                                self.kernel._replace_checkpoint_source(rel_posix, None, group_id=origin[0])
+                                promoted, _, _ = self._find_mounted_file(rel_posix)
+                                if promoted is not None:
+                                    promoted["packed_origin"] = origin
                         else:
-                            self.kernel.mount_file(rel_posix, tier="T1", actor="human")
-                        self._touch_file_lru(rel_posix)
-                        flushed.append(rel_posix)
-                    except Exception:
-                        pass
-            finally:
-                if defer_ctx is not None:
-                    defer_ctx.__exit__(None, None, None)
-            if flushed:
-                with self.kernel._lock:
-                    self.kernel.bus_revision += 1
-
-        self._dirty_files.clear()
-        self._turn_touched_files.clear()
+                            self.kernel._replace_checkpoint_source(rel_posix, text)
+                    elif not self.kernel._replace_checkpoint_source(
+                        rel_posix, text, restore_limit=CRATE_MAX_CHARS if small else 0,
+                    ):
+                        self.kernel.mount_file(rel_posix, tier="T1", actor="agent")
+                    self._touch_file_lru(rel_posix)
+                    flushed.append(rel_posix)
 
         # At checkpoint boundaries, release transient `&mut` pins so all small files pack cleanly into `&T` crates!
         self._mut_borrows = []
@@ -1080,19 +1100,19 @@ class KVOSPolicy:
                 break
             offloaded_now += 1
 
-        if sync:
+        # Text-only adapters do not implement a Helios brick extraction contract.
+        if sync and getattr(self.kernel.adapter, "supports_kv_bricks", False):
             supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
-            try:
-                sig_sync = inspect.signature(self.kernel.sync_kv).parameters
-                sync_kw: dict[str, Any] = {}
-                if "skip_mount" in sig_sync:
-                    sync_kw["skip_mount"] = supports_bids
-                if "system_prompt" in sig_sync and self._use_native_tools:
-                    sync_kw["system_prompt"] = self._brick_sys_prompt
-                self.kernel.sync_kv(**sync_kw)
-            except Exception:
-                pass
+            sig_sync = inspect.signature(self.kernel.sync_kv).parameters
+            sync_kw: dict[str, Any] = {}
+            if "skip_mount" in sig_sync:
+                sync_kw["skip_mount"] = supports_bids
+            if "system_prompt" in sig_sync and self._use_native_tools:
+                sync_kw["system_prompt"] = self._brick_sys_prompt
+            self.kernel.sync_kv(**sync_kw)
 
+        self._dirty_files.clear()
+        self._turn_touched_files.clear()
         if flushed or pack_res.get("action") == "pack_crates" or offloaded_now > 0:
             self.checkpoint_flushes += 1
         return {
@@ -1366,6 +1386,9 @@ class KVOSPolicy:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
             sync_res = self.kernel.sync_kv(**sync_kw) or {}
         except Exception:
+            # Never use an old bus after a failed registry check or extraction.
+            if supports_kv and supports_bids:
+                raise
             sync_res = {}
         compose_ms = float(sync_res.get("compose_ms") or round((time.perf_counter() - t0) * 1000.0, 2))
         extract_ms = float(sync_res.get("extract_total_ms") or 0.0)
@@ -1375,10 +1398,12 @@ class KVOSPolicy:
         mounted_bricks = list(self.kernel.active_bricks)
         gpu_meta = list(sync_res.get("brick_meta") or [])
         gpu_ids = {str(m["id"]) for m in gpu_meta if isinstance(m, Mapping) and m.get("id")}
-        brick_ids = list(
-            sync_res.get("helios_brick_ids")
-            or [str(b["helios_brick_id"]) for b in mounted_bricks if b.get("helios_brick_id")]
-        )
+        if "brick_meta" in sync_res:
+            brick_ids = [str(m["helios_brick_id"]) for m in gpu_meta if m.get("helios_brick_id")]
+        else:
+            brick_ids = list(sync_res.get("helios_brick_ids") or [
+                str(b["helios_brick_id"]) for b in mounted_bricks if b.get("helios_brick_id")
+            ])
         if not gpu_ids and brick_ids:
             gpu_ids = {str(b["id"]) for b in mounted_bricks if b.get("helios_brick_id")}
         mounted_files = [str(b.get("file") or b.get("id")) for b in mounted_bricks]
@@ -1790,8 +1815,10 @@ class CodingAgentRunner:
         *,
         mode: str = "kv_os",
         max_rounds: int = 24,
-        n_ctx: int = 196608,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        n_ctx: int = KVOS_CONTEXT_WINDOW,
+        compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
+        compact_scope: str = "prompt",
+        max_tokens: int = DEFAULT_CODING_MAX_TOKENS,
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
         interactive_approvals: bool = False,
@@ -1843,6 +1870,8 @@ class CodingAgentRunner:
                 kernel,
                 kvos_specs,
                 n_ctx=self.n_ctx,
+                compact_high_water=compact_high_water,
+                compact_scope=compact_scope,
                 output_floor=self.max_tokens,
             )
             self.policy._freeze_h_bus_mid_turn = True
@@ -1888,6 +1917,7 @@ class CodingAgentRunner:
         consecutive_cutoffs = 0
         cutoff_recoveries = 0
         incomplete_cutoff = False
+        completed_reply = False
         min_headroom = self.n_ctx
         total_model_s = 0.0
         total_tool_s = 0.0
@@ -1945,13 +1975,12 @@ class CodingAgentRunner:
 
             # KVDeck-OS v3.5 Checkpoint-Composed Frozen-H_bus MMU:
             # - Round 1: pack any inherited standalone files into cohesive `&T` crates ONCE before locking H_bus.
-            # - Mid-turn: keep H_bus 100% frozen (0ms sync_kv + 25-55ms Helios (H_bus, tail) prefix-cache hits!);
-            #   ONLY flush dirty files + repack crates + fold tail when tail exceeds TAIL_COMPACT_HIGH_WATER!
+            # Tail-only controls check before compose. Prompt mode counts the assembled request below.
             if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy):
                 if self.policy._freeze_h_bus_mid_turn:
                     need_compact_ckpt = (
-                        bool(self.policy.session_tail)
-                        and self.policy._estimate_session_tail_tokens() > TAIL_COMPACT_HIGH_WATER
+                        self.policy.compact_scope == "tail" and bool(self.policy.session_tail)
+                        and self.policy.checkpoint_due(0, self.policy._estimate_session_tail_tokens())
                     )
                     if round_idx == 1:
                         pack_res = self.policy.pack_immutable_crates()
@@ -2012,6 +2041,16 @@ class CodingAgentRunner:
                             pass
 
             req = self.policy.compose()
+            if (isinstance(self.policy, KVOSPolicy) and self.policy.compact_scope == "prompt"
+                    and self.policy.session_tail and self.policy.checkpoint_due(req.prompt_tokens, 0)):
+                # Only the recomposed request goes to inference. Count its prompt once.
+                self.policy.cumulative_prompt_tokens -= req.prompt_tokens
+                flush_res = self.policy.flush_dirty_bricks(sync=False)
+                self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
+                self.policy._opening_user_text = None
+                yield ("context_relief", {"round": round_idx, "mode": self.mode,
+                                          "trigger_prompt_tokens": req.prompt_tokens, **flush_res})
+                req = self.policy.compose()
             headroom = self.n_ctx - req.prompt_tokens
             if headroom < self.max_tokens:
                 relief = self.policy.relieve(force=True) if isinstance(self.policy, KVOSPolicy) else self.policy.relieve()
@@ -2259,6 +2298,7 @@ class CodingAgentRunner:
                     notice = self.policy.apply_amendment(next_fu, note="queued follow-up")
                     yield ("agent_followup", {"round": round_idx, "message": next_fu, "notice": notice})
                     continue
+                completed_reply = bool(reply.strip())
                 break
             consecutive_cutoffs = 0
 
@@ -2400,15 +2440,20 @@ class CodingAgentRunner:
         wall_s = round(time.perf_counter() - t_wall0, 3)
         mean_gen = round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1)
         max_gen = max(round_gen_tokens) if round_gen_tokens else 0
+        capped = (rounds_executed >= self.max_rounds and not completed_reply
+                  and not self._aborted and not incomplete_cutoff)
         receipt = {
-            "ok": (not self._aborted) and (not incomplete_cutoff),
+            "ok": completed_reply and not self._aborted and not incomplete_cutoff,
             "aborted": self._aborted,
             "incomplete_cutoff": incomplete_cutoff,
             "cutoff_recoveries": cutoff_recoveries,
             "context_mode": self.mode,
             "rounds": rounds_executed,
             "round_timings": round_timings,
-            "max_rounds_reached": rounds_executed >= self.max_rounds,
+            "max_rounds_reached": capped,
+            "n_ctx": self.n_ctx,
+            "compact_high_water": getattr(self.policy, "compact_high_water", None),
+            "compact_scope": getattr(self.policy, "compact_scope", None),
             "max_tokens_floor": self.max_tokens,
             "mean_gen": mean_gen,
             "max_gen": max_gen,

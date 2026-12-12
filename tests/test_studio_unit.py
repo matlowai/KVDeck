@@ -745,6 +745,9 @@ def _start_fake_helios(state: _FakeHeliosState) -> tuple[ThreadingHTTPServer, in
             body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
             if self.path == "/v1/kv/extract":
                 state.extract_calls.append(body)
+                rows = state.bricks_payload["bricks"]
+                if not any(row["brick_id"] == body["brick_id"] for row in rows):
+                    rows.append({"brick_id": body["brick_id"], "tier": "vram", "n_tokens": 2232, "n_pages": 35})
                 self._send_json(200, {"n_tokens": 2232, "n_pages": 35, "extract_ms": 14.5})
                 return
             if self.path == "/v1/kv/mount":
@@ -757,7 +760,13 @@ def _start_fake_helios(state: _FakeHeliosState) -> tuple[ThreadingHTTPServer, in
                 return
             if self.path == "/v1/kv/evict":
                 state.evict_calls.append(str(body.get("prefix") or ""))
-                self._send_json(200, {"evicted": 1, "remaining": 0})
+                rows = state.bricks_payload["bricks"]
+                ids = set(body.get("brick_ids", []))
+                prefix = body.get("prefix")
+                before = len(rows)
+                rows[:] = [row for row in rows if row["brick_id"] not in ids
+                           and not (prefix and row["brick_id"].startswith(prefix))]
+                self._send_json(200, {"evicted": before - len(rows), "remaining": len(rows)})
                 return
             if self.path == "/v1/kv/offload":
                 if not state.support_m2:
