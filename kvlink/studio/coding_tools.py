@@ -185,6 +185,9 @@ def _scrubbed_shell_env() -> dict[str, str]:
     return env
 
 
+MATCHED_FILE_TOOLS = frozenset({"read_file", "list_files", "edit_file", "write_file"})
+
+
 class CodingToolbox:
     """Shared workspace coding toolbox backed directly by `StudioKernel`."""
 
@@ -199,6 +202,7 @@ class CodingToolbox:
         interactive_approvals: bool = False,
         defer_brick_refresh: bool = False,
         on_command_chunk: Optional[Any] = None,
+        allowed_tools: Optional[frozenset[str]] = None,
     ) -> None:
         self.kernel = kernel
         self.mode = "legacy" if str(mode).strip().lower() == "legacy" else "kv_os"
@@ -207,6 +211,7 @@ class CodingToolbox:
         self.auto_approve_commands = bool(auto_approve_commands)
         self.interactive_approvals = bool(interactive_approvals)
         self.defer_brick_refresh = bool(defer_brick_refresh)
+        self.allowed_tools = allowed_tools
         self.on_command_chunk = on_command_chunk
         self.turn_deadline: Optional[float] = None
         self.workspace_root: Path = Path(kernel.workspace_root).resolve()
@@ -335,6 +340,8 @@ class CodingToolbox:
                     },
                 },
             ])
+        if self.allowed_tools is not None:
+            return [spec for spec in specs if spec["name"] in self.allowed_tools]
         return specs
 
     # ------------------------------------------------------------------
@@ -499,6 +506,9 @@ class CodingToolbox:
 
     def execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
         tname = str(name or "").strip()
+        if self.allowed_tools is not None and tname not in self.allowed_tools:
+            return {"ok": False, "tool": tname, "denied": True,
+                    "error": "Matched trial allows only " + ", ".join(sorted(self.allowed_tools))}
         a = dict(args or {})
         try:
             if tname == "list_files":

@@ -28,6 +28,42 @@ from typing import Any, Iterator, Optional
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
 
 
+def installed_pi(path: str) -> dict[str, Any]:
+    """Resolve a trusted npm pi entry point without running a browser-supplied command."""
+    home = Path.home()
+    roots = [home / ".local/lib/node_modules", home / ".nvm/versions/node",
+             home / ".npm-global/lib/node_modules", Path("/usr/lib/node_modules"),
+             Path("/usr/local/lib/node_modules"), Path("/opt/homebrew/lib/node_modules")]
+    roots.extend(Path(r) for r in os.getenv("KVLINK_PI_ROOTS", "").split(os.pathsep)
+                 if r and Path(r).is_absolute())
+    try:
+        binary = Path(path).expanduser()
+        if not binary.is_absolute():
+            raise ValueError("Enter an absolute path to pi on the Studio host.")
+        binary = binary.resolve(strict=True)
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError("Select an executable pi file, not a directory.")
+        if not any(binary.is_relative_to(r.resolve()) for r in roots):
+            raise ValueError("Outside trusted npm installs. Set KVLINK_PI_ROOTS to the trusted install directory on the Studio host.")
+        for base in list(binary.parents)[:3]:
+            manifest = base / "package.json"
+            if not manifest.is_file():
+                continue
+            meta = json.loads(manifest.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict) or meta.get("name") not in (
+                "@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"
+            ):
+                continue
+            bins = meta.get("bin")
+            if isinstance(bins, dict) and isinstance(bins.get("pi"), str) and (
+                base / bins["pi"]
+            ).resolve() == binary and meta.get("version"):
+                return {"available": True, "path": str(binary), "version": str(meta["version"])}
+    except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+        raise ValueError("Cannot read this pi installation. Check the host path and permissions.") from exc
+    raise ValueError("Choose the pi executable from an installed pi-coding-agent npm package.")
+
+
 def detect_pi_binary() -> dict[str, Any]:
     """Locate an installed `pi` CLI binary without hardcoding host user paths."""
     candidates: list[str] = []
@@ -173,8 +209,8 @@ class PiRpcSession:
         self.context_window = max(self.max_tokens + 32768, int(context_window))
         self.tools = str(tools)
 
-        info = detect_pi_binary()
-        self.pi_binary = pi_binary or info.get("path")
+        info = installed_pi(pi_binary) if pi_binary else detect_pi_binary()
+        self.pi_binary = info.get("path")
         self.pi_version = info.get("version")
         if not self.pi_binary:
             raise RuntimeError("pi CLI binary not found on PATH or ~/.local/bin/pi.")
@@ -372,6 +408,7 @@ class PiRpcSession:
         total_think_tokens = 0
         total_prompt_tokens = 0
         total_cache_read_tokens = 0
+        cache_reads: list[Optional[int]] = []
         compactions = 0
         cutoffs = 0
         tool_events: list[dict[str, Any]] = []
@@ -512,7 +549,9 @@ class PiRpcSession:
                     usage = msg.get("usage") or {}
                     in_tok = int(usage.get("input") or usage.get("prompt_tokens") or 0)
                     out_tok = int(usage.get("output") or usage.get("completion_tokens") or 0)
-                    cr_tok = int(usage.get("cacheRead") or usage.get("cache_read") or 0)
+                    cache_value = usage.get("cacheRead", usage.get("cache_read"))
+                    cr_tok = int(cache_value or 0)
+                    cache_reads.append(cr_tok if cache_value is not None else None)
                     if in_tok:
                         total_prompt_tokens += in_tok
                     if cr_tok:
@@ -558,6 +597,8 @@ class PiRpcSession:
                     "ttft_list_ms": ttft_list_ms,
                     "cumulative_prompt_tokens": total_prompt_tokens,
                     "cache_read_tokens": total_cache_read_tokens,
+                    "cache_reads_by_call": cache_reads,
+                    "pi_rpc_turn": self._turn_counter,
                     "compactions": compactions,
                     "tool_events": tool_events,
                     "final_text": "".join(final_text_parts),

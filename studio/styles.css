@@ -5862,7 +5862,17 @@ button.pill-status {
   flex: 1 1 340px;
 }
 
+@media (min-width: 901px) {
+  .cab-split-lanes {
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 900px) {
+  .cab-lane {
+    max-height: 520px;
+  }
+
   .cab-split-lanes {
     grid-template-columns: 1fr;
   }
@@ -5872,7 +5882,6 @@ button.pill-status {
   display: flex;
   flex-direction: column;
   min-height: 280px;
-  max-height: 520px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-elev);
@@ -6067,9 +6076,6 @@ button.pill-status {
 }
 
 .cab-notes-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -6077,15 +6083,16 @@ button.pill-status {
 }
 
 .cab-notes-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  cursor: pointer;
   font-size: 12px;
 }
 
+.cab-notes-hdr .muted-label {
+  margin-inline-start: 8px;
+}
+
 .cab-notes-list {
+  margin-top: 6px;
   display: flex;
   flex-direction: column;
   gap: 8px;

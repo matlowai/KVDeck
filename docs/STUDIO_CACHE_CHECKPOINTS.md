@@ -46,6 +46,22 @@ PYTHONPATH="$PWD:$PWD/tests" python3 -B -m unittest test_studio_shared_cache tes
 
 [Recorded controls](../experiments/results/studio_checkpoint_controls.json) include deliberately stale source cases, final-round decisions and a live registry check. In 24 simulated edit streams, stale or missing writer checkpoints fell from nine to zero and stale refreshed reads from six to zero. The live test returned the same free page count after both readers released their blocks. These checks measure file and handle correctness. For performance comparisons measure cold extraction, elapsed edit time, actual prefill, reuse and generation separately. A client reporting zero new extraction time does not establish a server-side cache hit.
 
+## Select an installed pi in Coding A/B
+
+Open **Coding A/B → Choose pi installation**. Paste the path to the executable on the machine running Studio, such as `~/.local/bin/pi`, and press Enter or **Use this pi**. Studio resolves symlinks, reads the npm package version and selects **Real pi CLI (RPC)** for B. The path stays with the comparison. Check the version and resolved path after reload. **Auto-detect** uses the server's `PI_BINARY`, PATH and local bin lookup. If a selected installation becomes unavailable, select a working installation or explicitly save **Built-in Pi-Linear**. The latter uses Studio's own linear agent.
+
+Manual selection accepts executable npm entry points for `@earendil-works/pi-coding-agent` and `@mariozechner/pi-coding-agent` in standard global npm, local, Homebrew and nvm locations. For another installation, set `KVLINK_PI_ROOTS` on the server to the trusted package directory containing the resolved executable before starting Studio. Use the platform path separator for multiple directories. Limit roots to trusted installations outside editable projects. Package metadata identifies the entry point and does not establish authenticity. A sandbox must expose the installation and Node. An executable path is local to Studio, even if the browser runs elsewhere.
+
+Both agents can write and execute commands automatically. Use isolated sample directories. Leave B empty to create a fresh scratch copy before the first paired request. When switching projects, clear the previous B directory and start a new session. Send a shared prompt with Ctrl+Enter or use the individual boxes. Expand the Turn Inspector to score results. Check actual files and tests independently. Git counts reflect current directory status, and Σ TTFT sums per-round time to first token. Compare whole-task timing separately, including startup and preparation.
+
+## Matched trials
+
+Choose real pi, save the source under **Dir A**, then click **Matched trial**. Studio creates two fresh scratch copies using the existing A/B copy filters. The trial uses new chat histories and separate project paths. KVDeck uses a unique trial identifier in its system prompt and brick identity. Both agents can list, read, edit and write files. **Allow shell on both sides** adds KVDeck's command tool and pi's bash tool. Commands run automatically with the permissions of the Studio process. Scratch copies alone do not provide operating system isolation. Use trusted samples and run Studio in an isolated environment.
+
+The trial locks its tool settings and runs both lanes sequentially. Start another matched trial to change permissions. Ordinary A/B sessions retain automatic command execution. The trial uses a shorter instruction prompt and omits the general Studio tool registry. This changes model behavior, so keep these results separate from ordinary A/B measurements.
+
+The opening check requires pi to report zero cached tokens on its first RPC call and KVDeck to report only the prepared prefix length. Unknown counts, unexpected reuse and incomplete openings block paired follow-ups. The check covers reported opening usage only. It does not prove physical isolation on a shared backend. Later calls can reuse their own history. Use independent backend cache namespaces or dedicated fresh servers before labeling performance results cold. Do not purge a shared server.
+
 ## Turn budgets
 
 Studio coding and the coding A/B workbench allow 900 seconds per lane by default. Both accept a positive finite `timeout_s` and an optional `max_rounds`. In the JavaScript SDK these are `timeoutS` and `maxRounds`. Leave the round count unset for a time-only run. Set it explicitly to reproduce the older KVDeck round budget. Native pi uses its RPC deadline. It has no equivalent enforced round cap here.

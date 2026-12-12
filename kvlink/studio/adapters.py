@@ -2131,6 +2131,7 @@ class HeliosAdapter:
         comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
         prompt_toks = int(usage.get("prompt_tokens") or 0)
         done_ev: dict[str, Any] = {
+            "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
             "type": "done",
             "ttft_ms": round(ttft_ms, 2),
             "wall_s": round(t_end - t0, 2),

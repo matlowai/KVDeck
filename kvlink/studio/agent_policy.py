@@ -35,6 +35,7 @@ from kvlink.os_core.coherency_kernel import (
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
 from kvlink.studio.coding_tools import (
+    MATCHED_FILE_TOOLS,
     CodingToolbox,
     format_head_tail,
     is_ephemeral_scratch_path,
@@ -480,6 +481,7 @@ class KVOSPolicy:
         n_ctx: int = KVOS_CONTEXT_WINDOW,
         output_floor: int = MIN_THINKING_MAX_TOKENS,
         slice_threshold_tokens: int = 8000,
+        trial_id: str = "",
         compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
         compact_scope: str = "prompt",
     ) -> None:
@@ -502,7 +504,12 @@ class KVOSPolicy:
             mode="kv_os",
             native_tools=self._use_native_tools,
         )
-        reg = getattr(kernel, "tool_registry", None)
+        if trial_id:
+            self._sys_prompt = (
+                f"Comparison session {trial_id}. You are a coding agent. "
+                "Use only the declared tools. Inspect changes and report honestly what you verified."
+            )
+        reg = None if trial_id else getattr(kernel, "tool_registry", None)
         if reg is not None:
             try:
                 dir_info = reg.build_compact_directory()
@@ -1834,6 +1841,8 @@ class CodingAgentRunner:
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
         interactive_approvals: bool = False,
+        trial_id: str = "",
+        trial_shell: bool = False,
         model_id: Optional[str] = None,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
@@ -1860,8 +1869,10 @@ class CodingAgentRunner:
         self.loop_breaker_mode = loop_breaker_mode
 
         self._stream_chunks: list[tuple[str, str]] = []
+        trial_tools = MATCHED_FILE_TOOLS | {"run_command"} if trial_shell else MATCHED_FILE_TOOLS
         self.toolbox = CodingToolbox(
             kernel,
+            allowed_tools=trial_tools if trial_id else None,
             mode=self.mode,
             auto_approve_writes=auto_approve_writes,
             auto_approve_commands=auto_approve_commands,
@@ -1882,6 +1893,7 @@ class CodingAgentRunner:
             self.policy = KVOSPolicy(
                 kernel,
                 kvos_specs,
+                trial_id=trial_id,
                 n_ctx=self.n_ctx,
                 compact_high_water=compact_high_water,
                 compact_scope=compact_scope,
@@ -2283,6 +2295,10 @@ class CodingAgentRunner:
             if round_cut:
                 cutoffs += 1
             round_timings.append({
+                "cached_tokens": last_stats.get("cached_tokens"),
+                "server_prompt_tokens": last_stats.get("prompt_tokens"),
+                "mounted_tokens": req.brick_tokens if req.tail_only else 0,
+                "brick_ids": list(req.brick_ids or []),
                 "round": round_idx,
                 "compose_ms": round(float(req.compose_ms or 0.0), 2),
                 "think_start_ms": round_think_start_ms,

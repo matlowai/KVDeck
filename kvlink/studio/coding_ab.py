@@ -29,7 +29,7 @@ from kvlink.studio.agent_policy import (
     CONTEXT_COMPACT_HIGH_WATER, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW,
     CodingAgentRunner, validate_compaction, validate_turn_timeout,
 )
-from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary
+from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary, installed_pi
 
 SENSITIVE_DIR_PREFIXES: tuple[str, ...] = (
     "/etc",
@@ -69,6 +69,7 @@ _CLONE_IGNORE_DIRS = frozenset({
     ".pytest_cache",
     ".ruff_cache",
     ".kvlink_studio",
+    ".kvstudio",
     ".kv_os",
     "target",
     "dist",
@@ -178,11 +179,35 @@ def git_diff_snapshot(project_dir: Optional[Path]) -> dict[str, Any]:
         return {"available": False, "changed_files": [], "diff_stat": ""}
 
 
+def check_trial_opening(left, right) -> str:
+    """Screen for unexpected prefix reuse. A pass does not prove a cold backend."""
+    if not left or not right or not left.get("ok") or not right.get("ok"):
+        return "incomplete"
+    if right.get("engine") != "pi_cli" or right.get("pi_rpc_turn") != 1:
+        return "unexpected pi session"
+    reads = right.get("cache_reads_by_call") or []
+    rounds = left.get("round_timings") or []
+    if not reads or reads[0] is None or not rounds:
+        return "missing usage"
+    if reads[0] != 0:
+        return "pi opening reused a prefix"
+    first = rounds[0]
+    cached = first.get("cached_tokens")
+    mounted = first.get("mounted_tokens")
+    prompt = first.get("server_prompt_tokens")
+    if not all(type(n) is int and n >= 0 for n in (cached, mounted, prompt)) or prompt <= mounted:
+        return "missing or inconsistent KV usage"
+    if cached != mounted:
+        return "KV opening differs from prepared prefix"
+    return "pass"
+
+
 class CodingABCoordinator:
     """Manages interactive dual-directory A/B coding sessions (`KVDeck-OS` vs `Pi / Classic`)."""
 
     def __init__(self, primary_kernel: Any) -> None:
         self.primary_kernel = primary_kernel
+        self._turn_active = False
         self._lock = threading.RLock()
         self._sessions_dir = Path(primary_kernel.state_dir) / "coding_ab_sessions"
         self._sandboxes_dir = Path(primary_kernel.state_dir) / "ab_sandboxes"
@@ -191,7 +216,7 @@ class CodingABCoordinator:
 
         self._pi_info = detect_pi_binary()
         self._pi_session: Optional[PiRpcSession] = None
-        self._pi_session_key: Optional[tuple[str, str, str]] = None
+        self._pi_session_key: Optional[tuple[str, ...]] = None
         self._aux_kernels: dict[str, Any] = {}
         self._active_left_runner: Optional[CodingAgentRunner] = None
         self._active_right_runner: Optional[CodingAgentRunner] = None
@@ -306,6 +331,15 @@ class CodingABCoordinator:
             self._aux_kernels[resolved] = aux
             return aux
 
+    def _selected_pi(self) -> dict[str, Any]:
+        path = self._session.get("pi_binary")
+        if not path:
+            return detect_pi_binary()
+        try:
+            return installed_pi(path)
+        except ValueError as exc:
+            return {"available": False, "path": path, "version": None, "error": str(exc)}
+
     def _ensure_pi_session(self, dir_b: Path) -> PiRpcSession:
         ep = self._adapter_endpoint_info()
         if not ep.get("live_http"):
@@ -313,7 +347,10 @@ class CodingABCoordinator:
                 "Real pi CLI requires an active HTTP local LLM backend (Helios / llama.cpp / OpenAI). "
                 "Connect a backend in Quick-Setup Wizard or switch Right Engine to Built-in Pi-Linear."
             )
-        key = (str(dir_b.resolve()), ep["base_url"], ep["model_id"])
+        info = self._selected_pi()
+        if not info["available"]:
+            raise ValueError(info.get("error") or "Choose an installed pi CLI or switch to Built-in Pi-Linear.")
+        key = (str(dir_b.resolve()), ep["base_url"], ep["model_id"], info["path"], info["version"])
         with self._lock:
             if self._pi_session is not None and self._pi_session_key == key and self._pi_session.is_running():
                 return self._pi_session
@@ -321,8 +358,13 @@ class CodingABCoordinator:
                 self._pi_session.close()
                 self._pi_session = None
             pi_state = self._sessions_dir / f"pi_runtime_{self._session['session_id']}"
+            options = {}
+            if self._session.get("trial_id"):
+                options["tools"] = "read,edit,write,ls" + (",bash" if self._session.get("allow_shell") else "")
             self._pi_session = PiRpcSession(
                 workspace_dir=dir_b,
+                pi_binary=self._session.get("pi_binary") or None,
+                **options,
                 state_dir=pi_state,
                 base_url=ep["base_url"],
                 model_id=ep["model_id"],
@@ -335,7 +377,7 @@ class CodingABCoordinator:
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
-            self._pi_info = detect_pi_binary()
+            self._pi_info = self._selected_pi()
             ep = self._adapter_endpoint_info()
             return {
                 "ok": True,
@@ -345,15 +387,59 @@ class CodingABCoordinator:
                 "session": json.loads(json.dumps(self._session)),
             }
 
+    def _matched_trial(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Create two private copies of a clean input. Never reuse prior lane histories."""
+        shell = body.get("allow_shell", False)
+        if type(shell) is not bool:
+            raise ValueError("allow_shell must be a boolean")
+        info = self._selected_pi()
+        if not info["available"] or not self._adapter_endpoint_info()["live_http"]:
+            raise ValueError("Choose a working pi installation and HTTP backend first.")
+        src = validate_project_dir(body.get("dir_a") or self.primary_kernel.workspace_root)
+        if self._sandboxes_dir.resolve().is_relative_to(src):
+            raise ValueError("Choose a project outside the Studio state directory.")
+        a = safe_clone_project_dir(src, self._sandboxes_dir, "trial_a")
+        b = safe_clone_project_dir(a, self._sandboxes_dir, "trial_b")
+        session = self._new_session_dict(dir_a=str(a), dir_b=str(b), right_engine="pi_cli")
+        session.update(trial_id=uuid.uuid4().hex, trial_source=str(src), allow_shell=shell,
+                       pi_binary=self._session.get("pi_binary", ""),
+                       left_controls=dict(self._session.get("left_controls") or {}))
+        if self._pi_session:
+            self._pi_session.close()
+            self._pi_session = None
+        self._session = session
+        self._save_session()
+        return self.get_status()
+
     def configure(self, body: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
+            if self._turn_active:
+                raise ValueError("Wait for the current turn before changing comparison settings.")
             reset = bool(body.get("reset") or body.get("new_session"))
+            if body.get("matched_trial") is True:
+                return self._matched_trial(body)
+            if self._session.get("trial_id") and not reset:
+                raise ValueError("Start a new session to change trial settings.")
             dir_a_raw = body.get("dir_a")
             dir_b_raw = body.get("dir_b")
             right_engine = body.get("right_engine")
             exec_mode = body.get("execution_mode")
             name = body.get("name")
             left_controls = body.get("left_controls")
+            previous = self._session.get("pi_binary", "")
+            selected = str(body.get("pi_binary", previous) or "").strip()
+            if right_engine is not None:
+                right_engine = str(right_engine).strip().lower()
+                if right_engine not in VALID_RIGHT_ENGINES:
+                    raise ValueError(f"right_engine must be one of {list(VALID_RIGHT_ENGINES)}")
+            use_pi = (right_engine or self._session.get("right_engine")) == "pi_cli"
+            if selected and (selected != previous or use_pi):
+                selected = installed_pi(selected)["path"]
+            if use_pi:
+                if not selected and not detect_pi_binary()["available"]:
+                    raise ValueError("Choose the path to an installed pi CLI first.")
+                if not self._adapter_endpoint_info()["live_http"]:
+                    raise ValueError("Real pi needs a live HTTP model backend.")
 
             if reset:
                 if self._pi_session is not None:
@@ -379,10 +465,7 @@ class CodingABCoordinator:
                 else:
                     self._session["dir_b"] = ""
             if right_engine is not None:
-                re_val = str(right_engine).strip().lower()
-                if re_val not in VALID_RIGHT_ENGINES:
-                    raise ValueError(f"right_engine must be one of {list(VALID_RIGHT_ENGINES)}")
-                self._session["right_engine"] = re_val
+                self._session["right_engine"] = right_engine
             if exec_mode is not None:
                 em_val = str(exec_mode).strip().lower()
                 if em_val not in VALID_EXECUTION_MODES:
@@ -409,11 +492,17 @@ class CodingABCoordinator:
                     lc["n_ctx"] = window
                 self._session["left_controls"] = lc
 
+            if self._pi_session and (previous != selected or self._session["right_engine"] != "pi_cli"):
+                self._pi_session.close()
+                self._pi_session = None
+            self._session["pi_binary"] = selected
             self._save_session()
             return self.get_status()
 
     def clone_dir_a_to_b(self, label: str = "pi_sandbox") -> dict[str, Any]:
         with self._lock:
+            if self._session.get("trial_id"):
+                raise ValueError("Matched trial directories are fixed.")
             src = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
             cloned = safe_clone_project_dir(src, self._sandboxes_dir, label=label)
             if self._pi_session is not None:
@@ -511,6 +600,8 @@ class CodingABCoordinator:
         runner = CodingAgentRunner(
             k_left,
             mode="kv_os",
+            trial_id=self._session.get("trial_id", ""),
+            trial_shell=self._session.get("allow_shell", False),
             max_rounds=max_rounds,
             timeout_s=timeout_s,
             n_ctx=lc.get("n_ctx", KVOS_CONTEXT_WINDOW),
@@ -540,11 +631,11 @@ class CodingABCoordinator:
             dir_b_str = cloned["dir_b"]
         dir_b = validate_project_dir(dir_b_str)
         engine = str(self._session.get("right_engine") or "legacy_builtin")
-        ep = self._adapter_endpoint_info()
-
-        if engine == "pi_cli" and self._pi_info.get("available") and ep.get("live_http"):
+        if engine == "pi_cli":
             pi_sess = self._ensure_pi_session(dir_b)
             for ev_name, payload in pi_sess.run_turn(prompt, timeout_s=timeout_s):
+                if ev_name == "done":
+                    payload = {**payload, "pi_binary": str(pi_sess.pi_binary)}
                 yield (ev_name, payload)
             return
 
@@ -580,7 +671,21 @@ class CodingABCoordinator:
         timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Execute a coding turn across Left (`KVDeck-OS`), Right (`Pi / Classic`), or Both."""
+        """Keep both lanes on the same settings for the entire streamed turn."""
+        with self._lock:
+            if self._turn_active:
+                raise ValueError("A comparison turn is already running.")
+            self._turn_active = True
+        try:
+            yield from self._run_ab_turn(prompt, target=target, execution_mode=execution_mode,
+                                         max_rounds=max_rounds, timeout_s=timeout_s, max_tokens=max_tokens)
+        finally:
+            with self._lock:
+                self._turn_active = False
+
+    def _run_ab_turn(self, prompt: str, *, target: str, execution_mode: Optional[str],
+                     max_rounds: Optional[int], timeout_s: float, max_tokens: int
+                     ) -> Iterator[tuple[str, dict[str, Any]]]:
         timeout_s = validate_turn_timeout(timeout_s)
         clean_prompt = str(prompt or "").strip()
         if not clean_prompt:
@@ -595,6 +700,19 @@ class CodingABCoordinator:
             else str(self._session.get("execution_mode") or "sequential")
         )
         eff_max_tokens = max(MIN_THINKING_MAX_TOKENS, int(max_tokens))
+
+        trial = self._session.get("trial_id")
+        if trial:
+            if tgt != "both" or eff_exec != "sequential":
+                raise ValueError("Use Send to Both in sequential mode for matched trials.")
+            if self._session["turns"] and (not self._pi_session or not self._pi_session.is_running()):
+                raise ValueError("The pi process ended. Start a fresh matched trial to keep histories paired.")
+            if self._session["turns"] and self._session["turns"][0].get("opening_check") != "pass":
+                raise ValueError("Opening usage could not be verified. Start a fresh matched trial.")
+        if tgt != "left" and self._session.get("right_engine") == "pi_cli":
+            info = self._selected_pi()
+            if not info["available"] or not self._adapter_endpoint_info()["live_http"]:
+                raise ValueError(info.get("error") or "Real pi is unavailable. Check the CLI path and model backend.")
 
         # Auto-clone scratch Dir B if running right/both without a configured Dir B
         if tgt in ("both", "right") and not str(self._session.get("dir_b") or "").strip():
@@ -706,6 +824,13 @@ class CodingABCoordinator:
                 "updated_at": None,
             },
         }
+        if trial:
+            turn_record["allow_shell"] = self._session.get("allow_shell", False)
+            turn_record["tools"] = ["read", "edit", "write", "ls"]
+            if turn_record["allow_shell"]:
+                turn_record["tools"].append("bash")
+            if turn_idx == 1:
+                turn_record["opening_check"] = check_trial_opening(left_receipt, right_receipt)
         with self._lock:
             self._session.setdefault("turns", []).append(turn_record)
             self._save_session()
@@ -732,7 +857,7 @@ class CodingABCoordinator:
             "",
             "## Side-by-Side Turn Summary",
             "",
-            "| Turn | Winner | KVDeck-OS (TTFT / Gen / Cutoffs / Wall) | Pi Classic (TTFT / Gen / Cutoffs / Wall) | Tags |",
+            "| Turn | Winner | KVDeck-OS (Σ TTFT / Gen / Cutoffs / Wall) | Pi Classic (Σ TTFT / Gen / Cutoffs / Wall) | Tags |",
             "| :---: | :---: | :--- | :--- | :--- |",
         ]
         for t in sess.get("turns") or []:
@@ -763,10 +888,20 @@ class CodingABCoordinator:
                 lines.append(f"- **Why one did better:** {note['why_better']}")
             if note.get("harness_idea"):
                 lines.append(f"- **Harness upgrade idea:** {note['harness_idea']}")
-            ld = (t.get("left_diff") or {}).get("changed_files") or []
-            rd = (t.get("right_diff") or {}).get("changed_files") or []
-            if ld or rd:
-                lines.append(f"- **Changed files:** Left={ld or ['none']} · Right={rd or ['none']}")
+            if "tools" in t:
+                lines.append(f"- **Trial tools:** {', '.join(t['tools'])}")
+                if "opening_check" in t:
+                    lines.append(f"- **Opening cache check:** {t['opening_check']}")
+            right = t.get("right") or {}
+            if right.get("engine") == "pi_cli":
+                lines.append(f"- **pi RPC:** {right.get('pi_version')} at `{right.get('pi_binary', 'auto')}`")
+            elif right.get("engine"):
+                lines.append(f"- **Right engine:** {right['engine']}")
+            for lane in ("left", "right"):
+                diff = t.get(lane + "_diff") or {}
+                files = diff.get("changed_files") or ["none"]
+                label = ", ".join(files) if diff.get("available") else "Git unavailable"
+                lines.append(f"- **{lane.title()} Git changes:** {label}")
             lines.append("")
 
         return "\n".join(lines).strip() + "\n"

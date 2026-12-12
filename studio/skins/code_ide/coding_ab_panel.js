@@ -43,6 +43,16 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
 
   hostEl.innerHTML = `
     <div class="cab-shell">
+      <dialog id="cab-trial-dialog" aria-labelledby="cab-trial-title" style="color:var(--text);background:var(--bg-panel);border:1px solid var(--border);border-radius:12px;max-width:430px;padding:24px">
+        <strong id="cab-trial-title">Start a matched trial?</strong>
+        <p>Both agents get separate fresh copies of <code id="cab-trial-source" style="overflow-wrap:anywhere"></code>.</p>
+        <p>Both can list, read, edit and write files. KVDeck runs first, then real pi. Studio checks opening cache reads on the shared server.</p>
+        <label><input type="checkbox" id="cab-trial-shell" /> Allow shell on both sides</label>
+        <p class="muted-label">Shell commands run automatically with Studio’s permissions. This setting stays fixed for the trial.</p>
+        <form method="dialog"><button class="btn">Cancel</button>
+          <button type="button" id="cab-create-trial" class="btn btn-accent">Create fresh copies</button>
+        </form>
+      </dialog>
       <div class="cab-header">
         <div class="cab-title-row">
           <div class="cab-title-left">
@@ -53,11 +63,24 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
           <div class="cab-title-actions">
             <button type="button" id="cab-btn-diff" class="btn btn-xs" title="Inspect git diff --stat across Dir A and Dir B">Diff A vs B</button>
             <button type="button" id="cab-btn-export" class="btn btn-xs" title="Download full A/B session metrics and Lab Notes as Markdown">↓ Export Notes (.md)</button>
+            <button type="button" id="cab-btn-trial" class="btn btn-xs" title="Compare fresh copies with real pi and choose shared tools.">Matched trial</button>
             <button type="button" id="cab-btn-new" class="btn btn-xs" title="Start a clean A/B comparison session">New Session</button>
             <button type="button" id="cab-btn-fullscreen" class="btn btn-xs" aria-pressed="false" title="Toggle fullscreen Coding A/B workspace">⛶ Expand</button>
           </div>
         </div>
 
+        <details id="cab-pi-settings">
+          <summary class="cab-notes-hdr"><strong>Choose pi installation</strong> · <span id="cab-pi-location"></span></summary>
+          <div class="cab-input-row">
+            <label class="cab-lbl" for="cab-pi-path">pi executable on the Studio host</label>
+            <input id="cab-pi-path" type="text" class="cab-input" spellcheck="false" autocomplete="off"
+              placeholder="Absolute path, e.g. ~/.local/bin/pi" aria-describedby="cab-pi-help" />
+            <button type="button" id="cab-pi-connect" class="btn btn-xs">Use this pi</button>
+            <button type="button" id="cab-pi-auto" class="btn btn-xs">Auto-detect</button>
+          </div>
+          <div id="cab-pi-help" class="muted-label">Use a trusted npm installation on this host. Keep the two project directories separate.</div>
+          <div id="cab-pi-result" role="status" class="cab-lbl"></div>
+        </details>
         <div class="cab-config-grid">
           <div class="cab-cfg-group">
             <label class="cab-lbl" for="cab-dir-a">Dir A (KVDeck-OS)</label>
@@ -80,13 +103,14 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
           <div class="cab-cfg-group cab-cfg-controls">
             <label class="cab-lbl" for="cab-exec-mode">Run Mode</label>
             <select id="cab-exec-mode" class="select-compact" aria-label="Execution mode for dual-pane runs">
-              <option value="sequential">Sequential (Fair TTFT)</option>
+              <option value="sequential">Sequential (A then B)</option>
               <option value="parallel">Parallel (Live Race)</option>
             </select>
           </div>
         </div>
 
         <div class="cab-overthink-bar">
+          <span class="muted-label" id="cab-tool-policy">Agents can edit and run commands automatically.</span>
           <span class="cab-bar-label">KVDeck-OS Overthinking Controls:</span>
           <label class="cab-inline-ctrl">
             <span>DPO LoRA</span>
@@ -173,13 +197,13 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
         </div>
       </div>
 
-      <section class="cab-notes-section" aria-label="Per-turn comparison notes and harness journal">
-        <div class="cab-notes-hdr">
+      <details class="cab-notes-section" aria-label="Per-turn comparison notes and harness journal">
+        <summary class="cab-notes-hdr">
           <strong>Turn Inspector &amp; Harness Lab Notes</strong>
           <span class="muted-label">Score each turn, tag failure modes, and capture KVDeck-OS harness upgrades</span>
-        </div>
+        </summary>
         <div id="cab-notes-list" class="cab-notes-list"></div>
-      </section>
+      </details>
     </div>
   `;
 
@@ -196,13 +220,20 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
       return `<span class="badge cab-badge-err">Error: ${escHtml(String(rec.error || "failed").slice(0, 90))}</span>`;
     }
     const chips = [
-      `TTFT ${fmtMs(rec.total_ttft_ms)}`,
+      `Σ TTFT ${fmtMs(rec.total_ttft_ms)}`,
       `${rec.rounds || 1} rd`,
       `Gen ${fmtTok(rec.total_gen)}t (Mean ${fmtTok(rec.mean_gen)}t)`,
       `Think ${fmtTok(rec.think_tokens)}t`,
       `Cutoffs ${rec.cutoffs || 0}`,
       `${Number(rec.wall_s || 0).toFixed(1)}s`,
     ];
+    if (lane === "right" && rec.engine) {
+      chips.unshift(rec.engine === "pi_cli" ? `pi ${rec.pi_version || "RPC"}` : "Pi-Linear");
+    }
+    if (lane === "left" && rec.round_timings?.[0]?.cached_tokens != null) {
+      const first = rec.round_timings[0];
+      chips.push(`Start cached ${first.cached_tokens}t · mounted ${first.mounted_tokens}t`);
+    }
     if (lane === "left" && rec.peak_p_loop) {
       chips.push(`peak p_loop ${Number(rec.peak_p_loop).toFixed(2)}`);
     }
@@ -211,8 +242,20 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
         `KV-OS ${fmtTok(rec.shadow_ledger.kvos_cumulative_tokens)}t vs proj ${fmtTok(rec.shadow_ledger.projected_legacy_cumulative_tokens)}t`
       );
     }
-    if (lane === "right" && rec.cache_read_tokens) {
-      chips.push(`cacheRead ${fmtTok(rec.cache_read_tokens)}t`);
+    if (lane === "right" && rec.engine === "pi_cli") {
+      const [first, ...later] = rec.cache_reads_by_call || [];
+      const label = rec.pi_rpc_turn === 1 ? "RPC opening" : "Turn start";
+      if (first == null) {
+        chips.push("First call cache unknown");
+        if (rec.cache_read_tokens) chips.push(`Σ cache reads ${fmtTok(rec.cache_read_tokens)}t`);
+      } else {
+        const flag = rec.pi_rpc_turn === 1 && first > 0 ? "⚠ " : "";
+        chips.push(`${flag}${label} cached ${first}t`);
+        if (later.length) {
+          const count = later.some(n => n == null) ? "unknown" : `${later.reduce((a, b) => a + b, 0)}t`;
+          chips.push(`Later calls cached ${count}`);
+        }
+      }
     }
     if (rec.compactions) chips.push(`compactions ${rec.compactions}`);
     if (rec.offloads) chips.push(`offloads ${rec.offloads}`);
@@ -270,8 +313,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
         const note = t.note || {};
         const win = String(note.winner || "");
         const activeTags = new Set(Array.isArray(note.tags) ? note.tags : []);
-        const lChanged = (t.left_diff?.changed_files || []).length;
-        const rChanged = (t.right_diff?.changed_files || []).length;
+        const fileCount = (diff) => diff?.available ? `${diff.changed_files.length} files` : "Git unavailable";
         return `
           <div class="cab-note-card" data-note-turn="${escHtml(t.turn_idx)}">
             <div class="cab-note-top">
@@ -280,8 +322,8 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
                 <span class="cab-note-prompt-preview">${escHtml(String(t.prompt || "").slice(0, 96))}</span>
               </div>
               <div class="cab-note-mini-stats">
-                <span>A: ${t.left?.ok ? `${fmtMs(t.left.total_ttft_ms)} · ${fmtTok(t.left.total_gen)}t · ${lChanged} files` : "—"}</span>
-                <span>B: ${t.right?.ok ? `${fmtMs(t.right.total_ttft_ms)} · ${fmtTok(t.right.total_gen)}t · ${rChanged} files` : "—"}</span>
+                <span>A: ${t.left?.ok ? `${fmtMs(t.left.wall_s * 1000)} · ${fmtTok(t.left.total_gen)}t · ${fileCount(t.left_diff)}` : "—"}</span>
+                <span>B: ${t.right?.ok ? `${fmtMs(t.right.wall_s * 1000)} · ${fmtTok(t.right.total_gen)}t · ${fileCount(t.right_diff)}` : "—"}</span>
               </div>
             </div>
             <div class="cab-winner-row" role="group" aria-label="Winner for Turn ${escHtml(t.turn_idx)}">
@@ -326,16 +368,29 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
     const pi = statusData.pi || {};
     const be = statusData.backend || {};
 
+    const trial = Boolean(sess.trial_id);
+    const check = sess.turns?.[0]?.opening_check;
+    $("#cab-tool-policy").textContent = trial
+      ? `Matched · list, read, edit, write · shell ${sess.allow_shell ? "on" : "off"} · Opening check: ${check || "pending"}`
+      : "Agents can edit and run commands automatically.";
+    for (const id of ["dir-a", "dir-b", "right-engine", "exec-mode", "btn-clone-b", "btn-apply",
+                      "dpo-scale", "loop-mode", "loop-profile", "pi-path", "pi-connect", "pi-auto",
+                      "left-solo-send", "right-solo-send", "left-solo-input", "right-solo-input"]) {
+      $("#cab-" + id).disabled = trial || running;
+    }
+    $("#cab-btn-send-both").disabled = running || Boolean(trial && check && check !== "pass");
     const bePill = $("#cab-backend-pill");
     if (bePill) {
       bePill.textContent = `Model: ${be.model_id || "offline"} (${be.adapter_name || "adapter"})`;
     }
     const piPill = $("#cab-pi-pill");
     if (piPill) {
-      piPill.textContent = pi.available ? `pi CLI: v${pi.version || "ready"}` : "pi CLI: not found (using Built-in)";
+      piPill.textContent = pi.available ? `pi CLI: v${pi.version || "ready"}` : "pi CLI unavailable";
       piPill.classList.toggle("cab-badge-kvos", Boolean(pi.available));
     }
 
+    $("#cab-pi-location").textContent = pi.error || pi.path || "Auto-detect or enter a path";
+    if (!$("#cab-pi-settings").open) $("#cab-pi-path").value = sess.pi_binary || "";
     const dirAEl = $("#cab-dir-a");
     if (dirAEl && document.activeElement !== dirAEl) dirAEl.value = sess.dir_a || "";
     const dirBEl = $("#cab-dir-b");
@@ -355,7 +410,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
       const usingRealPi = sess.right_engine === "pi_cli" && pi.available && be.live_http;
       rBadge.textContent = usingRealPi
         ? `Real pi v${pi.version || ""} · Linear KV`
-        : "Built-in Pi-Linear · Append-Only";
+        : sess.right_engine === "pi_cli" ? "Real pi unavailable" : "Built-in Pi-Linear · Append-Only";
     }
 
     const turns = Array.isArray(sess.turns) ? sess.turns : [];
@@ -386,13 +441,16 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
     }
   }
 
-  async function applyConfig({ reset = false } = {}) {
+  async function applyConfig({ reset = false, piPath } = {}) {
+    if (running) return;
+    const connecting = piPath !== undefined;
     try {
       statusData = await sdk.ab.configure({
         reset,
         dir_a: $("#cab-dir-a")?.value?.trim() || undefined,
         dir_b: $("#cab-dir-b")?.value?.trim(),
-        right_engine: $("#cab-right-engine")?.value,
+        ...(connecting ? { pi_binary: piPath } : {}),
+        right_engine: connecting ? "pi_cli" : $("#cab-right-engine")?.value,
         execution_mode: $("#cab-exec-mode")?.value,
         left_controls: {
           dpo_scale: Number($("#cab-dpo-scale")?.value ?? 0.35),
@@ -401,8 +459,16 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
         },
       });
       renderAll();
+      if (connecting) {
+        $("#cab-pi-settings").open = false;
+        $("#cab-pi-path").value = statusData.session.pi_binary || "";
+        $("#cab-pi-result").textContent = "";
+        setStatus("Real pi selected for lane B.");
+        return;
+      }
       setStatus(reset ? "Started clean Coding A/B session." : "Configuration saved.");
     } catch (err) {
+      if (connecting) $("#cab-pi-result").textContent = err.message;
       setStatus(`Config error: ${err.message}`);
     }
   }
@@ -442,9 +508,16 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
   async function runTurn(promptText, target = "both") {
     const prompt = String(promptText || "").trim();
     if (!prompt || running) return;
+    if (target !== "left" && ($("#cab-right-engine").value !== statusData?.session?.right_engine ||
+        ($("#cab-right-engine").value === "pi_cli" && $("#cab-pi-settings").open && $("#cab-pi-path").value.trim() !== (statusData?.session?.pi_binary || "")))) {
+      setStatus("Save the baseline or apply the pi path before sending.");
+      $(target === "both" ? "#cab-both-prompt" : "#cab-right-solo-input").value = prompt;
+      return;
+    }
     running = true;
     setStatus(`Running ${target === "both" ? "KVDeck-OS + Pi Classic" : target}…`);
     $("#cab-btn-send-both").disabled = true;
+    hostEl.querySelectorAll(".cab-header button, .cab-header input, .cab-header select").forEach(el => el.disabled = true);
     $("#cab-left-solo-send").disabled = true;
     $("#cab-right-solo-send").disabled = true;
     if (target === "both" || target === "left") $("#cab-steer-left")?.classList.remove("hidden");
@@ -518,8 +591,8 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
               c.answer.textContent = d.receipt.final_text;
             }
           },
-          ab_done() {
-            setStatus("Turn complete — add your observations in Turn Notes below.");
+          ab_done(d) {
+            setStatus(d?.error || "Turn complete — add your observations in Turn Notes below.");
           },
           error(d) {
             setStatus(`Run error: ${d.error || "failed"}`);
@@ -530,6 +603,7 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
       setStatus(`Run failed: ${err.message}`);
     } finally {
       running = false;
+      hostEl.querySelectorAll(".cab-header button, .cab-header input, .cab-header select").forEach(el => el.disabled = false);
       activeLiveTurn = null;
       $("#cab-btn-send-both").disabled = false;
       $("#cab-left-solo-send").disabled = false;
@@ -541,6 +615,50 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
   }
 
   // Wire controls
+  $("#cab-pi-connect").addEventListener("click", () => {
+    const path = $("#cab-pi-path").value.trim();
+    if (!path) {
+      $("#cab-pi-result").textContent = "Enter a path or choose Auto-detect.";
+      return;
+    }
+    applyConfig({ piPath: path });
+  });
+  $("#cab-pi-auto").addEventListener("click", () => applyConfig({ piPath: "" }));
+  $("#cab-pi-path").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") $("#cab-pi-connect").click();
+  });
+  $("#cab-right-engine").addEventListener("change", (ev) => {
+    if (ev.target.value === "pi_cli" && !statusData?.pi?.available) {
+      $("#cab-pi-settings").open = true;
+      $("#cab-pi-path").focus();
+    }
+  });
+  $("#cab-btn-trial").addEventListener("click", async () => {
+    const source = statusData?.session?.trial_source || $("#cab-dir-a").value.trim();
+    if (!statusData?.pi?.available) {
+      $("#cab-pi-settings").open = true;
+      $("#cab-pi-path").focus();
+      setStatus("Choose pi before starting a matched trial.");
+      return;
+    }
+    $("#cab-trial-source").textContent = source;
+    $("#cab-trial-shell").checked = Boolean(statusData.session.allow_shell);
+    $("#cab-trial-dialog").showModal();
+  });
+  $("#cab-create-trial").addEventListener("click", async () => {
+    const source = $("#cab-trial-source").textContent;
+    $("#cab-trial-dialog").close();
+    $("#cab-btn-trial").disabled = true;
+    try {
+      statusData = await sdk.ab.configure({ matched_trial: true, dir_a: source, allow_shell: $("#cab-trial-shell").checked });
+      renderAll();
+      setStatus("Fresh copies ready. Send the same prompt to both agents.");
+    } catch (err) {
+      setStatus(err.message);
+    } finally {
+      $("#cab-btn-trial").disabled = false;
+    }
+  });
   $("#cab-btn-apply")?.addEventListener("click", () => applyConfig({ reset: false }));
   $("#cab-btn-new")?.addEventListener("click", () => applyConfig({ reset: true }));
   $("#cab-btn-clone-b")?.addEventListener("click", async () => {
@@ -566,11 +684,11 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
         <div class="cab-diff-grid">
           <div class="cab-diff-col">
             <strong>Dir A (KVDeck-OS) Diff</strong>
-            <pre>${escHtml(d.left_diff?.diff_stat || (d.left_diff?.changed_files?.length ? d.left_diff.changed_files.join("\n") : "Clean (no changes)"))}</pre>
+            <pre>${escHtml(!d.left_diff?.available ? "Git diff unavailable in this directory" : d.left_diff?.diff_stat || (d.left_diff?.changed_files?.length ? d.left_diff.changed_files.join("\n") : "Clean (no changes)"))}</pre>
           </div>
           <div class="cab-diff-col">
             <strong>Dir B (Pi / Classic) Diff</strong>
-            <pre>${escHtml(d.right_diff?.diff_stat || (d.right_diff?.changed_files?.length ? d.right_diff.changed_files.join("\n") : "Clean (no changes)"))}</pre>
+            <pre>${escHtml(!d.right_diff?.available ? "Git diff unavailable in this directory" : d.right_diff?.diff_stat || (d.right_diff?.changed_files?.length ? d.right_diff.changed_files.join("\n") : "Clean (no changes)"))}</pre>
           </div>
         </div>
       `;
