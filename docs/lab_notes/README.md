@@ -2,7 +2,14 @@
 
 ## December 12 · Experimental series
 
-[Editing mounted source while an agent keeps working](RELINKING_2026-12-12.md) records the original observation, competing explanations, two-history test and early CPU checks.
+Start with [the running research journal](RELINKING_2026-12-12.md) for the original question, worker fixes, failed transfer, filesystem recovery and proposed shadow compilation.
+
+| Question | Record |
+|---|---|
+| Did the 23-position pilot transfer? | [H7 signed calculations and label controls](../../experiments/relink/TRANSFER.md) |
+| How much changed because of the sampling draw? | [H9 matched decisions, failed control and task breakdown](../../experiments/relink/CONTINUITY.md) |
+| Which file revision can a reader trust? | [F1 evidence and the F2 reconstruction plan](../../experiments/memory_research/direct_edits/PLAN.md) |
+| Did faster setup improve complete repairs? | [Fifty two-edit tasks and the missed time target](../../experiments/memory_research/release/FIFTY.md) |
 
 ## December 5–6 · Original sprint
 

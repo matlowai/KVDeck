@@ -140,6 +140,10 @@ Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **
 
 ---
 
+## Research update · December 12, 2026
+
+[Can a writer keep working while a file changes?](docs/lab_notes/RELINKING_2026-12-12.md) The [sampling study](experiments/relink/CONTINUITY.md) found that resuming a request can change an emitted choice even when its recorded scores match. A separate [revision prototype](experiments/memory_research/direct_edits/PLAN.md) tested recovery of committed file bytes. Preparing reusable KV for a fresh reader while an edit is written remains an open experiment.
+
 ## Verified Benchmarks
 
 All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers) on `2× RTX PRO 6000 Blackwell 96 GiB`, enforcing a hard **`max_tokens >= 65,536`** output ceiling, official Qwen4 Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and full raw `<think>` trace capture. Full per-stage tables and receipts live in [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md).

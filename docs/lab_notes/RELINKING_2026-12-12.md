@@ -2,6 +2,8 @@
 
 December 12, 2026 · KVDeck lab notes · experimental development
 
+**Latest entry.** [Matched sampling, revision recovery and design decisions](#what-can-survive-an-edit) · [H9 results and limits](../../experiments/relink/CONTINUITY.md)
+
 **Transfer check.** The single corrected example passed all 23 positions. Across three additional signed calculations, only 33 of 72 requests returned both the right answer and the earlier label. A follow-up with letters scored 57 of 72. Late unchanged controls still failed. [Read the full breakdown and limitations](../../experiments/relink/TRANSFER.md).
 
 ## What inspired the question
@@ -65,4 +67,43 @@ All eight real changes silently replaced a four-page, 256-token synthetic source
 
 On the second build the reported probability of digit 3 was 99.53% for a fresh width-24 reference, 99.38% after a late no-op, 98.29% after a late change from 16, and 98.72% from 32. The choice agreed while scores differed. No update text was injected. These are repetitions of one short constrained problem. They cannot establish equivalence of the state, reliable unconstrained reasoning or automatic source-to-KV synchronization. The file-write fixture and GPU intervention are separate.
 
-Next, measure ordinary restart variation and a wider set of dependencies before attributing residual differences to old knowledge. Require uninterrupted controls with identical token counts, keep an unrelated decision that must survive and check a second edit through a fresh reader. Investigate a learned repair only after comparing simpler replay policies.
+The next question after the pilot was how to measure ordinary restart variation and a wider set of dependencies before attributing residual differences to old knowledge. Require uninterrupted controls with identical token counts, keep an unrelated decision that must survive and check a second edit through a fresh reader. Investigate a learned repair only after comparing simpler replay policies.
+
+## What can survive an edit?
+
+We now have two experimental results that belong together. [The sampling study](../../experiments/relink/CONTINUITY.md) separated a change in how an answer was drawn from a change in how the model scored it. The filesystem prototype below tested whether a different reader could trust the committed bytes. The two paths have yet to be joined.
+
+### A choice can change even when its scores stay fixed
+
+At one forced decision the ordinary pause and a pause with a matched predicted random draw had identical scores in all twelve new groups. Four emitted digits differed. Matching the draw brought agreement with uninterrupted generation from eight to eleven groups. Arithmetic accuracy stayed at eight. The observed improvement was in repeatability.
+
+Another comparison held the predicted draw fixed and changed only the prior source. Two histories that both ended at divisor 9 produced different winners for `abs(-30) // 9`. Starting from 4 yielded the correct 3. Starting from 6 yielded the old 5. The result repeated across server starts. The raw scores already favored different answers. An explanation based entirely on sampling cannot account for that pair.
+
+On the follow-up, only 12 of 24 changes passed the reference and unchanged controls. Of those, five passed both calculation and recall, five passed only the calculation and two passed only recall. One earlier identical-page control failed and its cause remains open. See [the full breakdown](../../experiments/relink/CONTINUITY.md) for the separate runs, output counts and control failures. Test recall after forcing the same preceding answer before attributing any difference to forgetting.
+
+### A source revision can be recovered without a warm cache
+
+A local single-file prototype used a typed write with workspace identity, revision, whole-file and span digests, byte interval, operation ID and accepted UTF-8 bytes. Cooperating writers shared a lock. The writer staged privately, recorded intent, rechecked authority and the parent, atomically replaced the file, synced the directories and published a new manifest. An authorized reader could continue on pinned old bytes.
+
+Two runs passed 12 test groups each. Each run included two 11-step edit histories, competing writers, permission revocation and five forced process exits. After an exit before replacement, a fresh process saw the old bytes and matching index. After replacement it saw the new bytes and an explicit index miss. A committed request could be retried without repeating the write. Returning to identical bytes by undo did not revive an old revision's write authority.
+
+The derived item was a line-index digest. No model cache was published. The test covers cooperating processes on one local file. Power failure, malicious or uncoordinated writers during the last check and multi-file transactions remain open. The [earlier source fixture](../../experiments/relink/paired_sources.py) in this repository is a simpler single-writer control.
+
+Two steps in each history, including a byte-identical replacement, produced different IDs if the prefix, replacement and suffix were tokenized separately. Preserve a verified no-op. After an actual change, compare the joined tokenization against a canonical reconstruction before reusing a boundary.
+
+## Research synthesis · two readers of one revision
+
+**Keep the writer's real history. Give the next reader a clean view of accepted source.** This is the working design for file-backed inference memory within Recomposable Inference Memory (RIM). KVDeck is the implementation under study and KVBricks are reusable computed units. A new subsystem name can wait.
+
+Suppose a writer has established that a format exports the local coordinate first. The section width changes from 16 to 24. The export order is still supported by the interface. At coordinate −49, the section and local offset change from (−4, 15) to (−3, 23). Record which facts rely on the width and rerun their checks. Preserve the valid interface decision and the original event history. Even a perfect replay of an obsolete sentence can preserve the wrong conclusion.
+
+| Proposed design choice | Test that could rule it out |
+|---|---|
+| Keep stable definitions before a small writable unit at the end of its own compilation context. | Compare a freshly assembled view with whole-file and contiguous controls. Check imports, shadowed names, displaced callers, packing cost and over-fragmentation. |
+| Use a second lane to compile accepted source under its canonical prefix while the writer continues. | Compare first-read compilation, blocking rebuild, prefix prefetch and chunked overlap. Count abandoned edits, extra work, contention and time until a second reader verifies the change. |
+| Retain a pair of states for the same accepted tokens, one from generation and one from canonical compilation. | Start with an identical-prefix append and verified final-token consumption. Then vary writer history. Test the next reader, a second edit, undo, cold recovery and isolation from synthetic private canaries. |
+| Preserve conclusions with revision-bound evidence and a cheap independent check. | Compare a compact verified handoff and replay against retained state. Require correct adoption and an independently earned decision whose original examples are no longer visible. |
+
+One way to make the comparison fair is to track **two costs**. Measure time to the next verified action and total device work per successful sequence. A second pass can finish before a reader asks for it and still consume resources. Include revisions with zero readers. Delay background work when it would be thrown away.
+
+A usable file view only needs committed bytes, a trustworthy revision and a way to rebuild missing state. Direct reuse of generated KV is a separate optimization. Test it against canonical reconstruction and deterministic replay. Investigate learned correction only if a repeatable residual remains on unseen problems and the data is authorized. Shared roots with private reader histories still require isolation and accounting for actual unique pages and recurrent copies.

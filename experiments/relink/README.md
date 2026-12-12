@@ -2,6 +2,10 @@
 
 Can a model still use a file after its pages change during generation? Start with the [72-request transfer results and separate label controls](TRANSFER.md). The [lab note](../../docs/lab_notes/RELINKING_2026-12-12.md) gives the motivation and limits. This directory publishes synthetic inputs and selected measurements. It contains no private conversations or deployment credentials.
 
+## Later findings
+
+[H9 sampling continuity](CONTINUITY.md) reports a later local study of the first arithmetic choice. [Revision recovery and shadow compilation](../../docs/lab_notes/RELINKING_2026-12-12.md) covers the independent file experiment and proposed design. The commands below reproduce the earlier pilot, H7 and its marker controls. The two later studies have aggregate reports here.
+
 ## Recalculate the 23 matched positions
 
 From the repository root, using Python 3.10 or later, run

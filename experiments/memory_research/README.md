@@ -4,7 +4,9 @@
 
 **Can software apply the model’s edits to an existing file?** Read [the overnight comparison](repairs/OVERNIGHT.md). We checked whether the edit found exactly the requested source lines and produced valid Python. We did not run those modified projects. [The 12-issue comparison](repairs/STOCK_074.md) adds the standard NVIDIA release. Each comparison answers a different question.
 
-**Can the next reader trust an edited file?** The [direct-edit plan](direct_edits/PLAN.md) tests how to update a file and the model’s memory of it together. The recovery exercises use simulations. They do not yet prove that the live engine can update just the changed region.
+**Can the next reader trust an edited file?** The [direct-edit plan](direct_edits/PLAN.md) tests how to update a file and the model’s memory of it together. The earlier studies used simulations. A later local prototype tested real file replacement and process exits on one file. The [journal](../../docs/lab_notes/RELINKING_2026-12-12.md) distinguishes that test from live KV updates.
+
+**What changes when a request resumes?** [H9](../relink/CONTINUITY.md) compared the first sampled choice with the model's ranking. The [50-task repair study](release/FIFTY.md) remains the relevant result for elapsed time per verified task. The cumulative log below preserves the original study sequence through study38.
 
 ## Reading the scorecards
 
@@ -24,4 +26,4 @@
 | Reconciled | The model’s response records and the engine totals agree for the measured interval. That verifies the bookkeeping, not the answer. |
 | Regression | A case the previous setup handled correctly that the new setup gets wrong. Show losses alongside gains. |
 
-[Next validation proposal](quality5/NEXT.md) · [Cumulative research and teaching log](LEARNINGS.md)
+[Original validation proposal](quality5/NEXT.md) · [Cumulative research and teaching log](LEARNINGS.md)

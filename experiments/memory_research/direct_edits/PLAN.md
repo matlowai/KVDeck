@@ -1,6 +1,8 @@
 # Direct file edits with synchronized KV state
 
-**Independent research track · proposed December 12, 2026.** Can a model prepare a workspace once, write subsequent changes directly into each file's revisioned KV state, and keep editing without reading the whole file back? The target is a correct sequence of edits at lower total cost. Training is a separate hypothesis. Neither capability is required for the current release.
+**December 12 progress.** The local F1 prototype passed two runs of 12 test groups for a single guarded file. [Journal and limits](../../../docs/lab_notes/RELINKING_2026-12-12.md) · [H9 first-choice comparison](../../relink/CONTINUITY.md). The following end-to-end protocol remains a proposal.
+
+**Research question.** Can a model prepare a workspace once, write subsequent changes directly into each file's revisioned KV state, and keep editing without reading the whole file back? The target is a correct sequence of edits at lower total cost. Training is a separate hypothesis. Neither capability is required for the current release.
 
 ## Why this is worth testing
 
@@ -12,7 +14,7 @@ The existing [Resident Patch design](../../../docs/ARCHITECTURE.md) restores a c
 2. Address an edit by file identity, expected revision, byte interval, expected old span digest and replacement bytes. Use a typed action channel so source values no longer depend on a model repeating an exact SEARCH string. Reject ambiguity, cross-owner access, stale parents and invalid byte boundaries. Give the model a small conflict result and the current revision.
 3. Stage replacement bytes and candidate KV pages privately. Test direct decoding into the file's own prefix state separately from reusing the agent's ordinary generation cache. The latter may include instructions, other files or reasoning that must never enter the file view. For a learned variant, test a predicted state delta against the same reference.
 4. Retokenize across the edit boundary. Detect shifted token positions, ties to earlier tokens, recurrent state and downstream file dependencies. Compare a whole-file rebuild, replay from the earliest affected checkpoint and local page replacement. Preserve only independently valid state. If equivalence fails, widen the replay or invalidate and rebuild. Measure every fallback.
-5. Compare the expected parent again at commit. Publish a new revision manifest only after a successful byte write and KV validation. Use a durable intent record for interrupted commits. Readers see one complete revision or get a retry. A missing cache may be rebuilt from bytes. A failed write must never advertise new KV as committed. Retain the old root for pinned readers and test rollback.
+5. Compare the expected parent again at commit. Record durable intent before replacement. Publish committed bytes with verified state for that exact revision or an explicit cache miss. Reconcile an interrupted publication against disk before a reader opens the current revision. A missing cache may be rebuilt from bytes. A failed write must never advertise new KV as committed. Retain the old root for pinned readers and test rollback.
 6. Return a compact receipt containing the resulting revision and changed ranges. Ask a fresh reader to use the changed value in a second edit without sending the full file. Count all hidden replay and rereads, including after eviction or restart.
 
 ## Smallest discriminating experiment
@@ -48,11 +50,18 @@ Collect versioned edit trajectories with legal source provenance, grounded targe
 
 | Node | Inputs → owned output | Blocked by | Status and gate |
 |---|---|---|---|
-| F0 | Frozen revisions and edit trace → direct_edits/fixtures | None | Proposed. Deterministic replay, no-op and stale controls pass |
-| F1 | F0 plus typed actions → direct_edits/protocol | F0 | Proposed. Byte-equivalent A/B effects and crash recovery |
+| F0 | Frozen revisions and traces → byte and tokenizer fixtures | None | Measured locally. Two histories, 11 transitions each, with no-op, stale and seam checks. |
+| F1 | F0 plus typed actions → single-file transaction prototype | F0 | Measured locally. Five process-exit points, competing writers, revocation and pinned bytes. Model cache publication remains open. |
 | F2 | F1 plus canonical backend → direct_edits/oracle | F1, available compute | Proposed. Establish noise floor and visibility of state |
-| F3 | Oracle and existing patch path → direct_edits/incremental | F2 | Proposed. Compare C/D/E including forced invalidation and fallback |
-| F4 | Validated traces and provenance → direct_edits/training_plan | F1, F3 | Proposed. Lock splits, baselines and separate training authorization |
+| F2s | F2 and edit timing → scheduling comparison | F2 | Proposed. Compare lazy, blocking, prefix-prefetch and shadow compilation including abandoned work and reader delays. |
+| H9e | H9 scores → independent recall and null controls | H9 | Proposed. Match recall after a fixed arithmetic token. Measure unchanged variation across processes. |
+| F3 | Oracle and existing patch path → incremental comparison | F2, relevant H9 controls | Proposed. Compare C/D/E including forced invalidation and fallback. |
+| H10 | Verified prior decision → adoption and retention test | H9e | Proposed. Verify a decision the agent derived itself before testing whether it survives. |
+| F4 | Validated traces and provenance → training plan | F1, F3 and consent | Deferred. Require repeatable residuals against exact replay and simpler schedules before training. |
 | F5 | Trained and untrained variants → direct_edits/evaluation | F4, approved compute | Proposed. Held-out comparison with no correctness regression |
 
-An independent worker may own the fixture and evaluation track when compute is genuinely unreserved and admitted. Keep its endpoint, data directory and write set separate from the release queue. The main controller integrates reviewed results serially. This document does not launch jobs or authorize training.
+## First F2 comparison
+
+Start with a true append after the same prefix. Verify both token seams and consumption of the last accepted token. Compare a fresh contiguous reconstruction, a fresh assembly using the intended brick layout and replay from the last valid boundary. A second reader should open the committed revision without the writer's history. Require a second edit, rollback, a cold reopen and a miss after changing the predecessor, model, adapter or mask. Keep writer-private synthetic markers out of the clean view.
+
+Report totals for zero, one and many subsequent readers. Charge the original preparation, scheduling delay, abandoned work, evictions and the next verified action. A background pass can hide latency while increasing computation. The research plan schedules no jobs.
