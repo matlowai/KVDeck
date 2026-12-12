@@ -2006,6 +2006,7 @@ class HeliosAdapter:
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
+        timeout_s: float = 600.0,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -2037,7 +2038,7 @@ class HeliosAdapter:
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
 
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with urllib.request.urlopen(req, timeout=min(600.0, timeout_s)) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
@@ -2535,6 +2536,7 @@ class OpenAIFallbackAdapter:
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
+        timeout_s: float = 600.0,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -2564,7 +2566,7 @@ class OpenAIFallbackAdapter:
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with urllib.request.urlopen(req, timeout=min(600.0, timeout_s)) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):

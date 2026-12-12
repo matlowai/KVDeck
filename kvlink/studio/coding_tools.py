@@ -208,6 +208,7 @@ class CodingToolbox:
         self.interactive_approvals = bool(interactive_approvals)
         self.defer_brick_refresh = bool(defer_brick_refresh)
         self.on_command_chunk = on_command_chunk
+        self.turn_deadline: Optional[float] = None
         self.workspace_root: Path = Path(kernel.workspace_root).resolve()
 
         # Per-session read-set hashes & 3-hash FileDigests for CAS + behavioral classification
@@ -673,6 +674,15 @@ class CodingToolbox:
             "mutated_paths": [],
         }
 
+    def _request_approval(self, tool: str, arguments: dict[str, Any]) -> bool:
+        if self.turn_deadline is None:
+            return self.kernel.request_tool_approval_blocking(tool, arguments)
+        remaining = self.turn_deadline - time.perf_counter()
+        if remaining <= 0:
+            return False
+        approved = self.kernel.request_tool_approval_blocking(tool, arguments, timeout_s=min(60, remaining))
+        return approved and time.perf_counter() < self.turn_deadline
+
     def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, str]:
         """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals."""
         # Always run agent-level read check first so denied/hidden paths (.env, .kv_os, .git) stay 100% invisible & blocked!
@@ -692,7 +702,7 @@ class CodingToolbox:
                 and getattr(exc, "mode", "") in ("confirm_write", "ro")
                 and hasattr(self.kernel, "request_tool_approval_blocking")
             ):
-                approved = self.kernel.request_tool_approval_blocking(tool_name, {"path": str(path)})
+                approved = self._request_approval(tool_name, {"path": str(path)})
                 if approved:
                     return self.kernel.guardrails.check_file_access(
                         path,
@@ -852,7 +862,7 @@ class CodingToolbox:
                 return {"ok": False, "tool": "run_command", "error": "term.run_command denied by Studio guardrails", "mutated_paths": []}
             if pol == "confirm":
                 if self.interactive_approvals and hasattr(self.kernel, "request_tool_approval_blocking"):
-                    approved = self.kernel.request_tool_approval_blocking("term.run_command", {"command": cmd_str, "timeout": int(timeout)})
+                    approved = self._request_approval("term.run_command", {"command": cmd_str, "timeout": int(timeout)})
                     if not approved:
                         return {
                             "ok": False,
@@ -874,6 +884,11 @@ class CodingToolbox:
         before_snap = self._snapshot_stat()
         env = _scrubbed_shell_env()
         t0 = time.perf_counter()
+        wait_s = max(1, int(timeout))
+        if self.turn_deadline is not None:
+            wait_s = min(wait_s, self.turn_deadline - t0)
+            if wait_s <= 0:
+                return {"ok": False, "tool": "run_command", "error": "Turn timed out", "mutated_paths": []}
         timed_out = False
         exit_code = -1
         stdout_txt = ""
@@ -912,14 +927,14 @@ class CodingToolbox:
                     t_err = _th.Thread(target=_pump, args=(proc.stderr, "stderr", err_lines), daemon=True)
                     t_out.start()
                     t_err.start()
-                    proc.wait(timeout=max(1, int(timeout)))
+                    proc.wait(timeout=wait_s)
                     t_out.join(timeout=2.0)
                     t_err.join(timeout=2.0)
                     stdout_txt = "".join(out_lines)
                     stderr_txt = "".join(err_lines)
                     exit_code = int(proc.returncode or 0)
                 else:
-                    stdout_txt, stderr_txt = proc.communicate(timeout=max(1, int(timeout)))
+                    stdout_txt, stderr_txt = proc.communicate(timeout=wait_s)
                     exit_code = int(proc.returncode or 0)
             except subprocess.TimeoutExpired as exc:
                 timed_out = True

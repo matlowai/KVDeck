@@ -225,7 +225,9 @@ export function createCodingAgentController({
             if (contentEl) contentEl.textContent = `Coding Agent error: ${d.error}`;
           },
           done(d) {
-            if (contentAcc.trim() && contentEl) {
+            if (d.timed_out && contentEl) {
+              contentEl.textContent = "Time limit reached. The coding turn is incomplete.";
+            } else if (contentAcc.trim() && contentEl) {
               contentEl.classList.add("assistant-md");
               contentEl.innerHTML =
                 typeof renderMarkdown === "function" ? renderMarkdown(contentAcc) : escHtml(contentAcc);

@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import itertools
+import math
 import json
 import re
 import time
+import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
@@ -49,10 +52,17 @@ TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
 CONTEXT_COMPACT_HIGH_WATER: int = 180_224
 KVOS_CONTEXT_WINDOW: int = 524_288
 DEFAULT_CODING_MAX_TOKENS: int = MIN_THINKING_MAX_TOKENS + 4096
+DEFAULT_TURN_TIMEOUT_S = 900.0
 CRATE_PACK_MIN_SINGLE_FILES: int = 5
 CRATE_MAX_SINGLE_CHARS: int = 10_000
 CRATE_TARGET_CHARS: int = 16_000
 CRATE_MAX_CHARS: int = 24_000
+
+
+def validate_turn_timeout(seconds: float) -> float:
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout_s must be a finite positive number")
+    return float(seconds)
 
 
 def validate_compaction(value: int, scope: str, n_ctx: int, output: int) -> int:
@@ -692,8 +702,9 @@ class KVOSPolicy:
         skip compaction while `session_tail` is at or below the configured tail limit so `messages[1]` and
         prior tail turns remain 100% byte-identical and append-only between checkpoints!
         """
-        if not force and (self.compact_scope != "tail"
-                          or self._estimate_session_tail_tokens() <= self.compact_high_water):
+        if not force and (
+            self.compact_scope != "tail" or self._estimate_session_tail_tokens() <= self.compact_high_water
+        ):
             return
         for eff_keep in (keep_recent_turns, min(keep_recent_turns, 3), min(keep_recent_turns, 2)):
             spans: list[tuple[int, int, bool]] = []
@@ -1814,7 +1825,8 @@ class CodingAgentRunner:
         kernel: Any,
         *,
         mode: str = "kv_os",
-        max_rounds: int = 24,
+        max_rounds: Optional[int] = None,
+        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
         n_ctx: int = KVOS_CONTEXT_WINDOW,
         compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
         compact_scope: str = "prompt",
@@ -1829,7 +1841,8 @@ class CodingAgentRunner:
     ) -> None:
         self.kernel = kernel
         self.mode = validate_context_mode(mode)
-        self.max_rounds = max(1, int(max_rounds))
+        self.max_rounds = None if max_rounds is None else max(1, int(max_rounds))
+        self.timeout_s = validate_turn_timeout(timeout_s)
         self.n_ctx = max(MIN_THINKING_MAX_TOKENS + 4096, int(n_ctx))
         # Enforce Dylan's hard >= 65536 output floor on thinking models!
         self.max_tokens = max(MIN_THINKING_MAX_TOKENS, int(max_tokens))
@@ -1905,6 +1918,33 @@ class CodingAgentRunner:
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yield `(event_name, payload)` SSE tuples across all coding rounds + final receipt."""
         t_wall0 = time.perf_counter()
+        deadline = t_wall0 + self.timeout_s
+        self.toolbox.turn_deadline = deadline
+        timed_out = False
+
+        def expired() -> bool:
+            nonlocal timed_out
+            if not self._aborted and time.perf_counter() >= deadline:
+                timed_out = True
+            return timed_out
+
+        def stream_until_deadline(kwargs: dict[str, Any]) -> Iterator[dict[str, Any]]:
+            if expired():
+                return
+            stream = self.kernel.adapter.stream_completion(**kwargs)
+            try:
+                for event in stream:
+                    if expired():
+                        return
+                    yield event
+            except (TimeoutError, urllib.error.URLError):
+                if not expired():
+                    raise
+            finally:
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    close()
+
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
         if self.shadow is not None:
             self.shadow.start_request(user_prompt, prior_turns=prior_turns)
@@ -1944,9 +1984,12 @@ class CodingAgentRunner:
         consecutive_cmd_only_rounds = 0
         consecutive_read_only_rounds = 0
         wrapup_nudge_sent = False
-        wrapup_round = max(8, int(self.max_rounds * 0.82)) if self.max_rounds >= 12 else -1
+        wrapup_round = (max(8, int(self.max_rounds * 0.82))
+                        if self.max_rounds is not None and self.max_rounds >= 12 else None)
 
-        for round_idx in range(1, self.max_rounds + 1):
+        for round_idx in itertools.count(1):
+            if expired() or (self.max_rounds is not None and round_idx > self.max_rounds):
+                break
             if self._aborted:
                 yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                 break
@@ -2146,7 +2189,9 @@ class CodingAgentRunner:
                 "label": f"<think> R{round_idx} (streaming…)",
                 "rel_start_ms": round_think_start_ms,
             })
-            for ev in self.kernel.adapter.stream_completion(**stream_kwargs):
+            if "timeout_s" in sig_params:
+                stream_kwargs["timeout_s"] = max(0.001, deadline - time.perf_counter())
+            for ev in stream_until_deadline(stream_kwargs):
                 if self._aborted:
                     yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                     break
@@ -2211,7 +2256,7 @@ class CodingAgentRunner:
                     yield ("error", {"round": round_idx, "error": str(ev.get("error") or "adapter error")})
                     return
 
-            if self._aborted:
+            if self._aborted or expired():
                 _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "warn"})
                 if live_out_sid:
                     _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_out_sid, "status": "warn"})
@@ -2280,7 +2325,7 @@ class CodingAgentRunner:
             if not calls and not parse_errors:
                 if round_cut:
                     consecutive_cutoffs += 1
-                    if consecutive_cutoffs <= 2 and round_idx < self.max_rounds:
+                    if consecutive_cutoffs <= 2 and (self.max_rounds is None or round_idx < self.max_rounds):
                         cutoff_recoveries += 1
                         if hasattr(self.policy, "record_cutoff_recovery"):
                             self.policy.record_cutoff_recovery(round_idx, think_tok)
@@ -2319,7 +2364,7 @@ class CodingAgentRunner:
             round_had_read = False
             try:
                 for idx_c, call in enumerate(calls):
-                    if self._aborted:
+                    if self._aborted or expired():
                         break
                     if call["name"] in ("write_file", "edit_file"):
                         round_had_code_edit = True
@@ -2339,6 +2384,8 @@ class CodingAgentRunner:
                         "rel_start_ms": tc_rel_start,
                     })
                     yield ("tool_call", {"round": round_idx, "tool": call["name"], "arguments": call["arguments"]})
+                    if self._aborted or expired():
+                        break
                     self._stream_chunks.clear()
                     tc_t0 = time.perf_counter()
                     out = self.toolbox.execute(call["name"], call["arguments"])
@@ -2419,31 +2466,37 @@ class CodingAgentRunner:
                             "Apply a concrete fix to the relevant source/test file now, or if everything passes cleanly, deliver your concise final summary."
                         ),
                     })
-                if wrapup_round > 0 and not wrapup_nudge_sent and round_idx == wrapup_round:
+                time_warning = time.perf_counter() >= t_wall0 + 0.82 * self.timeout_s
+                if not wrapup_nudge_sent and (time_warning or round_idx == wrapup_round):
                     wrapup_nudge_sent = True
-                    rem = max(1, self.max_rounds - round_idx)
+                    rem = (f"{max(0, math.ceil(deadline - time.perf_counter()))} seconds"
+                           if time_warning or self.max_rounds is None else f"{self.max_rounds - round_idx} rounds")
                     self.policy.session_tail.append({
                         "role": "user",
                         "content": (
-                            f"[HARNESS CHECKPOINT] {rem} rounds remaining in this turn. "
+                            f"[HARNESS CHECKPOINT] {rem} remaining in this turn. "
                             "Prioritize finishing end-to-end wiring/visual fixes, run one final verification pass, and provide a concise summary."
                         ),
                     })
 
-        # KVDeck-OS v3.5 Turn-Completion Checkpoint Flush: compile all files written/edited during this turn
-        # into fresh cohesive `&T` KV crates on GPU VRAM so the next turn/snap or parallel subagent starts warm!
+        # Publish already-written sources on exit. Defer GPU extraction after timeout.
         if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy) and self.policy._freeze_h_bus_mid_turn:
-            flush_end = self.policy.flush_dirty_bricks(sync=True)
+            flush_end = self.policy.flush_dirty_bricks(sync=not timed_out)
             if flush_end.get("flushed_files") or (flush_end.get("pack_res") or {}).get("action") == "pack_crates":
                 yield ("context_relief", {"round": rounds_executed, "mode": self.mode, **flush_end})
 
         wall_s = round(time.perf_counter() - t_wall0, 3)
         mean_gen = round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1)
         max_gen = max(round_gen_tokens) if round_gen_tokens else 0
-        capped = (rounds_executed >= self.max_rounds and not completed_reply
-                  and not self._aborted and not incomplete_cutoff)
+        capped = (self.max_rounds is not None and rounds_executed >= self.max_rounds
+                  and not completed_reply and not timed_out and not self._aborted and not incomplete_cutoff)
+        if timed_out:
+            yield ("timeout", {"round": rounds_executed, "timeout_s": self.timeout_s})
         receipt = {
-            "ok": completed_reply and not self._aborted and not incomplete_cutoff,
+            "ok": completed_reply and not timed_out and not self._aborted and not incomplete_cutoff,
+            "timed_out": timed_out,
+            "timeout_s": self.timeout_s,
+            "max_rounds": self.max_rounds,
             "aborted": self._aborted,
             "incomplete_cutoff": incomplete_cutoff,
             "cutoff_recoveries": cutoff_recoveries,
@@ -2491,6 +2544,6 @@ class CodingAgentRunner:
             "shadow_ledger": self.shadow.snapshot() if self.shadow is not None else None,
             "tool_events": tool_events,
             "thinking_text": "".join(thinking_parts),
-            "final_text": final_text,
+            "final_text": "" if timed_out else final_text,
         }
         yield ("done", receipt)

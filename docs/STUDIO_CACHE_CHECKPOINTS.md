@@ -45,3 +45,24 @@ PYTHONPATH="$PWD:$PWD/tests" python3 -B -m unittest test_studio_shared_cache tes
 ```
 
 [Recorded controls](../experiments/results/studio_checkpoint_controls.json) include deliberately stale source cases, final-round decisions and a live registry check. In 24 simulated edit streams, stale or missing writer checkpoints fell from nine to zero and stale refreshed reads from six to zero. The live test returned the same free page count after both readers released their blocks. These checks measure file and handle correctness. For performance comparisons measure cold extraction, elapsed edit time, actual prefill, reuse and generation separately. A client reporting zero new extraction time does not establish a server-side cache hit.
+
+## Turn budgets
+
+Studio coding and the coding A/B workbench allow 900 seconds per lane by default. Both accept a positive finite `timeout_s` and an optional `max_rounds`. In the JavaScript SDK these are `timeoutS` and `maxRounds`. Leave the round count unset for a time-only run. Set it explicitly to reproduce the older KVDeck round budget. Native pi uses its RPC deadline. It has no equivalent enforced round cap here.
+
+A KVDeck deadline stops new model requests and tool calls. The runner checks streamed events, bounds shell waits by the remaining time and reports `timed_out` separately from cancellation, the optional round cap and generation cutoffs. Timeouts are cooperative. In-progress synchronous operations and the final checkpoint can finish after the deadline. The latter defers its GPU synchronization on timeout. Review modified files before resuming an incomplete turn.
+
+### Edit workload
+
+[The recorded edit pair](../experiments/results/biome_edit_pair.json) predates the time-only default. Two agents edited identical copies of an existing 27-file voxel game to add a seeded marsh, travel shortcut and persistence. KVDeck prepared the 20 runtime sources without selecting files based on the request. The pi CLI used its standard tools and prefix caching. Both ran sequentially on one warm model service.
+
+Both versions retained the starting scene and passed the 30 original tests. KVDeck attached all 20 runtime files to its first request. Its edit stopped at round 64 with four new tests failing. A later startup step overwrote most crystal and reed placements. The pi version finished in 51 rounds with more visible vegetation and crystal groups. Its travel shortcut did not restore the original pose after loading. Both preserved an edited voxel through save and load.
+
+The server reported more prefill work for KVDeck, including initial preparation and final publication. A greater number of reused tokens does not imply lower total prefill. The agents also differed in tool use, output length and completion. This single pair cannot establish parity, reliability, or a speedup.
+
+### Release evaluation
+
+1. Freeze prompts, build hashes, budgets and independent acceptance checks. Include a negative control that distinguishes a generated biome from its actual state after every startup hook has run. Check the full scene after load.
+2. Use repeated paired trials with equal elapsed-time budgets, alternating order, an unseen edit and unchanged tests. As a minimum screen, require at least four verified successes out of five, no fewer than pi, no silent timeouts and median time within 10% on paired successes. Report unsuccessful attempts too. Five pairs cannot establish broad equivalence.
+3. Before tagging a candidate, repeat the earlier coding and long-context regressions with their pinned inputs. Check cold creation, warm composition, prefix-only reuse, restart recovery, stale source rejection, concurrent reader isolation, memory accounting and clean teardown. Resolve material regressions and skipped coverage before making claims about those paths.
+4. Verify installation and rollback from a clean package, inspect security and licensing and review the report before publication. Evaluate research features separately with targeted interventions, controls and held-out tasks.

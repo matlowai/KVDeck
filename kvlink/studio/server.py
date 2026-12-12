@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
-from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, KVOS_CONTEXT_WINDOW
+from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -2093,7 +2093,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 message=str(body.get("message") or ""),
                 thread_id=body.get("thread_id"),
                 context_mode=body.get("context_mode"),
-                max_rounds=int(body.get("max_rounds") or 24),
+                max_rounds=body.get("max_rounds"),
+                timeout_s=body.get("timeout_s", DEFAULT_TURN_TIMEOUT_S),
                 max_tokens=int(body.get("max_tokens") or DEFAULT_CODING_MAX_TOKENS),
                 n_ctx=int(body.get("n_ctx") or KVOS_CONTEXT_WINDOW),
                 compact_high_water=body.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER),
@@ -2119,7 +2120,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 prompt=str(body.get("prompt") or body.get("message") or ""),
                 target=str(body.get("target") or "both"),
                 execution_mode=body.get("execution_mode"),
-                max_rounds=int(body.get("max_rounds") or 16),
+                max_rounds=body.get("max_rounds"),
+                timeout_s=body.get("timeout_s", DEFAULT_TURN_TIMEOUT_S),
                 max_tokens=int(body.get("max_tokens") or 65536),
             ):
                 self._send_sse(ev_name, payload)

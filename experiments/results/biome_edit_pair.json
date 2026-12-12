@@ -1,0 +1,268 @@
+{
+  "scope": "One sequential pair on a shared warm server. The generated workspaces and local traces are excluded.",
+  "source_commit": "6e98c94ac612656fdd89745207a5f5051f42217a",
+  "date": "2026-12-11",
+  "model": "WARMIND-Qwen4-35B-A3B-DUO",
+  "starter_manifest_sha256": "963a2fab650d4726b545c36326c42b774df68d592606625d029f2f51e232e186",
+  "prompt_sha256": "b8bee60390ae6c8262e3194f8d3f198fd2fb1c809bdf809a44b666f9f33ba57c",
+  "files": 27,
+  "lines": 3290,
+  "controls": [
+    "Untouched starting game passed the original suite and browser checks and lacked the requested biome.",
+    "Both variants received the same input hashes and exactly one request each.",
+    "Counts before and after harbor generation isolate a late overwrite."
+  ],
+  "lanes": {
+    "kvdeck": {
+      "engine": "kvdeck",
+      "setup_s": 0.059714,
+      "prepare_s": 1.626422,
+      "edit_s": 105.106519,
+      "elapsed_s": 106.797618,
+      "rounds": 64,
+      "ok": false,
+      "cap": true,
+      "gen": 36900,
+      "max_tokens": 65536,
+      "MeanGen": 576.6,
+      "MaxGen": 11509,
+      "Cutoffs": 0,
+      "tools": {
+        "list_files": 1,
+        "read_file": 15,
+        "edit_file": 30,
+        "write_file": 2,
+        "run_command": 22,
+        "grep_code": 1
+      },
+      "first_edit_s": 35.905301,
+      "preparation": {
+        "prefill_tokens_total": 35771,
+        "generated_tokens_total": 8,
+        "requests_admitted_total": 8,
+        "requests_completed_total": 0,
+        "requests_cancelled_total": 0,
+        "requests_failed_total": 0,
+        "cache_reused_tokens_total": 14349,
+        "prompt_checkpoints_total": 8
+      },
+      "task": {
+        "prefill_tokens_total": 88536,
+        "generated_tokens_total": 36908,
+        "requests_admitted_total": 72,
+        "requests_completed_total": 64,
+        "requests_cancelled_total": 0,
+        "requests_failed_total": 0,
+        "cache_reused_tokens_total": 5255060,
+        "prompt_checkpoints_total": 44
+      },
+      "combined": {
+        "prefill_tokens_total": 124307,
+        "generated_tokens_total": 36916,
+        "requests_admitted_total": 80,
+        "requests_completed_total": 64,
+        "requests_cancelled_total": 0,
+        "requests_failed_total": 0,
+        "cache_reused_tokens_total": 5269409,
+        "prompt_checkpoints_total": 52
+      },
+      "first_blocks": 8,
+      "first_files": [
+        "src/main.js",
+        "src/renderer.js",
+        "src/world.js",
+        "index.html",
+        "style.css",
+        "mods/architect_tools.js",
+        "mods/crystal_lanterns.js",
+        "src/blocks.js",
+        "src/chunk.js",
+        "src/config.js",
+        "src/harbor.js",
+        "src/hud.js",
+        "src/mathx.js",
+        "src/mesher.js",
+        "src/mods.js",
+        "src/noise.js",
+        "src/player.js",
+        "src/raycast.js",
+        "src/save.js",
+        "src/sky.js"
+      ],
+      "same_bus": 64,
+      "tail_only_requests": 64,
+      "extractions": {
+        "prepare": 8,
+        "edit": 8
+      },
+      "first_observed_ttft_ms": 84.28,
+      "ttft_samples": 64,
+      "first_compose_ms": 3.0,
+      "tests": {
+        "original_passed": 30,
+        "original_total": 30,
+        "added_passed": 8,
+        "added_total": 12
+      },
+      "context_window": 524288,
+      "max_rounds": 64,
+      "pi_timeout_s": null,
+      "voxel": {
+        "coords": [
+          144,
+          6,
+          98
+        ],
+        "before": 4,
+        "broken": 0,
+        "placed": 1,
+        "loaded": 0
+      },
+      "post_load_return": true,
+      "occupied": {
+        "stone": 4666,
+        "dirt": 1972,
+        "sand": 398,
+        "water": 841,
+        "air": 14402,
+        "mud": 208,
+        "grass": 196,
+        "amethyst": 18,
+        "berry": 6,
+        "cedar": 260,
+        "leaves": 256,
+        "ivory": 2,
+        "stepstone": 1,
+        "spruce": 78,
+        "wood": 17,
+        "crystal": 3,
+        "light": 3,
+        "pine": 1
+      }
+    },
+    "pi": {
+      "engine": "pi_cli",
+      "setup_s": 0.478836,
+      "prepare_s": 0,
+      "edit_s": 170.655123,
+      "elapsed_s": 171.136914,
+      "rounds": 51,
+      "ok": true,
+      "cap": null,
+      "gen": 60834,
+      "max_tokens": 65536,
+      "MeanGen": 1192.8,
+      "MaxGen": 13086,
+      "Cutoffs": 0,
+      "tools": {
+        "bash": 22,
+        "read": 20,
+        "grep": 2,
+        "edit": 19,
+        "write": 2
+      },
+      "first_edit_s": 77.484784,
+      "preparation": {
+        "prefill_tokens_total": 0,
+        "generated_tokens_total": 0,
+        "requests_admitted_total": 0,
+        "requests_completed_total": 0,
+        "requests_cancelled_total": 0,
+        "requests_failed_total": 0,
+        "cache_reused_tokens_total": 0,
+        "prompt_checkpoints_total": 0
+      },
+      "task": {
+        "prefill_tokens_total": 46682,
+        "generated_tokens_total": 60834,
+        "requests_admitted_total": 51,
+        "requests_completed_total": 51,
+        "requests_cancelled_total": 0,
+        "requests_failed_total": 0,
+        "cache_reused_tokens_total": 3499917,
+        "prompt_checkpoints_total": 51
+      },
+      "combined": {
+        "prefill_tokens_total": 46682,
+        "generated_tokens_total": 60834,
+        "requests_admitted_total": 51,
+        "requests_completed_total": 51,
+        "requests_cancelled_total": 0,
+        "requests_failed_total": 0,
+        "cache_reused_tokens_total": 3499917,
+        "prompt_checkpoints_total": 51
+      },
+      "pi_version": "1.9.0",
+      "first_observed_ttft_ms": 149.72,
+      "ttft_samples": 32,
+      "first_compose_ms": 0.0,
+      "tests": {
+        "original_passed": 30,
+        "original_total": 30,
+        "added_passed": 8,
+        "added_total": 8
+      },
+      "context_window": 196608,
+      "max_rounds": null,
+      "pi_timeout_s": 900,
+      "voxel": {
+        "coords": [
+          160,
+          16,
+          21
+        ],
+        "before": 23,
+        "broken": 0,
+        "placed": 1,
+        "loaded": 0
+      },
+      "post_load_return": false,
+      "occupied": {
+        "stone": 13644,
+        "marshmarl": 8380,
+        "air": 60554,
+        "marshwater": 6378,
+        "grass": 70,
+        "reed": 419,
+        "reedtip": 98,
+        "wood": 2,
+        "crystal": 3,
+        "amethyst": 333,
+        "amethysttip": 7
+      }
+    }
+  },
+  "startup_control": {
+    "beforeHarbor": {
+      "stone": 5948,
+      "dirt": 898,
+      "mud": 1213,
+      "air": 14081,
+      "water": 513,
+      "amethyst": 411,
+      "stepstone": 62,
+      "reed": 164,
+      "reedtip": 38
+    },
+    "afterHarbor": {
+      "stone": 4666,
+      "dirt": 1972,
+      "sand": 398,
+      "water": 841,
+      "air": 14407,
+      "grass": 196,
+      "cedar": 260,
+      "leaves": 256,
+      "spruce": 78,
+      "berry": 6,
+      "light": 3,
+      "ivory": 2,
+      "wood": 15,
+      "pine": 1,
+      "mud": 208,
+      "amethyst": 18,
+      "stepstone": 1
+    }
+  },
+  "interpretation": "Whole-server counter differences include block creation and end-of-turn publication. TTFT sampling differs by adapter. The two edited workspaces differ in quality. No causal speed claim."
+}

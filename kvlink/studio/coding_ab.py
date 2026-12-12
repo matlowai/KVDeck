@@ -26,7 +26,8 @@ from typing import Any, Iterator, Mapping, Optional
 
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
 from kvlink.studio.agent_policy import (
-    CONTEXT_COMPACT_HIGH_WATER, KVOS_CONTEXT_WINDOW, CodingAgentRunner, validate_compaction,
+    CONTEXT_COMPACT_HIGH_WATER, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW,
+    CodingAgentRunner, validate_compaction, validate_turn_timeout,
 )
 from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary
 
@@ -502,7 +503,7 @@ class CodingABCoordinator:
                 })
         return out
 
-    def _run_left_lane(self, prompt: str, *, max_rounds: int, max_tokens: int) -> Iterator[tuple[str, dict[str, Any]]]:
+    def _run_left_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = DEFAULT_TURN_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
         dir_a = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
         k_left = self._get_kernel_for_dir(dir_a)
         lc = dict(self._session.get("left_controls") or {})
@@ -511,6 +512,7 @@ class CodingABCoordinator:
             k_left,
             mode="kv_os",
             max_rounds=max_rounds,
+            timeout_s=timeout_s,
             n_ctx=lc.get("n_ctx", KVOS_CONTEXT_WINDOW),
             compact_high_water=lc.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER),
             compact_scope=lc.get("compact_scope", "prompt"),
@@ -531,7 +533,7 @@ class CodingABCoordinator:
             if self._active_left_runner is runner:
                 self._active_left_runner = None
 
-    def _run_right_lane(self, prompt: str, *, max_rounds: int, max_tokens: int) -> Iterator[tuple[str, dict[str, Any]]]:
+    def _run_right_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = DEFAULT_TURN_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
         dir_b_str = str(self._session.get("dir_b") or "").strip()
         if not dir_b_str:
             cloned = self.clone_dir_a_to_b(label="pi_auto")
@@ -542,7 +544,7 @@ class CodingABCoordinator:
 
         if engine == "pi_cli" and self._pi_info.get("available") and ep.get("live_http"):
             pi_sess = self._ensure_pi_session(dir_b)
-            for ev_name, payload in pi_sess.run_turn(prompt):
+            for ev_name, payload in pi_sess.run_turn(prompt, timeout_s=timeout_s):
                 yield (ev_name, payload)
             return
 
@@ -552,6 +554,7 @@ class CodingABCoordinator:
             k_right,
             mode="legacy",
             max_rounds=max_rounds,
+            timeout_s=timeout_s,
             max_tokens=max(MIN_THINKING_MAX_TOKENS, int(max_tokens)),
             auto_approve_writes=True,
             auto_approve_commands=True,
@@ -573,10 +576,12 @@ class CodingABCoordinator:
         *,
         target: str = "both",
         execution_mode: Optional[str] = None,
-        max_rounds: int = 16,
+        max_rounds: Optional[int] = None,
+        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
         max_tokens: int = MIN_THINKING_MAX_TOKENS,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Execute a coding turn across Left (`KVDeck-OS`), Right (`Pi / Classic`), or Both."""
+        timeout_s = validate_turn_timeout(timeout_s)
         clean_prompt = str(prompt or "").strip()
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty.")
@@ -631,12 +636,12 @@ class CodingABCoordinator:
 
             t_l = threading.Thread(
                 target=_worker,
-                args=("left", lambda: self._run_left_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)),
+                args=("left", lambda: self._run_left_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens, timeout_s=timeout_s)),
                 daemon=True,
             )
             t_r = threading.Thread(
                 target=_worker,
-                args=("right", lambda: self._run_right_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)),
+                args=("right", lambda: self._run_right_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens, timeout_s=timeout_s)),
                 daemon=True,
             )
             t_l.start()
@@ -659,9 +664,9 @@ class CodingABCoordinator:
             lanes_to_run: list[str] = ["left", "right"] if tgt == "both" else [tgt]
             for lane in lanes_to_run:
                 gen = (
-                    self._run_left_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)
+                    self._run_left_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens, timeout_s=timeout_s)
                     if lane == "left"
-                    else self._run_right_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens)
+                    else self._run_right_lane(clean_prompt, max_rounds=max_rounds, max_tokens=eff_max_tokens, timeout_s=timeout_s)
                 )
                 try:
                     for ev_name, payload in gen:

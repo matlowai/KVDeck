@@ -632,7 +632,8 @@ export function createStudioSDK() {
         {
           contextMode = null,
           threadId = null,
-          maxRounds = 24,
+          maxRounds = null,
+          timeoutS = 900,
           maxTokens = 69632,
           nCtx,
           compactHighWater,
@@ -652,6 +653,7 @@ export function createStudioSDK() {
             context_mode: contextMode,
             thread_id: threadId,
             max_rounds: maxRounds,
+            timeout_s: timeoutS,
             max_tokens: Math.max(65536, Number(maxTokens || 69632)),
             n_ctx: nCtx,
             compact_high_water: compactHighWater,
@@ -732,7 +734,8 @@ export function createStudioSDK() {
           prompt,
           target = "both",
           executionMode = null,
-          maxRounds = 16,
+          maxRounds = null,
+          timeoutS = 900,
           maxTokens = 65536,
         } = {},
         handlers = {}
@@ -747,6 +750,7 @@ export function createStudioSDK() {
             target,
             execution_mode: executionMode,
             max_rounds: maxRounds,
+            timeout_s: timeoutS,
             max_tokens: Math.max(65536, Number(maxTokens || 65536)),
           }),
         });

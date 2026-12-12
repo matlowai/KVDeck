@@ -392,12 +392,21 @@ class PiRpcSession:
             "mounted_files": [],
         })
 
-        deadline = t_wall0 + max(15.0, float(timeout_s))
+        deadline = t_wall0 + float(timeout_s)
         while True:
             rem = deadline - time.perf_counter()
             if rem <= 0:
                 self.abort()
-                yield ("error", {"error": f"pi RPC turn timed out after {int(timeout_s)}s."})
+                yield ("timeout", {"round": rounds, "timeout_s": timeout_s})
+                yield ("done", {
+                    "ok": False, "engine": "pi_cli", "pi_version": self.pi_version,
+                    "timed_out": True, "timeout_s": timeout_s,
+                    "rounds": rounds, "wall_s": round(time.perf_counter() - t_wall0, 3),
+                    "max_tokens_floor": self.max_tokens, "cutoffs": cutoffs,
+                    "mean_gen": round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1),
+                    "max_gen": max(round_gen_tokens, default=0), "total_gen": sum(round_gen_tokens),
+                    "final_text": "", "tool_events": tool_events,
+                })
                 return
             try:
                 ev = self._ev_queue.get(timeout=min(1.0, rem))
@@ -536,6 +545,7 @@ class PiRpcSession:
                     "context_mode": "legacy",
                     "engine": "pi_cli",
                     "pi_version": self.pi_version,
+                    "timed_out": False, "timeout_s": timeout_s,
                     "rounds": max(1, rounds),
                     "max_tokens_floor": self.max_tokens,
                     "mean_gen": mean_gen,
