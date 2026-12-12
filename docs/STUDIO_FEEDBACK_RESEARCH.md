@@ -85,4 +85,47 @@ All nodes are proposed. Output names below denote future local artifacts. No nod
 | F08 | Shadow decisions and safety checks → reversible, opt-in paired trial | F07, verified isolation and permissions | Demonstrate benefit over silence and simpler controls, preserve rollback and measure harm on successful tasks. |
 | F09 | Local export specification → separate-repository plugin proposal only | F01, independent future decision | No core upload path. Test minimal export, preview, consent, removal and offline operation before any contribution. |
 
-**Next design task:** draft two synthetic F01 records for the same edit, one reviewer-only observation and one proposed contextual hint. Trace exactly which fields each consumer can see. Resolve that boundary before considering any new collection.
+## F01 design review · one edit, two audiences
+
+**First implementation slice for review.** In the A/B inspector, let the reviewer attach a private comment to one lane's edit. Save it outside the workspace, reload it, amend it and delete it. Keep the existing comparison score and Markdown journal separate. The current `save_turn_note` replaces a single note on the turn and `export_markdown` renders its text. Treat those as existing journal behavior. Do not silently import earlier notes into training or reuse that export for private comments.
+
+The following synthetic records describe two alternatives at the same point. They share an edit target but have different IDs and different payloads. Neither is a training example. The contextual record illustrates a later F05 decision. In the first slice only Notes only is available.
+
+```json
+[
+  {
+    "schema": 1,
+    "id": "note-01",
+    "target": {"session": "demo", "branch": "main", "turn": 7, "lane": "A", "event": "edit-2", "revision": "r3"},
+    "visibility": "notes_only",
+    "comment": "PRIVATE-CANARY-17. The patch looks right. The agent built its test with one list level missing.",
+    "verification": null,
+    "local_training": false,
+    "export": false
+  },
+  {
+    "schema": 1,
+    "id": "note-02",
+    "target": {"session": "demo", "branch": "main", "turn": 7, "lane": "A", "event": "edit-2", "revision": "r3"},
+    "visibility": "context_aware",
+    "hint": "Check how many arguments the batch helper expects before revising the patch.",
+    "delivery": {"branch": "hint-fork", "scope": "next_request", "state": "proposed"},
+    "verification": null,
+    "local_training": false,
+    "export": false
+  }
+]
+```
+
+| Consumer | Reviewer observation | Proposed hint |
+|---|---|---|
+| Authorized local reviewer and private store | Full first record | Full second record, including delivery state |
+| Comparison transcript, ordinary chat, original branch, sibling lane, tools and model-facing search | No fields | No fields |
+| Verified local model on the designated fork | No fields | Only the approved hint text, once, after scope and revision checks. Nothing while proposed. |
+| Local trainer, Markdown export, diagnostics, network and contribution plugin | No fields | No fields |
+
+**Proposed storage rule.** Keep an explicitly saved comment with its local session until the reviewer deletes it or the session is deleted. Use an immutable event identity, independent of display order. Keep amendments linked to their predecessor. On deletion remove the content and derived indexes. A retained audit marker must contain no comment text. Missing review scores stay unknown. Invalid visibility, missing targets or unverified destinations must never enable disclosure. To share guidance later, author a separate previewable hint. Never copy the private comment into it automatically.
+
+**First acceptance test.** Save the private canary on lane A, reload, and confirm the reviewer can find it on the exact edit. Fork the session. Inspect both agents' serialized requests, tool results, search index, exported journal and diagnostic logs. Compare each with a no-note control. Fail if the canary or note metadata appears, or if the note changes model inputs. Amend and delete the comment, restart, and verify that neither version is recoverable through the application. Use a synthetic workspace and a local mock server. No inference or training is needed.
+
+**Decision after review.** If the boundary holds, move to F02 and F03. Use recurring, manually verified failures to decide whether the first optimization needs a rule, a specialist or a tuned model. Start with the batch-shape checker and measure false alarms on valid tests before collecting training pairs.
