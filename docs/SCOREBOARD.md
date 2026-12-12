@@ -1,6 +1,6 @@
 # KVDeck Permanent A/B Benchmark Scoreboard
 
-**Separate revision diagnostics · December 12.** [H7 transfer](../experiments/relink/TRANSFER.md) and [H9 sampling continuity](../experiments/relink/CONTINUITY.md) used a forced token sequence with two open choices. The effective temperature was 0.7. Keep these results separate from the coding benchmarks below. The [50-task repair screen](../experiments/memory_research/release/FIFTY.md) still missed its time target.
+**Separate revision diagnostics · December 12.** [H7 transfer](../experiments/relink/TRANSFER.md) and [H9 sampling continuity](../experiments/relink/CONTINUITY.md) used a forced token sequence with two open choices. The effective temperature was 0.7. The [later recall study](../experiments/relink/RECALL.md) also tested a fixed first answer. Keep these results separate from the coding benchmarks below. The [50-task repair screen](../experiments/memory_research/release/FIFTY.md) still missed its time target.
 
 The historical runs below enforce the hard **`>= 64k` (`65536`)** output ceiling, official `Qwen4-35B-A3B` Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and default-ON full raw `<think>` trace capture.
 

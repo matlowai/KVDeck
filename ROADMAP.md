@@ -4,9 +4,18 @@
 
 This roadmap links shipped capabilities, experiments, [contributor tasks](https://github.com/matlowai/KVDeck/issues) and open research. The [lab journal](docs/lab_notes/README.md) separates measured results from proposals.
 
-**December 12 · file-backed inference memory.** The [H9 study](experiments/relink/CONTINUITY.md) found both sampling effects and a prior-source effect on raw scores. A separate one-file prototype recovered a verified revision or a derived-index miss after process exits. Next, isolate recall under a fixed first answer and establish a [fresh compilation reference](experiments/memory_research/direct_edits/PLAN.md). Compare lazy compilation, blocking rebuild, prefix prefetch and shadow compilation before investing in generated-state repair. The [50-task timing gate](experiments/memory_research/release/FIFTY.md) remains open.
+**December 12 · file-backed inference memory.** The [H9 study](experiments/relink/CONTINUITY.md) found both sampling effects and a prior-source effect on raw scores. A separate one-file prototype recovered a verified revision or a derived-index miss after process exits. The [fixed-answer recall test](experiments/relink/RECALL.md) also exposed sensitivity to the draw. Next establish a [fresh compilation reference](experiments/memory_research/direct_edits/PLAN.md). Compare lazy compilation, blocking rebuild, prefix prefetch and shadow compilation before investing in generated-state repair. The [50-task timing gate](experiments/memory_research/release/FIFTY.md) remains open.
 
 ---
+
+## Revision memory priorities
+
+[Recall and reversal results](experiments/relink/RECALL.md) · [Research rationale with primary sources](docs/lab_notes/REVISION_RESEARCH_2026-12-12.md) · [Dependency table](experiments/memory_research/direct_edits/PLAN.md)
+
+1. **Separate serving history from the edit.** Keep one request fixed and vary only prior requests. Then counterbalance marker identity, role and candidate order. Retain the failed unchanged control.
+2. **Establish a clean reader.** Require verified seams, terminal consumption, cold recovery and synthetic isolation checks. Compare original decode, replay and two clean compilation paths.
+3. **Find the cheapest valid repair.** Test the retained boundary, marker, dependent unit, recent tail, contiguous and scattered controls under equal executable cost. Separately test preservation of decisions with independently checked evidence.
+4. **Measure when to compile.** Compare lazy and eager work with prefix prefetch and demand-aware shadow compilation. Charge superseded revisions. Defer learned repair until simpler methods leave a repeatable residual.
 
 ## 1. Shipped & Verified (`v0.5.1` — Multi-Architecture Experimental Release)
 

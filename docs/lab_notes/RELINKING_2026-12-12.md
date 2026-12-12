@@ -2,7 +2,9 @@
 
 December 12, 2026 · KVDeck lab notes · experimental development
 
-**Latest entry.** [Matched sampling, revision recovery and design decisions](#what-can-survive-an-edit) · [H9 results and limits](../../experiments/relink/CONTINUITY.md)
+**Latest entry.** [Recall and marker reversal measurements](../../experiments/relink/RECALL.md) · [literature and design decisions](REVISION_RESEARCH_2026-12-12.md)
+
+**Earlier synthesis.** [Matched sampling, revision recovery and design decisions](#what-can-survive-an-edit) · [H9 results and limits](../../experiments/relink/CONTINUITY.md)
 
 **Transfer check.** The single corrected example passed all 23 positions. Across three additional signed calculations, only 33 of 72 requests returned both the right answer and the earlier label. A follow-up with letters scored 57 of 72. Late unchanged controls still failed. [Read the full breakdown and limitations](../../experiments/relink/TRANSFER.md).
 
@@ -107,3 +109,11 @@ Suppose a writer has established that a format exports the local coordinate firs
 One way to make the comparison fair is to track **two costs**. Measure time to the next verified action and total device work per successful sequence. A second pass can finish before a reader asks for it and still consume resources. Include revisions with zero readers. Delay background work when it would be thrown away.
 
 A usable file view only needs committed bytes, a trustworthy revision and a way to rebuild missing state. Direct reuse of generated KV is a separate optimization. Test it against canonical reconstruction and deterministic replay. Investigate learned correction only if a repeatable residual remains on unseen problems and the data is authorized. Shared roots with private reader histories still require isolation and accounting for actual unique pages and recurrent copies.
+
+## Independent recall draws and reversed marker roles
+
+The reanalysis found that all 14 recall errors in the earlier full H9 task panel advanced one symbol. We set up a new test on the gap calculation. After a forced calculation, changing only the predicted recall draw within a comparison produced 1, 2 and 15 misses out of 48 at low, middle and high draws respectively. The ten raw recall scores were identical across all three draws in each of 48 triples. One label 4 yielded 3, 4 and 5. This explains why a high draw can simulate a forward error. The adjacent alternatives' scores and the occasional wrong raw winner still need investigation.
+
+The magnitude reversal produced a small advantage for marking the old answer over the old parameter. The neutral digit matched or exceeded both. That neutral condition also shifted substantially from the preceding experiment. Vary prior request order independently of source and transcript history. [Both runs, controls and denominators](../../experiments/relink/RECALL.md) include the first late cursor and separate repeat. MeanGen 154, MaxGen 154 and Cutoffs 0 for each process.
+
+The [next research decisions](REVISION_RESEARCH_2026-12-12.md) treat canonical compilation as an independent reference and a candidate privacy boundary. Compare writer decode, writer replay, clean sequential consumption and clean batched prefill before moving any state between contexts. Keep verified claims and their evidence independent of the writer's opaque computation.

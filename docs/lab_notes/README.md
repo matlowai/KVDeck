@@ -8,6 +8,8 @@ Start with [the running research journal](RELINKING_2026-12-12.md) for the origi
 |---|---|
 | Did the 23-position pilot transfer? | [H7 signed calculations and label controls](../../experiments/relink/TRANSFER.md) |
 | How much changed because of the sampling draw? | [H9 matched decisions, failed control and task breakdown](../../experiments/relink/CONTINUITY.md) |
+| Why did every observed H9 recall error advance one symbol? | [Fixed-answer recall and reversal results](../../experiments/relink/RECALL.md) |
+| What should we try next, and which evidence motivates it? | [Three histories, four computational references and three dependency graphs](REVISION_RESEARCH_2026-12-12.md) |
 | Which file revision can a reader trust? | [F1 evidence and the F2 reconstruction plan](../../experiments/memory_research/direct_edits/PLAN.md) |
 | Did faster setup improve complete repairs? | [Fifty two-edit tasks and the missed time target](../../experiments/memory_research/release/FIFTY.md) |
 

@@ -29,6 +29,8 @@ Even on the clean git-free runs (`pandas.test_iceberg`, `transformers.test_model
 
 Because KVDeck composes and hot-swaps independent bricks in `< 1 ms`, the right balance is neither Stock's `48k–181k` append-only bloat nor v1's blind `last_2_turns` FIFO. Instead, upgrade the harness to **Typed Pinned KV Planes** coordinated by **three tiny `< 50 KiB` pure-CPU/Rust micro-models** (`< 10 µs`, zero GPU FLOPs):
 
+**December 12 · serving history and evidence dependencies.** [The latest research note](lab_notes/REVISION_RESEARCH_2026-12-12.md) connects three independent histories to source, computation and decision graphs. The [recall experiment](../experiments/relink/RECALL.md) separates the earlier calculation from the draw that selects the later marker.
+
 **December 12 · revision memory.** [The lab synthesis](lab_notes/RELINKING_2026-12-12.md) separates a chronological writer, a clean source view for the next reader and an evidence record for prior conclusions. [H9](../experiments/relink/CONTINUITY.md) isolated a first-choice sampling effect. The [direct-edit track](../experiments/memory_research/direct_edits/PLAN.md) now prioritizes canonical reconstruction, then evaluating the cost of compiling accepted edits in the background.
 
 **December 12 research extension.** [Studio feedback and specialist model comparisons](STUDIO_FEEDBACK_RESEARCH.md) defines how to test the CPU budget and learned policies below against deterministic rules, tuned 1–4B alternatives and a cascade. Start in shadow mode. Treat proposed size, latency and savings targets as hypotheses until verified on held-out work. Feedback stays local. Any collective contribution requires a separate plugin in another Git repository.

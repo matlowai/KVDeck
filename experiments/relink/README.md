@@ -2,6 +2,10 @@
 
 Can a model still use a file after its pages change during generation? Start with the [72-request transfer results and separate label controls](TRANSFER.md). The [lab note](../../docs/lab_notes/RELINKING_2026-12-12.md) gives the motivation and limits. This directory publishes synthetic inputs and selected measurements. It contains no private conversations or deployment credentials.
 
+## Test the later recall study offline
+
+[H9e and the role reversal](RECALL.md) include the initial stopped pass and the complete repeat. Run `python3 -IB experiments/relink/score_recall.py` from the repository root to check the [reduced synthetic score rows](recall.json). The study records both open positions, including the complete permitted recall alphabet. See the [next experiments and prior work](../../docs/lab_notes/REVISION_RESEARCH_2026-12-12.md).
+
 ## Later findings
 
 [H9 sampling continuity](CONTINUITY.md) reports a later local study of the first arithmetic choice. [Revision recovery and shadow compilation](../../docs/lab_notes/RELINKING_2026-12-12.md) covers the independent file experiment and proposed design. The commands below reproduce the earlier pilot, H7 and its marker controls. The two later studies have aggregate reports here.
