@@ -73,6 +73,8 @@ These are concrete, self-contained engineering & research deliverables ready for
 
 ## 4. Open Research & Moonshots (Spitballing & Long-Term Vision)
 
+**Studio feedback and learned assistance · proposed December 12, 2026.** [Research plan and dependency gates](docs/STUDIO_FEEDBACK_RESEARCH.md). Start with private turn annotations and reproducible branches. Compare simple rules, tiny purpose-built CPU models, heavily fine-tuned 1–4B models and selective escalation for harness improvements, memory routing, nudges and supervision. Evaluate coding fine-tunes separately. All data stays local. Collective contribution would require a separately installed plugin maintained in a different Git repository.
+
 Wild ideas already sketched in the RFCs that I want to explore with the community in **GitHub Discussions**:
 
 1. **Precompiled `.kvb` Package Registries ("`PyPI` / `npm` for KV Caches"):**

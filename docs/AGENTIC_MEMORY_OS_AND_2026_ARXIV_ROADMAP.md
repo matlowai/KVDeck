@@ -29,6 +29,8 @@ Even on the clean git-free runs (`pandas.test_iceberg`, `transformers.test_model
 
 Because KVDeck composes and hot-swaps independent bricks in `< 1 ms`, the right balance is neither Stock's `48k–181k` append-only bloat nor v1's blind `last_2_turns` FIFO. Instead, upgrade the harness to **Typed Pinned KV Planes** coordinated by **three tiny `< 50 KiB` pure-CPU/Rust micro-models** (`< 10 µs`, zero GPU FLOPs):
 
+**December 12 research extension.** [Studio feedback and specialist model comparisons](STUDIO_FEEDBACK_RESEARCH.md) defines how to test the CPU budget and learned policies below against deterministic rules, tuned 1–4B alternatives and a cascade. Start in shadow mode. Treat proposed size, latency and savings targets as hypotheses until verified on held-out work. Feedback stays local. Any collective contribution requires a separate plugin in another Git repository.
+
 ### 2.1 Six Concrete Context-Plane Upgrades
 1. **Typed Pinned Evidence Bricks (Replace Single `[-2:]` FIFO):**
    - **`B_env` (`~300` tok, compiled once at Turn 0):** Harness auto-probes Python executable path, key package versions (`torch`, `pandas`, `pytest`, etc.), repo layout, and test command once before Turn 1 — eliminating all `7–8×` environment rediscovery loops.
