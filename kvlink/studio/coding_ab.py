@@ -26,8 +26,14 @@ from typing import Any, Iterator, Mapping, Optional
 
 from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
 from kvlink.studio.agent_policy import (
-    CONTEXT_COMPACT_HIGH_WATER, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW,
-    CodingAgentRunner, validate_compaction, validate_turn_timeout,
+    CONTEXT_COMPACT_HIGH_WATER,
+    DEFAULT_CODING_MAX_TOKENS,
+    DEFAULT_TURN_TIMEOUT_S,
+    KVOS_CONTEXT_WINDOW,
+    CodingAgentRunner,
+    default_compact_high_water,
+    validate_compaction,
+    validate_turn_timeout,
 )
 from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary, installed_pi
 
@@ -313,6 +319,31 @@ class CodingABCoordinator:
         except Exception:
             pass
 
+    def _release_aux_kernels(self, *, keep: Optional[set[str]] = None) -> None:
+        """Release adapter reader pins for auxiliary kernels no longer owned by the active session."""
+        keep_keys = keep or set()
+        for key in [k for k in list(self._aux_kernels) if k not in keep_keys]:
+            aux = self._aux_kernels.pop(key, None)
+            if aux is None:
+                continue
+            adapter = getattr(aux, "adapter", None)
+            if adapter is not None and hasattr(adapter, "release_reader"):
+                try:
+                    adapter.release_reader(aux)
+                except Exception:
+                    pass
+
+    def _active_dir_keys(self) -> set[str]:
+        keys: set[str] = set()
+        for field in ("dir_a", "dir_b"):
+            raw = str(self._session.get(field) or "").strip()
+            if raw:
+                try:
+                    keys.add(str(Path(raw).resolve()))
+                except Exception:
+                    pass
+        return keys
+
     def _get_kernel_for_dir(self, dir_path: Path) -> Any:
         resolved = str(dir_path.resolve())
         primary_root = str(Path(self.primary_kernel.workspace_root).resolve())
@@ -407,6 +438,7 @@ class CodingABCoordinator:
         if self._pi_session:
             self._pi_session.close()
             self._pi_session = None
+        self._release_aux_kernels()
         self._session = session
         self._save_session()
         return self.get_status()
@@ -445,6 +477,7 @@ class CodingABCoordinator:
                 if self._pi_session is not None:
                     self._pi_session.close()
                     self._pi_session = None
+                self._release_aux_kernels()
                 self._session = self._new_session_dict(
                     name=str(name or self._session.get("name") or "Qwen4 Coding A/B"),
                     dir_a=str(dir_a_raw) if dir_a_raw else self._session.get("dir_a"),
@@ -485,8 +518,13 @@ class CodingABCoordinator:
                     window = left_controls.get("n_ctx", lc.get("n_ctx", KVOS_CONTEXT_WINDOW))
                     if type(window) is not int or window <= MIN_THINKING_MAX_TOKENS:
                         raise ValueError("n_ctx must be an integer larger than the output allowance")
-                    limit = left_controls.get("compact_high_water", lc.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER))
                     scope = left_controls.get("compact_scope", lc.get("compact_scope", "prompt"))
+                    if "compact_high_water" in left_controls:
+                        limit = left_controls["compact_high_water"]
+                    elif "compact_high_water" in lc:
+                        limit = lc["compact_high_water"]
+                    else:
+                        limit = default_compact_high_water(window, DEFAULT_CODING_MAX_TOKENS)
                     lc["compact_high_water"] = validate_compaction(limit, scope, window, MIN_THINKING_MAX_TOKENS)
                     lc["compact_scope"] = scope
                     lc["n_ctx"] = window
@@ -495,6 +533,7 @@ class CodingABCoordinator:
             if self._pi_session and (previous != selected or self._session["right_engine"] != "pi_cli"):
                 self._pi_session.close()
                 self._pi_session = None
+            self._release_aux_kernels(keep=self._active_dir_keys())
             self._session["pi_binary"] = selected
             self._save_session()
             return self.get_status()
@@ -509,6 +548,7 @@ class CodingABCoordinator:
                 self._pi_session.close()
                 self._pi_session = None
             self._session["dir_b"] = str(cloned)
+            self._release_aux_kernels(keep=self._active_dir_keys())
             self._save_session()
             return {
                 "ok": True,
@@ -605,7 +645,7 @@ class CodingABCoordinator:
             max_rounds=max_rounds,
             timeout_s=timeout_s,
             n_ctx=lc.get("n_ctx", KVOS_CONTEXT_WINDOW),
-            compact_high_water=lc.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER),
+            compact_high_water=lc.get("compact_high_water"),
             compact_scope=lc.get("compact_scope", "prompt"),
             max_tokens=max(MIN_THINKING_MAX_TOKENS, int(max_tokens)),
             auto_approve_writes=True,
@@ -700,6 +740,14 @@ class CodingABCoordinator:
             else str(self._session.get("execution_mode") or "sequential")
         )
         eff_max_tokens = max(MIN_THINKING_MAX_TOKENS, int(max_tokens))
+        if tgt in ("both", "left"):
+            lc = self._session.get("left_controls") or {}
+            window = lc.get("n_ctx", KVOS_CONTEXT_WINDOW)
+            scope = lc.get("compact_scope", "prompt")
+            limit = lc.get("compact_high_water")
+            if limit is None:
+                limit = default_compact_high_water(window, eff_max_tokens)
+            validate_compaction(limit, scope, window, eff_max_tokens)
 
         trial = self._session.get("trial_id")
         if trial:
@@ -911,3 +959,4 @@ class CodingABCoordinator:
             if self._pi_session is not None:
                 self._pi_session.close()
                 self._pi_session = None
+            self._release_aux_kernels()

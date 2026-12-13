@@ -926,6 +926,7 @@ class HeliosAdapter:
         self._readers: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
         self._plans: set[_ReaderPlan] = set()
         self._managed: set[str] = set()
+        self._reloaded: set[str] = set()
         self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
         self._extracted_cache: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -1117,9 +1118,15 @@ class HeliosAdapter:
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
             return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
         if st == 200:
-            # The vault now owns these handles until an explicit reload or eviction.
+            # The vault owns only handles the server actually offloaded (partial success leaves others managed).
+            offloaded_ids = (
+                [str(h) for h in res["offloaded"] if h]
+                if isinstance(res, dict) and isinstance(res.get("offloaded"), list)
+                else list(brick_ids)
+            )
             with self._reader_lock:
-                self._managed.difference_update(brick_ids)
+                self._managed.difference_update(offloaded_ids)
+                self._reloaded.difference_update(offloaded_ids)
         if st == 200 and tgt == "nvme":
             written = int(res.get("bytes_written") or res.get("disk_bytes") or 0)
             if written > 0:
@@ -1144,6 +1151,22 @@ class HeliosAdapter:
                 self._supports_kv_offload = False
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
             return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
+        if st == 200:
+            # Track reloaded handles so they are not prematurely evicted before adoption, yet are
+            # cleanly retired once adopting readers later drop or release them.
+            reloaded_ids = (
+                [str(h) for h in res["reloaded"] if h]
+                if isinstance(res, dict) and isinstance(res.get("reloaded"), list)
+                else list(brick_ids)
+            )
+            with self._reader_lock:
+                pinned = self._pinned()
+                for hid in reloaded_ids:
+                    if hid in pinned:
+                        self._managed.add(hid)
+                        self._reloaded.discard(hid)
+                    else:
+                        self._reloaded.add(hid)
         return {"ok": st == 200, "status": st, "supported": True, "elapsed_ms": wall_ms, "result": res}
 
     def register_kvb3(
@@ -1654,6 +1677,7 @@ class HeliosAdapter:
                 known = set(self._id_to_key)
             plan = _ReaderPlan(self)
             known.update(self._pinned())
+            known.update(self._reloaded)
             if known:
                 inventory = self.list_engine_bricks()
                 rows = inventory.get("data", inventory).get("bricks")
@@ -1674,7 +1698,12 @@ class HeliosAdapter:
         """None aborts publication. An empty list releases this reader's last plan."""
         with self._reader_lock:
             if handles is not None:
-                self._readers[reader] = set(handles)
+                hset = set(handles)
+                self._readers[reader] = hset
+                adopted = self._reloaded.intersection(hset)
+                if adopted:
+                    self._managed.update(adopted)
+                    self._reloaded.difference_update(adopted)
             self._plans.remove(plan)
             self._retire_unused()
 
@@ -1896,6 +1925,7 @@ class HeliosAdapter:
                     self._extracted_cache.pop(key, None)
                     self._inflight_extract_locks.pop(key, None)
                 self._managed.discard(hid)
+                self._reloaded.discard(hid)
 
     def _evict_handles(self, handles: list[str]) -> dict[str, Any]:
         # Only exact IDs are safe. Prefixes also match siblings such as api_helpers.
@@ -1917,7 +1947,7 @@ class HeliosAdapter:
         raw_id = str(brick_id or "").strip()
         with self._reader_lock:
             with self._cache_lock:
-                is_handle = exact or raw_id in self._id_to_key
+                is_handle = exact or raw_id in self._id_to_key or raw_id in self._reloaded
                 ids = {raw_id} if is_handle else {
                     hid for hid, key in self._id_to_key.items() if key[0] == raw_id
                 }

@@ -344,12 +344,12 @@ def ensure_warm_manifold_floor(
     lines.append("\n### IN-DOMAIN MANIFOLD EXCERPTS (STRICTLY FROM MOUNTED FILES)")
 
     # Prepare round-robin queues of non-empty in-domain lines from mounted files
-    file_queues: List[Tuple[str, List[str]]] = []
+    file_queues: List[Tuple[str, str, List[str]]] = []
     for fid, code in mounted_files:
         clean_src = _strip_file_wrappers(code)
         src_lines = [ln.rstrip()[:110] for ln in clean_src.splitlines() if ln.strip()]
         if src_lines:
-            file_queues.append((fid, src_lines))
+            file_queues.append((fid, code, src_lines))
 
     if not file_queues:
         raise ValueError("Law #1 violation: mounted_files contain no non-empty in-domain lines.")
@@ -358,14 +358,14 @@ def ensure_warm_manifold_floor(
     cursor = [0] * len(file_queues)
     safety = 0
     while count_tokens("\n".join(lines), token_counter) < min_tokens and safety < 2000:
-        fid, q = file_queues[idx]
+        fid, src_code, q = file_queues[idx]
         pos = cursor[idx]
         if pos < len(q):
             lines.append(f"  [{fid}] {q[pos]}")
             cursor[idx] += 1
-        elif all(cursor[j] >= len(file_queues[j][1]) for j in range(len(file_queues))):
+        elif all(cursor[j] >= len(file_queues[j][2]) for j in range(len(file_queues))):
             # All source lines exhausted once; emit structured symbol index summary of mounted files
-            classes, funcs, imports = parse_file_ast(mounted_files[idx][1], file_id=fid)
+            classes, funcs, imports = parse_file_ast(src_code, file_id=fid)
             summary_bits = [f"class {c[0]}" for c in classes] + [f"def {f[0]}" for f in funcs]
             lines.append(f"  [{fid}] summary: {', '.join(summary_bits) if summary_bits else q[0]}")
         idx = (idx + 1) % len(file_queues)

@@ -40,6 +40,7 @@ from kvlink.studio.coding_tools import (
     format_head_tail,
     is_ephemeral_scratch_path,
 )
+from kvlink.studio.guardrails import AccessDeniedByGuardrail
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
@@ -64,6 +65,17 @@ def validate_turn_timeout(seconds: float) -> float:
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("timeout_s must be a finite positive number")
     return float(seconds)
+
+
+def default_compact_high_water(n_ctx: int, output: int = MIN_THINKING_MAX_TOKENS) -> int:
+    """Return CONTEXT_COMPACT_HIGH_WATER when it fits, else scale cleanly inside n_ctx - output."""
+    eff_output = max(int(output), MIN_THINKING_MAX_TOKENS)
+    available = int(n_ctx) - eff_output
+    if available <= 1:
+        raise ValueError("n_ctx must leave room for generation and prompt framing")
+    if CONTEXT_COMPACT_HIGH_WATER < available:
+        return CONTEXT_COMPACT_HIGH_WATER
+    return max(1, min(available - 1, int(available * 0.85)))
 
 
 def validate_compaction(value: int, scope: str, n_ctx: int, output: int) -> int:
@@ -482,15 +494,20 @@ class KVOSPolicy:
         output_floor: int = MIN_THINKING_MAX_TOKENS,
         slice_threshold_tokens: int = 8000,
         trial_id: str = "",
-        compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
+        compact_high_water: Optional[int] = None,
         compact_scope: str = "prompt",
     ) -> None:
         self.kernel = kernel
         self.n_ctx = int(n_ctx)
         self.output_floor = int(output_floor)
         self.compact_scope = compact_scope
+        eff_limit = (
+            default_compact_high_water(self.n_ctx, self.output_floor)
+            if compact_high_water is None
+            else compact_high_water
+        )
         self.compact_high_water = validate_compaction(
-            compact_high_water, compact_scope, self.n_ctx, self.output_floor
+            eff_limit, compact_scope, self.n_ctx, self.output_floor
         )
         self.slice_threshold_tokens = int(slice_threshold_tokens)
         self.tool_specs: list[dict[str, Any]] = [dict(sp) for sp in tool_specs]
@@ -605,7 +622,7 @@ class KVOSPolicy:
         self._mut_borrows = []
         self._turn_borrows = set()
         self._read_counts = {}
-        self._dirty_files = set()
+        # Retain any previously failed dirty files in self._dirty_files so a later checkpoint can retry them.
         self._turn_touched_files = []
         self.command_t3_outputs = {}
         self._sync_lru_with_active_bricks()
@@ -1058,6 +1075,8 @@ class KVOSPolicy:
         """
         candidates = sorted(self._dirty_files | set(self._turn_touched_files))
         flushed: list[str] = []
+        failed_files: list[dict[str, str]] = []
+        retained_dirty: set[str] = set()
         if candidates:
             # Never compact away tool evidence if the source checkpoint cannot be built.
             # Leave dirty candidates pending on failure, and let the runner record the error.
@@ -1069,35 +1088,49 @@ class KVOSPolicy:
                         text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(
                             rel, actor="agent", max_bytes=None
                         )
+                        existing, in_crate, stored_hash = self._find_mounted_file(rel_posix)
+                        if existing is not None and stored_hash == _sha16(text) and not existing.get("sliced"):
+                            continue
+                        self.kernel.graph.ensure_file_entity(rel_posix, content=text)
+                        small = len(text) < CRATE_MAX_SINGLE_CHARS
+                        if in_crate and existing is not None:
+                            prior = existing["member_contents"][rel_posix]
+                            group_size = len(existing["content"]) - len(prior.rstrip()) + len(text.rstrip())
+                            if not small or group_size > CRATE_MAX_CHARS:
+                                # Mount first so a failed read cannot drop the original member.
+                                with self.kernel._lock:
+                                    origin = (existing["id"], list(existing["members"]))
+                                    self.kernel.mount_file(rel_posix, tier="T1", actor="agent")
+                                    self.kernel._replace_checkpoint_source(rel_posix, None, group_id=origin[0])
+                                    promoted, _, _ = self._find_mounted_file(rel_posix)
+                                    if promoted is not None:
+                                        promoted["packed_origin"] = origin
+                            else:
+                                self.kernel._replace_checkpoint_source(rel_posix, text)
+                        elif not self.kernel._replace_checkpoint_source(
+                            rel_posix, text, restore_limit=CRATE_MAX_CHARS if small else 0,
+                        ):
+                            self.kernel.mount_file(rel_posix, tier="T1", actor="agent")
+                        self._touch_file_lru(rel_posix)
+                        flushed.append(rel_posix)
                     except FileNotFoundError:
                         if self.kernel._replace_checkpoint_source(rel, None):
                             flushed.append(rel)
-                        continue
-                    existing, in_crate, stored_hash = self._find_mounted_file(rel_posix)
-                    if existing is not None and stored_hash == _sha16(text) and not existing.get("sliced"):
-                        continue
-                    self.kernel.graph.ensure_file_entity(rel_posix, content=text)
-                    small = len(text) < CRATE_MAX_SINGLE_CHARS
-                    if in_crate and existing is not None:
-                        prior = existing["member_contents"][rel_posix]
-                        group_size = len(existing["content"]) - len(prior.rstrip()) + len(text.rstrip())
-                        if not small or group_size > CRATE_MAX_CHARS:
-                            # Mount first so a failed read cannot drop the original member.
-                            with self.kernel._lock:
-                                origin = (existing["id"], list(existing["members"]))
-                                self.kernel.mount_file(rel_posix, tier="T1", actor="agent")
-                                self.kernel._replace_checkpoint_source(rel_posix, None, group_id=origin[0])
-                                promoted, _, _ = self._find_mounted_file(rel_posix)
-                                if promoted is not None:
-                                    promoted["packed_origin"] = origin
-                        else:
-                            self.kernel._replace_checkpoint_source(rel_posix, text)
-                    elif not self.kernel._replace_checkpoint_source(
-                        rel_posix, text, restore_limit=CRATE_MAX_CHARS if small else 0,
-                    ):
-                        self.kernel.mount_file(rel_posix, tier="T1", actor="agent")
-                    self._touch_file_lru(rel_posix)
-                    flushed.append(rel_posix)
+                    except AccessDeniedByGuardrail as exc:
+                        retained_dirty.add(rel)
+                        failed_files.append({
+                            "path": rel,
+                            "kind": "access_denied",
+                            "mode": str(getattr(exc, "mode", "deny") or "deny"),
+                            "error": str(exc),
+                        })
+                    except OSError as exc:
+                        retained_dirty.add(rel)
+                        failed_files.append({
+                            "path": rel,
+                            "kind": "io_error",
+                            "error": str(exc),
+                        })
 
         # At checkpoint boundaries, release transient `&mut` pins so all small files pack cleanly into `&T` crates!
         self._mut_borrows = []
@@ -1130,12 +1163,15 @@ class KVOSPolicy:
             self.kernel.sync_kv(**sync_kw)
 
         self._dirty_files.clear()
+        self._dirty_files.update(retained_dirty)
         self._turn_touched_files.clear()
         if flushed or pack_res.get("action") == "pack_crates" or offloaded_now > 0:
             self.checkpoint_flushes += 1
         return {
             "action": "checkpoint_flush",
             "flushed_files": flushed,
+            "failed_files": failed_files,
+            "retained_dirty": sorted(retained_dirty),
             "pack_res": pack_res,
             "offloaded": offloaded_now,
         }
@@ -1835,7 +1871,7 @@ class CodingAgentRunner:
         max_rounds: Optional[int] = None,
         timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
         n_ctx: int = KVOS_CONTEXT_WINDOW,
-        compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
+        compact_high_water: Optional[int] = None,
         compact_scope: str = "prompt",
         max_tokens: int = DEFAULT_CODING_MAX_TOKENS,
         auto_approve_writes: bool = False,
@@ -2056,8 +2092,9 @@ class CodingAgentRunner:
                             yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
                     elif need_compact_ckpt:
                         flush_res = self.policy.flush_dirty_bricks(sync=False)
-                        self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
-                        self.policy._opening_user_text = None
+                        if not flush_res.get("failed_files"):
+                            self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
+                            self.policy._opening_user_text = None
                         yield ("context_relief", {"round": round_idx, "mode": self.mode, **flush_res})
                 else:
                     pack_res = self.policy.pack_immutable_crates()
@@ -2101,8 +2138,9 @@ class CodingAgentRunner:
                 # Only the recomposed request goes to inference. Count its prompt once.
                 self.policy.cumulative_prompt_tokens -= req.prompt_tokens
                 flush_res = self.policy.flush_dirty_bricks(sync=False)
-                self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
-                self.policy._opening_user_text = None
+                if not flush_res.get("failed_files"):
+                    self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
+                    self.policy._opening_user_text = None
                 yield ("context_relief", {"round": round_idx, "mode": self.mode,
                                           "trigger_prompt_tokens": req.prompt_tokens, **flush_res})
                 req = self.policy.compose()
@@ -2496,9 +2534,15 @@ class CodingAgentRunner:
                     })
 
         # Publish already-written sources on exit. Defer GPU extraction after timeout.
+        flush_errors: list[dict[str, str]] = []
         if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy) and self.policy._freeze_h_bus_mid_turn:
             flush_end = self.policy.flush_dirty_bricks(sync=not timed_out)
-            if flush_end.get("flushed_files") or (flush_end.get("pack_res") or {}).get("action") == "pack_crates":
+            flush_errors = list(flush_end.get("failed_files") or [])
+            if (
+                flush_end.get("flushed_files")
+                or flush_errors
+                or (flush_end.get("pack_res") or {}).get("action") == "pack_crates"
+            ):
                 yield ("context_relief", {"round": rounds_executed, "mode": self.mode, **flush_end})
 
         wall_s = round(time.perf_counter() - t_wall0, 3)
@@ -2554,6 +2598,10 @@ class CodingAgentRunner:
             "offloads": int(getattr(self.policy, "offloads", 0)),
             "crates_packed": int(getattr(self.policy, "crates_packed", 0)),
             "checkpoint_flushes": int(getattr(self.policy, "checkpoint_flushes", 0)),
+            "flush_errors": flush_errors,
+            "retained_dirty_files": (
+                sorted(self.policy._dirty_files) if isinstance(self.policy, KVOSPolicy) else []
+            ),
             "stale_edits": int(self.toolbox.stale_edit_count),
             "bash_refreshed_files": list(self.toolbox.bash_refreshed_files),
             "unverified_edits": sorted(self.toolbox.mutated_paths_since_last_test),

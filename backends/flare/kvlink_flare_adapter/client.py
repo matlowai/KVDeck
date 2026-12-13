@@ -518,6 +518,10 @@ class FlareClient:
             payload["message_boundaries"] = [int(b) for b in message_boundaries]
         if extra_body:
             payload.update(extra_body)
+        # Re-enforce the hard 64k floor on the final serialized payload across both OpenAI ceiling fields.
+        enforce_max_tokens_floor(payload.get("max_tokens"))
+        if "max_completion_tokens" in payload:
+            enforce_max_tokens_floor(payload.get("max_completion_tokens"))
         return payload
 
     def chat_completion(
@@ -563,6 +567,8 @@ class FlareClient:
         eff_core = dict(payload.get("core_parameters", {}))
         eff_lb = str(payload.get("loop_breaker_mode", "off"))
         eff_max = int(payload["max_tokens"])
+        if "max_completion_tokens" in payload:
+            eff_max = min(eff_max, int(payload["max_completion_tokens"]))
 
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -693,6 +699,12 @@ class AsyncFlareClient:
         # Validate hard 64k floor eagerly on the caller's event loop before offloading
         if "max_tokens" in kwargs and kwargs["max_tokens"] is not None:
             enforce_max_tokens_floor(kwargs["max_tokens"])
+        extra_body = kwargs.get("extra_body")
+        if isinstance(extra_body, dict):
+            if "max_tokens" in extra_body:
+                enforce_max_tokens_floor(extra_body.get("max_tokens"))
+            if "max_completion_tokens" in extra_body:
+                enforce_max_tokens_floor(extra_body.get("max_completion_tokens"))
         return await asyncio.to_thread(self._sync.chat_completion, messages, **kwargs)
 
     async def kv_patch(self, patches: Sequence[Dict[str, Any]], **kwargs: Any) -> Dict[str, Any]:
