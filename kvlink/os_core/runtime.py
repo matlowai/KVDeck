@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
-from kvlink.studio.adapters import KVBackendAdapter, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, KVBackendAdapter, MIN_THINKING_MAX_TOKENS
 
 from .agent_loop import AgentLoop
 from .ast_mount import ASTQuickLinker, ASTSymbolIndex
@@ -357,6 +357,7 @@ class KVOSRuntime:
         if pin:
             self._pinned.add(rel_path)
         self.compactor.touch(rel_path, tokens=toks)
+        self._last_join_table = ""
 
         mount_res = self._sync_bus_view()
         self.extensions.emit("on_brick_mount", {"path": rel_path, "info": info, "mount": mount_res})
@@ -427,6 +428,7 @@ class KVOSRuntime:
         if rel_path not in self._mounted:
             self._mounted.append(rel_path)
         self.compactor.touch(rel_path, tokens=toks)
+        self._last_join_table = ""
 
         mount_res = self._sync_bus_view()
         self.extensions.emit(
@@ -466,6 +468,7 @@ class KVOSRuntime:
             self.compactor.remove_tracking(rel_path)
             mode = "hard_evict"
 
+        self._last_join_table = ""
         mount_res = self._sync_bus_view()
         self.extensions.emit("on_brick_evict", {"path": rel_path, "mode": mode, "mount": mount_res})
         return {"ok": True, "path": rel_path, "mode": mode, "tier_res": tier_res, "mount": mount_res}
@@ -482,6 +485,7 @@ class KVOSRuntime:
         if rel_path not in self._mounted:
             self._mounted.append(rel_path)
         self.compactor.touch(rel_path, tokens=self._handle_tokens.get(hid))
+        self._last_join_table = ""
         mount_res = self._sync_bus_view()
         return {**rel, "mount": mount_res}
 
@@ -655,7 +659,7 @@ class KVOSRuntime:
         self._ram_warm.update(lid for lid in want_ram if lid in self._handles and lid not in want_set)
         self._ram_warm.difference_update(want_set)
 
-        # BUG-24 fix: Join W0 capsules/facts across branches instead of wiping verified knowledge!
+        # Restore CoW W0 snapshot verbatim for target branch (branch-isolated facts!)
         existing_capsules = list(self._w0_capsules)
         target_capsules = list(manifest.get("w0_capsules") or [])
         merged_capsules = list(target_capsules)
@@ -665,6 +669,7 @@ class KVOSRuntime:
         self._w0_capsules = merged_capsules[-24:]
         w0_snap = self.compactor.restore_w0_snapshot(manifest.get("w0_snapshot"))
 
+        self._last_join_table = ""
         mount_res = self._sync_bus_view()
         return {
             "ok": True,
@@ -790,7 +795,7 @@ class KVOSRuntime:
         self,
         user_prompt: str,
         *,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         record_session_node: bool = True,
     ) -> Iterator[dict[str, Any]]:
         """Execute one turn against the active KV bus via `BackendBridge` and optionally persist a SessionTree node."""
@@ -844,7 +849,7 @@ class KVOSRuntime:
         user_prompt: str,
         *,
         max_rounds: Optional[int] = None,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     ) -> Iterator[dict[str, Any]]:
         """Delegate a multi-round tool-calling turn to `AgentLoop`."""
         return self.agent_loop.run(user_prompt, max_rounds=max_rounds, max_tokens=max_tokens)

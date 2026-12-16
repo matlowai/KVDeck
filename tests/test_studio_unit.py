@@ -35,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from kvlink.studio.adapters import (
     KV_BYTES_PER_PAGE,
+    DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
     HeliosAdapter,
     OpenAIFallbackAdapter,
@@ -310,7 +311,7 @@ class TestAdaptersAndStandingOrders(unittest.TestCase):
     def test_max_tokens_64k_hard_floor(self) -> None:
         self.assertEqual(enforce_thinking_max_tokens(1024), MIN_THINKING_MAX_TOKENS)
         self.assertEqual(enforce_thinking_max_tokens(32768), MIN_THINKING_MAX_TOKENS)
-        self.assertEqual(enforce_thinking_max_tokens(None), MIN_THINKING_MAX_TOKENS)
+        self.assertEqual(enforce_thinking_max_tokens(None), DEFAULT_THINKING_MAX_TOKENS)
         self.assertEqual(enforce_thinking_max_tokens(131072), 131072)
 
         helios = HeliosAdapter("http://127.0.0.1:8010")

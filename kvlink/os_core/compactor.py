@@ -183,19 +183,54 @@ class KVCompactor:
         ruled_out = parsed.get("ruled_out") or ()
         open_questions = parsed.get("open_questions") or parsed.get("active_hypotheses") or ()
         call_graph_links = parsed.get("call_graph_links") or ()
-        if not (summary or keep_facts or ruled_out or open_questions or call_graph_links):
+        upserts = parsed.get("upsert") or ()
+        resolves = parsed.get("resolve") or ()
+        ops = parsed.get("ops") or ()
+
+        # Support both capsule fields AND the agent_loop.py upsert/resolve/ops schema.
+        mem_ops: list[dict[str, Any]] = []
+        if isinstance(ops, Sequence) and not isinstance(ops, (str, bytes)):
+            mem_ops.extend(dict(o) for o in ops if isinstance(o, Mapping))
+        if isinstance(upserts, Sequence) and not isinstance(upserts, (str, bytes)):
+            for item in upserts:
+                if isinstance(item, Mapping):
+                    key = str(item.get("key") or "").strip()
+                    val = str(item.get("value") or item.get("text") or "").strip()
+                    sec = str(item.get("section") or "verified_facts")
+                    text = f"{key}: {val}" if (key and val) else (val or key)
+                    if text:
+                        mem_ops.append({"op": "add", "section": sec, "text": text})
+                elif isinstance(item, str) and item.strip():
+                    mem_ops.append({"op": "add", "section": "verified_facts", "text": item.strip()})
+        if isinstance(resolves, Sequence) and not isinstance(resolves, (str, bytes)):
+            for rid in resolves:
+                rid_s = str(rid or "").strip()
+                if rid_s:
+                    mem_ops.append({"op": "resolve", "id": rid_s})
+
+        has_capsule = bool(summary or keep_facts or ruled_out or open_questions or call_graph_links)
+        if not has_capsule and not mem_ops:
             return cleaned, None
-        diff = self.commit_capsule(
-            summary or "Turn capsule",
-            keep_facts=keep_facts if isinstance(keep_facts, Sequence) and not isinstance(keep_facts, (str, bytes)) else (),
-            ruled_out=ruled_out if isinstance(ruled_out, Sequence) and not isinstance(ruled_out, (str, bytes)) else (),
-            open_questions=open_questions if isinstance(open_questions, Sequence) and not isinstance(open_questions, (str, bytes)) else (),
-            call_graph_links=call_graph_links if isinstance(call_graph_links, Sequence) and not isinstance(call_graph_links, (str, bytes)) else (),
-            turn_index=turn_index,
-            raw_turn_tokens=raw_turn_tokens,
-            authored_by="model",
-            source=str(parsed.get("source") or ""),
-        )
+
+        diff: dict[str, Any] = {}
+        if has_capsule:
+            diff = self.commit_capsule(
+                summary or "Turn capsule",
+                keep_facts=keep_facts if isinstance(keep_facts, Sequence) and not isinstance(keep_facts, (str, bytes)) else (),
+                ruled_out=ruled_out if isinstance(ruled_out, Sequence) and not isinstance(ruled_out, (str, bytes)) else (),
+                open_questions=open_questions if isinstance(open_questions, Sequence) and not isinstance(open_questions, (str, bytes)) else (),
+                call_graph_links=call_graph_links if isinstance(call_graph_links, Sequence) and not isinstance(call_graph_links, (str, bytes)) else (),
+                turn_index=turn_index,
+                raw_turn_tokens=raw_turn_tokens,
+                authored_by="model",
+                source=str(parsed.get("source") or ""),
+            )
+        if mem_ops:
+            op_diff = self.update_memory(mem_ops)
+            if not diff:
+                diff = op_diff
+            else:
+                diff = {**diff, "memory_ops": op_diff}
         return cleaned, diff
 
     def render_w0_markdown(self) -> str:

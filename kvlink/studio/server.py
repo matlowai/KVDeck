@@ -378,6 +378,76 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.get_perf_snapshot(view=view))
             return
 
+        if path == "/api/studio/config":
+            self.send_json(200, self.kernel.get_studio_config())
+            return
+
+        if path == "/api/studio/router/preview":
+            q = (qs.get("q", [""])[0] or "").strip()
+            raw_max_k = (qs.get("max_k", [""])[0] or "").strip()
+            shelf_prefix = (qs.get("shelf_prefix", [""])[0] or "").strip() or None
+            raw_cluster = (qs.get("allow_cluster", ["1"])[0] or "1").strip().lower()
+            allow_cluster = raw_cluster not in ("0", "false", "no")
+            try:
+                max_k = int(raw_max_k) if raw_max_k else None
+                res = self.kernel.route_bricks_with_confidence(
+                    q,
+                    max_k=max_k,
+                    shelf_prefix=shelf_prefix,
+                    allow_cluster=allow_cluster,
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ROUTER_QUERY"})
+            return
+
+        if path == "/api/studio/router/stats":
+            self.send_json(200, {"ok": True, **self.kernel.hippocampal_index.stats()})
+            return
+
+        if path == "/api/studio/kv/health_lint":
+            raw_limit = (qs.get("limit", ["50"])[0] or "50").strip()
+            try:
+                limit = max(1, min(500, int(raw_limit)))
+            except ValueError:
+                limit = 50
+            self.send_json(200, self.kernel.brick_health_lint(limit=limit))
+            return
+
+        if path == "/api/studio/reflection/modes":
+            self.send_json(200, self.kernel.list_reflection_modes())
+            return
+
+        if path == "/api/studio/reflection/checkpoint":
+            raw_active = (qs.get("active_tokens", [""])[0] or "").strip()
+            raw_ctx = (qs.get("n_ctx", [""])[0] or "").strip()
+            thread_id = (qs.get("thread_id", [""])[0] or "").strip() or None
+            mode_pack = (qs.get("mode_pack", [""])[0] or "").strip() or None
+            try:
+                active_tokens = int(raw_active) if raw_active else None
+                n_ctx = int(raw_ctx) if raw_ctx else None
+                res = self.kernel.evaluate_context_checkpoint(
+                    active_tokens=active_tokens,
+                    n_ctx=n_ctx,
+                    thread_id=thread_id,
+                    mode_pack=mode_pack,
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHECKPOINT_QUERY"})
+            return
+
+        if path == "/api/studio/reflection/drift":
+            raw_limit = (qs.get("limit", ["20"])[0] or "20").strip()
+            raw_inc = (qs.get("include_samples", ["1"])[0] or "1").strip().lower()
+            try:
+                limit = max(1, min(200, int(raw_limit)))
+            except ValueError:
+                limit = 20
+            include_samples = raw_inc not in ("0", "false", "no")
+            self.send_json(200, self.kernel.get_envelope_drift_summary(include_samples=include_samples, limit=limit))
+            return
+
         if path == "/api/studio/hardware/probe":
             probe_ports = (qs.get("ports", ["1"])[0] or "1").lower() not in ("0", "false", "no")
             try:
@@ -808,6 +878,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"error": str(e), "code": "INVALID_RUNTIME_PARAM"})
+            return
+
+        if path == "/api/studio/config":
+            try:
+                patch = body.get("values") if isinstance(body.get("values"), dict) else body
+                res = self.kernel.update_studio_config(patch)
+                self.send_json(200 if res.get("ok", True) else int(res.get("status") or 409), res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_STUDIO_CONFIG"})
             return
 
         self.send_json(404, {"error": f"Unknown PUT endpoint: {path}"})
@@ -1319,6 +1398,97 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.clear_perf())
             return
 
+        if path == "/api/studio/config/preset":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.apply_studio_config_preset(str(body.get("preset") or body.get("preset_id") or ""))
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CONFIG_PRESET"})
+            return
+
+        if path == "/api/studio/reflection/micro_challenge":
+            try:
+                raw_thresh = body.get("retry_threshold")
+                res = self.kernel.plan_micro_challenge(
+                    retry_count=int(body.get("retry_count", 0) or 0),
+                    retry_threshold=int(raw_thresh) if raw_thresh is not None else None,
+                    surprising_pass=bool(body.get("surprising_pass", False)),
+                    risky_edit=bool(body.get("risky_edit", False)),
+                    confidence_flip=bool(body.get("confidence_flip", False)),
+                    subject=str(body.get("subject") or ""),
+                    evidence=str(body.get("evidence") or ""),
+                    failure_summary=str(body.get("failure_summary") or ""),
+                    touched_files=body.get("touched_files") if isinstance(body.get("touched_files"), list) else (),
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_MICRO_CHALLENGE"})
+            return
+
+        if path == "/api/studio/reflection/challenge":
+            try:
+                decision = str(body.get("decision") or body.get("subject") or "").strip()
+                if not decision:
+                    self.send_json(400, {"ok": False, "error": "'decision' is required", "code": "MISSING_DECISION"})
+                    return
+                raw_custom = body.get("custom_modes")
+                custom_modes = raw_custom if isinstance(raw_custom, list) else None
+                res = self.kernel.build_decision_challenge_batch(
+                    decision,
+                    evidence=str(body.get("evidence") or ""),
+                    context_summary=str(body.get("context_summary") or ""),
+                    mode_pack=str(body["mode_pack"]) if body.get("mode_pack") is not None else None,
+                    custom_modes=custom_modes,
+                    wave_size=int(body.get("wave_size", 8) or 8),
+                    metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_DECISION_CHALLENGE"})
+            return
+
+        if path == "/api/studio/reflection/session":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                summary_payload = body.get("summary") if isinstance(body.get("summary"), dict) else body
+                res = self.kernel.run_session_reflection(
+                    summary_payload,
+                    persist_lessons=bool(body.get("persist_lessons", False)),
+                    apply_index_updates=bool(body.get("apply_index_updates", True)),
+                    existing_lessons_md=str(body["existing_lessons_md"]) if body.get("existing_lessons_md") is not None else None,
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SESSION_REFLECTION"})
+            return
+
+        if path == "/api/studio/reflection/drift/sample":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.record_envelope_sample(
+                    raw_text=str(body["raw_text"]) if body.get("raw_text") is not None else None,
+                    run_id=str(body["run_id"]) if body.get("run_id") is not None else None,
+                    think_close_count=int(body.get("think_close_count", 1)),
+                    patch_parse_attempted=bool(body.get("patch_parse_attempted", False)),
+                    patch_parse_failed=bool(body.get("patch_parse_failed", False)),
+                    bare_path_fallback=bool(body.get("bare_path_fallback", False)),
+                    think_tokens=int(body["think_tokens"]) if body.get("think_tokens") is not None else None,
+                    visible_tokens=int(body["visible_tokens"]) if body.get("visible_tokens") is not None else None,
+                    ceiling_cutoff=bool(body["ceiling_cutoff"]) if body.get("ceiling_cutoff") is not None else None,
+                    expect_patch_envelope=bool(body.get("expect_patch_envelope", False)),
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_DRIFT_SAMPLE"})
+            return
+
         if path == "/api/studio/adapter/reconfigure":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
@@ -1562,7 +1732,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 res = self.kernel.run_swarm_fanout(
                     prompt=str(body.get("prompt") or ""),
                     lanes=list(body.get("lanes") or []),
-                    max_tokens=int(body.get("max_tokens") or 65536),
+                    max_tokens=int(body.get("max_tokens") or 262144),
                     preset=str(body.get("preset") or "custom"),
                 )
                 self.send_json(200, res)
@@ -2052,7 +2222,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 reload_ids=body.get("reload_ids"),
                 evict_ids=body.get("evict_ids"),
                 autonomous_kv_os=body.get("autonomous_kv_os"),
-                max_tokens=int(body.get("max_tokens") or 65536),
+                max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
             ):
                 self._send_sse(ev_name, payload)
@@ -2072,7 +2242,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 turns=body.get("turns"),
                 scenario=body.get("scenario"),
                 autonomous_kv_os=body.get("autonomous_kv_os"),
-                max_tokens=int(body.get("max_tokens") or 65536),
+                max_tokens=int(body.get("max_tokens") or 262144),
                 reset_before=bool(body.get("reset_before", True)),
                 view=view,
             ):
@@ -2122,7 +2292,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 execution_mode=body.get("execution_mode"),
                 max_rounds=body.get("max_rounds"),
                 timeout_s=body.get("timeout_s", DEFAULT_TURN_TIMEOUT_S),
-                max_tokens=int(body.get("max_tokens") or 65536),
+                max_tokens=int(body.get("max_tokens") or 262144),
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:
@@ -2141,7 +2311,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 message=str(body.get("message") or ""),
                 thread_id=body.get("thread_id"),
                 enable_tools=bool(body.get("enable_tools", True)),
-                max_tokens=int(body.get("max_tokens") or 65536),
+                max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
             ):
                 self._send_sse(ev_name, payload)
@@ -2165,7 +2335,7 @@ def create_server(
     vault_path: Optional[str | Path] = None,
     extra_receipts_dirs: Optional[list[str | Path]] = None,
     arena_traces_dir: Optional[str | Path] = None,
-    default_max_tokens: int = 65536,
+    default_max_tokens: int = 262144,
     hf_model: Optional[str] = None,
     hf_arch: Optional[str] = None,
     hf_device: str = "auto",
@@ -2246,7 +2416,7 @@ def main() -> None:
     ap.add_argument("--dtype", default="auto", help="PyTorch dtype when --adapter transformers (auto|bfloat16|float16|float32)")
     ap.add_argument("--trust-remote-code", action="store_true", help="Pass trust_remote_code=True to Hugging Face loaders")
     ap.add_argument("--weights-dir", default=None)
-    ap.add_argument("--max-tokens", type=int, default=65536, help="Default output token ceiling (enforced >= 65536)")
+    ap.add_argument("--max-tokens", type=int, default=262144, help="Default output token ceiling (default 262144, enforced >= 65536)")
     ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
     ap.add_argument("--allow-host", action="append", default=None, help="Optional extra allowed Host/Origin hostname or .suffix (e.g. .hf.space for Hugging Face Spaces)")
     ap.add_argument(

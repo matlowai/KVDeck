@@ -41,6 +41,7 @@ from kvlink.studio.adapters import (
     DEFAULT_LOOP_BREAKER_MODE,
     DEFAULT_LOOP_DETECTOR_PROFILE,
     KV_BYTES_PER_PAGE,
+    DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
     VALID_LOOP_BREAKER_MODES,
     VALID_LOOP_DETECTOR_PROFILES,
@@ -56,6 +57,7 @@ from kvlink.studio.adapters import (
     validate_sigkv_excise_mode,
 )
 from kvlink.studio.arena import ArenaEngine
+from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.guardrails import (
@@ -69,6 +71,15 @@ from kvlink.studio.hardware import (
     build_hf_install_proposal,
     probe_hardware as _probe_hardware_system,
     validate_backend_url,
+)
+from kvlink.studio.hippocampal_index import HippocampalIndex, RouterConfidenceConfig
+from kvlink.studio.reflection_engine import (
+    ContextCheckpointMonitor,
+    EnvelopeDriftMonitor,
+    ReflectionConfig,
+    SessionReflectionEngine,
+    SessionSummary,
+    list_reflection_modes as _list_reflection_modes,
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.mcp_bridge import StudioMCPBridge
@@ -276,6 +287,7 @@ class StudioKernel:
             else (self.state_dir / f"vault_{ws_sha}.json")
         )
         self.runtime_params_path = self.state_dir / f"runtime_{ws_sha}.json"
+        self.config_store = RuntimeConfigStore(self.state_dir / f"config_{ws_sha}.json")
         self.snapshots_path = self.state_dir / f"snapshots_{ws_sha}.json"
         self.pinned_libraries_path = self.state_dir / f"pinned_libraries_{ws_sha}.json"
         self.comments_dir = self.state_dir / "comments"
@@ -430,6 +442,30 @@ class StudioKernel:
         self.mem_search = StudioMemSearchIndex(
             self.mem_search_path,
             guardrail_allow=self._mem_search_base_allow,
+        )
+
+        # L1 Hippocampal Pre-Mount Index & Sensor #2 Confidence-Gated Brick Router
+        self.hippocampal_index = HippocampalIndex(
+            confidence_config=RouterConfidenceConfig.from_config_values(self.config_store.values()),
+        )
+
+        # Self-Improving 16-Mode Reflection Engine, 75% Wrap & Reflect Monitor & Sensor #6 Drift Monitor
+        _refl_cfg = ReflectionConfig.from_config_values(self.config_store.values())
+        self.reflection_engine = SessionReflectionEngine(
+            config=_refl_cfg,
+            hippocampal_index=self.hippocampal_index,
+            config_store=self.config_store,
+            lessons_path=self.workspace_root / ".kvbrain" / "lessons.md",
+        )
+        self.checkpoint_monitor = ContextCheckpointMonitor(
+            wrap_reflect_threshold_pct=_refl_cfg.wrap_reflect_threshold_pct,
+            urgent_threshold_pct=_refl_cfg.urgent_wrap_threshold_pct,
+            default_mode_pack=_refl_cfg.default_mode_pack,
+        )
+        self.drift_monitor = EnvelopeDriftMonitor(
+            rehearsal_rate_threshold=_refl_cfg.drift_alert_rehearsal_rate,
+            parse_failure_rate_threshold=_refl_cfg.drift_alert_parse_failure_rate,
+            think_visible_ratio_threshold=_refl_cfg.drift_alert_think_ratio,
         )
 
         # Dual-Lane Live KV-GraphRAG OS Arena & Flight Recorder (Wave U4)
@@ -1975,6 +2011,241 @@ class StudioKernel:
             self._save_runtime_params()
             self.emit("state_sync", ev_meta)
         return {"ok": True, "runtime_params": self.get_runtime_params(), "bus_revision": self.bus_revision}
+
+    def get_studio_config(self) -> dict[str, Any]:
+        """Return centralized UI-renderable runtime config schema, values, and presets."""
+        snap = self.config_store.snapshot()
+        vals = snap["values"]
+        vals["default_max_tokens"] = int(getattr(self, "default_max_tokens", vals["default_max_tokens"]))
+        rp = self.get_runtime_params()
+        for k in ("dpo_scale", "loop_detector_profile", "loop_breaker_mode", "context_mode"):
+            if k in rp:
+                vals[k] = rp[k]
+        return {"ok": True, **snap, "bus_revision": self.bus_revision}
+
+    def update_studio_config(self, patch: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate, persist, and live-apply centralized runtime configuration."""
+        res = self.config_store.update(patch)
+        vals = res["values"]
+        if "default_max_tokens" in patch:
+            self.default_max_tokens = int(vals["default_max_tokens"])
+        rp_kwargs = {
+            k: vals[k]
+            for k in ("dpo_scale", "loop_detector_profile", "loop_breaker_mode", "context_mode")
+            if k in patch
+        }
+        if rp_kwargs:
+            rp_res = self.set_runtime_params(**rp_kwargs)
+            if isinstance(rp_res, dict) and rp_res.get("ok") is False:
+                return rp_res
+        self.hippocampal_index.set_confidence_config(RouterConfidenceConfig.from_config_values(vals))
+        self._sync_reflection_monitors(vals)
+        self.emit("state_sync", {"reason": "studio_config_updated", "updated": res["updated"]})
+        return {"ok": True, **self.get_studio_config(), "updated": res["updated"], "applied_live": res["applied_live"], "requires_restart": res["requires_restart"]}
+
+    def apply_studio_config_preset(self, preset_id: str) -> dict[str, Any]:
+        """Apply a named runtime configuration preset (e.g. `blackforge_flare_c8_fast`)."""
+        preset_res = self.config_store.apply_preset(preset_id)
+        vals = preset_res["values"]
+        self.default_max_tokens = int(vals["default_max_tokens"])
+        rp_kwargs = {
+            k: vals[k]
+            for k in ("dpo_scale", "loop_detector_profile", "loop_breaker_mode", "context_mode")
+            if k in preset_res["updated"]
+        }
+        if rp_kwargs:
+            self.set_runtime_params(**rp_kwargs)
+        self.hippocampal_index.set_confidence_config(RouterConfidenceConfig.from_config_values(vals))
+        self._sync_reflection_monitors(vals)
+        self.emit("state_sync", {"reason": "studio_config_preset_applied", "preset": preset_id})
+        return {"ok": True, "preset": preset_id, **self.get_studio_config(), "updated": preset_res["updated"], "applied_live": preset_res["applied_live"], "requires_restart": preset_res["requires_restart"]}
+
+    def _sync_reflection_monitors(self, vals: Mapping[str, Any]) -> None:
+        """Live-sync reflection engine, 75% wrap-reflect monitor, and Sensor #6 drift monitor."""
+        refl_cfg = ReflectionConfig.from_config_values(vals)
+        self.reflection_engine.set_config(refl_cfg)
+        self.checkpoint_monitor.set_config(refl_cfg)
+        self.drift_monitor.set_config(refl_cfg)
+
+    def list_reflection_modes(self) -> dict[str, Any]:
+        """Return all 16 canonical research-challenge modes and current reflection config."""
+        return {
+            "ok": True,
+            "modes": _list_reflection_modes(),
+            "count": 16,
+            "config": self.reflection_engine.config.to_dict(),
+        }
+
+    def plan_micro_challenge(
+        self,
+        *,
+        retry_count: int = 0,
+        retry_threshold: Optional[int] = None,
+        surprising_pass: bool = False,
+        risky_edit: bool = False,
+        confidence_flip: bool = False,
+        subject: str = "",
+        evidence: str = "",
+        failure_summary: str = "",
+        touched_files: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Trigger 1 — Plan a live clean-KV 2-mode micro-challenge (zero bloat on normal turns)."""
+        plan = self.reflection_engine.plan_micro_challenge(
+            retry_count=retry_count,
+            retry_threshold=retry_threshold,
+            surprising_pass=surprising_pass,
+            risky_edit=risky_edit,
+            confidence_flip=confidence_flip,
+            subject=subject,
+            evidence=evidence,
+            failure_summary=failure_summary,
+            touched_files=touched_files,
+        )
+        return {"ok": True, **plan.to_dict()}
+
+    def build_decision_challenge_batch(
+        self,
+        decision: str,
+        *,
+        evidence: str = "",
+        context_summary: str = "",
+        mode_pack: Optional[str] = None,
+        custom_modes: Optional[Sequence[str]] = None,
+        wave_size: int = 8,
+        metadata: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Trigger 3 — Build clean-KV C8 fan-out batch (`4-core` or `16-full` in 2 C8 waves)."""
+        batch = self.reflection_engine.build_decision_challenge_batch(
+            decision,
+            evidence=evidence,
+            context_summary=context_summary,
+            mode_pack=mode_pack,
+            custom_modes=custom_modes,
+            wave_size=wave_size,
+            metadata=metadata,
+        )
+        return {"ok": True, **batch.to_dict()}
+
+    def run_session_reflection(
+        self,
+        summary: SessionSummary | Mapping[str, Any],
+        *,
+        persist_lessons: bool = False,
+        apply_index_updates: bool = True,
+        existing_lessons_md: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Trigger 2 — Run idle-GPU / end-of-session 16-mode SWR consolidation."""
+        res = self.reflection_engine.run_session_reflection(
+            summary,
+            hippocampal_index=self.hippocampal_index,
+            config_store=self.config_store,
+            existing_lessons_md=existing_lessons_md,
+            persist_lessons=persist_lessons,
+            apply_index_updates=apply_index_updates,
+        )
+        return {"ok": True, **res.to_dict()}
+
+    def evaluate_context_checkpoint(
+        self,
+        active_tokens: Optional[int] = None,
+        n_ctx: Optional[int] = None,
+        *,
+        thread_id: Optional[str] = None,
+        mode_pack: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Evaluate the 75% Context 'Wrap & Reflect' soft-trigger monitor."""
+        with self._lock:
+            eff_thread_id = str(thread_id or self.active_thread_id or "thr_main")
+            mounted_ids = [str(b.get("id")) for b in self.active_bricks if b.get("id")]
+            eff_active = (
+                int(active_tokens)
+                if active_tokens is not None
+                else int(self.last_mount_info.get("total_tokens") or 0)
+            )
+        eff_n_ctx = int(n_ctx) if n_ctx is not None else int(KVOS_CONTEXT_WINDOW)
+        status = self.checkpoint_monitor.evaluate(
+            eff_active,
+            eff_n_ctx,
+            mounted_brick_ids=mounted_ids,
+            thread_id=eff_thread_id,
+            mode_pack=mode_pack,
+        )
+        return {"ok": True, **status.to_dict()}
+
+    def get_envelope_drift_summary(self, *, include_samples: bool = True, limit: int = 20) -> dict[str, Any]:
+        """Return Sensor #6 Envelope & Rehearsal Drift rolling metrics and structured alerts."""
+        return {"ok": True, **self.drift_monitor.snapshot(include_samples=include_samples, limit=limit)}
+
+    def record_envelope_sample(
+        self,
+        *,
+        raw_text: Optional[str] = None,
+        run_id: Optional[str] = None,
+        think_close_count: int = 1,
+        patch_parse_attempted: bool = False,
+        patch_parse_failed: bool = False,
+        bare_path_fallback: bool = False,
+        think_tokens: Optional[int] = None,
+        visible_tokens: Optional[int] = None,
+        ceiling_cutoff: Optional[bool] = None,
+        expect_patch_envelope: bool = False,
+    ) -> dict[str, Any]:
+        """Record a per-run Sensor #6 sample (from raw model output or explicit telemetry fields)."""
+        if raw_text is not None:
+            sample = self.drift_monitor.record_response(
+                raw_text,
+                run_id=run_id,
+                expect_patch_envelope=expect_patch_envelope,
+                think_tokens=think_tokens,
+                visible_tokens=visible_tokens,
+                ceiling_cutoff=ceiling_cutoff,
+            )
+        else:
+            sample = self.drift_monitor.record_sample(
+                run_id=run_id,
+                think_close_count=think_close_count,
+                patch_parse_attempted=patch_parse_attempted,
+                patch_parse_failed=patch_parse_failed,
+                bare_path_fallback=bare_path_fallback,
+                think_tokens=int(think_tokens or 0),
+                visible_tokens=int(visible_tokens or 0),
+                ceiling_cutoff=bool(ceiling_cutoff),
+            )
+        return {
+            "ok": True,
+            "sample": sample.to_dict(),
+            "drift": self.drift_monitor.snapshot(include_samples=False),
+        }
+
+    def route_bricks_with_confidence(
+        self,
+        query: str,
+        *,
+        max_k: Optional[int] = None,
+        shelf_prefix: Optional[str] = None,
+        allow_cluster: bool = True,
+    ) -> dict[str, Any]:
+        """Route a query through the L1 Hippocampal Index & Sensor #2 Confidence Gate."""
+        decision = self.hippocampal_index.route_with_confidence(
+            query,
+            max_k=max_k,
+            shelf_prefix=shelf_prefix,
+            allow_cluster=allow_cluster,
+        )
+        return {"ok": True, **decision.to_dict()}
+
+    def mark_file_stale(self, file_path: str, *, reason: str = "file_modified") -> dict[str, Any]:
+        """Selectively methylate bricks touching `file_path` & flag linked L3 Evidence claims."""
+        res = self.hippocampal_index.mark_stale(file_path, reason=reason)
+        return {"ok": True, **res.to_dict()}
+
+    def brick_health_lint(self, *, limit: int = 50) -> dict[str, Any]:
+        """Return Sensor #5 Brick Structural Health Lint summary & recent log from the active adapter."""
+        summary_fn = getattr(self.adapter, "brick_health_lint_summary", None)
+        log_fn = getattr(self.adapter, "brick_health_lint_log", None)
+        if callable(summary_fn) and callable(log_fn):
+            return {"ok": True, "summary": summary_fn(), "entries": log_fn(limit=limit)}
+        return {"ok": True, "summary": {"total_extracted": 0, "entries_tracked": 0}, "entries": []}
 
     def update_guardrails_policy(
         self,
@@ -5156,9 +5427,9 @@ class StudioKernel:
                     or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
                     for b in gpu_bricks
                 )
-                # Unstripped primer-conditioned [b0, f1] stays naive_last (#376 Bug #2);
-                # RAM/NVMe-reloaded STRIPPED bricks need decay_blend so stripped GDN state recovers from b0.
-                eff_compose_mode = "decay_blend" if has_stripped else "naive_last"
+                # Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2);
+                # >=3 bricks or RAM/NVMe-reloaded STRIPPED bricks use decay_blend.
+                eff_compose_mode = "decay_blend" if (has_stripped or len(helios_ids) >= 3) else "naive_last"
                 if skip_mount:
                     tot_toks = sum(int(m["tokens"]) for m in meta_list)
                     tot_pages = sum(int(m["pages"]) for m in meta_list)
@@ -9091,7 +9362,7 @@ class StudioKernel:
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Streaming Studio chat with immutable per-generation `bus_revision` pinning and strict `CallerView` filtering."""
         eff_max_tokens = enforce_thinking_max_tokens(
-            max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", MIN_THINKING_MAX_TOKENS)
+            max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
         )
         tid = thread_id or self.active_thread_id
         if tid not in self.threads:
@@ -10003,7 +10274,7 @@ class StudioKernel:
         self,
         prompt: str,
         lanes: Sequence[Mapping[str, Any]],
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         preset: str = "custom",
     ) -> dict[str, Any]:
         """Run up to 4 KV View lanes concurrently with per-lane `CallerView` isolation and hard 64k max_tokens floor."""
@@ -10603,7 +10874,7 @@ class StudioKernel:
                 }
 
         results_by_idx: dict[int, dict[str, Any]] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(lane_list))) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(lane_list))) as ex:
             futs = {ex.submit(_execute_lane, i, sp): i for i, sp in enumerate(lane_list)}
             for fut in concurrent.futures.as_completed(futs):
                 idx = futs[fut]
@@ -11629,7 +11900,7 @@ class StudioKernel:
             "default_model": getattr(self.adapter, "default_model", None),
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
             "configured_max_tokens": enforce_thinking_max_tokens(
-                getattr(self, "default_max_tokens", MIN_THINKING_MAX_TOKENS)
+                getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
             ),
         }
         return res

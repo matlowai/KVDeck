@@ -114,6 +114,7 @@
           >Connecting…</button>
         </div>
         <button id="btn-open-tutorials" class="btn btn-sm tut-topbar-btn" type="button" data-target="studio.tutorials.open" aria-haspopup="dialog" aria-controls="tutorial-hub-overlay" aria-label="Open interactive tutorials" title="Interactive Studio Tutorials (hands-on guides with automatic session restore)">🎓 Tutorials</button>
+        <button id="btn-config-drawer" class="btn btn-sm" type="button" data-target="studio.config_drawer" aria-haspopup="dialog" aria-controls="config-drawer-overlay" aria-label="Runtime configuration and engine presets" title="Runtime Config, Flare Presets, Hippocampal Router &amp; 16-Mode Reflection Settings">⚙ Config</button>
         <button id="btn-a11y-drawer" class="btn btn-sm" type="button" data-target="studio.a11y_drawer" aria-haspopup="dialog" aria-controls="a11y-drawer-overlay" aria-label="Accessibility settings" title="Accessibility Settings (contrast, patterns, font size, keyboard send)">♿</button>
         <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" data-target="studio.cmd_palette" aria-label="Open command palette" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
         <button id="btn-undo" class="btn btn-sm" type="button" data-target="studio.undo" title="Undo last Studio event">↶ Undo</button>
@@ -284,6 +285,14 @@
               <span id="ribbon-blast-pills" class="ribbon-blast-pills"></span>
               <span id="ribbon-metrics" class="ribbon-metrics">0 / 196k · 0.0ms</span>
             </div>
+            <button
+              id="wrap-reflect-pill"
+              class="pill pill-muted wrap-reflect-pill wrap-pill-ok"
+              type="button"
+              data-target="studio.wrap_reflect.pill"
+              aria-label="Context fill and 75% Wrap and Reflect checkpoint status"
+              title="Context fill &amp; 75% Wrap &amp; Reflect soft-trigger status"
+            >Ctx 0%</button>
             <button id="btn-sync-kv" class="btn btn-xs btn-accent ribbon-sync-btn" type="button" data-target="studio.sync_kv" title="Sync mounted bricks to GPU KV bus">⚡ Sync KV</button>
           </div>
           <div id="slot-ribbon-bar" class="slot-ribbon-bar empty" role="list" aria-label="Active KV Bus Slot Ribbon"><span class="slot-seg-empty" role="listitem">Mount workspace files to visualize proportional GPU KV slots (#1 T0 | #2..#k | Hot T2)</span></div>
@@ -311,6 +320,23 @@
             <button id="btn-open-setup-wizard" type="button" class="btn btn-xs btn-accent" data-target="studio.setup_wizard.open">Quick-Setup Wizard</button>
             <button id="btn-dismiss-offline-banner" type="button" class="btn btn-xs" aria-label="Dismiss offline setup notice">Dismiss</button>
           </div>
+        </div>
+
+        <!-- 75% Context "Wrap & Reflect" Soft-Trigger Banner (4-Step Deliberate Rehydrate Plan) -->
+        <div id="wrap-reflect-banner" class="wrap-reflect-banner hidden" role="region" aria-live="polite" aria-label="75% Context Wrap and Reflect checkpoint recommendation">
+          <div class="wrap-reflect-hdr">
+            <div class="wrap-reflect-titles">
+              <strong id="wrap-reflect-title">75% Wrap &amp; Reflect Soft-Trigger</strong>
+              <span id="wrap-reflect-meta" class="wrap-reflect-meta">Deliberate 4-step rehydrate preserves hot CoW .kvb bricks</span>
+            </div>
+            <div class="wrap-reflect-actions">
+              <button id="btn-wrap-challenge" type="button" class="btn btn-xs btn-accent" data-target="studio.wrap_reflect.challenge">⚖ Challenge Decision</button>
+              <button id="btn-wrap-toggle-plan" type="button" class="btn btn-xs" aria-expanded="true" aria-controls="wrap-reflect-plan-body">Hide 4-Step Plan</button>
+              <button id="btn-wrap-config" type="button" class="btn btn-xs" title="Adjust Wrap &amp; Reflect threshold">⚙ Thresholds</button>
+              <button id="btn-wrap-dismiss" type="button" class="btn btn-xs" aria-label="Dismiss Wrap and Reflect banner">Dismiss</button>
+            </div>
+          </div>
+          <div id="wrap-reflect-plan-body" class="wrap-reflect-plan-body"></div>
         </div>
 
         <!-- Chat Messages -->
@@ -414,6 +440,16 @@
                 aria-label="Run Transient KV-Remix Blind-Spot Scout"
                 title="Transient Blind-Spot Scout: scan unmounted repo files in a short-lived KV pass for hidden contracts or callers"
               >🔭 Scout</button>
+              <button
+                id="btn-challenge-decision"
+                type="button"
+                class="btn btn-xs"
+                data-target="studio.reflection.challenge"
+                aria-haspopup="dialog"
+                aria-controls="challenge-drawer-overlay"
+                aria-label="Challenge this decision with clean-KV 4-core or 16-full reflection modes"
+                title="Challenge This Decision (Clean-KV 4-core / 16-full modes + Sensors #5 &amp; #6 diagnostics)"
+              >⚖ Challenge</button>
               <button
                 id="btn-abort-agent"
                 type="button"
@@ -681,6 +717,95 @@
       <div class="a11y-drawer-footer">
         <button id="btn-a11y-reset" type="button" class="btn btn-xs">Reset Defaults</button>
         <button id="btn-a11y-done" type="button" class="btn btn-sm btn-accent">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Runtime Config & Engine Presets Drawer (Config Registry: Generation, Flare Engine, Agent, Router Gate, Reflection) -->
+  <div id="config-drawer-overlay" class="a11y-drawer-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="config-drawer-title">
+    <div class="a11y-drawer config-drawer">
+      <div class="a11y-drawer-hdr">
+        <div class="config-hdr-title-wrap">
+          <h2 id="config-drawer-title">⚙ Runtime Config &amp; Presets</h2>
+          <span id="config-dirty-badge" class="badge badge-emerald">in sync</span>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button id="btn-refresh-config" type="button" class="btn btn-xs" title="Reload runtime configuration from backend">↻ Refresh</button>
+          <button id="btn-close-config" type="button" class="btn btn-xs" aria-label="Close runtime configuration">✕</button>
+        </div>
+      </div>
+      <div class="config-preset-bar">
+        <label for="config-preset-select" class="config-preset-lbl">Inference / Flare Preset</label>
+        <div class="config-preset-row">
+          <select id="config-preset-select" class="select-compact" aria-label="Select Inference or Flare engine preset"></select>
+          <button id="btn-apply-config-preset" type="button" class="btn btn-xs btn-accent" data-target="studio.config.apply_preset">Apply Preset</button>
+        </div>
+        <div id="config-preset-desc" class="a11y-hint"></div>
+      </div>
+      <div id="config-group-tabs" class="config-group-tabs" role="tablist" aria-label="Configuration groups"></div>
+      <div id="config-groups-host" class="a11y-drawer-body config-groups-host"></div>
+      <div class="a11y-drawer-footer config-drawer-footer">
+        <span id="config-status-msg" class="a11y-hint config-status-msg" role="status" aria-live="polite"></span>
+        <div class="config-footer-actions">
+          <button id="btn-reset-config-draft" type="button" class="btn btn-xs" disabled>Reset</button>
+          <button id="btn-save-config" type="button" class="btn btn-sm btn-accent" data-target="studio.config.save" disabled>Saved</button>
+          <button id="btn-config-done" type="button" class="btn btn-xs">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 1-Click "Challenge This Decision" Clean-KV Reflection & Sensors #5/#6 Diagnostics Modal -->
+  <div id="challenge-drawer-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="challenge-drawer-title">
+    <div class="setup-wizard-modal challenge-modal">
+      <div class="a11y-drawer-hdr">
+        <h2 id="challenge-drawer-title">⚖ Challenge This Decision · Clean-KV Reflection &amp; Sensors</h2>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button id="btn-refresh-sensors" type="button" class="btn btn-xs" title="Refresh Sensor #5 Brick Health Lint &amp; Sensor #6 Envelope Drift">↻ Sensors</button>
+          <button id="btn-close-challenge" type="button" class="btn btn-xs" aria-label="Close Challenge This Decision modal">✕</button>
+        </div>
+      </div>
+      <div class="setup-wizard-body challenge-modal-body">
+        <form id="challenge-decision-form" class="challenge-form" novalidate>
+          <div class="challenge-form-top">
+            <div class="a11y-row" style="flex:1;">
+              <label for="challenge-mode-pack">Clean-KV Mode Pack (Zero Writer <code>&lt;think&gt;</code> Leakage)</label>
+              <select id="challenge-mode-pack" class="select-compact" data-target="studio.reflection.mode_pack">
+                <option value="4-core">4-core (1 Wave: Abductive · Counterfactual · Adversarial · Inversion)</option>
+                <option value="16-full">16-full (2 C8 Waves: All 16 Canonical Challenge Modes)</option>
+              </select>
+            </div>
+            <button id="btn-run-challenge" type="submit" class="btn btn-sm btn-accent challenge-run-btn" data-target="studio.reflection.run_challenge">Generate Clean-KV Briefs</button>
+          </div>
+          <div id="challenge-modes-preview" class="challenge-modes-preview"></div>
+          <div class="a11y-row">
+            <label for="challenge-decision-input">Decision / Architecture Choice / Patch Under Review</label>
+            <textarea id="challenge-decision-input" class="composer-input challenge-textarea" rows="3" placeholder="Describe the decision, hypothesis, or patch to challenge in isolated clean-KV reviewers…"></textarea>
+          </div>
+          <div class="challenge-optional-grid">
+            <div class="a11y-row">
+              <label for="challenge-context-input">Context Summary (L3 / Mounted Bricks, optional)</label>
+              <textarea id="challenge-context-input" class="composer-input challenge-textarea-sm" rows="2" placeholder="Mounted files, L3 invariants, or scope…"></textarea>
+            </div>
+            <div class="a11y-row">
+              <label for="challenge-evidence-input">Observed Evidence (Diffs / Tests / Traces, optional)</label>
+              <textarea id="challenge-evidence-input" class="composer-input challenge-textarea-sm" rows="2" placeholder="Benchmark numbers, failing test traces, or diffs…"></textarea>
+            </div>
+          </div>
+          <div id="challenge-status-msg" class="a11y-hint challenge-status-msg" role="status" aria-live="polite"></div>
+        </form>
+
+        <div id="challenge-results" class="challenge-results"></div>
+
+        <hr class="a11y-divider" />
+        <section class="challenge-sensors-section" aria-label="Sensor #5 Brick Health Lint and Sensor #6 Envelope Drift diagnostics">
+          <div class="wizard-section-hdr">Live Telemetry Diagnostics · Sensor #5 (Brick Health Lint) &amp; Sensor #6 (Envelope Drift)</div>
+          <div id="challenge-sensors-panel" class="challenge-sensors-panel"></div>
+        </section>
+      </div>
+      <div class="a11y-drawer-footer">
+        <span class="a11y-hint">Clean-KV reviewers strip all writer <code>&lt;think&gt;</code> CoT and run in C8-aligned waves.</span>
+        <button id="btn-challenge-done" type="button" class="btn btn-sm btn-accent">Done</button>
       </div>
     </div>
   </div>

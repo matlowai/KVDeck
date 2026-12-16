@@ -17,7 +17,7 @@ import json
 import re
 from typing import Any, Iterator, Mapping, Optional
 
-from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 
 _TOOL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
 _TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
@@ -53,30 +53,155 @@ def parse_tool_calls(text: str) -> list[dict[str, Any]]:
     return calls
 
 
+def _clip_head_tail(text: str, *, max_chars: int = 4800, head: int = 2200, tail: int = 2400) -> str:
+    """Keep both head context and tail failure tracebacks instead of chopping off the bottom."""
+    if len(text) <= max_chars:
+        return text
+    omitted = len(text) - head - tail
+    return f"{text[:head]}\n... [{omitted} chars omitted] ...\n{text[-tail:]}"
+
+
 class AgentLoop:
     """Bounded multi-round Pi-style tool loop with KV-native tools & watcher bounce-back."""
 
-    def __init__(self, runtime: Any, *, max_rounds: int = 8) -> None:
+    def __init__(self, runtime: Any, *, max_rounds: int = 16) -> None:
         self.runtime = runtime
         self.max_rounds = max(1, int(max_rounds))
 
     def list_tools(self) -> list[dict[str, Any]]:
         builtin = [
-            {"name": "read", "description": "Mount a workspace file into live KV VRAM (with optional line snippet)."},
-            {"name": "write", "description": "Write/overwrite a workspace file and CoW hot-patch its KV brick."},
-            {"name": "edit", "description": "Exact string-replacement edit + CoW O(1) KV brick refresh."},
-            {"name": "bash", "description": "Run a thread-capped workspace shell command and auto-refresh mutated bricks."},
-            {"name": "mem.search", "description": "BM25 + hub-normalized 1-hop PPR symbol/code search across workspace."},
-            {"name": "ast.mount", "description": "AST Quick-Linker: sync working set within budget (RAM reload + 1-hop callees + Law #8)."},
-            {"name": "kv.yoink", "description": "Offload a brick from VRAM to RAM_WARM (0 attention tokens, lossless DMA reload)."},
-            {"name": "kv.reload", "description": "DMA-reload a RAM_WARM brick back into VRAM at 0 prefill."},
-            {"name": "kv.update_memory", "description": "Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) to W0 board."},
-            {"name": "kv.commit_turn", "description": "Commit a compact turn micro-capsule to W0 and record a SessionTree compact node."},
+            {
+                "name": "read",
+                "description": "Mount a workspace file into live KV VRAM (with optional line snippet).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "mount_to_kv": {"type": "boolean"},
+                        "start_line": {"type": "integer"},
+                        "end_line": {"type": "integer"},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "write",
+                "description": "Write/overwrite a workspace file and CoW hot-patch its KV brick.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                        "sync_kv": {"type": "boolean"},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+            {
+                "name": "edit",
+                "description": "Exact string-replacement edit + CoW O(1) KV brick refresh.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "old_text": {"type": "string"},
+                        "new_text": {"type": "string"},
+                        "sync_kv": {"type": "boolean"},
+                    },
+                    "required": ["path", "old_text", "new_text"],
+                },
+            },
+            {
+                "name": "bash",
+                "description": "Run a thread-capped workspace shell command and auto-refresh mutated bricks.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "timeout": {"type": "integer"},
+                    },
+                    "required": ["command"],
+                },
+            },
+            {
+                "name": "mem.search",
+                "description": "BM25 + hub-normalized 1-hop PPR symbol/code search across workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "top_k": {"type": "integer"},
+                        "hops": {"type": "integer"},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "ast.mount",
+                "description": "AST Quick-Linker: sync working set within budget (RAM reload + 1-hop callees + Law #8).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "budget_tokens": {"type": "integer"},
+                        "open_tabs": {"type": "array"},
+                        "top_k": {"type": "integer"},
+                        "pinned": {"type": "array"},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "kv.yoink",
+                "description": "Offload a brick from VRAM to RAM_WARM (0 attention tokens, lossless DMA reload).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "keep_in_ram": {"type": "boolean"},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "kv.reload",
+                "description": "DMA-reload a RAM_WARM brick back into VRAM at 0 prefill.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "kv.update_memory",
+                "description": "Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) to W0 board.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"ops": {"type": "array"}},
+                    "required": ["ops"],
+                },
+            },
+            {
+                "name": "kv.commit_turn",
+                "description": "Commit a compact turn micro-capsule to W0 and record a SessionTree compact node.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "keep_facts": {"type": "array"},
+                        "ruled_out": {"type": "array"},
+                        "open_questions": {"type": "array"},
+                        "call_graph_links": {"type": "array"},
+                    },
+                    "required": ["summary"],
+                },
+            },
         ]
         for tool in self.runtime.extensions.tools.values():
             builtin.append({
                 "name": tool.name,
                 "description": tool.description,
+                "parameters": tool.schema,
                 "schema": tool.schema,
                 "source": tool.source,
             })
@@ -132,7 +257,7 @@ class AgentLoop:
             elif tname == "bash":
                 res = self.runtime.tools.bash(
                     str(args["command"]),
-                    timeout=int(args.get("timeout", 30)),
+                    timeout=int(args.get("timeout", 120)),
                 )
             elif tname == "mem.search":
                 self.runtime.ast_index.sync()
@@ -193,7 +318,7 @@ class AgentLoop:
         for tool in self.list_tools():
             name = str(tool.get("name") or "")
             desc = str(tool.get("description") or "")
-            params = tool.get("parameters") or {}
+            params = tool.get("parameters") or tool.get("schema") or {}
             props = params.get("properties") if isinstance(params, dict) else {}
             req = set(params.get("required") or []) if isinstance(params, dict) else set()
             sig_parts = []
@@ -214,7 +339,7 @@ class AgentLoop:
         user_prompt: str,
         *,
         max_rounds: Optional[int] = None,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         include_tool_schemas: bool = True,
     ) -> Iterator[dict[str, Any]]:
         """Stream a bounded multi-round agent execution loop with tool dispatch, full round history & veto bounce-back."""
@@ -304,7 +429,7 @@ class AgentLoop:
                     )
                 else:
                     compact_res = {k: v for k, v in res.items() if k != "mount"}
-                    obs_txt = f"[TOOL_RESULT tool={tname}]\n{json.dumps(compact_res, ensure_ascii=False)[:3000]}"
+                    obs_txt = f"[TOOL_RESULT tool={tname}]\n{_clip_head_tail(json.dumps(compact_res, ensure_ascii=False))}"
 
                 yield {"type": "tool_result", "round": round_idx, "tool": tname, "result": res}
                 observations.append(obs_txt)
@@ -365,7 +490,7 @@ class AgentLoop:
         user_prompt: str,
         *,
         max_rounds: Optional[int] = None,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     ) -> dict[str, Any]:
         """Execute `run(...)` to completion and return the final `loop_done` summary plus event trace."""
         events = list(self.run(user_prompt, max_rounds=max_rounds, max_tokens=max_tokens))

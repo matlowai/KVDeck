@@ -362,6 +362,8 @@ export function createStudioSDK() {
         }),
       vramMap: () => apiFetch("/api/studio/kv/vram_map"),
       primers: () => apiFetch("/api/studio/kv/primers"),
+      healthLint: (limit = 50) =>
+        apiFetch(`/api/studio/kv/health_lint?limit=${encodeURIComponent(String(limit || 50))}`),
       pinnedLibraries: {
         list: () => apiFetch("/api/studio/kv/pinned_libraries"),
         pin: ({ name, paths, note = "", kvType = "q8_0", primerId = "auto", kvb3Path = null, confirmOneTimeWrite = true }) =>
@@ -612,6 +614,87 @@ export function createStudioSDK() {
         apiFetch("/api/studio/loop-breaker", {
           method: "POST",
           body: { mode },
+        }),
+    },
+
+    config: {
+      get: () => apiFetch("/api/studio/config"),
+      update: (values = {}) =>
+        apiFetch("/api/studio/config", {
+          method: "PUT",
+          body: { values },
+        }),
+      applyPreset: (presetId) =>
+        apiFetch("/api/studio/config/preset", {
+          method: "POST",
+          body: { preset_id: presetId },
+        }),
+    },
+
+    router: {
+      preview: ({ query = "", maxK = null, shelfPrefix = null, allowCluster = true } = {}) => {
+        const params = new URLSearchParams();
+        params.set("q", String(query || ""));
+        if (maxK !== null && maxK !== undefined) params.set("max_k", String(maxK));
+        if (shelfPrefix) params.set("shelf_prefix", String(shelfPrefix));
+        params.set("allow_cluster", allowCluster ? "1" : "0");
+        return apiFetch(`/api/studio/router/preview?${params.toString()}`);
+      },
+      stats: () => apiFetch("/api/studio/router/stats"),
+    },
+
+    reflection: {
+      modes: () => apiFetch("/api/studio/reflection/modes"),
+      checkpoint: ({ activeTokens = null, nCtx = null, threadId = null, modePack = null } = {}) => {
+        const params = new URLSearchParams();
+        if (activeTokens !== null && activeTokens !== undefined) params.set("active_tokens", String(activeTokens));
+        if (nCtx !== null && nCtx !== undefined) params.set("n_ctx", String(nCtx));
+        if (threadId) params.set("thread_id", String(threadId));
+        if (modePack) params.set("mode_pack", String(modePack));
+        const q = params.toString();
+        return apiFetch(q ? `/api/studio/reflection/checkpoint?${q}` : "/api/studio/reflection/checkpoint");
+      },
+      challenge: ({
+        decision = "",
+        evidence = "",
+        contextSummary = "",
+        modePack = null,
+        customModes = null,
+        waveSize = 8,
+        metadata = null,
+      } = {}) =>
+        apiFetch("/api/studio/reflection/challenge", {
+          method: "POST",
+          body: {
+            decision,
+            evidence,
+            context_summary: contextSummary,
+            mode_pack: modePack,
+            custom_modes: customModes,
+            wave_size: waveSize,
+            metadata,
+          },
+        }),
+      microChallenge: (payload = {}) =>
+        apiFetch("/api/studio/reflection/micro_challenge", {
+          method: "POST",
+          body: payload,
+        }),
+      runSession: (payload = {}) =>
+        apiFetch("/api/studio/reflection/session", {
+          method: "POST",
+          body: payload,
+        }),
+      drift: ({ includeSamples = true, limit = 20 } = {}) => {
+        const params = new URLSearchParams();
+        params.set("include_samples", includeSamples ? "1" : "0");
+        params.set("limit", String(limit || 20));
+        return apiFetch(`/api/studio/reflection/drift?${params.toString()}`);
+      },
+      recordDriftSample: (payload = {}) =>
+        apiFetch("/api/studio/reflection/drift/sample", {
+          method: "POST",
+          body: payload,
         }),
     },
 

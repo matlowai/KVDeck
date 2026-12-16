@@ -1018,7 +1018,7 @@ class PerfMonitor:
         req_id: str,
         *,
         label: str = "",
-        max_tokens: int = 65536,
+        max_tokens: int = 262144,
         started_at: Optional[float] = None,
     ) -> int:
         """Register an active in-flight Studio generation stream."""
@@ -1093,7 +1093,7 @@ class PerfMonitor:
         ttft_ms: float = 0.0,
         elapsed_ms: float = 0.0,
         decode_tps: float = 0.0,
-        max_tokens: int = 65536,
+        max_tokens: int = 262144,
         label: str = "",
         ts: Optional[float] = None,
     ) -> dict[str, Any]:

@@ -29,6 +29,7 @@ from kvlink.studio.adapters import (
     DEFAULT_LOOP_BREAKER_MODE,
     DEFAULT_LOOP_DETECTOR_PROFILE,
     DEFAULT_TBW_24H_CAP_BYTES,
+    DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
     QWEN4_THINKING_SAMPLING,
     _RollingTBWTracker,
@@ -540,7 +541,7 @@ class LlamaCppAdapter:
         messages: list[dict[str, Any]],
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
@@ -594,7 +595,7 @@ class LlamaCppAdapter:
         messages: list[dict[str, Any]],
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
@@ -628,7 +629,7 @@ class LlamaCppAdapter:
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
 
-        with urllib.request.urlopen(req, timeout=min(600.0, timeout_s)) as resp:
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):

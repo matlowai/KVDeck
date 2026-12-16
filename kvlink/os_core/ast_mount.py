@@ -614,9 +614,23 @@ class ASTSymbolIndex:
             )
             reparsed += 1
 
+        removed = 0
         for stale in list(self.files.keys()):
             if stale not in seen:
                 self.files.pop(stale, None)
+                removed += 1
+
+        prev_res = getattr(self, "_last_residency_sig", None)
+        res_sig = tuple(sorted((residency_by_file or {}).items()))
+        if reparsed == 0 and removed == 0 and getattr(self, "_graph_synced", False) and prev_res == res_sig:
+            return {
+                "ok": True,
+                "total_files": len(self.files),
+                "reparsed": 0,
+                "cached": skipped_cached,
+                "symbols": sum(len(r.symbols) for r in self.files.values()),
+                "edges": getattr(self, "_last_edge_count", 0),
+            }
 
         extra_edges = self._rebuild_dependency_graph()
         mem_stats = self.mem_search.sync_from_workspace(
@@ -625,13 +639,16 @@ class ASTSymbolIndex:
             residency_by_file=residency_by_file,
             extra_edges=extra_edges,
         )
+        self._graph_synced = True
+        self._last_residency_sig = res_sig
+        self._last_edge_count = mem_stats.get("edges", len(extra_edges))
         return {
             "ok": True,
             "total_files": len(self.files),
             "reparsed": reparsed,
             "cached": skipped_cached,
             "symbols": sum(len(r.symbols) for r in self.files.values()),
-            "edges": mem_stats.get("edges", len(extra_edges)),
+            "edges": self._last_edge_count,
         }
 
     def get_1hop_neighbors(self, rel_path: str) -> list[str]:

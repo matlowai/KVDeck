@@ -263,36 +263,49 @@ class WorkspaceKVTools:
                 continue
         return safe_paths
 
-    def _snapshot_workspace_hashes(self, max_files: int = 2000) -> dict[str, Optional[str]]:
-        """Hash tracked files plus safe workspace text files so bash edits AND newly created files never go stale."""
+    def _snapshot_workspace_stats(self, max_files: int = 2000) -> dict[str, Optional[tuple[int, int]]]:
+        """Fast stat-only (mtime_ns, size) sweep to avoid 2x full-workspace SHA-256 reads on every bash()."""
         tracked = set(self._collect_tracked_rel_paths())
-        hashes: dict[str, Optional[str]] = {
-            rel: _hash_file_bytes(self.workspace_root / rel) for rel in tracked
-        }
+        stats: dict[str, Optional[tuple[int, int]]] = {}
+        for rel in tracked:
+            p = self.workspace_root / rel
+            try:
+                st = p.stat()
+                stats[rel] = (int(st.st_mtime_ns), int(st.st_size)) if p.is_file() else None
+            except OSError:
+                stats[rel] = None
         scanned = 0
         for dirpath, dirnames, filenames in os.walk(self.workspace_root):
             dirnames[:] = [d for d in dirnames if d not in _BASH_SCAN_SKIP_DIRS and not d.startswith(".kv")]
             for fname in filenames:
                 if scanned >= max_files:
-                    return hashes
+                    return stats
                 full = Path(dirpath) / fname
                 try:
                     rel_str, safe_path = self.resolve_safe_path(str(full.relative_to(self.workspace_root)))
                 except (ValueError, WorkspaceSecurityError):
                     continue
                 scanned += 1
-                if rel_str not in hashes:
-                    hashes[rel_str] = _hash_file_bytes(safe_path)
-        return hashes
+                if rel_str not in stats:
+                    try:
+                        st = safe_path.stat()
+                        stats[rel_str] = (int(st.st_mtime_ns), int(st.st_size))
+                    except OSError:
+                        stats[rel_str] = None
+        return stats
 
-    def bash(self, command: str, *, timeout: int = 30) -> dict[str, Any]:
-        """Run a synchronous workspace shell command, hashing workspace files before/after to auto-refresh KV bricks."""
+    def bash(self, command: str, *, timeout: int = 120) -> dict[str, Any]:
+        """Run a synchronous workspace shell command, stat-sweeping before/after to auto-refresh mutated KV bricks."""
         if self._on_before_bash is not None:
             veto = _extract_veto(self._on_before_bash(command), "bash", {"command": command})
             if veto is not None:
                 return veto
 
-        before_hashes = self._snapshot_workspace_hashes()
+        before_stats = self._snapshot_workspace_stats()
+        tracked_before_hashes = {
+            rel: _hash_file_bytes(self.workspace_root / rel)
+            for rel in self._collect_tracked_rel_paths()
+        }
 
         env = dict(os.environ)
         for _tk in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -310,21 +323,27 @@ class WorkspaceKVTools:
             timeout=max(1, int(timeout)),
         )
 
-        after_hashes = self._snapshot_workspace_hashes()
-        all_rels = sorted(set(before_hashes.keys()) | set(after_hashes.keys()))
+        after_stats = self._snapshot_workspace_stats()
+        all_rels = sorted(set(before_stats.keys()) | set(after_stats.keys()))
         refreshed_files: list[str] = []
         created_files: list[str] = []
         deleted_files: list[str] = []
         for rel in all_rels:
-            old_sha = before_hashes.get(rel)
-            new_sha = after_hashes.get(rel)
-            if new_sha == old_sha:
+            old_st = before_stats.get(rel)
+            new_st = after_stats.get(rel)
+            if new_st is None and old_st is None:
                 continue
-            if new_sha is None:
+            if new_st is None:
                 deleted_files.append(rel)
                 if self._on_file_deleted is not None:
                     self._on_file_deleted(rel)
                 continue
+            if old_st == new_st:
+                # For tracked files, still verify content hash in case mtime granularity hid an in-place edit.
+                if rel not in tracked_before_hashes:
+                    continue
+                if _hash_file_bytes(self.workspace_root / rel) == tracked_before_hashes[rel]:
+                    continue
             fpath = self.workspace_root / rel
             try:
                 raw_bytes = fpath.read_bytes()
@@ -334,7 +353,7 @@ class WorkspaceKVTools:
                 continue
             text = raw_bytes.decode("utf-8", errors="replace")
             self._touched_files.add(rel)
-            if old_sha is None:
+            if old_st is None:
                 self._on_mount_file(rel, text)
                 created_files.append(rel)
             else:

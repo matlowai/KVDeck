@@ -24,10 +24,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
-from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.agent_policy import (
     CONTEXT_COMPACT_HIGH_WATER,
     DEFAULT_CODING_MAX_TOKENS,
+    default_coding_max_tokens_for_ctx,
     DEFAULT_TURN_TIMEOUT_S,
     KVOS_CONTEXT_WINDOW,
     CodingAgentRunner,
@@ -400,7 +401,7 @@ class CodingABCoordinator:
                 base_url=ep["base_url"],
                 model_id=ep["model_id"],
                 api_key=ep["api_key"],
-                max_tokens=MIN_THINKING_MAX_TOKENS,
+                max_tokens=DEFAULT_THINKING_MAX_TOKENS,
                 context_window=196608,
             )
             self._pi_session_key = key
@@ -524,7 +525,7 @@ class CodingABCoordinator:
                     elif "compact_high_water" in lc:
                         limit = lc["compact_high_water"]
                     else:
-                        limit = default_compact_high_water(window, DEFAULT_CODING_MAX_TOKENS)
+                        limit = default_compact_high_water(window, default_coding_max_tokens_for_ctx(window))
                     lc["compact_high_water"] = validate_compaction(limit, scope, window, MIN_THINKING_MAX_TOKENS)
                     lc["compact_scope"] = scope
                     lc["n_ctx"] = window
@@ -709,7 +710,7 @@ class CodingABCoordinator:
         execution_mode: Optional[str] = None,
         max_rounds: Optional[int] = None,
         timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Keep both lanes on the same settings for the entire streamed turn."""
         with self._lock:

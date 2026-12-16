@@ -21,7 +21,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--trust-remote-code", action="store_true", help="Pass trust_remote_code=True to HF loaders")
-    ap.add_argument("--max-tokens", type=int, default=65536)
+    ap.add_argument("--max-tokens", type=int, default=262144)
     ap.add_argument("--watch-mode", choices=["off", "advisory", "enforce"], default="off")
     ap.add_argument("--vram-budget", type=int, default=None, help="Auto-compact VRAM token budget")
     ap.add_argument("--rules-dir", default=None, help="Directory of hot-reloaded .md rule packs")

@@ -17,6 +17,7 @@ import { initVoiceAndWizard } from "/voice_wizard.js";
 import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
 import { createCodingAgentController } from "/viz_coding_agent.js";
 import { initTutorials } from "/tutorials.js";
+import { initConfigAndReflectionUI } from "/config_reflection_ui.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
@@ -25,6 +26,7 @@ let voiceWizardCtrl = null;
 let webmcpBridgeCtrl = null;
 let codingAgentCtrl = null;
 let tutorialsCtrl = null;
+let configReflectionCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -2634,6 +2636,9 @@ function renderShell(st) {
   if (voiceWizardCtrl) {
     voiceWizardCtrl.renderOfflineBanner(st);
   }
+  if (configReflectionCtrl) {
+    configReflectionCtrl.onStateSync(st);
+  }
 
   const rp = st.runtimeParams || {};
   const dpoSlider = $("#dpo-scale-slider");
@@ -3242,6 +3247,8 @@ function wireEvents() {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
       const otherModalOpen =
         !$("#a11y-drawer-overlay")?.classList.contains("hidden") ||
+        !$("#config-drawer-overlay")?.classList.contains("hidden") ||
+        !$("#challenge-drawer-overlay")?.classList.contains("hidden") ||
         !$("#studio-prompt-overlay")?.classList.contains("hidden") ||
         !$("#tutorial-hub-overlay")?.classList.contains("hidden") ||
         !$("#tutorial-complete-overlay")?.classList.contains("hidden");
@@ -3510,6 +3517,36 @@ function buildCommandPaletteItems(rawQuery) {
       run: async () => {
         const res = await sdk.kv.sync();
         showBreadcrumb(`Synced ${res.total_pages} pages (${fmtTokens(res.total_tokens)}t) in ${res.compose_ms}ms`);
+      },
+    },
+    {
+      id: "act_open_config",
+      icon: "⚙",
+      title: "Open Runtime Config & Flare Presets",
+      sub: "Live-edit Flare C8 presets, Hippocampal Router Gate & 16-Mode Reflection thresholds",
+      keywords: "config settings presets flare c8 router confidence gate reflection wrap",
+      run: () => configReflectionCtrl?.openConfigDrawer(),
+    },
+    {
+      id: "act_challenge_decision",
+      icon: "⚖",
+      title: "Challenge This Decision (4-core / 16-full)",
+      sub: "Clean-KV reviewer briefs + Sensor #5 Brick Health Lint & Sensor #6 Envelope Drift",
+      keywords: "challenge decision reflection modes sensors lint drift clean-kv",
+      run: () => configReflectionCtrl?.openChallengeModal(),
+    },
+    {
+      id: "act_check_wrap_reflect",
+      icon: "🧭",
+      title: "Check 75% Wrap & Reflect Status",
+      sub: "Query context fill checkpoint and 4-step deliberate rehydrate plan",
+      keywords: "wrap reflect checkpoint context 75 rehydrate bricks",
+      run: async () => {
+        const res = await configReflectionCtrl?.refreshCheckpoint();
+        if (res) {
+          const pct = Math.round(Number(res.utilization_pct || 0) * 100);
+          showBreadcrumb(`Context checkpoint: ${pct}% (${res.status || "ok"})`);
+        }
       },
     },
     {
@@ -3871,6 +3908,8 @@ function syncModalInert() {
   const anyOpen = [
     "#cmd-palette-overlay",
     "#a11y-drawer-overlay",
+    "#config-drawer-overlay",
+    "#challenge-drawer-overlay",
     "#studio-prompt-overlay",
     "#setup-wizard-overlay",
     "#webmcp-guide-overlay",
@@ -4165,10 +4204,29 @@ window.KVLinkStudioDirector = {
   getState() {
     return sdk.getState();
   },
+  openConfigDrawer(group = null) {
+    configReflectionCtrl?.openConfigDrawer(group);
+    return Boolean(configReflectionCtrl);
+  },
+  openChallengeModal(opts = {}) {
+    configReflectionCtrl?.openChallengeModal(opts);
+    return Boolean(configReflectionCtrl);
+  },
+  refreshCheckpoint(opts = {}) {
+    return configReflectionCtrl?.refreshCheckpoint(opts);
+  },
 };
 
 async function boot() {
   wireEvents();
+  configReflectionCtrl = initConfigAndReflectionUI({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    getState: () => sdk.getState(),
+    refreshShell: () => sdk.refreshState(),
+  });
   voiceWizardCtrl = initVoiceAndWizard({
     sdk,
     announceLive,

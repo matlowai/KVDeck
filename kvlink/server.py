@@ -547,31 +547,31 @@ def make_handler(state: KVLinkServerState):
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                with state.lock:
-                    w = state.engine.world
-                    whash = state.client.writer_hash()
-                    self._send(200, {
-                        "ok": True,
-                        "service": "kvlink-server",
-                        "backend": "llama_cpp",
-                        "version": "0.5.1",
-                        "model": state.client.ready_info["model"],
-                        "hard_min_max_new": HARD_MIN_MAX_NEW,
-                        "rev": w.rev,
-                        "entities": len(w.entities),
-                        "edges": len(w.edges),
-                        "folds": list(w.folds.keys()),
-                        "early_cutoffs": w.early_cutoffs,
-                        "schema_rebuilds": w.schema_rebuilds,
-                        "writer_hash": whash,
-                        "resident_open": state.resident_open_flag,
-                        "resident_files": len(state.resident_order),
-                        "resident_repo_tokens": state.resident_repo_tokens,
-                        "resident_hash": state.resident_hash,
-                        "resident_watch_dir": str(state.resident_dir_sync.root_dir) if state.resident_dir_sync else "",
-                        "mounted_views": len(state.mounted_views),
-                        "config": state.cfg.to_dict(),
-                    })
+                # Read lightweight status snapshot without blocking behind long 64k SSE streams on state.lock.
+                w = state.engine.world
+                whash = state.client.writer_hash()
+                self._send(200, {
+                    "ok": True,
+                    "service": "kvlink-server",
+                    "backend": "llama_cpp",
+                    "version": "0.5.1",
+                    "model": state.client.ready_info["model"],
+                    "hard_min_max_new": HARD_MIN_MAX_NEW,
+                    "rev": w.rev,
+                    "entities": len(w.entities),
+                    "edges": len(w.edges),
+                    "folds": list(w.folds.keys()),
+                    "early_cutoffs": w.early_cutoffs,
+                    "schema_rebuilds": w.schema_rebuilds,
+                    "writer_hash": whash,
+                    "resident_open": state.resident_open_flag,
+                    "resident_files": len(state.resident_order),
+                    "resident_repo_tokens": state.resident_repo_tokens,
+                    "resident_hash": state.resident_hash,
+                    "resident_watch_dir": str(state.resident_dir_sync.root_dir) if state.resident_dir_sync else "",
+                    "mounted_views": len(state.mounted_views),
+                    "config": state.cfg.to_dict(),
+                })
                 return
             if self.path == "/v1/models":
                 now = int(time.time())
@@ -596,19 +596,18 @@ def make_handler(state: KVLinkServerState):
                 })
                 return
             if self.path == "/v1/lora/status":
-                with state.lock:
-                    loaded = bool(state.default_lora_path)
-                    lora_name = Path(state.default_lora_path).stem if loaded else ""
-                    self._send(200, {
-                        "ok": True,
-                        "loaded": loaded,
-                        "enabled": loaded,
-                        "adapter": lora_name or "gguf_lora",
-                        "lora_name": lora_name,
-                        "lora_path": state.default_lora_path,
-                        "scale": state.default_lora_scale,
-                        "backend": "llama_cpp",
-                    })
+                loaded = bool(state.default_lora_path)
+                lora_name = Path(state.default_lora_path).stem if loaded else ""
+                self._send(200, {
+                    "ok": True,
+                    "loaded": loaded,
+                    "enabled": loaded,
+                    "adapter": lora_name or "gguf_lora",
+                    "lora_name": lora_name,
+                    "lora_path": state.default_lora_path,
+                    "scale": state.default_lora_scale,
+                    "backend": "llama_cpp",
+                })
                 return
             if self.path == "/v1/kv/bricks":
                 with state.lock:

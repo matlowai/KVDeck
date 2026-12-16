@@ -25,7 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 
 
 def installed_pi(path: str) -> dict[str, Any]:
@@ -120,7 +120,7 @@ def write_ephemeral_pi_config(
     base_url: str,
     model_id: str,
     api_key: str = "kvlink-local",
-    max_tokens: int = MIN_THINKING_MAX_TOKENS,
+    max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     context_window: int = 196608,
     provider_name: str = "kvlink-local",
 ) -> Path:
@@ -195,7 +195,7 @@ class PiRpcSession:
         base_url: str,
         model_id: str,
         api_key: str = "kvlink-local",
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         context_window: int = 196608,
         pi_binary: Optional[str] = None,
         tools: str = "read,bash,edit,write,grep,find,ls",

@@ -295,13 +295,13 @@ class BackendBridge:
         return False
 
     def max_parallel_lanes(self, adapter: Optional[Any] = None) -> int:
-        """Allow up to 4 concurrent lanes on HTTP adapters with `shared_vram_fork`, else 1 on in-process PyTorch."""
+        """Allow concurrent lanes up to `max_parallel_cap` on HTTP adapters with `shared_vram_fork`, else 1 on in-process PyTorch."""
         target = self.adapter if adapter is None else adapter
         if _is_in_process_pytorch_adapter(target):
             return 1
         caps = _safe_capabilities(target)
         if caps.get("shared_vram_fork") is True:
-            return min(DEFAULT_HTTP_MAX_PARALLEL_LANES, self._max_parallel_cap)
+            return max(1, int(self._max_parallel_cap))
         return 1
 
     def is_thinking_model(self, adapter: Optional[Any] = None) -> bool:

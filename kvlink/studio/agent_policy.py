@@ -33,7 +33,7 @@ from kvlink.os_core.coherency_kernel import (
     route_hotswap_regime,
 )
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
-from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.coding_tools import (
     MATCHED_FILE_TOOLS,
     CodingToolbox,
@@ -53,7 +53,7 @@ TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
 # Match the absolute trigger in the pi 1.9.0 benchmark (196608 minus 16384).
 CONTEXT_COMPACT_HIGH_WATER: int = 180_224
 KVOS_CONTEXT_WINDOW: int = 524_288
-DEFAULT_CODING_MAX_TOKENS: int = MIN_THINKING_MAX_TOKENS + 4096
+DEFAULT_CODING_MAX_TOKENS: int = DEFAULT_THINKING_MAX_TOKENS
 DEFAULT_TURN_TIMEOUT_S = 900.0
 CRATE_PACK_MIN_SINGLE_FILES: int = 5
 CRATE_MAX_SINGLE_CHARS: int = 10_000
@@ -65,6 +65,13 @@ def validate_turn_timeout(seconds: float) -> float:
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("timeout_s must be a finite positive number")
     return float(seconds)
+
+
+def default_coding_max_tokens_for_ctx(n_ctx: int) -> int:
+    """Default to 256k (DEFAULT_CODING_MAX_TOKENS); gracefully fit smaller legacy n_ctx while enforcing >= 64k floor."""
+    if int(n_ctx) > DEFAULT_CODING_MAX_TOKENS + MIN_THINKING_MAX_TOKENS:
+        return DEFAULT_CODING_MAX_TOKENS
+    return max(MIN_THINKING_MAX_TOKENS, min(DEFAULT_CODING_MAX_TOKENS, int(n_ctx) - 2 * MIN_THINKING_MAX_TOKENS))
 
 
 def default_compact_high_water(n_ctx: int, output: int = MIN_THINKING_MAX_TOKENS) -> int:
@@ -1607,10 +1614,12 @@ class KVOSPolicy:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 
         # When Helios runs `kvlink_tail_only=True`, it mounts `[T0, ...]` bricks as the prefix and skips
-        # `messages[0]` (`role="system"`). With native tools baked into T0's `chat_prefix_system`, we still
-        # keep the concise KV-OS protocol header once in the opening user turn for non-native adapters & clarity.
-        tool_proto_block = f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}" if (will_tail_only and not self._use_native_tools) else (
-            f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}" if will_tail_only else ""
+        # `messages[0]` (`role="system"`). With native tools already baked into T0's `chat_prefix_system`,
+        # avoid duplicating the full tool protocol into the user message.
+        tool_proto_block = (
+            f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}"
+            if (will_tail_only and not self._use_native_tools)
+            else ""
         )
 
         if not self.session_tail:
@@ -1873,7 +1882,7 @@ class CodingAgentRunner:
         n_ctx: int = KVOS_CONTEXT_WINDOW,
         compact_high_water: Optional[int] = None,
         compact_scope: str = "prompt",
-        max_tokens: int = DEFAULT_CODING_MAX_TOKENS,
+        max_tokens: Optional[int] = None,
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
         interactive_approvals: bool = False,
@@ -1886,11 +1895,16 @@ class CodingAgentRunner:
     ) -> None:
         self.kernel = kernel
         self.mode = validate_context_mode(mode)
+        self.trial_id = str(trial_id or "")
         self.max_rounds = None if max_rounds is None else max(1, int(max_rounds))
         self.timeout_s = validate_turn_timeout(timeout_s)
         self.n_ctx = max(MIN_THINKING_MAX_TOKENS + 4096, int(n_ctx))
-        # Enforce Dylan's hard >= 65536 output floor on thinking models!
-        self.max_tokens = max(MIN_THINKING_MAX_TOKENS, int(max_tokens))
+        # Default to 256k (DEFAULT_CODING_MAX_TOKENS); gracefully fit smaller legacy n_ctx while enforcing >= 64k floor.
+        if max_tokens is None:
+            eff_max_tokens = default_coding_max_tokens_for_ctx(self.n_ctx)
+        else:
+            eff_max_tokens = max(MIN_THINKING_MAX_TOKENS, int(max_tokens))
+        self.max_tokens = eff_max_tokens
         resolved_mid = model_id or getattr(kernel.adapter, "model_id", None) or getattr(kernel.adapter, "default_model", None)
         if not resolved_mid and hasattr(kernel.adapter, "health"):
             try:
@@ -2492,8 +2506,8 @@ class CodingAgentRunner:
                     defer_ctx.__exit__(None, None, None)
             total_tool_s += time.perf_counter() - t_t0
 
-            # Lightweight macro-loop & round-budget steering nudges (only in KV-OS mode)
-            if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy):
+            # Lightweight macro-loop & round-budget steering nudges (skip during matched trials for A/B symmetry!)
+            if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy) and not self.trial_id:
                 if round_had_cmd and not round_had_code_edit:
                     consecutive_cmd_only_rounds += 1
                 else:

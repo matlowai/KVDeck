@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -28,11 +29,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import weakref
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Protocol, runtime_checkable
+from typing import Any, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
-# Hard Standing Order: 64k minimum output token floor for thinking/reasoning models
+# Hard Standing Order: 256k default output ceiling (64k absolute floor) for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
+DEFAULT_THINKING_MAX_TOKENS: int = 262144
 
 QWEN4_THINKING_SAMPLING: dict[str, Any] = {
     "temperature": 1.0,
@@ -118,9 +122,9 @@ DEFAULT_NVME_ROOT = Path(
 
 
 def enforce_thinking_max_tokens(requested: Optional[int]) -> int:
-    """Clamp requested `max_tokens` to at least `65536` (64k hard standing order)."""
+    """Default to `262144` (256k) when unspecified; clamp explicit values to >= `65536` (64k hard floor)."""
     if requested is None:
-        return MIN_THINKING_MAX_TOKENS
+        return DEFAULT_THINKING_MAX_TOKENS
     return max(int(requested), MIN_THINKING_MAX_TOKENS)
 
 
@@ -206,6 +210,232 @@ def _normalize_sigkv_hotswap_result(raw: Mapping[str, Any]) -> dict[str, Any]:
     return out
 def sha12(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+_SPECIAL_TOKEN_RE = re.compile(r"<\|([^\s|<>]{1,128})\|>")
+_PROMOTER_HEADER_RE = re.compile(
+    r"^(?:<\s*\|im_start\|>user\r?\n)?\[Shard\s+\d+/\d+\s*\|[^\n]*\]\r?\n"
+)
+
+
+def _sanitize_brick_body_text_with_count(text: str) -> tuple[str, int]:
+    """Neutralize literal `<|...|>` special tokens in brick `body_text` and return `(cleaned, count)`."""
+    if not text or "<|" not in text:
+        return text, 0
+    return _SPECIAL_TOKEN_RE.subn(r"< |\1|>", text)
+
+
+def _sanitize_brick_body_text(text: str) -> str:
+    """Neutralize literal `<|...|>` special-token delimiters in brick `body_text` only.
+
+    Prevents raw repository source code discussing LLM/multimodal special tokens
+    (e.g. `<|vision_start|>`, `<|image_pad|>`, `<|im_end|>`, `<|endoftext|>`) from
+    triggering live special-token handling in Helios `/v1/kv/extract` while keeping
+    ordinary code readable and leaving `system_prompt` chat templates untouched.
+    """
+    cleaned, _ = _sanitize_brick_body_text_with_count(text)
+    return cleaned
+
+
+def build_promoter_header(
+    shard_index: int,
+    total_shards: int,
+    file_paths: Sequence[str] | str = (),
+    call_number: Optional[str] = None,
+) -> str:
+    """Format the 64-token-budget DNA Promoter Header (`<|im_start|>user\\n[Shard i/N | ...]\\n`)."""
+    idx = int(shard_index)
+    tot = int(total_shards)
+    if idx < 1 or tot < idx:
+        raise ValueError(
+            f"Invalid shard bounds: shard_index={idx}, total_shards={tot} (require 1 <= shard_index <= total_shards)"
+        )
+    raw_paths: Sequence[str] = (file_paths,) if isinstance(file_paths, str) else file_paths
+    cleaned_paths: list[str] = []
+    for fp in raw_paths:
+        norm = str(fp or "").strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm:
+            cleaned_paths.append(norm)
+
+    segments: list[str] = [f"Shard {idx}/{tot}"]
+    if call_number is not None and str(call_number).strip():
+        segments.append(f"Call: {str(call_number).strip()}")
+
+    if not cleaned_paths:
+        files_part = "none"
+    else:
+        shown: list[str] = []
+        char_budget = 140
+        used_chars = 0
+        for p in cleaned_paths[:4]:
+            add_len = len(p) + (2 if shown else 0)
+            if shown and used_chars + add_len > char_budget:
+                break
+            shown.append(p)
+            used_chars += add_len
+        remaining = len(cleaned_paths) - len(shown)
+        files_part = ", ".join(shown)
+        if remaining > 0:
+            files_part = f"{files_part} (+{remaining} more)"
+    segments.append(f"Files: {files_part}")
+    return f"<|im_start|>user\n[{' | '.join(segments)}]\n"
+
+
+def has_promoter_header(text: str) -> bool:
+    """Return True if `text` opens with a structured DNA Promoter Header (`[Shard i/N | ...]`)."""
+    if not text:
+        return False
+    return bool(_PROMOTER_HEADER_RE.match(text))
+
+
+@dataclass
+class BrickHealthLintEntry:
+    """Sensor #5 per-brick structural health telemetry record."""
+
+    brick_id: str
+    helios_brick_id: str
+    neutralized_special_token_count: int
+    has_promoter_header: bool
+    token_count: int
+    page_aligned_64: bool
+    page_count: int
+    post_evict_leaked_pages: int = 0
+    evicted: bool = False
+    recorded_at: float = field(default_factory=time.time)
+    evicted_at: Optional[float] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "brick_id": self.brick_id,
+            "helios_brick_id": self.helios_brick_id,
+            "neutralized_special_token_count": self.neutralized_special_token_count,
+            "has_promoter_header": self.has_promoter_header,
+            "token_count": self.token_count,
+            "page_aligned_64": self.page_aligned_64,
+            "page_count": self.page_count,
+            "post_evict_leaked_pages": self.post_evict_leaked_pages,
+            "evicted": self.evicted,
+            "recorded_at": self.recorded_at,
+            "evicted_at": self.evicted_at,
+        }
+
+
+class BrickHealthLinter:
+    """Sensor #5 lightweight thread-safe structural health linter for extracted/evicted bricks."""
+
+    def __init__(self, *, max_entries: int = 1024) -> None:
+        self._lock = threading.Lock()
+        self._max_entries = max(16, int(max_entries))
+        self._by_handle: dict[str, BrickHealthLintEntry] = {}
+        self._log: deque[BrickHealthLintEntry] = deque(maxlen=self._max_entries)
+        self.total_extracted: int = 0
+        self.total_neutralized_special_tokens: int = 0
+        self.bricks_with_promoter_header: int = 0
+        self.bricks_missing_promoter_header: int = 0
+        self.bricks_page_aligned_64: int = 0
+        self.bricks_unaligned_64: int = 0
+        self.total_evicted: int = 0
+        self.total_post_evict_leaked_pages: int = 0
+        self.leaked_eviction_events: int = 0
+
+    def record_extract(
+        self,
+        *,
+        brick_id: str,
+        helios_brick_id: str,
+        neutralized_special_token_count: int,
+        has_promoter_header: bool,
+        token_count: int,
+        page_count: int,
+    ) -> BrickHealthLintEntry:
+        toks = max(0, int(token_count))
+        pages = max(0, int(page_count))
+        aligned = bool(toks > 0 and (toks % 64) == 0)
+        neut = max(0, int(neutralized_special_token_count))
+        entry = BrickHealthLintEntry(
+            brick_id=str(brick_id),
+            helios_brick_id=str(helios_brick_id),
+            neutralized_special_token_count=neut,
+            has_promoter_header=bool(has_promoter_header),
+            token_count=toks,
+            page_aligned_64=aligned,
+            page_count=pages,
+            post_evict_leaked_pages=0,
+        )
+        with self._lock:
+            self._by_handle[entry.helios_brick_id] = entry
+            self._log.append(entry)
+            if len(self._by_handle) > self._max_entries * 2:
+                # Prune oldest evicted entries outside active ring
+                live_handles = {e.helios_brick_id for e in self._log}
+                self._by_handle = {k: v for k, v in self._by_handle.items() if k in live_handles}
+            self.total_extracted += 1
+            self.total_neutralized_special_tokens += neut
+            if entry.has_promoter_header:
+                self.bricks_with_promoter_header += 1
+            else:
+                self.bricks_missing_promoter_header += 1
+            if aligned:
+                self.bricks_page_aligned_64 += 1
+            else:
+                self.bricks_unaligned_64 += 1
+        return entry
+
+    def record_evict(
+        self,
+        *,
+        helios_brick_ids: Sequence[str],
+        leaked_pages: int = 0,
+    ) -> dict[str, Any]:
+        leaked = max(0, int(leaked_pages))
+        now = time.time()
+        handles = [str(h) for h in helios_brick_ids if str(h or "").strip()]
+        with self._lock:
+            self.total_evicted += len(handles)
+            self.total_post_evict_leaked_pages += leaked
+            if leaked > 0:
+                self.leaked_eviction_events += 1
+            for idx, hid in enumerate(handles):
+                entry = self._by_handle.get(hid)
+                if entry is not None:
+                    entry.evicted = True
+                    entry.evicted_at = now
+                    if leaked > 0:
+                        # Attribute total batch leak on single handle or split across batch
+                        per = leaked if len(handles) == 1 else (leaked // len(handles) + (1 if idx < leaked % len(handles) else 0))
+                        entry.post_evict_leaked_pages += per
+        return {
+            "evicted_handles": handles,
+            "post_evict_leaked_pages": leaked,
+        }
+
+    def get_entry(self, helios_brick_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            entry = self._by_handle.get(str(helios_brick_id))
+            return entry.to_dict() if entry is not None else None
+
+    def recent_entries(self, limit: int = 50) -> list[dict[str, Any]]:
+        lim = max(1, int(limit))
+        with self._lock:
+            items = list(self._log)[-lim:]
+            return [e.to_dict() for e in items]
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "total_extracted": self.total_extracted,
+                "total_neutralized_special_tokens": self.total_neutralized_special_tokens,
+                "bricks_with_promoter_header": self.bricks_with_promoter_header,
+                "bricks_missing_promoter_header": self.bricks_missing_promoter_header,
+                "bricks_page_aligned_64": self.bricks_page_aligned_64,
+                "bricks_unaligned_64": self.bricks_unaligned_64,
+                "total_evicted": self.total_evicted,
+                "total_post_evict_leaked_pages": self.total_post_evict_leaked_pages,
+                "leaked_eviction_events": self.leaked_eviction_events,
+                "entries_tracked": len(self._log),
+            }
 
 
 def make_delimited_brick_prefix(brick_id: str, ns: str = "sl") -> str:
@@ -718,7 +948,7 @@ class KVBackendAdapter(Protocol):
         messages: list[dict[str, Any]],
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     ) -> Iterator[dict[str, Any]]: ...
 
 
@@ -889,13 +1119,19 @@ class _ReaderPlan:
         self.resident: Optional[set[str]] = None
 
     def extract(self, **kwargs: Any) -> dict[str, Any]:
-        # Retirement must not race the interval between lookup and pinning.
+        # Track active extractions so retirement never races lookup -> pin, without holding _reader_lock across HTTP I/O.
         with self.adapter._reader_lock:
+            self.adapter._active_extractions += 1
+        try:
             info = self.adapter.extract_brick(**kwargs)
             handle = info["helios_brick_id"]
-            self.handles.add(handle)
-            self.adapter._managed.add(handle)
+            with self.adapter._reader_lock:
+                self.handles.add(handle)
+                self.adapter._managed.add(handle)
             return info
+        finally:
+            with self.adapter._reader_lock:
+                self.adapter._active_extractions = max(0, self.adapter._active_extractions - 1)
 
 
 class HeliosAdapter:
@@ -913,6 +1149,7 @@ class HeliosAdapter:
         brick_ns: str = "sl",
         dpo_scale: float = DEFAULT_DPO_SCALE,
         loop_breaker_mode: str = DEFAULT_LOOP_BREAKER_MODE,
+        monitor_entropy: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.weights_dir = Path(weights_dir) if weights_dir else DEFAULT_WEIGHTS_DIR
@@ -923,6 +1160,7 @@ class HeliosAdapter:
         # One adapter can serve several kernels. Keep the previous plan pinned
         # until its replacement has been completely extracted and mounted.
         self._reader_lock = threading.RLock()
+        self._active_extractions: int = 0
         self._readers: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
         self._plans: set[_ReaderPlan] = set()
         self._managed: set[str] = set()
@@ -954,6 +1192,17 @@ class HeliosAdapter:
         # 5.25 KiB per-language over-thinking detector profile & live loop-breaker mode
         self.loop_detector_profile: str = "python"
         self.loop_breaker_mode: str = validate_loop_breaker_mode(loop_breaker_mode)
+        self.monitor_entropy: bool = bool(monitor_entropy)
+        # Sensor #5: Brick Structural Health Lint telemetry (zero network overhead)
+        self.brick_health_linter = BrickHealthLinter()
+
+    def brick_health_lint_summary(self) -> dict[str, Any]:
+        """Return aggregate Sensor #5 brick structural health lint counters."""
+        return self.brick_health_linter.summary()
+
+    def brick_health_lint_log(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return recent per-brick Sensor #5 structural health lint entries."""
+        return self.brick_health_linter.recent_entries(limit=limit)
 
     def _parsed_port(self) -> int:
         try:
@@ -1696,6 +1945,7 @@ class HeliosAdapter:
 
     def finish_plan(self, plan: _ReaderPlan, reader: Any, handles: Optional[list[str]]) -> None:
         """None aborts publication. An empty list releases this reader's last plan."""
+        to_evict: list[str] = []
         with self._reader_lock:
             if handles is not None:
                 hset = set(handles)
@@ -1705,18 +1955,32 @@ class HeliosAdapter:
                     self._managed.update(adopted)
                     self._reloaded.difference_update(adopted)
             self._plans.remove(plan)
-            self._retire_unused()
+            to_evict = self._claim_unused_for_eviction()
+        if to_evict:
+            self._evict_handles(to_evict)
 
     def release_reader(self, reader: Any) -> None:
+        to_evict: list[str] = []
         with self._reader_lock:
             if self._readers.pop(reader, None):
                 self.registry_revision += 1
-            self._retire_unused()
+            to_evict = self._claim_unused_for_eviction()
+        if to_evict:
+            self._evict_handles(to_evict)
+
+    def _claim_unused_for_eviction(self) -> list[str]:
+        if self._active_extractions > 0:
+            return []
+        unused = self._managed - self._pinned()
+        if not unused:
+            return []
+        self._managed.difference_update(unused)
+        return sorted(unused)
 
     def _retire_unused(self) -> None:
-        unused = self._managed - self._pinned()
-        if unused:
-            self._evict_handles(sorted(unused))
+        to_evict = self._claim_unused_for_eviction()
+        if to_evict:
+            self._evict_handles(to_evict)
 
     def extract_brick(
         self,
@@ -1727,10 +1991,12 @@ class HeliosAdapter:
         model_id: str = "",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        promoter_present = has_promoter_header(body_text)
+        safe_body, neutralized_count = _sanitize_brick_body_text_with_count(body_text)
         eff_model = model_id or self._last_model_id or "default"
         m_hash = sha12(eff_model)[:6]
         p_hash = "root" if not primer_text else sha12(primer_text)
-        b_hash = sha12(body_text)
+        b_hash = sha12(safe_body)
         s_tag = sha12(system_prompt or "")
         cache_key = (brick_id, b_hash, eff_model, p_hash, s_tag)
         prefix = make_delimited_brick_prefix(brick_id, ns=self.brick_ns)
@@ -1750,7 +2016,7 @@ class HeliosAdapter:
 
             payload: dict[str, Any] = {
                 "brick_id": helios_bid,
-                "body_text": body_text,
+                "body_text": safe_body,
                 "chat_prefix_system": system_prompt,
             }
             cp = self._default_core_parameters()
@@ -1778,7 +2044,7 @@ class HeliosAdapter:
                 toks = int(raw_toks)
                 tokens_prov = "measured"
             else:
-                toks = max(64, int(len(body_text) / 3.8))
+                toks = max(64, int(len(safe_body) / 3.8))
                 tokens_prov = "fallback"
 
             raw_pages = res.get("n_pages")
@@ -1807,6 +2073,14 @@ class HeliosAdapter:
             with self._cache_lock:
                 self._extracted_cache[cache_key] = info
                 self._id_to_key[helios_bid] = cache_key
+            self.brick_health_linter.record_extract(
+                brick_id=brick_id,
+                helios_brick_id=helios_bid,
+                neutralized_special_token_count=neutralized_count,
+                has_promoter_header=promoter_present,
+                token_count=toks,
+                page_count=pages,
+            )
             return info
 
     def patch_brick(
@@ -1929,11 +2203,36 @@ class HeliosAdapter:
 
     def _evict_handles(self, handles: list[str]) -> dict[str, Any]:
         # Only exact IDs are safe. Prefixes also match siblings such as api_helpers.
+        expected_pages = 0
+        with self._cache_lock:
+            for hid in handles:
+                key = self._id_to_key.get(hid)
+                if key is not None:
+                    cached = self._extracted_cache.get(key)
+                    if cached is not None:
+                        expected_pages += _coerce_nonneg_int(cached.get("pages"), 0)
         before = self.metrics()
         st, res = self._post("/v1/kv/evict", {"brick_ids": handles}, timeout=30)
         if st == 200:
             self.invalidate_cache_ids(handles, retired=True)
         after = self.metrics()
+        leaked_pages = 0
+        if isinstance(res, dict) and res.get("leaked_pages") is not None:
+            leaked_pages = _coerce_nonneg_int(res.get("leaked_pages"), 0)
+        elif (
+            "flare_cached_kv_pages" in before
+            and "flare_cached_kv_pages" in after
+            and expected_pages > 0
+        ):
+            before_pages = _coerce_nonneg_int(before.get("flare_cached_kv_pages"), 0)
+            after_pages = _coerce_nonneg_int(after.get("flare_cached_kv_pages"), 0)
+            if before_pages > 0:
+                freed_pages = max(0, before_pages - after_pages)
+                leaked_pages = max(0, expected_pages - freed_pages)
+        self.brick_health_linter.record_evict(
+            helios_brick_ids=handles,
+            leaked_pages=leaked_pages,
+        )
         return {
             "ok": st == 200, "status": st,
             "evicted": int(res.get("evicted", 0)) if isinstance(res, dict) else 0,
@@ -1941,6 +2240,7 @@ class HeliosAdapter:
             "delta_free_snapshots": after.get("flare_free_snapshots", 0) - before.get("flare_free_snapshots", 0),
             "delta_cached_checkpoints": after.get("flare_cached_checkpoints", 0) - before.get("flare_cached_checkpoints", 0),
             "delta_cached_kv_pages": after.get("flare_cached_kv_pages", 0) - before.get("flare_cached_kv_pages", 0),
+            "post_evict_leaked_pages": leaked_pages,
         }
 
     def evict_brick(self, brick_id: str, *, exact: bool = False) -> dict[str, Any]:
@@ -1952,11 +2252,15 @@ class HeliosAdapter:
                     hid for hid, key in self._id_to_key.items() if key[0] == raw_id
                 }
             eligible = ids - self._pinned()
-            result = self._evict_handles(sorted(eligible)) if eligible else {
-                "ok": True, "status": 200, "evicted": 0,
-            }
-            return {**result, "prefix": raw_id if is_handle else make_delimited_brick_prefix(
-                raw_id, ns=self.brick_ns), "exact": is_handle, "deferred": len(ids - eligible)}
+            deferred = len(ids - eligible)
+            if eligible:
+                self._managed.difference_update(eligible)
+            targets = sorted(eligible)
+        result = self._evict_handles(targets) if targets else {
+            "ok": True, "status": 200, "evicted": 0,
+        }
+        return {**result, "prefix": raw_id if is_handle else make_delimited_brick_prefix(
+            raw_id, ns=self.brick_ns), "exact": is_handle, "deferred": deferred}
 
     def evict_exact_handle(self, handle: str) -> dict[str, Any]:
         return self.evict_brick(handle, exact=True)
@@ -1967,13 +2271,14 @@ class HeliosAdapter:
         messages: list[dict[str, Any]],
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
+        monitor_entropy: Optional[bool] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         eff_dpo = validate_dpo_scale(dpo_scale) if dpo_scale is not None else self.dpo_scale
@@ -1985,6 +2290,7 @@ class HeliosAdapter:
         raw_mode = loop_breaker_mode if loop_breaker_mode is not None else self.loop_breaker_mode
         eff_mode = validate_loop_breaker_mode(raw_mode)
         wire_mode = helios_loop_breaker_mode(eff_mode)
+        eff_entropy = self.monitor_entropy if monitor_entropy is None else bool(monitor_entropy)
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": messages,
@@ -1992,14 +2298,15 @@ class HeliosAdapter:
             "include_loop_telemetry": eff_mode != "off",
             "loop_breaker_profile": wire_profile,
             "loop_detector_profile": eff_profile,
-            "monitor_entropy": True,
-            "logprobs": True,
-            "top_logprobs": 20,
+            "monitor_entropy": eff_entropy,
             "max_tokens": eff_max,
             **QWEN4_THINKING_SAMPLING,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if eff_entropy:
+            payload["logprobs"] = True
+            payload["top_logprobs"] = 20
         if tools:
             payload["tools"] = list(tools)
             payload["tool_choice"] = "auto"
@@ -2029,7 +2336,7 @@ class HeliosAdapter:
         messages: list[dict[str, Any]],
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
@@ -2068,7 +2375,7 @@ class HeliosAdapter:
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
 
-        with urllib.request.urlopen(req, timeout=min(600.0, timeout_s)) as resp:
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
@@ -2514,7 +2821,7 @@ class OpenAIFallbackAdapter:
         messages: list[dict[str, Any]],
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
@@ -2562,7 +2869,7 @@ class OpenAIFallbackAdapter:
         messages: list[dict[str, Any]],
         checkpoint_id: Optional[str] = None,
         tail_only: bool = False,
-        max_tokens: int = MIN_THINKING_MAX_TOKENS,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
@@ -2597,7 +2904,7 @@ class OpenAIFallbackAdapter:
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
-        with urllib.request.urlopen(req, timeout=min(600.0, timeout_s)) as resp:
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):

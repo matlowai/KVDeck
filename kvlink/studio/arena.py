@@ -603,7 +603,7 @@ class ArenaEngine:
         reload_ids: Optional[Sequence[str]] = None,
         evict_ids: Optional[Sequence[str]] = None,
         autonomous_kv_os: Optional[bool] = None,
-        max_tokens: int = 65536,
+        max_tokens: int = 262144,
         view: Optional[CallerView] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Run both lanes (Left: Standard Append-Only Chat, Right: KV-GraphRAG OS) concurrently with real SSE."""
@@ -911,7 +911,7 @@ class ArenaEngine:
         turns: Optional[Sequence[Mapping[str, Any]]] = None,
         scenario: Optional[str] = None,
         autonomous_kv_os: Optional[bool] = None,
-        max_tokens: int = 65536,
+        max_tokens: int = 262144,
         reset_before: bool = True,
         view: Optional[CallerView] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
