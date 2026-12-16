@@ -1,5 +1,7 @@
 """Pluggable KV Architecture Adapter module system (`kvlink.arch`)."""
 from .base import (
+    DEFAULT_GDN_INTERFERENCE_THRESHOLD,
+    VALID_RECURRENT_COMPOSE_MODES,
     ArchCapabilities,
     BrickKVPayload,
     KVArchAdapter,
@@ -7,6 +9,7 @@ from .base import (
     SeamRepairPolicy,
     StateStrategy,
     compose_recurrent_tensors,
+    measure_gdn_interference,
 )
 from .gemma4_hybrid import (
     GEMMA4_PAGE_TOKENS,
@@ -36,6 +39,7 @@ from .rope_standard import StandardRoPEAdapter, apply_neox_rope_delta, compute_n
 __all__ = [
     "ArchCapabilities",
     "BrickKVPayload",
+    "DEFAULT_GDN_INTERFERENCE_THRESHOLD",
     "GEMMA4_PAGE_TOKENS",
     "Gemma4HybridAdapter",
     "INKLING2_PAGE_TOKENS",
@@ -50,6 +54,7 @@ __all__ = [
     "SeamRepairPolicy",
     "StandardRoPEAdapter",
     "StateStrategy",
+    "VALID_RECURRENT_COMPOSE_MODES",
     "apply_neox_rope_delta",
     "apply_proportional_rope_delta",
     "build_proportional_inv_freq",
@@ -58,6 +63,7 @@ __all__ = [
     "expand_inkling2_logical_visits",
     "get_arch_adapter",
     "list_arch_adapters",
+    "measure_gdn_interference",
     "register_arch_adapter",
     "remap_sliding_window_ring",
     "resolve_arch_adapter",

@@ -30,7 +30,7 @@ class StateStrategy(str, Enum):
     """How non-KV sequential state (GDN matrices, sliding rings, short-convs) composes."""
 
     NONE = "none"  # Pure full-attention transformer
-    GDN_RECURRENT = "gdn_recurrent"  # Persistent Gated DeltaNet matrices (decay_blend / naive_last / naive_zero)
+    GDN_RECURRENT = "gdn_recurrent"  # Persistent Gated DeltaNet matrices (decay_blend / jepa_gdn_ortho[_sym]_norm / naive_last / naive_zero)
     SLIDING_RING_SCONV = "sliding_ring_sconv"  # Bounded local sliding-window rings (pos mod ring) + short-conv
 
 
@@ -135,17 +135,278 @@ class BrickKVPayload:
         return len(self.token_ids)
 
 
+VALID_RECURRENT_COMPOSE_MODES: tuple[str, ...] = (
+    "naive_zero",
+    "naive_last",
+    "decay_blend",
+    "jepa_gdn_ortho_norm",
+    "jepa_gdn_ortho_sym_norm",
+)
+
+DEFAULT_GDN_INTERFERENCE_THRESHOLD: float = 0.55
+
+
+def _as_head_matrices(tensor: Any, *, device: Any = None) -> tuple[Any, tuple[int, ...]]:
+    """Reshape a GDN recurrent state tensor to `(N_heads, d_k * d_v)` in float32.
+
+    Supports standard GDN layouts:
+      - 4D `(B, H, dk, dv)` -> `(B * H, dk * dv)` (e.g. Olmicro, Qwen3.5, Qwen4)
+      - 3D `(H, dk, dv)` -> `(H, dk * dv)`
+      - <=2D -> `(1, -1)`
+    """
+    orig_shape = tuple(tensor.shape)
+    tf = tensor.to(device=device, dtype=__import__("torch").float32) if device is not None else tensor.float()
+    if tf.ndim == 4:
+        b, h, dk, dv = tf.shape
+        return tf.reshape(b * h, dk * dv), orig_shape
+    if tf.ndim == 3:
+        h, dk, dv = tf.shape
+        return tf.reshape(h, dk * dv), orig_shape
+    return tf.reshape(1, -1), orig_shape
+
+
+def _gs_orthogonalize_sum(deltas: Sequence[Any], *, eps: float = 1e-8) -> Any:
+    """Sequential per-head Modified Gram-Schmidt orthogonalization + summation over `[H, D]` deltas.
+
+    Uses two-pass re-orthogonalization and a relative residual threshold so exact/near-duplicate
+    bricks are cleanly projected to zero without introducing floating-point ghost basis vectors.
+    """
+    import torch
+
+    basis: list[Any] = []
+    total = torch.zeros_like(deltas[0])
+    rel_tol = 1e-6
+    for d in deltas:
+        d_norm = torch.linalg.norm(d, dim=-1, keepdim=True)
+        u = d.clone()
+        # Two-pass Modified Gram-Schmidt for high orthogonality precision across large K.
+        for _ in range(2 if basis else 0):
+            for q in basis:
+                proj = (u * q).sum(dim=-1, keepdim=True)
+                u = u - proj * q
+        u_norm = torch.linalg.norm(u, dim=-1, keepdim=True)
+        thresh = torch.maximum(torch.full_like(u_norm, eps), rel_tol * d_norm)
+        keep = u_norm > thresh
+        u_clean = torch.where(keep, u, torch.zeros_like(u))
+        total = total + u_clean
+        safe_q = torch.where(keep, u_clean / u_norm.clamp(min=eps), torch.zeros_like(u_clean))
+        basis.append(safe_q)
+    return total
+
+
+def _lowdin_sym_orthogonalize_sum(deltas: Sequence[Any], *, eps: float = 1e-8) -> Any:
+    """Order-invariant per-head Löwdin symmetric orthogonalization (`C^{+/2}`) over `[H, D]` deltas.
+
+    Computes the symmetric pairwise cosine Gram matrix `C = D_hat @ D_hat^T` per head, forms its
+    Moore-Penrose inverse square root `C^{+/2}` via eigendecomposition, and combines rows weighted
+    by per-brick Frobenius norms (`w = C^{+/2} @ norms`, `delta = sum_i w_i * D_hat_i`).
+
+    Invariants:
+      - Exact permutation invariance under all K! brick orderings.
+      - Exact reduction to `sum_i d_i` for mutually orthogonal deltas (equal weight across bricks).
+      - Zero double-counting on duplicate bricks (singular modes cleanly zeroed via `eig_tol`).
+    """
+    import torch
+
+    d_stack = torch.stack(list(deltas), dim=1)  # [H, K, D]
+    norms = torch.linalg.norm(d_stack, dim=-1, keepdim=True)  # [H, K, 1]
+    valid = norms > eps
+    d_hat = torch.where(valid, d_stack / norms.clamp(min=eps), torch.zeros_like(d_stack))  # [H, K, D]
+
+    gram = torch.bmm(d_hat, d_hat.transpose(1, 2))  # [H, K, K]
+    gram = 0.5 * (gram + gram.transpose(1, 2))
+
+    eigvals, eigvecs = torch.linalg.eigh(gram)  # [H, K], [H, K, K]
+    eig_tol = max(eps, 1e-6)
+    inv_sqrt = torch.where(
+        eigvals > eig_tol,
+        eigvals.clamp(min=eig_tol).rsqrt(),
+        torch.zeros_like(eigvals),
+    )
+    # C^{+/2} = V diag(inv_sqrt) V^T
+    gram_inv_sqrt = torch.bmm(eigvecs * inv_sqrt.unsqueeze(1), eigvecs.transpose(1, 2))  # [H, K, K]
+    weights = torch.bmm(gram_inv_sqrt, norms)  # [H, K, 1]
+    return torch.bmm(weights.transpose(1, 2), d_hat).squeeze(1)  # [H, D]
+
+
+def measure_gdn_interference(
+    states: Sequence[Any],
+    s_warm: Optional[Any] = None,
+    *,
+    overlap_threshold: float = DEFAULT_GDN_INTERFERENCE_THRESHOLD,
+    eps: float = 1e-8,
+) -> dict[str, Any]:
+    """Compute per-head & global pairwise off-diagonal cosine interference `C_ij` over `ΔS_i = S_i - S_warm`.
+
+    Zero-forward-pass diagnostic separating orthogonal subsystem bricks (low `C_ij`) from
+    overlapping / competing file bricks (high `C_ij`). Accepts either:
+      - a sequence of per-brick recurrent state dicts `{layer_key: Tensor}` (matching
+        `BrickKVPayload.recurrent_state`), with optional `s_warm: dict[str, Tensor]`, OR
+      - a sequence of bare GDN state tensors of shape `(H, dk, dv)` or `(B, H, dk, dv)`,
+        with optional `s_warm: Tensor`.
+
+    Returns a JSON-serializable dict containing:
+      - `mean_c_ij`: global mean off-diagonal cosine interference across layers, heads, and pairs.
+      - `max_c_ij`: maximum off-diagonal cosine interference across layers, heads, and pairs.
+      - `min_c_ij`: minimum off-diagonal cosine interference across layers, heads, and pairs.
+      - `per_head_c_ij`: list of length `H` with mean off-diagonal `C_ij` per head.
+      - `per_layer_c_ij`: dict mapping each layer key to its mean off-diagonal `C_ij`.
+      - `per_layer_head_c_ij`: dict mapping each layer key to its per-head `list[float]`.
+      - `mean_matrix`: `[K, K]` global mean pairwise cosine matrix.
+      - `interference_regime`: `"overlapping"` if `mean_c_ij >= overlap_threshold` else `"orthogonal"`.
+      - `overlap_threshold`: threshold used for regime classification.
+      - `n_bricks`: number of non-empty brick states evaluated (`K`).
+      - `n_layers`: number of GDN state keys evaluated.
+    """
+    import torch
+
+    present = [
+        s
+        for s in states
+        if s is not None and (not isinstance(s, Mapping) or len(s) > 0)
+    ]
+    k = len(present)
+    threshold = float(overlap_threshold)
+    if k == 0:
+        return {
+            "mean_c_ij": 0.0,
+            "max_c_ij": 0.0,
+            "min_c_ij": 0.0,
+            "per_head_c_ij": [],
+            "per_layer_c_ij": {},
+            "per_layer_head_c_ij": {},
+            "mean_matrix": [],
+            "interference_regime": "orthogonal",
+            "overlap_threshold": threshold,
+            "n_bricks": 0,
+            "n_layers": 0,
+        }
+
+    # Normalize bare tensor sequences to single-key dicts for unified handling.
+    if not isinstance(present[0], Mapping):
+        state_dicts: list[dict[str, Any]] = [{"state": s} for s in present]
+        warm_dict: Optional[Mapping[str, Any]] = {"state": s_warm} if s_warm is not None else None
+    else:
+        state_dicts = [dict(s) for s in present]
+        warm_dict = s_warm if isinstance(s_warm, Mapping) else None
+
+    keys = sorted(
+        key
+        for key in state_dicts[0].keys()
+        if all(key in sd and sd[key] is not None and hasattr(sd[key], "shape") for sd in state_dicts)
+    )
+    if not keys:
+        return {
+            "mean_c_ij": 0.0,
+            "max_c_ij": 0.0,
+            "min_c_ij": 0.0,
+            "per_head_c_ij": [],
+            "per_layer_c_ij": {},
+            "per_layer_head_c_ij": {},
+            "mean_matrix": [],
+            "interference_regime": "orthogonal",
+            "overlap_threshold": threshold,
+            "n_bricks": k,
+            "n_layers": 0,
+        }
+
+    per_layer_c_ij: dict[str, float] = {}
+    per_layer_head_c_ij: dict[str, list[float]] = {}
+    layer_mean_mats: list[Any] = []
+    all_offdiag_vals: list[Any] = []
+    max_heads = 0
+
+    for key in keys:
+        ref = state_dicts[0][key]
+        w_t = warm_dict.get(key) if warm_dict is not None else None
+        w_mat = _as_head_matrices(w_t, device=ref.device)[0] if w_t is not None else None
+
+        vecs = []
+        for sd in state_dicts:
+            s_mat, _ = _as_head_matrices(sd[key], device=ref.device)
+            vecs.append(s_mat - w_mat if w_mat is not None else s_mat)
+
+        v_stack = torch.stack(vecs, dim=1)  # [H, K, D]
+        n_heads = int(v_stack.shape[0])
+        max_heads = max(max_heads, n_heads)
+        norms = torch.linalg.norm(v_stack, dim=-1, keepdim=True)  # [H, K, 1]
+        valid = norms > eps
+        v_norm = torch.where(valid, v_stack / norms.clamp(min=eps), torch.zeros_like(v_stack))
+        c_h = torch.bmm(v_norm, v_norm.transpose(1, 2))  # [H, K, K]
+        layer_mean_mats.append(c_h.mean(dim=0).detach().cpu())
+
+        if k > 1:
+            off_mask = ~torch.eye(k, dtype=torch.bool, device=c_h.device)
+            # Per-head off-diagonal values: [H, K * (K - 1)]
+            off_h = c_h[:, off_mask]
+            head_means = off_h.mean(dim=-1).detach().cpu().tolist()
+            per_layer_head_c_ij[key] = [float(x) for x in head_means]
+            per_layer_c_ij[key] = float(off_h.mean().item())
+            all_offdiag_vals.append(off_h.reshape(-1).detach().cpu())
+        else:
+            per_layer_head_c_ij[key] = [0.0 for _ in range(n_heads)]
+            per_layer_c_ij[key] = 0.0
+
+    global_mat = torch.stack(layer_mean_mats, dim=0).mean(dim=0)  # [K, K]
+    if k > 1 and all_offdiag_vals:
+        flat_off = torch.cat(all_offdiag_vals, dim=0)
+        mean_c_ij = float(flat_off.mean().item())
+        max_c_ij = float(flat_off.max().item())
+        min_c_ij = float(flat_off.min().item())
+    else:
+        mean_c_ij = max_c_ij = min_c_ij = 0.0
+
+    # Aggregate per-head means across layers (supporting homogeneous or heterogeneous head counts).
+    per_head_c_ij: list[float] = []
+    for h_idx in range(max_heads):
+        vals_h = [hl[h_idx] for hl in per_layer_head_c_ij.values() if h_idx < len(hl)]
+        per_head_c_ij.append(float(sum(vals_h) / len(vals_h)) if vals_h else 0.0)
+
+    regime = "overlapping" if (k > 1 and mean_c_ij >= threshold) else "orthogonal"
+    return {
+        "mean_c_ij": mean_c_ij,
+        "max_c_ij": max_c_ij,
+        "min_c_ij": min_c_ij,
+        "per_head_c_ij": per_head_c_ij,
+        "per_layer_c_ij": per_layer_c_ij,
+        "per_layer_head_c_ij": per_layer_head_c_ij,
+        "mean_matrix": [[float(x) for x in row] for row in global_mat.tolist()],
+        "interference_regime": regime,
+        "overlap_threshold": threshold,
+        "n_bricks": k,
+        "n_layers": len(keys),
+    }
+
+
 def compose_recurrent_tensors(
     states: Sequence[Optional[dict[str, Any]]],
     *,
     mode: str = "naive_last",
     gamma: float = 0.65,
+    s_warm: Optional[dict[str, Any]] = None,
+    eps: float = 1e-8,
 ) -> Optional[dict[str, Any]]:
-    """Compose per-brick recurrent state dicts (`naive_zero`, `naive_last`, or normalized `decay_blend`)."""
+    """Compose per-brick recurrent state dicts across K bricks.
+
+    Supported modes:
+      - `naive_zero`: zeroed recurrent state matching the final brick's shapes/dtypes.
+      - `naive_last`: final brick's recurrent state (exact clone).
+      - `decay_blend`: sequential exponential blend `acc = gamma * acc + (1 - gamma) * S_i`.
+      - `jepa_gdn_ortho_norm`: `S_warm`-centered per-head sequential Gram-Schmidt
+        orthogonalization over `ΔS_i = S_i - S_warm`, followed by per-head Frobenius norm
+        matching to `mean_i ||ΔS_i||_F` (prevents `sqrt(K)` norm blowup).
+      - `jepa_gdn_ortho_sym_norm`: `S_warm`-centered order-invariant per-head Löwdin
+        symmetric orthogonalization (`C^{+/2}` over `ΔS_i = S_i - S_warm`), followed by
+        per-head Frobenius norm matching to `mean_i ||ΔS_i||_F`.
+    """
     present = [s for s in states if s]
     if not present:
         return None
     eff_mode = str(mode or "naive_last").strip().lower()
+    if eff_mode not in VALID_RECURRENT_COMPOSE_MODES:
+        raise ValueError(
+            f"Unsupported compose_mode={mode!r}; expected one of {', '.join(VALID_RECURRENT_COMPOSE_MODES)}"
+        )
     if eff_mode == "naive_zero":
         out: dict[str, Any] = {}
         for k, v in present[-1].items():
@@ -173,7 +434,54 @@ def compose_recurrent_tensors(
             else:
                 out[key] = acc
         return out
-    raise ValueError(f"Unsupported compose_mode={mode!r}; expected naive_zero, naive_last, or decay_blend")
+
+    # Norm-matched JEPA-GDN-Ortho modes (`jepa_gdn_ortho_norm` / `jepa_gdn_ortho_sym_norm`).
+    import torch
+
+    keys = list(present[-1].keys())
+    out = {}
+    for key in keys:
+        tensors = [s[key] for s in present if key in s and s[key] is not None]
+        if not tensors:
+            continue
+        ref = tensors[-1]
+        if not hasattr(ref, "shape"):
+            # Scalar fallback: order-invariant arithmetic mean.
+            out[key] = float(sum(float(x) for x in tensors) / len(tensors))
+            continue
+        if len(tensors) == 1:
+            out[key] = ref.clone()
+            continue
+
+        w_t = s_warm.get(key) if isinstance(s_warm, Mapping) else None
+        s_mats_and_shapes = [_as_head_matrices(t, device=ref.device) for t in tensors]
+        orig_shape = s_mats_and_shapes[-1][1]
+        if w_t is not None and hasattr(w_t, "shape"):
+            w_mat, _ = _as_head_matrices(w_t, device=ref.device)
+        else:
+            w_mat = torch.zeros_like(s_mats_and_shapes[0][0])
+
+        deltas = [s_mat - w_mat for s_mat, _ in s_mats_and_shapes]  # list of [H, D]
+        if eff_mode == "jepa_gdn_ortho_norm":
+            delta_raw = _gs_orthogonalize_sum(deltas, eps=eps)
+        else:
+            delta_raw = _lowdin_sym_orthogonalize_sum(deltas, eps=eps)
+
+        # Per-head Frobenius norm matching to mean single-brick ||ΔS_i||_F (eliminates sqrt(K) growth).
+        target_norm = torch.stack(
+            [torch.linalg.norm(d, dim=-1, keepdim=True) for d in deltas],
+            dim=0,
+        ).mean(dim=0)  # [H, 1]
+        cur_norm = torch.linalg.norm(delta_raw, dim=-1, keepdim=True)  # [H, 1]
+        scale = torch.where(
+            cur_norm > eps,
+            target_norm / cur_norm.clamp(min=eps),
+            torch.zeros_like(cur_norm),
+        )
+        delta_comp = delta_raw * scale
+        composed = (w_mat + delta_comp).reshape(orig_shape)
+        out[key] = composed.to(dtype=ref.dtype, device=ref.device)
+    return out
 
 
 def extract_model_rope_inv_freq(model: Any) -> Optional[Any]:
@@ -235,6 +543,7 @@ class KVArchAdapter(ABC):
         *,
         compose_mode: Optional[str] = None,
         gamma: float = 0.65,
+        s_warm: Optional[dict[str, Any]] = None,
         apply_positional_relocation: bool = True,
         device: Any = None,
     ) -> tuple[list[Optional[tuple[Any, Any]]], Optional[dict[str, Any]], Optional[dict[str, Any]], dict[str, Any]]:
@@ -303,7 +612,7 @@ class KVArchAdapter(ABC):
                     torch.cat(layer_vs[layer_idx], dim=-2),
                 ))
 
-        composed_rec = self.compose_recurrent_state(bricks, mode=eff_mode, gamma=gamma)
+        composed_rec = self.compose_recurrent_state(bricks, mode=eff_mode, gamma=gamma, s_warm=s_warm)
         mounted_positions = [int(s["mounted_start"]) for s in brick_spans]
         composed_local = self.compose_local_state(
             bricks,
@@ -332,9 +641,15 @@ class KVArchAdapter(ABC):
         *,
         mode: str = "naive_last",
         gamma: float = 0.65,
+        s_warm: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Compose optional recurrent states across bricks (default: `compose_recurrent_tensors`)."""
-        return compose_recurrent_tensors([b.recurrent_state for b in bricks], mode=mode, gamma=gamma)
+        return compose_recurrent_tensors(
+            [b.recurrent_state for b in bricks],
+            mode=mode,
+            gamma=gamma,
+            s_warm=s_warm,
+        )
 
     def compose_local_state(
         self,
