@@ -1,39 +1,34 @@
-import {
-  type ExtensionAPI,
-  type ExtensionContext,
-  isToolCallEventType,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
 const KVDECKD_URL = (process.env.KVDECKD_URL || "http://127.0.0.1:18740").replace(/\/+$/, "");
+const DEFAULT_CONTEXT_WINDOW = 1_048_576;
 const DEFAULT_MAX_TOKENS = 262_144;
 const MIN_THINKING_MAX_TOKENS = 65_536;
 const STATUS_KEY = "kvdeck";
 const ORACLE_TEMPLATES = ["prove_or_refute", "hypothesis_drop", "adversarial_cheater"] as const;
+const T0_SECTION_KEYS = ["preamble", "tools", "rules", "skills"] as const;
+const VOLATILE_SECTION_KEYS = ["project_context", "docs", "cwd"] as const;
 
 type KVDeckStatus = {
-  ok: boolean;
-  tier: string;
-  soul: string;
-  model: string;
-  core_sha256: string;
-  core_sha256_short?: string;
-  mounted_bricks: string[];
-  ast_skips: number;
-  ast_refreshes: number;
-  context_fill_pct: number;
-  status_line: string;
-  available_souls?: string[];
+  ok: boolean; tier: string; soul: string; model: string; core_sha256: string; core_sha256_short?: string;
+  mounted_bricks: string[]; ast_skips: number; ast_refreshes: number; context_fill_pct: number;
+  status_line: string; alert_level?: "GREEN" | "YELLOW" | "RED" | string; available_souls?: string[];
 };
+type HttpTagged<T> = T & { _httpStatus?: number; error?: string };
 type FlareExtraBody = { kvlink_view_id?: string; brick_ids?: string[]; compose_mode?: string; max_tokens?: number };
 type MemoResult = { exit_code: number; text: string; is_error: boolean; footprint_files?: string[]; cache_key?: string };
-type PrepareResp = { ok: boolean; system_prompt?: string; notices?: string[]; flare_extra_body?: FlareExtraBody; status?: KVDeckStatus };
+type PrepareResp = { ok: boolean; system_prompt?: string; structured_sections_mode?: boolean; kvdeck_sections?: Record<string, string> | null; notices?: string[]; flare_extra_body?: FlareExtraBody; status?: KVDeckStatus };
 type ToolBeforeResp = { ok: boolean; handled: boolean; result?: MemoResult; status?: KVDeckStatus };
 type ToolAfterResp = { ok: boolean; declarative_notice?: string | null; status?: KVDeckStatus };
 type CompactResp = { ok: boolean; summary: string; core_sha256: string; status?: KVDeckStatus };
-type SoulResp = { ok: boolean; soul?: string; old_soul_id?: string; new_soul_id?: string; core_sha256?: string; history_preserved?: boolean; available_souls?: string[]; status?: KVDeckStatus; error?: string };
+type SoulResp = { ok: boolean; soul?: string; old_soul_id?: string; new_soul_id?: string; core_sha256?: string; history_preserved?: boolean; available?: string[]; available_souls?: string[]; status?: KVDeckStatus; error?: string };
 type OracleResp = { ok: boolean; answer?: string; error?: string; max_tokens?: number; dossier?: { est_tokens?: number }; status?: KVDeckStatus };
+type BeamSaveResp = { ok: boolean; pattern?: { pattern_id: string; label: string; file_count: number; elapsed_ms: number }; status?: KVDeckStatus; error?: string };
+type BeamRestoreResp = { ok: boolean; pattern_id?: string; label?: string; restored_files?: string[]; removed_files?: string[]; scar_recorded?: boolean; status?: KVDeckStatus; error?: string };
+type BridgeResp = { ok: boolean; alert_level?: string; hud_line?: string; status?: KVDeckStatus; error?: string };
+type HandoffResp = { ok: boolean; stardate?: string; markdown?: string; status?: KVDeckStatus; error?: string };
 
 function makeSignal(parent?: AbortSignal, timeoutMs = 4000): AbortSignal {
   const timer = AbortSignal.timeout(timeoutMs);
@@ -47,7 +42,7 @@ async function kvRequest<T>(
   body?: Record<string, unknown>,
   signal?: AbortSignal,
   timeoutMs = 4000,
-): Promise<T | null> {
+): Promise<HttpTagged<T> | null> {
   try {
     const resp = await fetch(`${KVDECKD_URL}${path}`, {
       method,
@@ -55,7 +50,21 @@ async function kvRequest<T>(
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
       signal: makeSignal(signal, timeoutMs),
     });
-    return resp.ok ? ((await resp.json()) as T) : null;
+    if (resp.ok) {
+      const data = (await resp.json()) as Record<string, unknown>;
+      return { ...data, _httpStatus: resp.status } as HttpTagged<T>;
+    }
+    // Preserve structured 4xx client/validation errors instead of falsely marking daemon offline
+    if (resp.status >= 400 && resp.status < 500) {
+      const raw = await resp.text();
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        return { ok: false, ...parsed, _httpStatus: resp.status } as unknown as HttpTagged<T>;
+      } catch {
+        return { ok: false, error: raw || `HTTP ${resp.status}`, _httpStatus: resp.status } as unknown as HttpTagged<T>;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -65,16 +74,41 @@ function extractText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .map((item) => (typeof item === "string" ? item : item && typeof item === "object" && typeof item.text === "string" ? item.text : ""))
+    .map((item) => (typeof item === "string" ? item : item && typeof item === "object" && typeof (item as { text?: unknown }).text === "string" ? (item as { text: string }).text : ""))
     .filter(Boolean)
     .join("\n");
 }
 
+function extractSystemSections(sections: Record<string, unknown>): {
+  immutable_t0: Record<string, string>;
+  volatile_project: Record<string, string>;
+  t0_text: string;
+} {
+  const immutable_t0: Record<string, string> = {};
+  const volatile_project: Record<string, string> = {};
+  const t0Parts: string[] = [];
+  for (const key of T0_SECTION_KEYS) {
+    const val = sections[key];
+    const txt = typeof val === "string" ? val : extractText(val);
+    if (txt) {
+      immutable_t0[key] = txt;
+      t0Parts.push(txt);
+    }
+  }
+  for (const key of VOLATILE_SECTION_KEYS) {
+    const val = sections[key];
+    const txt = typeof val === "string" ? val : extractText(val);
+    if (txt) volatile_project[key] = txt;
+  }
+  return { immutable_t0, volatile_project, t0_text: t0Parts.join("\n\n") };
+}
+
 function setBadge(ctx: ExtensionContext, status: KVDeckStatus | null | undefined): void {
   if (!ctx.hasUI) return;
+  const alert = (status?.alert_level || "GREEN").toUpperCase();
   const label = !status || !status.ok
     ? "[KVDeck offline]"
-    : `KVDeck[${status.tier.toUpperCase()} ${status.soul}@${(status.core_sha256_short || status.core_sha256 || "").slice(0, 8)} b:${status.mounted_bricks?.length ?? 0} skip:${status.ast_skips} ctx:${Number(status.context_fill_pct ?? 0).toFixed(1)}%]`;
+    : `KVDeck[${alert} ${status.tier.toUpperCase()} ${status.soul}@${(status.core_sha256_short || status.core_sha256 || "").slice(0, 8)} b:${status.mounted_bricks?.length ?? 0} skip:${status.ast_skips} ctx:${Number(status.context_fill_pct ?? 0).toFixed(1)}%]`;
   try {
     ctx.ui.setStatus(STATUS_KEY, label);
   } catch {
@@ -86,7 +120,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
   let lastFlareExtra: FlareExtraBody | null = null;
   const pendingMemo = new Map<string, MemoResult>();
 
-  // Local KVDeck Flare provider (256k maxTokens, reasoning enabled)
+  // Local KVDeck Flare provider (1M contextWindow matching live Flare, 256k maxTokens standing policy)
   pi.registerProvider("kvdeck-flare", {
     name: "KVDeck Flare",
     baseUrl: `${KVDECKD_URL}/v1/kvdeck/flare/v1`,
@@ -100,7 +134,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
         reasoning: true,
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: DEFAULT_MAX_TOKENS,
+        contextWindow: DEFAULT_CONTEXT_WINDOW,
         maxTokens: DEFAULT_MAX_TOKENS,
       },
     ],
@@ -112,13 +146,18 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     setBadge(ctx, status);
   });
 
-  // Two-Plane prefix-cache-safe layout + .kvcore + pending Law #15 notices
+  // Two-Plane prefix-cache-safe layout + native pi 1.9.0 system.sections support + Law #15 notices
   pi.on("context_with_system", async (event, ctx) => {
     const msgs = event.messages;
     if (!Array.isArray(msgs) || msgs.length === 0) return;
 
     const first = msgs[0] as Record<string, unknown>;
-    const sysPrompt = first?.role === "system" ? extractText(first.content) : "";
+    const rawContent = first?.role === "system" ? extractText(first.content) : "";
+    const hasStructuredSections =
+      first?.role === "system" && !rawContent.trim() && Boolean(first.sections) && typeof first.sections === "object" && !Array.isArray(first.sections);
+    const split = hasStructuredSections ? extractSystemSections(first.sections as Record<string, unknown>) : null;
+    const sysPrompt = split ? split.t0_text : rawContent;
+
     let userText = "";
     for (let i = msgs.length - 1; i >= 0; i--) {
       const m = msgs[i] as Record<string, unknown>;
@@ -128,23 +167,27 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
       }
     }
 
-    const prepared = await kvRequest<PrepareResp>(
-      "POST",
-      "/v1/kvdeck/prepare_turn",
-      { messages: msgs, system_prompt: sysPrompt, model: ctx.model?.id, user_text: userText },
-      ctx.signal,
-    );
-    if (!prepared || !prepared.ok) {
+    const reqBody: Record<string, unknown> = { messages: msgs, system_prompt: sysPrompt, model: ctx.model?.id, user_text: userText };
+    if (split) reqBody.system_sections = { immutable_t0: split.immutable_t0, volatile_project: split.volatile_project };
+
+    const prepared = await kvRequest<PrepareResp>("POST", "/v1/kvdeck/prepare_turn", reqBody, ctx.signal);
+    if (!prepared) {
       setBadge(ctx, null);
       return;
     }
+    setBadge(ctx, prepared.status);
+    if (!prepared.ok) return;
 
     lastFlareExtra = prepared.flare_extra_body ?? null;
-    setBadge(ctx, prepared.status);
-
     const updated = msgs.map((m) => ({ ...(m as Record<string, unknown>) }));
-    if (updated[0]?.role === "system" && typeof prepared.system_prompt === "string" && prepared.system_prompt) {
-      updated[0].content = prepared.system_prompt;
+    if (updated[0]?.role === "system") {
+      if (hasStructuredSections && prepared.kvdeck_sections && typeof prepared.kvdeck_sections === "object") {
+        // Preserve pi 1.9.0 native sections & empty content so T0 prefix keeps 100% cacheRead hits
+        updated[0].content = "";
+        updated[0].sections = { ...(first.sections as Record<string, unknown>), ...prepared.kvdeck_sections };
+      } else if (typeof prepared.system_prompt === "string" && prepared.system_prompt) {
+        updated[0].content = prepared.system_prompt;
+      }
     }
     if (Array.isArray(prepared.notices) && prepared.notices.length > 0) {
       const noticeBlock = `### DECLARATIVE FILE NOTICES\n${prepared.notices.join("\n")}`;
@@ -167,17 +210,12 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
 
     const payload = { ...(event.payload as Record<string, unknown>) };
     if (!lastFlareExtra) {
-      const prepared = await kvRequest<PrepareResp>(
-        "POST",
-        "/v1/kvdeck/prepare_turn",
-        {
-          messages: Array.isArray(payload.messages) ? payload.messages : [],
-          system_prompt: "",
-          model: typeof payload.model === "string" ? payload.model : ctx.model?.id,
-          user_text: "",
-        },
-        ctx.signal,
-      );
+      const prepared = await kvRequest<PrepareResp>("POST", "/v1/kvdeck/prepare_turn", {
+        messages: Array.isArray(payload.messages) ? payload.messages : [],
+        system_prompt: "",
+        model: typeof payload.model === "string" ? payload.model : ctx.model?.id,
+        user_text: "",
+      }, ctx.signal);
       if (prepared?.ok && prepared.flare_extra_body) {
         lastFlareExtra = prepared.flare_extra_body;
         setBadge(ctx, prepared.status);
@@ -185,15 +223,11 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     }
 
     const reqMax = Number(payload.max_tokens ?? payload.max_completion_tokens ?? 0);
-    if (!Number.isFinite(reqMax) || reqMax < MIN_THINKING_MAX_TOKENS) {
-      payload.max_tokens = DEFAULT_MAX_TOKENS;
-    }
+    if (!Number.isFinite(reqMax) || reqMax < MIN_THINKING_MAX_TOKENS) payload.max_tokens = DEFAULT_MAX_TOKENS;
     if (lastFlareExtra) {
       if (lastFlareExtra.kvlink_view_id && !payload.kvlink_view_id) payload.kvlink_view_id = lastFlareExtra.kvlink_view_id;
       if (lastFlareExtra.compose_mode && !payload.compose_mode) payload.compose_mode = lastFlareExtra.compose_mode;
-      if (Array.isArray(lastFlareExtra.brick_ids) && lastFlareExtra.brick_ids.length > 0 && !payload.brick_ids) {
-        payload.brick_ids = lastFlareExtra.brick_ids;
-      }
+      if (Array.isArray(lastFlareExtra.brick_ids) && lastFlareExtra.brick_ids.length > 0 && !payload.brick_ids) payload.brick_ids = lastFlareExtra.brick_ids;
     }
     return payload;
   });
@@ -201,12 +235,9 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
   // Intercept memoizable pytest bash calls & track KV read mounts
   pi.on("tool_call", async (event, ctx) => {
     if (!isToolCallEventType("bash", event) && !isToolCallEventType("read", event)) return;
-    const resp = await kvRequest<ToolBeforeResp>(
-      "POST",
-      "/v1/kvdeck/tool_before",
-      { tool_name: event.toolName, tool_call_id: event.toolCallId, input: event.input, cwd: ctx.cwd },
-      ctx.signal,
-    );
+    const resp = await kvRequest<ToolBeforeResp>("POST", "/v1/kvdeck/tool_before", {
+      tool_name: event.toolName, tool_call_id: event.toolCallId, input: event.input, cwd: ctx.cwd,
+    }, ctx.signal);
     if (!resp || !resp.ok) return;
     setBadge(ctx, resp.status);
     if (isToolCallEventType("bash", event) && resp.handled && resp.result) {
@@ -228,62 +259,39 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
       };
     }
     if (event.toolName !== "write" && event.toolName !== "edit" && event.toolName !== "bash") return;
-    const resp = await kvRequest<ToolAfterResp>(
-      "POST",
-      "/v1/kvdeck/tool_after",
-      { tool_name: event.toolName, tool_call_id: event.toolCallId, input: event.input, is_error: event.isError, cwd: ctx.cwd },
-      ctx.signal,
-    );
+    const resp = await kvRequest<ToolAfterResp>("POST", "/v1/kvdeck/tool_after", {
+      tool_name: event.toolName, tool_call_id: event.toolCallId, input: event.input, is_error: event.isError, cwd: ctx.cwd,
+    }, ctx.signal);
     if (!resp || !resp.ok) return;
     setBadge(ctx, resp.status);
-    if (resp.declarative_notice) {
-      return { content: [...event.content, { type: "text", text: `\n\n${resp.declarative_notice}` }] };
-    }
+    if (resp.declarative_notice) return { content: [...event.content, { type: "text", text: `\n\n${resp.declarative_notice}` }] };
   });
 
   // Replace passive compaction with KVDeck's 75% Δ_goodies wrap + .kvcore/ SHA-256 checkpoint
   pi.on("session_before_compact", async (event, ctx) => {
-    const resp = await kvRequest<CompactResp>(
-      "POST",
-      "/v1/kvdeck/compact",
-      { reason: event.reason, custom_instructions: event.customInstructions, current_tokens: event.preparation.tokensBefore },
-      event.signal,
-      15_000,
-    );
+    const resp = await kvRequest<CompactResp>("POST", "/v1/kvdeck/compact", {
+      reason: event.reason, custom_instructions: event.customInstructions, current_tokens: event.preparation.tokensBefore,
+    }, event.signal, 15_000);
     if (!resp || !resp.ok || !resp.summary) return;
     setBadge(ctx, resp.status);
-    return {
-      compaction: {
-        summary: resp.summary,
-        firstKeptEntryId: event.preparation.firstKeptEntryId,
-        tokensBefore: event.preparation.tokensBefore,
-      },
-    };
+    return { compaction: { summary: resp.summary, firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } };
   });
 
   // Synchronize /tree, /switch, and /fork with KVOSRuntime SessionTree & .kvcore/
   pi.on("session_tree", async (event, ctx) => {
-    const r = await kvRequest<{ status?: KVDeckStatus }>("POST", "/v1/kvdeck/tree_sync", {
-      event: "session_tree", leaf_id: event.newLeafId, old_leaf_id: event.oldLeafId,
-    });
+    const r = await kvRequest<{ status?: KVDeckStatus }>("POST", "/v1/kvdeck/tree_sync", { event: "session_tree", leaf_id: event.newLeafId, old_leaf_id: event.oldLeafId });
     if (r?.status) setBadge(ctx, r.status);
   });
-
   pi.on("session_before_switch", async (event, ctx) => {
-    const r = await kvRequest<{ status?: KVDeckStatus }>("POST", "/v1/kvdeck/tree_sync", {
-      event: "session_before_switch", reason: event.reason, target_session_file: event.targetSessionFile,
-    });
+    const r = await kvRequest<{ status?: KVDeckStatus }>("POST", "/v1/kvdeck/tree_sync", { event: "session_before_switch", reason: event.reason, target_session_file: event.targetSessionFile });
     if (r?.status) setBadge(ctx, r.status);
   });
-
   pi.on("session_before_fork", async (event, ctx) => {
-    const r = await kvRequest<{ status?: KVDeckStatus }>("POST", "/v1/kvdeck/tree_sync", {
-      event: "session_before_fork", entry_id: event.entryId, position: event.position,
-    });
+    const r = await kvRequest<{ status?: KVDeckStatus }>("POST", "/v1/kvdeck/tree_sync", { event: "session_before_fork", entry_id: event.entryId, position: event.position });
     if (r?.status) setBadge(ctx, r.status);
   });
 
-  // Slash commands: /soul, /core, /wrap, /ask
+  // Slash commands: /soul, /core, /wrap, /ask, /beam-save, /beam-back, /bridge, /handoff
   pi.registerCommand("soul", {
     description: "Hot-swap KVDeck .kvcore 01_soul/ preset while preserving 02_episodic/",
     handler: async (args, ctx) => {
@@ -294,19 +302,17 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
         setBadge(ctx, null);
         return;
       }
-      setBadge(ctx, resp.status);
+      if (resp.status) setBadge(ctx, resp.status);
+      const avail = resp.available || resp.available_souls || [];
       if (!resp.ok) {
-        ctx.ui.notify(resp.error || "Soul swap failed", "error");
+        ctx.ui.notify(`${resp.error || "Soul swap failed"}${avail.length ? ` | Available: ${avail.join(", ")}` : ""}`, "error");
         return;
       }
       if (!target || target === "list") {
-        ctx.ui.notify(`Active soul: ${resp.soul} | Available: ${(resp.available_souls || []).join(", ")}`, "info");
+        ctx.ui.notify(`Active soul: ${resp.soul} | Available: ${avail.join(", ")}`, "info");
         return;
       }
-      ctx.ui.notify(
-        `Soul swapped: ${resp.old_soul_id} -> ${resp.new_soul_id} (SHA ${(resp.core_sha256 || "").slice(0, 12)}, episodic=${resp.history_preserved})`,
-        "info",
-      );
+      ctx.ui.notify(`Soul swapped: ${resp.old_soul_id} -> ${resp.new_soul_id} (SHA ${(resp.core_sha256 || "").slice(0, 12)}, episodic=${resp.history_preserved})`, "info");
     },
   });
 
@@ -315,33 +321,66 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     handler: async (_args, ctx) => {
       const status = await kvRequest<KVDeckStatus>("GET", "/v1/kvdeck/status");
       setBadge(ctx, status);
-      if (!status || !status.ok) {
-        ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
-        return;
-      }
-      ctx.ui.notify(
-        `${status.status_line} | bricks=${status.mounted_bricks.length} skips=${status.ast_skips} refreshes=${status.ast_refreshes}`,
-        "info",
-      );
+      if (!status || !status.ok) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      ctx.ui.notify(`${status.status_line} | alert=${status.alert_level || "GREEN"} bricks=${status.mounted_bricks.length} skips=${status.ast_skips} refreshes=${status.ast_refreshes}`, "info");
     },
   });
 
   pi.registerCommand("wrap", {
     description: "Execute KVDeck deliberate 75% Δ_goodies wrap + .kvcore/ SHA-256 checkpoint",
     handler: async (args, ctx) => {
-      const resp = await kvRequest<CompactResp>(
-        "POST",
-        "/v1/kvdeck/compact",
-        { reason: "manual_wrap", delta_goodies: args.trim() || undefined },
-        undefined,
-        15_000,
-      );
-      if (!resp || !resp.ok) {
-        ctx.ui.notify(`KVDeck wrap failed (daemon offline at ${KVDECKD_URL}?)`, "warning");
-        return;
-      }
-      setBadge(ctx, resp.status);
+      const resp = await kvRequest<CompactResp>("POST", "/v1/kvdeck/compact", { reason: "manual_wrap", delta_goodies: args.trim() || undefined }, undefined, 15_000);
+      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (resp.status) setBadge(ctx, resp.status);
+      if (!resp.ok) return ctx.ui.notify(resp.error || "KVDeck wrap failed", "error");
       ctx.ui.notify(`KVDeck wrapped & checkpointed .kvcore @ ${resp.core_sha256.slice(0, 12)}`, "info");
+    },
+  });
+
+  pi.registerCommand("beam-save", {
+    description: "Save an atomic Transporter Pattern Buffer snapshot (files + mounted bricks + .kvcore SHA)",
+    handler: async (args, ctx) => {
+      const resp = await kvRequest<BeamSaveResp>("POST", "/v1/kvdeck/beam_save", { label: args.trim() || undefined });
+      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (resp.status) setBadge(ctx, resp.status);
+      if (!resp.ok || !resp.pattern) return ctx.ui.notify(resp.error || "Pattern save failed", "error");
+      ctx.ui.notify(`Pattern saved: ${resp.pattern.pattern_id} (${resp.pattern.label}, ${resp.pattern.file_count} files, ${resp.pattern.elapsed_ms}ms)`, "info");
+    },
+  });
+
+  pi.registerCommand("beam-back", {
+    description: "Restore workspace + .kvcore from Pattern Buffer while preserving an Obstruction->Pivot scar",
+    handler: async (args, ctx) => {
+      const reason = args.trim();
+      const resp = await kvRequest<BeamRestoreResp>("POST", "/v1/kvdeck/beam_restore", { pattern_id: "latest", reason: reason || undefined });
+      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (resp.status) setBadge(ctx, resp.status);
+      if (!resp.ok) return ctx.ui.notify(resp.error || "Pattern restore failed", "error");
+      ctx.ui.notify(`Beamed back to ${resp.pattern_id} (${resp.label}): restored=${resp.restored_files?.length ?? 0}, removed=${resp.removed_files?.length ?? 0}, scar=${resp.scar_recorded}`, "info");
+    },
+  });
+
+  pi.registerCommand("bridge", {
+    description: "Display the LCARS Tactical Bridge HUD strip and Defcon alert status",
+    handler: async (_args, ctx) => {
+      const resp = await kvRequest<BridgeResp>("GET", "/v1/kvdeck/bridge");
+      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (resp.status) setBadge(ctx, resp.status);
+      ctx.ui.notify(resp.hud_line || `Alert=${resp.alert_level || "GREEN"}`, resp.alert_level === "RED" ? "error" : resp.alert_level === "YELLOW" ? "warning" : "info");
+    },
+  });
+
+  pi.registerCommand("handoff", {
+    description: "Generate Captain's Log Stardate Shift Handoff markdown report",
+    handler: async (args, ctx) => {
+      const note = args.trim();
+      const resp = note
+        ? await kvRequest<HandoffResp>("POST", "/v1/kvdeck/handoff", { note })
+        : await kvRequest<HandoffResp>("GET", "/v1/kvdeck/handoff");
+      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (resp.status) setBadge(ctx, resp.status);
+      if (!resp.ok) return ctx.ui.notify(resp.error || "Shift handoff failed", "error");
+      ctx.ui.notify(resp.markdown || `Stardate ${resp.stardate} handoff ready`, "info");
     },
   });
 
@@ -349,10 +388,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     description: "Escalate a surgical ~10k-tok dossier to KVDeck consult_oracle (/ask [template:] <question>)",
     handler: async (args, ctx) => {
       const raw = args.trim();
-      if (!raw) {
-        ctx.ui.notify(`Usage: /ask [${ORACLE_TEMPLATES.join("|")}:] <question>`, "info");
-        return;
-      }
+      if (!raw) return ctx.ui.notify(`Usage: /ask [${ORACLE_TEMPLATES.join("|")}:] <question>`, "info");
       let template: string | undefined;
       let question = raw;
       for (const tpl of ORACLE_TEMPLATES) {
@@ -363,15 +399,9 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
         }
       }
       const resp = await kvRequest<OracleResp>("POST", "/v1/kvdeck/oracle", { question, template }, undefined, 60_000);
-      if (!resp) {
-        ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
-        return;
-      }
-      setBadge(ctx, resp.status);
-      if (!resp.ok) {
-        ctx.ui.notify(resp.error || "Oracle escalation unavailable", "warning");
-        return;
-      }
+      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (resp.status) setBadge(ctx, resp.status);
+      if (!resp.ok) return ctx.ui.notify(resp.error || "Oracle escalation unavailable", "warning");
       ctx.ui.notify(`Oracle (${resp.dossier?.est_tokens ?? "?"} tok): ${resp.answer || "(empty)"}`, "info");
     },
   });
@@ -382,9 +412,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     label: "Consult KVDeck Oracle",
     description: "Escalate a hard engineering question with a ~10k-token KVDeck L3 dossier to the configured cloud oracle.",
     promptSnippet: "Escalate a hard debugging or design question via KVDeck's compressed L3 dossier",
-    promptGuidelines: [
-      "Use consult_oracle when stuck on a subtle invariant or architecture question that benefits from a compressed L3 dossier review.",
-    ],
+    promptGuidelines: ["Use consult_oracle when stuck on a subtle invariant or architecture question that benefits from a compressed L3 dossier review."],
     parameters: Type.Object({
       question: Type.String({ description: "Specific engineering question for the oracle" }),
       template: Type.Optional(StringEnum(ORACLE_TEMPLATES)),
@@ -392,25 +420,12 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
       budget_tokens: Type.Optional(Type.Integer({ minimum: 512, maximum: 32_768 })),
     }),
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      const resp = await kvRequest<OracleResp>(
-        "POST",
-        "/v1/kvdeck/oracle",
-        {
-          question: params.question,
-          template: params.template,
-          failing_traceback: params.failing_traceback,
-          budget_tokens: params.budget_tokens,
-        },
-        signal,
-        60_000,
-      );
-      if (!resp) {
-        return { content: [{ type: "text", text: `KVDeck daemon offline at ${KVDECKD_URL}` }], details: { offline: true }, isError: true };
-      }
-      setBadge(ctx, resp.status);
-      if (!resp.ok) {
-        return { content: [{ type: "text", text: resp.error || "Oracle escalation failed" }], details: { dossier: resp.dossier }, isError: true };
-      }
+      const resp = await kvRequest<OracleResp>("POST", "/v1/kvdeck/oracle", {
+        question: params.question, template: params.template, failing_traceback: params.failing_traceback, budget_tokens: params.budget_tokens,
+      }, signal, 60_000);
+      if (!resp) return { content: [{ type: "text", text: `KVDeck daemon offline at ${KVDECKD_URL}` }], details: { offline: true }, isError: true };
+      if (resp.status) setBadge(ctx, resp.status);
+      if (!resp.ok) return { content: [{ type: "text", text: resp.error || "Oracle escalation failed" }], details: { dossier: resp.dossier }, isError: true };
       return { content: [{ type: "text", text: resp.answer || "" }], details: { max_tokens: resp.max_tokens ?? DEFAULT_MAX_TOKENS, dossier: resp.dossier } };
     },
   });

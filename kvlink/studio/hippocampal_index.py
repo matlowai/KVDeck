@@ -56,6 +56,8 @@ DEFAULT_SIGREG_MARGIN_THRESHOLD: float = 0.047
 DEFAULT_SIGREG_CHUNK_AGG: str = "top2"
 DEFAULT_DUAL_IDF_MARGIN_THRESHOLD: float = 1.25
 DEFAULT_DUAL_IDF_MIN_RARE_HITS: int = 2
+DEFAULT_DPP_GATED_LAM_MIN_THRESHOLD: float = 0.12
+DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD: float = 0.22
 
 VALID_SIGREG_CHUNK_AGGS: tuple[str, ...] = ("top2", "max", "mean")
 VALID_ROUTE_CHANNELS: tuple[str, ...] = ("idf", "sigreg", "abstain")
@@ -462,6 +464,339 @@ def select_bricks_dpp(
             di2[i] = -1.0 if i in picked_py else max(0.0, di2[i] - ci * ci)
         cis.append(c_row)
     return selected_py
+
+
+def _min_eigval_symmetric_py(mat: list[list[float]], max_sweeps: int = 30) -> float:
+    """Pure-stdlib cyclic Jacobi eigensolver returning minimum eigenvalue of small symmetric matrix."""
+    m = len(mat)
+    if m == 0:
+        return 1.0
+    if m == 1:
+        return max(0.0, float(mat[0][0]))
+    a = [[0.5 * (float(mat[i][j]) + float(mat[j][i])) for j in range(m)] for i in range(m)]
+    for _ in range(max_sweeps):
+        max_off = 0.0
+        for p in range(m):
+            for q in range(p + 1, m):
+                apq = a[p][q]
+                if abs(apq) > max_off:
+                    max_off = abs(apq)
+                if abs(apq) <= 1e-13:
+                    continue
+                app = a[p][p]
+                aqq = a[q][q]
+                tau = (aqq - app) / (2.0 * apq)
+                t = (1.0 / (tau + math.sqrt(1.0 + tau * tau))) if tau >= 0.0 else (-1.0 / (-tau + math.sqrt(1.0 + tau * tau)))
+                c = 1.0 / math.sqrt(1.0 + t * t)
+                s = t * c
+                a[p][p] = app - t * apq
+                a[q][q] = aqq + t * apq
+                a[p][q] = 0.0
+                a[q][p] = 0.0
+                for r in range(m):
+                    if r != p and r != q:
+                        arp = a[r][p]
+                        arq = a[r][q]
+                        a[r][p] = a[p][r] = c * arp - s * arq
+                        a[r][q] = a[q][r] = s * arp + c * arq
+        if max_off <= 1e-12:
+            break
+    return max(0.0, min(a[i][i] for i in range(m)))
+
+
+def _gram_min_eigenvalue(unit_rows: Any, idxs: Sequence[int], np_mod: Any) -> float:
+    """Compute minimum eigenvalue λ_min of the unit-cosine Gram matrix G_Y = U_Y @ U_Y.T."""
+    k_sel = len(idxs)
+    if k_sel <= 1:
+        return 1.0
+    if np_mod is not None:
+        sub = unit_rows[list(idxs)]
+        gram = sub @ sub.T
+        gram = 0.5 * (gram + gram.T)
+        ev = np_mod.linalg.eigvalsh(gram)
+        return float(max(0.0, float(ev[0])))
+    sub_py = [unit_rows[i] for i in idxs]
+    gram_py = [
+        [_py_dot(sub_py[r], sub_py[c]) for c in range(k_sel)]
+        for r in range(k_sel)
+    ]
+    return _min_eigval_symmetric_py(gram_py)
+
+
+def select_bricks_dpp_gated(
+    sigreg_vecs: Sequence[Sequence[float]] | Any,
+    query_vec: Sequence[float] | Any,
+    K: int,
+    *,
+    lam_min_threshold: float = DEFAULT_DPP_GATED_LAM_MIN_THRESHOLD,
+    beta: float = 1.0,
+    eps: float = 1e-10,
+) -> tuple[list[int], bool, float, float]:
+    """Phase 5.5b-v2: Collinearity-gated Cholesky-DPP selection in 128-d SIGReg space.
+
+    Empirical ruling (`RESULTS_PHASE55_V2.md`):
+      - Ungated softer `beta in {0.3, 0.5}` KILLED at `-12.5pp` accuracy (`19/32` vs `23/32`).
+      - Collinearity-gated `lam_min < 0.12` with `beta = 1.0` preserves `12/12` Easy & `22/32`
+        overall while cutting thinking tokens `-57.2%` across `15/16` docs (`-19.0%` overall).
+
+    Fires Cholesky-DPP (`q_i = exp(cos_i / beta)`) STRICTLY when greedy top-K Gram
+    `greedy_lam_min < lam_min_threshold`; keeps exact greedy top-K untouched on
+    well-conditioned documents (`triggered_dpp=False`).
+
+    Returns `(selected_indices, triggered_dpp, greedy_lam_min, final_lam_min)`.
+    """
+    eff_k = max(0, int(K))
+    eff_beta = float(beta)
+    if not math.isfinite(eff_beta) or eff_beta <= 0.0:
+        raise ValueError(f"beta must be finite and positive (got {beta!r})")
+    eff_thresh = float(lam_min_threshold)
+
+    if eff_k == 0:
+        return [], False, 1.0, 1.0
+
+    np_mod = _get_numpy()
+    if np_mod is not None:
+        raw = np_mod.asarray(sigreg_vecs, dtype=np_mod.float64)
+        if raw.ndim == 3:
+            raw = raw.mean(axis=1)
+        if raw.ndim != 2 or raw.shape[0] == 0 or raw.shape[1] == 0:
+            return [], False, 1.0, 1.0
+        q_raw = np_mod.asarray(query_vec, dtype=np_mod.float64).reshape(-1)
+        if q_raw.shape[0] != raw.shape[1]:
+            raise ValueError(
+                f"query_vec dim {q_raw.shape[0]} does not match sigreg_vecs dim {raw.shape[1]}"
+            )
+        n = int(raw.shape[0])
+        eff_k = min(eff_k, n)
+        norms = np_mod.maximum(np_mod.linalg.norm(raw, axis=1, keepdims=True), 1e-12)
+        k_hat = raw / norms
+        q_norm = max(float(np_mod.linalg.norm(q_raw)), 1e-12)
+        q_hat = q_raw / q_norm
+        cos_scores = k_hat @ q_hat
+
+        greedy_order = sorted(range(n), key=lambda i: (-float(cos_scores[i]), i))
+        greedy_idxs = greedy_order[:eff_k]
+        greedy_lam_min = _gram_min_eigenvalue(k_hat, greedy_idxs, np_mod)
+
+        if eff_k <= 1 or greedy_lam_min >= eff_thresh:
+            return greedy_idxs, False, round(greedy_lam_min, 8), round(greedy_lam_min, 8)
+
+        max_cos = float(np_mod.max(cos_scores))
+        q_weights = np_mod.exp((cos_scores - max_cos) / eff_beta)
+        dpp_idxs = select_bricks_dpp(q_weights, k_hat, eff_k, eps=eps)
+        if len(dpp_idxs) < eff_k:
+            seen = set(dpp_idxs)
+            for idx in greedy_order:
+                if idx not in seen:
+                    dpp_idxs.append(idx)
+                    seen.add(idx)
+                    if len(dpp_idxs) >= eff_k:
+                        break
+        final_lam_min = _gram_min_eigenvalue(k_hat, dpp_idxs, np_mod)
+        return dpp_idxs, True, round(greedy_lam_min, 8), round(final_lam_min, 8)
+
+    # Pure-stdlib fallback when NumPy is absent
+    chunks_3d = _to_3d_chunks(sigreg_vecs, None)
+    n = len(chunks_3d)
+    if n == 0 or not chunks_3d[0] or not chunks_3d[0][0]:
+        return [], False, 1.0, 1.0
+    d_dim = len(chunks_3d[0][0])
+    q_list = [float(v) for v in query_vec]
+    if len(q_list) != d_dim:
+        raise ValueError(f"query_vec dim {len(q_list)} does not match sigreg_vecs dim {d_dim}")
+    eff_k = min(eff_k, n)
+    q_norm = max(math.sqrt(sum(v * v for v in q_list)), 1e-12)
+    q_hat_py = [v / q_norm for v in q_list]
+
+    k_hat_py: list[list[float]] = []
+    for br in chunks_3d:
+        c_n = len(br)
+        mean_v = [sum(br[c][d] for c in range(c_n)) / float(c_n) for d in range(d_dim)]
+        nr = max(math.sqrt(sum(v * v for v in mean_v)), 1e-12)
+        k_hat_py.append([v / nr for v in mean_v])
+
+    cos_py = [_py_dot(row, q_hat_py) for row in k_hat_py]
+    greedy_order = sorted(range(n), key=lambda i: (-cos_py[i], i))
+    greedy_idxs = greedy_order[:eff_k]
+    greedy_lam_min = _gram_min_eigenvalue(k_hat_py, greedy_idxs, None)
+
+    if eff_k <= 1 or greedy_lam_min >= eff_thresh:
+        return greedy_idxs, False, round(greedy_lam_min, 8), round(greedy_lam_min, 8)
+
+    max_cos = max(cos_py)
+    q_weights_py = [math.exp((c - max_cos) / eff_beta) for c in cos_py]
+    dpp_idxs = select_bricks_dpp(q_weights_py, k_hat_py, eff_k, eps=eps)
+    if len(dpp_idxs) < eff_k:
+        seen = set(dpp_idxs)
+        for idx in greedy_order:
+            if idx not in seen:
+                dpp_idxs.append(idx)
+                seen.add(idx)
+                if len(dpp_idxs) >= eff_k:
+                    break
+    final_lam_min = _gram_min_eigenvalue(k_hat_py, dpp_idxs, None)
+    return dpp_idxs, True, round(greedy_lam_min, 8), round(final_lam_min, 8)
+
+
+@dataclass(frozen=True)
+class HiveScoutWidthRecommendation:
+    """Adaptive-K Cross-Document GDN Entanglement Guard recommendation."""
+
+    recommended_k: int
+    compose_mode: str
+    mean_coherence: float
+    min_coherence: float
+    max_coherence: float
+    low_coherence_threshold: float
+    stepped_down: bool
+    doc_aligned: bool
+    n_bricks: int
+    dim: int
+    regime: str
+    reason: str
+
+    @property
+    def k(self) -> int:
+        return self.recommended_k
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "recommended_k": self.recommended_k,
+            "k": self.recommended_k,
+            "compose_mode": self.compose_mode,
+            "mean_coherence": round(self.mean_coherence, 6),
+            "min_coherence": round(self.min_coherence, 6),
+            "max_coherence": round(self.max_coherence, 6),
+            "low_coherence_threshold": round(self.low_coherence_threshold, 6),
+            "stepped_down": self.stepped_down,
+            "doc_aligned": self.doc_aligned,
+            "n_bricks": self.n_bricks,
+            "dim": self.dim,
+            "regime": self.regime,
+            "reason": self.reason,
+        }
+
+
+def recommend_hive_scout_width(
+    brick_embeddings: Any,
+    *,
+    default_k: int = 8,
+    low_coherence_threshold: float = DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD,
+    fallback_k: int = 4,
+) -> HiveScoutWidthRecommendation:
+    """Adaptive-K Cross-Document GDN Entanglement Guard in 128-d SIGReg / IDX_K space.
+
+    Measures mean pairwise inter-brick cosine coherence across candidate bricks:
+      - High coherence (`>= low_coherence_threshold`, e.g. coherent codebase / table / LICL):
+        recommends `K=default_k` (`8`) with `jepa_gdn_ortho_sym_norm`
+        (40/40 x 2 = 80-trial Census: `75.00% +/- 3.54%`, `-48.2%` scouts).
+      - Low coherence (`< low_coherence_threshold`, disjoint Multi-Doc QA, fixing the
+        `nchive_15_mdqa` `2/2 -> 0/2` entanglement outlier):
+        steps down to `K=4` with `decay_blend` (`doc_aligned=True`).
+    """
+    eff_default_k = max(1, int(default_k))
+    eff_fallback_k = max(1, min(int(fallback_k), eff_default_k))
+    eff_thresh = float(low_coherence_threshold)
+    default_compose = (
+        "jepa_gdn_ortho_sym_norm"
+        if eff_default_k >= 8
+        else ("decay_blend" if eff_default_k >= 3 else "naive_last")
+    )
+
+    np_mod = _get_numpy()
+    if np_mod is not None:
+        arr = np_mod.asarray(brick_embeddings, dtype=np_mod.float64)
+        if arr.ndim == 3:
+            arr = arr.mean(axis=1)
+        if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] == 0:
+            n_b = int(arr.shape[0]) if arr.ndim >= 1 else 0
+            d_b = int(arr.shape[-1]) if arr.ndim >= 2 else 0
+            return HiveScoutWidthRecommendation(
+                recommended_k=eff_default_k,
+                compose_mode=default_compose,
+                mean_coherence=1.0 if n_b == 1 else 0.0,
+                min_coherence=1.0 if n_b == 1 else 0.0,
+                max_coherence=1.0 if n_b == 1 else 0.0,
+                low_coherence_threshold=eff_thresh,
+                stepped_down=False,
+                doc_aligned=False,
+                n_bricks=n_b,
+                dim=d_b,
+                regime="default_insufficient_bricks",
+                reason="insufficient_bricks_default",
+            )
+        n_b, d_b = int(arr.shape[0]), int(arr.shape[1])
+        norms = np_mod.maximum(np_mod.linalg.norm(arr, axis=1, keepdims=True), 1e-12)
+        unit = arr / norms
+        gram = unit @ unit.T
+        off = gram[~np_mod.eye(n_b, dtype=bool)]
+        mean_coh = float(off.mean())
+        min_coh = float(off.min())
+        max_coh = float(off.max())
+    else:
+        chunks_3d = _to_3d_chunks(brick_embeddings, None)
+        n_b = len(chunks_3d)
+        d_b = len(chunks_3d[0][0]) if (n_b and chunks_3d[0] and chunks_3d[0][0]) else 0
+        if n_b < 2 or d_b == 0:
+            return HiveScoutWidthRecommendation(
+                recommended_k=eff_default_k,
+                compose_mode=default_compose,
+                mean_coherence=1.0 if n_b == 1 else 0.0,
+                min_coherence=1.0 if n_b == 1 else 0.0,
+                max_coherence=1.0 if n_b == 1 else 0.0,
+                low_coherence_threshold=eff_thresh,
+                stepped_down=False,
+                doc_aligned=False,
+                n_bricks=n_b,
+                dim=d_b,
+                regime="default_insufficient_bricks",
+                reason="insufficient_bricks_default",
+            )
+        units: list[list[float]] = []
+        for br in chunks_3d:
+            c_n = len(br)
+            mv = [sum(br[c][d] for c in range(c_n)) / float(c_n) for d in range(d_b)]
+            nr = max(math.sqrt(sum(v * v for v in mv)), 1e-12)
+            units.append([v / nr for v in mv])
+        off_vals: list[float] = []
+        for i in range(n_b):
+            for j in range(i + 1, n_b):
+                off_vals.append(_py_dot(units[i], units[j]))
+        mean_coh = sum(off_vals) / float(len(off_vals))
+        min_coh = min(off_vals)
+        max_coh = max(off_vals)
+
+    if mean_coh < eff_thresh:
+        fallback_compose = "decay_blend" if eff_fallback_k >= 3 else "naive_last"
+        return HiveScoutWidthRecommendation(
+            recommended_k=eff_fallback_k,
+            compose_mode=fallback_compose,
+            mean_coherence=round(mean_coh, 6),
+            min_coherence=round(min_coh, 6),
+            max_coherence=round(max_coh, 6),
+            low_coherence_threshold=eff_thresh,
+            stepped_down=True,
+            doc_aligned=True,
+            n_bricks=n_b,
+            dim=d_b,
+            regime="low_coherence_disjoint_mdqa",
+            reason="cross_document_gdn_entanglement_guard",
+        )
+
+    return HiveScoutWidthRecommendation(
+        recommended_k=eff_default_k,
+        compose_mode=default_compose,
+        mean_coherence=round(mean_coh, 6),
+        min_coherence=round(min_coh, 6),
+        max_coherence=round(max_coh, 6),
+        low_coherence_threshold=eff_thresh,
+        stepped_down=False,
+        doc_aligned=False,
+        n_bricks=n_b,
+        dim=d_b,
+        regime="high_coherence_superscout",
+        reason="coherent_superscout_k8",
+    )
 
 
 def _sv_metrics_fast(mat: Any, np_mod: Any, eps: float = 1e-12) -> dict[str, float]:
@@ -3321,7 +3656,8 @@ class HippocampalIndex:
                             )
                             chosen_ids = [sr_top1_id]
                             chosen_action = "mount_k1"
-                            if str(selection_mode or "greedy").strip().lower() == "dpp" and eff_max_k > 1 and len(sr_scored) > 1:
+                            sel_mode = str(selection_mode or "greedy").strip().lower()
+                            if sel_mode in ("dpp", "dpp_gated") and eff_max_k > 1 and len(sr_scored) > 1:
                                 dpp_bids: list[str] = []
                                 dpp_scores: list[float] = []
                                 dpp_vecs: list[Any] = []
@@ -3344,7 +3680,14 @@ class HippocampalIndex:
                                             dpp_scores.append(max(0.0, float(sc)))
                                             dpp_vecs.append(vec1d)
                                 if len(dpp_bids) >= 2:
-                                    dpp_idxs = select_bricks_dpp(dpp_scores, dpp_vecs, eff_max_k)
+                                    if sel_mode == "dpp_gated":
+                                        dpp_idxs, _trig, _g_lam, _f_lam = select_bricks_dpp_gated(
+                                            dpp_vecs,
+                                            q_vec,
+                                            eff_max_k,
+                                        )
+                                    else:
+                                        dpp_idxs = select_bricks_dpp(dpp_scores, dpp_vecs, eff_max_k)
                                     if dpp_idxs:
                                         chosen_ids = [dpp_bids[i] for i in dpp_idxs]
                                         chosen_action = "mount_cluster" if len(chosen_ids) > 1 else "mount_k1"
@@ -3509,8 +3852,10 @@ __all__ = [
     "DEFAULT_BLOOM_HASHES",
     "DEFAULT_CLUSTER_SCORE_RATIO",
     "DEFAULT_CONFIDENCE_EPS",
+    "DEFAULT_DPP_GATED_LAM_MIN_THRESHOLD",
     "DEFAULT_DUAL_IDF_MARGIN_THRESHOLD",
     "DEFAULT_DUAL_IDF_MIN_RARE_HITS",
+    "DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD",
     "DEFAULT_MAX_CLUSTER_K",
     "DEFAULT_MIN_CLUSTER_EDGE_WEIGHT",
     "DEFAULT_MIN_MARGIN_RATIO",
@@ -3527,6 +3872,7 @@ __all__ = [
     "DualChannelRouteDecision",
     "EvidenceClaimRecord",
     "HippocampalIndex",
+    "HiveScoutWidthRecommendation",
     "RankedBrick",
     "RouteDecision",
     "RouterConfidenceConfig",
@@ -3542,7 +3888,9 @@ __all__ = [
     "is_cosmetic_edit",
     "normalize_rel_path",
     "pack_sigreg_embedding",
+    "recommend_hive_scout_width",
     "select_bricks_dpp",
+    "select_bricks_dpp_gated",
     "tokenize_identifiers",
     "unpack_sigreg_embedding",
 ]

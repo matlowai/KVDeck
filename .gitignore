@@ -24,8 +24,11 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# KVLink Studio local workspace state
+# KVLink Studio & KVDeck OS local workspace state
 .kvstudio/
+.kv_os/
+.kvcore/
+.kvdeck/
 
 # Temp / OS
 .DS_Store

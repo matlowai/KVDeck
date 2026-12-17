@@ -3,7 +3,7 @@
 > **Prerequisites:** `M02` (GDN Composition & Löwdin Geometry), `M05` (`SIGReg` Isotropy & `AST-CoW`), `M06` (`CacheBridge X1–X5`), `M07` (Long-Horizon Agents & `.kvcore`).  
 > **Primary Laws:** **L1** (Honest Measurement), **L2** (Curved Geometry > Flat Euclidean), **L3** (Boundaries & Local-to-Global Gluing), **L5** (Behavioral Target > Surface Norm).  
 > **Interactive Lab:** [M08_frontier_math_capstones.ipynb](../notebooks/M08_frontier_math_capstones.ipynb) (`<5s` CPU default `SCALE="cpu_fast"`, plus `"cpu_deep"` and `"cuda_chonk"` toggles).  
-> **Code Anchors:** `kvlink/arch/base.py`, `kvlink/studio/hippocampal_index.py`, `kvlink/studio/memory_core.py`, `helios/src/kvlink/kvb2_fp8_mrope_shift.cu`.  
+> **Code Anchors:** `kvlink/arch/base.py`, `kvlink/studio/hippocampal_index.py`, `kvlink/studio/auto_router.py`, `kvlink/studio/agent_gateway.py`, `kvlink/studio/memory_core.py`, `helios/src/kvlink/kvb2_fp8_mrope_shift.cu`.  
 > **Continue Onward (Systems Deep-Dive Track):** [M09: BPE Seams, KVB3, FP8 MRoPE & Cross-Arch →](M09_lowlevel_kernels_and_arch.md) · [M10: KV-OS v3 Coherency & Time-Machine](M10_kvos_coherency_and_timemachine.md) · [M11: Execution Loops & Harnesses](M11_execution_loops_and_harnesses.md).
 
 ---
@@ -138,6 +138,13 @@ def gavish_donoho_shrink_square(S: np.ndarray) -> np.ndarray:
 - **PASS Gate:** `K=16` multi-brick QA accuracy beats raw `sym_norm` by $\ge +5\text{pp}$ (or preserves `K=8` parity at `2×` wider scout context, halving `40/40` Hive scout calls again!) with `< 3 ms` added offline/brick-compile SVD cost (note: per-brick shrinkage can run **once at brick compile time**, adding **`0.00 ms`** to live mount latency!).
 - **KILL Gate:** If real Qwen4 GDN singular spectra are smooth power-laws with no MP bulk edge (so stripping small singular values drops recall $\ge 2\text{pp}$ even at `K=8`), **KILL** spectral truncation and stick with `K=8` Super-Scouts + hierarchical Hive waves.
 
+#### Live Verified Verdict — Phase `5.5c` Honest `KILL` + `K=16` Raw Löwdin Bonus & Wave 8 `40/40 × 2` Census
+We ran the pre-registered micro-probe directly on real hybrid GDN weights across **two independent architectures** (`Olmicro-2.7B`, `24` GDN layers `128×256` $\beta = 0.5$; `Qwen3.5-2B-Base`, `18` GDN layers `128×128` $\beta = 1.0$; `144` paired runs across `K ∈ {4, 8, 16}`):
+- **Gavish-Donoho Verdict — HONEST `KILL`:** Every GD shrinkage variant (`gd_hard`, `gd_opt`, `gd_opt_post`) significantly **degraded** next-token KL relative to raw Löwdin `jepa_gdn_ortho_sym_norm` across `K = 4, 8, 16` on **both** architectures (`Olmicro` `K=16`: `-5.01%` to `-17.39%`, Wilcoxon $p \le 2.1\times 10^{-4}$; `Qwen3.5` `K=16`: `-0.92%` to `-1.42%`, $p = 0.0386$).
+- **Exact Spectral Root Cause (Zero MP Bulk):** Inspecting real GDN singular spectra revealed that trained GDN states are **NOT** spike-plus-i.i.d.-MP matrices (synthetic MP has `IQR ≈ 2.0–3.2×`, `erank ≈ 82%`). Real GDN states follow steep **low-rank power laws with $\alpha = 1.16\text{–}1.31$** (`Olmicro` $\alpha = 1.163\text{–}1.180$, `Qwen3.5` $\alpha = 1.288\text{–}1.306$, `erank` only `10.4%–19.9%` of max rank, top-10 SVs = `93.5%–98.4%` energy, `IQR = 14.1–21.6×`). Because there is **zero Marchenko-Pastur bulk**, MP thresholding slices real long-tail associative bindings!
+- **Bonus Positive Result (`K=16` Raw Löwdin Scaling):** Unshrunk **raw Löwdin `jepa_gdn_ortho_sym_norm`** scaled cleanly to **`K = 16`** as the #1 composer on **both** families (`Olmicro` `-18.57%` KL vs. `decay_blend` $p=1.5\times 10^{-4}$, `-50.48%` vs. MGS $p=3.1\times 10^{-5}$; `Qwen3.5` `-2.69%` vs. `decay_blend`, `-6.16%` vs. MGS $p=0.0131$; exact `0.000000` `permGDN` KL!). On live `Qwen4-35B-A3B` SM120 CUDA (`KVB2_GDN_ORTHO_MAX_K = 32`), `K=16` (`512k`/scout) cut giant-repo scout calls `-73.2%` vs. `K=4` (`276 → 74`, `11/16 = 68.8%`, cold mount `24.742 ms`), while `K=8` remains the accuracy sweet spot.
+- **Wave 8 Exhaustive `40/40 × 2 = 80`-Trial LongBench v2 `>786k` Census (`806k–4.52M` tok, Flat `0/80`):** **`K=8 jepa_gdn_ortho_sym_norm` = `60/80` (`75.00% ± 3.54%`, Cluster Perm $p = 5\times 10^{-6}$ vs. `25%`)** vs. `K=4 decay_blend` `56/80` (`70.00% ± 10.61%`, `Δ = +5.00pp`, `-48.2%` scout calls `1,178 → 610`, `-23.7%` total generated tokens, cold SM120 CUDA mount `9.252 ms`, `0` cutoffs, `0` leaked pages). The single cross-document entanglement regression (`nchive_15_mdqa`: `2/2 → 0/2` under `K=8`) is now guarded directly in `kvlink/studio/auto_router.py` + `hippocampal_index.py` via **`recommend_hive_scout_width()`** — holding `K=8 sym_norm` on coherent code/table/LICL corpora and stepping down automatically to **`K=4 decay_blend` (doc-aligned)** whenever inter-brick cosine coherence drops below `0.22`!
+
 ---
 
 ### Capstone Track 3 — Sheaf Theory ($H^1$ Cohomology): `Sheaf-CoW` Cross-File & Cross-Agent Contradiction Detector
@@ -195,6 +202,9 @@ def sheaf_energy(B: np.ndarray, x_concat: np.ndarray) -> tuple[float, np.ndarray
 - **Placebo (Law L1):** Length-matched cosmetic refactor in `b0` (`local_var_rename`, docstrings) — must produce $E_e \approx 0$ (no false-positive cascade into untouched `b1`).
 - **PASS Gate:** Cross-file break AUROC $\ge 0.90$ on untouched callers at `< 5%` false-refresh rate on cosmetic edits and `< 2 ms` CPU graph evaluation.
 - **KILL Gate:** If neural restriction maps inherit `VoE-CoW`'s syntax sensitivity (AUROC `< 0.70` on cosmetic vs. semantic), **KILL** neural restriction maps immediately and build a **symbolic AST-interface sheaf** (typed function signatures / JSON schema contracts as the edge stalk), keeping `suffix_logit_kl` (`9.24×` Sem/Cos) as the semantic escalation layer!
+
+#### Live Verified Symbolic Bridge — Phase `5.5a-v2` Static Cross-Brick AST Dependency Scanner (`agent_gateway.py`)
+Following the symbolic-first rule above, Phase `5.5a-v2` implemented a pure-stdlib Python `ast` cross-brick dependency scanner (`45.2 ms` mean CPU latency, `0` GPU cost, `0` prompt leakage) that detected **`1,005` direct cross-brick symbol references across `15/16` repositories**. Feeding its compact `<cross_brick_impact>` summary (`<= 350` tokens) into 1-brick contrastive $\Delta_{\text{goodies}}$ L3 patching lifted cross-module synthesis accuracy by **`+12.50pp`** (`50.0% → 62.5%`) while maintaining **`100.0%` (`48/48`)** post-mutation exactness and **`0.0%`** staleness at `1.76×–11.54×` speedup over full re-distillation. This scanner is live in `kvlink/studio/agent_gateway.py::scan_cross_brick_dependencies()` and wired directly into `incremental_patch_l3_section()`.
 
 ---
 
@@ -255,6 +265,11 @@ def dpp_greedy_map(Phi: np.ndarray, scores: np.ndarray, k: int, beta: float = 1.
 - **PASS Gate:** Multi-hop all-evidence coverage improves $\ge +8\text{pp}$ on clustered corpora with `0.0pp` regression on single-hop code queries and `< 0.5 ms` added CPU routing latency.
 - **KILL Gate:** If real repo brick embeddings have low intra-topic redundancy (coverage lift `< +1pp` or single-hop code precision drops `> 2pp`), **KILL** global DPP default and gate DPP strictly to multi-doc / Hive Scout diversity mode.
 
+#### Live Verified Verdict — Phase `5.5b-v2` Ungated DPP `KILL` vs. Collinearity-Gated `λ_min < 0.12` Rescue
+Testing `q_i^(β) = exp(cos_i / β)` live on `Qwen4-35B-A3B` (`MDQA-16 × 2 = 32` trials/arm, `decay_blend`, `max_tokens = 262,144`, `0` cutoffs) proved the exact boundary between global diversity and surgical collinearity gating:
+- **Ungated Softer `β ∈ {0.3, 0.5}` — HONEST `KILL` (`-12.50pp`):** Baseline `greedy_db` scored **`23/32` (`71.88%`)**, while ungated `dpp_beta03_db` and `dpp_beta05_db` **both** fell to **`19/32` (`59.38%`, `-12.50pp`)** despite raising mean $\lambda_{\min}$ by `1.23×–1.27×` — replacing relevant top-K bricks on already well-conditioned documents hurts precision!
+- **Collinearity-Gated `λ_min < 0.12` (`β = 1.0`, `select_bricks_dpp_gated`):** Invoking Cholesky-DPP **strictly when greedy top-K Gram $\lambda_{\min} < 0.12$** (firing on `7/16` collinear docs while leaving `9/16` well-conditioned docs bit-for-bit identical to greedy top-K) preserved **`12/12` (`100%`) Easy** and **`22/32` (`68.75%`)** overall (`p = 1.0`), doubled worst-doc $\lambda_{\min}$ (`0.04888 → 0.09904`, **`2.03×`**), reduced overall `MeanGen` by **`-19.04%`** (`9,037.9 → 7,317.2`), and cut thinking tokens by **`-57.17%`** across `15/16` documents (`167,705 → 71,832` tok, excluding one hard outlier `xdom_25_mdqa_66efa466`). Production helper: `kvlink/studio/hippocampal_index.py::select_bricks_dpp_gated()`.
+
 ---
 
 ### Capstone Track 5 — Action-Conditioned `Edit-JEPA`, `Tree-JEPA` & Symplectic / Null-Space Continual Learning
@@ -307,15 +322,37 @@ def nullspace_project_update(delta_W: np.ndarray, X_anchor: np.ndarray, energy_k
 
 ---
 
+### Capstone Track 6 (Hardware Physics Verification) — Protocol `W5` SM120 CUDA Green Contexts & The Third Roofline (`250 W` Max-Q TDP)
+
+#### The Broken Seam (Systems Roofline Blindspot → `L1`, `L4`)
+Textbook GPU roofline analysis models only **two** axes: memory bandwidth (`GB/s`) and tensor compute (`TFLOP/s`). That 2D model predicts that co-scheduling a memory-bandwidth-bound autoregressive decoder (`AR`, `15–19%` tensor util) alongside a compute-bound DiT GEMM (`15–19%` mem util) inside disjoint **SM120 hardware CUDA Green Contexts** (`cuda.bindings.driver`, root-free on Driver `610.57.04`!) should yield combined throughput efficiency $E = \frac{R_{\text{AR,co}}}{R_{\text{AR,solo}}} + \frac{R_{\text{DiT,co}}}{R_{\text{DiT,solo}}} \ge 1.33\text{–}1.40$.
+
+#### Live Verified Verdict — Protocol `W5` (`RTX PRO 6000 Blackwell Max-Q`, `188` SMs, `128 MiB` L2, `250 W` TDP)
+| Regime & Arm (`blackforge` GPU 1, `SM120`) | AR Rel Speed | DiT Rel Speed | **Combined `E`** | AR `p99 / solo` | Power / SM Clock | Verdict |
+|---|---:|---:|---:|---:|---|---|
+| Solo-on-Partition Ceiling (`20/80 → 50/50` SMs) | `0.495 → 0.769` | `0.836 → 0.634` | **`1.331 → 1.403`** | `1.00×` | `250 W` / `1,522–2,122 MHz` | 2D Roofline Ceiling |
+| **Saturated Equal Streams (`B4_bf16`)** | `0.123` | `0.842` | **`0.9643`** | `8.315×` | `250.0 W` / `1,342 MHz` | **`KILL`** |
+| **Saturated GreenCtx `35/65` (`72/116` SMs, `B4_bf16`)** | `0.475` | `0.423` | **`0.8979`** | `2.468×` | `250.0 W` / **`1,095 MHz`** | **`KILL`** |
+| **Saturated GreenCtx `50/50` (`96/92` SMs, `B1_bf16`)** | `0.500` | `0.355` | **`0.8550`** | **`2.037×`** | `250.0 W` / **`1,087 MHz`** | **`KILL`** |
+| Temporal Dead-Time Scavenging (`50 ms` on / `150 ms` idle) | `0.801` | `0.594` | **`1.3950`** | `1.552×` steady | `250 W` ramp | `PARTIAL` |
+| **Arm 5 Host-Bound Sidecar (`Olmicro-2.7B` `B4` + DiT, GreenCtx `35/65`)** | **`0.944`** | **`0.624`** | **`1.568`** | **`1.042×` (`+4.2%`)** | **`< 80 W` sidecar** | **`PASS` (Niche)** |
+
+**Two Coupled Physical Laws Uncovered by `W5`:**
+1. **The Hidden Third Roofline — Package TDP (`250.0 W` Max-Q Rail) Kills Saturated Spatial Co-Residency:** Solo GDDR7 streaming already draws **`247.3 W`** and solo Tensor-Core GEMM draws **`250.0 W`**. Co-scheduling both on disjoint SMs forces the hardware power governor to slash SM clocks by **`-28% to -48%`** (`2,122 → 1,065–1,102 MHz`) while both streams contend on the shared `128 MiB` L2 crossbar and GDDR7 memory controllers — driving **every** saturated spatial arm strictly below `E = 1.00` (`E <= 0.964`, `p99 >= 2.04×` vs. `< 1.15×` gate).
+2. **Validated Green Context Niche (`< 80 W` Host-Bound Sidecars):** When a lightweight eager-Python sidecar (`Olmicro-2.7B` / router / voice probe drawing `< 80 W`) leaves TDP and SM headroom, isolating it inside a **`35/65` (`72/116` SM) CUDA Green Context** eliminates head-of-line stream starvation (`4.324× → 1.042×` p99, `+4.2%`) and delivers **`E = 1.568`**. Operational rule: **keep strict 1-heavy-job-per-GPU** serialization in `slot_broker.py` for saturated production engines (`Qwen4-35B-A3B`, `Helios`, training); allow root-free SM120 Green Contexts strictly for `< 80 W` host-bound auxiliary sidecars.
+
+---
+
 ### Master Capstone Synthesis Matrix
 
-| Track | Math Discipline | Broken Seam Addressed | Unifying Laws | Live KVDeck Code Seam | Probe Budget | Primary Kill-Switch |
-|---|---|---|---|---|---|---|
-| **1** | Information Geometry (Fisher-Rao) | `X3` Euclidean Ridge `3.1%` EM vs. `X4` `96.9%` EM | L1, L2, L5 | `x3/x4` `CacheBridge` projectors | 5 min | Non-local multi-layer co-adaptation needed (`< 50%` EM) |
-| **2** | RMT & Free Probability | `K=16/32` GDN noise bulk under Löwdin $G^{-1/2}$ | L1, L2 | `kvlink/arch/base.py`, `kvb2_fp8_mrope_shift.cu` | 10 min | Real GDN spectra are power-law with no MP edge |
-| **3** | Sheaf Theory ($H^1$ Cohomology) | Cross-file / multi-agent breaks invisible to single-file `ast_hash` | L1, L3, L5 | `kvlink/studio/hippocampal_index.py` | 10 min | Neural maps copy `VoE-CoW` syntax noise → symbolic AST sheaf |
-| **4** | Determinantal Point Processes | Greedy top-$k$ cluster collapse + Löwdin ill-conditioning | L1, L2 | `hippocampal_index.py` (`route_dual_channel`) | 5 min | Sparse real repos show `< +1pp` multi-hop lift |
-| **5** | `Edit/Tree-JEPA` & Null-Space/Symplectic | Latent edit planning, `50M`-tok routing, `.kvcore` forgetting | L1, L2, L4, L5 | `memory_core.py`, `hippocampal_index.py` | 10 min | `128`-d latent misses syntax; flat SIMD beats tree; null space fills |
+| Track | Math Discipline | Broken Seam Addressed | Unifying Laws | Live KVDeck Code Seam | Verified Status (Dec 17, 2026) |
+|---|---|---|---|---|---|
+| **1** | Information Geometry (Fisher-Rao) | `X3` Euclidean Ridge `3.1%` EM vs. `X4` `96.9%` EM | L1, L2, L5 | `x3/x4/x6` `CacheBridge` projectors | Open / Warm-Start Frontier |
+| **2** | RMT & Free Probability | `K=16/32` GDN noise bulk under Löwdin $G^{-1/2}$ | L1, L2 | `kvlink/arch/base.py`, `auto_router.py` | **GD `KILL`** ($\alpha=1.16\text{–}1.31$, zero MP bulk); **Raw Löwdin `K=16` PASS** + **Wave 8 `40/40×2` Census `60/80` (`75.00%`)** + Adaptive-`K` Guard |
+| **3** | Sheaf Theory ($H^1$ Cohomology) | Cross-file / multi-agent breaks invisible to single-file `ast_hash` | L1, L3, L5 | `agent_gateway.py::scan_cross_brick_dependencies` | **Symbolic AST Scanner `PARTIAL`/`LIVE`** (`45.2 ms`, `1,005` refs, `+12.5pp` synthesis) |
+| **4** | Determinantal Point Processes | Greedy top-$k$ cluster collapse + Löwdin ill-conditioning | L1, L2 | `hippocampal_index.py::select_bricks_dpp_gated` | **Ungated `β∈{0.3,0.5}` `KILL` (`-12.5pp`)**; **Gated `λ_min<0.12` LIVE** (`12/12` Easy, `-57.2%` tok on `15/16` docs) |
+| **5** | `Edit/Tree-JEPA` & Null-Space/Symplectic | Latent edit planning, `50M`-tok routing, `.kvcore` forgetting | L1, L2, L4, L5 | `memory_core.py`, `hippocampal_index.py` | Open Capstone Frontier |
+| **6** | Hardware Roofline Physics (SM120 GreenCtx) | Saturated dual-slot AR + DiT GPU co-residency | L1, L4 | `slot_broker.py`, `cuda.bindings.driver` | **Saturated Co-Residency `KILL`** (`250 W` TDP 3rd roofline, `E<=0.964`); **`<80 W` Sidecar `35/65` PASS** (`E=1.568`, `+4.2%` p99) |
 
 ---
 

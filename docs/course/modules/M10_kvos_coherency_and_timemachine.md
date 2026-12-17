@@ -13,6 +13,7 @@ By the end of this module you will be able to:
 2. Upgrade single-hash AST-CoW (`M05`) to the **3-Hash Behavioral Digest (`D_sig`, `D_contract`, `D_body`)** and accelerate verification via **dynamic footprint test memoization** (`sys.monitoring` + `sys.addaudithook` + module constants) in `kvlink/os_core/behavioral_digest.py` and `kvlink/os_core/footprint_memoizer.py`.
 3. Route mid-turn KV mutations safely using **KV-OS v3's Wave 1-D Locked 3-Regime Hotswap Matrix**, evaporating **Channel 2 pheromones** (`flag_only=True`, `p_loop` half-life collapse), Law #15 declarative notices, and Law #18 **A/A noise-floor calibration** (`kvlink/os_core/coherency_kernel.py`, `shadow_flywheel_logger.py`).
 4. Inspect, diff, fork, and rewind real agent sessions using **KVLink Studio's Persistent Time-Machine (`TurnFrame` SQLite WAL)**, live disk drift diffs, and **7-track OTel/DAW timelines** (`kvlink/studio/time_machine.py`).
+5. Operate the **live `pi-kvdeck` seam** (`pi 1.9.0` `system.sections` Two-Plane T0 prefix lock at `14.85 ms` TTFT) and **LCARS Bridge OS** (`LCARSWatchdog`, Cognitive Friction Telemetry, `TransporterPatternBuffer` `/beam-save` & `/beam-back`, and Tactical Bridge HUD / Captain's Log handoff).
 
 ---
 
@@ -124,6 +125,36 @@ All of these kernel invariants become visible and debuggable inside **KVLink Stu
 - **Live Disk Drift Diff (`inspect_turn_frame`):** Reloading a pinned thread after restarting Studio automatically re-mounts its bricks, restores `W0`, compares archived file text against current disk bytes, and highlights `modified_on_disk` with an exact unified diff preview!
 - **Time-Travel Forking & Undo:** `fork_thread(..., turn_index=k, harness_overrides={...})` branches a counterfactual run from any historical turn with modified harness parameters; `rewind_thread()` + `undo_event()` make destructive edits reversible.
 - **7-Track OTel/DAW Multi-Agent Timeline (`synthesize_turn_spans`):** Renders every turn as structured parallel spans across `user`, `kv_bus`, `think`, `tools`, `scouts`, `subagents`, and `output` — turning invisible KV mounts and blind-spot scouts into an auditable DAW waveform!
+
+---
+
+### 5. Live `pi-kvdeck` Seam & LCARS Bridge OS (Verified Production Dogfood Stack)
+
+To bridge the `kvlink.os_core` kernel directly into a real interactive terminal coding agent (`@earendil-works/pi-coding-agent` `1.9.0`), KVDeck runs a thin TypeScript extension ([`pi_extension/index.ts`](../../../pi_extension/index.ts)) over loopback HTTP (`:18740`) to the headless Python daemon ([`kvlink/os_core/kvdeckd.py`](../../../kvlink/os_core/kvdeckd.py)).
+
+#### A. `pi 1.9.0` `system.sections` Two-Plane T0 Lock (`14.85 ms` TTFT, `cacheRead=7991`)
+Earlier plain-string system prompts broke prefix caching whenever working directories, `CLAUDE.md`/`AGENTS.md` project context, or tool notices shifted. `pi-kvdeck` exploits `pi 1.9.0`'s structured `system.sections` seam to enforce **Two-Plane Prefix Immutability**:
+- **Immutable Plane 0 (`T0` Lock):** `preamble`, `tools`, `rules`, and `skills` are extracted verbatim and hashed (`t0_prefix_sha256`), remaining **100% byte-identical** across turns so Flare serves the entire static prefix from warm KV pages.
+- **Volatile Plane 1 (`T1` / Dynamic Tail):** `project_context`, `docs`, `cwd`, `.kvcore` soul state, and declarative AST-CoW notices stay strictly downstream of `T0`.
+- **Live Verified Telemetry (Dogfooding on `Qwen4-35B-A3B` Flare):** Warm-turn **`14.85 ms` TTFT** with **`cacheRead = 7,991` tokens** cached on prefix hit, `1,048,576` (`1.0M`) configured context window, `262,144` (`256k`) standing `maxTokens` ceiling (`65,536` floor), automatic `POST /v1/kv/evict` cleanup on daemon/runtime shutdown (`0` leaked KV pages), structured `4xx` JSON preservation on invalid `/soul` commands, and `--no-session` / `--state-dir` isolation keeping target git workspaces 100% clean (`.kv_os/` and `.kvcore/` ignored).
+
+#### B. LCARS Bridge OS (`LCARSWatchdog`, `TransporterPatternBuffer` & Tactical HUD)
+Three pure-stdlib operational subsystems turn live agent execution into an auditable bridge console (verified in [`tests/test_lcars_bridge_and_dogfood_fixes.py`](../../../tests/test_lcars_bridge_and_dogfood_fixes.py)):
+
+1. **LCARS Anomaly Watchdog & Cognitive Friction Telemetry ([`kvlink/os_core/lcars_watchdog.py`](../../../kvlink/os_core/lcars_watchdog.py), `GET /v1/kvdeck/watchdog`):**
+   - Evaluates a continuous Defcon alert state (`GREEN` | `YELLOW` | `RED`) across **5 real operational anomalies**:
+     1. *Cognitive Friction Spiral* (`> 3×` rolling session median or `> 12,000` tok on routine tool turns),
+     2. *Tool-Loop Stagnation* (`>= 4` consecutive identical `(tool_name, target)` invocations),
+     3. *Silent Prefix-Miss* (`cache_read_tokens == 0` on turn `>= 2` despite unchanged `t0_prefix_sha256`),
+     4. *Host RAM / KV-Page Leak Drift* (`MemAvailable < 18.0 GiB` YELLOW / `< 14.5 GiB` RED guarding Blackforge's `14.0 GiB` floor, plus `resident_kv_pages > 0` when expecting idle-evicted),
+     5. *Audit-Hold / Format-Loop Sentinel* (`>= 2` consecutive unclosed-`<think>` or `marker_count_2` holds).
+   - **Cognitive Friction Telemetry (`CognitiveFrictionReport` & `compute_cognitive_friction()`):** Tracks `mean_gen_tokens`, `tokens_per_correct_or_passed_step`, and `friction_ratio_vs_baseline`, outputting deterministic mitigation advice (`"ok"` | `"trigger_dpp_gated"` | `"step_down_k"`) that ties directly into `select_bricks_dpp_gated()` and `recommend_hive_scout_width()`.
+   - **Standing-Order GPU Telemetry Hygiene:** GPU temperature and power readings are recorded strictly as passive telemetry — **zero** invented temperature cutoffs, sleeps, throttles, or alerts.
+2. **Transporter Pattern Buffer ([`kvlink/os_core/pattern_buffer.py`](../../../kvlink/os_core/pattern_buffer.py), `/beam-save` & `/beam-back`):**
+   - Captures a `< 5 ms` atomic snapshot of tracked workspace bytes/modes, mounted `.kvb` brick manifest, and `.kvcore` checkpoint SHA.
+   - On `/beam-back` (`POST /v1/kvdeck/beam_restore`), atomically restores modified/deleted files, removes newly created dirty files, computes exact `.kvb` evict/remount deltas, and **after** restoration writes a structured 5-line **Obstruction → Pivot scar** into `.kvcore/` `EpisodicHistory` — erasing 100% of bad-attempt workspace pollution while preserving the lesson!
+3. **Tactical Bridge HUD (`GET /v1/kvdeck/bridge`) & Captain's Log Shift Handoff (`POST /v1/kvdeck/handoff`):**
+   - Renders a single-line Bridge HUD (`Defcon`, active tier, soul SHA, mounted brick count, prefix hit %, AST-CoW skips, context fill %) and generates structured Stardate Markdown shift handoffs summarizing watchdog history, mounted bricks, and active scars for seamless operator/agent transitions.
 
 ---
 

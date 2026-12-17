@@ -32,10 +32,13 @@ from kvlink.studio.adapters import (
 from kvlink.studio.hippocampal_index import (
     DEFAULT_DUAL_IDF_MARGIN_THRESHOLD,
     DEFAULT_DUAL_IDF_MIN_RARE_HITS,
+    DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD,
     DEFAULT_SIGREG_MARGIN_THRESHOLD,
     DualChannelRouteDecision,
     HippocampalIndex,
+    HiveScoutWidthRecommendation,
     estimate_tensor_compressibility,
+    recommend_hive_scout_width,
 )
 
 # ---------------------------------------------------------------------------
@@ -68,6 +71,7 @@ DEFAULT_SINK_DROP_RECORDS: int = 4
 
 VALID_INGEST_STRATEGIES: tuple[str, ...] = (
     "k8_superscout_hive",
+    "k4_doc_aligned_hive",
     "k1_unsplit_agent",
     "k4_turn_overlap",
     "k4_exemplar",
@@ -344,6 +348,7 @@ class IngestPlan:
     turn_unit_count: int = 0
     classify_latency_ms: float = 0.0
     tensor_compressibility: Optional[dict[str, Any]] = None
+    hive_scout_recommendation: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -366,6 +371,8 @@ class IngestPlan:
         }
         if self.tensor_compressibility is not None:
             out["tensor_compressibility"] = dict(self.tensor_compressibility)
+        if self.hive_scout_recommendation is not None:
+            out["hive_scout_recommendation"] = dict(self.hive_scout_recommendation)
         return out
 
 
@@ -415,6 +422,7 @@ class AutoRouterV2:
         prose_idf_margin_threshold: float = PROSE_IDF_MARGIN_THRESHOLD,
         sigreg_margin_threshold: float = DEFAULT_SIGREG_MARGIN_THRESHOLD,
         use_tensor_compressibility: bool = False,
+        low_coherence_threshold: float = DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD,
     ) -> None:
         self.enabled = bool(enabled)
         self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
@@ -425,6 +433,7 @@ class AutoRouterV2:
         self.prose_idf_margin_threshold = float(prose_idf_margin_threshold)
         self.sigreg_margin_threshold = float(sigreg_margin_threshold)
         self.use_tensor_compressibility = bool(use_tensor_compressibility)
+        self.low_coherence_threshold = float(low_coherence_threshold)
 
     def update_settings(
         self,
@@ -462,9 +471,32 @@ class AutoRouterV2:
         raw = str(text or "")
         toks = int(est_tokens) if est_tokens is not None else estimate_tokens_fast(raw)
 
-        # Branch 1: Ultra-long (> 786,432 tok) -> K=8 Super-Scout Hive w/ JEPA-GDN-Ortho
+        # Branch 1: Ultra-long (> 786,432 tok) -> Adaptive-K Super-Scout Hive (K=8 sym_norm vs K=4 doc-aligned guard)
         if toks > self.super_scout_token_threshold:
+            hive_rec: Optional[HiveScoutWidthRecommendation] = None
+            emb_src = sigreg_vecs if sigreg_vecs is not None else brick_vecs
+            if emb_src is not None:
+                hive_rec = recommend_hive_scout_width(
+                    emb_src,
+                    default_k=8,
+                    low_coherence_threshold=self.low_coherence_threshold,
+                )
             ms = round((time.perf_counter_ns() - t0) / 1e6, 4)
+            if hive_rec is not None and hive_rec.stepped_down:
+                return IngestPlan(
+                    strategy="k4_doc_aligned_hive",
+                    compose_mode=self.select_compose_mode(hive_rec.recommended_k, requested_compose_mode),
+                    k_bricks=hive_rec.recommended_k,
+                    est_tokens=toks,
+                    overlap_tokens=0,
+                    peak_pages_cap=DEFAULT_SUPER_SCOUT_PEAK_PAGES_CAP,
+                    l3_uncapped=True,
+                    prose_guard_active=False,
+                    turn_boundary_method="adaptive_k_entanglement_guard",
+                    turn_unit_count=hive_rec.recommended_k,
+                    classify_latency_ms=ms,
+                    hive_scout_recommendation=hive_rec.to_dict(),
+                )
             return IngestPlan(
                 strategy="k8_superscout_hive",
                 compose_mode=self.select_compose_mode(8, requested_compose_mode),
@@ -477,6 +509,7 @@ class AutoRouterV2:
                 turn_boundary_method="superscout_length_gate",
                 turn_unit_count=8,
                 classify_latency_ms=ms,
+                hive_scout_recommendation=hive_rec.to_dict() if hive_rec is not None else None,
             )
 
         ex = classify_exemplar_density(raw)
@@ -651,6 +684,16 @@ class AutoRouterV2:
                 final_branch="k8_superscout_hive",
                 compose_mode=plan.compose_mode,
                 channel_used="superscout_k8",
+                selected_brick_ids=(),
+                vram_pct=100.0,
+                dual_decision=None,
+            )
+        if plan.strategy == "k4_doc_aligned_hive":
+            return AutoRouteResult(
+                ingest_plan=plan,
+                final_branch="k4_doc_aligned_hive",
+                compose_mode=plan.compose_mode,
+                channel_used="doc_aligned_k4",
                 selected_brick_ids=(),
                 vram_pct=100.0,
                 dual_decision=None,
@@ -986,11 +1029,13 @@ __all__ = [
     "CANDIDATE_FLARE_JEPA_ORTHO_BIN",
     "COMPACT_AGENT_MAX_TOKENS",
     "DEFAULT_COMPOSE_MODE_K_THRESHOLD",
+    "DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD",
     "DEFAULT_QWEN4_SIGREG_CHECKPOINT",
     "DEFAULT_SINK_DROP_RECORDS",
     "DEFAULT_SUPER_SCOUT_PEAK_PAGES_CAP",
     "DEFAULT_TURN_OVERLAP_TOKENS",
     "EXEMPLAR_DENSITY_THRESHOLD",
+    "HiveScoutWidthRecommendation",
     "IngestPlan",
     "KVB2_OFFLOAD_MAGIC",
     "KVB2_OFFLOAD_VERSION",
@@ -1004,6 +1049,7 @@ __all__ = [
     "estimate_tokens_fast",
     "extract_nope_idxk_from_kvb2_bytes",
     "parse_kvb2_offload_bytes",
+    "recommend_hive_scout_width",
     "register_kvb2_offload_brick",
     "select_compose_mode",
 ]

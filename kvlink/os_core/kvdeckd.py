@@ -20,9 +20,11 @@ import http.client
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -33,6 +35,8 @@ from kvlink.os_core.backend_bridge import (
     TwoPlanePromptBuilder,
 )
 from kvlink.os_core.footprint_memoizer import parse_memoizable_pytest_command
+from kvlink.os_core.lcars_watchdog import LCARSWatchdog
+from kvlink.os_core.pattern_buffer import TransporterPatternBuffer
 from kvlink.os_core.runtime import KVOSRuntime
 from kvlink.os_core.tools import WorkspaceSecurityError
 from kvlink.studio.adapters import (
@@ -50,8 +54,14 @@ DEFAULT_KVDECKD_HOST: str = "127.0.0.1"
 DEFAULT_KVDECKD_PORT: int = 18740
 DEFAULT_FLARE_BACKEND_URL: str = "http://127.0.0.1:18091"
 DEFAULT_FLARE_MODEL_ID: str = "qwen4-35b-a3b"
+DEFAULT_FLARE_CONTEXT_WINDOW: int = 1_048_576
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_REQUEST_BYTES: int = 32 * 1024 * 1024  # 32 MiB generous cap for long transcripts
+_PI_IMMUTABLE_T0_SECTIONS: tuple[str, ...] = ("preamble", "tools", "rules", "skills")
+_PI_VOLATILE_PROJECT_SECTIONS: tuple[str, ...] = ("project_context", "docs", "cwd")
+_PATTERN_SCAN_SKIP_DIRS: frozenset[str] = frozenset({
+    ".git", ".kv_os", ".kvstudio", ".kvcore", ".kvdeck", "node_modules", "__pycache__", ".venv", "venv",
+})
 
 
 def _sha12(text: str) -> str:
@@ -106,6 +116,67 @@ def _strip_leading_at(raw_path: str) -> str:
     return p
 
 
+def _split_pi_system_sections(
+    sections: Mapping[str, Any],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Split `pi 1.9.0` `system.sections` into immutable T0 vs volatile/project planes."""
+    immutable: dict[str, str] = {}
+    volatile: dict[str, str] = {}
+    for k, v in sections.items():
+        if v is None:
+            continue
+        text = v if isinstance(v, str) else _extract_text_from_content(v)
+        if not text:
+            continue
+        if k in _PI_IMMUTABLE_T0_SECTIONS:
+            immutable[str(k)] = text
+        elif k in _PI_VOLATILE_PROJECT_SECTIONS:
+            volatile[str(k)] = text
+        elif not str(k).startswith("kvdeck_"):
+            volatile[str(k)] = text
+    return immutable, volatile
+
+
+def _extract_usage_from_completion_obj(obj: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    usage = obj.get("usage")
+    if not isinstance(usage, Mapping):
+        return None
+    prompt_tokens = int(usage.get("prompt_tokens") or 0)
+    completion_tokens = int(usage.get("completion_tokens") or 0)
+    comp_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), Mapping) else {}
+    prompt_details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), Mapping) else {}
+    think_tokens = int(
+        usage.get("reasoning_tokens")
+        or comp_details.get("reasoning_tokens")
+        or 0
+    )
+    cache_read_tokens = int(
+        usage.get("cache_read_tokens")
+        or usage.get("cached_tokens")
+        or prompt_details.get("cached_tokens")
+        or 0
+    )
+    unclosed_think = False
+    marker_count_2 = False
+    choices = obj.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+        c0 = choices[0]
+        msg = c0.get("message") if isinstance(c0.get("message"), Mapping) else {}
+        content_txt = str(msg.get("content") or "")
+        if "<think>" in content_txt and "</think>" not in content_txt:
+            unclosed_think = True
+        if content_txt.count("</think>") >= 2:
+            marker_count_2 = True
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "think_tokens": think_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "unclosed_think": unclosed_think,
+        "marker_count_2": marker_count_2,
+    }
+
+
 class KVDeckDaemon:
     """Thread-safe local HTTP brain wrapping `KVOSRuntime` and a transparent Flare proxy."""
 
@@ -119,6 +190,9 @@ class KVDeckDaemon:
         default_model: str = DEFAULT_FLARE_MODEL_ID,
         auto_router: Optional[AutoRouterV2] = None,
         upstream_timeout_s: float = 600.0,
+        watchdog: Optional[LCARSWatchdog] = None,
+        pattern_buffer: Optional[TransporterPatternBuffer] = None,
+        ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = None,
     ) -> None:
         clean_host = str(host or DEFAULT_KVDECKD_HOST).strip()
         if clean_host not in _LOOPBACK_HOSTS:
@@ -137,6 +211,16 @@ class KVDeckDaemon:
         self.auto_router = auto_router if auto_router is not None else AutoRouterV2()
         self.upstream_timeout_s = max(1.0, float(upstream_timeout_s))
         self._lock = threading.RLock()
+
+        # LCARS Bridge OS subsystems (pure stdlib, zero external deps)
+        self.watchdog: LCARSWatchdog = watchdog if watchdog is not None else LCARSWatchdog()
+        self.pattern_buffer: TransporterPatternBuffer = (
+            pattern_buffer
+            if pattern_buffer is not None
+            else TransporterPatternBuffer(state_dir=self.runtime._state_dir)
+        )
+        self._touched_paths_since_save: set[str] = set()
+        self._ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = ephemeral_dir
 
         # Ensure PytestSubprocessMemoizer is always active behind tool_before
         if not self.runtime.tools.enable_pytest_memo or self.runtime.tools.pytest_memoizer is None:
@@ -197,6 +281,8 @@ class KVDeckDaemon:
             cow = rt.cow_tracker.summary()
             flare = self._active_flare_state or self._compute_flare_state()
             full_sha = rt.memory_core.compute_core_sha256()
+            wd_snap = self.watchdog.evaluate()
+            pb_summary = self.pattern_buffer.summary()
             return {
                 "ok": True,
                 "tier": summary["tier"],
@@ -220,11 +306,15 @@ class KVDeckDaemon:
                 "has_oracle": bool(summary["has_oracle"]),
                 "kvlink_view_id": flare["kvlink_view_id"],
                 "compose_mode": flare["compose_mode"],
+                "context_window": DEFAULT_FLARE_CONTEXT_WINDOW,
                 "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
                 "min_max_tokens": MIN_THINKING_MAX_TOKENS,
                 "backend_url": self.backend_url,
                 "workspace_root": str(rt.workspace_root),
                 "available_souls": sorted(SOUL_PRESETS.keys()),
+                "alert_level": wd_snap.alert_level,
+                "watchdog_alerts_count": len(wd_snap.alerts),
+                "pattern_buffer_count": pb_summary["count"],
                 "uptime_s": round(max(0.0, time.time() - self._started_at), 2),
             }
 
@@ -242,9 +332,46 @@ class KVDeckDaemon:
                 if isinstance(incoming_messages, list)
                 else []
             )
+
+            # Detect pi 1.9.0 structured system.sections mode (content == "" and sections is a dict)
+            first_sys = messages_in[0] if (messages_in and messages_in[0].get("role") == "system") else None
+            first_content_text = _extract_text_from_content(first_sys.get("content")) if first_sys else ""
+            raw_msg_sections = first_sys.get("sections") if (first_sys and isinstance(first_sys.get("sections"), Mapping)) else None
+            body_sections = body.get("system_sections") if isinstance(body.get("system_sections"), Mapping) else None
+
+            structured_sections_mode = bool(
+                (first_sys is not None and not first_content_text.strip() and raw_msg_sections is not None)
+                or body_sections is not None
+            )
+            immutable_t0_sections: dict[str, str] = {}
+            volatile_project_sections: dict[str, str] = {}
+            if structured_sections_mode:
+                if body_sections is not None and (
+                    isinstance(body_sections.get("immutable_t0"), Mapping)
+                    or isinstance(body_sections.get("volatile_project"), Mapping)
+                ):
+                    for k, v in (body_sections.get("immutable_t0") or {}).items():
+                        if isinstance(v, str) and v:
+                            immutable_t0_sections[str(k)] = v
+                    for k, v in (body_sections.get("volatile_project") or {}).items():
+                        if isinstance(v, str) and v:
+                            volatile_project_sections[str(k)] = v
+                elif raw_msg_sections is not None:
+                    immutable_t0_sections, volatile_project_sections = _split_pi_system_sections(raw_msg_sections)
+
             base_sys = str(body.get("system_prompt") or "").strip()
-            if not base_sys and messages_in and messages_in[0].get("role") == "system":
-                base_sys = _extract_text_from_content(messages_in[0].get("content"))
+            if structured_sections_mode and immutable_t0_sections:
+                t0_ordered = [
+                    immutable_t0_sections[k]
+                    for k in _PI_IMMUTABLE_T0_SECTIONS
+                    if k in immutable_t0_sections
+                ]
+                for k, v in immutable_t0_sections.items():
+                    if k not in _PI_IMMUTABLE_T0_SECTIONS:
+                        t0_ordered.append(v)
+                base_sys = "\n\n".join(t0_ordered)
+            elif not base_sys and first_sys is not None:
+                base_sys = first_content_text
             if not base_sys:
                 base_sys = rt.system_prompt
 
@@ -285,10 +412,30 @@ class KVDeckDaemon:
             if two_plane.l3_prefix_text:
                 eff_system_prompt = f"{eff_system_prompt}\n\n{two_plane.l3_prefix_text}"
 
+            # Build additive KVDeck sections for pi 1.9.0 structured system.sections mode (preserves 100% T0 prefix hits!)
+            kvdeck_sections: dict[str, str] = {}
+            soul_parts: list[str] = [f"### ACTIVE SOUL ({rt.memory_core.soul.soul_id})"]
+            for p in rt.memory_core.soul.principles:
+                pt = str(p or "").strip()
+                if pt:
+                    soul_parts.append(f"- {pt}")
+            if rt._l3_concept_map:
+                soul_parts.append("### FROZEN L3 CONCEPT MAP\n" + rt._l3_concept_map)
+            kvdeck_sections["kvdeck_soul"] = "<kvdeck_soul>\n" + "\n".join(soul_parts) + "\n</kvdeck_soul>"
+            if two_plane.l3_prefix_text:
+                kvdeck_sections["kvdeck_l3"] = f"<kvdeck_l3>\n{two_plane.l3_prefix_text}\n</kvdeck_l3>"
+
             out_messages: list[dict[str, Any]] = [dict(m) for m in messages_in]
             if out_messages and out_messages[0].get("role") == "system":
-                # Preserve Pi's structured system message metadata (e.g. `sections`, `toolsAdded`).
-                out_messages[0]["content"] = eff_system_prompt
+                if structured_sections_mode and isinstance(out_messages[0].get("sections"), Mapping):
+                    # Preserve pi 1.9.0 native sections & empty content so T0 prefix tokens stay 100% cache-locked!
+                    merged_sections = dict(out_messages[0]["sections"])
+                    merged_sections.update(kvdeck_sections)
+                    out_messages[0]["sections"] = merged_sections
+                    out_messages[0]["content"] = ""
+                else:
+                    # Backwards-compatible plain string system prompt mode
+                    out_messages[0]["content"] = eff_system_prompt
             elif not out_messages:
                 out_messages = list(two_plane.messages)
 
@@ -310,10 +457,18 @@ class KVDeckDaemon:
                 rt._last_delivered_notices = list(pending_notices)
                 rt._pending_notices.clear()
 
+            has_tool_results = any(m.get("role") == "tool" or m.get("role") == "toolResult" for m in messages_in[-4:])
+            self.watchdog.record_prepare_turn(two_plane.t0_prefix_sha256, is_tool_turn=has_tool_results)
             flare_extra = self._compute_flare_state(requested_max_tokens=body.get("max_tokens"))
             return {
                 "ok": True,
                 "system_prompt": eff_system_prompt,
+                "structured_sections_mode": structured_sections_mode,
+                "kvdeck_sections": kvdeck_sections if structured_sections_mode else None,
+                "section_planes": {
+                    "immutable_t0": sorted(immutable_t0_sections.keys()),
+                    "volatile_project": sorted(volatile_project_sections.keys()),
+                } if structured_sections_mode else None,
                 "messages": out_messages,
                 "notices": pending_notices,
                 "two_plane": two_plane.to_dict(),
@@ -327,6 +482,8 @@ class KVDeckDaemon:
             tool_name = str(body.get("tool_name") or body.get("name") or "").strip().lower()
             inp = body.get("input") if isinstance(body.get("input"), Mapping) else {}
             execute_on_miss = bool(body.get("execute_on_miss", False))
+            if tool_name:
+                self.watchdog.record_tool_call(tool_name, inp)
 
             if tool_name == "bash":
                 cmd = str(inp.get("command") or "").strip()
@@ -438,6 +595,8 @@ class KVDeckDaemon:
             tool_name = str(body.get("tool_name") or body.get("name") or "").strip().lower()
             inp = body.get("input") if isinstance(body.get("input"), Mapping) else {}
             is_error = bool(body.get("is_error", False))
+            if tool_name:
+                self.watchdog.record_tool_result(tool_name, inp, is_error=is_error)
 
             if tool_name in ("write", "edit") and not is_error:
                 raw_path = _strip_leading_at(str(inp.get("path") or inp.get("file_path") or ""))
@@ -500,6 +659,7 @@ class KVDeckDaemon:
                     }
 
                 patch_res = rt.patch_file_text(rel_str, new_text)
+                self._touched_paths_since_save.add(rel_str)
                 self._compute_flare_state()
                 return {
                     "ok": True,
@@ -661,22 +821,355 @@ class KVDeckDaemon:
         with self._lock:
             rt = self.runtime
             target = str(body.get("soul") or body.get("name") or body.get("preset") or "").strip()
+            available = sorted(SOUL_PRESETS.keys())
             if not target or target.lower() == "list":
                 return {
                     "ok": True,
                     "soul": rt.memory_core.soul.soul_id,
-                    "available_souls": sorted(SOUL_PRESETS.keys()),
+                    "available": available,
+                    "available_souls": available,
                     "core_sha256": rt.memory_core.compute_core_sha256(),
                     "status": self.get_status(),
                 }
-            res = rt.swap_soul(target)
+            try:
+                res = rt.swap_soul(target)
+            except (ValueError, KeyError) as exc:
+                return {
+                    "ok": False,
+                    "error": str(exc),
+                    "available": available,
+                    "available_souls": available,
+                    "status": self.get_status(),
+                }
             self._compute_flare_state()
             return {
                 **res,
                 "soul": res["new_soul_id"],
                 "core_sha256": res["new_core_sha256"],
-                "available_souls": sorted(SOUL_PRESETS.keys()),
+                "available": available,
+                "available_souls": available,
                 "status": self.get_status(),
+            }
+
+    # ------------------------------------------------------------------
+    # LCARS Bridge OS Subsystems: Watchdog, Pattern Buffer, Bridge HUD, Shift Handoff
+    # ------------------------------------------------------------------
+
+    def handle_watchdog(self) -> dict[str, Any]:
+        with self._lock:
+            snap = self.watchdog.evaluate()
+            return {
+                "ok": True,
+                **snap.to_dict(),
+                "history": self.watchdog.alert_history(),
+                "status": self.get_status(),
+            }
+
+    def handle_telemetry(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if "resident_kv_pages" in body or "expect_idle_evicted" in body:
+                self.watchdog.update_kv_page_state(
+                    resident_kv_pages=int(body.get("resident_kv_pages") or 0),
+                    expect_idle_evicted=bool(body.get("expect_idle_evicted", False)),
+                )
+            if isinstance(body.get("gpu_telemetry"), Mapping):
+                self.watchdog.record_gpu_telemetry(body["gpu_telemetry"])
+            has_turn_fields = any(
+                k in body
+                for k in (
+                    "think_tokens", "completion_tokens", "prompt_tokens",
+                    "cache_read_tokens", "unclosed_think", "marker_count_2",
+                )
+            )
+            if has_turn_fields:
+                snap = self.watchdog.record_completion(
+                    think_tokens=int(body.get("think_tokens") or 0),
+                    completion_tokens=int(body.get("completion_tokens") or 0),
+                    prompt_tokens=int(body.get("prompt_tokens") or 0),
+                    cache_read_tokens=int(body.get("cache_read_tokens") or 0),
+                    t0_prefix_sha256=body.get("t0_prefix_sha256"),
+                    unclosed_think=bool(body.get("unclosed_think", False)),
+                    marker_count_2=bool(body.get("marker_count_2", False)),
+                    is_tool_turn=body.get("is_tool_turn"),
+                )
+            else:
+                snap = self.watchdog.evaluate()
+            return {
+                "ok": True,
+                **snap.to_dict(),
+                "status": self.get_status(),
+            }
+
+    def _collect_default_pattern_paths(self) -> list[str]:
+        rt = self.runtime
+        tracked = set(rt._tracked_workspace_files()) | set(rt._file_sources.keys()) | set(self._touched_paths_since_save)
+        clean_tracked = sorted(p for p in tracked if p and "::" not in p)
+        if clean_tracked:
+            return clean_tracked
+        scanned: list[str] = []
+        ws = rt.workspace_root
+        for p in sorted(ws.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(ws)
+            if any(part in _PATTERN_SCAN_SKIP_DIRS for part in rel.parts):
+                continue
+            try:
+                if p.stat().st_size > 262_144:
+                    continue
+            except OSError:
+                continue
+            scanned.append(rel.as_posix())
+            if len(scanned) >= 200:
+                break
+        return scanned
+
+    def handle_beam_save(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            label = str(body.get("label") or "").strip() or f"beam_{len(self.pattern_buffer.list_patterns()) + 1}"
+            raw_paths = body.get("paths") or body.get("tracked_paths")
+            if isinstance(raw_paths, list) and raw_paths:
+                tracked_paths = [str(p) for p in raw_paths if str(p or "").strip()]
+            else:
+                tracked_paths = self._collect_default_pattern_paths()
+
+            ckpt = rt.checkpoint_core(tag=f"beam_{label}")
+            try:
+                snap = self.pattern_buffer.save_pattern(
+                    label=label,
+                    workspace_root=rt.workspace_root,
+                    tracked_paths=tracked_paths,
+                    mounted_bricks=list(rt._mounted),
+                    kvcore_checkpoint_sha=ckpt["core_sha256"],
+                    kvcore_bundle_path=ckpt["bundle_path"],
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc), "status": self.get_status()}
+
+            self._touched_paths_since_save.clear()
+            return {
+                "ok": True,
+                "pattern": snap.to_summary_dict(),
+                "status": self.get_status(),
+            }
+
+    def handle_beam_restore(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            pattern_ref = str(body.get("pattern_id") or body.get("pattern") or body.get("label") or "latest").strip()
+            reason = str(body.get("reason") or "").strip()
+            obstruction = str(body.get("obstruction") or "").strip()
+            pivot = str(body.get("pivot") or "").strip()
+            extra_paths = list(self._touched_paths_since_save)
+            if isinstance(body.get("extra_paths"), list):
+                extra_paths.extend(str(p) for p in body["extra_paths"] if str(p or "").strip())
+
+            def _rewind_kvcore(snap: Any) -> None:
+                if snap.kvcore_bundle_path and Path(snap.kvcore_bundle_path).is_dir():
+                    try:
+                        rt.load_core(snap.kvcore_bundle_path)
+                    except Exception:
+                        pass
+                elif snap.kvcore_checkpoint_sha:
+                    try:
+                        rt.rewind_core(snap.kvcore_checkpoint_sha[:12])
+                    except Exception:
+                        pass
+
+            try:
+                res = self.pattern_buffer.beam_back(
+                    pattern_ref,
+                    reason=reason,
+                    obstruction=obstruction,
+                    pivot=pivot,
+                    current_mounted_bricks=list(rt._mounted),
+                    current_extra_paths=extra_paths,
+                    pre_scar_hook=_rewind_kvcore,
+                    scar_recorder=rt.record_scar,
+                )
+            except KeyError as exc:
+                return {
+                    "ok": False,
+                    "error": str(exc),
+                    "patterns": self.pattern_buffer.list_patterns(),
+                    "status": self.get_status(),
+                }
+
+            # Reconcile runtime mounted bricks against restored workspace state
+            for b in res.bricks_to_evict:
+                if b in rt._handles:
+                    try:
+                        rt.yoink_brick(b, keep_in_ram=False)
+                    except Exception:
+                        pass
+            for b in res.bricks_to_remount:
+                full = rt.workspace_root / b
+                if full.is_file():
+                    try:
+                        text = full.read_text(encoding="utf-8", errors="replace")
+                        rt.mount_file_text(b, text)
+                    except Exception:
+                        pass
+            self._touched_paths_since_save.clear()
+            self._compute_flare_state()
+            return {
+                **res.to_dict(),
+                "status": self.get_status(),
+            }
+
+    def handle_beam_list(self) -> dict[str, Any]:
+        with self._lock:
+            patterns = self.pattern_buffer.list_patterns()
+            rollbacks = self.pattern_buffer.rollback_history()
+            return {
+                "ok": True,
+                "count": len(patterns),
+                "patterns": patterns,
+                "rollbacks": rollbacks,
+                "status": self.get_status(),
+            }
+
+    def handle_bridge(self) -> dict[str, Any]:
+        with self._lock:
+            status = self.get_status()
+            wd = self.watchdog.evaluate()
+            m = wd.metrics
+            pb = self.pattern_buffer.summary()
+            prefix_hit_str = (
+                f"{m['prefix_hit_pct']:.1f}%"
+                if m.get("prefix_hit_pct") is not None
+                else "n/a"
+            )
+            friction_str = f"{float(m.get('friction_ratio') or 1.0):.2f}x"
+            mem_str = (
+                f"{m['mem_available_gib']:.1f} GiB"
+                if m.get("mem_available_gib") is not None
+                else "n/a"
+            )
+            hud_line = (
+                f"[{wd.alert_level}] | {status['soul']} | "
+                f"Ctx {status['context_fill_pct']:.1f}% -> {status['wrap_threshold_pct']:.0f}% Wrap | "
+                f"PrefixHit {prefix_hit_str} | Friction {friction_str} | "
+                f"AST-CoW Skips {status['ast_skips']} | "
+                f"Mounted Bricks {status['mounted_bricks_count']} | "
+                f"PatternBuf {pb['count']} | MemAvail {mem_str}"
+            )
+            return {
+                "ok": True,
+                "alert_level": wd.alert_level,
+                "hud_line": hud_line,
+                "soul": status["soul"],
+                "context_fill_pct": status["context_fill_pct"],
+                "wrap_threshold_pct": status["wrap_threshold_pct"],
+                "prefix_hit_pct": m.get("prefix_hit_pct"),
+                "friction_ratio": float(m.get("friction_ratio") or 1.0),
+                "ast_cow_skips": status["ast_skips"],
+                "ast_cow_refreshes": status["ast_refreshes"],
+                "mounted_bricks": status["mounted_bricks"],
+                "mounted_bricks_count": status["mounted_bricks_count"],
+                "pattern_buffer_count": pb["count"],
+                "mem_available_gib": m.get("mem_available_gib"),
+                "watchdog_alerts": [a.to_dict() for a in wd.alerts],
+                "gpu_telemetry": wd.gpu_telemetry,
+                "status": status,
+            }
+
+    def handle_handoff(self, body: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            body_map = body if isinstance(body, Mapping) else {}
+            operator_note = str(body_map.get("note") or body_map.get("reason") or "").strip()
+            now_utc = datetime.now(timezone.utc)
+            stardate = f"{now_utc.strftime('%Y%m%d')}.{now_utc.strftime('%H%M%S')}Z"
+
+            bridge = self.handle_bridge()
+            status = bridge["status"]
+            wd = self.watchdog.evaluate()
+            wd_hist = self.watchdog.alert_history()
+            cow = rt.cow_tracker.summary()
+            telem = rt.bridge.telemetry()
+            pb_list = self.pattern_buffer.list_patterns()
+            pb_rollbacks = self.pattern_buffer.rollback_history()
+            ledger_md = rt.memory_core.history.render_ledger(max_events=24) if rt.memory_core.history.events else ""
+            scars_md = rt._render_scars_text()
+
+            lines: list[str] = [
+                f"# Captain's Log — Stardate Shift Handoff (`{stardate}`)",
+                "",
+                f"- **Bridge HUD:** `{bridge['hud_line']}`",
+                f"- **Alert Level:** `{wd.alert_level}`",
+                f"- **Workspace:** `{rt.workspace_root}`",
+                f"- **Tier / Model:** `{status['tier']}` / `{status['model']}` (`max_tokens={status['max_tokens']}`)",
+                f"- **Active Soul:** `{status['soul']}` (`.kvcore` SHA-256: `{status['core_sha256'][:16]}`)",
+                f"- **Mounted Bricks ({status['mounted_bricks_count']}):** {', '.join(status['mounted_bricks']) if status['mounted_bricks'] else '(none)'}",
+            ]
+            if operator_note:
+                lines.append(f"- **Operator Note:** {operator_note}")
+
+            lines.extend([
+                "",
+                "## 1. `.kvcore` `L3_events` Delta",
+                ledger_md if ledger_md else "_No L3 events recorded this shift._",
+                "",
+                "## 2. Obstruction -> Pivot Scars",
+                scars_md if scars_md else "_No scars recorded this shift._",
+                "",
+                "## 3. AST-CoW Mutations",
+                f"- Total edits: `{cow['total_edits']}` | Cosmetic skips: `{cow['cosmetic_skipped']}` | Semantic refreshes: `{cow['semantic_refreshed']}` | Skip rate: `{cow['skip_rate'] * 100:.1f}%`",
+                "",
+                "## 4. LCARS Watchdog Alerts",
+            ])
+            if wd.alerts:
+                for a in wd.alerts:
+                    lines.append(f"- **[{a.severity}] `{a.code}`:** {a.message} _(Rec: {a.recommendation})_")
+            elif wd_hist:
+                lines.append(f"- Active: _none (`GREEN`)_. Historical alerts this shift ({len(wd_hist)}):")
+                for ha in wd_hist[-5:]:
+                    lines.append(f"  - `[{ha.get('severity')}] {ha.get('code')}`: {ha.get('message')}")
+            else:
+                lines.append("- _All systems nominal (`GREEN`), zero alerts recorded._")
+
+            lines.extend([
+                "",
+                "## 5. Transporter Pattern Buffer & Rollbacks",
+                f"- Saved patterns: `{len(pb_list)}` | Rollbacks executed: `{len(pb_rollbacks)}`",
+            ])
+            for rb in pb_rollbacks[-5:]:
+                lines.append(
+                    f"- Rollback `{rb['pattern_id']}` ({rb['label']}): {rb['reason']} "
+                    f"(restored={rb['restored_count']}, removed={rb['removed_count']}, scar={rb['scar_recorded']})"
+                )
+
+            lines.extend([
+                "",
+                "## 6. Token & Friction Telemetry",
+                f"- `MeanGen`: `{telem['MeanGen']}` | `MaxGen`: `{telem['MaxGen']}` | `Cutoffs`: `{telem['Cutoffs']}`",
+                f"- Turns observed: `{wd.metrics['turns_observed']}` | Friction ratio: `{wd.metrics['friction_ratio']:.2f}x` | "
+                f"Prefix hit: `{wd.metrics['prefix_hit_pct'] if wd.metrics['prefix_hit_pct'] is not None else 'n/a'}%` | "
+                f"Host `MemAvailable`: `{wd.metrics['mem_available_gib'] if wd.metrics['mem_available_gib'] is not None else 'n/a'} GiB`",
+            ])
+            if wd.gpu_telemetry:
+                lines.append(f"- GPU Telemetry (passive): `{json.dumps(wd.gpu_telemetry, sort_keys=True)}`")
+
+            markdown = "\n".join(lines).rstrip() + "\n"
+            return {
+                "ok": True,
+                "stardate": stardate,
+                "markdown": markdown,
+                "summary": {
+                    "alert_level": wd.alert_level,
+                    "l3_events_count": len(rt.memory_core.history.events),
+                    "scars_count": len(rt._scars),
+                    "ast_cow": cow,
+                    "active_alerts_count": len(wd.alerts),
+                    "historical_alerts_count": len(wd_hist),
+                    "patterns_count": len(pb_list),
+                    "rollbacks_count": len(pb_rollbacks),
+                    "telemetry": telem,
+                    "watchdog_metrics": wd.metrics,
+                },
+                "status": status,
             }
 
     def handle_oracle(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -796,18 +1289,46 @@ class KVDeckDaemon:
             if is_sse:
                 handler.send_header("Connection", "close")
                 handler.end_headers()
+                sse_tail_buf = ""
+                last_usage: Optional[dict[str, Any]] = None
                 while True:
                     chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(4096)
                     if not chunk:
                         break
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
+                    # Passively inspect SSE data frames for usage telemetry without delaying streaming
+                    try:
+                        sse_tail_buf += chunk.decode("utf-8", errors="ignore")
+                        while "\n" in sse_tail_buf:
+                            line, sse_tail_buf = sse_tail_buf.split("\n", 1)
+                            line = line.strip()
+                            if line.startswith("data:") and line != "data: [DONE]":
+                                raw_json = line[5:].strip()
+                                if raw_json.startswith("{") and "usage" in raw_json:
+                                    parsed_ev = json.loads(raw_json)
+                                    u = _extract_usage_from_completion_obj(parsed_ev)
+                                    if u is not None:
+                                        last_usage = u
+                    except Exception:
+                        pass
+                if last_usage is not None:
+                    self.watchdog.record_completion(**last_usage)
             else:
                 raw_resp = resp.read()
                 handler.send_header("Content-Length", str(len(raw_resp)))
                 handler.end_headers()
                 handler.wfile.write(raw_resp)
                 handler.wfile.flush()
+                if 200 <= resp.status < 300 and raw_resp:
+                    try:
+                        parsed_resp = json.loads(raw_resp.decode("utf-8", errors="ignore"))
+                        if isinstance(parsed_resp, Mapping):
+                            u = _extract_usage_from_completion_obj(parsed_resp)
+                            if u is not None:
+                                self.watchdog.record_completion(**u)
+                    except Exception:
+                        pass
         except Exception as exc:
             err_body = json.dumps(
                 {
@@ -863,7 +1384,7 @@ class KVDeckDaemon:
                         "id": self.default_model,
                         "object": "model",
                         "owned_by": "kvdeck-flare",
-                        "context_window": DEFAULT_THINKING_MAX_TOKENS,
+                        "context_window": DEFAULT_FLARE_CONTEXT_WINDOW,
                         "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
                     }
                 ],
@@ -929,6 +1450,18 @@ class KVDeckDaemon:
                     if path in ("/health", "/v1/kvdeck/status"):
                         self._send_json(200, daemon.get_status())
                         return
+                    if path == "/v1/kvdeck/watchdog":
+                        self._send_json(200, daemon.handle_watchdog())
+                        return
+                    if path == "/v1/kvdeck/beam_list":
+                        self._send_json(200, daemon.handle_beam_list())
+                        return
+                    if path == "/v1/kvdeck/bridge":
+                        self._send_json(200, daemon.handle_bridge())
+                        return
+                    if path == "/v1/kvdeck/handoff":
+                        self._send_json(200, daemon.handle_handoff())
+                        return
                     if path == "/v1/kvdeck/flare/v1/models":
                         daemon.proxy_flare_models(self)
                         return
@@ -958,7 +1491,22 @@ class KVDeckDaemon:
                         self._send_json(200, daemon.handle_tree_sync(body))
                         return
                     if path == "/v1/kvdeck/soul":
-                        self._send_json(200, daemon.handle_soul(body))
+                        res = daemon.handle_soul(body)
+                        self._send_json(200 if res.get("ok") else 400, res)
+                        return
+                    if path == "/v1/kvdeck/telemetry":
+                        self._send_json(200, daemon.handle_telemetry(body))
+                        return
+                    if path == "/v1/kvdeck/beam_save":
+                        res = daemon.handle_beam_save(body)
+                        self._send_json(200 if res.get("ok") else 400, res)
+                        return
+                    if path == "/v1/kvdeck/beam_restore":
+                        res = daemon.handle_beam_restore(body)
+                        self._send_json(200 if res.get("ok") else 400, res)
+                        return
+                    if path == "/v1/kvdeck/handoff":
+                        self._send_json(200, daemon.handle_handoff(body))
                         return
                     if path == "/v1/kvdeck/oracle":
                         res = daemon.handle_oracle(body)
@@ -1016,6 +1564,22 @@ class KVDeckDaemon:
             except Exception:
                 pass
             self._thread = None
+        # Auto-evict mounted KV-native Flare bricks on shutdown (best-effort; never raises if backend offline)
+        try:
+            self.runtime.evict_mounted_bricks()
+        except Exception:
+            pass
+        eph = self._ephemeral_dir
+        self._ephemeral_dir = None
+        if eph is not None:
+            try:
+                self.runtime.close()
+            except Exception:
+                pass
+            try:
+                eph.cleanup()
+            except Exception:
+                pass
 
 
 def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
@@ -1043,13 +1607,20 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--oracle-model", default=None, help="Optional cloud oracle spec (e.g. anthropic/claude-sonnet-4-5)")
     parser.add_argument("--enable-l3-patch", action="store_true", help="Enable incremental 1-brick L3 concept-map splice on edits")
     parser.add_argument("--no-time-machine", action="store_true", help="Disable SQLite WAL StudioTimeMachineDB")
+    parser.add_argument(
+        "--no-session",
+        action="store_true",
+        help="Store all KVDeck session/.kv_os/.kvcore state in an ephemeral temp directory cleaned up on exit",
+    )
+    parser.add_argument(
+        "--state-dir",
+        default=None,
+        help="Explicit directory for KVDeck session/.kv_os/.kvcore state (keeps workspace git repo completely clean)",
+    )
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = build_kvdeckd_arg_parser()
-    args = parser.parse_args(argv)
-
+def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDeckDaemon]:
     ws = Path(args.workspace).resolve()
     backend_url = str(args.backend or DEFAULT_FLARE_BACKEND_URL).rstrip("/")
 
@@ -1068,6 +1639,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.oracle_model:
         oracle_adapter = create_adapter_from_spec(args.oracle_model, is_thinking_model=True)
 
+    ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = None
+    eff_state_dir: Optional[Path] = None
+    if getattr(args, "no_session", False):
+        ephemeral_dir = tempfile.TemporaryDirectory(prefix="kvdeckd_ephemeral_")
+        eff_state_dir = Path(ephemeral_dir.name)
+    elif getattr(args, "state_dir", None):
+        eff_state_dir = Path(args.state_dir).resolve()
+
     runtime = KVOSRuntime(
         workspace_root=ws,
         adapter=adapter,
@@ -1078,7 +1657,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         enable_time_machine=not args.no_time_machine,
         enable_pytest_memo=True,
         enable_incremental_l3_patch=bool(args.enable_l3_patch),
-        context_window_tokens=DEFAULT_THINKING_MAX_TOKENS,
+        context_window_tokens=DEFAULT_FLARE_CONTEXT_WINDOW,
+        no_session=bool(getattr(args, "no_session", False)),
+        state_dir=eff_state_dir,
     )
     daemon = KVDeckDaemon(
         runtime,
@@ -1086,16 +1667,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         port=args.port,
         backend_url=backend_url,
         default_model=args.model,
+        ephemeral_dir=ephemeral_dir,
     )
+    return runtime, daemon
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_kvdeckd_arg_parser()
+    args = parser.parse_args(argv)
+    runtime, daemon = build_daemon_from_args(args)
+    ws = runtime.workspace_root
     daemon.start(background=False)
     print(
-        f"[kvdeckd] listening on {daemon.url} (workspace={ws}, backend={backend_url}, "
+        f"[kvdeckd] listening on {daemon.url} (workspace={ws}, backend={daemon.backend_url}, "
         f"tier={runtime.tier.value}, soul={runtime.memory_core.soul.soul_id}, max_tokens={DEFAULT_THINKING_MAX_TOKENS})",
         flush=True,
     )
     try:
         daemon.serve_forever()
     finally:
+        daemon.stop()
         runtime.close()
     return 0
 

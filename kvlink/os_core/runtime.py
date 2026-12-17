@@ -152,6 +152,7 @@ class KVOSRuntime:
         excluded_tools: Optional[Sequence[str]] = None,
         no_tools: bool = False,
         offline: bool = False,
+        state_dir: Optional[str | Path] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.adapter = adapter
@@ -172,11 +173,12 @@ class KVOSRuntime:
         self._explicit_compose_mode = compose_mode
         self.compose_mode = compose_mode or self.bridge.select_compose_mode(adapter)
 
-        state_dir = self.workspace_root / ".kv_os"
-        self._state_dir = state_dir
-        eff_session_path = None if self.no_session else (session_path or (state_dir / "session.jsonl"))
+        custom_state_dir = Path(state_dir).resolve() if state_dir is not None else None
+        eff_state_dir = custom_state_dir if custom_state_dir is not None else (self.workspace_root / ".kv_os")
+        self._state_dir = eff_state_dir
+        eff_session_path = None if self.no_session else (session_path or (eff_state_dir / "session.jsonl"))
         self.session_tree = SessionTree(eff_session_path)
-        ext_dirs = list(extension_dirs) if extension_dirs is not None else [state_dir / "extensions"]
+        ext_dirs = list(extension_dirs) if extension_dirs is not None else [eff_state_dir / "extensions"]
         self.extensions = ExtensionManager(ext_dirs)
         self.extensions.reload()
 
@@ -199,8 +201,12 @@ class KVOSRuntime:
         self.cow_tracker = WorkspaceCoWTracker(self.hippocampal_index, skip_cosmetic=True)
 
         # Composable `.kvcore/` 4-layer memory core + 75% ContextLifecycleManager
-        self.core_root: Path = Path(core_path).resolve() if core_path is not None else (self.workspace_root / ".kvcore")
-        self.core_checkpoints_dir: Path = state_dir / "cores"
+        self.core_root: Path = (
+            Path(core_path).resolve()
+            if core_path is not None
+            else ((custom_state_dir / "kvcore") if custom_state_dir is not None else (self.workspace_root / ".kvcore"))
+        )
+        self.core_checkpoints_dir: Path = eff_state_dir / "cores"
         self._l3_concept_map: str = ""
         self._scars: list[dict[str, Any]] = []
         self._wrap_deltas: list[dict[str, Any]] = []
@@ -217,7 +223,7 @@ class KVOSRuntime:
         self.ast_linker = ASTQuickLinker(self.workspace_root, self.ast_index, runtime=self)
 
         # KV-Remix ConstitutionalWatcher
-        eff_rules_dir = Path(rules_dir) if rules_dir is not None else (state_dir / "rules")
+        eff_rules_dir = Path(rules_dir) if rules_dir is not None else (eff_state_dir / "rules")
         watch_adapter = classifier_adapter if classifier_adapter is not None else adapter
         watch_bridge = (
             BackendBridge(watch_adapter)
@@ -266,7 +272,11 @@ class KVOSRuntime:
                 tm_path = (
                     Path(time_machine_db)
                     if time_machine_db is not None
-                    else (self.workspace_root / ".kvdeck" / "time_machine.sqlite")
+                    else (
+                        (custom_state_dir / "time_machine.sqlite")
+                        if custom_state_dir is not None
+                        else (self.workspace_root / ".kvdeck" / "time_machine.sqlite")
+                    )
                 )
                 self.time_machine = StudioTimeMachineDB(
                     tm_path,
@@ -362,8 +372,64 @@ class KVOSRuntime:
     def _uses_adapter_brick_store(self) -> bool:
         return bool(self.capability().native_kv_bricks or isinstance(self.adapter, OpenAIFallbackAdapter))
 
+    def evict_mounted_bricks(self) -> dict[str, Any]:
+        """Evict all runtime-mounted native engine brick handles cleanly (zero leaks on shutdown)."""
+        cap = self.capability()
+        if self.tier != BackendTier.KV_NATIVE and not cap.native_kv_bricks:
+            return {"ok": True, "evicted": [], "skipped": True, "reason": f"tier={self.tier.value}"}
+
+        handles: set[str] = set()
+        if self._t0_handle:
+            handles.add(self._t0_handle)
+        handles.update(self._vram_handles)
+        handles.update(self._ram_handles)
+        handles.update(self._handles.values())
+        try:
+            handles.update(self.watcher.compiled_rule_handles())
+        except Exception:
+            pass
+        engine_handles = sorted(h for h in handles if h and not str(h).startswith("text_api:"))
+        if not engine_handles:
+            return {"ok": True, "evicted": [], "skipped": False}
+
+        evicted: list[str] = []
+        error_msg: Optional[str] = None
+        batch_evict = getattr(self.adapter, "_evict_handles", None)
+        if callable(batch_evict):
+            try:
+                batch_evict(engine_handles)
+                evicted = list(engine_handles)
+            except Exception as exc:
+                error_msg = str(exc)
+        else:
+            for hid in engine_handles:
+                try:
+                    self._evict_exact_handle_safe(hid)
+                    evicted.append(hid)
+                except Exception as exc:
+                    error_msg = str(exc)
+
+        self._t0_handle = None
+        self._vram_handles.clear()
+        self._ram_handles.clear()
+        self._mounted.clear()
+        self._ram_warm.clear()
+        self._handles.clear()
+        self._handle_to_logical.clear()
+        self._handle_tokens.clear()
+        return {
+            "ok": error_msg is None,
+            "evicted": evicted,
+            "count": len(evicted),
+            "error": error_msg,
+        }
+
     def close(self) -> None:
-        """Release internal resources cleanly (SQLite AST FTS5 + StudioTimeMachineDB WAL)."""
+        """Evict mounted KV-native bricks (best-effort) and release internal resources cleanly."""
+        try:
+            self.evict_mounted_bricks()
+        except Exception:
+            pass
         self.ast_index.close()
         if self.time_machine is not None and self._owns_time_machine:
             self.time_machine.close()

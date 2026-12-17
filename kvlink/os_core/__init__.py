@@ -60,6 +60,25 @@ from .footprint_memoizer import (
     TestResultRecord,
     parse_memoizable_pytest_command,
 )
+from .lcars_watchdog import (
+    ALERT_GREEN,
+    ALERT_RED,
+    ALERT_YELLOW,
+    VALID_FRICTION_ACTIONS,
+    CognitiveFrictionReport,
+    LCARSWatchdog,
+    TurnTelemetry,
+    WatchdogAlert,
+    WatchdogSnapshot,
+    compute_cognitive_friction,
+    read_host_mem_available_gib,
+)
+from .pattern_buffer import (
+    BeamRestoreResult,
+    FilePatternEntry,
+    PatternSnapshot,
+    TransporterPatternBuffer,
+)
 from .pi_agent_orchestrator import AgentSessionHandle, PiKVOSv3Orchestrator
 from .rituals_and_semantic_ch3 import BackbriefPlan, parse_backbrief, semantic_probe_key
 from .runtime import KVOSRuntime
@@ -81,6 +100,9 @@ from .watcher import (
 from .workspace_algebra import ContentAddressedWorkspaceManager
 
 __all__ = [
+    "ALERT_GREEN",
+    "ALERT_RED",
+    "ALERT_YELLOW",
     "ASTFileRecord",
     "ASTQuickLinker",
     "ASTSymbol",
@@ -92,14 +114,18 @@ __all__ = [
     "BackendBridge",
     "BackendCapability",
     "BackendTier",
+    "BeamRestoreResult",
+    "CognitiveFrictionReport",
     "ConstitutionalWatcher",
     "ContentAddressedWorkspaceManager",
     "ContextFile",
+    "DEFAULT_FLARE_CONTEXT_WINDOW",
     "DEFAULT_KVDECKD_HOST",
     "DEFAULT_KVDECKD_PORT",
     "DynamicFootprintTracer",
     "ExtensionAPI",
     "ExtensionManager",
+    "FilePatternEntry",
     "FootprintMemoizedTestRunner",
     "GateDecision",
     "GenerationTelemetry",
@@ -109,8 +135,10 @@ __all__ = [
     "KVOSRuntime",
     "KVOSv3CoherencyKernel",
     "KernelChannel2Board",
+    "LCARSWatchdog",
     "ORACLE_PROMPT_TEMPLATES",
     "OracleDossier",
+    "PatternSnapshot",
     "PiKVOSv3Orchestrator",
     "PromptTemplate",
     "PytestSubprocessMemoizer",
@@ -122,19 +150,26 @@ __all__ = [
     "ShadowTransitionEvent",
     "SkillEntry",
     "TestResultRecord",
+    "TransporterPatternBuffer",
+    "TurnTelemetry",
     "TwoPlanePrompt",
     "TwoPlanePromptBuilder",
     "VALID_EVENTS",
+    "VALID_FRICTION_ACTIONS",
     "VALID_WATCH_MODES",
     "WatchReport",
+    "WatchdogAlert",
+    "WatchdogSnapshot",
     "WorkspaceKVTools",
     "WorkspaceSecurityError",
     "assert_orithra_fold_guardrails",
+    "build_daemon_from_args",
     "build_kvdeckd_arg_parser",
     "build_oracle_dossier",
     "build_oracle_prompt_template",
     "build_two_plane_messages",
     "choose_policy_action",
+    "compute_cognitive_friction",
     "consult_oracle",
     "discover_context_files",
     "discover_prompt_templates",
@@ -152,6 +187,7 @@ __all__ = [
     "parse_memoizable_pytest_command",
     "parse_patch_blocks",
     "parse_tool_calls",
+    "read_host_mem_available_gib",
     "render_context_files_section",
     "render_skill_index",
     "resolve_model_id",
@@ -164,9 +200,11 @@ __all__ = [
 ]
 
 _LAZY_KVDECKD_EXPORTS = frozenset({
+    "DEFAULT_FLARE_CONTEXT_WINDOW",
     "DEFAULT_KVDECKD_HOST",
     "DEFAULT_KVDECKD_PORT",
     "KVDeckDaemon",
+    "build_daemon_from_args",
     "build_kvdeckd_arg_parser",
 })
 

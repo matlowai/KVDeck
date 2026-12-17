@@ -28,13 +28,14 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from dataclasses import dataclass
+import ast
 import json
 import math
 from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
@@ -820,7 +821,365 @@ INCREMENTAL_L3_PATCH_SYSTEM_PROMPT: str = (
     "and behavioral contracts; never fabricate or alter untouched files."
 )
 
+DEFAULT_MAX_IMPACT_SUMMARY_TOKENS: int = 350
 _L3_SECTION_TAG_RE = re.compile(r"<l3_section>\s*(.*?)\s*</l3_section>", re.S | re.I)
+_CROSS_BRICK_STOP_SYMS: frozenset[str] = frozenset({
+    "init", "main", "test", "tests", "utils", "common", "base", "core", "config",
+    "self", "cls", "args", "kwargs", "none", "true", "false", "return", "pass",
+})
+
+
+def _estimate_compact_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+@dataclass(frozen=True)
+class CrossBrickImpactEntry:
+    """Single untouched brick/file referencing symbols mutated in the changed file."""
+
+    brick_id: str
+    file_path: str
+    imported_symbols: tuple[str, ...]
+    called_or_referenced_symbols: tuple[str, ...]
+    ref_count: int
+    sample_lines: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "brick_id": self.brick_id,
+            "file_path": self.file_path,
+            "imported_symbols": list(self.imported_symbols),
+            "called_or_referenced_symbols": list(self.called_or_referenced_symbols),
+            "ref_count": self.ref_count,
+            "sample_lines": list(self.sample_lines),
+        }
+
+
+@dataclass(frozen=True)
+class CrossBrickDependencyReport:
+    """Phase 5.5a-v2 static AST cross-brick dependency impact report (`<= 350` tokens)."""
+
+    changed_file: str
+    mutated_symbols: tuple[str, ...]
+    impacted_bricks: tuple[CrossBrickImpactEntry, ...]
+    untouched_bricks_scanned: int
+    total_cross_brick_refs: int
+    impact_summary: str
+    est_tokens: int
+    max_summary_tokens: int
+    scan_ms: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "changed_file": self.changed_file,
+            "mutated_symbols": list(self.mutated_symbols),
+            "impacted_bricks": [e.to_dict() for e in self.impacted_bricks],
+            "untouched_bricks_scanned": self.untouched_bricks_scanned,
+            "total_cross_brick_refs": self.total_cross_brick_refs,
+            "impact_summary": self.impact_summary,
+            "est_tokens": self.est_tokens,
+            "max_summary_tokens": self.max_summary_tokens,
+            "scan_ms": round(self.scan_ms, 4),
+        }
+
+
+def _ast_top_level_symbol_dumps(source: str) -> dict[str, str]:
+    """Extract `{symbol_name: ast.dump(node)}` for top-level defs, classes, and assignments."""
+    out: dict[str, str] = {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return out
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out[node.name] = ast.dump(node, include_attributes=False)
+        elif isinstance(node, ast.Assign):
+            dump_val = ast.dump(node, include_attributes=False)
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    out[tgt.id] = dump_val
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            out[node.target.id] = ast.dump(node, include_attributes=False)
+    return out
+
+
+def _extract_mutated_symbols_ast(
+    changed_file: str,
+    new_source: str,
+    *,
+    old_source: Optional[str] = None,
+    changed_symbols: Optional[Sequence[str]] = None,
+) -> list[str]:
+    """Identify mutated or exported symbols in `changed_file` via pure-stdlib Python `ast`."""
+    syms: list[str] = []
+    if changed_symbols:
+        for s in changed_symbols:
+            clean = str(s or "").strip()
+            if clean and not clean.startswith("<") and clean not in syms:
+                syms.append(clean)
+
+    new_dumps = _ast_top_level_symbol_dumps(new_source)
+    if old_source is not None:
+        old_dumps = _ast_top_level_symbol_dumps(old_source)
+        for name in sorted(set(old_dumps) | set(new_dumps)):
+            if old_dumps.get(name) != new_dumps.get(name) and name not in syms:
+                syms.append(name)
+
+    if not syms:
+        for name in new_dumps:
+            if not name.startswith("__") and name not in syms:
+                syms.append(name)
+
+    stem = Path(changed_file).stem
+    if stem and len(stem) >= 3 and stem.lower() not in _CROSS_BRICK_STOP_SYMS and stem not in syms:
+        syms.append(stem)
+    return syms
+
+
+def _scan_single_brick_ast(
+    source: str,
+    *,
+    target_symbols: Sequence[str],
+    module_stem: str,
+    dotted_module: str,
+) -> tuple[list[str], list[str], int, list[str]]:
+    """Inspect a sibling Python brick via `ast` for imports, calls, and references to `target_symbols`."""
+    target_set = set(target_symbols)
+    lines = source.splitlines()
+    imported: list[str] = []
+    referenced: list[str] = []
+    sample_lines: list[str] = []
+    ref_count = 0
+
+    def _add_line(lineno: int) -> None:
+        if 1 <= lineno <= len(lines) and len(sample_lines) < 3:
+            txt = lines[lineno - 1].strip()
+            if txt and len(txt) <= 120 and txt not in sample_lines:
+                sample_lines.append(txt)
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        # Safe regex fallback for non-Python or partially edited files
+        for sym in target_symbols:
+            if len(sym) < 2:
+                continue
+            pat = re.compile(r"\b" + re.escape(sym) + r"\b")
+            hits = 0
+            for idx, ln in enumerate(lines, start=1):
+                if pat.search(ln):
+                    hits += 1
+                    _add_line(idx)
+            if hits > 0:
+                ref_count += hits
+                if sym not in referenced:
+                    referenced.append(sym)
+        return imported, referenced, ref_count, sample_lines
+
+    alias_to_target: dict[str, str] = {}
+    mod_aliases: set[str] = set()
+    stem_tokens = {module_stem} if module_stem else set()
+    if dotted_module:
+        stem_tokens.add(dotted_module)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if (alias.name in stem_tokens) or (parts and parts[-1] == module_stem):
+                    local = alias.asname or parts[-1]
+                    mod_aliases.add(local)
+                    if module_stem and module_stem not in imported:
+                        imported.append(module_stem)
+                    ref_count += 1
+                    _add_line(getattr(node, "lineno", 0))
+        elif isinstance(node, ast.ImportFrom):
+            mod = str(node.module or "")
+            mod_parts = mod.split(".") if mod else []
+            from_changed_mod = bool(
+                module_stem and (mod == dotted_module or (mod_parts and mod_parts[-1] == module_stem))
+            )
+            for alias in node.names:
+                orig = alias.name
+                local = alias.asname or orig
+                if orig == "*" and from_changed_mod:
+                    if module_stem not in imported:
+                        imported.append(module_stem)
+                    ref_count += 1
+                    _add_line(getattr(node, "lineno", 0))
+                elif orig in target_set or from_changed_mod:
+                    canonical = orig if orig in target_set else orig
+                    if canonical not in imported:
+                        imported.append(canonical)
+                    alias_to_target[local] = canonical
+                    ref_count += 1
+                    _add_line(getattr(node, "lineno", 0))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            hit_sym: Optional[str] = None
+            if isinstance(fn, ast.Name):
+                if fn.id in alias_to_target:
+                    hit_sym = alias_to_target[fn.id]
+                elif fn.id in target_set:
+                    hit_sym = fn.id
+            elif isinstance(fn, ast.Attribute):
+                if fn.attr in target_set:
+                    hit_sym = fn.attr
+                elif isinstance(fn.value, ast.Name) and fn.value.id in mod_aliases:
+                    hit_sym = fn.attr
+            if hit_sym:
+                if hit_sym not in referenced:
+                    referenced.append(hit_sym)
+                ref_count += 1
+                _add_line(getattr(node, "lineno", 0))
+        elif isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name) and node.value.id in mod_aliases:
+                if node.attr in target_set or node.attr not in referenced:
+                    if node.attr not in referenced:
+                        referenced.append(node.attr)
+                    ref_count += 1
+                    _add_line(getattr(node, "lineno", 0))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            hit_sym = alias_to_target.get(node.id) or (node.id if node.id in target_set else None)
+            if hit_sym:
+                if hit_sym not in referenced:
+                    referenced.append(hit_sym)
+                ref_count += 1
+                _add_line(getattr(node, "lineno", 0))
+
+    return imported, referenced, ref_count, sample_lines
+
+
+def _truncate_impact_summary(lines: list[str], max_tokens: int) -> tuple[str, int]:
+    """Assemble `<cross_brick_impact>` text strictly within `<= max_tokens`."""
+    open_tag = "<cross_brick_impact>"
+    close_tag = "</cross_brick_impact>"
+    max_chars = max(64, int(max_tokens) * 4)
+
+    kept: list[str] = [open_tag]
+    for ln in lines:
+        cand = "\n".join(kept + [ln, close_tag])
+        if len(cand) <= max_chars:
+            kept.append(ln)
+        else:
+            break
+    kept.append(close_tag)
+    text = "\n".join(kept)
+    if len(text) > max_chars:
+        inner_budget = max(16, max_chars - len(open_tag) - len(close_tag) - 6)
+        body = "\n".join(lines)[:inner_budget].rstrip()
+        text = f"{open_tag}\n{body}...\n{close_tag}"
+    return text, _estimate_compact_tokens(text)
+
+
+def scan_cross_brick_dependencies(
+    changed_file: str,
+    new_source: str,
+    other_bricks: Mapping[str, str] | Sequence[Mapping[str, Any]],
+    *,
+    old_source: Optional[str] = None,
+    changed_symbols: Optional[Sequence[str]] = None,
+    max_summary_tokens: int = DEFAULT_MAX_IMPACT_SUMMARY_TOKENS,
+) -> CrossBrickDependencyReport:
+    """Phase 5.5a-v2 pure-stdlib Python AST cross-brick dependency impact scanner.
+
+    Identifies which sibling bricks/files import or call symbols mutated in `changed_file`
+    and emits a compact `<cross_brick_impact>` summary (`<= max_summary_tokens`, default 350)
+    ready to feed into `incremental_patch_l3_section`.
+    """
+    t0 = time.perf_counter()
+    norm_changed = normalize_rel_path(changed_file) or str(changed_file or "").strip()
+    changed_path = Path(norm_changed)
+    module_stem = changed_path.stem
+    dotted_module = ".".join(changed_path.with_suffix("").parts)
+
+    mutated_syms = _extract_mutated_symbols_ast(
+        norm_changed,
+        str(new_source or ""),
+        old_source=old_source,
+        changed_symbols=changed_symbols,
+    )
+
+    brick_items: list[tuple[str, str, str]] = []
+    if isinstance(other_bricks, Mapping):
+        for key, src in other_bricks.items():
+            fp = normalize_rel_path(str(key)) or str(key)
+            brick_items.append((fp, fp, str(src or "")))
+    else:
+        for idx, item in enumerate(other_bricks):
+            fp = normalize_rel_path(str(item.get("file_path") or item.get("path") or "")) or f"brick_{idx}"
+            bid = str(item.get("brick_id") or fp)
+            src = str(item.get("source") if "source" in item else item.get("text", ""))
+            brick_items.append((bid, fp, src))
+
+    impacted: list[CrossBrickImpactEntry] = []
+    scanned = 0
+    total_refs = 0
+    for bid, fp, src in brick_items:
+        if fp == norm_changed or bid == norm_changed:
+            continue
+        scanned += 1
+        imp_syms, ref_syms, r_cnt, samples = _scan_single_brick_ast(
+            src,
+            target_symbols=mutated_syms,
+            module_stem=module_stem,
+            dotted_module=dotted_module,
+        )
+        if r_cnt > 0:
+            total_refs += r_cnt
+            impacted.append(
+                CrossBrickImpactEntry(
+                    brick_id=bid,
+                    file_path=fp,
+                    imported_symbols=tuple(imp_syms),
+                    called_or_referenced_symbols=tuple(ref_syms),
+                    ref_count=r_cnt,
+                    sample_lines=tuple(samples),
+                )
+            )
+
+    impacted.sort(key=lambda e: (-e.ref_count, e.file_path))
+    scan_ms = (time.perf_counter() - t0) * 1000.0
+
+    sym_preview = ", ".join(f"`{s}`" for s in mutated_syms[:8]) if mutated_syms else "(none)"
+    body_lines: list[str] = [
+        f"Changed: `{norm_changed}` | Mutated/Exported: {sym_preview}",
+        f"Scanned {scanned} sibling bricks -> {len(impacted)} impacted ({total_refs} refs).",
+    ]
+    if impacted:
+        for entry in impacted:
+            syms_used = list(dict.fromkeys(list(entry.imported_symbols) + list(entry.called_or_referenced_symbols)))
+            sym_list = ", ".join(f"`{s}`" for s in syms_used[:6])
+            line = f"- `{entry.file_path}` ({entry.ref_count} refs): {sym_list}"
+            if entry.sample_lines:
+                line += f" | e.g. `{entry.sample_lines[0][:80]}`"
+            body_lines.append(line)
+        body_lines.append(
+            "Blast radius: downstream callers above inherit updated post-edit contracts from this single-brick patch."
+        )
+    else:
+        body_lines.append(
+            "Blast radius: localized to changed file; zero sibling bricks import or call mutated symbols."
+        )
+
+    eff_cap = max(32, int(max_summary_tokens))
+    summary_text, est_toks = _truncate_impact_summary(body_lines, eff_cap)
+
+    return CrossBrickDependencyReport(
+        changed_file=norm_changed,
+        mutated_symbols=tuple(mutated_syms),
+        impacted_bricks=tuple(impacted),
+        untouched_bricks_scanned=scanned,
+        total_cross_brick_refs=total_refs,
+        impact_summary=summary_text,
+        est_tokens=est_toks,
+        max_summary_tokens=eff_cap,
+        scan_ms=round(scan_ms, 4),
+    )
 
 
 def _extract_l3_section(concept_map_md: str, norm_path: str) -> str:
@@ -866,24 +1225,37 @@ def build_incremental_l3_patch_prompt(
     *,
     classification: str = "SIGNATURE_BREAKING",
     new_signature: Optional[str] = None,
+    cross_brick_impact: Optional[str | CrossBrickDependencyReport] = None,
     max_tokens: int = DEFAULT_GATEWAY_MAX_TOKENS,
     model: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Build a 1-brick contrastive Δ_goodies L3 patch prompt + 256k-enforced payload (Probe 5.5a)."""
+    """Build a 1-brick contrastive Δ_goodies L3 patch prompt + 256k-enforced payload (Probe 5.5a / 5.5a-v2)."""
     norm_path = normalize_rel_path(file_path) or str(file_path or "").strip()
     eff_max = _enforce_thinking_max_tokens(max_tokens)
     sig_line = f"Updated AST signature: `{new_signature}`\n" if new_signature else ""
     prior_block = old_section.strip() or "(no prior L3 section recorded for this file)"
+    impact_str = (
+        cross_brick_impact.impact_summary
+        if isinstance(cross_brick_impact, CrossBrickDependencyReport)
+        else str(cross_brick_impact or "").strip()
+    )
+    impact_block = (
+        f"### Static Cross-Brick Dependency Impact (Untouched Sibling Bricks):\n{impact_str}\n\n"
+        if impact_str
+        else ""
+    )
     user_prompt = (
         f"[Incremental Single-Brick L3 Patch — File: {norm_path} | Diff: {classification}]\n\n"
         f"{sig_line}"
         "### Prior L3 Section (SUPERSEDED where contradicted by new source):\n"
         f"{prior_block}\n\n"
+        f"{impact_block}"
         "### Updated File Source (AUTHORITATIVE POST-EDIT GROUND TRUTH):\n"
         f"```\n{str(new_source or '').strip()}\n```\n\n"
         "Emit ONLY the updated concise L3 concept-map section for this single file wrapped inside "
         "`<l3_section>` and `</l3_section>` tags. Preserve exact post-edit literals, numeric values, "
-        "constants, function/class signatures, and behavioral invariants. Drop any stale pre-edit values."
+        "constants, function/class signatures, cross-brick downstream impacts, and behavioral invariants. "
+        "Drop any stale pre-edit values."
     )
     return _build_inference_request_payload(
         system_prompt=INCREMENTAL_L3_PATCH_SYSTEM_PROMPT,
@@ -947,20 +1319,43 @@ def incremental_patch_l3_section(
     new_signature: Optional[str] = None,
     patch_fn: Optional[Callable[[dict[str, Any]], str]] = None,
     adapter: Optional[Any] = None,
+    other_bricks: Optional[Mapping[str, str] | Sequence[Mapping[str, Any]]] = None,
+    old_source: Optional[str] = None,
+    changed_symbols: Optional[Sequence[str]] = None,
+    cross_brick_impact: Optional[str | CrossBrickDependencyReport] = None,
+    max_impact_tokens: int = DEFAULT_MAX_IMPACT_SUMMARY_TOKENS,
     max_tokens: int = DEFAULT_GATEWAY_MAX_TOKENS,
     model: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Probe 5.5a: 1-brick contrastive Δ_goodies L3 splice (`TEXT_API` + `KV_NATIVE` compatible, `262,144` allowance)."""
+    """Probe 5.5a / 5.5a-v2: 1-brick contrastive Δ_goodies L3 splice + optional static cross-brick impact."""
     t0 = time.perf_counter()
     norm_path = normalize_rel_path(file_path) or str(file_path or "").strip()
     old_section = _extract_l3_section(str(concept_map_md or ""), norm_path)
     eff_max = _enforce_thinking_max_tokens(max_tokens)
+
+    impact_report: Optional[CrossBrickDependencyReport] = None
+    if isinstance(cross_brick_impact, CrossBrickDependencyReport):
+        impact_report = cross_brick_impact
+    elif other_bricks is not None:
+        impact_report = scan_cross_brick_dependencies(
+            norm_path,
+            new_source,
+            other_bricks,
+            old_source=old_source,
+            changed_symbols=changed_symbols,
+            max_summary_tokens=max_impact_tokens,
+        )
+    eff_impact: Optional[str | CrossBrickDependencyReport] = (
+        impact_report if impact_report is not None else cross_brick_impact
+    )
+
     req_payload = build_incremental_l3_patch_prompt(
         norm_path,
         old_section,
         new_source,
         classification=classification,
         new_signature=new_signature,
+        cross_brick_impact=eff_impact,
         max_tokens=eff_max,
         model=model,
     )
@@ -997,10 +1392,14 @@ def incremental_patch_l3_section(
             classification=classification,
             new_signature=new_signature,
         )
+        if impact_report is not None:
+            section_body = f"{section_body}\n{impact_report.impact_summary}"
+        elif isinstance(cross_brick_impact, str) and cross_brick_impact.strip():
+            section_body = f"{section_body}\n{cross_brick_impact.strip()}"
 
     updated_map = splice_l3_concept_map_section(concept_map_md, norm_path, section_body)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "file_path": norm_path,
         "classification": classification,
@@ -1012,6 +1411,9 @@ def incremental_patch_l3_section(
         "elapsed_ms": elapsed_ms,
         "request_payload": req_payload,
     }
+    if impact_report is not None:
+        out["cross_brick_impact"] = impact_report.to_dict()
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1154,7 +1556,10 @@ __all__ = [
     "CHRONO_LEDGER_SYSTEM_PROMPT",
     "CoWEvent",
     "ContextLifecycleManager",
+    "CrossBrickDependencyReport",
+    "CrossBrickImpactEntry",
     "DEFAULT_GATEWAY_MAX_TOKENS",
+    "DEFAULT_MAX_IMPACT_SUMMARY_TOKENS",
     "DEFAULT_RESET_FILL_THRESHOLD",
     "DEFAULT_URGENT_RESET_FILL_THRESHOLD",
     "HARD_FLOOR_MAX_TOKENS",
@@ -1169,5 +1574,6 @@ __all__ = [
     "build_incremental_l3_patch_prompt",
     "build_residual_delta_harvest_prompt",
     "incremental_patch_l3_section",
+    "scan_cross_brick_dependencies",
     "splice_l3_concept_map_section",
 ]
