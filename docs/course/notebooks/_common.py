@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, Sequence
 
-# Ensure `/mnt/work/AI/KVLink` (repo root) is importable from any notebook cwd.
+# Ensure the repository root is importable from any notebook cwd.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))

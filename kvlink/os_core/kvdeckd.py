@@ -1736,6 +1736,8 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace", default=".", help="Workspace root directory")
     parser.add_argument(
         "--backend",
+        "--backend-url",
+        dest="backend",
         default=os.environ.get("KVDECK_BACKEND_URL", DEFAULT_FLARE_BACKEND_URL),
         help="Upstream Flare / OpenAI-compatible backend URL (default: http://127.0.0.1:18091)",
     )

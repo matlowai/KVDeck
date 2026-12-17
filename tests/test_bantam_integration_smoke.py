@@ -25,7 +25,13 @@ import sys
 import tempfile
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+
+    HAS_NUMPY = True
+except ImportError:
+    np = None  # type: ignore[assignment]
+    HAS_NUMPY = False
 
 from kvlink.keystone_kvb import (
     KeystoneKVBConfig,
@@ -93,6 +99,7 @@ def compute_quota(units: int, rate: float = 0.25) -> float:
 """
 
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestBantamFactoryIntegrationSmoke(unittest.TestCase):
     def test_full_three_step_bantam_swarm_e2e_loop(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bantam_kvlink_e2e_") as tmp_dir:

@@ -79,7 +79,7 @@ Running **C8 concurrent waves** on `WARMIND-Qwen4-35B-A3B-DUO` (`262,144` output
 
 ### 4. The 14 Real Agentic Harness & Launch Anti-Sandbagging Traps
 
-Before trusting any inherited launch script or coding harness, audit against the exact regressions we uncovered and fixed in `/mnt/work/AI/KVLink` (`LESSONS_LEARNED.md §1`):
+Before trusting any inherited launch script or coding harness, audit against the exact regressions we uncovered and fixed in the `KVDeck` repo (`LESSONS_LEARNED.md §1`):
 
 #### A. Flare Launch Flags — Single Source of Truth (`kvlink/studio/config_registry.py`)
 

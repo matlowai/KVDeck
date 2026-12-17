@@ -50,6 +50,7 @@ gemma4 = [
 ]
 dev = [
   "pytest>=8.0.0",
+  "numpy>=1.26.0",
 ]
 
 [project.urls]
@@ -63,6 +64,7 @@ kvlink = "kvlink.cli:main"
 kvlink-server = "kvlink.server:main"
 kvlink-studio = "kvlink.studio.server:main"
 kvlink-os = "kvlink.os_core.cli:main"
+kvdeckd = "kvlink.os_core.kvdeckd:main"
 
 [tool.setuptools]
 include-package-data = false

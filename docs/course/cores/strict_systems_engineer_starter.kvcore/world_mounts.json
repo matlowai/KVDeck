@@ -14,5 +14,5 @@
   "l3_concept_map_path": null,
   "read_only_shared": true,
   "sigreg_checkpoint_path": null,
-  "workspace_root": "/mnt/work/AI/KVLink"
+  "workspace_root": "."
 }

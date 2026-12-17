@@ -1,27 +1,27 @@
 {
   "core_id": "strict_systems_engineer",
-  "core_sha256": "1fa966c7edf585ba88d92a18676fdb5b612ce867598ee0fc4d5c14de3723926e",
+  "core_sha256": "ae2ea8a457747efa3f7644fa18517b17b7cf3f84bfa1fcab3132b18629dc603e",
   "created_at": 1765900800.0,
   "default_max_tokens": 262144,
   "event_count": 2,
   "file_hashes": {
     "basis.json": "d0d45a187273bc6068b1c2a605e147cb1e7c6212363e1b9fd113698a82baa132",
-    "l3_events.jsonl": "c7bdb56b0fe1ee250f22249c3de55d838736e0b558247c5f1a64c1892930da17",
+    "l3_events.jsonl": "fe074b1de6593fb9a6e548152caedf7bcf06644a7aefe83382e2c3e11869a8f4",
     "l3_lessons.md": "044843aebb35b96c522108af08687266be798fa9b91b1eb229a7875241b307bc",
     "reflexes.json": "fd1b5ddd339fc2fc63d029615c0af2f792c20a57801b9ea19f7d2455cd1d5782",
-    "world_mounts.json": "58ebdc40c95f52afd0ba8ff49903a1a4801452472b92797e1040553b35080476"
+    "world_mounts.json": "1bd5eda0f455e9fed9032ded904ae8e3b50382854c434bd15ae41a411538d907"
   },
   "format_version": "1.0.0",
   "layer_hashes": {
-    "history": "26dba3c61dc6955858125b4f34c000da91d9cc0c7ec2381abc9df60c99f31552",
+    "history": "c7fb091370df42be44a37875fab8d81385ecf0dc1887c3a29d49fe5fed03b0e1",
     "reflexes": "fd1b5ddd339fc2fc63d029615c0af2f792c20a57801b9ea19f7d2455cd1d5782",
     "soul": "d0d45a187273bc6068b1c2a605e147cb1e7c6212363e1b9fd113698a82baa132",
-    "world": "58ebdc40c95f52afd0ba8ff49903a1a4801452472b92797e1040553b35080476"
+    "world": "1bd5eda0f455e9fed9032ded904ae8e3b50382854c434bd15ae41a411538d907"
   },
   "lineage": [],
   "parent_sha256": null,
   "soul_id": "strict_systems_engineer",
   "step_t": 3,
   "tag": "starter",
-  "updated_at": 1797466291.892522
+  "updated_at": 1797533750.769451
 }

@@ -31,7 +31,13 @@ import sys
 import unittest
 from unittest import mock
 
-import numpy as np
+try:
+    import numpy as np
+
+    HAS_NUMPY = True
+except ImportError:
+    np = None  # type: ignore[assignment]
+    HAS_NUMPY = False
 
 from kvlink.os_core import (
     ALERT_GREEN,
@@ -77,6 +83,7 @@ def _make_disjoint_mdqa_embeddings(n: int = 8, d: int = 128) -> np.ndarray:
     return vecs
 
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestAdaptiveKEntanglementGuard(unittest.TestCase):
     def test_high_coherence_recommends_k8_sym_norm(self) -> None:
         emb = _make_coherent_embeddings(n=8, d=128)
@@ -154,6 +161,7 @@ class TestAdaptiveKEntanglementGuard(unittest.TestCase):
         self.assertTrue(res_mdqa.ingest_plan.hive_scout_recommendation["doc_aligned"])
 
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestCollinearityGatedDPP(unittest.TestCase):
     def test_well_conditioned_keeps_exact_greedy_untouched(self) -> None:
         # 6 mutually orthogonal bricks -> greedy Gram is I_4 -> lam_min == 1.0 >= 0.12

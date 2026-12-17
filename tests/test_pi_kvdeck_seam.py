@@ -621,6 +621,15 @@ class TestPiKVDeckSeam(unittest.TestCase):
             self.assertIn("kvdeck-flare", combined_off)
             self.assertIn("qwen4-35b-a3b", combined_off)
 
+    def test_kvdeckd_cli_backend_and_backend_url_aliases(self) -> None:
+        from kvlink.os_core.kvdeckd import build_kvdeckd_arg_parser
+
+        parser = build_kvdeckd_arg_parser()
+        args_a = parser.parse_args(["--backend", "http://127.0.0.1:18091", "--port", "18740"])
+        args_b = parser.parse_args(["--backend-url", "http://127.0.0.1:18091", "--port", "18740"])
+        self.assertEqual(args_a.backend, "http://127.0.0.1:18091")
+        self.assertEqual(args_b.backend, "http://127.0.0.1:18091")
+
 
 if __name__ == "__main__":
     unittest.main()

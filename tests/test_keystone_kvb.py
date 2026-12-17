@@ -29,7 +29,13 @@ import sys
 import unittest
 from typing import Optional
 
-import numpy as np
+try:
+    import numpy as np
+
+    HAS_NUMPY = True
+except ImportError:
+    np = None  # type: ignore[assignment]
+    HAS_NUMPY = False
 
 from kvlink import (
     DEFAULT_AUTOBOOST_B_CAP,
@@ -170,6 +176,7 @@ def _attention_kl_fwd(p: np.ndarray, q: np.ndarray) -> float:
 # 1. Zero Eager Torch Import & Pure-NumPy/Python Dispatch
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestA9ImportHygiene(unittest.TestCase):
     def test_zero_eager_torch_import_and_numpy_execution(self) -> None:
         """Importing and running all A9 primitives on NumPy/Python must NEVER import torch."""
@@ -201,6 +208,7 @@ class TestA9ImportHygiene(unittest.TestCase):
 # 2. Relevance-Gated AutoBoost Math, Inverted-Selectivity Cure & Clamping Floor
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestA9RelevanceGatedAutoBoost(unittest.TestCase):
     def test_inverted_selectivity_protection_at_low_pk(self) -> None:
         """At p_K = 0.002 (Carried-Brick query), gated boost stays near 1.0 unlike naive psi/p_K (~400x)."""
@@ -370,6 +378,7 @@ class TestA9RelevanceGatedAutoBoost(unittest.TestCase):
 # 3. Bayram Per-Query-Head Exclusion Mask (1D [H_q] & 2D [L, H_q], GQA 8:1)
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestA9BayramHeadExemptMask(unittest.TestCase):
     def test_bayram_exact_zero_diff_gqa_8to1_numpy(self) -> None:
         """GQA 8:1 (H_q=16, H_kv=2): exempt heads have bit-exact 0.0 diff; active siblings in same KV group boost."""
@@ -466,6 +475,7 @@ class TestA9BayramHeadExemptMask(unittest.TestCase):
 # 4. PRISM-Delta V-Only Anchor Steering (v_scale_k)
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestA9PrismVAnchorSteer(unittest.TestCase):
     def test_prism_v_equivalence_and_zero_routing_perturbation(self) -> None:
         rng = np.random.default_rng(31415)
@@ -545,6 +555,7 @@ class TestA9PrismVAnchorSteer(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 @unittest.skipUnless(HAS_TORCH, "PyTorch not installed")
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestA9TorchPathParity(unittest.TestCase):
     def test_torch_numpy_parity_autoboost_bayram_and_prism_v(self) -> None:
         rng = np.random.default_rng(555)
@@ -611,6 +622,7 @@ class TestA9TorchPathParity(unittest.TestCase):
 # 6. BOS Token-0 / KVD_SYSTEM_PRIMER Strict Sink Isolation Guard
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestA9BosInRestSliceGuard(unittest.TestCase):
     def test_valid_qwen4_prefix_layout_passes(self) -> None:
         # Exact A9 Part 3 layout: R_sink=[0, 53), K_lex=[53, 37485), C_code=[37485, 45677)

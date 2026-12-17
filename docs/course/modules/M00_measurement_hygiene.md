@@ -19,9 +19,9 @@ Thinking models (`Qwen4-35B-A3B`, `DeepSeek`, etc.) do not have Gaussian output 
 If you cap `max_tokens` at `4096`, `8192`, or even `32768` ("just for a fast bench"), you right-censor the exact hard problems where memory methods diverge. Worse: if your treatment happens to think slightly shorter than the baseline, a `32k` cap **fabricates an accuracy win out of thin air** purely by cutting off the baseline mid-`<think>`!
 
 **Real Code Anchor — Fail-Closed Output Policy:**
-In [journal_backup/output_policy.py](/mnt/weights/ai/kvlink/journal_backup/output_policy.py) and [kvlink/studio/config_registry.py](../../kvlink/studio/config_registry.py#L139-L149):
+In `journal_backup/output_policy.py` (lab harness) and [kvlink/studio/config_registry.py](../../../kvlink/studio/config_registry.py#L139-L149):
 - **Default allowance:** `HIGH_OUTPUT = 262_144` (`256k` tokens) across all runners, servers, and presets.
-- **Hard legacy floor:** `MIN_OUTPUT = 65_536` (`64k` tokens) — `RuntimeConfigStore.update({"default_max_tokens": 32768})` raises `ValueError` immediately (verified in [tests/test_audit_sandbag_fixes.py](../../tests/test_audit_sandbag_fixes.py#L119-L121)).
+- **Hard legacy floor:** `MIN_OUTPUT = 65_536` (`64k` tokens) — `RuntimeConfigStore.update({"default_max_tokens": 32768})` raises `ValueError` immediately (verified in [tests/test_audit_sandbag_fixes.py](../../../tests/test_audit_sandbag_fixes.py#L119-L121)).
 - **Context sizing invariant:** Before admission, `output_policy.validate()` verifies:
   $$n_{\text{ctx}} \;\ge\; L_{\text{prompt}} + M_{\text{allow}}, \qquad M_{\text{backend}} \;\ge\; M_{\text{allow}},$$
   rejects any nested `thinking_token_budget` / `reasoning_budget` side-cap, rejects `enable_thinking: false`, and uses `json.loads(..., object_pairs_hook=unique)` in `check_wire()` to reject duplicate JSON keys on the wire!
@@ -34,7 +34,7 @@ In [journal_backup/output_policy.py](/mnt/weights/ai/kvlink/journal_backup/outpu
 Modern inference servers silently reuse KV blocks across back-to-back requests sharing a prefix. If you run Treatment after Baseline (or run multiple questions against the same document without flushing), `cached_tokens > 0` turns a `128k` cold prefill into a `50 ms` warm hit — fabricating a fake `15×` TTFT speedup or distorting latency comparisons.
 
 **KVDeck Rule:**
-- Benchmark presets set `prefix_cache_memory_gb = 0` and `prefix_cache_disk_max_write_gb_per_day = 0` ([config_registry.py](../../kvlink/studio/config_registry.py#L600-L601)).
+- Benchmark presets set `prefix_cache_memory_gb = 0` and `prefix_cache_disk_max_write_gb_per_day = 0` ([config_registry.py](../../../kvlink/studio/config_registry.py#L600-L601)).
 - Cold baselines assert **`cached_tokens == 0`** on every single item. Wave 8 explicitly rejected and re-ran contaminated warm-cache measurements rather than publishing tainted numbers.
 
 ### 3. Failure Mode #3: Silent Prompt / Context Truncation
@@ -92,7 +92,7 @@ A common newcomer question: *"Why can't I just send requests one by one (`C1`) i
 | **Output Policy & Config Registry** | Automated Guardrail | `262,144` default / `65,536` hard floor (`32768` raises `ValueError`) | Fail-closed preflight in `output_policy.py` & `config_registry.py` |
 | **Local Raw Audit Trail** | Durable Verification | `8,393` verified local raw captures (full thinking + token IDs) | Never discard raw responses before scoring |
 
-**Code Anchors:** [journal_backup/output_policy.py](/mnt/weights/ai/kvlink/journal_backup/output_policy.py) · [workstreams/canary_c8.py](/mnt/weights/ai/kvlink/workstreams/canary_c8.py) · [kvlink/studio/config_registry.py](../../kvlink/studio/config_registry.py) · [tests/test_audit_sandbag_fixes.py](../../tests/test_audit_sandbag_fixes.py)
+**Code Anchors:** `journal_backup/output_policy.py` (lab harness) · `workstreams/canary_c8.py` (lab harness) · [kvlink/studio/config_registry.py](../../../kvlink/studio/config_registry.py) · [tests/test_audit_sandbag_fixes.py](../../../tests/test_audit_sandbag_fixes.py)
 
 ---
 
@@ -112,7 +112,7 @@ You will intentionally **break** three naive evaluation harnesses and watch the 
 ### Curated Threads to Revisit Later
 1. **Survival Analysis for Right-Censored Reasoning Traces:** When an older historical dataset (like non-compliant December 14 daytime records) *was* capped at `8k` or `32k`, raw `MeanGen` is downward-biased. Kaplan-Meier survival estimators treat `closed_think == False` traces as right-censored observations rather than true lengths — useful for forensic audits of external papers, though never a substitute for re-running at `262,144`!
 2. **Multiple-Testing Control Across Multi-Domain Suites:** When evaluating one router across 6 domains (`Code`, `MDQA`, `SDQA`, `Dialogue`, `LICL`, `Structured`), running 6 unadjusted tests raises family-wise error to $1 - 0.95^6 = 26.5\%$. Holm-Bonferroni step-down adjustment and prospective strictly-disjoint holdouts (as used in `M05` Auto-Router v1 → v2 across `64` unseen docs) guard against post-hoc cherry-picking.
-3. **Wire-Level Request Integrity:** Look closely at `check_wire()` in [journal_backup/output_policy.py](/mnt/weights/ai/kvlink/journal_backup/output_policy.py#L56-L63): why does it reject duplicate JSON keys (`{"max_tokens": 262144, "max_tokens": 4096}`)? Because different HTTP proxies and JSON parsers apply first-key-wins vs. last-key-wins inconsistently!
+3. **Wire-Level Request Integrity:** Look closely at `check_wire()` in `journal_backup/output_policy.py` (lab harness): why does it reject duplicate JSON keys (`{"max_tokens": 262144, "max_tokens": 4096}`)? Because different HTTP proxies and JSON parsers apply first-key-wins vs. last-key-wins inconsistently!
 
 ### 3-Question Mini-16-Mode Self-Check
 

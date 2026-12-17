@@ -103,7 +103,7 @@ Why did `blackforge_flare_c8_fast` hit **`4,225 tok/s`** on a single RTX PRO 600
 | `monitor_entropy` | `False` | Keeps top-20 logprobs extraction off during production/benchmark throughput runs (opt-in via `blackforge_diagnostic_entropy`). |
 | `prefix_cache_memory_gb` | `0` | Disables implicit prefix caching so every cold baseline guarantees `cached_tokens == 0` (`L1`). |
 | `dpo_scale` | `0.35` | Gate-1 bit-exact query LoRA adapter scale (`0.0` disables cleanly). |
-| GPU Serialization | `CUDA_DEVICE_ORDER=PCI_BUS_ID` | Max `1` heavy job per GPU; coordinate via `/mnt/work/AI/hq/scripts/slot_broker.py wrap`. Record GPU temps as telemetry — never invent ad-hoc thermal sleeps/cutoffs unless required by an explicit operator safety policy. |
+| GPU Serialization | `CUDA_DEVICE_ORDER=PCI_BUS_ID` | Max `1` heavy job per GPU; coordinate via a local GPU slot broker (e.g., `slot_broker.py wrap`). Record GPU temps as telemetry — never invent ad-hoc thermal sleeps/cutoffs unless required by an explicit operator safety policy. |
 
 ---
 

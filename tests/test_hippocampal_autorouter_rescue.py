@@ -22,7 +22,13 @@ import sys
 import unittest
 from unittest import mock
 
-import numpy as np
+try:
+    import numpy as np
+
+    HAS_NUMPY = True
+except ImportError:
+    np = None  # type: ignore[assignment]
+    HAS_NUMPY = False
 
 from kvlink.studio import (
     AutoRouterV2,
@@ -42,6 +48,7 @@ PROSE_ARCHIVE_DOC = (
 ) * 18
 
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestHippocampalAutoRouterRescue(unittest.TestCase):
     def test_backward_compatible_exact_abstain_without_index_or_rescue(self) -> None:
         router = AutoRouterV2()

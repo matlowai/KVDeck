@@ -153,10 +153,10 @@ Add this server entry to your editor's MCP configuration (`mcp_config.json` / `.
         "-m",
         "kvlink.studio.mcp_server",
         "--workspace",
-        "/mnt/work/AI/KVLink"
+        "/path/to/KVDeck"
       ],
       "env": {
-        "PYTHONPATH": "/mnt/work/AI/KVLink"
+        "PYTHONPATH": "/path/to/KVDeck"
       }
     }
   }

@@ -9,7 +9,18 @@
 [![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(38pp)-059669?logo=adobeacrobatreader)](docs/papers/kvdeck_technical_report_preview.pdf)
 [![Hugging Face Adapters](https://img.shields.io/badge/Hugging_Face-MATLOWAI%2FKVDeck-f59e0b?logo=huggingface)](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b)
 
-[Watch Launch Videos & Technical Report](https://matlowai.github.io/KVDeck/) · [Reproduce Video Benchmarks](experiments/REPRODUCE_FLAGSHIP_VIDEO.md) · [Read Technical Report Preview PDF (`38 pp`, seeking review)](docs/papers/kvdeck_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVDeck Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
+[12-Module CPU Course (`M00–M11`)](docs/course/README.md) · [BantamFactory Integration Guide](docs/BANTAM_INTEGRATION_GUIDE.md) · [`pi-kvdeck` + `kvdeckd`](pi_extension/README.md) · [`Keystone-KVB`](kvlink/keystone_kvb.py) · [Watch Launch Videos & Technical Report](https://matlowai.github.io/KVDeck/) · [Read Technical Report Preview PDF (`38 pp`, seeking review)](docs/papers/kvdeck_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVDeck Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
+
+---
+
+## What's New (December 2026 · `v0.5.1`)
+
+- **12-Module Interactive CPU Course (`M00–M11`):** Hands-on lessons + 12 executable `.ipynb` permutation labs covering measurement hygiene, hybrid GDN+QSA memory, Löwdin `.kvb` geometry, `K=8` hives, SWR `L3` maps, `SIGReg`, `CacheBridge`, `.kvcore/`, `Keystone-KVB`, and KV-OS — runs on CPU in `<5s` per notebook with zero `torch` ([`docs/course/README.md`](docs/course/README.md)).
+- **Multi-Brick `K=8 sym_norm` Super-Scouts:** Order-invariant Löwdin composition (`jepa_gdn_ortho_sym_norm`) hits **`75.0%`** (`60/80`) across `80` exhaustive `>786k`–`4.52M`-token LongBench v2 trials (`3×` lower variance vs. `K=4`, **`-48%`** scout calls, peak `<= 16,384` KV pages, `0` leaks, `0` cutoffs) and **`70.67% ± 8.08%`** across `50/50 × 3-seed` LongBench v2 Code (`26k–4.52M` tok).
+- **`Keystone-KVB` (`kvlink/keystone_kvb.py`):** Pie-preserving 3-way `O(N)` FlashDecoding (**`0.247 ms`** @ `131k`), relevance-gated **`Keystone-AutoBoost`** (`0.249 ms` `A9-Prod`), Bayram NoPE copy-head exclusion, `PRISM-V` anchor steering, and `gamma_gdn=0.50` damping — **`100%` (`16/16`)** zero-shot paraphrase recovery on live `Qwen4-35B` with `+0.0 pt` coding/ARC-C safety ([`docs/KEYSTONE_KVB_FLASHDECODING_SPEC.md`](docs/KEYSTONE_KVB_FLASHDECODING_SPEC.md)).
+- **Composable Memory Cores (`.kvcore/`) + `HippocampalIndex` + `BantamFactory` 3-Step Kit:** SHA-256 verified `.kvcore/` bundles (`100%` current-truth / `0%` stale bleed through `PI Depth 50`), `0.44 ms` vectorized `decide_batch()` triage, `AutoRouterV2` micro-brick rescue, and clean-room `crosscheck.py` verification ([`docs/BANTAM_INTEGRATION_GUIDE.md`](docs/BANTAM_INTEGRATION_GUIDE.md)).
+- **`pi-kvdeck` Coding Agent Extension + `kvdeckd` Daemon:** Zero-npm `pi 1.9.0` extension over loopback HTTP/MCP (`kvdeckd`, `127.0.0.1:18740`) with Two-Plane prefix caching, 3-hash `FastAST-CoW`, `/soul`, `/core`, `/wrap`, and `/ask` ([`pi_extension/README.md`](pi_extension/README.md)).
+- **Zero-Dep Pure-Stdlib Core & Standing `256k` Thinking Ceiling:** `kvlink` installs with **`0` required dependencies** (`534` tests, zero eager `torch` imports) and enforces a standing **`262,144` (`256k`)** thinking-model output allowance (`65,536` hard floor) across all runners, daemons, and benchmarks.
 
 ---
 
@@ -77,7 +88,7 @@ Standard LLM serving engines treat the KV cache as a strictly **append-only pref
 
 ## Interactive Live Workspace: KVDeck Studio
 
-[`kvlink/studio/`](kvlink/studio/) + [`studio/`](studio/) is a pluggable virtual-memory AI workspace with **7 WCAG 2.2 AA/AAA themes** (**Sage Light**, **Evergreen Dark**, **Midnight**, **Archmage Dark**, **Manila Paper**, **High Contrast Dark (AAA)**, and **High Contrast Light (AAA)**), **5 built-in Interactive Tutorials** (`🎓 Tutorials` with automatic pre-tutorial session snapshot & clean restore), **`[KV-OS | Legacy]` memory toggle** + side-by-side **`⚔ Coding A/B`** (`KV-OS` vs. `pi --mode rpc`), local voice & screen-reader pass-through, and a zero-wear Companion Knowledge Base — connected directly to Helios, `llama.cpp`, `transformers`, or any OpenAI-compatible backend (`max_tokens >= 65,536` floor on thinking models).
+[`kvlink/studio/`](kvlink/studio/) + [`studio/`](studio/) is a pluggable virtual-memory AI workspace with **7 WCAG 2.2 AA/AAA themes** (**Sage Light**, **Evergreen Dark**, **Midnight**, **Archmage Dark**, **Manila Paper**, **High Contrast Dark (AAA)**, and **High Contrast Light (AAA)**), **5 built-in Interactive Tutorials** (`🎓 Tutorials` with automatic pre-tutorial session snapshot & clean restore), **`[KV-OS | Legacy]` memory toggle** + side-by-side **`⚔ Coding A/B`** (`KV-OS` vs. `pi --mode rpc`), local voice & screen-reader pass-through, and a zero-wear Companion Knowledge Base — connected directly to Helios, `llama.cpp`, `transformers`, or any OpenAI-compatible backend (`262,144` standing default / `65,536` hard floor on thinking models).
 
 ### 1. 3-Pane Sage Light Workspace: VS Code File Tree, Live GPU Chat & Code Editor
 
@@ -148,7 +159,7 @@ Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **
 
 ## Verified Benchmarks
 
-All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers) on `2× RTX PRO 6000 Blackwell 96 GiB`, enforcing a hard **`max_tokens >= 65,536`** output ceiling, official Qwen4 Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and full raw `<think>` trace capture. Full per-stage tables and receipts live in [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md).
+All benchmarks target **`Qwen4-35B-A3B`** (`30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers) on `2× RTX PRO 6000 Blackwell 96 GiB`, enforcing a standing **`262,144` (`256k`)** output allowance (**`65,536`** hard floor on all thinking models), official Qwen4 Thinking Mode sampling (`temp=1.0, top_p=0.95, top_k=20, presence_penalty=0.0`), and full raw `<think>` trace capture. Full per-stage tables and receipts live in [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md).
 
 ### External CodeBench Suites
 
@@ -237,10 +248,15 @@ pip install "git+https://github.com/matlowai/KVDeck.git"
 pip install "kvlink[transformers] @ git+https://github.com/matlowai/KVDeck.git"
 ```
 
-### 1. Clone & Run the Zero-GPU Unit Tests
+### 1. Clone & Run the Zero-GPU Unit Tests (`534` Tests)
 
 ```bash
 git clone https://github.com/matlowai/KVDeck.git && cd KVDeck
+
+# Full CPU dev & course suite (installs pytest + numpy; zero GPU / zero torch required)
+pip install -e ".[dev]" && pytest
+
+# Or pure-stdlib smoke suite with zero third-party packages installed
 python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
 ```
 
@@ -296,7 +312,9 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 KVDeck Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
 ```bash
-# Run the full zero-GPU test suite (220+ tests incl. Studio guardrails, adapters, BPE seam audit, OS core, regressions & notebooks)
+# Run the full zero-GPU test suite (534 tests incl. Studio guardrails, adapters, BPE seam audit, Keystone-KVB, OS core, .kvcore & M00-M11 course notebooks)
+pip install -e ".[dev]" && pytest
+# Pure-stdlib fallback (zero external deps):
 python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
 
 # Validate built-in and template skins
@@ -320,11 +338,14 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 
 | Path | Description |
 | :--- | :--- |
-| [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), two-sided `BpeValidPagePadder` (`bpe_seam.py`), 10-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP/SSE server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
-| [`kvlink/arch/`](kvlink/arch/) | Pluggable `KVArchAdapter` registry (`rope_standard`, `olmicro_nope_gdn`, `inkling2_local_relpos`, `qwen4_gdn_mrope`, `qwen35_gdn_imrope`, `gemma4_hybrid`). |
+| [`kvlink/`](kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), `Keystone-KVB` (`keystone_kvb.py`), two-sided `BpeValidPagePadder` (`bpe_seam.py`), 10-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP/SSE server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
+| [`kvlink/arch/`](kvlink/arch/) | Pluggable `KVArchAdapter` registry (`rope_standard`, `olmicro_nope_gdn`, `inkling2_local_relpos`, `qwen4_gdn_mrope`, `qwen35_gdn_imrope`, `gemma4_hybrid`) + `jepa_gdn_ortho_sym_norm`. |
 | [`kvlink/backends/`](kvlink/backends/) | Pure PyTorch / Hugging Face `transformers` backend (`hf_transformers.py`) & notebook helper (`playground.py`). |
-| [`kvlink/os_core/`](kvlink/os_core/) | KV-block-native Agent OS: JSONL `SessionTree` (`/fork`, `/switch`), `ASTSymbolIndex`, `KVCompactor`, `ConstitutionalWatcher`, and `/reload` `ExtensionManager`. |
-| [`kvlink/studio/`](kvlink/studio/) | KVDeck Studio headless kernel: Layer 1 Guardrails reference monitor (`guardrails.py`), Knowledge Graph & `DomainIndexer` (`graph.py`), Helios/`llama.cpp`/OpenAI/`transformers` adapters, kernel (`kernel.py`), and HTTP/SSE server (`server.py`). |
+| [`kvlink/os_core/`](kvlink/os_core/) | KV-block-native Agent OS: `kvdeckd` daemon (`kvdeckd.py`), clean-room verifier (`crosscheck.py`), `LCARSWatchdog`, JSONL `SessionTree` (`/fork`, `/switch`), `ASTSymbolIndex`, `KVCompactor`, `ConstitutionalWatcher`, and `/reload` `ExtensionManager`. |
+| [`kvlink/studio/`](kvlink/studio/) | KVDeck Studio headless kernel: `.kvcore/` Memory Cores (`memory_core.py`), `HippocampalIndex` (`hippocampal_index.py`), `AutoRouterV2` (`auto_router.py`), `AgentGateway` & MCP server (`agent_gateway.py`, `mcp_server.py`), Layer 1 Guardrails (`guardrails.py`), Knowledge Graph (`graph.py`), adapters, kernel (`kernel.py`), and HTTP/SSE server (`server.py`). |
+| [`docs/course/`](docs/course/README.md) | 12-Module Interactive CPU Course (`M00–M11` lessons + 12 executable `.ipynb` permutation labs + starter `.kvcore/` bundles + Math/Systems appendices). |
+| [`docs/BANTAM_INTEGRATION_GUIDE.md`](docs/BANTAM_INTEGRATION_GUIDE.md) | 3-step progressive multi-agent swarm integration kit (`FastAST-CoW`, `crosscheck.py`, `kvdeckd`, `.kvcore/`, `decide_batch()`). |
+| [`pi_extension/`](pi_extension/README.md) | `pi-kvdeck` — zero-npm thin `pi 1.9.0` coding-agent extension backed by local `kvdeckd`. |
 | [`examples/`](examples/) | 9 Colab-ready interactive notebooks (`Mid-Bus Yoink`, `Rule-Remix`, `Why Naive KV Breaks`, `Olmicro 2.7B NoPE`, `Inkling 2 Mini RelPos`, `Qwen4-35B-FP8 + KV-OS v2`, `Multi-Agent Blast Radius`, `Live Hot-Swap & 3-Regime Router`, `KV-OS v3 Coding Agent A/B`). |
 | [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md) | 5-tokenizer two-sided BPE seam audit (`22,000/22,000 = 100.0%` legal seams vs. `0.0%` naive space / `0.4%–1.2%` naive newline; closes Issue #2). |
 | [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md) | Stage 33E `Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA) live SWE-bench `eval12` (`9/12 == 9/12`, `16.8×` TTFT) & RepoQA `40/40` up to `135.6k`t (`28.3×` TTFT). |

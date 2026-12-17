@@ -33,7 +33,7 @@ flowchart TB
 ```
 
 **Real Code Anchor — Pluggable Architecture Abstraction:**
-In [kvlink/arch/base.py](../../kvlink/arch/base.py#L18-L135), KVLink decouples every model's physical memory geometry behind two orthogonal enums inside `ArchCapabilities`:
+In [kvlink/arch/base.py](../../../kvlink/arch/base.py#L18-L135), KVLink decouples every model's physical memory geometry behind two orthogonal enums inside `ArchCapabilities`:
 - **`PositionalStrategy`**: `NOPE`, `RELATIVE_BIAS`, `ROPE_NEOX`, `ROPE_PROPORTIONAL` (Gemma-4 `D/2`-stride), `MROPE` (Qwen4-35B-A3B), `IMROPE` (Qwen3.8-27B).
 - **`StateStrategy`**: `NONE` (pure attention: Llama-3, Gemma-4), `GDN_RECURRENT` (Qwen4, Qwen3.5, Olmicro), `SLIDING_RING_SCONV` (bounded sliding ring + short-conv).
 - **`BrickKVPayload`**: Holds `kv_layers` (per-layer `(k, v)` tensors of shape `[1, H_kv, S, D]`), optional `recurrent_state` (GDN matrices), optional `local_state` (QSA compressed indexer keys / short-conv tails), and `orig_pos_offset`.
@@ -49,13 +49,13 @@ Suppose brick $B$ was extracted starting at position $p_{\text{orig}}$ and is no
 
 $$k'_t = R(\Delta\text{pos})\, k_t \quad \text{on rotary dims } [0:\text{rotary\_dim}), \qquad k'_t = k_t \quad \text{on NoPE dims } [\text{rotary\_dim}:D).$$
 
-You NEVER recompute the FFN, projections, or $V$! You only apply a cheap orthogonal rotation to the rotary slice of stored $K$ (and QSA compressed indexer keys in [qwen4_gdn_mrope.py](../../kvlink/arch/qwen4_gdn_mrope.py#L126-L143)).
+You NEVER recompute the FFN, projections, or $V$! You only apply a cheap orthogonal rotation to the rotary slice of stored $K$ (and QSA compressed indexer keys in [qwen4_gdn_mrope.py](../../../kvlink/arch/qwen4_gdn_mrope.py#L126-L143)).
 
 - **Partial RoPE / NoPE Tail (`Qwen4-35B-A3B`):** Qwen4's QSA layers have `head_dim = 256` with `rotary_dim = 64` (`rope_theta = 1e7`). Its Block-4 compressed selector keys (`IDX_K`, `128`-d) split cleanly in half:
   - Dims `[0:64]` carry **RoPE positional phase** (sensitive to $\Delta\text{pos}$).
   - Dims `[64:128]` are **NoPE (No Positional Encoding)** — strictly position-invariant!
 - **Live Lab Receipt (`+64`-token shift test):** Shifting a real Qwen4 brick by `+64` tokens drops RoPE cosine similarity to **`0.6913`**, while the NoPE tail holds **`0.9923`**! That position-invariant `[64:128]` slice is the physical substrate for KVDeck's `SIGReg` Hippocampal Router (`M05`).
-- **Gemma-4 `D/2`-Stride Proportional RoPE Pitfall:** In [gemma4_hybrid.py](../../kvlink/arch/gemma4_hybrid.py#L49-L83), Gemma-4's global layers (`head_dim = 512`, `partial_rotary_factor = 0.25`) pair `x[p]` with `x[p + D//2]` (`p` with `p + 256`) and zero-pad `inv_freq` on inactive indices — NOT NeoX `[0:R)`. Using `StandardRoPEAdapter` on Gemma-4 silently scrambles every global layer!
+- **Gemma-4 `D/2`-Stride Proportional RoPE Pitfall:** In [gemma4_hybrid.py](../../../kvlink/arch/gemma4_hybrid.py#L49-L83), Gemma-4's global layers (`head_dim = 512`, `partial_rotary_factor = 0.25`) pair `x[p]` with `x[p + D//2]` (`p` with `p + 256`) and zero-pad `inv_freq` on inactive indices — NOT NeoX `[0:R)`. Using `StandardRoPEAdapter` on Gemma-4 silently scrambles every global layer!
 
 ---
 
@@ -81,7 +81,7 @@ Therefore, **Gated DeltaNet is literally 1-step online gradient descent with wei
 
 ### 4. Anatomy of a `.kvb` / `KVB2OFFL` Brick & Special-Token Sanitization
 
-When Flare/Helios offloads a `.kvb` brick via `POST /v1/kv/offload`, it emits a compact, zero-copy binary container parsed by [`parse_kvb2_offload_bytes()`](../../kvlink/studio/auto_router.py#L679-L707) and [`extract_nope_idxk_from_kvb2_bytes()`](../../kvlink/studio/auto_router.py#L720-L868):
+When Flare/Helios offloads a `.kvb` brick via `POST /v1/kv/offload`, it emits a compact, zero-copy binary container parsed by [`parse_kvb2_offload_bytes()`](../../../kvlink/studio/auto_router.py#L679-L707) and [`extract_nope_idxk_from_kvb2_bytes()`](../../../kvlink/studio/auto_router.py#L720-L868):
 
 ```text
 Offset                 Field                 Meaning
@@ -102,7 +102,7 @@ Inside `pages_blob`:
 #### Honest Production Bug Catch: `<|...|>` Special-Token Injection
 During real repository indexing, we hit a nasty silent failure: source code files inside ML repos frequently contain literal special-token strings like `"<|im_end|>"`, `"<|vision_start|>"`, `"<|image_pad|>"`, or `"<|endoftext|>"` inside Python/JSON string literals! Passing raw `body_text` straight to `/v1/kv/extract` caused the tokenizer to parse those literals as **live control tokens** — terminating the brick mid-file or triggering multimodal pad errors!
 
-**Production Fix ([kvlink/studio/adapters.py](../../kvlink/studio/adapters.py#L215-L238)):**
+**Production Fix ([kvlink/studio/adapters.py](../../../kvlink/studio/adapters.py#L215-L238)):**
 ```python
 _SPECIAL_TOKEN_RE = re.compile(r"<\|([^\s|<>]{1,128})\|>")
 
@@ -113,7 +113,7 @@ def _sanitize_brick_body_text_with_count(text: str) -> tuple[str, int]:
 ```
 - Neutralizes `<|im_end|>` → `< |im_end|>` in **`body_text` ONLY** (leaving `system_prompt` chat templates untouched!).
 - Leaves ordinary code operators (`a < b`, `(a | b) > 0`, `f <| x |> g` with spaces) **bit-identical**!
-- Tracked live by **Sensor #5 (Brick Structural Health Lint)** (`total_neutralized_special_tokens`, `bricks_page_aligned_64`, locked down by [`test_extract_brick_sanitizes_special_tokens_in_body_only`](../../tests/test_audit_sandbag_fixes.py#L162-L223)).
+- Tracked live by **Sensor #5 (Brick Structural Health Lint)** (`total_neutralized_special_tokens`, `bricks_page_aligned_64`, locked down by [`test_extract_brick_sanitizes_special_tokens_in_body_only`](../../../tests/test_audit_sandbag_fixes.py#L162-L223)).
 
 ---
 
@@ -126,7 +126,7 @@ def _sanitize_brick_body_text_with_count(text: str) -> tuple[str, int]:
 | **Qwen4 Hybrid KV Footprint** | **`696,320 B/page`** (`10,880 B/tok`) vs. Llama-3-8B `131,072 B/tok` | `12×` smaller KV per token enables `1M` tokens in `10.625 GiB` |
 | **`<\|...\|>` Injection Bug Caught** | `17/17` special tokens neutralized, `0` false positives on normal code | Sanitize `body_text` only; never sanitize `system_prompt` |
 
-**Code Anchors:** [kvlink/arch/base.py](../../kvlink/arch/base.py) · [kvlink/arch/qwen4_gdn_mrope.py](../../kvlink/arch/qwen4_gdn_mrope.py) · [kvlink/arch/gemma4_hybrid.py](../../kvlink/arch/gemma4_hybrid.py) · [kvlink/studio/adapters.py](../../kvlink/studio/adapters.py) · [kvlink/studio/auto_router.py](../../kvlink/studio/auto_router.py)
+**Code Anchors:** [kvlink/arch/base.py](../../../kvlink/arch/base.py) · [kvlink/arch/qwen4_gdn_mrope.py](../../../kvlink/arch/qwen4_gdn_mrope.py) · [kvlink/arch/gemma4_hybrid.py](../../../kvlink/arch/gemma4_hybrid.py) · [kvlink/studio/adapters.py](../../../kvlink/studio/adapters.py) · [kvlink/studio/auto_router.py](../../../kvlink/studio/auto_router.py)
 
 ---
 

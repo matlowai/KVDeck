@@ -31,7 +31,13 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
-import numpy as np
+try:
+    import numpy as np
+
+    HAS_NUMPY = True
+except ImportError:
+    np = None  # type: ignore[assignment]
+    HAS_NUMPY = False
 
 from kvlink import (
     KeystoneKVBConfig,
@@ -308,6 +314,7 @@ class TestKeystoneImportAndConfig(unittest.TestCase):
 # 2. Dense O(N^2) vs O(N) 3-Way FlashDecoding Equivalence & Invariants
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestKeystoneFlashDecode3Way(unittest.TestCase):
     def test_dense_vs_flash_decode_equivalence_numpy_fp32(self) -> None:
         rng = np.random.default_rng(42)
@@ -472,6 +479,7 @@ class TestKeystoneFlashDecode3Way(unittest.TestCase):
 # 3. Generalized M-Tier Reduction & Extreme Numerical Stability
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestKeystoneMultiTierAndStability(unittest.TestCase):
     def test_multitier_soul_lexicon_carried_pie_preservation_numpy_and_torch(self) -> None:
         rng = np.random.default_rng(2026)
@@ -604,6 +612,7 @@ class TestKeystoneMultiTierAndStability(unittest.TestCase):
 # 4. GDN Damping & Empirically Calibrated Policy Recommender
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestGdnDampingAndPolicyRecommender(unittest.TestCase):
     def test_apply_gdn_damping_numpy_and_dicts(self) -> None:
         arr = np.array([[1.0, -2.0], [3.0, 4.0]], dtype=np.float32)

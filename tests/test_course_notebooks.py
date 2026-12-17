@@ -15,6 +15,7 @@ contract:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,9 @@ import re
 import subprocess
 import sys
 import unittest
+
+HAS_NUMPY = importlib.util.find_spec("numpy") is not None
+NUMPY_IMPORT_RE = re.compile(r"^\s*(?:import\s+numpy\b|from\s+numpy\b)", re.MULTILINE)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COURSE_DIR = REPO_ROOT / "docs" / "course"
@@ -85,6 +89,16 @@ def _cell_source_text(cell: dict) -> str:
     if isinstance(src, list):
         return "".join(str(line) for line in src)
     return str(src)
+
+
+def _notebook_requires_numpy(nb_path: Path) -> bool:
+    """Return True if any code cell in the notebook imports numpy directly."""
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    for cell in nb.get("cells", []):
+        if isinstance(cell, dict) and cell.get("cell_type") == "code":
+            if NUMPY_IMPORT_RE.search(_cell_source_text(cell)):
+                return True
+    return False
 
 
 class TestCourseNotebooks(unittest.TestCase):
@@ -177,6 +191,8 @@ class TestCourseNotebooks(unittest.TestCase):
 
         for nb_path in notebooks:
             with self.subTest(notebook=nb_path.name):
+                if not HAS_NUMPY and _notebook_requires_numpy(nb_path):
+                    self.skipTest(f"numpy required to execute {nb_path.name}")
                 proc = subprocess.run(
                     [sys.executable, "-c", _SUBPROCESS_RUNNER, str(nb_path)],
                     cwd=str(NOTEBOOKS_DIR),

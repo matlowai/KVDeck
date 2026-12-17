@@ -31,7 +31,13 @@ import time
 import unittest
 from unittest import mock
 
-import numpy as np
+try:
+    import numpy as np
+
+    HAS_NUMPY = True
+except ImportError:
+    np = None  # type: ignore[assignment]
+    HAS_NUMPY = False
 
 from kvlink.studio import (
     CausalEvent,
@@ -462,6 +468,7 @@ class TestB10ProactiveInterferenceDepth2To50(unittest.TestCase):
                 self.assertLess(max_gini_seen, 0.45)
 
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestTrackASystem1DecisionHeadAndDecideBatch(unittest.TestCase):
     def test_exact_cosine_equivalence_and_stdlib_fallback_parity(self) -> None:
         rng = np.random.default_rng(20261217)
@@ -669,6 +676,7 @@ class TestTrackASystem1DecisionHeadAndDecideBatch(unittest.TestCase):
         self.assertLess(p95_ms, 2.0, f"Expected p95 < 2.0 ms for 64x26 CPU batch, got {p95_ms:.3f} ms")
 
 
+@unittest.skipUnless(HAS_NUMPY, "numpy required")
 class TestZeroEagerTorchImportB10(unittest.TestCase):
     def test_zero_eager_torch_imports_in_hippocampal_and_memory_core(self) -> None:
         code = (

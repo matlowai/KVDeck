@@ -11,6 +11,8 @@
 
 # Build artifacts
 build/
+dist/
+*.egg-info/
 cmake-build-*/
 *.o
 *.so

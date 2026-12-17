@@ -72,8 +72,9 @@ Point BantamFactory's worker pool at **`kvdeckd`** (`127.0.0.1:18740`) over plai
 
 ```bash
 # Start loopback daemon fronting Flare/Qwen4 (never exposes a LAN socket)
-python3 -m kvlink.os_core.kvdeckd --workspace /path/to/repo --port 18740 \
-  --backend-url http://127.0.0.1:18091 --model qwen4-35b-a3b
+kvdeckd --workspace /path/to/repo --port 18740 \
+  --backend http://127.0.0.1:18091 --model qwen4-35b-a3b
+# (or: python3 -m kvlink.os_core.kvdeckd ...; --backend-url is accepted as an alias)
 ```
 
 ```python

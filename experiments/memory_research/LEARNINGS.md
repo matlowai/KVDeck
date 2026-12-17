@@ -1996,7 +1996,7 @@ Would two correct text candidates justify paying 52,082 positions? Only if they 
 
 ### New direction
 
-The fixed budget question is closed for this roster. Move from retry arithmetic to the [direct edit protocol](../direct_edits/PLAN.md). A small independent synthetic fixture can test a stale parent, a token-boundary change, a dependent reader and an unaffected neighbor. Measure how much evidence must be invalidated before treating local replacement as correct. Keep CPU fixtures separate from live GPU state evidence and release evaluation.
+The fixed budget question is closed for this roster. Move from retry arithmetic to the [direct edit protocol](direct_edits/PLAN.md). A small independent synthetic fixture can test a stale parent, a token-boundary change, a dependent reader and an unaffected neighbor. Measure how much evidence must be invalidated before treating local replacement as correct. Keep CPU fixtures separate from live GPU state evidence and release evaluation.
 
 ## study16
 
