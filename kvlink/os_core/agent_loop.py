@@ -14,17 +14,150 @@ back into the next round for 1-step self-correction.
 from __future__ import annotations
 
 import json
+import queue
 import re
-from typing import Any, Iterator, Mapping, Optional
+import threading
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 
 _TOOL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
 _TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
+_PATCH_TAG_RE = re.compile(r"<patch>\s*(.*?)\s*</patch>", re.S | re.I)
+_SEARCH_REPLACE_RE = re.compile(
+    r"(?:(?:FILE|PATH)\s*:\s*(?P<path>[^\r\n]+)\r?\n)?<<<+\s*SEARCH\r?\n(?P<old>.*?)\r?\n===+\r?\n(?P<new>.*?)\r?\n>>>+\s*REPLACE",
+    re.S | re.I,
+)
 
 
-def parse_tool_calls(text: str) -> list[dict[str, Any]]:
-    """Extract structured tool calls from `<tool_call>{...}</tool_call>` or ```tool_call blocks."""
+def parse_patch_blocks(text: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Parse `<patch>...</patch>` blocks into `edit`/`write` tool calls, returning `(calls, errors)` for R4 fallback."""
+    raw = str(text or "")
+    matches = list(_PATCH_TAG_RE.finditer(raw))
+    calls: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    for idx, m in enumerate(matches, start=1):
+        body = m.group(1).strip()
+        if not body:
+            errors.append(f"<patch> block #{idx} was empty")
+            continue
+
+        # 1) JSON object inside <patch>
+        if body.startswith("{"):
+            try:
+                obj = json.loads(body)
+                if isinstance(obj, dict) and obj.get("path"):
+                    if "old_text" in obj and "new_text" in obj:
+                        calls.append({
+                            "name": "edit",
+                            "arguments": {
+                                "path": str(obj["path"]),
+                                "old_text": str(obj["old_text"]),
+                                "new_text": str(obj["new_text"]),
+                            },
+                        })
+                        continue
+                    if "content" in obj:
+                        calls.append({
+                            "name": "write",
+                            "arguments": {
+                                "path": str(obj["path"]),
+                                "content": str(obj["content"]),
+                            },
+                        })
+                        continue
+            except Exception as exc:
+                errors.append(f"<patch> block #{idx} invalid JSON: {exc}")
+                continue
+
+        # 2) Search/Replace block inside <patch>
+        sr_matches = list(_SEARCH_REPLACE_RE.finditer(body))
+        if sr_matches:
+            block_ok = False
+            for sm in sr_matches:
+                fpath = (sm.group("path") or "").strip()
+                if fpath:
+                    calls.append({
+                        "name": "edit",
+                        "arguments": {
+                            "path": fpath,
+                            "old_text": sm.group("old"),
+                            "new_text": sm.group("new"),
+                        },
+                    })
+                    block_ok = True
+            if block_ok:
+                continue
+
+        # 3) Unified diff (`--- a/path` / `+++ b/path` + `@@ ... @@` hunk)
+        lines = body.splitlines()
+        cur_path: Optional[str] = None
+        old_lines: list[str] = []
+        new_lines: list[str] = []
+        in_hunk = False
+        parsed_any = False
+
+        def _flush_hunk() -> None:
+            nonlocal parsed_any
+            if cur_path and (old_lines or new_lines):
+                if old_lines:
+                    calls.append({
+                        "name": "edit",
+                        "arguments": {
+                            "path": cur_path,
+                            "old_text": "\n".join(old_lines),
+                            "new_text": "\n".join(new_lines),
+                        },
+                    })
+                else:
+                    calls.append({
+                        "name": "write",
+                        "arguments": {
+                            "path": cur_path,
+                            "content": "\n".join(new_lines) + "\n",
+                        },
+                    })
+                parsed_any = True
+
+        for ln in lines:
+            if ln.startswith("+++ "):
+                _flush_hunk()
+                old_lines, new_lines = [], []
+                in_hunk = False
+                p = ln[4:].strip().split("\t", 1)[0].strip()
+                if p.startswith(("a/", "b/")):
+                    p = p[2:]
+                cur_path = None if p == "/dev/null" else p
+            elif ln.startswith("--- ") or ln.startswith("diff --git "):
+                continue
+            elif ln.startswith("@@"):
+                _flush_hunk()
+                old_lines, new_lines = [], []
+                in_hunk = True
+            elif in_hunk and cur_path:
+                if ln.startswith("+"):
+                    new_lines.append(ln[1:])
+                elif ln.startswith("-"):
+                    old_lines.append(ln[1:])
+                elif ln.startswith(" "):
+                    old_lines.append(ln[1:])
+                    new_lines.append(ln[1:])
+                elif ln == r"\ No newline at end of file":
+                    continue
+        _flush_hunk()
+
+        if not parsed_any:
+            errors.append(
+                f"<patch> block #{idx} could not be parsed (expected unified diff with +++/@@ hunks, "
+                "PATH: + <<<SEARCH/===/>>>REPLACE, or JSON {path, old_text, new_text})"
+            )
+
+    return calls, errors
+
+
+def parse_tool_calls(text: str, *, include_patch_fallback: bool = True) -> list[dict[str, Any]]:
+    """Extract structured tool calls from `<tool_call>{...}</tool_call>`, ```tool_call, or `<patch>` blocks."""
     raw = str(text or "")
     matches = list(_TOOL_TAG_RE.finditer(raw))
     if not matches:
@@ -50,7 +183,25 @@ def parse_tool_calls(text: str) -> list[dict[str, Any]]:
                 args = {}
             if name and isinstance(args, dict):
                 calls.append({"name": name, "arguments": args})
+
+    if not calls and include_patch_fallback and _PATCH_TAG_RE.search(raw):
+        patch_calls, _errs = parse_patch_blocks(raw)
+        calls.extend(patch_calls)
     return calls
+
+
+def _detect_r4_parse_errors(text: str, parsed_calls: list[dict[str, Any]]) -> list[str]:
+    """R4 strict fallback: detect attempted `<tool_call>` or `<patch>` blocks that failed to parse."""
+    if parsed_calls:
+        return []
+    raw = str(text or "")
+    errors: list[str] = []
+    if _TOOL_TAG_RE.search(raw) or _TOOL_FENCE_RE.search(raw):
+        errors.append("Found <tool_call> block but JSON payload was invalid or missing `name`/`arguments`.")
+    if _PATCH_TAG_RE.search(raw):
+        _pc, perrs = parse_patch_blocks(raw)
+        errors.extend(perrs or ["Found <patch> block but no valid hunk could be parsed."])
+    return errors
 
 
 def _clip_head_tail(text: str, *, max_chars: int = 4800, head: int = 2200, tail: int = 2400) -> str:
@@ -62,17 +213,93 @@ def _clip_head_tail(text: str, *, max_chars: int = 4800, head: int = 2200, tail:
 
 
 class AgentLoop:
-    """Bounded multi-round Pi-style tool loop with KV-native tools & watcher bounce-back."""
+    """Minimalist Pi-class bounded multi-round tool loop (4 core tools + optional `consult_oracle`)."""
 
-    def __init__(self, runtime: Any, *, max_rounds: int = 16) -> None:
+    def __init__(
+        self,
+        runtime: Any,
+        *,
+        max_rounds: int = 16,
+        expose_kv_tools: bool = False,
+        allowed_tools: Optional[Sequence[str]] = None,
+        excluded_tools: Optional[Sequence[str]] = None,
+        no_tools: bool = False,
+    ) -> None:
         self.runtime = runtime
         self.max_rounds = max(1, int(max_rounds))
+        self.expose_kv_tools = bool(expose_kv_tools)
+        self.allowed_tools: Optional[frozenset[str]] = (
+            frozenset(str(t).strip() for t in allowed_tools if str(t).strip())
+            if allowed_tools is not None
+            else None
+        )
+        self.excluded_tools: frozenset[str] = frozenset(
+            str(t).strip() for t in (excluded_tools or ()) if str(t).strip()
+        )
+        self.no_tools: bool = bool(no_tools)
+        self._steer_queue: queue.Queue[str] = getattr(runtime, "_steer_queue", None) or queue.Queue()
+        self._follow_up_queue: queue.Queue[str] = getattr(runtime, "_follow_up_queue", None) or queue.Queue()
+        self._abort_event: threading.Event = getattr(runtime, "_abort_event", None) or threading.Event()
 
-    def list_tools(self) -> list[dict[str, Any]]:
-        builtin = [
+    def steer(self, message: str) -> dict[str, Any]:
+        """Thread-safely enqueue a live mid-turn steering message (applied immediately after active tool round)."""
+        msg = str(message or "").strip()
+        if not msg:
+            return {"ok": False, "error": "Steer message must be non-empty", "pending_steer": self._steer_queue.qsize()}
+        self._steer_queue.put(msg)
+        return {"ok": True, "queued": msg, "pending_steer": self._steer_queue.qsize()}
+
+    def follow_up(self, message: str) -> dict[str, Any]:
+        """Thread-safely enqueue a follow-up turn message (run seamlessly after active turn completes)."""
+        msg = str(message or "").strip()
+        if not msg:
+            return {"ok": False, "error": "Follow-up message must be non-empty", "pending_follow_up": self._follow_up_queue.qsize()}
+        self._follow_up_queue.put(msg)
+        return {"ok": True, "queued": msg, "pending_follow_up": self._follow_up_queue.qsize()}
+
+    def abort(self) -> dict[str, Any]:
+        """Signal cooperative abort across the active model stream and any running `bash` subprocess group."""
+        self._abort_event.set()
+        return {"ok": True, "aborted": True}
+
+    def reset_abort(self) -> dict[str, Any]:
+        """Clear the cooperative abort signal before starting a new turn."""
+        self._abort_event.clear()
+        return {"ok": True, "aborted": False}
+
+    def is_aborted(self) -> bool:
+        return self._abort_event.is_set()
+
+    def _drain_steer(self) -> list[str]:
+        items: list[str] = []
+        while True:
+            try:
+                items.append(self._steer_queue.get_nowait())
+            except queue.Empty:
+                break
+        return items
+
+    def _pop_follow_up(self) -> Optional[str]:
+        try:
+            return self._follow_up_queue.get_nowait()
+        except queue.Empty:
+            return None
+
+    def _tool_permitted(self, name: str) -> bool:
+        if self.no_tools:
+            return False
+        if self.allowed_tools is not None and name not in self.allowed_tools:
+            return False
+        if name in self.excluded_tools:
+            return False
+        return True
+
+    def list_tools(self, *, expose_kv_tools: Optional[bool] = None) -> list[dict[str, Any]]:
+        """Return minimalist 4-tool foreground (`read`, `write`, `edit`, `bash`) + optional `consult_oracle` (+ opt-in KV tools)."""
+        core_tools: list[dict[str, Any]] = [
             {
                 "name": "read",
-                "description": "Mount a workspace file into live KV VRAM (with optional line snippet).",
+                "description": "Read a workspace file (and auto-mount into KV VRAM on KV_NATIVE/HYBRID).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -86,7 +313,7 @@ class AgentLoop:
             },
             {
                 "name": "write",
-                "description": "Write/overwrite a workspace file and CoW hot-patch its KV brick.",
+                "description": "Write/overwrite a workspace file with AST-CoW gated refresh.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -99,7 +326,7 @@ class AgentLoop:
             },
             {
                 "name": "edit",
-                "description": "Exact string-replacement edit + CoW O(1) KV brick refresh.",
+                "description": "Exact string-replacement edit with AST-CoW cosmetic-skip & single-brick refresh.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -113,7 +340,7 @@ class AgentLoop:
             },
             {
                 "name": "bash",
-                "description": "Run a thread-capped workspace shell command and auto-refresh mutated bricks.",
+                "description": "Run a thread-capped workspace shell command and auto-refresh mutated files.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -123,89 +350,130 @@ class AgentLoop:
                     "required": ["command"],
                 },
             },
-            {
-                "name": "mem.search",
-                "description": "BM25 + hub-normalized 1-hop PPR symbol/code search across workspace.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string"},
-                        "top_k": {"type": "integer"},
-                        "hops": {"type": "integer"},
-                    },
-                    "required": ["query"],
-                },
-            },
-            {
-                "name": "ast.mount",
-                "description": "AST Quick-Linker: sync working set within budget (RAM reload + 1-hop callees + Law #8).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string"},
-                        "budget_tokens": {"type": "integer"},
-                        "open_tabs": {"type": "array"},
-                        "top_k": {"type": "integer"},
-                        "pinned": {"type": "array"},
-                    },
-                    "required": ["query"],
-                },
-            },
-            {
-                "name": "kv.yoink",
-                "description": "Offload a brick from VRAM to RAM_WARM (0 attention tokens, lossless DMA reload).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string"},
-                        "keep_in_ram": {"type": "boolean"},
-                    },
-                    "required": ["path"],
-                },
-            },
-            {
-                "name": "kv.reload",
-                "description": "DMA-reload a RAM_WARM brick back into VRAM at 0 prefill.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"path": {"type": "string"}},
-                    "required": ["path"],
-                },
-            },
-            {
-                "name": "kv.update_memory",
-                "description": "Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) to W0 board.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"ops": {"type": "array"}},
-                    "required": ["ops"],
-                },
-            },
-            {
-                "name": "kv.commit_turn",
-                "description": "Commit a compact turn micro-capsule to W0 and record a SessionTree compact node.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "summary": {"type": "string"},
-                        "keep_facts": {"type": "array"},
-                        "ruled_out": {"type": "array"},
-                        "open_questions": {"type": "array"},
-                        "call_graph_links": {"type": "array"},
-                    },
-                    "required": ["summary"],
-                },
-            },
         ]
+
+        has_oracle_fn = getattr(self.runtime, "has_oracle", None)
+        if callable(has_oracle_fn) and has_oracle_fn():
+            core_tools.append({
+                "name": "consult_oracle",
+                "description": "Escalate a hard architectural or debugging question with a compact ~10k-token L3 dossier to the cloud oracle.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string"},
+                        "failing_traceback": {"type": "string"},
+                        "budget_tokens": {"type": "integer"},
+                        "template": {"type": "string"},
+                    },
+                    "required": ["question"],
+                },
+            })
+
+        show_kv = self.expose_kv_tools if expose_kv_tools is None else bool(expose_kv_tools)
+        if show_kv:
+            core_tools.extend([
+                {
+                    "name": "mem.search",
+                    "description": "BM25 + hub-normalized 1-hop PPR symbol/code search across workspace.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "top_k": {"type": "integer"},
+                            "hops": {"type": "integer"},
+                        },
+                        "required": ["query"],
+                    },
+                },
+                {
+                    "name": "ast.mount",
+                    "description": "AST Quick-Linker: sync working set within budget (RAM reload + 1-hop callees + Law #8).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "budget_tokens": {"type": "integer"},
+                            "open_tabs": {"type": "array"},
+                            "top_k": {"type": "integer"},
+                            "pinned": {"type": "array"},
+                        },
+                        "required": ["query"],
+                    },
+                },
+                {
+                    "name": "kv.yoink",
+                    "description": "Offload a brick from VRAM to RAM_WARM (0 attention tokens, lossless DMA reload).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "keep_in_ram": {"type": "boolean"},
+                        },
+                        "required": ["path"],
+                    },
+                },
+                {
+                    "name": "kv.reload",
+                    "description": "DMA-reload a RAM_WARM brick back into VRAM at 0 prefill.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                    },
+                },
+                {
+                    "name": "kv.update_memory",
+                    "description": "Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) to W0 board.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"ops": {"type": "array"}},
+                        "required": ["ops"],
+                    },
+                },
+                {
+                    "name": "kv.commit_turn",
+                    "description": "Commit a compact turn micro-capsule to W0 and record a SessionTree compact node.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "summary": {"type": "string"},
+                            "keep_facts": {"type": "array"},
+                            "ruled_out": {"type": "array"},
+                            "open_questions": {"type": "array"},
+                            "call_graph_links": {"type": "array"},
+                        },
+                        "required": ["summary"],
+                    },
+                },
+            ])
+
         for tool in self.runtime.extensions.tools.values():
-            builtin.append({
+            core_tools.append({
                 "name": tool.name,
                 "description": tool.description,
                 "parameters": tool.schema,
                 "schema": tool.schema,
                 "source": tool.source,
             })
-        return builtin
+        if self.no_tools:
+            return []
+        if self.allowed_tools is not None or self.excluded_tools:
+            return [t for t in core_tools if self._tool_permitted(str(t.get("name") or ""))]
+        return core_tools
+
+    def openai_tool_schemas(self, *, expose_kv_tools: Optional[bool] = None) -> list[dict[str, Any]]:
+        """Render tools in OpenAI/Anthropic native structured JSON `tools[]` schema format."""
+        out: list[dict[str, Any]] = []
+        for tool in self.list_tools(expose_kv_tools=expose_kv_tools):
+            out.append({
+                "type": "function",
+                "function": {
+                    "name": str(tool.get("name") or ""),
+                    "description": str(tool.get("description") or ""),
+                    "parameters": dict(tool.get("parameters") or tool.get("schema") or {"type": "object", "properties": {}}),
+                },
+            })
+        return out
 
     def dispatch_tool(
         self,
@@ -213,10 +481,15 @@ class AgentLoop:
         arguments: Optional[Mapping[str, Any]] = None,
         *,
         round_idx: int = 1,
+        on_output: Optional[Callable[[str], Any]] = None,
+        abort_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         """Dispatch one core, KV-native, or extension tool with `on_before_tool` gate enforcement."""
         tname = str(name or "").strip()
         args = dict(arguments or {})
+
+        if not self._tool_permitted(tname):
+            return {"ok": False, "tool": tname, "error": f"Tool disabled by CLI/runtime policy: {tname!r}"}
 
         gate = self.runtime.extensions.emit_gate(
             "on_before_tool",
@@ -258,6 +531,15 @@ class AgentLoop:
                 res = self.runtime.tools.bash(
                     str(args["command"]),
                     timeout=int(args.get("timeout", 120)),
+                    on_output=on_output,
+                    abort_event=abort_event if abort_event is not None else self._abort_event,
+                )
+            elif tname == "consult_oracle":
+                res = self.runtime.consult_oracle(
+                    str(args["question"]),
+                    failing_traceback=str(args.get("failing_traceback") or ""),
+                    budget_tokens=int(args.get("budget_tokens", 10_000)),
+                    template=args.get("template"),
                 )
             elif tname == "mem.search":
                 self.runtime.ast_index.sync()
@@ -312,10 +594,13 @@ class AgentLoop:
 
     def format_tool_schema_prompt(self) -> str:
         """Render concise tool & <kv_commit> protocol schemas for injection into agent prompts (BUG-06 fix)."""
+        avail_tools = self.list_tools()
+        if not avail_tools:
+            return ""
         lines = [
             "### AVAILABLE KV-OS TOOLS (call via <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>)",
         ]
-        for tool in self.list_tools():
+        for tool in avail_tools:
             name = str(tool.get("name") or "")
             desc = str(tool.get("description") or "")
             params = tool.get("parameters") or tool.get("schema") or {}
@@ -334,6 +619,46 @@ class AgentLoop:
         )
         return "\n".join(lines)
 
+    def _run_bash_streaming(
+        self,
+        targs: Mapping[str, Any],
+        *,
+        round_idx: int,
+    ) -> Iterator[tuple[str, Any]]:
+        """Execute `bash` in a worker thread while streaming live output chunks and honoring cooperative abort."""
+        ev_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def _on_chunk(chunk: str) -> None:
+            if chunk:
+                ev_q.put(("chunk", chunk))
+
+        def _worker() -> None:
+            try:
+                res = self.dispatch_tool(
+                    "bash",
+                    targs,
+                    round_idx=round_idx,
+                    on_output=_on_chunk,
+                    abort_event=self._abort_event,
+                )
+            except Exception as exc:
+                res = {"ok": False, "tool": "bash", "error": str(exc)}
+            ev_q.put(("done", res))
+
+        th = threading.Thread(target=_worker, name=f"kvdeck-bash-r{round_idx}", daemon=True)
+        th.start()
+        while True:
+            try:
+                kind, payload = ev_q.get(timeout=0.05)
+            except queue.Empty:
+                if not th.is_alive():
+                    break
+                continue
+            yield (kind, payload)
+            if kind == "done":
+                break
+        th.join(timeout=1.0)
+
     def run(
         self,
         user_prompt: str,
@@ -342,62 +667,291 @@ class AgentLoop:
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         include_tool_schemas: bool = True,
     ) -> Iterator[dict[str, Any]]:
-        """Stream a bounded multi-round agent execution loop with tool dispatch, full round history & veto bounce-back."""
+        """Stream a bounded multi-round agent execution loop with live steering, follow-ups, cooperative abort & streaming bash."""
         cap_rounds = max(1, int(max_rounds if max_rounds is not None else self.max_rounds))
-        schema_block = self.format_tool_schema_prompt() if include_tool_schemas else ""
-        current_prompt = f"{schema_block}\n\n### USER REQUEST\n{user_prompt}" if schema_block else user_prompt
-        round_history: list[str] = []
-        tool_events: list[dict[str, Any]] = []
-        final_text = ""
-        final_node_id: Optional[str] = None
-        rounds_executed = 0
+        active_prompt = user_prompt
+        follow_ups_executed = 0
 
-        for round_idx in range(1, cap_rounds + 1):
-            rounds_executed = round_idx
-            yield {"type": "round_start", "round": round_idx, "max_rounds": cap_rounds}
+        while True:
+            schema_block = self.format_tool_schema_prompt() if include_tool_schemas else ""
+            current_prompt = f"{schema_block}\n\n### USER REQUEST\n{active_prompt}" if schema_block else active_prompt
+            round_history: list[str] = []
+            tool_events: list[dict[str, Any]] = []
+            final_text = ""
+            final_node_id: Optional[str] = None
+            rounds_executed = 0
+            turn_completed_naturally = False
 
-            content_parts: list[str] = []
-            for ev in self.runtime.run_turn(
-                current_prompt,
-                max_tokens=max_tokens,
-                record_session_node=False,
-            ):
-                if ev.get("type") == "content":
-                    content_parts.append(str(ev.get("delta") or ""))
-                yield ev
+            for round_idx in range(1, cap_rounds + 1):
+                if self.is_aborted():
+                    yield {"type": "aborted", "round": round_idx, "stage": "before_model"}
+                    return
 
-            raw_reply = "".join(content_parts)
-            final_text = raw_reply
-            calls = parse_tool_calls(raw_reply)
+                rounds_executed = round_idx
+                yield {"type": "round_start", "round": round_idx, "max_rounds": cap_rounds}
 
-            if not calls:
-                cleaned_text, commit_diff = self.runtime.compactor.ingest_assistant_output(raw_reply)
-                final_text = cleaned_text
-                if commit_diff is not None:
-                    yield {"type": "w0_commit", "diff": commit_diff}
+                # 75%-fill ContextLifecycleManager pre-round check (avoids 92% passive compaction rot)
+                check_lc = getattr(self.runtime, "check_context_lifecycle", None)
+                if callable(check_lc):
+                    lc_dec = check_lc(current_prompt)
+                    if lc_dec.should_reset:
+                        wrap_res = self.runtime.perform_context_wrap(reason=f"fill_75_round_{round_idx}")
+                        yield {
+                            "type": "context_wrap_triggered",
+                            "round": round_idx,
+                            "decision": lc_dec.to_dict(),
+                            "wrap": wrap_res,
+                        }
+
+                content_parts: list[str] = []
+                native_calls: list[dict[str, Any]] = []
+                last_done_ev: dict[str, Any] = {}
+                native_tools = self.openai_tool_schemas()
+                turn_stream = self.runtime.run_turn(
+                    current_prompt,
+                    max_tokens=max_tokens,
+                    record_session_node=False,
+                    tools=native_tools or None,
+                )
+                try:
+                    for ev in turn_stream:
+                        if self.is_aborted():
+                            yield {"type": "aborted", "round": round_idx, "stage": "during_model"}
+                            return
+                        ev_type = ev.get("type")
+                        if ev_type == "aborted":
+                            yield {"type": "aborted", "round": round_idx, "stage": "during_model"}
+                            return
+                        if ev_type == "content":
+                            content_parts.append(str(ev.get("delta") or ""))
+                        elif ev_type == "done":
+                            last_done_ev = dict(ev)
+                        elif ev_type == "tool_calls":
+                            for tc in ev.get("tool_calls") or []:
+                                if isinstance(tc, Mapping) and tc.get("name"):
+                                    targs = tc.get("arguments")
+                                    if isinstance(targs, str):
+                                        try:
+                                            targs = json.loads(targs)
+                                        except Exception:
+                                            targs = {"_raw_arguments": targs}
+                                    native_calls.append({
+                                        "name": str(tc["name"]).strip(),
+                                        "arguments": dict(targs) if isinstance(targs, Mapping) else {},
+                                    })
+                        elif ev_type == "tool_use" and ev.get("name"):
+                            inp = ev.get("input") if isinstance(ev.get("input"), Mapping) else {}
+                            native_calls.append({"name": str(ev["name"]).strip(), "arguments": dict(inp)})
+                        yield ev
+                finally:
+                    close_fn = getattr(turn_stream, "close", None)
+                    if callable(close_fn):
+                        try:
+                            close_fn()
+                        except Exception:
+                            pass
+
+                if self.is_aborted():
+                    yield {"type": "aborted", "round": round_idx, "stage": "after_model"}
+                    return
+
+                raw_reply = "".join(content_parts)
+                final_text = raw_reply
+                calls = native_calls if native_calls else parse_tool_calls(raw_reply, include_patch_fallback=True)
+                r4_errors = _detect_r4_parse_errors(raw_reply, calls) if not native_calls else []
+
+                if not calls and r4_errors and round_idx < cap_rounds:
+                    yield {"type": "parse_error_r4", "round": round_idx, "errors": r4_errors}
+                    err_obs = (
+                        "[PARSE_ERROR_R4]\n"
+                        + "\n".join(f"- {e}" for e in r4_errors)
+                        + "\nRe-emit a valid structured tool call (native JSON tool_calls, "
+                        '<tool_call>{"name": "...", "arguments": {...}}</tool_call>, or valid <patch> hunk).'
+                    )
+                    round_history.append(f"#### Round {round_idx}\n{err_obs}")
+                    history_block = "\n\n".join(round_history[-8:])
+                    prefix = f"{schema_block}\n\n" if schema_block else ""
+                    current_prompt = (
+                        f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
+                        f"### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}\n\n"
+                        "Fix the malformed tool/patch syntax and continue."
+                    )
+                    continue
+
+                if not calls:
+                    # Check if a live steering message arrived mid-generation before finalizing
+                    late_steers = self._drain_steer() if round_idx < cap_rounds else []
+                    if late_steers:
+                        steer_lines: list[str] = []
+                        for smsg in late_steers:
+                            yield {"type": "steer_applied", "round": round_idx, "message": smsg}
+                            steer_lines.append(f"- {smsg}")
+                        reply_excerpt = raw_reply.strip()[:800]
+                        round_entry = (
+                            f"#### Round {round_idx}\n"
+                            + (f"Assistant draft:\n{reply_excerpt}\n\n" if reply_excerpt else "")
+                            + "### LIVE USER STEERING\n"
+                            + "\n".join(steer_lines)
+                        )
+                        round_history.append(round_entry)
+                        history_block = "\n\n".join(round_history[-8:])
+                        prefix = f"{schema_block}\n\n" if schema_block else ""
+                        current_prompt = (
+                            f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
+                            f"### TOOL OBSERVATIONS & STEERING (ROUNDS 1..{round_idx})\n{history_block}\n\n"
+                            "Apply the live user steering instructions above and continue."
+                        )
+                        continue
+
+                    cleaned_text, commit_diff = self.runtime.compactor.ingest_assistant_output(raw_reply)
+                    final_text = cleaned_text
+                    if commit_diff is not None:
+                        yield {"type": "w0_commit", "diff": commit_diff}
+                    node = self.runtime.session_tree.append_node(
+                        kind="turn",
+                        user_text=active_prompt,
+                        assistant_text=final_text,
+                        turn_summary=active_prompt[:64],
+                        tool_events=tool_events,
+                        kv_manifest=self.runtime.kv_manifest(),
+                    )
+                    final_node_id = node.node_id
+                    rec_tm = getattr(self.runtime, "_record_tm_turn_frame", None)
+                    if callable(rec_tm):
+                        rec_tm(
+                            node_id=node.node_id,
+                            kind="agent_loop",
+                            done_ev=last_done_ev,
+                            rounds=rounds_executed,
+                            tool_count=len(tool_events),
+                            outcome_ok=True,
+                        )
+                    self.runtime.extensions.emit(
+                        "on_turn_commit",
+                        {"node_id": node.node_id, "user_text": active_prompt, "assistant_text": final_text},
+                    )
+                    self.runtime.extensions.emit(
+                        "on_after_turn",
+                        {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text},
+                    )
+                    yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
+                    turn_completed_naturally = True
+                    break
+
+                observations: list[str] = []
+                for call in calls:
+                    tname = call["name"]
+                    targs = call["arguments"]
+                    if self.is_aborted():
+                        yield {"type": "aborted", "round": round_idx, "stage": "before_tool", "tool": tname}
+                        return
+                    yield {"type": "tool_call", "round": round_idx, "tool": tname, "arguments": targs}
+                    if tname == "bash":
+                        res: dict[str, Any] = {"ok": False, "tool": "bash", "error": "bash did not return result"}
+                        for kind, payload in self._run_bash_streaming(targs, round_idx=round_idx):
+                            if kind == "chunk":
+                                yield {"type": "tool_output", "round": round_idx, "tool": "bash", "delta": payload}
+                            elif kind == "done":
+                                res = payload
+                    else:
+                        res = self.dispatch_tool(tname, targs, round_idx=round_idx, abort_event=self._abort_event)
+
+                    if res.get("aborted") or self.is_aborted():
+                        yield {"type": "tool_result", "round": round_idx, "tool": tname, "result": res}
+                        yield {"type": "aborted", "round": round_idx, "stage": "during_tool", "tool": tname}
+                        return
+
+                    tool_events.append({"round": round_idx, "tool": tname, "arguments": targs, "result": res})
+
+                    if res.get("vetoed"):
+                        yield {
+                            "type": "watch_veto",
+                            "round": round_idx,
+                            "tool": tname,
+                            "reasons": list(res.get("reasons") or []),
+                            "violations": list(res.get("violations") or []),
+                        }
+                        obs_txt = (
+                            f"[CONSTITUTIONAL_VETO tool={tname}]\n"
+                            f"Reasons: {json.dumps(res.get('reasons') or [], ensure_ascii=False)}\n"
+                            f"Violations: {json.dumps(res.get('violations') or [], ensure_ascii=False)}\n"
+                            "Disk was NOT modified. Revise your proposed action to comply with all rules and retry."
+                        )
+                    else:
+                        compact_res = {k: v for k, v in res.items() if k != "mount"}
+                        if tname == "bash":
+                            if isinstance(compact_res.get("stdout"), str):
+                                compact_res["stdout"] = _clip_head_tail(compact_res["stdout"])
+                            if isinstance(compact_res.get("stderr"), str):
+                                compact_res["stderr"] = _clip_head_tail(compact_res["stderr"])
+                        obs_txt = f"[TOOL_RESULT tool={tname}]\n{_clip_head_tail(json.dumps(compact_res, ensure_ascii=False))}"
+
+                    yield {"type": "tool_result", "round": round_idx, "tool": tname, "result": res}
+                    observations.append(obs_txt)
+
+                # Enforce Layer-1 VRAM budget after tool wave
+                compact_res = self.runtime.maybe_auto_compact()
+                if compact_res and compact_res.get("triggered"):
+                    yield {"type": "auto_compact", "round": round_idx, "result": compact_res}
+
+                # Drain any queued mid-turn steering messages right after the round's tools!
+                steered_msgs = self._drain_steer()
+                steer_block = ""
+                if steered_msgs:
+                    steer_lines = []
+                    for smsg in steered_msgs:
+                        yield {"type": "steer_applied", "round": round_idx, "message": smsg}
+                        steer_lines.append(f"- {smsg}")
+                    steer_block = "\n\n### LIVE USER STEERING\n" + "\n".join(steer_lines)
+
+                # Preserve multi-round tool & assistant action history across rounds (BUG-06 fix)
+                reply_excerpt = raw_reply.strip()[:800]
+                round_entry = (
+                    f"#### Round {round_idx}\n"
+                    + (f"Assistant action:\n{reply_excerpt}\n\n" if reply_excerpt else "")
+                    + "\n\n".join(observations)
+                    + steer_block
+                )
+                round_history.append(round_entry)
+                history_block = "\n\n".join(round_history[-8:])
+                prefix = f"{schema_block}\n\n" if schema_block else ""
+                continue_note = (
+                    "Apply the LIVE USER STEERING instructions above, then continue solving the request."
+                    if steered_msgs
+                    else "Continue solving the request using tools or provide your final answer."
+                )
+                current_prompt = (
+                    f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
+                    f"### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}\n\n"
+                    f"{continue_note}"
+                )
+
+            if not turn_completed_naturally:
+                # Max rounds reached — persist node cleanly
                 node = self.runtime.session_tree.append_node(
                     kind="turn",
-                    user_text=user_prompt,
+                    user_text=active_prompt,
                     assistant_text=final_text,
-                    turn_summary=user_prompt[:64],
+                    turn_summary=f"[max_rounds={cap_rounds}] {active_prompt[:48]}",
                     tool_events=tool_events,
                     kv_manifest=self.runtime.kv_manifest(),
                 )
                 final_node_id = node.node_id
                 self.runtime.extensions.emit(
                     "on_turn_commit",
-                    {"node_id": node.node_id, "user_text": user_prompt, "assistant_text": final_text},
+                    {"node_id": node.node_id, "user_text": active_prompt, "assistant_text": final_text, "max_rounds_reached": True},
                 )
                 self.runtime.extensions.emit(
                     "on_after_turn",
-                    {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text},
+                    {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text, "max_rounds_reached": True},
                 )
                 yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
                 yield {
                     "type": "loop_done",
                     "ok": True,
                     "rounds": rounds_executed,
-                    "max_rounds_reached": False,
+                    "max_rounds_reached": True,
+                    "follow_ups_executed": follow_ups_executed,
                     "node_id": final_node_id,
                     "final_text": final_text,
                     "tool_events": tool_events,
@@ -405,85 +959,34 @@ class AgentLoop:
                 }
                 return
 
-            observations: list[str] = []
-            for call in calls:
-                tname = call["name"]
-                targs = call["arguments"]
-                yield {"type": "tool_call", "round": round_idx, "tool": tname, "arguments": targs}
-                res = self.dispatch_tool(tname, targs, round_idx=round_idx)
-                tool_events.append({"round": round_idx, "tool": tname, "arguments": targs, "result": res})
+            # Turn completed naturally: check follow-up queue seamlessly!
+            if self.is_aborted():
+                yield {"type": "aborted", "round": rounds_executed, "stage": "before_follow_up"}
+                return
+            next_follow_up = self._pop_follow_up()
+            if next_follow_up is not None:
+                follow_ups_executed += 1
+                yield {
+                    "type": "follow_up_started",
+                    "message": next_follow_up,
+                    "index": follow_ups_executed,
+                    "previous_node_id": final_node_id,
+                }
+                active_prompt = next_follow_up
+                continue
 
-                if res.get("vetoed"):
-                    yield {
-                        "type": "watch_veto",
-                        "round": round_idx,
-                        "tool": tname,
-                        "reasons": list(res.get("reasons") or []),
-                        "violations": list(res.get("violations") or []),
-                    }
-                    obs_txt = (
-                        f"[CONSTITUTIONAL_VETO tool={tname}]\n"
-                        f"Reasons: {json.dumps(res.get('reasons') or [], ensure_ascii=False)}\n"
-                        f"Violations: {json.dumps(res.get('violations') or [], ensure_ascii=False)}\n"
-                        "Disk was NOT modified. Revise your proposed action to comply with all rules and retry."
-                    )
-                else:
-                    compact_res = {k: v for k, v in res.items() if k != "mount"}
-                    obs_txt = f"[TOOL_RESULT tool={tname}]\n{_clip_head_tail(json.dumps(compact_res, ensure_ascii=False))}"
-
-                yield {"type": "tool_result", "round": round_idx, "tool": tname, "result": res}
-                observations.append(obs_txt)
-
-            # Enforce Layer-1 VRAM budget after tool wave
-            compact_res = self.runtime.maybe_auto_compact()
-            if compact_res and compact_res.get("triggered"):
-                yield {"type": "auto_compact", "round": round_idx, "result": compact_res}
-
-            # Preserve multi-round tool & assistant action history across rounds (BUG-06 fix)
-            reply_excerpt = raw_reply.strip()[:800]
-            round_entry = (
-                f"#### Round {round_idx}\n"
-                + (f"Assistant action:\n{reply_excerpt}\n\n" if reply_excerpt else "")
-                + "\n\n".join(observations)
-            )
-            round_history.append(round_entry)
-            history_block = "\n\n".join(round_history[-8:])
-            prefix = f"{schema_block}\n\n" if schema_block else ""
-            current_prompt = (
-                f"{prefix}### USER REQUEST\n{user_prompt}\n\n"
-                f"### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}\n\n"
-                "Continue solving the request using tools or provide your final answer."
-            )
-
-        # Max rounds reached — persist node cleanly
-        node = self.runtime.session_tree.append_node(
-            kind="turn",
-            user_text=user_prompt,
-            assistant_text=final_text,
-            turn_summary=f"[max_rounds={cap_rounds}] {user_prompt[:48]}",
-            tool_events=tool_events,
-            kv_manifest=self.runtime.kv_manifest(),
-        )
-        final_node_id = node.node_id
-        self.runtime.extensions.emit(
-            "on_turn_commit",
-            {"node_id": node.node_id, "user_text": user_prompt, "assistant_text": final_text, "max_rounds_reached": True},
-        )
-        self.runtime.extensions.emit(
-            "on_after_turn",
-            {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text, "max_rounds_reached": True},
-        )
-        yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
-        yield {
-            "type": "loop_done",
-            "ok": True,
-            "rounds": rounds_executed,
-            "max_rounds_reached": True,
-            "node_id": final_node_id,
-            "final_text": final_text,
-            "tool_events": tool_events,
-            "telemetry": self.runtime.bridge.telemetry(),
-        }
+            yield {
+                "type": "loop_done",
+                "ok": True,
+                "rounds": rounds_executed,
+                "max_rounds_reached": False,
+                "follow_ups_executed": follow_ups_executed,
+                "node_id": final_node_id,
+                "final_text": final_text,
+                "tool_events": tool_events,
+                "telemetry": self.runtime.bridge.telemetry(),
+            }
+            return
 
     def run_to_completion(
         self,

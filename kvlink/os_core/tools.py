@@ -12,14 +12,20 @@ Key shift from append-only coding agents:
 """
 from __future__ import annotations
 
+import codecs
 import fnmatch
 import hashlib
 import os
+import selectors
+import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .extensions import GateDecision
+from .footprint_memoizer import PytestSubprocessMemoizer, parse_memoizable_pytest_command
 
 _SECRET_PATTERNS = (
     ".env",
@@ -121,6 +127,7 @@ class WorkspaceKVTools:
         on_before_bash: Optional[Callable[[str], Any]] = None,
         on_list_tracked_files: Optional[Callable[[], Sequence[str]]] = None,
         on_file_deleted: Optional[Callable[[str], Any]] = None,
+        enable_pytest_memo: bool = False,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self._on_mount_file = on_mount_file
@@ -131,6 +138,10 @@ class WorkspaceKVTools:
         self._on_list_tracked_files = on_list_tracked_files
         self._on_file_deleted = on_file_deleted
         self._touched_files: set[str] = set()
+        self.enable_pytest_memo: bool = bool(enable_pytest_memo)
+        self.pytest_memoizer: Optional[PytestSubprocessMemoizer] = (
+            PytestSubprocessMemoizer(self.workspace_root) if self.enable_pytest_memo else None
+        )
 
     def resolve_safe_path(self, rel_path: str) -> tuple[str, Path]:
         raw = str(rel_path or "").strip()
@@ -294,12 +305,244 @@ class WorkspaceKVTools:
                         stats[rel_str] = None
         return stats
 
-    def bash(self, command: str, *, timeout: int = 120) -> dict[str, Any]:
-        """Run a synchronous workspace shell command, stat-sweeping before/after to auto-refresh mutated KV bricks."""
+    @staticmethod
+    def _terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
+        """Terminate an entire subprocess group (`start_new_session=True`) promptly without leaving orphans."""
+        if proc.poll() is not None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        deadline = time.monotonic() + 0.15
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+
+    def _run_streaming_bash(
+        self,
+        command: str,
+        *,
+        env: Mapping[str, str],
+        timeout: int,
+        on_output: Optional[Callable[[str], Any]] = None,
+        abort_event: Optional[threading.Event] = None,
+    ) -> tuple[int, str, str, bool]:
+        """Run `bash -lc` in a new session, streaming stdout/stderr chunks and honoring `abort_event` via `os.killpg`."""
+        proc = subprocess.Popen(
+            ["bash", "-lc", command],
+            cwd=str(self.workspace_root),
+            env=dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            bufsize=0,
+        )
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+        out_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        err_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        deadline = time.monotonic() + max(1, int(timeout))
+        aborted = False
+
+        sel = selectors.DefaultSelector()
+        try:
+            if proc.stdout is not None:
+                os.set_blocking(proc.stdout.fileno(), False)
+                sel.register(proc.stdout, selectors.EVENT_READ, data="stdout")
+            if proc.stderr is not None:
+                os.set_blocking(proc.stderr.fileno(), False)
+                sel.register(proc.stderr, selectors.EVENT_READ, data="stderr")
+
+            while True:
+                if abort_event is not None and abort_event.is_set():
+                    aborted = True
+                    self._terminate_process_group(proc)
+                    break
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._terminate_process_group(proc)
+                    out_tail = out_dec.decode(b"", final=True)
+                    err_tail = err_dec.decode(b"", final=True)
+                    if out_tail:
+                        stdout_parts.append(out_tail)
+                    if err_tail:
+                        stderr_parts.append(err_tail)
+                    raise subprocess.TimeoutExpired(
+                        cmd=["bash", "-lc", command],
+                        timeout=max(1, int(timeout)),
+                        output="".join(stdout_parts),
+                        stderr="".join(stderr_parts),
+                    )
+
+                keys = sel.get_map()
+                if not keys:
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(min(0.02, remaining))
+                    continue
+
+                wait_s = min(0.05, remaining)
+                events = sel.select(timeout=wait_s)
+                if not events:
+                    if proc.poll() is not None and not sel.get_map():
+                        break
+                    continue
+
+                for key, _mask in events:
+                    stream_obj = key.fileobj
+                    stream_kind = key.data
+                    fd = stream_obj.fileno()
+                    try:
+                        raw = os.read(fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        raw = b""
+                    if not raw:
+                        try:
+                            sel.unregister(stream_obj)
+                        except Exception:
+                            pass
+                        try:
+                            stream_obj.close()
+                        except Exception:
+                            pass
+                        continue
+                    dec = out_dec if stream_kind == "stdout" else err_dec
+                    chunk = dec.decode(raw, final=False)
+                    if chunk:
+                        if stream_kind == "stdout":
+                            stdout_parts.append(chunk)
+                        else:
+                            stderr_parts.append(chunk)
+                        if on_output is not None:
+                            try:
+                                on_output(chunk)
+                            except Exception:
+                                pass
+        finally:
+            for key in list(sel.get_map().values()):
+                try:
+                    sel.unregister(key.fileobj)
+                except Exception:
+                    pass
+                try:
+                    key.fileobj.close()
+                except Exception:
+                    pass
+            sel.close()
+            if proc.stdout is not None and not proc.stdout.closed:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+            if proc.stderr is not None and not proc.stderr.closed:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
+
+        out_tail = out_dec.decode(b"", final=True)
+        err_tail = err_dec.decode(b"", final=True)
+        if out_tail:
+            stdout_parts.append(out_tail)
+            if on_output is not None:
+                try:
+                    on_output(out_tail)
+                except Exception:
+                    pass
+        if err_tail:
+            stderr_parts.append(err_tail)
+            if on_output is not None:
+                try:
+                    on_output(err_tail)
+                except Exception:
+                    pass
+
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                self._terminate_process_group(proc)
+        exit_code = int(proc.returncode) if proc.returncode is not None else (-15 if aborted else 0)
+        return exit_code, "".join(stdout_parts), "".join(stderr_parts), aborted
+
+    def bash(
+        self,
+        command: str,
+        *,
+        timeout: int = 120,
+        on_output: Optional[Callable[[str], Any]] = None,
+        abort_event: Optional[threading.Event] = None,
+    ) -> dict[str, Any]:
+        """Run a workspace shell command with live chunk streaming, cooperative abort (`os.killpg`), and KV auto-refresh."""
+        if abort_event is not None and abort_event.is_set():
+            return {
+                "ok": False,
+                "tool": "bash",
+                "command": command,
+                "exit_code": -15,
+                "aborted": True,
+                "stdout": "",
+                "stderr": "",
+                "refreshed_files": [],
+                "created_files": [],
+                "deleted_files": [],
+            }
+
         if self._on_before_bash is not None:
             veto = _extract_veto(self._on_before_bash(command), "bash", {"command": command})
             if veto is not None:
                 return veto
+
+        # Phase 2.4: Opt-in FootprintMemoizedTestRunner fast-path for standard `pytest` commands
+        parsed_pytest: Optional[dict[str, Any]] = None
+        if self.enable_pytest_memo and self.pytest_memoizer is not None:
+            parsed_pytest = parse_memoizable_pytest_command(command, self.workspace_root)
+            if parsed_pytest is not None:
+                hit = self.pytest_memoizer.try_lookup(parsed_pytest)
+                if hit is not None:
+                    if on_output is not None:
+                        if hit.get("stdout"):
+                            try:
+                                on_output(str(hit["stdout"]))
+                            except Exception:
+                                pass
+                        if hit.get("stderr"):
+                            try:
+                                on_output(str(hit["stderr"]))
+                            except Exception:
+                                pass
+                    return {
+                        "ok": hit["exit_code"] == 0,
+                        "tool": "bash",
+                        "command": command,
+                        "exit_code": hit["exit_code"],
+                        "stdout": hit["stdout"],
+                        "stderr": hit["stderr"],
+                        "memoized_pytest_hit": True,
+                        "footprint_files": hit["footprint_files"],
+                        "cache_key": hit["cache_key"],
+                        "refreshed_files": [],
+                        "created_files": [],
+                        "deleted_files": [],
+                    }
 
         before_stats = self._snapshot_workspace_stats()
         tracked_before_hashes = {
@@ -314,14 +557,40 @@ class WorkspaceKVTools:
             except ValueError:
                 cur_t = 8
             env[_tk] = str(max(1, min(cur_t, 8)))
-        proc = subprocess.run(
-            ["bash", "-lc", command],
-            cwd=str(self.workspace_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=max(1, int(timeout)),
-        )
+
+        memo_run: Optional[dict[str, Any]] = None
+        aborted = False
+        if parsed_pytest is not None and self.pytest_memoizer is not None:
+            memo_run = self.pytest_memoizer.run_and_record(
+                parsed_pytest,
+                env=env,
+                timeout=max(1, int(timeout)),
+                allow_store=True,
+            )
+
+        if memo_run is not None:
+            exit_code = int(memo_run["exit_code"])
+            stdout_txt = str(memo_run["stdout"])
+            stderr_txt = str(memo_run["stderr"])
+            if on_output is not None:
+                if stdout_txt:
+                    try:
+                        on_output(stdout_txt)
+                    except Exception:
+                        pass
+                if stderr_txt:
+                    try:
+                        on_output(stderr_txt)
+                    except Exception:
+                        pass
+        else:
+            exit_code, stdout_txt, stderr_txt, aborted = self._run_streaming_bash(
+                command,
+                env=env,
+                timeout=max(1, int(timeout)),
+                on_output=on_output,
+                abort_event=abort_event,
+            )
 
         after_stats = self._snapshot_workspace_stats()
         all_rels = sorted(set(before_stats.keys()) | set(after_stats.keys()))
@@ -360,14 +629,29 @@ class WorkspaceKVTools:
                 self._on_patch_file(rel, text)
                 refreshed_files.append(rel)
 
-        return {
-            "ok": proc.returncode == 0,
+        # Fail-closed soundness: if a memoized pytest command mutated workspace files on disk, evict its cache entry!
+        if memo_run is not None and (refreshed_files or created_files or deleted_files):
+            if self.pytest_memoizer is not None and parsed_pytest is not None:
+                with self.pytest_memoizer._lock:
+                    self.pytest_memoizer.runner._last_by_test.pop(parsed_pytest["canonical_key"], None)
+                    if memo_run.get("cache_key"):
+                        self.pytest_memoizer.runner._by_key.pop(memo_run["cache_key"], None)
+                        self.pytest_memoizer._outputs_by_key.pop(memo_run["cache_key"], None)
+
+        res_out: dict[str, Any] = {
+            "ok": (not aborted) and (exit_code == 0),
             "tool": "bash",
             "command": command,
-            "exit_code": proc.returncode,
-            "stdout": proc.stdout,
-            "stderr": proc.stderr,
+            "exit_code": exit_code,
+            "aborted": aborted,
+            "stdout": stdout_txt,
+            "stderr": stderr_txt,
             "refreshed_files": refreshed_files,
             "created_files": created_files,
             "deleted_files": deleted_files,
         }
+        if memo_run is not None:
+            res_out["memoized_pytest_hit"] = False
+            res_out["footprint_files"] = list(memo_run.get("footprint_files") or [])
+            res_out["cache_key"] = str(memo_run.get("cache_key") or "")
+        return res_out

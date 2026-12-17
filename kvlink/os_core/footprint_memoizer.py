@@ -22,14 +22,19 @@ Closes Mythos 5.2 `#367` catches:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 
 def _sha256_file(path: Path) -> str:
@@ -370,3 +375,321 @@ class FootprintMemoizedTestRunner:
         self._last_by_test[test_id] = rec
         self._by_key[key] = rec
         return rec
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.4: Safe Subprocess `pytest` Fast-Path Memoizer (Zero False Hits)
+# ---------------------------------------------------------------------------
+
+_SHELL_UNSAFE_TOKENS: tuple[str, ...] = ("&&", "||", ";", "|", ">", "<", "`", "$(", "\n")
+
+_PYTEST_UNSAFE_FLAGS: frozenset[str] = frozenset({
+    "--pdb",
+    "--pdbcls",
+    "--trace",
+    "-s",
+    "--capture=no",
+    "--lf",
+    "--last-failed",
+    "--ff",
+    "--failed-first",
+    "--nf",
+    "--new-first",
+    "--sw",
+    "--stepwise",
+    "--cov",
+    "--forked",
+    "--looponfail",
+    "-f",
+    "-n",
+    "--numprocesses",
+    "--dist",
+    "--durations",
+    "--cache-clear",
+})
+
+_PYTEST_SAFE_FLAGS_NO_VAL: frozenset[str] = frozenset({
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "-vv",
+    "-vvv",
+    "-x",
+    "--exitfirst",
+    "--no-header",
+    "--no-summary",
+    "-ra",
+    "-rf",
+    "-rA",
+    "-rs",
+    "-rx",
+    "-rX",
+    "--color=no",
+    "--color=yes",
+    "--disable-warnings",
+    "-Wignore",
+    "--strict-markers",
+    "--strict-config",
+})
+
+_PYTEST_SAFE_FLAGS_WITH_VAL: frozenset[str] = frozenset({
+    "-k",
+    "-m",
+    "--tb",
+    "--maxfail",
+    "-W",
+    "-o",
+    "--rootdir",
+    "--import-mode",
+})
+
+_SUBPROCESS_PYTEST_DRIVER: str = r"""
+import json, os, sys
+from pathlib import Path
+ws = Path(sys.argv[1]).resolve()
+fp_out = Path(sys.argv[2])
+pytest_args = sys.argv[3:]
+repo_parent = os.environ.get("KVLINK_REPO_ROOT")
+if repo_parent and repo_parent not in sys.path:
+    sys.path.insert(0, repo_parent)
+if str(ws) not in sys.path:
+    sys.path.insert(0, str(ws))
+from kvlink.os_core.footprint_memoizer import DynamicFootprintTracer
+import pytest
+rc = 1
+with DynamicFootprintTracer(ws) as tracer:
+    rc = int(pytest.main(pytest_args))
+fp_out.write_text(
+    json.dumps({"files": sorted(tracer.files), "symbols": sorted(tracer.symbols)}),
+    encoding="utf-8",
+)
+raise SystemExit(rc)
+"""
+
+
+def parse_memoizable_pytest_command(command: str, workspace_root: Path) -> Optional[dict[str, Any]]:
+    """Return parsed `{python_bin, pytest_args, target_files, canonical_key}` iff `command` is a safe standard pytest invocation."""
+    raw = str(command or "").strip()
+    if not raw or any(tok in raw for tok in _SHELL_UNSAFE_TOKENS):
+        return None
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+
+    ws = workspace_root.resolve()
+    python_bin: Optional[str] = None
+    rest: list[str] = []
+
+    head = tokens[0]
+    head_name = Path(head).name
+    if head_name == "pytest":
+        pytest_path = head if Path(head).is_file() else (shutil.which(head) or "")
+        # Read shebang from pytest script to use its exact venv Python (fall back to sys.executable)
+        if pytest_path and Path(pytest_path).is_file():
+            try:
+                first_line = Path(pytest_path).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+                if first_line.startswith("#!"):
+                    sb = shlex.split(first_line[2:].strip())
+                    if sb:
+                        cand_py = sb[-1] if Path(sb[0]).name == "env" and len(sb) >= 2 else sb[0]
+                        if Path(cand_py).is_file():
+                            python_bin = cand_py
+            except Exception:
+                pass
+        if not python_bin:
+            python_bin = sys.executable
+        rest = tokens[1:]
+    elif head_name in ("python", "python3") or head_name.startswith("python3."):
+        if len(tokens) >= 3 and tokens[1] == "-m" and tokens[2] == "pytest":
+            cand = head if Path(head).is_file() else (shutil.which(head) or sys.executable)
+            python_bin = cand
+            rest = tokens[3:]
+        else:
+            return None
+    else:
+        return None
+
+    target_files: list[str] = []
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok.startswith("-"):
+            base_flag = tok.split("=", 1)[0]
+            if base_flag in _PYTEST_UNSAFE_FLAGS or tok in _PYTEST_UNSAFE_FLAGS:
+                return None
+            if tok in _PYTEST_SAFE_FLAGS_NO_VAL:
+                idx += 1
+                continue
+            if base_flag in _PYTEST_SAFE_FLAGS_WITH_VAL:
+                if "=" in tok:
+                    idx += 1
+                else:
+                    if idx + 1 >= len(rest):
+                        return None
+                    idx += 2
+                continue
+            # Unknown flag -> fail closed to real bash!
+            return None
+        # Positional nodeid / path target
+        file_part = tok.split("::", 1)[0]
+        if file_part:
+            cand_p = (ws / file_part).resolve()
+            try:
+                rel = cand_p.relative_to(ws).as_posix()
+            except ValueError:
+                return None
+            if cand_p.is_file():
+                target_files.append(rel)
+        idx += 1
+
+    canonical = "pytest " + " ".join(rest)
+    return {
+        "python_bin": python_bin,
+        "pytest_args": list(rest),
+        "target_files": sorted(set(target_files)),
+        "canonical_key": canonical,
+    }
+
+
+class PytestSubprocessMemoizer:
+    """Opt-in content-addressed `pytest` fast-path behind `WorkspaceKVTools.bash(...)` (Phase 2.4)."""
+
+    def __init__(self, workspace_root: Path) -> None:
+        self.root = workspace_root.resolve()
+        self.runner = FootprintMemoizedTestRunner(self.root, runner_tag="pytest_subproc_v1")
+        self._outputs_by_key: dict[str, dict[str, Any]] = {}
+        self._last_discovery_sig: dict[str, str] = {}
+        self._lock = threading.RLock()
+
+    def _discovery_signature(self) -> str:
+        """Hash sorted test file names in workspace so adding/removing tests invalidates discovery runs."""
+        found: list[str] = []
+        skip = {".git", "__pycache__", ".pytest_cache", ".venv", "venv", ".kv_os", ".kvcore", ".kvdeck", "node_modules"}
+        for dp, dnames, fnames in os.walk(self.root):
+            dnames[:] = [d for d in sorted(dnames) if d not in skip]
+            for fn in sorted(fnames):
+                if (fn.startswith("test_") or fn.endswith("_test.py")) and fn.endswith(".py"):
+                    p = Path(dp) / fn
+                    try:
+                        found.append(p.relative_to(self.root).as_posix())
+                    except ValueError:
+                        continue
+        return _sha256_str("\n".join(found))
+
+    def try_lookup(self, parsed: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        """Return cached subprocess result iff every dynamic footprint file (and discovery set) is unchanged."""
+        ckey = str(parsed["canonical_key"])
+        has_targets = bool(parsed.get("target_files"))
+        with self._lock:
+            if not has_targets:
+                if self._last_discovery_sig.get(ckey) != self._discovery_signature():
+                    return None
+            rec = self.runner.can_reuse_cached(ckey)
+            if rec is None:
+                return None
+            payload = self._outputs_by_key.get(rec.cache_key)
+            if payload is None:
+                return None
+            self.runner.stats["hits"] += 1
+            return {
+                "exit_code": int(payload["exit_code"]),
+                "stdout": f"[memoized-pytest hit | footprint={len(rec.footprint_files)} files | key={rec.cache_key[:10]}]\n"
+                + str(payload["stdout"]),
+                "stderr": str(payload["stderr"]),
+                "footprint_files": list(rec.footprint_files),
+                "cache_key": rec.cache_key,
+                "memoized_pytest_hit": True,
+            }
+
+    def run_and_record(
+        self,
+        parsed: Mapping[str, Any],
+        *,
+        env: Mapping[str, str],
+        timeout: int = 120,
+        allow_store: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        """Run pytest under `DynamicFootprintTracer` in a subprocess; return None to fall back to raw bash on infra errors."""
+        python_bin = str(parsed["python_bin"])
+        pytest_args = list(parsed["pytest_args"])
+        target_files = list(parsed.get("target_files") or [])
+        ckey = str(parsed["canonical_key"])
+
+        run_env = dict(env)
+        # Prevent CPython same-second/same-size stale .pyc cache hits after rapid edits
+        run_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Ensure subprocess can import `kvlink.os_core.footprint_memoizer`
+        kvlink_root = str(Path(__file__).resolve().parents[2])
+        run_env["KVLINK_REPO_ROOT"] = kvlink_root
+        old_pp = run_env.get("PYTHONPATH", "")
+        run_env["PYTHONPATH"] = kvlink_root + (os.pathsep + old_pp if old_pp else "")
+
+        with tempfile.NamedTemporaryFile(prefix="kv_pytest_fp_", suffix=".json", delete=False) as tf:
+            fp_path = Path(tf.name)
+        try:
+            t0 = time.perf_counter()
+            proc = subprocess.run(
+                [python_bin, "-B", "-c", _SUBPROCESS_PYTEST_DRIVER, str(self.root), str(fp_path), *pytest_args],
+                cwd=str(self.root),
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=max(1, int(timeout)),
+            )
+            dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            if not fp_path.is_file() or fp_path.stat().st_size == 0:
+                # e.g., pytest not installed in python_bin -> transparent fallback to real bash
+                return None
+            fp_data = json.loads(fp_path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        finally:
+            try:
+                fp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        fp_files = tuple(sorted(set(fp_data.get("files") or []) | set(target_files)))
+        fp_syms = tuple(sorted(set(fp_data.get("symbols") or [])))
+        cache_key = ""
+        if allow_store and fp_files:
+            with self._lock:
+                self.runner.stats["misses"] += 1
+                self.runner.stats["execs"] += 1
+                cache_key = self.runner._compute_key(ckey, fp_files)
+                rec = TestResultRecord(
+                    test_id=ckey,
+                    passed=(proc.returncode == 0),
+                    error_summary="" if proc.returncode == 0 else proc.stderr[:240],
+                    duration_ms=dur_ms,
+                    footprint_files=fp_files,
+                    footprint_symbols=fp_syms,
+                    cache_key=cache_key,
+                    cached=False,
+                )
+                self.runner._last_by_test[ckey] = rec
+                self.runner._by_key[cache_key] = rec
+                self._outputs_by_key[cache_key] = {
+                    "exit_code": proc.returncode,
+                    "stdout": proc.stdout,
+                    "stderr": proc.stderr,
+                }
+                if not target_files:
+                    self._last_discovery_sig[ckey] = self._discovery_signature()
+
+        return {
+            "exit_code": proc.returncode,
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
+            "footprint_files": list(fp_files),
+            "cache_key": cache_key,
+            "memoized_pytest_hit": False,
+        }
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self.runner.stats)

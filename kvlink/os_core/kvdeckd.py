@@ -1,0 +1,1104 @@
+"""Local KVDeck Brain Daemon (`kvdeckd`) — pure-stdlib HTTP JSON API for thin editor/CLI skins (e.g., `pi 1.9.0`).
+
+Architectural Golden Rule:
+  100% of KVDeck intelligence lives in Python (`KVOSRuntime`, `AutoRouterV2`, `TwoPlanePromptBuilder`,
+  `.kvcore/`, `WorkspaceCoWTracker`, `incremental_patch_l3`, `ContextLifecycleManager`,
+  `PytestSubprocessMemoizer`, `StudioTimeMachineDB`, `consult_oracle`, `BackendBridge`).
+  External skins (like the ~350-line TypeScript `pi` extension) stay strictly thin HTTP clients.
+
+Security & Standing Orders:
+  - Binds strictly to loopback (`127.0.0.1` / `localhost` / `::1`) — never exposes a LAN socket.
+  - Enforces the standing `262,144` (`256k`) output token allowance (hard floor `65,536`) across
+    `prepare_turn`, `oracle`, and the transparent Flare `/v1/kvdeck/flare/v1/chat/completions` proxy.
+  - Zero external Python dependencies (pure stdlib `http.server` + `http.client`) and zero `torch` import.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+from kvlink.os_core.backend_bridge import (
+    DEFAULT_ORACLE_DOSSIER_BUDGET_TOKENS,
+    ORACLE_PROMPT_TEMPLATES,
+    TwoPlanePromptBuilder,
+)
+from kvlink.os_core.footprint_memoizer import parse_memoizable_pytest_command
+from kvlink.os_core.runtime import KVOSRuntime
+from kvlink.os_core.tools import WorkspaceSecurityError
+from kvlink.studio.adapters import (
+    DEFAULT_THINKING_MAX_TOKENS,
+    MIN_THINKING_MAX_TOKENS,
+    BackendTier,
+    HeliosAdapter,
+    OpenAIFallbackAdapter,
+    create_adapter_from_spec,
+)
+from kvlink.studio.auto_router import AutoRouterV2
+from kvlink.studio.memory_core import SOUL_PRESETS
+
+DEFAULT_KVDECKD_HOST: str = "127.0.0.1"
+DEFAULT_KVDECKD_PORT: int = 18740
+DEFAULT_FLARE_BACKEND_URL: str = "http://127.0.0.1:18091"
+DEFAULT_FLARE_MODEL_ID: str = "qwen4-35b-a3b"
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_MAX_REQUEST_BYTES: int = 32 * 1024 * 1024  # 32 MiB generous cap for long transcripts
+
+
+def _sha12(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _normalize_thinking_max_tokens(requested: Optional[Any]) -> int:
+    """Enforce 262,144 (256k) default output allowance and hard 65,536 (64k) floor."""
+    if requested is None or requested == "":
+        return DEFAULT_THINKING_MAX_TOKENS
+    try:
+        val = int(requested)
+    except (TypeError, ValueError):
+        return DEFAULT_THINKING_MAX_TOKENS
+    if val < MIN_THINKING_MAX_TOKENS:
+        return DEFAULT_THINKING_MAX_TOKENS
+    return val
+
+
+def _extract_text_from_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, Mapping):
+                txt = item.get("text")
+                if isinstance(txt, str):
+                    parts.append(txt)
+        return "\n".join(p for p in parts if p)
+    return str(content or "")
+
+
+def _append_text_to_message_content(content: Any, suffix: str) -> Any:
+    if not suffix:
+        return content
+    if isinstance(content, str):
+        return f"{content}\n\n{suffix}" if content else suffix
+    if isinstance(content, list):
+        copied = list(content)
+        copied.append({"type": "text", "text": suffix})
+        return copied
+    return f"{content}\n\n{suffix}" if content else suffix
+
+
+def _strip_leading_at(raw_path: str) -> str:
+    p = str(raw_path or "").strip()
+    if p.startswith("@") and len(p) > 1:
+        return p[1:]
+    return p
+
+
+class KVDeckDaemon:
+    """Thread-safe local HTTP brain wrapping `KVOSRuntime` and a transparent Flare proxy."""
+
+    def __init__(
+        self,
+        runtime: KVOSRuntime,
+        *,
+        host: str = DEFAULT_KVDECKD_HOST,
+        port: int = DEFAULT_KVDECKD_PORT,
+        backend_url: Optional[str] = None,
+        default_model: str = DEFAULT_FLARE_MODEL_ID,
+        auto_router: Optional[AutoRouterV2] = None,
+        upstream_timeout_s: float = 600.0,
+    ) -> None:
+        clean_host = str(host or DEFAULT_KVDECKD_HOST).strip()
+        if clean_host not in _LOOPBACK_HOSTS:
+            raise ValueError(
+                f"kvdeckd must bind strictly to loopback ({sorted(_LOOPBACK_HOSTS)}), got {clean_host!r}"
+            )
+        self.runtime = runtime
+        self.host = clean_host
+        self.requested_port = int(port)
+        self.backend_url = (
+            str(backend_url).rstrip("/")
+            if backend_url
+            else str(getattr(runtime.adapter, "base_url", "") or DEFAULT_FLARE_BACKEND_URL).rstrip("/")
+        )
+        self.default_model = str(default_model or DEFAULT_FLARE_MODEL_ID).strip()
+        self.auto_router = auto_router if auto_router is not None else AutoRouterV2()
+        self.upstream_timeout_s = max(1.0, float(upstream_timeout_s))
+        self._lock = threading.RLock()
+
+        # Ensure PytestSubprocessMemoizer is always active behind tool_before
+        if not self.runtime.tools.enable_pytest_memo or self.runtime.tools.pytest_memoizer is None:
+            from kvlink.os_core.footprint_memoizer import PytestSubprocessMemoizer
+
+            self.runtime.tools.enable_pytest_memo = True
+            self.runtime.tools.pytest_memoizer = PytestSubprocessMemoizer(self.runtime.workspace_root)
+
+        self._pi_leaf_to_kv_node: dict[str, str] = {}
+        self._active_flare_state: dict[str, Any] = {}
+        self._server: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._started_at: float = time.time()
+
+    @property
+    def port(self) -> int:
+        if self._server is not None:
+            return int(self._server.server_address[1])
+        return self.requested_port
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    # ------------------------------------------------------------------
+    # Core State & Flare View Helpers
+    # ------------------------------------------------------------------
+
+    def _compute_flare_state(self, *, requested_max_tokens: Optional[Any] = None) -> dict[str, Any]:
+        rt = self.runtime
+        rt.ensure_t0_anchor()
+        brick_ids = rt._active_engine_ids()
+        compose_mode = rt._explicit_compose_mode or rt.bridge.select_compose_mode(
+            rt.adapter,
+            k_bricks=len(brick_ids),
+            k_threshold=self.auto_router.compose_mode_k_threshold,
+        )
+        view_seed = "|".join([
+            rt.memory_core.compute_core_sha256()[:16],
+            compose_mode,
+            *brick_ids,
+        ])
+        view_id = f"kvdeck_view_{_sha12(view_seed)}"
+        eff_max = _normalize_thinking_max_tokens(requested_max_tokens)
+        state = {
+            "kvlink_view_id": view_id,
+            "brick_ids": list(brick_ids),
+            "compose_mode": compose_mode,
+            "max_tokens": eff_max,
+        }
+        self._active_flare_state = state
+        return dict(state)
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            summary = rt.status_summary()
+            cow = rt.cow_tracker.summary()
+            flare = self._active_flare_state or self._compute_flare_state()
+            full_sha = rt.memory_core.compute_core_sha256()
+            return {
+                "ok": True,
+                "tier": summary["tier"],
+                "soul": summary["soul_id"],
+                "soul_id": summary["soul_id"],
+                "model": summary["model"] or self.default_model,
+                "core_sha256": full_sha,
+                "core_sha256_short": full_sha[:12],
+                "mounted_bricks": list(rt._mounted),
+                "mounted_bricks_count": len(rt._mounted),
+                "ram_warm_bricks": sorted(rt._ram_warm),
+                "ast_skips": int(cow["cosmetic_skipped"]),
+                "ast_refreshes": int(cow["semantic_refreshed"]),
+                "ast_cow_edits": int(cow["total_edits"]),
+                "ast_cow_skip_rate": float(cow["skip_rate"]),
+                "context_fill_pct": float(summary["context_fill_pct"]),
+                "wrap_threshold_pct": float(summary["wrap_threshold_pct"]),
+                "should_wrap": bool(summary["should_wrap"]),
+                "status_line": rt.format_status_line(),
+                "head_id": summary["head_id"],
+                "has_oracle": bool(summary["has_oracle"]),
+                "kvlink_view_id": flare["kvlink_view_id"],
+                "compose_mode": flare["compose_mode"],
+                "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
+                "min_max_tokens": MIN_THINKING_MAX_TOKENS,
+                "backend_url": self.backend_url,
+                "workspace_root": str(rt.workspace_root),
+                "available_souls": sorted(SOUL_PRESETS.keys()),
+                "uptime_s": round(max(0.0, time.time() - self._started_at), 2),
+            }
+
+    # ------------------------------------------------------------------
+    # Endpoint Implementations (Direct Python + HTTP)
+    # ------------------------------------------------------------------
+
+    def handle_prepare_turn(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            rt.ensure_t0_anchor()
+            incoming_messages = body.get("messages")
+            messages_in: list[dict[str, Any]] = (
+                [dict(m) for m in incoming_messages if isinstance(m, Mapping)]
+                if isinstance(incoming_messages, list)
+                else []
+            )
+            base_sys = str(body.get("system_prompt") or "").strip()
+            if not base_sys and messages_in and messages_in[0].get("role") == "system":
+                base_sys = _extract_text_from_content(messages_in[0].get("content"))
+            if not base_sys:
+                base_sys = rt.system_prompt
+
+            user_text = str(body.get("user_text") or "").strip()
+            if not user_text:
+                for msg in reversed(messages_in):
+                    if msg.get("role") == "user":
+                        user_text = _extract_text_from_content(msg.get("content")).strip()
+                        if user_text:
+                            break
+
+            pending_notices = list(rt._pending_notices)
+            mem_lines = [
+                "### LIVE KV-OS MEMORY TABLE",
+                f"VRAM_ACTIVE: {', '.join(rt._mounted) if rt._mounted else '(none)'}",
+                f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(sorted(rt._ram_warm)) if rt._ram_warm else '(none)'}",
+            ]
+            two_plane = TwoPlanePromptBuilder.build(
+                system_prompt=base_sys,
+                user_prompt=user_text or "(continue)",
+                soul_id=rt.memory_core.soul.soul_id,
+                soul_principles=rt.memory_core.soul.principles,
+                frozen_l3_concept_map=rt._l3_concept_map,
+                t0_repo_map=rt._t0_text if rt._t0_text and rt._t0_text not in base_sys else "",
+                l3_events_text=rt.memory_core.history.render_ledger() if rt.memory_core.history.events else "",
+                scars_text=rt._render_scars_text(),
+                memory_table="\n".join(mem_lines),
+                w0_markdown=rt.compactor.render_w0_markdown(),
+                ast_notices=pending_notices,
+                dirty_diffs=list(rt._dirty_diffs) if not rt.capability().native_kv_bricks else (),
+                anthropic_cache_control=False,
+                tail_only=False,
+            )
+            rt._last_two_plane_prompt = two_plane
+
+            # Breakpoint 1 (immutable t0) + Breakpoint 2 (append-only L3) form the prefix-safe system prompt.
+            eff_system_prompt = two_plane.t0_prefix_text
+            if two_plane.l3_prefix_text:
+                eff_system_prompt = f"{eff_system_prompt}\n\n{two_plane.l3_prefix_text}"
+
+            out_messages: list[dict[str, Any]] = [dict(m) for m in messages_in]
+            if out_messages and out_messages[0].get("role") == "system":
+                # Preserve Pi's structured system message metadata (e.g. `sections`, `toolsAdded`).
+                out_messages[0]["content"] = eff_system_prompt
+            elif not out_messages:
+                out_messages = list(two_plane.messages)
+
+            # Deliver pending Law #15 declarative AST notices once in the volatile tail (last user turn).
+            if pending_notices:
+                notice_block = "### DECLARATIVE FILE NOTICES\n" + "\n".join(
+                    n.rstrip() for n in pending_notices if str(n or "").strip()
+                )
+                injected = False
+                for idx in range(len(out_messages) - 1, -1, -1):
+                    if out_messages[idx].get("role") == "user":
+                        cur_content = out_messages[idx].get("content")
+                        if notice_block not in _extract_text_from_content(cur_content):
+                            out_messages[idx]["content"] = _append_text_to_message_content(cur_content, notice_block)
+                        injected = True
+                        break
+                if not injected and out_messages:
+                    out_messages.append({"role": "user", "content": notice_block})
+                rt._last_delivered_notices = list(pending_notices)
+                rt._pending_notices.clear()
+
+            flare_extra = self._compute_flare_state(requested_max_tokens=body.get("max_tokens"))
+            return {
+                "ok": True,
+                "system_prompt": eff_system_prompt,
+                "messages": out_messages,
+                "notices": pending_notices,
+                "two_plane": two_plane.to_dict(),
+                "flare_extra_body": flare_extra,
+                "status": self.get_status(),
+            }
+
+    def handle_tool_before(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            tool_name = str(body.get("tool_name") or body.get("name") or "").strip().lower()
+            inp = body.get("input") if isinstance(body.get("input"), Mapping) else {}
+            execute_on_miss = bool(body.get("execute_on_miss", False))
+
+            if tool_name == "bash":
+                cmd = str(inp.get("command") or "").strip()
+                parsed = parse_memoizable_pytest_command(cmd, rt.workspace_root)
+                memoizer = rt.tools.pytest_memoizer
+                if parsed is not None and memoizer is not None:
+                    hit = memoizer.try_lookup(parsed)
+                    if hit is not None:
+                        combined = str(hit.get("stdout") or "")
+                        err_txt = str(hit.get("stderr") or "")
+                        if err_txt:
+                            combined = f"{combined}\n{err_txt}".strip()
+                        return {
+                            "ok": True,
+                            "handled": True,
+                            "cache_hit": True,
+                            "memoizable": True,
+                            "result": {
+                                "exit_code": int(hit["exit_code"]),
+                                "stdout": str(hit["stdout"]),
+                                "stderr": err_txt,
+                                "text": combined,
+                                "is_error": int(hit["exit_code"]) != 0,
+                                "footprint_files": list(hit.get("footprint_files") or []),
+                                "cache_key": str(hit.get("cache_key") or ""),
+                                "memoized_pytest_hit": True,
+                            },
+                            "status": self.get_status(),
+                        }
+                    if execute_on_miss:
+                        run_env = dict(os.environ)
+                        run_env.setdefault("OMP_NUM_THREADS", "8")
+                        run_env.setdefault("OPENBLAS_NUM_THREADS", "8")
+                        run_env.setdefault("MKL_NUM_THREADS", "8")
+                        rec = memoizer.run_and_record(
+                            parsed,
+                            env=run_env,
+                            timeout=max(1, int(inp.get("timeout") or 120)),
+                        )
+                        if rec is not None:
+                            combined = str(rec.get("stdout") or "")
+                            err_txt = str(rec.get("stderr") or "")
+                            if err_txt:
+                                combined = f"{combined}\n{err_txt}".strip()
+                            return {
+                                "ok": True,
+                                "handled": True,
+                                "cache_hit": False,
+                                "recorded": True,
+                                "memoizable": True,
+                                "result": {
+                                    "exit_code": int(rec["exit_code"]),
+                                    "stdout": str(rec["stdout"]),
+                                    "stderr": err_txt,
+                                    "text": combined,
+                                    "is_error": int(rec["exit_code"]) != 0,
+                                    "footprint_files": list(rec.get("footprint_files") or []),
+                                    "cache_key": str(rec.get("cache_key") or ""),
+                                    "memoized_pytest_hit": False,
+                                },
+                                "status": self.get_status(),
+                            }
+                    return {
+                        "ok": True,
+                        "handled": False,
+                        "cache_hit": False,
+                        "memoizable": True,
+                        "status": self.get_status(),
+                    }
+                return {
+                    "ok": True,
+                    "handled": False,
+                    "cache_hit": False,
+                    "memoizable": False,
+                    "status": self.get_status(),
+                }
+
+            if tool_name == "read":
+                raw_path = _strip_leading_at(str(inp.get("path") or inp.get("file_path") or ""))
+                if raw_path:
+                    try:
+                        rel_str, full = rt.tools.resolve_safe_path(raw_path)
+                        if full.is_file():
+                            raw_bytes = full.read_bytes()
+                            if b"\x00" not in raw_bytes[:4096]:
+                                text = raw_bytes.decode("utf-8", errors="replace")
+                                sha = _sha12(text)
+                                if rt._content_shas.get(rel_str) != sha or rel_str not in rt._mounted:
+                                    mount_info = rt.mount_file_text(rel_str, text)
+                                else:
+                                    mount_info = {"helios_brick_id": rt._handles.get(rel_str), "cached": True}
+                                self._compute_flare_state()
+                                return {
+                                    "ok": True,
+                                    "handled": False,
+                                    "mounted": True,
+                                    "path": rel_str,
+                                    "brick_id": mount_info.get("helios_brick_id"),
+                                    "status": self.get_status(),
+                                }
+                    except (WorkspaceSecurityError, OSError, ValueError):
+                        pass
+
+            return {"ok": True, "handled": False, "status": self.get_status()}
+
+    def handle_tool_after(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            tool_name = str(body.get("tool_name") or body.get("name") or "").strip().lower()
+            inp = body.get("input") if isinstance(body.get("input"), Mapping) else {}
+            is_error = bool(body.get("is_error", False))
+
+            if tool_name in ("write", "edit") and not is_error:
+                raw_path = _strip_leading_at(str(inp.get("path") or inp.get("file_path") or ""))
+                if not raw_path:
+                    return {
+                        "ok": True,
+                        "tool_name": tool_name,
+                        "classification": None,
+                        "declarative_notice": None,
+                        "ast_skipped": False,
+                        "status": self.get_status(),
+                    }
+                try:
+                    rel_str, full = rt.tools.resolve_safe_path(raw_path)
+                except WorkspaceSecurityError as exc:
+                    return {
+                        "ok": False,
+                        "error": str(exc),
+                        "tool_name": tool_name,
+                        "ast_skipped": False,
+                        "declarative_notice": None,
+                        "status": self.get_status(),
+                    }
+
+                if full.is_file():
+                    try:
+                        raw_bytes = full.read_bytes()
+                        if b"\x00" in raw_bytes[:4096]:
+                            return {
+                                "ok": True,
+                                "tool_name": tool_name,
+                                "path": rel_str,
+                                "classification": "BINARY_SKIPPED",
+                                "declarative_notice": None,
+                                "ast_skipped": True,
+                                "status": self.get_status(),
+                            }
+                        new_text = raw_bytes.decode("utf-8", errors="replace")
+                    except OSError as exc:
+                        return {
+                            "ok": False,
+                            "error": str(exc),
+                            "tool_name": tool_name,
+                            "path": rel_str,
+                            "ast_skipped": False,
+                            "declarative_notice": None,
+                            "status": self.get_status(),
+                        }
+                elif isinstance(inp.get("content"), str):
+                    new_text = str(inp["content"])
+                else:
+                    return {
+                        "ok": True,
+                        "tool_name": tool_name,
+                        "path": rel_str,
+                        "classification": "MISSING_FILE",
+                        "declarative_notice": None,
+                        "ast_skipped": False,
+                        "status": self.get_status(),
+                    }
+
+                patch_res = rt.patch_file_text(rel_str, new_text)
+                self._compute_flare_state()
+                return {
+                    "ok": True,
+                    "tool_name": tool_name,
+                    "path": rel_str,
+                    "classification": patch_res.get("classification"),
+                    "declarative_notice": patch_res.get("notice"),
+                    "ast_skipped": bool(patch_res.get("skipped_cosmetic", False)),
+                    "cow_action": patch_res.get("cow_action"),
+                    "new_signature": patch_res.get("new_signature"),
+                    "tainted_event_ids": list(patch_res.get("tainted_event_ids") or []),
+                    "l3_patch": patch_res.get("l3_patch"),
+                    "status": self.get_status(),
+                }
+
+            if tool_name == "bash":
+                refreshed: list[str] = []
+                notices: list[str] = []
+                for rel_str in list(rt._mounted):
+                    full = rt.workspace_root / rel_str
+                    if not full.is_file():
+                        continue
+                    try:
+                        raw_bytes = full.read_bytes()
+                        if b"\x00" in raw_bytes[:4096]:
+                            continue
+                        cur_text = raw_bytes.decode("utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    if _sha12(cur_text) != rt._content_shas.get(rel_str):
+                        pres = rt.patch_file_text(rel_str, cur_text)
+                        refreshed.append(rel_str)
+                        if pres.get("notice"):
+                            notices.append(str(pres["notice"]))
+                if refreshed:
+                    self._compute_flare_state()
+                return {
+                    "ok": True,
+                    "tool_name": tool_name,
+                    "refreshed_paths": refreshed,
+                    "declarative_notice": "\n".join(notices) if notices else None,
+                    "ast_skipped": False,
+                    "status": self.get_status(),
+                }
+
+            return {
+                "ok": True,
+                "tool_name": tool_name,
+                "classification": None,
+                "declarative_notice": None,
+                "ast_skipped": False,
+                "status": self.get_status(),
+            }
+
+    def handle_compact(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            reason = str(body.get("reason") or "pi_session_before_compact").strip()
+            custom_instructions = str(body.get("custom_instructions") or "").strip()
+            summary_in = body.get("summary")
+            delta_in = body.get("delta_goodies")
+            if not delta_in and custom_instructions:
+                delta_in = custom_instructions
+
+            cur_toks = body.get("current_tokens")
+            win_toks = body.get("window_tokens")
+            wrap_res = rt.perform_context_wrap(
+                reason=reason,
+                summary=str(summary_in) if summary_in else None,
+                delta_goodies=str(delta_in) if delta_in else None,
+                current_tokens=int(cur_toks) if cur_toks is not None else None,
+                window_tokens=int(win_toks) if win_toks is not None else None,
+            )
+            self._compute_flare_state()
+
+            wrap_rec = wrap_res["wrap"]
+            ledger_md = rt.memory_core.history.render_ledger(max_events=24)
+            scars_md = rt._render_scars_text()
+            summary_parts = [
+                f"## KVDeck Deliberate Wrap (`.kvcore` SHA-256: `{wrap_res['core_sha256'][:16]}`)",
+                f"- **Soul:** `{rt.memory_core.soul.soul_id}`",
+                f"- **Reason:** `{reason}`",
+                f"- **Summary:** {wrap_rec['summary']}",
+                f"- **Δ_goodies:** {wrap_rec['delta_goodies']}",
+            ]
+            if ledger_md:
+                summary_parts.append(f"### L3 Chronological Ledger\n{ledger_md}")
+            if scars_md:
+                summary_parts.append(f"### Recorded Scars\n{scars_md}")
+            rendered_summary = "\n\n".join(summary_parts)
+
+            return {
+                "ok": True,
+                "summary": rendered_summary,
+                "core_sha256": wrap_res["core_sha256"],
+                "checkpoint_path": wrap_res["checkpoint_path"],
+                "node_id": wrap_res["node_id"],
+                "wrap": wrap_rec,
+                "decision": wrap_res["decision"],
+                "status": self.get_status(),
+            }
+
+    def handle_tree_sync(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            ev_kind = str(body.get("event") or "tree").strip().lower()
+            leaf_id = str(body.get("leaf_id") or body.get("new_leaf_id") or "").strip()
+            entry_id = str(body.get("entry_id") or leaf_id or "").strip()
+            reason = str(body.get("reason") or "").strip()
+            label = str(body.get("label") or "").strip()
+
+            ckpt: Optional[dict[str, Any]] = None
+            action_taken = "noop"
+
+            if ev_kind in ("fork", "session_before_fork"):
+                from_kv = self._pi_leaf_to_kv_node.get(entry_id) if entry_id else None
+                node = rt.fork_session(from_kv, label=label or f"pi_fork:{entry_id or 'head'}")
+                if entry_id:
+                    self._pi_leaf_to_kv_node[entry_id] = node.node_id
+                ckpt = rt.checkpoint_core(tag=f"fork_{node.node_id}")
+                action_taken = "forked"
+            elif ev_kind in ("switch", "session_before_switch"):
+                ckpt = rt.checkpoint_core(tag=f"switch_{reason or 'resume'}")
+                if reason == "new":
+                    rt.new_session()
+                    action_taken = "new_session"
+                else:
+                    action_taken = "checkpointed_for_switch"
+            elif ev_kind in ("tree", "session_tree"):
+                if leaf_id and leaf_id in self._pi_leaf_to_kv_node:
+                    target_kv = self._pi_leaf_to_kv_node[leaf_id]
+                    if target_kv in rt.session_tree.nodes:
+                        rt.switch_session(target_kv)
+                        action_taken = "switched_tree_node"
+                if action_taken == "noop":
+                    bname = label or (f"pi_tree_{leaf_id[:12]}" if leaf_id else f"pi_tree_{len(rt.session_tree.nodes)}")
+                    node = rt.fork_session(None, label=bname)
+                    if leaf_id:
+                        self._pi_leaf_to_kv_node[leaf_id] = node.node_id
+                    action_taken = "recorded_tree_node"
+                ckpt = rt.checkpoint_core(tag=f"tree_{rt.session_tree.head_id}")
+            else:
+                rt.sync_kvcore_workspace()
+                action_taken = "synced"
+
+            self._compute_flare_state()
+            return {
+                "ok": True,
+                "event": ev_kind,
+                "action": action_taken,
+                "head_id": rt.session_tree.head_id,
+                "core_sha256": ckpt["core_sha256"] if ckpt else rt.memory_core.compute_core_sha256(),
+                "checkpoint_path": ckpt["bundle_path"] if ckpt else str(rt.core_root),
+                "mapped_nodes": dict(self._pi_leaf_to_kv_node),
+                "status": self.get_status(),
+            }
+
+    def handle_soul(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            target = str(body.get("soul") or body.get("name") or body.get("preset") or "").strip()
+            if not target or target.lower() == "list":
+                return {
+                    "ok": True,
+                    "soul": rt.memory_core.soul.soul_id,
+                    "available_souls": sorted(SOUL_PRESETS.keys()),
+                    "core_sha256": rt.memory_core.compute_core_sha256(),
+                    "status": self.get_status(),
+                }
+            res = rt.swap_soul(target)
+            self._compute_flare_state()
+            return {
+                **res,
+                "soul": res["new_soul_id"],
+                "core_sha256": res["new_core_sha256"],
+                "available_souls": sorted(SOUL_PRESETS.keys()),
+                "status": self.get_status(),
+            }
+
+    def handle_oracle(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rt = self.runtime
+            question = str(body.get("question") or "").strip()
+            if not question:
+                return {
+                    "ok": False,
+                    "error": "question must be non-empty",
+                    "templates": sorted(ORACLE_PROMPT_TEMPLATES.keys()),
+                    "status": self.get_status(),
+                }
+            template = body.get("template")
+            if template is not None:
+                template = str(template).strip() or None
+                if template is not None and template.lower() not in ORACLE_PROMPT_TEMPLATES:
+                    return {
+                        "ok": False,
+                        "error": f"Unknown oracle template {template!r}; expected one of {sorted(ORACLE_PROMPT_TEMPLATES.keys())}",
+                        "templates": sorted(ORACLE_PROMPT_TEMPLATES.keys()),
+                        "status": self.get_status(),
+                    }
+            eff_max = _normalize_thinking_max_tokens(body.get("max_tokens"))
+            budget = int(body.get("budget_tokens") or DEFAULT_ORACLE_DOSSIER_BUDGET_TOKENS)
+            failing_tb = str(body.get("failing_traceback") or "")
+            res = rt.consult_oracle(
+                question,
+                failing_traceback=failing_tb,
+                budget_tokens=budget,
+                template=template,
+                max_tokens=eff_max,
+            )
+            return {
+                **res,
+                "status": self.get_status(),
+            }
+
+    # ------------------------------------------------------------------
+    # Transparent OpenAI-Compatible Flare Proxy (SSE + JSON)
+    # ------------------------------------------------------------------
+
+    def _prepare_flare_proxy_payload(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            flare = self._active_flare_state or self._compute_flare_state()
+            payload = dict(body)
+
+            # Standing order: enforce 262,144 default output allowance (65,536 hard floor).
+            raw_mt = payload.get("max_tokens")
+            if raw_mt is None:
+                raw_mt = payload.get("max_completion_tokens")
+            eff_mt = _normalize_thinking_max_tokens(raw_mt)
+            payload["max_tokens"] = eff_mt
+            if "max_completion_tokens" in payload and int(payload["max_completion_tokens"] or 0) < MIN_THINKING_MAX_TOKENS:
+                payload["max_completion_tokens"] = eff_mt
+
+            if not payload.get("model"):
+                payload["model"] = self.default_model
+
+            # Inject active Flare KV view metadata without clobbering explicit caller values.
+            if not payload.get("kvlink_view_id") and flare.get("kvlink_view_id"):
+                payload["kvlink_view_id"] = flare["kvlink_view_id"]
+            if not payload.get("compose_mode") and flare.get("compose_mode"):
+                payload["compose_mode"] = flare["compose_mode"]
+            if "brick_ids" not in payload and flare.get("brick_ids"):
+                payload["brick_ids"] = list(flare["brick_ids"])
+            return payload
+
+    def _open_upstream_connection(self) -> tuple[http.client.HTTPConnection, str]:
+        parsed = urllib.parse.urlparse(self.backend_url)
+        scheme = (parsed.scheme or "http").lower()
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if scheme == "https" else 80)
+        base_path = (parsed.path or "").rstrip("/")
+        if scheme == "https":
+            conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+                host, port, timeout=self.upstream_timeout_s
+            )
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=self.upstream_timeout_s)
+        return conn, base_path
+
+    def proxy_flare_chat_completions(
+        self,
+        handler: BaseHTTPRequestHandler,
+        body: Mapping[str, Any],
+    ) -> None:
+        payload = self._prepare_flare_proxy_payload(body)
+        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+        req_headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Content-Length": str(len(encoded)),
+            "Accept": handler.headers.get("Accept") or ("text/event-stream" if payload.get("stream") else "application/json"),
+        }
+        auth = handler.headers.get("Authorization")
+        if auth:
+            req_headers["Authorization"] = auth
+
+        conn: Optional[http.client.HTTPConnection] = None
+        try:
+            conn, base_path = self._open_upstream_connection()
+            target_path = f"{base_path}/v1/chat/completions" if not base_path.endswith("/v1") else f"{base_path}/chat/completions"
+            conn.request("POST", target_path, body=encoded, headers=req_headers)
+            resp = conn.getresponse()
+
+            content_type = resp.getheader("Content-Type") or (
+                "text/event-stream" if payload.get("stream") else "application/json"
+            )
+            handler.send_response(resp.status)
+            handler.send_header("Content-Type", content_type)
+            handler.send_header("Cache-Control", "no-cache")
+            handler.send_header("X-KVDeck-View-Id", str(payload.get("kvlink_view_id") or ""))
+            handler.send_header("X-KVDeck-Max-Tokens", str(payload["max_tokens"]))
+
+            is_sse = "text/event-stream" in content_type.lower() or bool(payload.get("stream"))
+            if is_sse:
+                handler.send_header("Connection", "close")
+                handler.end_headers()
+                while True:
+                    chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(4096)
+                    if not chunk:
+                        break
+                    handler.wfile.write(chunk)
+                    handler.wfile.flush()
+            else:
+                raw_resp = resp.read()
+                handler.send_header("Content-Length", str(len(raw_resp)))
+                handler.end_headers()
+                handler.wfile.write(raw_resp)
+                handler.wfile.flush()
+        except Exception as exc:
+            err_body = json.dumps(
+                {
+                    "error": {
+                        "message": f"KVDeck Flare upstream error ({self.backend_url}): {exc}",
+                        "type": "kvdeck_upstream_error",
+                    }
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            handler.send_response(502)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(err_body)))
+            handler.end_headers()
+            handler.wfile.write(err_body)
+            handler.wfile.flush()
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def proxy_flare_models(self, handler: BaseHTTPRequestHandler) -> None:
+        conn: Optional[http.client.HTTPConnection] = None
+        try:
+            conn, base_path = self._open_upstream_connection()
+            target_path = f"{base_path}/v1/models" if not base_path.endswith("/v1") else f"{base_path}/models"
+            conn.request("GET", target_path, headers={"Accept": "application/json"})
+            resp = conn.getresponse()
+            raw = resp.read()
+            if 200 <= resp.status < 300 and raw:
+                handler.send_response(resp.status)
+                handler.send_header("Content-Type", resp.getheader("Content-Type") or "application/json")
+                handler.send_header("Content-Length", str(len(raw)))
+                handler.end_headers()
+                handler.wfile.write(raw)
+                return
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        fallback = json.dumps(
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": self.default_model,
+                        "object": "model",
+                        "owned_by": "kvdeck-flare",
+                        "context_window": DEFAULT_THINKING_MAX_TOKENS,
+                        "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(fallback)))
+        handler.end_headers()
+        handler.wfile.write(fallback)
+
+    # ------------------------------------------------------------------
+    # HTTP Server Lifecycle
+    # ------------------------------------------------------------------
+
+    def _build_handler_cls(self) -> type[BaseHTTPRequestHandler]:
+        daemon = self
+
+        class _KVDeckRequestHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(self, status_code: int, payload: Mapping[str, Any]) -> None:
+                raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+                self.send_response(status_code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                self.wfile.flush()
+
+            def _read_json_body(self) -> Optional[dict[str, Any]]:
+                cl_raw = self.headers.get("Content-Length")
+                if not cl_raw:
+                    return {}
+                try:
+                    cl = int(cl_raw)
+                except ValueError:
+                    self._send_json(400, {"ok": False, "error": "Invalid Content-Length header"})
+                    return None
+                if cl < 0 or cl > _MAX_REQUEST_BYTES:
+                    self._send_json(413, {"ok": False, "error": f"Request body exceeds {_MAX_REQUEST_BYTES} bytes"})
+                    return None
+                if cl == 0:
+                    return {}
+                raw = self.rfile.read(cl)
+                try:
+                    parsed = json.loads(raw.decode("utf-8"))
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": f"Malformed JSON body: {exc}"})
+                    return None
+                if not isinstance(parsed, dict):
+                    self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
+                    return None
+                return parsed
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
+                try:
+                    if path in ("/health", "/v1/kvdeck/status"):
+                        self._send_json(200, daemon.get_status())
+                        return
+                    if path == "/v1/kvdeck/flare/v1/models":
+                        daemon.proxy_flare_models(self)
+                        return
+                    self._send_json(404, {"ok": False, "error": f"Unknown GET endpoint: {path}"})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
+                body = self._read_json_body()
+                if body is None:
+                    return
+                try:
+                    if path == "/v1/kvdeck/prepare_turn":
+                        self._send_json(200, daemon.handle_prepare_turn(body))
+                        return
+                    if path == "/v1/kvdeck/tool_before":
+                        self._send_json(200, daemon.handle_tool_before(body))
+                        return
+                    if path == "/v1/kvdeck/tool_after":
+                        self._send_json(200, daemon.handle_tool_after(body))
+                        return
+                    if path == "/v1/kvdeck/compact":
+                        self._send_json(200, daemon.handle_compact(body))
+                        return
+                    if path == "/v1/kvdeck/tree_sync":
+                        self._send_json(200, daemon.handle_tree_sync(body))
+                        return
+                    if path == "/v1/kvdeck/soul":
+                        self._send_json(200, daemon.handle_soul(body))
+                        return
+                    if path == "/v1/kvdeck/oracle":
+                        res = daemon.handle_oracle(body)
+                        code = 200 if res.get("ok") or "No cloud oracle adapter" in str(res.get("error") or "") else 400
+                        self._send_json(code, res)
+                        return
+                    if path == "/v1/kvdeck/flare/v1/chat/completions":
+                        daemon.proxy_flare_chat_completions(self, body)
+                        return
+                    self._send_json(404, {"ok": False, "error": f"Unknown POST endpoint: {path}"})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+
+        return _KVDeckRequestHandler
+
+    def start(self, *, background: bool = True) -> "KVDeckDaemon":
+        if self._server is not None:
+            return self
+        handler_cls = self._build_handler_cls()
+        server = ThreadingHTTPServer((self.host, self.requested_port), handler_cls)
+        server.daemon_threads = True
+        self._server = server
+        if background:
+            t = threading.Thread(target=server.serve_forever, name=f"kvdeckd-{self.port}", daemon=True)
+            t.start()
+            self._thread = t
+        return self
+
+    def serve_forever(self) -> None:
+        if self._server is None:
+            self.start(background=False)
+        assert self._server is not None
+        try:
+            self._server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.stop()
+
+    def stop(self) -> None:
+        srv = self._server
+        self._server = None
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+        if self._thread is not None:
+            try:
+                self._thread.join(timeout=2.0)
+            except Exception:
+                pass
+            self._thread = None
+
+
+def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m kvlink.os_core.kvdeckd",
+        description="Local KVDeck Brain Daemon (`kvdeckd`) for thin pi / editor extensions.",
+    )
+    parser.add_argument("--host", default=DEFAULT_KVDECKD_HOST, help="Loopback host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=DEFAULT_KVDECKD_PORT, help="Port (0 for ephemeral)")
+    parser.add_argument("--workspace", default=".", help="Workspace root directory")
+    parser.add_argument(
+        "--backend",
+        default=os.environ.get("KVDECK_BACKEND_URL", DEFAULT_FLARE_BACKEND_URL),
+        help="Upstream Flare / OpenAI-compatible backend URL (default: http://127.0.0.1:18091)",
+    )
+    parser.add_argument("--model", default=DEFAULT_FLARE_MODEL_ID, help="Default Flare model ID")
+    parser.add_argument(
+        "--tier",
+        default="auto",
+        choices=["auto", "text_api", "hybrid", "kv_native"],
+        help="Backend capability tier override",
+    )
+    parser.add_argument("--soul", default="strict_systems_engineer", help="Initial .kvcore soul preset")
+    parser.add_argument("--core", default=None, help="Optional .kvcore bundle directory")
+    parser.add_argument("--oracle-model", default=None, help="Optional cloud oracle spec (e.g. anthropic/claude-sonnet-4-5)")
+    parser.add_argument("--enable-l3-patch", action="store_true", help="Enable incremental 1-brick L3 concept-map splice on edits")
+    parser.add_argument("--no-time-machine", action="store_true", help="Disable SQLite WAL StudioTimeMachineDB")
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_kvdeckd_arg_parser()
+    args = parser.parse_args(argv)
+
+    ws = Path(args.workspace).resolve()
+    backend_url = str(args.backend or DEFAULT_FLARE_BACKEND_URL).rstrip("/")
+
+    if args.tier == "text_api":
+        adapter: Any = OpenAIFallbackAdapter(
+            base_url=backend_url,
+            default_model=args.model,
+            is_thinking_model=True,
+        )
+    else:
+        adapter = HeliosAdapter(base_url=backend_url)
+        adapter._last_model_id = args.model
+        adapter.default_model = args.model
+
+    oracle_adapter: Any = None
+    if args.oracle_model:
+        oracle_adapter = create_adapter_from_spec(args.oracle_model, is_thinking_model=True)
+
+    runtime = KVOSRuntime(
+        workspace_root=ws,
+        adapter=adapter,
+        tier=None if args.tier == "auto" else BackendTier(args.tier),
+        oracle_adapter=oracle_adapter,
+        core_path=args.core,
+        soul_preset=args.soul,
+        enable_time_machine=not args.no_time_machine,
+        enable_pytest_memo=True,
+        enable_incremental_l3_patch=bool(args.enable_l3_patch),
+        context_window_tokens=DEFAULT_THINKING_MAX_TOKENS,
+    )
+    daemon = KVDeckDaemon(
+        runtime,
+        host=args.host,
+        port=args.port,
+        backend_url=backend_url,
+        default_model=args.model,
+    )
+    daemon.start(background=False)
+    print(
+        f"[kvdeckd] listening on {daemon.url} (workspace={ws}, backend={backend_url}, "
+        f"tier={runtime.tier.value}, soul={runtime.memory_core.soul.soul_id}, max_tokens={DEFAULT_THINKING_MAX_TOKENS})",
+        flush=True,
+    )
+    try:
+        daemon.serve_forever()
+    finally:
+        runtime.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -20,18 +20,68 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import queue
 import shlex
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
-from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, KVBackendAdapter, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import (
+    DEFAULT_THINKING_MAX_TOKENS,
+    KVBackendAdapter,
+    MIN_THINKING_MAX_TOKENS,
+    BackendCapability,
+    BackendTier,
+    OpenAIFallbackAdapter,
+    create_adapter_from_spec,
+)
+from kvlink.studio.agent_gateway import (
+    CoWEvent,
+    ContextLifecycleManager,
+    ResetDecision,
+    WorkspaceCoWTracker,
+    incremental_patch_l3_section,
+)
+from kvlink.studio.hippocampal_index import HippocampalIndex
+from kvlink.studio.memory_core import (
+    CausalEvent,
+    MemoryCore,
+    SoulBasis,
+    compose_cores,
+    create_core,
+    list_soul_presets,
+    load_checkpoint,
+    resolve_soul_preset,
+    save_checkpoint,
+)
+from kvlink.studio.time_machine import StudioTimeMachineDB
 
 from .agent_loop import AgentLoop
 from .ast_mount import ASTQuickLinker, ASTSymbolIndex
-from .backend_bridge import BackendBridge
+from .backend_bridge import (
+    DEFAULT_ORACLE_DOSSIER_BUDGET_TOKENS,
+    BackendBridge,
+    TwoPlanePrompt,
+    TwoPlanePromptBuilder,
+    consult_oracle as _consult_oracle_helper,
+)
 from .compactor import KVCompactor
+from .discovery import (
+    ContextFile,
+    PromptTemplate,
+    SkillEntry,
+    discover_context_files,
+    discover_prompt_templates,
+    discover_skills,
+    expand_prompt_template,
+    load_skill_body,
+    render_context_files_section,
+    render_skill_index,
+)
 from .extensions import ExtensionManager, GateDecision
 from .session_tree import SessionNode, SessionTree
 from .tools import WorkspaceKVTools
@@ -79,22 +129,88 @@ class KVOSRuntime:
         vram_token_budget: Optional[int] = None,
         is_thinking_model: Optional[bool] = None,
         classifier_adapter: Optional[KVBackendAdapter] = None,
-        max_loop_rounds: int = 8,
+        max_loop_rounds: int = 16,
+        tier: Optional[str | BackendTier] = None,
+        oracle_adapter: Optional[Any] = None,
+        oracle_fn: Optional[Any] = None,
+        core_path: Optional[str | Path] = None,
+        soul_preset: str | SoulBasis = "strict_systems_engineer",
+        context_window_tokens: int = 131_072,
+        reset_fill_threshold: float = 0.75,
+        expose_kv_tools: bool = False,
+        time_machine_db: Optional[StudioTimeMachineDB | str | Path] = None,
+        enable_time_machine: bool = True,
+        time_machine_thread_id: Optional[str] = None,
+        enable_pytest_memo: bool = False,
+        enable_incremental_l3_patch: bool = False,
+        l3_patch_fn: Optional[Any] = None,
+        no_session: bool = False,
+        no_context_files: bool = False,
+        skill_paths: Sequence[str | Path] = (),
+        prompt_template_paths: Sequence[str | Path] = (),
+        allowed_tools: Optional[Sequence[str]] = None,
+        excluded_tools: Optional[Sequence[str]] = None,
+        no_tools: bool = False,
+        offline: bool = False,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.adapter = adapter
-        self.bridge = BackendBridge(adapter, is_thinking_model=is_thinking_model)
+        self.oracle_adapter = oracle_adapter or getattr(adapter, "oracle_adapter", None)
+        self.oracle_fn = oracle_fn
+        self.offline: bool = bool(offline)
+        self.no_session: bool = bool(no_session)
+        self.no_context_files: bool = bool(no_context_files)
+        self._skill_paths: tuple[str | Path, ...] = tuple(skill_paths or ())
+        self._prompt_template_paths: tuple[str | Path, ...] = tuple(prompt_template_paths or ())
+        self.bridge = BackendBridge(
+            adapter,
+            is_thinking_model=is_thinking_model,
+            tier=tier,
+            oracle_adapter=self.oracle_adapter,
+        )
         self.system_prompt = system_prompt
+        self._explicit_compose_mode = compose_mode
         self.compose_mode = compose_mode or self.bridge.select_compose_mode(adapter)
 
         state_dir = self.workspace_root / ".kv_os"
-        self.session_tree = SessionTree(session_path or (state_dir / "session.jsonl"))
+        self._state_dir = state_dir
+        eff_session_path = None if self.no_session else (session_path or (state_dir / "session.jsonl"))
+        self.session_tree = SessionTree(eff_session_path)
         ext_dirs = list(extension_dirs) if extension_dirs is not None else [state_dir / "extensions"]
         self.extensions = ExtensionManager(ext_dirs)
         self.extensions.reload()
 
+        # Thread-safe live mid-turn steering, follow-up queue & cooperative abort primitives
+        self._steer_queue: queue.Queue[str] = queue.Queue()
+        self._follow_up_queue: queue.Queue[str] = queue.Queue()
+        self._abort_event: threading.Event = threading.Event()
+
+        # Upward AGENTS.md/CLAUDE.md, progressive-disclosure SKILL.md index, and Markdown prompt templates
+        self.context_files: list[ContextFile] = []
+        self.skills: list[SkillEntry] = []
+        self.prompt_templates: dict[str, PromptTemplate] = {}
+        self.reload_discovery()
+
         # Two-layer compactor (Layer-1 lossless LRU offload + Layer-2 W0 WorkingMemoryBoard)
         self.compactor = KVCompactor(vram_token_budget=vram_token_budget)
+
+        # Unified AST-CoW tracker + HippocampalIndex (behavioral_digest 3-hash + canonical AST)
+        self.hippocampal_index = HippocampalIndex()
+        self.cow_tracker = WorkspaceCoWTracker(self.hippocampal_index, skip_cosmetic=True)
+
+        # Composable `.kvcore/` 4-layer memory core + 75% ContextLifecycleManager
+        self.core_root: Path = Path(core_path).resolve() if core_path is not None else (self.workspace_root / ".kvcore")
+        self.core_checkpoints_dir: Path = state_dir / "cores"
+        self._l3_concept_map: str = ""
+        self._scars: list[dict[str, Any]] = []
+        self._wrap_deltas: list[dict[str, Any]] = []
+        self._core_checkpoints: list[dict[str, Any]] = []
+        self.memory_core: MemoryCore = self._init_memory_core(core_path=core_path, soul_preset=soul_preset)
+        self.context_window_tokens: int = max(4096, int(context_window_tokens))
+        self.context_lifecycle = ContextLifecycleManager(
+            fill_threshold=reset_fill_threshold,
+            default_max_tokens=DEFAULT_THINKING_MAX_TOKENS,
+        )
 
         # AST symbol index + Quick-Linker
         self.ast_index = ASTSymbolIndex(self.workspace_root, db_path=":memory:")
@@ -122,6 +238,12 @@ class KVOSRuntime:
         self._t0_handle: Optional[str] = None
         self._handles: dict[str, str] = {}  # logical_id -> active engine brick handle
         self._content_shas: dict[str, str] = {}  # logical_id -> sha12(content)
+        self._file_sources: dict[str, str] = {}  # logical_id -> latest disk text (for AST-CoW & TEXT_API)
+        self._file_revs: dict[str, int] = {}  # logical_id -> monotonic semantic revision
+        self._pending_notices: list[str] = []  # Law #15 declarative AST-signature notices for next turn
+        self._last_delivered_notices: list[str] = []
+        self._dirty_diffs: list[str] = []
+        self._last_two_plane_prompt: Optional[TwoPlanePrompt] = None
         self._handle_tokens: dict[str, int] = {}  # engine_handle -> token count
         self._handle_to_logical: dict[str, str] = {}  # engine_handle -> logical_id
         self._vram_handles: set[str] = set()  # engine handles currently in VRAM
@@ -131,6 +253,31 @@ class KVOSRuntime:
         self._pinned: set[str] = set()  # pinned logical IDs protected from LRU offload
         self._w0_capsules: list[dict[str, Any]] = []
         self._last_join_table: str = ""
+        self._tm_turn_index: int = 0
+        self.enable_incremental_l3_patch: bool = bool(enable_incremental_l3_patch)
+        self._l3_patch_fn: Optional[Any] = l3_patch_fn
+        self._tm_thread_id: str = str(time_machine_thread_id or f"kvdeck_{_sha12(str(self.workspace_root))}")
+        self._owns_time_machine: bool = False
+        self.time_machine: Optional[StudioTimeMachineDB] = None
+        if enable_time_machine:
+            if isinstance(time_machine_db, StudioTimeMachineDB):
+                self.time_machine = time_machine_db
+            else:
+                tm_path = (
+                    Path(time_machine_db)
+                    if time_machine_db is not None
+                    else (self.workspace_root / ".kvdeck" / "time_machine.sqlite")
+                )
+                self.time_machine = StudioTimeMachineDB(
+                    tm_path,
+                    workspace_root=self.workspace_root,
+                )
+                self._owns_time_machine = True
+            self.time_machine.save_thread({
+                "id": self._tm_thread_id,
+                "title": f"KVDeck CLI ({self.workspace_root.name})",
+                "context_mode": self.tier.value,
+            })
 
         self.tools = WorkspaceKVTools(
             self.workspace_root,
@@ -141,12 +288,187 @@ class KVOSRuntime:
             on_before_bash=self._gate_bash,
             on_list_tracked_files=self._tracked_workspace_files,
             on_file_deleted=self._handle_deleted_file,
+            enable_pytest_memo=enable_pytest_memo,
         )
-        self.agent_loop = AgentLoop(self, max_rounds=max_loop_rounds)
+        self.agent_loop = AgentLoop(
+            self,
+            max_rounds=max_loop_rounds,
+            expose_kv_tools=expose_kv_tools,
+            allowed_tools=allowed_tools,
+            excluded_tools=excluded_tools,
+            no_tools=no_tools,
+        )
+
+    def _init_memory_core(
+        self,
+        *,
+        core_path: Optional[str | Path],
+        soul_preset: str | SoulBasis,
+    ) -> MemoryCore:
+        if core_path is not None:
+            cp = Path(core_path).resolve()
+            if (cp / "manifest.json").is_file():
+                core = load_checkpoint(cp)
+                self._load_sidecar_episodic(cp)
+                return core
+            if (cp / "01_soul" / "basis.json").is_file():
+                basis_data = json.loads((cp / "01_soul" / "basis.json").read_text(encoding="utf-8"))
+                soul = SoulBasis.from_dict(basis_data)
+                core = create_core(
+                    core_id=cp.name.replace(".kvcore", "") or self.workspace_root.name or "workspace",
+                    soul_preset=soul,
+                    workspace_root=self.workspace_root,
+                )
+                self._load_sidecar_episodic(cp)
+                return core
+        return create_core(
+            core_id=self.workspace_root.name or "workspace",
+            soul_preset=soul_preset,
+            workspace_root=self.workspace_root,
+        )
+
+    def _load_sidecar_episodic(self, base_dir: Path) -> None:
+        ep_dir = base_dir / "02_episodic"
+        if not ep_dir.is_dir():
+            return
+        cmap = ep_dir / "l3_concept_map.md"
+        if cmap.is_file():
+            self._l3_concept_map = cmap.read_text(encoding="utf-8")
+        scars_p = ep_dir / "scars.jsonl"
+        if scars_p.is_file():
+            self._scars = [
+                json.loads(ln) for ln in scars_p.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+        deltas_p = ep_dir / "wrap_deltas.jsonl"
+        if deltas_p.is_file():
+            self._wrap_deltas = [
+                json.loads(ln) for ln in deltas_p.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+
+    def capability(self) -> BackendCapability:
+        return self.bridge.capability(self.adapter)
+
+    @property
+    def tier(self) -> BackendTier:
+        return self.capability().tier
+
+    def has_oracle(self) -> bool:
+        return bool(
+            self.oracle_adapter is not None
+            or self.oracle_fn is not None
+            or self.capability().supports_oracle_escalation
+        )
+
+    def _uses_adapter_brick_store(self) -> bool:
+        return bool(self.capability().native_kv_bricks or isinstance(self.adapter, OpenAIFallbackAdapter))
 
     def close(self) -> None:
-        """Release internal resources cleanly (SQLite AST FTS5 connection)."""
+        """Release internal resources cleanly (SQLite AST FTS5 + StudioTimeMachineDB WAL)."""
         self.ast_index.close()
+        if self.time_machine is not None and self._owns_time_machine:
+            self.time_machine.close()
+
+    def _record_tm_span(
+        self,
+        *,
+        track: str,
+        kind: str,
+        label: str,
+        duration_ms: float = 1.0,
+        status: str = "ok",
+        tokens: int = 0,
+        attributes: Optional[Mapping[str, Any]] = None,
+        touched_files: Sequence[str] = (),
+        agent_id: str = "main",
+    ) -> Optional[dict[str, Any]]:
+        """Emit an allowlisted zero-trace KVFR-v1 telemetry span into `StudioTimeMachineDB` WAL."""
+        if self.time_machine is None:
+            return None
+        safe_attrs: dict[str, Any] = {"schema": "kvfr-v1", "tier": self.tier.value}
+        _ALLOWED_SPAN_KEYS = frozenset({
+            "action", "classification", "skipped_cosmetic", "ast_ms", "preserved_bricks_pct",
+            "old_soul_id", "new_soul_id", "history_preserved", "world_preserved", "core_sha256",
+            "reason", "fill_ratio", "event_count", "max_tokens", "compose_mode", "rounds",
+            "tool_count", "outcome_ok", "promoted", "tree_oid", "agent_id", "epoch",
+            "patch_mode", "elapsed_ms",
+            "old_model", "new_model", "old_tier", "new_tier", "old_adapter", "new_adapter",
+            "session_preserved",
+        })
+        for k, v in (attributes or {}).items():
+            if k in _ALLOWED_SPAN_KEYS:
+                safe_attrs[k] = v
+        try:
+            return self.time_machine.record_standalone_span(
+                thread_id=self._tm_thread_id,
+                track=track,
+                kind=kind,
+                label=str(label)[:120],
+                duration_ms=max(0.1, float(duration_ms)),
+                status=status,
+                tokens=max(0, int(tokens)),
+                attributes=safe_attrs,
+                touched_files=list(touched_files or ()),
+                agent_id=agent_id,
+            )
+        except Exception:
+            return None
+
+    def _record_tm_turn_frame(
+        self,
+        *,
+        node_id: str,
+        kind: str = "kvdeck_turn",
+        done_ev: Optional[Mapping[str, Any]] = None,
+        rounds: int = 1,
+        tool_count: int = 0,
+        outcome_ok: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        """Emit a compact zero-trace-leak KVFR-v1 `TurnFrame` into `StudioTimeMachineDB` WAL."""
+        if self.time_machine is None:
+            return None
+        done = dict(done_ev or {})
+        cow_s = self.cow_tracker.summary()
+        receipt = {
+            "schema": "kvfr-v1",
+            "tier": self.tier.value,
+            "compose_mode": self.compose_mode,
+            "soul_id": self.memory_core.soul.soul_id,
+            "core_sha256": self.memory_core.compute_core_sha256()[:16],
+            "ttft_ms": done.get("ttft_ms"),
+            "wall_s": done.get("wall_s"),
+            "prompt_tokens": int(done.get("prompt_tokens") or 0),
+            "completion_tokens": int(done.get("completion_tokens") or 0),
+            "think_tokens": int(done.get("think_tokens") or 0),
+            "cutoff": bool(done.get("cutoff") or done.get("finish_reason") == "length"),
+            "rounds": int(rounds),
+            "tool_count": int(tool_count),
+            "ast_cow_skip_rate": cow_s["skip_rate"],
+            "outcome_ok": bool(outcome_ok),
+        }
+        world_inputs = {
+            "schema": "kvfr-v1",
+            "tier": self.tier.value,
+            "soul_id": self.memory_core.soul.soul_id,
+            "core_sha256": self.memory_core.compute_core_sha256(),
+            "mounted_bricks": list(self._mounted),
+            "ram_warm_bricks": sorted(self._ram_warm),
+            "bricks": [{"id": lid, "file": lid} for lid in self._mounted],
+        }
+        idx = self._tm_turn_index
+        self._tm_turn_index += 1
+        try:
+            # Strictly zero raw prompts / zero raw assistant output / zero thinking traces!
+            return self.time_machine.record_turn_frame(
+                thread_id=self._tm_thread_id,
+                turn_record={"id": f"tm_{node_id}_{idx}", "user": "", "assistant": "", "receipt": receipt},
+                turn_index=idx,
+                kind=kind,
+                thinking_text="",
+                world_inputs=world_inputs,
+                tool_events=(),
+            )
+        except Exception:
+            return None
 
     # ------------------------------------------------------------------
     # Pre-Action Gates (ExtensionManager + ConstitutionalWatcher)
@@ -221,6 +543,143 @@ class KVOSRuntime:
                 self.yoink_brick(rel_path, keep_in_ram=False)
 
     # ------------------------------------------------------------------
+    # Live Mid-Turn Steering, Follow-Up Queue, Abort, Discovery & /model Hot-Swap
+    # ------------------------------------------------------------------
+
+    def steer(self, message: str) -> dict[str, Any]:
+        """Thread-safely enqueue a mid-turn steering message for the active `AgentLoop`."""
+        return self.agent_loop.steer(message)
+
+    def follow_up(self, message: str) -> dict[str, Any]:
+        """Thread-safely enqueue a follow-up turn message to run after the active turn finishes."""
+        return self.agent_loop.follow_up(message)
+
+    def abort(self) -> dict[str, Any]:
+        """Thread-safely signal cooperative abort for the active turn and any running `bash` process group."""
+        return self.agent_loop.abort()
+
+    def reset_abort(self) -> dict[str, Any]:
+        """Clear cooperative abort state before starting a new turn."""
+        return self.agent_loop.reset_abort()
+
+    def is_aborted(self) -> bool:
+        return self._abort_event.is_set()
+
+    def reload_discovery(self) -> dict[str, Any]:
+        """Refresh upward `AGENTS.md`/`CLAUDE.md`, progressive-disclosure `SKILL.md` index, and prompt templates."""
+        self.context_files = (
+            []
+            if self.no_context_files
+            else discover_context_files(self.workspace_root)
+        )
+        self.skills = discover_skills(self.workspace_root, extra_paths=self._skill_paths)
+        self.prompt_templates = discover_prompt_templates(
+            self.workspace_root,
+            extra_paths=self._prompt_template_paths,
+        )
+        return {
+            "context_files": [cf.rel_display for cf in self.context_files],
+            "skills": [s.name for s in self.skills],
+            "prompt_templates": sorted(self.prompt_templates.keys()),
+        }
+
+    def new_session(self, session_path: Optional[str | Path] = None) -> dict[str, Any]:
+        """Start a fresh `SessionTree` (preserving `.kvcore/` and adapter) for `/new-session` or RPC `new_session`."""
+        if self.no_session and session_path is None:
+            eff_path: Optional[Path] = None
+        elif session_path is not None:
+            eff_path = Path(session_path)
+        else:
+            sessions_dir = self._state_dir / "sessions"
+            sessions_dir.mkdir(parents=True, exist_ok=True)
+            ts = int(time.time() * 1000)
+            eff_path = sessions_dir / f"session_{ts}.jsonl"
+        self.session_tree = SessionTree(eff_path)
+        self.reset_abort()
+        return {
+            "ok": True,
+            "session_path": str(eff_path) if eff_path is not None else None,
+            "head_id": self.session_tree.head_id,
+        }
+
+    def switch_model(
+        self,
+        model_spec: str,
+        *,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        adapter: Optional[Any] = None,
+        tier: Optional[str | BackendTier] = None,
+    ) -> dict[str, Any]:
+        """Hot-swap the active backend/model mid-session while preserving 100% of `SessionTree`, `.kvcore/`, and `02_episodic/`."""
+        old_adapter_name = self.capability().adapter_name
+        old_model_id = self.bridge.resolve_model_id(self.adapter) or old_adapter_name
+        old_tier = self.tier.value
+        old_core_sha = self.memory_core.compute_core_sha256()
+        old_layers = self.memory_core.layer_hashes()
+        old_head_id = self.session_tree.head_id
+        old_node_count = len(self.session_tree.nodes)
+        old_l3_map = self._l3_concept_map
+        old_scars_count = len(self._scars)
+
+        new_adapter = (
+            adapter
+            if adapter is not None
+            else create_adapter_from_spec(model_spec, base_url=base_url, api_key=api_key)
+        )
+        self.adapter = new_adapter
+        new_cap = self.bridge.set_adapter(new_adapter, tier=tier)
+        self.compose_mode = self._explicit_compose_mode or self.bridge.select_compose_mode(new_adapter)
+        # Re-bind Slot-0 handle lazily against the new adapter without touching _t0_text, SessionTree, or .kvcore
+        self._t0_handle = None
+
+        new_model_id = self.bridge.resolve_model_id(new_adapter) or str(model_spec)
+        new_core_sha = self.memory_core.compute_core_sha256()
+        new_layers = self.memory_core.layer_hashes()
+        history_preserved = (
+            new_layers["history"] == old_layers["history"]
+            and self._l3_concept_map == old_l3_map
+            and len(self._scars) == old_scars_count
+        )
+        session_preserved = (
+            self.session_tree.head_id == old_head_id
+            and len(self.session_tree.nodes) == old_node_count
+        )
+
+        self._record_tm_span(
+            track="user",
+            kind="model_switch",
+            label=f"model:{old_model_id}->{new_model_id}",
+            attributes={
+                "old_model": old_model_id,
+                "new_model": new_model_id,
+                "old_tier": old_tier,
+                "new_tier": new_cap.tier.value,
+                "old_adapter": old_adapter_name,
+                "new_adapter": new_cap.adapter_name,
+                "core_sha256": new_core_sha[:16],
+                "history_preserved": history_preserved,
+                "session_preserved": session_preserved,
+            },
+        )
+        return {
+            "ok": True,
+            "spec": str(model_spec),
+            "old_adapter": old_adapter_name,
+            "new_adapter": new_cap.adapter_name,
+            "old_model": old_model_id,
+            "new_model": new_model_id,
+            "old_tier": old_tier,
+            "new_tier": new_cap.tier.value,
+            "compose_mode": self.compose_mode,
+            "core_sha256": new_core_sha,
+            "core_preserved": new_core_sha == old_core_sha,
+            "history_preserved": history_preserved,
+            "session_preserved": session_preserved,
+            "head_id": self.session_tree.head_id,
+        }
+
+    # ------------------------------------------------------------------
     # Engine Law #10: Immutable Slot-0 T0 Anchor + True CoW KV Lifecycle
     # ------------------------------------------------------------------
 
@@ -231,7 +690,7 @@ class KVOSRuntime:
         if force_text is not None:
             self._t0_text = force_text
         elif not self._t0_text:
-            _skip_dirs = {".git", ".kv_os", ".kvstudio", "node_modules", "__pycache__", ".venv", "venv"}
+            _skip_dirs = {".git", ".kv_os", ".kvstudio", ".kvcore", ".kvdeck", "node_modules", "__pycache__", ".venv", "venv"}
             _secret_exts = {".pem", ".key", ".p12", ".pfx"}
             files = []
             for p in sorted(self.workspace_root.rglob("*")):
@@ -247,16 +706,28 @@ class KVOSRuntime:
                 if len(files) >= 200:
                     break
             listing = "\n".join(f"- {f}" for f in files) or "- (empty workspace)"
-            raw_t0 = (
+            t0_sections = [
                 "# IMMUTABLE WORKSPACE T0 ANCHOR (SLOT 0)\n"
                 f"Workspace: {self.workspace_root.name}\n"
-                f"Files:\n{listing}\n"
-            )
+                f"Files:\n{listing}"
+            ]
+            ctx_section = render_context_files_section(self.context_files)
+            if ctx_section:
+                t0_sections.append(ctx_section)
+            skill_section = render_skill_index(self.skills)
+            if skill_section:
+                t0_sections.append(skill_section)
+            raw_t0 = "\n\n".join(t0_sections) + "\n"
             self._t0_text = ensure_warm_manifold_floor(
                 raw_t0,
                 [("workspace_manifest.md", raw_t0)],
                 min_tokens=512,
             )
+        if not self._uses_adapter_brick_store():
+            self._t0_handle = "text_api:t0"
+            self._vram_handles.add(self._t0_handle)
+            self._handle_tokens[self._t0_handle] = estimate_tokens(self._t0_text)
+            return {"helios_brick_id": self._t0_handle, "tokens": self._handle_tokens[self._t0_handle], "tier": "text_api"}
         info = self.adapter.extract_brick(
             "t0_anchor",
             self._t0_text,
@@ -280,14 +751,24 @@ class KVOSRuntime:
 
     def _sync_bus_view(self) -> dict[str, Any]:
         active_ids = self._active_engine_ids()
-        if self.bridge.supports_inline_brick_ids(self.adapter):
+        if not self.capability().native_kv_bricks:
             return {
-                "io_mode": "inline-ephemeral",
-                "compose_mode": self.compose_mode,
+                "io_mode": "text_api_prefix_cache",
+                "compose_mode": "none",
                 "brick_ids": list(active_ids),
                 "total_tokens": sum(self._handle_tokens.get(h, 0) for h in active_ids),
             }
-        return self.adapter.mount_bus(active_ids, compose_mode=self.compose_mode)
+        eff_compose = self._explicit_compose_mode or self.bridge.select_compose_mode(
+            self.adapter, k_bricks=len(active_ids)
+        )
+        if self.bridge.supports_inline_brick_ids(self.adapter):
+            return {
+                "io_mode": "inline-ephemeral",
+                "compose_mode": eff_compose,
+                "brick_ids": list(active_ids),
+                "total_tokens": sum(self._handle_tokens.get(h, 0) for h in active_ids),
+            }
+        return self.adapter.mount_bus(active_ids, compose_mode=eff_compose)
 
     def kv_manifest(self) -> dict[str, Any]:
         """Snapshot the complete CoW live KV bus manifest (stored in SessionTree nodes)."""
@@ -315,35 +796,49 @@ class KVOSRuntime:
         return False
 
     def mount_file_text(self, rel_path: str, content: str, *, pin: bool = False) -> dict[str, Any]:
-        """Extract/mount one file brick behind immutable T0 (Law #10) and emit extension hook."""
+        """Extract/mount one file brick behind immutable T0 (Law #10) and seed AST-CoW digest."""
         self.ensure_t0_anchor()
         body = f"# FILE: {rel_path}\n{content}\n"
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
 
-        info = self.adapter.extract_brick(
-            rel_path,
-            body,
-            system_prompt=self.system_prompt,
-            primer_text=self._t0_text,
-            model_id=self.bridge.resolve_model_id(self.adapter),
-        )
-        new_handle = str(info["helios_brick_id"])
-        toks = int(info.get("tokens") or estimate_tokens(body))
+        # Seed unified AST-CoW + HippocampalIndex baseline
+        ast_sha = self.cow_tracker.seed_source(rel_path, content, brick_id=rel_path)
+        self.hippocampal_index.register_brick(rel_path, file_paths=[rel_path], body_text=content)
+        self._file_sources[rel_path] = content
+        self._file_revs.setdefault(rel_path, 1)
+        self.memory_core.world.ast_hashes[rel_path] = ast_sha
+        if rel_path not in self.memory_core.world.brick_ids:
+            self.memory_core.world.brick_ids.append(rel_path)
 
-        if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
-            if self.session_tree.is_handle_referenced(old_handle):
-                is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
-                strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
-                self.adapter.offload_bricks([old_handle], target="ram", strip_state=strip)
-                self._vram_handles.discard(old_handle)
-                self._ram_handles.add(old_handle)
-            else:
-                if not self._has_any_referenced_handle_for(rel_path):
-                    self._evict_exact_handle_safe(old_handle)
+        if not self._uses_adapter_brick_store():
+            new_handle = f"text_api:{rel_path}:{sha}"
+            toks = estimate_tokens(body)
+            info: dict[str, Any] = {"helios_brick_id": new_handle, "tokens": toks, "tier": "text_api"}
+        else:
+            info = self.adapter.extract_brick(
+                rel_path,
+                body,
+                system_prompt=self.system_prompt,
+                primer_text=self._t0_text,
+                model_id=self.bridge.resolve_model_id(self.adapter),
+            )
+            new_handle = str(info["helios_brick_id"])
+            toks = int(info.get("tokens") or estimate_tokens(body))
+
+            if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
+                if self.session_tree.is_handle_referenced(old_handle):
+                    is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
+                    strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
+                    self.adapter.offload_bricks([old_handle], target="ram", strip_state=strip)
                     self._vram_handles.discard(old_handle)
-                    self._handle_tokens.pop(old_handle, None)
-                    self._handle_to_logical.pop(old_handle, None)
+                    self._ram_handles.add(old_handle)
+                else:
+                    if not self._has_any_referenced_handle_for(rel_path):
+                        self._evict_exact_handle_safe(old_handle)
+                        self._vram_handles.discard(old_handle)
+                        self._handle_tokens.pop(old_handle, None)
+                        self._handle_to_logical.pop(old_handle, None)
 
         self._handles[rel_path] = new_handle
         self._content_shas[rel_path] = sha
@@ -364,49 +859,127 @@ class KVOSRuntime:
         return {**info, "mount": mount_res}
 
     def patch_file_text(self, rel_path: str, content: str) -> dict[str, Any]:
-        """CoW hot-patch `rel_path` in place (0 ms cascade on neighbors; preserves shared tree handles in RAM_WARM!)."""
+        """AST-CoW gated single-brick hot-patch: skips GPU on COSMETIC_SILENT; emits Law #15 notice on semantic edit."""
         self.ensure_t0_anchor()
         body = f"# FILE: {rel_path}\n{content}\n"
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
-        cow_preserved = False
+        old_src = self._file_sources.get(rel_path)
 
-        # True Copy-on-Write: NEVER call prefix-evicting `patch_brick(rel_path)` if ANY
-        # historical or active handle for `rel_path` is referenced by another SessionTree branch!
-        any_refd = self._has_any_referenced_handle_for(rel_path)
-        if any_refd:
-            info = self.adapter.extract_brick(
-                rel_path,
-                body,
-                system_prompt=self.system_prompt,
-                primer_text=self._t0_text,
-                model_id=self.bridge.resolve_model_id(self.adapter),
+        # Unified fast-path AST-CoW + 3-hash behavioral_digest classification
+        cow_ev: CoWEvent = self.cow_tracker.process_file_edit(
+            rel_path,
+            content,
+            brick_id=rel_path,
+            old_source=old_src,
+            reason="runtime_patch_file",
+        )
+        self.memory_core.reflexes.record_cow(cow_ev.action)
+        self.memory_core.world.ast_hashes[rel_path] = cow_ev.new_ast_hash
+
+        # COSMETIC_SILENT fast-path: skip GPU re-extraction (0 ms GPU, 0 notices, 100% brick retention!)
+        if cow_ev.action == "skip_cosmetic" and old_handle is not None:
+            self._file_sources[rel_path] = content
+            self._content_shas[rel_path] = sha
+            mount_res = self._sync_bus_view()
+            self._record_tm_span(
+                track="memory",
+                kind="ast_cow_skip",
+                label=f"cow_skip:{rel_path}",
+                duration_ms=cow_ev.ast_ms,
+                touched_files=[rel_path],
+                attributes={
+                    "action": cow_ev.action,
+                    "classification": cow_ev.classification,
+                    "skipped_cosmetic": True,
+                    "ast_ms": cow_ev.ast_ms,
+                    "preserved_bricks_pct": cow_ev.preserved_bricks_pct,
+                },
             )
-            new_handle = str(info["helios_brick_id"])
-            if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
-                if self.session_tree.is_handle_referenced(old_handle):
-                    is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
-                    strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
-                    self.adapter.offload_bricks([old_handle], target="ram", strip_state=strip)
-                    self._vram_handles.discard(old_handle)
-                    self._ram_handles.add(old_handle)
-                else:
-                    self._vram_handles.discard(old_handle)
-            cow_preserved = True
+            return {
+                "ok": True,
+                "helios_brick_id": old_handle,
+                "skipped_cosmetic": True,
+                "cow_action": cow_ev.action,
+                "classification": cow_ev.classification,
+                "new_signature": None,
+                "notice": None,
+                "cow_event": cow_ev.to_dict(),
+                "cow_preserved": False,
+                "preserved_handle": None,
+                "mount": mount_res,
+            }
+
+        # Semantic edit: invalidate affected L3_events (cascading tombstones) & emit Law #15 AST notice
+        rev = self._file_revs.get(rel_path, 1) + 1
+        self._file_revs[rel_path] = rev
+        tainted_ids = self.memory_core.history.invalidate_event_cascade(
+            target=rel_path,
+            reason=cow_ev.classification,
+        )
+        syms_desc = ", ".join(cow_ev.changed_symbols) if cow_ev.changed_symbols else rel_path
+        self.memory_core.history.append_event(
+            brick_id=rel_path,
+            rev=rev,
+            target=rel_path,
+            change_summary=f"{cow_ev.classification} update ({syms_desc})",
+            why=cow_ev.new_signature or "semantic workspace edit",
+            source_tag="file_edit",
+            event_id=f"edit:{rel_path}:r{rev}",
+            verification_tier="verified_edit",
+            metadata={"classification": cow_ev.classification, "changed_symbols": list(cow_ev.changed_symbols)},
+        )
+        if cow_ev.declarative_notice:
+            self._pending_notices.append(cow_ev.declarative_notice)
+            self._dirty_diffs.append(
+                f"{rel_path} (rev {rev}, {cow_ev.classification}): {cow_ev.new_signature or syms_desc}"
+            )
+            self._dirty_diffs = self._dirty_diffs[-32:]
+
+        cow_preserved = False
+        if not self._uses_adapter_brick_store():
+            # Ring 1 TEXT_API: no GPU KV brick extraction; t0 prefix remains 100% immutable!
+            new_handle = f"text_api:{rel_path}:{sha}"
+            toks = estimate_tokens(body)
+            info: dict[str, Any] = {"helios_brick_id": new_handle, "tokens": toks, "tier": "text_api"}
         else:
-            info = self.adapter.patch_brick(
-                rel_path,
-                body,
-                system_prompt=self.system_prompt,
-                primer_text=self._t0_text,
-                model_id=self.bridge.resolve_model_id(self.adapter),
-            )
-            new_handle = str(info["helios_brick_id"])
-            if old_handle and old_handle != new_handle:
-                self._vram_handles.discard(old_handle)
-                self._ram_handles.discard(old_handle)
-                self._handle_to_logical.pop(old_handle, None)
-                self._handle_tokens.pop(old_handle, None)
+            # True Copy-on-Write: NEVER call prefix-evicting `patch_brick(rel_path)` if ANY
+            # historical or active handle for `rel_path` is referenced by another SessionTree branch!
+            any_refd = self._has_any_referenced_handle_for(rel_path)
+            if any_refd:
+                info = self.adapter.extract_brick(
+                    rel_path,
+                    body,
+                    system_prompt=self.system_prompt,
+                    primer_text=self._t0_text,
+                    model_id=self.bridge.resolve_model_id(self.adapter),
+                )
+                new_handle = str(info["helios_brick_id"])
+                if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
+                    if self.session_tree.is_handle_referenced(old_handle):
+                        is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
+                        strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
+                        self.adapter.offload_bricks([old_handle], target="ram", strip_state=strip)
+                        self._vram_handles.discard(old_handle)
+                        self._ram_handles.add(old_handle)
+                    else:
+                        self._vram_handles.discard(old_handle)
+                cow_preserved = True
+            else:
+                info = self.adapter.patch_brick(
+                    rel_path,
+                    body,
+                    system_prompt=self.system_prompt,
+                    primer_text=self._t0_text,
+                    model_id=self.bridge.resolve_model_id(self.adapter),
+                )
+                new_handle = str(info["helios_brick_id"])
+                if old_handle and old_handle != new_handle:
+                    self._vram_handles.discard(old_handle)
+                    self._ram_handles.discard(old_handle)
+                    self._handle_to_logical.pop(old_handle, None)
+                    self._handle_tokens.pop(old_handle, None)
+            toks = int(info.get("tokens") or estimate_tokens(body))
 
         # Invalidate any stale surgical AST slices (`rel_path::Symbol`) derived from the old file text
         if "::" not in rel_path:
@@ -417,7 +990,8 @@ class KVOSRuntime:
                 except Exception:
                     pass
 
-        toks = int(info.get("tokens") or estimate_tokens(body))
+        self._file_sources[rel_path] = content
+        self.hippocampal_index.register_brick(rel_path, file_paths=[rel_path], body_text=content)
         self._handles[rel_path] = new_handle
         self._content_shas[rel_path] = sha
         self._handle_tokens[new_handle] = toks
@@ -431,11 +1005,55 @@ class KVOSRuntime:
         self._last_join_table = ""
 
         mount_res = self._sync_bus_view()
+        self._record_tm_span(
+            track="memory",
+            kind="ast_cow_refresh",
+            label=f"cow_refresh:{rel_path}:{cow_ev.classification}",
+            duration_ms=cow_ev.ast_ms,
+            tokens=toks,
+            touched_files=[rel_path],
+            attributes={
+                "action": cow_ev.action,
+                "classification": cow_ev.classification,
+                "skipped_cosmetic": False,
+                "ast_ms": cow_ev.ast_ms,
+                "preserved_bricks_pct": cow_ev.preserved_bricks_pct,
+            },
+        )
+        l3_patch_res: Optional[dict[str, Any]] = None
+        if self.enable_incremental_l3_patch:
+            l3_patch_res = self.incremental_patch_l3(
+                rel_path,
+                content,
+                classification=cow_ev.classification,
+                new_signature=cow_ev.new_signature,
+            )
+
         self.extensions.emit(
             "on_brick_edit",
-            {"path": rel_path, "info": info, "mount": mount_res, "cow_preserved": cow_preserved},
+            {
+                "path": rel_path,
+                "info": info,
+                "mount": mount_res,
+                "cow_preserved": cow_preserved,
+                "classification": cow_ev.classification,
+                "notice": cow_ev.declarative_notice,
+            },
         )
-        return {**info, "cow_preserved": cow_preserved, "preserved_handle": old_handle if cow_preserved else None, "mount": mount_res}
+        return {
+            **info,
+            "skipped_cosmetic": False,
+            "cow_action": cow_ev.action,
+            "classification": cow_ev.classification,
+            "new_signature": cow_ev.new_signature,
+            "notice": cow_ev.declarative_notice,
+            "tainted_event_ids": tainted_ids,
+            "cow_event": cow_ev.to_dict(),
+            "cow_preserved": cow_preserved,
+            "preserved_handle": old_handle if cow_preserved else None,
+            "l3_patch": l3_patch_res,
+            "mount": mount_res,
+        }
 
     def yoink_brick(self, rel_path: str, *, keep_in_ram: bool = True) -> dict[str, Any]:
         """Move `rel_path` out of active VRAM into Host CPU RAM (or hard-evict if unreferenced)."""
@@ -770,11 +1388,427 @@ class KVOSRuntime:
         return node
 
     # ------------------------------------------------------------------
+    # Composable `.kvcore/`, Hot-Swappable `/soul`, 75% Context Lifecycle & Oracle
+    # ------------------------------------------------------------------
+
+    def set_l3_concept_map(self, markdown: str) -> None:
+        """Set the frozen L3 Concept Map persisted in `02_episodic/l3_concept_map.md`."""
+        self._l3_concept_map = str(markdown or "").strip()
+        self.sync_kvcore_workspace()
+
+    def incremental_patch_l3(
+        self,
+        rel_path: str,
+        new_source: str,
+        *,
+        classification: str = "SIGNATURE_BREAKING",
+        new_signature: Optional[str] = None,
+        patch_fn: Optional[Any] = None,
+        use_adapter: bool = False,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+    ) -> dict[str, Any]:
+        """Probe 5.5a: splice 1-brick contrastive Δ_goodies update into `.kvcore/02_episodic/l3_concept_map.md` + WAL span."""
+        eff_fn = patch_fn if patch_fn is not None else self._l3_patch_fn
+        res = incremental_patch_l3_section(
+            self._l3_concept_map,
+            rel_path,
+            new_source,
+            classification=classification,
+            new_signature=new_signature,
+            patch_fn=eff_fn,
+            adapter=(self.adapter if (use_adapter and eff_fn is None) else None),
+            max_tokens=max_tokens,
+        )
+        self._l3_concept_map = res["updated_concept_map"]
+        self.sync_kvcore_workspace()
+        self._record_tm_span(
+            track="memory",
+            kind="l3_incremental_patch",
+            label=f"l3_patch:{res['file_path']}:{classification}",
+            duration_ms=float(res["elapsed_ms"]),
+            touched_files=[res["file_path"]],
+            attributes={
+                "classification": classification,
+                "patch_mode": res["mode"],
+                "max_tokens": res["max_tokens"],
+                "elapsed_ms": res["elapsed_ms"],
+                "core_sha256": self.memory_core.compute_core_sha256()[:16],
+            },
+        )
+        return res
+
+    def record_scar(
+        self,
+        *,
+        attempt: str,
+        obstruction: str,
+        pivot: str,
+        witness: str = "",
+        target: str = "",
+    ) -> dict[str, Any]:
+        """Record a structured Obstruction->Pivot scar into `02_episodic/scars.jsonl` and L3 lessons."""
+        rec = {
+            "ts": round(time.time(), 6),
+            "target": str(target or "").strip(),
+            "attempt": str(attempt or "").strip(),
+            "obstruction": str(obstruction or "").strip(),
+            "pivot": str(pivot or "").strip(),
+            "witness": str(witness or "").strip(),
+        }
+        self._scars.append(rec)
+        lesson = f"Dead-End: {rec['attempt']} failed ({rec['obstruction']}) -> Pivot: {rec['pivot']}"
+        self.memory_core.history.append_lesson(lesson)
+        self.sync_kvcore_workspace()
+        return rec
+
+    def _render_scars_text(self) -> str:
+        lines: list[str] = []
+        for s in self._scars:
+            wit = f" | witness: {s['witness']}" if s.get("witness") else ""
+            lines.append(
+                f"- Attempt: {s['attempt']} -> Obstruction: {s['obstruction']} -> Pivot: {s['pivot']}{wit}"
+            )
+        if self.memory_core.history.lessons_md.strip():
+            lines.append(self.memory_core.history.lessons_md.strip())
+        return "\n".join(lines).strip()
+
+    @staticmethod
+    def _atomic_write_bytes(path: Path, data: bytes) -> None:
+        """Atomically write bytes via sibling temp file + `os.replace` (safe concurrent MCP/CLI reads)."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def sync_kvcore_workspace(self) -> Path:
+        """Atomically sync both the 4-folder `.kvcore/` layout AND SHA-256 `manifest.json` bundle for shared MCP/CLI reads."""
+        self.memory_core.world.workspace_root = str(self.workspace_root)
+        self.memory_core.world.brick_ids = sorted(dict.fromkeys(list(self._mounted) + list(self._ram_warm)))
+        root = self.core_root
+        d_soul = root / "01_soul"
+        d_ep = root / "02_episodic"
+        d_world = root / "03_world_mounts"
+        d_ref = root / "04_reflex"
+        for d in (root, d_soul, d_ep, d_world, d_ref):
+            d.mkdir(parents=True, exist_ok=True)
+
+        files = self.memory_core.serialized_files()
+        # 1) 4-folder human/CLI layout (`01_soul/`, `02_episodic/`, `03_world_mounts/`, `04_reflex/`)
+        self._atomic_write_bytes(d_soul / "basis.json", files["basis.json"])
+        self._atomic_write_bytes(d_ep / "l3_events.jsonl", files["l3_events.jsonl"])
+        self._atomic_write_bytes(d_ep / "l3_lessons.md", files["l3_lessons.md"])
+        cmap_body = self._l3_concept_map or self.memory_core.history.lessons_md or "# L3 Concept Map\n"
+        self._atomic_write_bytes(
+            d_ep / "l3_concept_map.md",
+            (cmap_body if cmap_body.endswith("\n") else (cmap_body + "\n")).encode("utf-8"),
+        )
+        scars_txt = "\n".join(json.dumps(s, sort_keys=True, ensure_ascii=False) for s in self._scars)
+        self._atomic_write_bytes(d_ep / "scars.jsonl", ((scars_txt + "\n") if scars_txt else "").encode("utf-8"))
+        deltas_txt = "\n".join(json.dumps(w, sort_keys=True, ensure_ascii=False) for w in self._wrap_deltas)
+        self._atomic_write_bytes(d_ep / "wrap_deltas.jsonl", ((deltas_txt + "\n") if deltas_txt else "").encode("utf-8"))
+        self._atomic_write_bytes(d_world / "world_mounts.json", files["world_mounts.json"])
+        self._atomic_write_bytes(d_ref / "reflexes.json", files["reflexes.json"])
+
+        # 2) Root-level SHA-256 verified bundle files (layer files first, manifest.json LAST) for `mcp_server`!
+        for fname, blob in files.items():
+            self._atomic_write_bytes(root / fname, blob)
+        manifest = self.memory_core.build_manifest()
+        manifest_bytes = (json.dumps(manifest, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        self._atomic_write_bytes(root / "manifest.json", manifest_bytes)
+        return root
+
+    def checkpoint_core(self, tag: Optional[str] = None) -> dict[str, Any]:
+        """Atomically save a SHA-256 verified `.kvcore` checkpoint bundle and sync the workspace `.kvcore/` view."""
+        self.sync_kvcore_workspace()
+        bundle_path = save_checkpoint(self.memory_core, self.core_checkpoints_dir, tag=tag)
+        # Also persist sidecar 02_episodic files inside a sibling metadata file if needed for rewind
+        manifest = self.memory_core.build_manifest(tag=tag)
+        rec = {
+            "tag": manifest.get("tag"),
+            "core_sha256": manifest["core_sha256"],
+            "soul_id": self.memory_core.soul.soul_id,
+            "layer_hashes": manifest["layer_hashes"],
+            "bundle_path": str(bundle_path),
+            "ts": round(time.time(), 6),
+        }
+        self._core_checkpoints.append(rec)
+        return {"ok": True, **rec}
+
+    def load_core(self, bundle_path: str | Path) -> dict[str, Any]:
+        """Load and SHA-256 verify a `.kvcore/` checkpoint bundle into the active runtime."""
+        loaded = load_checkpoint(bundle_path)
+        self.memory_core = loaded
+        self.sync_kvcore_workspace()
+        manifest = loaded.build_manifest()
+        return {
+            "ok": True,
+            "core_id": loaded.core_id,
+            "soul_id": loaded.soul.soul_id,
+            "core_sha256": manifest["core_sha256"],
+            "layer_hashes": manifest["layer_hashes"],
+            "bundle_path": str(Path(bundle_path).resolve()),
+        }
+
+    def rewind_core(self, ref: str = "prev") -> dict[str, Any]:
+        """Rewind `.kvcore` to a prior SHA-256 verified checkpoint (`prev`, tag, SHA prefix, or path)."""
+        key = str(ref or "prev").strip()
+        target_path: Optional[Path] = None
+        cand_path = Path(key)
+        if cand_path.is_dir() and (cand_path / "manifest.json").is_file():
+            target_path = cand_path
+        elif key in ("prev", "previous", "back", "-1"):
+            if len(self._core_checkpoints) >= 2:
+                target_path = Path(self._core_checkpoints[-2]["bundle_path"])
+            elif len(self._core_checkpoints) == 1:
+                target_path = Path(self._core_checkpoints[0]["bundle_path"])
+        else:
+            for rec in reversed(self._core_checkpoints):
+                if rec.get("tag") == key or str(rec.get("core_sha256") or "").startswith(key):
+                    target_path = Path(rec["bundle_path"])
+                    break
+            if target_path is None and self.core_checkpoints_dir.is_dir():
+                for child in sorted(self.core_checkpoints_dir.glob("*.kvcore")):
+                    if key in child.name:
+                        target_path = child
+                        break
+        if target_path is None:
+            return {"ok": False, "error": f"No .kvcore checkpoint matching {ref!r}"}
+        return self.load_core(target_path)
+
+    def swap_soul(self, soul_name_or_basis: str | SoulBasis) -> dict[str, Any]:
+        """Hot-swap ONLY `01_soul/` while preserving 100% of `02_episodic/` + `03_world_mounts/` (Protocol A)."""
+        old_soul_id = self.memory_core.soul.soul_id
+        old_sha = self.memory_core.compute_core_sha256()
+        old_layers = self.memory_core.layer_hashes()
+        new_soul = resolve_soul_preset(soul_name_or_basis)
+
+        # Ensure a pre-swap checkpoint exists so `/rewind` can always restore the prior Soul cleanly!
+        if not self._core_checkpoints:
+            self.checkpoint_core(tag=f"pre_soul_{old_soul_id}")
+
+        composed = compose_cores(
+            soul_from=new_soul,
+            history_from=self.memory_core,
+            world_from=self.memory_core,
+            reflexes_from=self.memory_core,
+            new_core_id=self.memory_core.core_id,
+        )
+        self.memory_core = composed
+        ckpt = self.checkpoint_core(tag=f"soul_{new_soul.soul_id}")
+        new_layers = self.memory_core.layer_hashes()
+        self._record_tm_span(
+            track="user",
+            kind="soul_hotswap",
+            label=f"soul:{old_soul_id}->{new_soul.soul_id}",
+            attributes={
+                "old_soul_id": old_soul_id,
+                "new_soul_id": new_soul.soul_id,
+                "history_preserved": new_layers["history"] == old_layers["history"],
+                "world_preserved": new_layers["world"] == old_layers["world"],
+                "core_sha256": ckpt["core_sha256"][:16],
+            },
+        )
+        return {
+            "ok": True,
+            "old_soul_id": old_soul_id,
+            "new_soul_id": new_soul.soul_id,
+            "old_core_sha256": old_sha,
+            "new_core_sha256": ckpt["core_sha256"],
+            "layer_hashes": new_layers,
+            "history_preserved": new_layers["history"] == old_layers["history"],
+            "world_preserved": new_layers["world"] == old_layers["world"],
+            "reflexes_preserved": new_layers["reflexes"] == old_layers["reflexes"],
+            "checkpoint_path": ckpt["bundle_path"],
+        }
+
+    def estimate_context_tokens(self, extra_text: str = "") -> int:
+        """Estimate active context window occupancy across T0, mounted bricks, L3 ledger, W0, and current prompt."""
+        t0_toks = self._handle_tokens.get(self._t0_handle or "", estimate_tokens(self._t0_text))
+        mounted_toks = sum(
+            self._handle_tokens.get(self._handles.get(lid, ""), estimate_tokens(self._file_sources.get(lid, "")))
+            for lid in self._mounted
+        )
+        l3_toks = estimate_tokens(self.memory_core.history.render_ledger()) + estimate_tokens(self._l3_concept_map)
+        w0_toks = estimate_tokens(self.compactor.render_w0_markdown())
+        extra_toks = estimate_tokens(extra_text) + sum(estimate_tokens(n) for n in self._pending_notices)
+        return max(0, int(t0_toks + mounted_toks + l3_toks + w0_toks + extra_toks))
+
+    def check_context_lifecycle(
+        self,
+        extra_text: str = "",
+        *,
+        current_tokens: Optional[int] = None,
+        window_tokens: Optional[int] = None,
+    ) -> ResetDecision:
+        """Run the 75%-fill `ContextLifecycleManager` watchdog (`max_tokens = 262,144` standing default)."""
+        cur = self.estimate_context_tokens(extra_text) if current_tokens is None else int(current_tokens)
+        win = self.context_window_tokens if window_tokens is None else int(window_tokens)
+        return self.context_lifecycle.check_context_fill(
+            cur,
+            win,
+            l3_ledger=self.memory_core.history.render_ledger(),
+            episode_label=self.memory_core.core_id,
+            max_tokens=DEFAULT_THINKING_MAX_TOKENS,
+            model=self.bridge.resolve_model_id(self.adapter),
+        )
+
+    def perform_context_wrap(
+        self,
+        *,
+        reason: str = "fill_75",
+        summary: Optional[str] = None,
+        delta_goodies: Optional[str] = None,
+        current_tokens: Optional[int] = None,
+        window_tokens: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Execute deliberate 75%-fill wrap (`L3_chrono_ledger` + `Δ_goodies`) and persist `.kvcore` checkpoint."""
+        decision = self.check_context_lifecycle(current_tokens=current_tokens, window_tokens=window_tokens)
+        eff_summary = (
+            str(summary).strip()
+            if summary and str(summary).strip()
+            else f"Deliberate context wrap ({reason}; fill={decision.fill_ratio:.1%}, mounted={len(self._mounted)})"
+        )
+        eff_delta = (
+            str(delta_goodies).strip()
+            if delta_goodies and str(delta_goodies).strip()
+            else f"Mounted={list(self._mounted)}; dirty={self._dirty_diffs[-6:]}"
+        )
+        ev = self.memory_core.history.append_event(
+            brick_id=None,
+            target="context_lifecycle",
+            change_summary=eff_summary,
+            why=eff_delta,
+            source_tag="wrap_75",
+            event_id=f"wrap:{len(self._wrap_deltas) + 1}",
+            verification_tier="observed_test",
+            metadata={"fill_ratio": round(decision.fill_ratio, 4), "reason": reason},
+        )
+        wrap_rec = {
+            "ts": round(time.time(), 6),
+            "event_id": ev.event_id,
+            "reason": reason,
+            "fill_ratio": round(decision.fill_ratio, 4),
+            "summary": eff_summary,
+            "delta_goodies": eff_delta,
+            "max_tokens": decision.max_tokens,
+        }
+        self._wrap_deltas.append(wrap_rec)
+        node = self.commit_turn_capsule(eff_summary, keep_facts=[eff_delta] if eff_delta else None)
+        ckpt = self.checkpoint_core(tag=f"wrap_{len(self._wrap_deltas)}")
+        self._dirty_diffs.clear()
+        self._record_tm_span(
+            track="memory",
+            kind="context_wrap_75",
+            label=f"wrap:{reason}",
+            attributes={
+                "reason": reason,
+                "fill_ratio": round(decision.fill_ratio, 4),
+                "event_count": len(self.memory_core.history.events),
+                "max_tokens": decision.max_tokens,
+                "core_sha256": ckpt["core_sha256"][:16],
+            },
+        )
+        return {
+            "ok": True,
+            "reason": reason,
+            "decision": decision.to_dict(),
+            "wrap": wrap_rec,
+            "node_id": node.node_id,
+            "core_sha256": ckpt["core_sha256"],
+            "checkpoint_path": ckpt["bundle_path"],
+            "event_count": len(self.memory_core.history.events),
+        }
+
+    def consult_oracle(
+        self,
+        question: str,
+        *,
+        failing_traceback: str = "",
+        budget_tokens: int = DEFAULT_ORACLE_DOSSIER_BUDGET_TOKENS,
+        template: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Escalate a surgical compact dossier (~10k tok cap) to the configured cloud oracle and harvest L3 delta."""
+        res = _consult_oracle_helper(
+            question,
+            oracle_adapter=self.oracle_adapter,
+            oracle_fn=self.oracle_fn,
+            l3_concept_map=self._l3_concept_map or self.memory_core.history.lessons_md,
+            l3_events=self.memory_core.history.render_ledger(max_events=24),
+            scars=self._render_scars_text(),
+            ast_diffs=list(self._dirty_diffs) + list(self._pending_notices),
+            failing_traceback=failing_traceback,
+            soul_id=self.memory_core.soul.soul_id,
+            soul_principles=self.memory_core.soul.principles,
+            budget_tokens=budget_tokens,
+            max_tokens=max_tokens,
+            template=template,
+        )
+        if res.get("ok") and res.get("answer"):
+            self.memory_core.history.append_event(
+                brick_id=None,
+                target="consult_oracle",
+                change_summary=f"Oracle guidance for: {question[:120]}",
+                why=str(res["answer"])[:400],
+                source_tag="reflection",
+                event_id=f"oracle:{len(self.memory_core.history.events) + 1}",
+                verification_tier="oracle",
+            )
+        return res
+
+    def status_summary(self) -> dict[str, Any]:
+        cap = self.capability()
+        dec = self.check_context_lifecycle()
+        cow = self.cow_tracker.summary()
+        telem = self.bridge.telemetry()
+        return {
+            "tier": cap.tier.value,
+            "adapter": cap.adapter_name,
+            "model": self.bridge.resolve_model_id(self.adapter) or cap.adapter_name,
+            "has_oracle": self.has_oracle(),
+            "offline": self.offline,
+            "soul_id": self.memory_core.soul.soul_id,
+            "core_sha256": self.memory_core.compute_core_sha256()[:12],
+            "context_fill_pct": round(dec.fill_ratio * 100.0, 1),
+            "wrap_threshold_pct": round(dec.fill_threshold * 100.0, 1),
+            "should_wrap": dec.should_reset,
+            "mounted_bricks": len(self._mounted),
+            "ram_warm_bricks": len(self._ram_warm),
+            "ast_cow_skip_rate": cow["skip_rate"],
+            "ast_cow_edits": cow["total_edits"],
+            "MeanGen": telem["MeanGen"],
+            "MaxGen": telem["MaxGen"],
+            "Cutoffs": telem["Cutoffs"],
+            "head_id": self.session_tree.head_id,
+            "context_files_count": len(self.context_files),
+            "skills_count": len(self.skills),
+            "prompt_templates_count": len(self.prompt_templates),
+        }
+
+    def format_status_line(self) -> str:
+        s = self.status_summary()
+        return (
+            f"[{s['tier'].upper()}] [soul:{s['soul_id']} @ {s['core_sha256']}] "
+            f"[ctx:{s['context_fill_pct']:.1f}%/{s['wrap_threshold_pct']:.0f}%] "
+            f"[AST-CoW skip:{s['ast_cow_skip_rate'] * 100:.0f}%] "
+            f"[MeanGen:{s['MeanGen']} MaxGen:{s['MaxGen']} Cutoffs:{s['Cutoffs']}]"
+        )
+
+    # ------------------------------------------------------------------
     # Query Tail Construction & Streaming Turn Execution
     # ------------------------------------------------------------------
 
     def build_live_memory_tail(self, user_prompt: str) -> str:
-        """Engine Law #10 + Law #3: keep LIVE OS MEMORY TABLE, W0 board, and Rich Join-Table strictly in tail."""
+        """Engine Law #10 + Law #3 + Law #15: keep LIVE OS MEMORY TABLE, W0 board, AST notices, and Join-Table strictly in tail."""
         parts = [
             "### LIVE KV-OS MEMORY TABLE",
             f"VRAM_ACTIVE: {', '.join(self._mounted) if self._mounted else '(none)'}",
@@ -786,10 +1820,51 @@ class KVOSRuntime:
         elif self._w0_capsules:
             w0_lines = [f"- [{c['capsule_id']}] {c['summary']}" for c in self._w0_capsules]
             parts.append("### W0 MICRO-COMPACT CAPSULES\n" + "\n".join(w0_lines))
+        if self._pending_notices:
+            parts.append("### DECLARATIVE FILE NOTICES\n" + "\n".join(n.rstrip() for n in self._pending_notices))
         if self._last_join_table:
             parts.append(self._last_join_table.rstrip())
         parts.append(f"### USER REQUEST\n{user_prompt}")
         return "\n".join(parts)
+
+    def build_two_plane_prompt(self, user_prompt: str) -> TwoPlanePrompt:
+        """Compile a prefix-cache-safe Two-Plane prompt (immutable `t0` Soul+L3 Concept Map, append-only L3, volatile tail)."""
+        self.ensure_t0_anchor()
+        cap = self.capability()
+        use_anthropic = (
+            cap.supports_prefix_cache_control
+            and str(getattr(self.adapter, "provider", "") or "").lower() in ("anthropic", "claude")
+        )
+        mem_lines = [
+            "### LIVE KV-OS MEMORY TABLE",
+            f"VRAM_ACTIVE: {', '.join(self._mounted) if self._mounted else '(none)'}",
+            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(sorted(self._ram_warm)) if self._ram_warm else '(none)'}",
+        ]
+        if self._last_join_table:
+            mem_lines.append(self._last_join_table.rstrip())
+        ctx_section = render_context_files_section(self.context_files)
+        skill_section = render_skill_index(self.skills)
+        # Avoid duplicating if already baked into self._t0_text
+        eff_ctx = ctx_section if (ctx_section and ctx_section not in self._t0_text) else ""
+        eff_skills = skill_section if (skill_section and skill_section not in self._t0_text) else ""
+        return TwoPlanePromptBuilder.build(
+            system_prompt=self.system_prompt,
+            user_prompt=user_prompt,
+            soul_id=self.memory_core.soul.soul_id,
+            soul_principles=self.memory_core.soul.principles,
+            frozen_l3_concept_map=self._l3_concept_map,
+            t0_repo_map=self._t0_text,
+            context_files_text=eff_ctx,
+            skills_index_text=eff_skills,
+            l3_events_text=self.memory_core.history.render_ledger() if self.memory_core.history.events else "",
+            scars_text=self._render_scars_text(),
+            memory_table="\n".join(mem_lines),
+            w0_markdown=self.compactor.render_w0_markdown(),
+            ast_notices=list(self._pending_notices),
+            dirty_diffs=list(self._dirty_diffs) if not cap.native_kv_bricks else (),
+            anthropic_cache_control=use_anthropic,
+            tail_only=cap.native_kv_bricks,
+        )
 
     def run_turn(
         self,
@@ -797,33 +1872,72 @@ class KVOSRuntime:
         *,
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         record_session_node: bool = True,
+        tools: Optional[list[dict[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
-        """Execute one turn against the active KV bus via `BackendBridge` and optionally persist a SessionTree node."""
+        """Execute one turn across `TEXT_API` / `HYBRID` / `KV_NATIVE` via `BackendBridge` and optionally persist a SessionTree node."""
+        if self.is_aborted():
+            yield {"type": "aborted", "round": 1, "stage": "before_model"}
+            return
         self.ensure_t0_anchor()
         self.extensions.emit("on_before_turn", {"prompt": user_prompt, "manifest": self.kv_manifest()})
 
-        tail_text = self.build_live_memory_tail(user_prompt)
-        msgs = [{"role": "user", "content": tail_text}]
-        brick_ids = self._active_engine_ids()
+        cap = self.capability()
+        two_plane = self.build_two_plane_prompt(user_prompt)
+        self._last_two_plane_prompt = two_plane
+
+        if cap.native_kv_bricks:
+            tail_text = self.build_live_memory_tail(user_prompt)
+            msgs: list[dict[str, Any]] = [{"role": "user", "content": tail_text}]
+            brick_ids: Optional[list[str]] = self._active_engine_ids()
+            eff_compose = self._explicit_compose_mode or self.bridge.select_compose_mode(
+                self.adapter, k_bricks=len(brick_ids)
+            )
+            eff_tail_only = True
+        else:
+            msgs = two_plane.messages
+            brick_ids = None
+            eff_compose = "none"
+            eff_tail_only = False
+
+        if self._pending_notices:
+            self._last_delivered_notices = list(self._pending_notices)
+            self._pending_notices.clear()
 
         content_parts: list[str] = []
         done_ev: dict[str, Any] = {}
-        for ev in self.bridge.stream_completion(
+        stream = self.bridge.stream_completion(
             messages=msgs,
             brick_ids=brick_ids,
-            compose_mode=self.compose_mode,
-            tail_only=True,
+            compose_mode=eff_compose,
+            tail_only=eff_tail_only,
             max_tokens=max_tokens,
             is_classifier=False,
             lane="main",
-        ):
-            if ev.get("type") == "content":
-                content_parts.append(str(ev.get("delta") or ""))
-            elif ev.get("type") == "loop_telemetry" and ev.get("triggered"):
-                self.extensions.emit("on_loop_detected", dict(ev))
-            elif ev.get("type") == "done":
-                done_ev = ev
-            yield ev
+            tools=tools,
+        )
+        try:
+            for ev in stream:
+                if self.is_aborted():
+                    yield {"type": "aborted", "round": 1, "stage": "during_model"}
+                    return
+                if ev.get("type") == "content":
+                    content_parts.append(str(ev.get("delta") or ""))
+                elif ev.get("type") == "loop_telemetry" and ev.get("triggered"):
+                    self.extensions.emit("on_loop_detected", dict(ev))
+                elif ev.get("type") == "done":
+                    done_ev = ev
+                yield ev
+        finally:
+            close_fn = getattr(stream, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+        if self.is_aborted():
+            yield {"type": "aborted", "round": 1, "stage": "after_model"}
+            return
 
         raw_assistant = "".join(content_parts)
         if not record_session_node:
@@ -840,6 +1954,14 @@ class KVOSRuntime:
             assistant_text=cleaned_assistant,
             turn_summary=user_prompt[:64],
             kv_manifest=self.kv_manifest(),
+        )
+        self._record_tm_turn_frame(
+            node_id=node.node_id,
+            kind="kvdeck_turn",
+            done_ev=done_ev,
+            rounds=1,
+            tool_count=0,
+            outcome_ok=True,
         )
         self.extensions.emit("on_after_turn", {"node_id": node.node_id, "done": done_ev})
         yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
@@ -867,6 +1989,117 @@ class KVOSRuntime:
         cmd = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
 
+        if cmd == "model":
+            if not arg:
+                cap = self.capability()
+                mid = self.bridge.resolve_model_id(self.adapter) or cap.adapter_name
+                return {
+                    "ok": True,
+                    "model": mid,
+                    "adapter": cap.adapter_name,
+                    "tier": cap.tier.value,
+                    "output": f"Active model: {mid} (adapter={cap.adapter_name}, tier={cap.tier.value})",
+                }
+            try:
+                toks = shlex.split(arg)
+            except ValueError:
+                toks = arg.split()
+            spec = ""
+            base_url: Optional[str] = None
+            idx = 0
+            while idx < len(toks):
+                if toks[idx] == "--base-url" and idx + 1 < len(toks):
+                    base_url = toks[idx + 1]
+                    idx += 2
+                elif not spec:
+                    spec = toks[idx]
+                    idx += 1
+                else:
+                    idx += 1
+            try:
+                res = self.switch_model(spec, base_url=base_url)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {
+                **res,
+                "output": (
+                    f"Switched model {res['old_model']} ({res['old_tier']}) -> "
+                    f"{res['new_model']} ({res['new_tier']}; "
+                    f".kvcore preserved={res['core_preserved']}, session preserved={res['session_preserved']})"
+                ),
+            }
+        if cmd == "soul":
+            if not arg:
+                presets = [p["soul_id"] for p in list_soul_presets()]
+                return {
+                    "ok": True,
+                    "soul_id": self.memory_core.soul.soul_id,
+                    "presets": presets,
+                    "output": f"Active soul: {self.memory_core.soul.soul_id} (presets: {', '.join(presets)})",
+                }
+            try:
+                res = self.swap_soul(arg)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {
+                **res,
+                "output": (
+                    f"Hot-swapped soul {res['old_soul_id']} -> {res['new_soul_id']} "
+                    f"(02_episodic preserved={res['history_preserved']}, "
+                    f"03_world_mounts preserved={res['world_preserved']}, sha={res['new_core_sha256'][:12]})"
+                ),
+            }
+        if cmd == "wrap":
+            res = self.perform_context_wrap(reason="manual_wrap", summary=arg or None)
+            return {
+                **res,
+                "output": f"Wrapped context -> node={res['node_id']} core_sha={res['core_sha256'][:12]} events={res['event_count']}",
+            }
+        if cmd == "rewind":
+            res = self.rewind_core(arg or "prev")
+            if not res.get("ok"):
+                return res
+            return {
+                **res,
+                "output": f"Rewound .kvcore -> {res['core_id']} (soul={res['soul_id']}, sha={res['core_sha256'][:12]})",
+            }
+        if cmd == "ask":
+            if not arg:
+                return {"ok": False, "error": "Usage: /ask <question>"}
+            res = self.consult_oracle(arg)
+            if not res.get("ok"):
+                return res
+            return {**res, "output": str(res.get("answer") or "")}
+        if cmd == "status":
+            s = self.status_summary()
+            return {"ok": True, "status": s, "output": self.format_status_line()}
+        if cmd == "help":
+            help_txt = (
+                "Core commands: /model [spec] | /soul [name] | /wrap [summary] | /tree | /rewind [ref] | "
+                "/ask <question> | /status | /help | /quit\n"
+                "KV / Session commands: /mount /ast-mount /yoink /reload-brick /bus "
+                "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch /reload"
+            )
+            return {"ok": True, "output": help_txt}
+        if cmd == "core":
+            toks = arg.split(None, 1)
+            sub = toks[0].lower() if toks else "status"
+            rest = toks[1].strip() if len(toks) > 1 else ""
+            if sub == "save":
+                res = self.checkpoint_core(tag=rest or None)
+                return {**res, "output": f"Saved .kvcore checkpoint sha={res['core_sha256'][:12]} -> {res['bundle_path']}"}
+            if sub == "load":
+                if not rest:
+                    return {"ok": False, "error": "Usage: /core load <path.kvcore>"}
+                res = self.load_core(rest)
+                return {**res, "output": f"Loaded .kvcore {res['core_id']} (soul={res['soul_id']}, sha={res['core_sha256'][:12]})"}
+            return {
+                "ok": True,
+                "core_id": self.memory_core.core_id,
+                "soul_id": self.memory_core.soul.soul_id,
+                "core_sha256": self.memory_core.compute_core_sha256(),
+                "output": f".kvcore {self.memory_core.core_id} soul={self.memory_core.soul.soul_id} sha={self.memory_core.compute_core_sha256()[:12]}",
+            }
         if cmd == "tree":
             return {"ok": True, "output": self.session_tree.render_tree()}
         if cmd == "bus":
@@ -945,13 +2178,16 @@ class KVOSRuntime:
         if cmd == "reload":
             res = self.extensions.reload()
             w_res = self.watcher.reload_custom_rules()
+            d_res = self.reload_discovery()
             return {
                 "ok": True,
                 **res,
                 "rules": w_res,
+                "discovery": d_res,
                 "output": (
                     f"Reloaded {len(res['loaded'])} extension(s); tools={res['tools']}; "
-                    f"cmds={res['commands']}; rules={w_res['total_rules']}"
+                    f"cmds={res['commands']}; rules={w_res['total_rules']}; "
+                    f"skills={len(d_res['skills'])}; templates={len(d_res['prompt_templates'])}"
                 ),
             }
         if cmd == "compact":
@@ -1011,4 +2247,28 @@ class KVOSRuntime:
         if cmd in self.extensions.commands:
             out = self.extensions.commands[cmd].handler(arg)
             return {"ok": True, "command": cmd, "result": out, "output": str(out)}
+        if cmd.startswith("skill:"):
+            skill_key = cmd[len("skill:") :].strip().lower()
+            matched_skill = next((s for s in self.skills if s.name.lower() == skill_key), None)
+            if matched_skill is None:
+                return {"ok": False, "error": f"Unknown skill: {skill_key!r}"}
+            body = load_skill_body(matched_skill)
+            expanded = f"{body}\n\n{arg}".strip() if arg else body
+            return {
+                "ok": True,
+                "skill": matched_skill.name,
+                "path": str(matched_skill.path),
+                "expanded_prompt": expanded,
+                "output": expanded,
+            }
+        if cmd in self.prompt_templates:
+            tmpl = self.prompt_templates[cmd]
+            expanded = expand_prompt_template(tmpl, arg)
+            return {
+                "ok": True,
+                "template": tmpl.name,
+                "path": str(tmpl.path),
+                "expanded_prompt": expanded,
+                "output": expanded,
+            }
         return {"ok": False, "error": f"Unknown command: /{cmd}"}

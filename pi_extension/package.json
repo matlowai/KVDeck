@@ -1,0 +1,21 @@
+{
+  "name": "pi-kvdeck",
+  "version": "0.1.0",
+  "description": "Thin pi 1.9.0 extension skin for the local KVDeck Python brain daemon (kvdeckd).",
+  "private": true,
+  "keywords": [
+    "pi-package",
+    "kvdeck",
+    "kvlink"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

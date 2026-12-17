@@ -31,10 +31,13 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
+
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS
 
 from kvlink.os_core.behavioral_digest import classify_file_change, compute_file_digest
 from kvlink.os_core.coherency_kernel import (
@@ -119,6 +122,7 @@ class PiKVOSv3Orchestrator:
         self.agents: dict[str, AgentSessionHandle] = {}
         self.kvfr_events: list[dict[str, Any]] = []
         self._clock: float = 0.0
+        self.attached_runtime: Any = None
 
         # Persist initial Ring 1 snapshot into git object store (never touches `.git/worktrees`)
         for p, src in initial_sources.items():
@@ -434,6 +438,196 @@ class PiKVOSv3Orchestrator:
             "peer_routes": peer_routes,
             "test_records": {k: {"passed": v.passed, "cached": v.cached} for k, v in test_records.items()},
             "amnesiac": amnesiac_res,
+        }
+
+    def attach_runtime(self, runtime: Any) -> dict[str, Any]:
+        """Bind a live `KVOSRuntime` so lanes share its Soul, `.kvcore/`, and `StudioTimeMachineDB` WAL."""
+        self.attached_runtime = runtime
+        return {
+            "ok": True,
+            "repo_root": str(self.repo_root),
+            "runtime_workspace": str(getattr(runtime, "workspace_root", "")),
+            "epoch": self.kernel.epoch,
+            "tree_oid": self.ring1_tree_oid,
+        }
+
+    def run_isolated_lane(
+        self,
+        agent_id: str,
+        prompt: str,
+        *,
+        runtime: Optional[Any] = None,
+        adapter: Optional[Any] = None,
+        arch: str = "hybrid_gdn",
+        mounted_paths: Optional[set[str]] = None,
+        max_rounds: int = 8,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        tests: Optional[dict[str, Callable[[], None]]] = None,
+        auto_promote: bool = True,
+        harvest_delta: bool = True,
+    ) -> dict[str, Any]:
+        """Run an isolated coding lane over Ring 0 `WS=(base_tree, δ)` (ZERO `git worktree`!) and harvest `Δ_goodies`.
+
+        1. Materializes current Ring 1 tree into an isolated ephemeral Ring 0 directory (zero `.git/worktrees`).
+        2. Runs a scoped `KVOSRuntime` + `AgentLoop` using `adapter` (or attached runtime's adapter) & parent Soul.
+        3. Stages all lane edits strictly into `agent_handle.overlay` (`stage_dirty_edit`).
+        4. Optionally promotes via `promote_and_broadcast()` (CAS + write-skew + memoized test gate + Law #14/#15
+           `A3_new_notice_sig` peer notices) and syncs promoted files back into parent `KVOSRuntime`.
+        5. Runs Subagent-Close `Δ_goodies` / `L3_events` harvesting back into parent `.kvcore/` (256k allowance).
+        """
+        eff_rt = runtime if runtime is not None else self.attached_runtime
+        eff_adapter = adapter if adapter is not None else (getattr(eff_rt, "adapter", None) if eff_rt is not None else None)
+        if eff_adapter is None:
+            raise ValueError("run_isolated_lane requires an `adapter` or an attached `KVOSRuntime`")
+
+        from kvlink.os_core.runtime import KVOSRuntime
+
+        handle = self.spawn_agent(agent_id, mounted_paths=mounted_paths, arch=arch)
+        base_sources = dict(self.kernel.sources)
+        edited_paths: list[str] = []
+        read_paths: set[str] = set()
+        promotion: Optional[dict[str, Any]] = None
+        promoted = False
+
+        with tempfile.TemporaryDirectory(prefix=f"kv_lane_{agent_id}_") as td:
+            lane_root = Path(td) / "overlay"
+            lane_root.mkdir(parents=True, exist_ok=True)
+            for rel, src in base_sources.items():
+                dst = lane_root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(src, encoding="utf-8")
+
+            soul_src = eff_rt.memory_core.soul if eff_rt is not None else "strict_systems_engineer"
+            child_rt = KVOSRuntime(
+                lane_root,
+                eff_adapter,
+                soul_preset=soul_src,
+                max_loop_rounds=max_rounds,
+                enable_time_machine=False,
+            )
+            try:
+                loop_res = child_rt.agent_loop.run_to_completion(
+                    prompt,
+                    max_rounds=max_rounds,
+                    max_tokens=max_tokens,
+                )
+                for te in loop_res.get("tool_events") or []:
+                    tname = te.get("tool")
+                    targs = te.get("arguments") or {}
+                    p = str(targs.get("path") or "").strip()
+                    if tname == "read" and p:
+                        read_paths.add(p)
+            finally:
+                child_rt.close()
+
+            for idx, rp in enumerate(sorted(read_paths)):
+                if rp in base_sources:
+                    self.record_agent_read(agent_id, rp, "<file>", gen_tok=idx + 1)
+
+            # Collect exact Ring 0 delta `δ` from isolated overlay without touching Ring 1 yet
+            for rel in sorted(base_sources.keys()):
+                fp = lane_root / rel
+                if not fp.exists():
+                    handle.overlay.write(rel, None)
+                    edited_paths.append(rel)
+                else:
+                    cur_txt = fp.read_text(encoding="utf-8", errors="replace")
+                    if cur_txt != base_sources[rel]:
+                        self.stage_dirty_edit(agent_id, rel, cur_txt)
+                        edited_paths.append(rel)
+            for fp in sorted(lane_root.rglob("*")):
+                if not fp.is_file():
+                    continue
+                rel = fp.relative_to(lane_root).as_posix()
+                if any(part.startswith(".kv") or part == "__pycache__" for part in fp.relative_to(lane_root).parts):
+                    continue
+                if rel not in base_sources:
+                    cur_txt = fp.read_text(encoding="utf-8", errors="replace")
+                    self.stage_dirty_edit(agent_id, rel, cur_txt)
+                    edited_paths.append(rel)
+
+        if auto_promote and edited_paths:
+            promotion = self.promote_and_broadcast(agent_id, tests=tests)
+            promoted = bool(promotion.get("ok") and not promotion.get("noop"))
+            if promoted and eff_rt is not None:
+                # Sync promoted Ring 1 files into attached parent KVOSRuntime cleanly via AST-CoW!
+                for rel in edited_paths:
+                    if rel in self.kernel.sources:
+                        dst = eff_rt.workspace_root / rel
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_text(self.kernel.sources[rel], encoding="utf-8")
+                        if rel in eff_rt._handles:
+                            eff_rt.patch_file_text(rel, self.kernel.sources[rel])
+                        else:
+                            eff_rt.mount_file_text(rel, self.kernel.sources[rel])
+
+        harvest_plan_dict: Optional[dict[str, Any]] = None
+        harvest_event_id: Optional[str] = None
+        if harvest_delta and eff_rt is not None:
+            lane_summary = (
+                f"Subagent {agent_id} completed in {loop_res.get('rounds', 0)} round(s); "
+                f"edited={edited_paths}; promoted={promoted}; "
+                f"outcome={str(loop_res.get('final_text') or '')[:300]}"
+            )
+            plan = eff_rt.context_lifecycle.build_subagent_harvest_prompt(
+                parent_l3_state=eff_rt.memory_core.history.render_ledger(),
+                subagent_trace_summary=lane_summary,
+                subagent_role=agent_id,
+                max_tokens=max_tokens,
+            )
+            harvest_plan_dict = plan.to_dict()
+            harvest_event_id = f"subagent:{agent_id}:ep{self.kernel.epoch}"
+            eff_rt.memory_core.history.append_event(
+                brick_id=edited_paths[0] if edited_paths else None,
+                target=agent_id,
+                change_summary=f"Subagent lane {agent_id} harvest (edited={edited_paths}, promoted={promoted})",
+                why=str(loop_res.get("final_text") or "")[:300],
+                source_tag="subagent_harvest",
+                event_id=harvest_event_id,
+                verification_tier="observed_test" if promoted else "hypothesis",
+                metadata={"edited_paths": edited_paths, "promoted": promoted, "tree_oid": self.ring1_tree_oid},
+            )
+            eff_rt._wrap_deltas.append({
+                "ts": round(time.time(), 6),
+                "event_id": harvest_event_id,
+                "reason": "subagent_close_harvest",
+                "agent_id": agent_id,
+                "edited_paths": edited_paths,
+                "promoted": promoted,
+                "max_tokens": plan.max_tokens,
+            })
+            eff_rt.sync_kvcore_workspace()
+
+        if eff_rt is not None and hasattr(eff_rt, "_record_tm_span"):
+            eff_rt._record_tm_span(
+                track="subagents",
+                kind="subagent_lane",
+                label=f"lane:{agent_id}",
+                touched_files=edited_paths,
+                agent_id=agent_id,
+                attributes={
+                    "agent_id": agent_id,
+                    "rounds": int(loop_res.get("rounds") or 0),
+                    "promoted": promoted,
+                    "epoch": self.kernel.epoch,
+                    "tree_oid": self.ring1_tree_oid[:16],
+                    "outcome_ok": bool(loop_res.get("ok", True)),
+                },
+            )
+
+        return {
+            "ok": bool(loop_res.get("ok", True)),
+            "agent_id": agent_id,
+            "rounds": int(loop_res.get("rounds") or 0),
+            "final_text": str(loop_res.get("final_text") or ""),
+            "edited_paths": edited_paths,
+            "promoted": promoted,
+            "promotion": promotion,
+            "peer_routes": (promotion or {}).get("peer_routes", {}),
+            "harvest_plan": harvest_plan_dict,
+            "harvest_event_id": harvest_event_id,
+            "tree_oid": self.ring1_tree_oid,
+            "zero_worktrees": not (self.repo_root / ".git" / "worktrees").exists(),
         }
 
     def export_orithra_fold(self, *, receipt_paths: list[Path] | None = None) -> dict[str, Any]:

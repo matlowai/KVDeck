@@ -1,37 +1,203 @@
-"""Lightweight Pi-style terminal REPL for `kvlink.os_core` (`python3 -m kvlink.os_core`)."""
+"""Minimalist Pi-class Unix / Headless / RPC terminal CLI for `kvlink.os_core` (`python3 -m kvlink.os_core`)."""
 from __future__ import annotations
 
 import argparse
+import json
+import sys
+import threading
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, TextIO
 
-from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
+from kvlink.studio.adapters import (
+    DEFAULT_THINKING_MAX_TOKENS,
+    AnthropicAdapter,
+    GeminiAdapter,
+    HeliosAdapter,
+    HybridOracleAdapter,
+    OpenAIFallbackAdapter,
+    create_adapter_from_spec,
+)
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 
 from .runtime import KVOSRuntime
 
+_MAX_INLINE_ATTACH_CHARS = 32_768
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="KV-OS Core v2 — Pi-inspired KV-Block-Native Coding Agent")
+    ap = argparse.ArgumentParser(description="KVDeck CLI — Minimalist Pi-Class Two-Plane Coding Agent")
     ap.add_argument("--workspace", default=".")
-    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "transformers", "pytorch", "openai"], default="helios")
+    ap.add_argument(
+        "--adapter",
+        choices=["helios", "llama_cpp", "transformers", "pytorch", "openai", "anthropic", "gemini"],
+        default="helios",
+    )
+    ap.add_argument("--tier", choices=["auto", "text_api", "kv_native", "hybrid"], default="auto")
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
-    ap.add_argument("--model", default=None, help="HF model ID when --adapter transformers")
+    ap.add_argument("--model", default=None, help="Model ID or provider/model spec (e.g. anthropic/claude-sonnet-4-5)")
     ap.add_argument("--arch", default="auto", help="KVArchAdapter ID when --adapter transformers")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--trust-remote-code", action="store_true", help="Pass trust_remote_code=True to HF loaders")
-    ap.add_argument("--max-tokens", type=int, default=262144)
+    ap.add_argument("--max-tokens", type=int, default=DEFAULT_THINKING_MAX_TOKENS)
     ap.add_argument("--watch-mode", choices=["off", "advisory", "enforce"], default="off")
     ap.add_argument("--vram-budget", type=int, default=None, help="Auto-compact VRAM token budget")
     ap.add_argument("--rules-dir", default=None, help="Directory of hot-reloaded .md rule packs")
-    ap.add_argument("--agent-loop", action="store_true", help="Enable bounded multi-round AgentLoop tool execution")
+    ap.add_argument("--soul", default="strict_systems_engineer", help="Initial .kvcore Soul preset")
+    ap.add_argument("--core", default=None, help="Path to a .kvcore checkpoint or workspace bundle")
+    ap.add_argument("--oracle-model", default=None, help="Cloud oracle model ID for Ring 2 HYBRID escalation")
+    ap.add_argument("--oracle-backend", default="https://api.openai.com", help="Cloud oracle base URL")
+    ap.add_argument("--oracle-api-key", default="", help="Cloud oracle API key (or env OPENAI_API_KEY)")
+    ap.add_argument("--expose-kv-tools", action="store_true", help="Expose low-level KV tools in model foreground")
+    ap.add_argument(
+        "--agent-loop",
+        dest="agent_loop",
+        action="store_true",
+        default=True,
+        help="Enable bounded multi-round AgentLoop tool execution (ON by default)",
+    )
+    ap.add_argument(
+        "--no-agent-loop",
+        dest="agent_loop",
+        action="store_false",
+        help="Disable multi-round AgentLoop and run single-turn completion",
+    )
+    # Pi-ergonomic Unix / headless / RPC flags
+    ap.add_argument(
+        "-p",
+        "--print",
+        dest="print_mode",
+        action="store_true",
+        help="Non-interactive one-shot print mode (also reads piped stdin when not a TTY)",
+    )
+    ap.add_argument(
+        "--mode",
+        choices=["text", "json", "rpc"],
+        default="text",
+        help="Output/protocol mode: human-readable text, NDJSON event stream, or async JSONL RPC",
+    )
+    ap.add_argument(
+        "-c",
+        "--continue",
+        dest="continue_session",
+        action="store_true",
+        help="Auto-reopen most recent session tree under <workspace>/.kv_os/sessions/ or default session file",
+    )
+    ap.add_argument("--session", default=None, help="Explicit SessionTree JSONL path")
+    ap.add_argument("--no-session", action="store_true", help="Run with ephemeral in-memory session (do not write JSONL)")
+    ap.add_argument("--tools", default=None, help="Comma-separated allowlist of enabled tools (e.g. read,edit)")
+    ap.add_argument("--exclude-tools", default=None, help="Comma-separated denylist of disabled tools (e.g. bash)")
+    ap.add_argument("--no-tools", action="store_true", help="Disable all tools for this run")
+    ap.add_argument(
+        "--no-context-files",
+        action="store_true",
+        help="Disable upward AGENTS.md / CLAUDE.md discovery",
+    )
+    ap.add_argument("--offline", action="store_true", help="Mark runtime offline (no external cloud calls)")
+    ap.add_argument(
+        "prompt_args",
+        nargs="*",
+        help="Optional @file workspace attachments and prompt message text",
+    )
     return ap
 
 
-def main(argv: Optional[Sequence[str]] = None) -> None:
-    ap = build_arg_parser()
-    args = ap.parse_args(argv)
+def parse_csv_list(raw: Optional[str]) -> Optional[list[str]]:
+    if raw is None:
+        return None
+    items = [tok.strip() for tok in str(raw).split(",") if tok.strip()]
+    return items
+
+
+def resolve_session_path(
+    workspace: str | Path,
+    *,
+    session: Optional[str | Path] = None,
+    continue_session: bool = False,
+    no_session: bool = False,
+) -> Optional[Path]:
+    """Resolve the session JSONL path honoring `--no-session`, `--session`, and `-c`/`--continue`."""
+    if no_session:
+        return None
+    ws = Path(workspace).resolve()
+    if session:
+        p = Path(session)
+        return p if p.is_absolute() else (ws / p)
+    state_dir = ws / ".kv_os"
+    default_path = state_dir / "session.jsonl"
+    if continue_session:
+        candidates: list[Path] = []
+        sessions_dir = state_dir / "sessions"
+        if sessions_dir.is_dir():
+            candidates.extend(p for p in sessions_dir.glob("*.jsonl") if p.is_file())
+        if default_path.is_file():
+            candidates.append(default_path)
+        if candidates:
+            candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+            return candidates[0]
+    return default_path
+
+
+def parse_positional_prompt_args(prompt_args: Sequence[str]) -> tuple[list[str], str]:
+    """Split positional CLI arguments into `(at_file_refs, message_text)`."""
+    file_refs: list[str] = []
+    msg_parts: list[str] = []
+    for tok in prompt_args:
+        s = str(tok)
+        if s.startswith("@") and len(s) > 1:
+            file_refs.append(s[1:])
+        else:
+            msg_parts.append(s)
+    return file_refs, " ".join(msg_parts).strip()
+
+
+def prepare_prompt_with_attachments(
+    os_rt: KVOSRuntime,
+    file_refs: Sequence[str],
+    message: str,
+    *,
+    piped_stdin: str = "",
+) -> str:
+    """Safely mount `@file` workspace attachments and compose the final turn prompt."""
+    sections: list[str] = []
+    for ref in file_refs:
+        rel_str, full = os_rt.tools.resolve_safe_path(ref)
+        read_res = os_rt.tools.read(rel_str, mount_to_kv=True)
+        raw_text = full.read_text(encoding="utf-8", errors="replace")
+        if len(raw_text) <= _MAX_INLINE_ATTACH_CHARS:
+            sections.append(f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} lines)\n{raw_text}")
+        else:
+            head = raw_text[: _MAX_INLINE_ATTACH_CHARS // 2]
+            tail = raw_text[-(_MAX_INLINE_ATTACH_CHARS // 2) :]
+            omitted = len(raw_text) - len(head) - len(tail)
+            sections.append(
+                f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} lines, mounted in KV)\n"
+                f"{head}\n... [{omitted} chars omitted; full file mounted in KV] ...\n{tail}"
+            )
+
+    clean_msg = str(message or "").strip()
+    clean_stdin = str(piped_stdin or "").strip()
+    if clean_msg:
+        sections.append(clean_msg)
+    if clean_stdin:
+        sections.append(clean_stdin)
+    return "\n\n".join(sections).strip()
+
+
+def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[Any]]:
+    # Support provider/model specs directly via `--model anthropic/...` when adapter left default
+    model_str = str(args.model or "").strip()
+    explicit_provider_spec = "/" in model_str and model_str.split("/", 1)[0].strip().lower() in (
+        "helios",
+        "flare",
+        "openai",
+        "anthropic",
+        "claude",
+        "gemini",
+        "google",
+        "llama_cpp",
+        "llama-cpp",
+    )
 
     if args.adapter in ("transformers", "pytorch"):
         from kvlink.backends.hf_transformers import create_transformers_adapter
@@ -39,63 +205,521 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         model_ref = args.model or args.backend
         if not args.model and str(model_ref).startswith(("http://", "https://")):
             raise ValueError(f"--adapter {args.adapter} requires --model <hf_model_id_or_local_path>")
-        adapter = create_transformers_adapter(
+        adapter: Any = create_transformers_adapter(
             model_ref,
             arch_id=args.arch,
             device=args.device,
             dtype=args.dtype,
             trust_remote_code=args.trust_remote_code,
         )
+    elif args.adapter == "anthropic":
+        base = None if args.backend == "http://127.0.0.1:8010" else args.backend
+        adapter = AnthropicAdapter(
+            base_url=base or "https://api.anthropic.com",
+            default_model=model_str or "claude-sonnet-4-5",
+        )
+    elif args.adapter == "gemini":
+        base = None if args.backend == "http://127.0.0.1:8010" else args.backend
+        adapter = GeminiAdapter(
+            base_url=base or "https://generativelanguage.googleapis.com",
+            default_model=model_str or "gemini-2.5-pro",
+        )
+    elif explicit_provider_spec and args.adapter == "helios":
+        base = None if args.backend == "http://127.0.0.1:8010" else args.backend
+        adapter = create_adapter_from_spec(model_str, base_url=base)
     elif args.adapter == "llama_cpp":
         adapter = LlamaCppAdapter(base_url=args.backend)
-    elif args.adapter == "openai":
-        adapter = OpenAIFallbackAdapter(base_url=args.backend)
+    elif args.adapter == "openai" or args.tier == "text_api":
+        adapter = OpenAIFallbackAdapter(
+            base_url=args.backend,
+            default_model=args.model or "qwen4-thinking",
+        )
     else:
         adapter = HeliosAdapter(base_url=args.backend)
 
+    oracle_adapter: Optional[Any] = None
+    if args.oracle_model:
+        om_low = str(args.oracle_model).lower()
+        if "claude" in om_low or om_low.startswith("anthropic/"):
+            model_only = str(args.oracle_model).split("/", 1)[-1]
+            base = (
+                "https://api.anthropic.com"
+                if args.oracle_backend == "https://api.openai.com"
+                else args.oracle_backend
+            )
+            oracle_adapter = AnthropicAdapter(
+                base_url=base,
+                api_key=args.oracle_api_key,
+                default_model=model_only,
+            )
+        elif "gemini" in om_low or om_low.startswith("gemini/"):
+            model_only = str(args.oracle_model).split("/", 1)[-1]
+            base = (
+                "https://generativelanguage.googleapis.com"
+                if args.oracle_backend == "https://api.openai.com"
+                else args.oracle_backend
+            )
+            oracle_adapter = GeminiAdapter(
+                base_url=base,
+                api_key=args.oracle_api_key,
+                default_model=model_only,
+            )
+        else:
+            oracle_adapter = OpenAIFallbackAdapter(
+                base_url=args.oracle_backend,
+                api_key=args.oracle_api_key,
+                default_model=args.oracle_model,
+                provider="openai",
+            )
+        if args.tier in ("auto", "hybrid") and args.adapter not in ("openai", "anthropic", "gemini"):
+            adapter = HybridOracleAdapter(adapter, oracle_adapter)
+    return adapter, oracle_adapter
+
+
+def format_compact_diff_summary(
+    tool: str,
+    arguments: Mapping[str, Any],
+    result: Mapping[str, Any],
+) -> str:
+    """Format a compact one-line summary (including `+add -del` line diffs for `edit`/`write`)."""
+    tname = str(tool or "")
+    ok = bool(result.get("ok", True))
+    if result.get("vetoed"):
+        return f"[vetoed] {tname}: {result.get('reasons')}"
+    if result.get("aborted"):
+        return f"[aborted] {tname}"
+    if not ok:
+        err_detail = result.get("error") or f"exit={result.get('exit_code')}"
+        return f"[error] {tname}: {err_detail}"
+
+    if tname == "edit":
+        path = str(result.get("path") or arguments.get("path") or "")
+        old_lines = str(arguments.get("old_text") or "").splitlines()
+        new_lines = str(arguments.get("new_text") or "").splitlines()
+        return f"[done] edit {path} (+{len(new_lines)} -{len(old_lines)} lines)"
+    if tname == "write":
+        path = str(result.get("path") or arguments.get("path") or "")
+        n_lines = len(str(arguments.get("content") or "").splitlines())
+        n_bytes = int(result.get("bytes") or 0)
+        return f"[done] write {path} (+{n_lines} lines, {n_bytes}B)"
+    if tname == "read":
+        path = str(result.get("path") or arguments.get("path") or "")
+        return f"[done] read {path} ({result.get('total_lines', 0)} lines)"
+    if tname == "bash":
+        return f"[done] bash exit={result.get('exit_code', 0)}"
+    return f"[done] {tname}"
+
+
+def _render_text_event(
+    ev: Mapping[str, Any],
+    out: TextIO,
+    *,
+    last_tool_args: dict[str, Mapping[str, Any]],
+) -> None:
+    et = ev.get("type")
+    if et == "content":
+        out.write(str(ev.get("delta") or ""))
+        out.flush()
+    elif et == "tool_call":
+        tname = str(ev.get("tool") or "")
+        targs = ev.get("arguments") or {}
+        last_tool_args[tname] = targs if isinstance(targs, Mapping) else {}
+        preview = ""
+        if tname == "bash":
+            preview = f": {str(targs.get('command') or '')[:80]}"
+        elif isinstance(targs, Mapping) and targs.get("path"):
+            preview = f": {targs['path']}"
+        out.write(f"\n[tool] {tname}{preview}\n")
+        out.flush()
+    elif et == "tool_output":
+        delta = str(ev.get("delta") or "")
+        if delta:
+            out.write(delta)
+            out.flush()
+    elif et == "tool_result":
+        tname = str(ev.get("tool") or "")
+        res = ev.get("result") or {}
+        summary = format_compact_diff_summary(
+            tname,
+            last_tool_args.get(tname, {}),
+            res if isinstance(res, Mapping) else {},
+        )
+        out.write(f"\n{summary}\n")
+        out.flush()
+    elif et == "steer_applied":
+        out.write(f"\n[steer] {ev.get('message', '')}\n")
+        out.flush()
+    elif et == "follow_up_started":
+        out.write(f"\n[follow-up] {ev.get('message', '')}\n")
+        out.flush()
+    elif et == "aborted":
+        out.write(f"\n[aborted] round={ev.get('round')}\n")
+        out.flush()
+    elif et == "watch_veto":
+        out.write(f"\n[WATCH VETO] {ev.get('tool')}: {ev.get('reasons')}\n")
+        out.flush()
+    elif et == "context_wrap_triggered":
+        out.write(f"\n[75% WRAP] core_sha={ev.get('wrap', {}).get('core_sha256', '')[:12]}\n")
+        out.flush()
+
+
+def run_one_shot(
+    os_rt: KVOSRuntime,
+    prompt: str,
+    *,
+    mode: str = "text",
+    agent_loop: bool = True,
+    max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """Execute one prompt non-interactively in `text` or `json` (NDJSON) mode."""
+    out = stdout if stdout is not None else sys.stdout
+    os_rt.reset_abort()
+    stream = (
+        os_rt.run_agent_loop(prompt, max_tokens=max_tokens)
+        if agent_loop
+        else os_rt.run_turn(prompt, max_tokens=max_tokens)
+    )
+    last_tool_args: dict[str, Mapping[str, Any]] = {}
+    saw_content = False
+    for ev in stream:
+        if mode == "json":
+            out.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
+            out.flush()
+        else:
+            if ev.get("type") == "content":
+                saw_content = True
+            _render_text_event(ev, out, last_tool_args=last_tool_args)
+    if mode == "text" and saw_content:
+        out.write("\n")
+        out.flush()
+    return 0
+
+
+def run_rpc_loop(
+    os_rt: KVOSRuntime,
+    stdin_stream: Optional[TextIO] = None,
+    stdout_stream: Optional[TextIO] = None,
+    *,
+    agent_loop: bool = True,
+    max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+) -> int:
+    """Async JSONL stdin/stdout RPC server running active prompt turns in a worker thread."""
+    in_s = stdin_stream if stdin_stream is not None else sys.stdin
+    out_s = stdout_stream if stdout_stream is not None else sys.stdout
+    emit_lock = threading.Lock()
+    worker_lock = threading.Lock()
+    active_worker: dict[str, Optional[threading.Thread]] = {"thread": None}
+
+    def emit(record: Mapping[str, Any]) -> None:
+        line = json.dumps(dict(record), ensure_ascii=False, default=str) + "\n"
+        with emit_lock:
+            out_s.write(line)
+            out_s.flush()
+
+    def respond(
+        cmd_type: str,
+        *,
+        req_id: Optional[str] = None,
+        success: bool = True,
+        data: Any = None,
+        error: Optional[str] = None,
+    ) -> None:
+        rec: dict[str, Any] = {
+            "type": "response",
+            "command": cmd_type,
+            "success": bool(success),
+        }
+        if req_id is not None:
+            rec["id"] = req_id
+        if success and data is not None:
+            rec["data"] = data
+        if not success and error is not None:
+            rec["error"] = str(error)
+        emit(rec)
+
+    def _is_streaming() -> bool:
+        with worker_lock:
+            th = active_worker["thread"]
+            return bool(th is not None and th.is_alive())
+
+    def _start_turn(prompt_text: str, *, req_max_tokens: int) -> None:
+        os_rt.reset_abort()
+
+        def _worker() -> None:
+            aborted = False
+            err_msg: Optional[str] = None
+            try:
+                stream = (
+                    os_rt.run_agent_loop(prompt_text, max_tokens=req_max_tokens)
+                    if agent_loop
+                    else os_rt.run_turn(prompt_text, max_tokens=req_max_tokens)
+                )
+                for ev in stream:
+                    if ev.get("type") == "aborted":
+                        aborted = True
+                    emit(ev)
+            except Exception as exc:
+                err_msg = str(exc)
+                emit({"type": "error", "error": err_msg})
+            finally:
+                with worker_lock:
+                    active_worker["thread"] = None
+                emit({
+                    "type": "agent_settled",
+                    "aborted": aborted or os_rt.is_aborted(),
+                    "error": err_msg,
+                })
+
+        th = threading.Thread(target=_worker, name="kvdeck-rpc-turn", daemon=True)
+        with worker_lock:
+            active_worker["thread"] = th
+        th.start()
+
+    while True:
+        raw_line = in_s.readline()
+        if not raw_line:
+            break
+        line = raw_line.rstrip("\r\n").strip()
+        if not line:
+            continue
+        try:
+            cmd_obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            respond("parse", success=False, error=f"Failed to parse JSON command: {exc}")
+            continue
+        if not isinstance(cmd_obj, Mapping):
+            respond("parse", success=False, error="RPC command must be a JSON object")
+            continue
+
+        req_id = str(cmd_obj["id"]) if cmd_obj.get("id") is not None else None
+        ctype = str(cmd_obj.get("type") or "").strip().lower()
+
+        if ctype == "prompt":
+            msg = str(cmd_obj.get("message") or "").strip()
+            if not msg:
+                respond("prompt", req_id=req_id, success=False, error="prompt requires non-empty 'message'")
+                continue
+            if _is_streaming():
+                behavior = str(cmd_obj.get("streamingBehavior") or "").strip().lower()
+                if behavior == "steer":
+                    res = os_rt.steer(msg)
+                    respond("prompt", req_id=req_id, success=True, data={"disposition": "steered", **res})
+                elif behavior in ("followup", "follow_up"):
+                    res = os_rt.follow_up(msg)
+                    respond("prompt", req_id=req_id, success=True, data={"disposition": "queued_follow_up", **res})
+                else:
+                    respond(
+                        "prompt",
+                        req_id=req_id,
+                        success=False,
+                        error="A turn is already active; send 'steer', 'follow_up', or 'abort'",
+                    )
+                continue
+            req_mt = int(cmd_obj.get("max_tokens") or max_tokens)
+            _start_turn(msg, req_max_tokens=req_mt)
+            respond("prompt", req_id=req_id, success=True, data={"disposition": "started"})
+
+        elif ctype == "steer":
+            msg = str(cmd_obj.get("message") or "").strip()
+            res = os_rt.steer(msg)
+            respond("steer", req_id=req_id, success=bool(res.get("ok")), data=res, error=res.get("error"))
+
+        elif ctype == "follow_up":
+            msg = str(cmd_obj.get("message") or "").strip()
+            res = os_rt.follow_up(msg)
+            respond("follow_up", req_id=req_id, success=bool(res.get("ok")), data=res, error=res.get("error"))
+
+        elif ctype == "abort":
+            res = os_rt.abort()
+            respond("abort", req_id=req_id, success=True, data=res)
+
+        elif ctype == "new_session":
+            if _is_streaming():
+                respond("new_session", req_id=req_id, success=False, error="Cannot start new_session while streaming; abort first")
+                continue
+            res = os_rt.new_session(cmd_obj.get("session_path"))
+            respond("new_session", req_id=req_id, success=True, data=res)
+
+        elif ctype == "swap_soul":
+            soul = str(cmd_obj.get("soul") or "").strip()
+            if not soul:
+                respond("swap_soul", req_id=req_id, success=False, error="swap_soul requires 'soul'")
+                continue
+            try:
+                res = os_rt.swap_soul(soul)
+                respond("swap_soul", req_id=req_id, success=True, data=res)
+            except Exception as exc:
+                respond("swap_soul", req_id=req_id, success=False, error=str(exc))
+
+        elif ctype == "switch_model":
+            spec = str(cmd_obj.get("model") or cmd_obj.get("spec") or "").strip()
+            if not spec:
+                respond("switch_model", req_id=req_id, success=False, error="switch_model requires 'model' or 'spec'")
+                continue
+            try:
+                res = os_rt.switch_model(
+                    spec,
+                    base_url=cmd_obj.get("base_url"),
+                    api_key=cmd_obj.get("api_key"),
+                )
+                respond("switch_model", req_id=req_id, success=True, data=res)
+            except Exception as exc:
+                respond("switch_model", req_id=req_id, success=False, error=str(exc))
+
+        elif ctype in ("status", "get_state"):
+            st = os_rt.status_summary()
+            st["is_streaming"] = _is_streaming()
+            respond(ctype, req_id=req_id, success=True, data=st)
+
+        elif ctype == "slash":
+            slash_cmd = str(cmd_obj.get("command") or "").strip()
+            if not slash_cmd.startswith("/"):
+                slash_cmd = f"/{slash_cmd}" if slash_cmd else ""
+            res = os_rt.handle_slash_command(slash_cmd)
+            respond("slash", req_id=req_id, success=bool(res.get("ok")), data=res, error=res.get("error"))
+
+        else:
+            respond(ctype or "unknown", req_id=req_id, success=False, error=f"Unknown RPC command: {ctype!r}")
+
+    # Orderly shutdown: wait for any active worker thread to settle cleanly
+    with worker_lock:
+        th = active_worker["thread"]
+    if th is not None and th.is_alive():
+        th.join(timeout=10.0)
+    return 0
+
+
+def main(
+    argv: Optional[Sequence[str]] = None,
+    *,
+    adapter: Optional[Any] = None,
+    oracle_adapter: Optional[Any] = None,
+    stdin: Optional[TextIO] = None,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    ap = build_arg_parser()
+    args = ap.parse_args(argv)
+    in_s = stdin if stdin is not None else sys.stdin
+    out_s = stdout if stdout is not None else sys.stdout
+
+    if adapter is None:
+        eff_adapter, eff_oracle = _build_adapters_from_args(args)
+    else:
+        eff_adapter = adapter
+        eff_oracle = oracle_adapter
+
+    ws_path = Path(args.workspace).resolve()
+    sess_path = resolve_session_path(
+        ws_path,
+        session=args.session,
+        continue_session=args.continue_session,
+        no_session=args.no_session,
+    )
+
     os_rt = KVOSRuntime(
-        Path(args.workspace),
-        adapter,
+        ws_path,
+        eff_adapter,
+        session_path=sess_path,
         watch_mode=args.watch_mode,
         vram_token_budget=args.vram_budget,
         rules_dir=args.rules_dir,
+        tier=None if args.tier == "auto" else args.tier,
+        oracle_adapter=eff_oracle,
+        core_path=args.core,
+        soul_preset=args.soul,
+        expose_kv_tools=args.expose_kv_tools,
+        no_session=args.no_session,
+        no_context_files=args.no_context_files,
+        allowed_tools=parse_csv_list(args.tools),
+        excluded_tools=parse_csv_list(args.exclude_tools),
+        no_tools=args.no_tools,
+        offline=args.offline,
     )
     try:
-        print(
-            f"KV-OS Core v2 ready (workspace={os_rt.workspace_root}, adapter={adapter.name}, "
-            f"compose={os_rt.compose_mode}, watch={os_rt.watcher.mode}, head={os_rt.session_tree.head_id}).\n"
-            "Commands: /mount /ast-mount /yoink /reload-brick /bus /tree /fork /switch "
-            "/bookmark /diff-branch /gc /compact /compact-auto /watch /reload /quit",
-            flush=True,
+        if args.mode == "rpc":
+            return run_rpc_loop(
+                os_rt,
+                stdin_stream=in_s,
+                stdout_stream=out_s,
+                agent_loop=args.agent_loop,
+                max_tokens=args.max_tokens,
+            )
+
+        file_refs, msg_text = parse_positional_prompt_args(args.prompt_args)
+        piped_stdin = ""
+        is_tty = bool(getattr(in_s, "isatty", lambda: True)())
+        if not is_tty and (args.print_mode or args.mode == "json" or file_refs or msg_text):
+            piped_stdin = in_s.read()
+
+        if args.print_mode or args.mode == "json" or file_refs or msg_text or piped_stdin.strip():
+            prompt = prepare_prompt_with_attachments(
+                os_rt,
+                file_refs,
+                msg_text,
+                piped_stdin=piped_stdin,
+            )
+            if not prompt:
+                return 0
+            return run_one_shot(
+                os_rt,
+                prompt,
+                mode=args.mode,
+                agent_loop=args.agent_loop,
+                max_tokens=args.max_tokens,
+                stdout=out_s,
+            )
+
+        # Interactive text REPL
+        out_s.write(
+            f"KVDeck CLI ready · {os_rt.format_status_line()}\n"
+            "Commands: /model /soul /wrap /tree /rewind /ask /status /help /quit "
+            "(+ /core /mount /ast-mount /yoink /reload-brick /bus /fork /switch /bookmark /diff-branch /gc /watch /reload)\n"
         )
+        out_s.flush()
+        last_tool_args: dict[str, Mapping[str, Any]] = {}
         while True:
             try:
-                line = input("kv-os> ").strip()
+                if in_s is sys.stdin:
+                    line = input("kvdeck> ").strip()
+                else:
+                    out_s.write("kvdeck> ")
+                    out_s.flush()
+                    raw_ln = in_s.readline()
+                    if not raw_ln:
+                        break
+                    line = raw_ln.strip()
             except (EOFError, KeyboardInterrupt):
-                print()
+                out_s.write("\n")
+                out_s.flush()
                 break
             if not line:
                 continue
             if line in ("/quit", "/exit"):
                 break
+            prompt_to_run = line
             if line.startswith("/"):
                 res = os_rt.handle_slash_command(line)
-                print(res.get("output") or res.get("error") or res)
-                continue
+                if res.get("ok") and res.get("expanded_prompt"):
+                    prompt_to_run = str(res["expanded_prompt"])
+                else:
+                    out_s.write(f"{res.get('output') or res.get('error') or res}\n")
+                    out_s.flush()
+                    continue
+            os_rt.reset_abort()
             stream = (
-                os_rt.run_agent_loop(line, max_tokens=args.max_tokens)
+                os_rt.run_agent_loop(prompt_to_run, max_tokens=args.max_tokens)
                 if args.agent_loop
-                else os_rt.run_turn(line, max_tokens=args.max_tokens)
+                else os_rt.run_turn(prompt_to_run, max_tokens=args.max_tokens)
             )
             for ev in stream:
-                if ev.get("type") == "content":
-                    print(ev.get("delta", ""), end="", flush=True)
-                elif ev.get("type") == "watch_veto":
-                    print(f"\n[WATCH VETO] {ev.get('tool')}: {ev.get('reasons')}", flush=True)
-            print()
+                _render_text_event(ev, out_s, last_tool_args=last_tool_args)
+            out_s.write(f"\n{os_rt.format_status_line()}\n")
+            out_s.flush()
+        return 0
     finally:
         os_rt.close()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -28,7 +28,7 @@ from kvlink.os_core import (
     WorkspaceSecurityError,
 )
 from kvlink.os_core.cli import build_arg_parser
-from kvlink.studio.adapters import KVBackendAdapter, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, KVBackendAdapter, MIN_THINKING_MAX_TOKENS
 
 
 class _MockKVAdapter:
@@ -429,7 +429,7 @@ class TestKVOSCore(unittest.TestCase):
         h1 = ckpt_only.extract_brick("t0", "anchor", "sys")["helios_brick_id"]
         list(c_bridge.stream_completion(messages=[{"role": "user", "content": "hi"}], brick_ids=[h1]))
         self.assertTrue(any(ev[0] == "mount" for ev in ckpt_only.events))
-        self.assertEqual(ckpt_only.stream_calls[0]["max_tokens"], MIN_THINKING_MAX_TOKENS)
+        self.assertEqual(ckpt_only.stream_calls[0]["max_tokens"], DEFAULT_THINKING_MAX_TOKENS)
         telem = c_bridge.telemetry()
         self.assertEqual(telem["runs"], 1)
         self.assertEqual(telem["MeanGen"], 4.0)
