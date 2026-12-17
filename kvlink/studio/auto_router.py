@@ -40,11 +40,15 @@ from kvlink.studio.adapters import (
 from kvlink.studio.hippocampal_index import (
     DEFAULT_DUAL_IDF_MARGIN_THRESHOLD,
     DEFAULT_DUAL_IDF_MIN_RARE_HITS,
+    DEFAULT_HIPPO_MATRYOSHKA_DIM,
     DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD,
     DEFAULT_SIGREG_MARGIN_THRESHOLD,
+    DEFAULT_SYSTEM1_MARGIN_FLOOR,
     DualChannelRouteDecision,
     HippocampalIndex,
     HiveScoutWidthRecommendation,
+    System1Decision,
+    VALID_MATRYOSHKA_DIMS,
     estimate_tensor_compressibility,
     recommend_hive_scout_width,
 )
@@ -52,6 +56,9 @@ from kvlink.studio.hippocampal_index import (
 # ---------------------------------------------------------------------------
 # Constants & Empirically Calibrated Thresholds
 # ---------------------------------------------------------------------------
+
+DEFAULT_HIPPO_MARGIN_FLOOR: float = DEFAULT_SYSTEM1_MARGIN_FLOOR
+_UNSET: Any = object()
 
 SUPER_SCOUT_TOKEN_THRESHOLD: int = 786_432
 COMPACT_AGENT_MAX_TOKENS: int = 96_000
@@ -439,7 +446,7 @@ class MountDecision:
 
 @dataclass(frozen=True)
 class AutoRouteResult:
-    """Combined blind ingest classification + optional live Dual-Channel query routing result."""
+    """Combined blind ingest classification + optional live Dual-Channel / Hippocampal-4M routing result."""
 
     ingest_plan: IngestPlan
     final_branch: str
@@ -451,6 +458,7 @@ class AutoRouteResult:
     keystone_balance: float = DEFAULT_KEYSTONE_BALANCE
     keystone_anchor_brick: Optional[str] = None
     gdn_damping_gamma: float = DEFAULT_GDN_DAMPING_GAMMA
+    hippo_decision: Optional[System1Decision] = None
 
     def to_mount_decision(
         self,
@@ -469,7 +477,7 @@ class AutoRouteResult:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ingest_plan": self.ingest_plan.to_dict(),
             "final_branch": self.final_branch,
             "compose_mode": self.compose_mode,
@@ -480,7 +488,9 @@ class AutoRouteResult:
             "keystone_balance": self.keystone_balance,
             "keystone_anchor_brick": self.keystone_anchor_brick,
             "gdn_damping_gamma": self.gdn_damping_gamma,
+            "hippo_decision": self.hippo_decision.to_dict() if self.hippo_decision is not None else None,
         }
+        return out
 
 
 def estimate_tokens_fast(text: str) -> int:
@@ -511,6 +521,12 @@ class AutoRouterV2:
         gdn_damping_gamma: Optional[float] = None,
         auto_keystone: bool = False,
         model_family: str = "generic",
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        hippo_rescue_enabled: Optional[bool] = None,
+        hippo_margin_floor: float = DEFAULT_HIPPO_MARGIN_FLOOR,
+        hippo_matryoshka_dim: Optional[int] = DEFAULT_HIPPO_MATRYOSHKA_DIM,
+        hippo_top_m: Optional[int] = None,
+        hippo_bank_name: Optional[str] = None,
     ) -> None:
         self.enabled = bool(enabled)
         self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
@@ -533,6 +549,31 @@ class AutoRouterV2:
         )
         self.auto_keystone = bool(auto_keystone)
         self.model_family = str(model_family or "generic")
+        # HippocampalIndex-4M micro-brick rescue settings (opt-in; 100% backward-compatible)
+        self.hippocampal_index: Optional[HippocampalIndex] = hippocampal_index
+        self.hippo_rescue_enabled: bool = (
+            bool(hippo_rescue_enabled)
+            if hippo_rescue_enabled is not None
+            else (hippocampal_index is not None)
+        )
+        hmf = float(hippo_margin_floor)
+        if not math.isfinite(hmf) or hmf < 0.0:
+            raise ValueError(f"hippo_margin_floor must be finite and >= 0 (got {hippo_margin_floor!r})")
+        self.hippo_margin_floor: float = hmf
+        if hippo_matryoshka_dim is not None and int(hippo_matryoshka_dim) not in VALID_MATRYOSHKA_DIMS:
+            raise ValueError(
+                f"Unsupported hippo_matryoshka_dim={hippo_matryoshka_dim!r}; "
+                f"expected one of {list(VALID_MATRYOSHKA_DIMS)} or None"
+            )
+        self.hippo_matryoshka_dim: Optional[int] = (
+            int(hippo_matryoshka_dim) if hippo_matryoshka_dim is not None else None
+        )
+        self.hippo_top_m: Optional[int] = (
+            max(1, int(hippo_top_m)) if hippo_top_m is not None else None
+        )
+        self.hippo_bank_name: Optional[str] = (
+            str(hippo_bank_name).strip() or None if hippo_bank_name is not None else None
+        )
 
     def update_settings(
         self,
@@ -544,6 +585,12 @@ class AutoRouterV2:
         keystone_anchor_brick: Optional[str] = None,
         gdn_damping_gamma: Optional[float] = None,
         auto_keystone: Optional[bool] = None,
+        hippocampal_index: Any = _UNSET,
+        hippo_rescue_enabled: Optional[bool] = None,
+        hippo_margin_floor: Optional[float] = None,
+        hippo_matryoshka_dim: Any = _UNSET,
+        hippo_top_m: Any = _UNSET,
+        hippo_bank_name: Any = _UNSET,
     ) -> None:
         if enabled is not None:
             self.enabled = bool(enabled)
@@ -559,6 +606,30 @@ class AutoRouterV2:
             self.gdn_damping_gamma = validate_gdn_damping_gamma(gdn_damping_gamma)
         if auto_keystone is not None:
             self.auto_keystone = bool(auto_keystone)
+        if hippocampal_index is not _UNSET:
+            self.hippocampal_index = hippocampal_index
+        if hippo_rescue_enabled is not None:
+            self.hippo_rescue_enabled = bool(hippo_rescue_enabled)
+        if hippo_margin_floor is not None:
+            hmf = float(hippo_margin_floor)
+            if not math.isfinite(hmf) or hmf < 0.0:
+                raise ValueError(f"hippo_margin_floor must be finite and >= 0 (got {hippo_margin_floor!r})")
+            self.hippo_margin_floor = hmf
+        if hippo_matryoshka_dim is not _UNSET:
+            if hippo_matryoshka_dim is not None and int(hippo_matryoshka_dim) not in VALID_MATRYOSHKA_DIMS:
+                raise ValueError(
+                    f"Unsupported hippo_matryoshka_dim={hippo_matryoshka_dim!r}; "
+                    f"expected one of {list(VALID_MATRYOSHKA_DIMS)} or None"
+                )
+            self.hippo_matryoshka_dim = (
+                int(hippo_matryoshka_dim) if hippo_matryoshka_dim is not None else None
+            )
+        if hippo_top_m is not _UNSET:
+            self.hippo_top_m = max(1, int(hippo_top_m)) if hippo_top_m is not None else None
+        if hippo_bank_name is not _UNSET:
+            self.hippo_bank_name = (
+                str(hippo_bank_name).strip() or None if hippo_bank_name is not None else None
+            )
 
     def resolve_keystone_params(
         self,
@@ -877,6 +948,77 @@ class AutoRouterV2:
             **_ks(4),
         )
 
+    @staticmethod
+    def _vector_dim_fast(vec: Any) -> Optional[int]:
+        if vec is None:
+            return None
+        if hasattr(vec, "shape"):
+            shp = tuple(int(s) for s in vec.shape)
+            if not shp:
+                return None
+            return shp[-1]
+        if isinstance(vec, (list, tuple)) and vec:
+            first = vec[0]
+            if isinstance(first, (list, tuple)):
+                return len(first)
+            return len(vec)
+        return None
+
+    def micro_brick_rescue(
+        self,
+        *,
+        query_vector: Any,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        brick_vectors: Optional[Any] = None,
+        brick_ids: Optional[Sequence[str]] = None,
+        bank_name: Optional[str] = None,
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Any = _UNSET,
+        top_m: Optional[int] = None,
+        include_stale: bool = False,
+        shelf_prefix: Optional[str] = None,
+    ) -> tuple[tuple[str, ...], Optional[System1Decision]]:
+        """HippocampalIndex-4M dense micro-brick rescue via `decide_batch(mode='rank')`.
+
+        Designed for `256d` MRL (`EmbeddingGemma-2` or any supplied vector/cosine scorer):
+          - Scores candidate bricks via `HippocampalIndex.triage_micro_bricks()`
+            (`decide_batch(mode="rank", matryoshka_dim=256)`).
+          - Enforces a strict VoE / Sensor #2 dead-zone (`margin_floor`): returns
+            `(top_m_brick_ids, decision)` when cleared, or `((), decision)` on abstention.
+        """
+        if query_vector is None:
+            return (), None
+        eff_idx = hippocampal_index if hippocampal_index is not None else self.hippocampal_index
+        if eff_idx is None:
+            if brick_vectors is None:
+                return (), None
+            eff_idx = HippocampalIndex()
+
+        eff_margin_floor = (
+            self.hippo_margin_floor if margin_floor is None else float(margin_floor)
+        )
+        eff_mrl = (
+            self.hippo_matryoshka_dim
+            if matryoshka_dim is _UNSET
+            else (int(matryoshka_dim) if matryoshka_dim is not None else None)
+        )
+        eff_top_m = max(1, int(top_m if top_m is not None else (self.hippo_top_m or 1)))
+        eff_bank = bank_name if bank_name is not None else self.hippo_bank_name
+
+        return eff_idx.triage_micro_bricks(
+            query_vector,
+            brick_vectors=brick_vectors,
+            brick_ids=brick_ids,
+            bank_name=eff_bank,
+            margin_floor=eff_margin_floor,
+            matryoshka_dim=eff_mrl,
+            top_m=eff_top_m,
+            include_stale=include_stale,
+            shelf_prefix=shelf_prefix,
+        )
+
+    hippocampal_triage = micro_brick_rescue
+
     def route_document_and_query(
         self,
         text: str,
@@ -899,8 +1041,16 @@ class AutoRouterV2:
         model_family: Optional[str] = None,
         task_mode: str = "general",
         auto_keystone: Optional[bool] = None,
+        hippo_rescue: Optional[bool] = None,
+        hippo_query_vector: Optional[Any] = None,
+        hippo_brick_vectors: Optional[Any] = None,
+        hippo_brick_ids: Optional[Sequence[str]] = None,
+        hippo_bank_name: Optional[str] = None,
+        hippo_margin_floor: Optional[float] = None,
+        hippo_matryoshka_dim: Any = _UNSET,
+        hippo_top_m: Optional[int] = None,
     ) -> AutoRouteResult:
-        """Run blind ingest classification and (for `l3_dual_channel`) live Dual-Channel routing."""
+        """Run blind ingest classification and (for `l3_dual_channel`) live Dual-Channel + Hippocampal-4M routing."""
         plan = self.classify_document_blind(
             text,
             est_tokens=est_tokens,
@@ -976,8 +1126,80 @@ class AutoRouterV2:
                 **plan_ks,
             )
 
-        # Default strategy: l3_dual_channel with v2 Prose Guard
-        if hippocampal_index is None or not str(query or "").strip():
+        # Default strategy: l3_dual_channel with v2 Prose Guard + optional HippocampalIndex-4M rescue
+        eff_idx = hippocampal_index if hippocampal_index is not None else self.hippocampal_index
+        has_explicit_hippo = (
+            hippo_query_vector is not None
+            or hippo_brick_vectors is not None
+            or hippo_bank_name is not None
+            or self.hippo_bank_name is not None
+        )
+        rescue_active = (
+            bool(hippo_rescue)
+            if hippo_rescue is not None
+            else (self.hippo_rescue_enabled or has_explicit_hippo)
+        )
+        eff_q_vec = hippo_query_vector if hippo_query_vector is not None else query_embedding
+        eff_top_m = (
+            max(1, int(hippo_top_m))
+            if hippo_top_m is not None
+            else (self.hippo_top_m if self.hippo_top_m is not None else max(1, int(max_k)))
+        )
+
+        # Standalone pre-computed 256d MRL rescue when no HippocampalIndex is attached
+        if eff_idx is None:
+            if (
+                rescue_active
+                and str(query or "").strip()
+                and hippo_brick_vectors is not None
+                and eff_q_vec is not None
+            ):
+                rescue_ids, hippo_dec = self.micro_brick_rescue(
+                    query_vector=eff_q_vec,
+                    hippocampal_index=None,
+                    brick_vectors=hippo_brick_vectors,
+                    brick_ids=hippo_brick_ids,
+                    bank_name=hippo_bank_name,
+                    margin_floor=hippo_margin_floor,
+                    matryoshka_dim=hippo_matryoshka_dim,
+                    top_m=eff_top_m,
+                    shelf_prefix=shelf_prefix,
+                )
+                if rescue_ids:
+                    eff_compose = self.select_compose_mode(len(rescue_ids), requested_compose_mode)
+                    eff_bal, eff_anc, eff_gam = self.resolve_keystone_params(
+                        len(rescue_ids),
+                        keystone_balance=keystone_balance,
+                        keystone_anchor_brick=keystone_anchor_brick,
+                        gdn_damping_gamma=gdn_damping_gamma,
+                        model_family=model_family,
+                        task_mode=task_mode,
+                        auto_keystone=auto_keystone,
+                    )
+                    return AutoRouteResult(
+                        ingest_plan=plan,
+                        final_branch="l3_plus_hippo_micro_brick",
+                        compose_mode=eff_compose,
+                        channel_used="hippo_mrl",
+                        selected_brick_ids=rescue_ids,
+                        vram_pct=min(100.0, 25.0 * len(rescue_ids)),
+                        dual_decision=None,
+                        keystone_balance=eff_bal,
+                        keystone_anchor_brick=eff_anc,
+                        gdn_damping_gamma=eff_gam,
+                        hippo_decision=hippo_dec,
+                    )
+                return AutoRouteResult(
+                    ingest_plan=plan,
+                    final_branch="l3_only_abstain",
+                    compose_mode=plan.compose_mode,
+                    channel_used="abstain",
+                    selected_brick_ids=(),
+                    vram_pct=0.0,
+                    dual_decision=None,
+                    hippo_decision=hippo_dec,
+                    **plan_ks,
+                )
             return AutoRouteResult(
                 ingest_plan=plan,
                 final_branch="l3_dual_channel",
@@ -989,7 +1211,19 @@ class AutoRouterV2:
                 **plan_ks,
             )
 
-        dec = hippocampal_index.route_dual_channel(
+        if not str(query or "").strip():
+            return AutoRouteResult(
+                ingest_plan=plan,
+                final_branch="l3_dual_channel",
+                compose_mode=plan.compose_mode,
+                channel_used="abstain",
+                selected_brick_ids=(),
+                vram_pct=0.0,
+                dual_decision=None,
+                **plan_ks,
+            )
+
+        dec = eff_idx.route_dual_channel(
             str(query),
             query_embedding=query_embedding,
             query_nope_k=query_nope_k,
@@ -1000,6 +1234,9 @@ class AutoRouterV2:
             shelf_prefix=shelf_prefix,
             allow_cluster=allow_cluster,
         )
+        hippo_dec: Optional[System1Decision] = None
+        channel_used = dec.channel_used
+
         if dec.mount and dec.channel_used == "idf":
             final_branch = "l3_plus_ch1_idf"
             sel = tuple(dec.brick_ids)
@@ -1011,10 +1248,44 @@ class AutoRouterV2:
             vram_pct = min(100.0, 25.0 * len(sel))
             eff_compose = self.select_compose_mode(len(sel), requested_compose_mode)
         else:
+            # Would otherwise fall back to l3_only_abstain -> run optional HippocampalIndex-4M rescue!
             final_branch = "l3_only_abstain"
             sel = ()
             vram_pct = 0.0
             eff_compose = plan.compose_mode
+
+            if rescue_active and eff_q_vec is not None:
+                eff_mrl_check = (
+                    self.hippo_matryoshka_dim
+                    if hippo_matryoshka_dim is _UNSET
+                    else hippo_matryoshka_dim
+                )
+                q_dim = self._vector_dim_fast(eff_q_vec)
+                skip_dim_mismatch = (
+                    hippo_query_vector is None
+                    and hippo_matryoshka_dim is _UNSET
+                    and eff_mrl_check is not None
+                    and q_dim is not None
+                    and q_dim < int(eff_mrl_check)
+                )
+                if not skip_dim_mismatch:
+                    rescue_ids, hippo_dec = self.micro_brick_rescue(
+                        query_vector=eff_q_vec,
+                        hippocampal_index=eff_idx,
+                        brick_vectors=hippo_brick_vectors,
+                        brick_ids=hippo_brick_ids,
+                        bank_name=hippo_bank_name,
+                        margin_floor=hippo_margin_floor,
+                        matryoshka_dim=hippo_matryoshka_dim,
+                        top_m=eff_top_m,
+                        shelf_prefix=shelf_prefix,
+                    )
+                    if rescue_ids:
+                        final_branch = "l3_plus_hippo_micro_brick"
+                        channel_used = "hippo_mrl"
+                        sel = rescue_ids
+                        vram_pct = min(100.0, 25.0 * len(sel))
+                        eff_compose = self.select_compose_mode(len(sel), requested_compose_mode)
 
         eff_bal, eff_anc, eff_gam = self.resolve_keystone_params(
             len(sel) if sel else plan.k_bricks,
@@ -1029,13 +1300,14 @@ class AutoRouterV2:
             ingest_plan=plan,
             final_branch=final_branch,
             compose_mode=eff_compose,
-            channel_used=dec.channel_used,
+            channel_used=channel_used,
             selected_brick_ids=sel,
             vram_pct=vram_pct,
             dual_decision=dec,
             keystone_balance=eff_bal,
             keystone_anchor_brick=eff_anc,
             gdn_damping_gamma=eff_gam,
+            hippo_decision=hippo_dec,
         )
 
 
@@ -1289,6 +1561,8 @@ __all__ = [
     "CANDIDATE_FLARE_JEPA_ORTHO_BIN",
     "COMPACT_AGENT_MAX_TOKENS",
     "DEFAULT_COMPOSE_MODE_K_THRESHOLD",
+    "DEFAULT_HIPPO_MARGIN_FLOOR",
+    "DEFAULT_HIPPO_MATRYOSHKA_DIM",
     "DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD",
     "DEFAULT_QWEN4_SIGREG_CHECKPOINT",
     "DEFAULT_SINK_DROP_RECORDS",

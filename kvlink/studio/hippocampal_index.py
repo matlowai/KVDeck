@@ -78,6 +78,7 @@ DEFAULT_RECONSOLIDATION_CEILING_RATIO: float = 0.85
 
 # Track A Zero-Decode System-1 Triage (`System1DecisionHead` / `decide_batch()`)
 VALID_MATRYOSHKA_DIMS: tuple[int, ...] = (128, 256, 512, 768)
+DEFAULT_HIPPO_MATRYOSHKA_DIM: int = 256
 DEFAULT_SYSTEM1_MARGIN_FLOOR: float = DEFAULT_SIGREG_MARGIN_THRESHOLD
 MIN_CLOSED_SET_OPTIONS: int = 2
 MAX_CLOSED_SET_OPTIONS: int = 26
@@ -4900,6 +4901,243 @@ class HippocampalIndex:
             shelf_prefix=shelf_prefix,
         )[0]
 
+    def triage_micro_bricks(
+        self,
+        query_vector: Any,
+        *,
+        brick_vectors: Optional[Any] = None,
+        brick_ids: Optional[Sequence[str]] = None,
+        bank_name: Optional[str] = None,
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Optional[int] = DEFAULT_HIPPO_MATRYOSHKA_DIM,
+        top_m: int = 1,
+        include_stale: bool = False,
+        shelf_prefix: Optional[str] = None,
+    ) -> tuple[tuple[str, ...], System1Decision]:
+        """HippocampalIndex-4M micro-brick rescue triage powered by `decide_batch(mode="rank")`.
+
+        Designed for `256d` MRL (`EmbeddingGemma-2` or any supplied dense vector/cosine
+        scorer) to rescue prose documents where Ch1 Symbol-IDF + Ch2 SIGReg would
+        otherwise abstain to `l3_only_abstain`:
+          - Scores candidate bricks via `decide_batch(mode="rank", matryoshka_dim=...)`
+            with a strict VoE / Sensor #2 dead-zone (`margin_floor`).
+          - Excludes methylated (stale/tombstoned) indexed bricks unless `include_stale=True`.
+          - Returns `(top_m_brick_ids, decision)` when `margin >= margin_floor`, or
+            `((), abstained_decision)` when below `margin_floor` (or no active candidates).
+        """
+        eff_top_m = max(1, int(top_m))
+        eff_margin_floor = (
+            self._system1_head.margin_floor
+            if margin_floor is None
+            else float(margin_floor)
+        )
+        if not math.isfinite(eff_margin_floor) or eff_margin_floor < 0.0:
+            raise ValueError(f"margin_floor must be finite and >= 0 (got {margin_floor!r})")
+
+        shelf_filter = str(shelf_prefix or "").strip().lower().rstrip("/")
+
+        def _is_eligible_bid(bid: str) -> bool:
+            rec = self._bricks.get(bid)
+            if rec is None:
+                return True
+            if not include_stale and rec.methylated:
+                return False
+            if shelf_filter:
+                canon = rec.call_number.canonical
+                if canon != shelf_filter and not canon.startswith(shelf_filter + "/"):
+                    return False
+            return True
+
+        eff_protos: Optional[Any] = None
+        eff_labels: Optional[Sequence[str]] = None
+        eff_bank: Optional[str] = bank_name
+
+        with self._lock:
+            if brick_vectors is not None:
+                raw_labels, raw_mat, _raw_dim = self._system1_head._coerce_prototypes_raw(
+                    brick_vectors, labels=brick_ids
+                )
+                keep_idxs = [i for i, lbl in enumerate(raw_labels) if _is_eligible_bid(lbl)]
+                if not keep_idxs:
+                    empty_dec = System1Decision(
+                        mode="rank",
+                        decision="abstain",
+                        abstained=True,
+                        margin=0.0,
+                        signed_margin=0.0,
+                        margin_floor=eff_margin_floor,
+                        top_label=None,
+                        top_score=0.0,
+                        second_score=0.0,
+                        scores={},
+                        ranking=(),
+                        effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
+                        confidence=0.0,
+                        abstain_reason="no_eligible_bricks",
+                        latency_ms=0.0,
+                    )
+                    return (), empty_dec
+                eff_labels = [raw_labels[i] for i in keep_idxs]
+                np_mod = _get_numpy()
+                if np_mod is not None and hasattr(raw_mat, "shape"):
+                    eff_protos = raw_mat[keep_idxs]
+                else:
+                    eff_protos = [raw_mat[i] for i in keep_idxs]
+                eff_bank = None
+            elif bank_name is not None:
+                bkey = str(bank_name).strip()
+                with self._system1_head._lock:
+                    entry = self._system1_head._banks.get(bkey)
+                if entry is None:
+                    raise ValueError(f"Prototype bank {bkey!r} is not registered")
+                b_lbls, b_stored, _b_dim, _b_fp16 = entry
+                keep_idxs = [i for i, lbl in enumerate(b_lbls) if _is_eligible_bid(lbl)]
+                if not keep_idxs:
+                    empty_dec = System1Decision(
+                        mode="rank",
+                        decision="abstain",
+                        abstained=True,
+                        margin=0.0,
+                        signed_margin=0.0,
+                        margin_floor=eff_margin_floor,
+                        top_label=None,
+                        top_score=0.0,
+                        second_score=0.0,
+                        scores={},
+                        ranking=(),
+                        effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
+                        confidence=0.0,
+                        abstain_reason="no_eligible_bricks",
+                        latency_ms=0.0,
+                    )
+                    return (), empty_dec
+                if len(keep_idxs) < len(b_lbls):
+                    eff_labels = [b_lbls[i] for i in keep_idxs]
+                    np_mod = _get_numpy()
+                    if np_mod is not None and hasattr(b_stored, "shape"):
+                        eff_protos = b_stored[keep_idxs]
+                    else:
+                        eff_protos = [b_stored[i] for i in keep_idxs]
+                    eff_bank = None
+            else:
+                # Check if default bank exists; if so filter stale labels, else collect indexed bricks
+                with self._system1_head._lock:
+                    default_entry = self._system1_head._banks.get("default")
+                if default_entry is not None:
+                    b_lbls, b_stored, _b_dim, _b_fp16 = default_entry
+                    keep_idxs = [i for i, lbl in enumerate(b_lbls) if _is_eligible_bid(lbl)]
+                    if not keep_idxs:
+                        empty_dec = System1Decision(
+                            mode="rank",
+                            decision="abstain",
+                            abstained=True,
+                            margin=0.0,
+                            signed_margin=0.0,
+                            margin_floor=eff_margin_floor,
+                            top_label=None,
+                            top_score=0.0,
+                            second_score=0.0,
+                            scores={},
+                            ranking=(),
+                            effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
+                            confidence=0.0,
+                            abstain_reason="no_eligible_bricks",
+                            latency_ms=0.0,
+                        )
+                        return (), empty_dec
+                    if len(keep_idxs) < len(b_lbls):
+                        eff_labels = [b_lbls[i] for i in keep_idxs]
+                        np_mod = _get_numpy()
+                        if np_mod is not None and hasattr(b_stored, "shape"):
+                            eff_protos = b_stored[keep_idxs]
+                        else:
+                            eff_protos = [b_stored[i] for i in keep_idxs]
+                    else:
+                        eff_bank = "default"
+                else:
+                    b_labels, b_vecs = self._collect_indexed_brick_prototypes_unlocked(
+                        include_stale=include_stale,
+                        shelf_prefix=shelf_prefix,
+                    )
+                    if not b_labels:
+                        empty_dec = System1Decision(
+                            mode="rank",
+                            decision="abstain",
+                            abstained=True,
+                            margin=0.0,
+                            signed_margin=0.0,
+                            margin_floor=eff_margin_floor,
+                            top_label=None,
+                            top_score=0.0,
+                            second_score=0.0,
+                            scores={},
+                            ranking=(),
+                            effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
+                            confidence=0.0,
+                            abstain_reason="no_eligible_bricks",
+                            latency_ms=0.0,
+                        )
+                        return (), empty_dec
+                    eff_protos = b_vecs
+                    eff_labels = b_labels
+
+        np_mod = _get_numpy()
+        if np_mod is not None:
+            q_arr = np_mod.asarray(query_vector, dtype=np_mod.float32)
+            if q_arr.ndim == 1:
+                q_batch = q_arr[None, :]
+            elif q_arr.ndim == 2 and q_arr.shape[0] == 1:
+                q_batch = q_arr
+            else:
+                raise ValueError(
+                    f"triage_micro_bricks() expects a single 1D query vector (got shape {q_arr.shape})"
+                )
+        else:
+            q_rows = _coerce_2d_rows_py(query_vector)
+            if len(q_rows) != 1:
+                raise ValueError(
+                    f"triage_micro_bricks() expects a single 1D query vector (got {len(q_rows)} rows)"
+                )
+            q_batch = q_rows
+
+        decision = self.decide_batch(
+            q_batch,
+            prototypes=eff_protos,
+            labels=eff_labels,
+            mode="rank",
+            margin_floor=eff_margin_floor,
+            matryoshka_dim=matryoshka_dim,
+            bank_name=eff_bank,
+            include_stale=include_stale,
+            shelf_prefix=shelf_prefix,
+        )[0]
+
+        # Strict VoE / Sensor #2 dead-zone gate (also guards single-brick low-cosine case)
+        if decision.abstained or decision.margin < eff_margin_floor or not decision.ranking:
+            if not decision.abstained:
+                abstain_denom = max(eff_margin_floor, 1e-6)
+                decision = System1Decision(
+                    mode=decision.mode,
+                    decision="abstain",
+                    abstained=True,
+                    margin=decision.margin,
+                    signed_margin=decision.signed_margin,
+                    margin_floor=eff_margin_floor,
+                    top_label=decision.top_label,
+                    top_score=decision.top_score,
+                    second_score=decision.second_score,
+                    scores=decision.scores,
+                    ranking=decision.ranking,
+                    effective_dim=decision.effective_dim,
+                    confidence=min(0.49, max(0.0, 0.45 * (max(0.0, decision.margin) / abstain_denom))),
+                    abstain_reason="margin_below_dead_zone",
+                    latency_ms=decision.latency_ms,
+                )
+            return (), decision
+
+        selected = tuple(lbl for lbl, _ in decision.ranking[:eff_top_m])
+        return selected, decision
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             n_total = len(self._bricks)
@@ -4949,6 +5187,7 @@ __all__ = [
     "DEFAULT_DPP_GATED_LAM_MIN_THRESHOLD",
     "DEFAULT_DUAL_IDF_MARGIN_THRESHOLD",
     "DEFAULT_DUAL_IDF_MIN_RARE_HITS",
+    "DEFAULT_HIPPO_MATRYOSHKA_DIM",
     "DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD",
     "DEFAULT_MAX_CLUSTER_K",
     "DEFAULT_MIN_CLUSTER_EDGE_WEIGHT",
