@@ -1,8 +1,8 @@
-# Helios SM120 CUDA / Triton Spec: Exact `O(N)` 3-Way FlashDecoding `Keystone-KVB` + GDN Damping (`γ_gdn`)
+# Helios SM120 CUDA / Triton Spec: Exact `O(N)` 3-Way FlashDecoding `Keystone-KVB` + `A9` AutoBoost, Bayram Mask, `PRISM-Δ` V-Steer & GDN Damping (`γ_gdn`)
 
 > **Status:** Production Design Spec (matches `kvlink/keystone_kvb.py`, `AutoRouterV2` `MountDecision`, and `kvdeckd` `/v1/kvdeck/mount` + `/v1/kvdeck/bridge`)
 > **Target Hardware:** NVIDIA Blackwell SM120 (`RTX PRO 6000 96 GiB GDDR7`)
-> **Attribution:** Originated from `roycho87/geiru_context_suite`'s pie-preserving `S = p_K + p_C` Keystone Attention split on MiniMax-H3 video continuation; back-transferred by KVDeck to hybrid LLM `.kvb` brick composition (`Protocol W3` `24/24` PASS, `Protocol W3b` `0% -> 80% / 70%` split-brick recovery, `Exp X7` `3.24×` NLL sharpening under GDN damping).
+> **Attribution:** Originated from `roycho87/geiru_context_suite`'s pie-preserving `S = p_K + p_C` Keystone Attention split on MiniMax-H3 video continuation; back-transferred by KVDeck to hybrid LLM `.kvb` brick composition (`Protocol W3` `24/24` PASS, `Protocol W3b / W3c` `0% -> 80% / 90%` split-brick recovery, `Exp X7` `3.24×` NLL sharpening under GDN damping, and `Wave 5 A9` Table 38 Relevance-Gated `Keystone-AutoBoost` + Bayram Query-Head Exclusion + `PRISM-Δ` V-Only Steer).
 
 ---
 
@@ -76,6 +76,41 @@ $$S_{\text{num}} = \sum_{i=0}^{M-1} z_i, \qquad D = \sum_{i=0}^{M-1} w_i z_i, \q
 $$O = \frac{\sum_{i=0}^{M-1} (\alpha_i z_i) O_i + z_r O_r}{S_{\text{num}} + z_r}$$
 
 This keeps all $M$ tier accumulators in registers/shared memory for $M \le 8$ with zero extra KV reads and reduces identically to the 3-way kernel when $M = 2, w = [b, 1.0]$.
+
+---
+
+## 2B. Wave 5 `A9` Upgrades (Zero Extra KV Reads, `+2 µs` at `131k` on SM120)
+
+Because 3-way FlashDecoding already holds `(lse_k, lse_c, lse_r)` in registers per `(batch, query_head, query_pos)`, the exact unboosted anchor probability $p_K = Z_K / Z_{\text{tot}}$ and carried+anchor pie $S = (Z_K + Z_C) / Z_{\text{tot}}$ are available **for free** inside the Phase-2 combine epilogue (`131k Q=1` CUDA-Graph latency: **`0.2494 ms`**, `1.008×` vs static `W3c` `0.2474 ms`, `1.174×` vs Vanilla `0.2125 ms`).
+
+### 2B.1 Relevance-Gated Soft-Clamped `Keystone-AutoBoost` (`compute_relevance_gated_boost`, `keystone_flash_3way_autoboost`)
+
+Naive SpotLight-in-LSE (`psi_target / (p_K + delta)`) suffers from **inverted query selectivity**: on Carried-Brick queries where $p_K \approx 0.002$, $\psi / p_K$ explodes to `100×–400×`, inflating Task-2 KL by `58×–76×`. Adding a smooth 3-FMA relevance gate $p_K / (p_K + \tau)$ plus a soft-clamped carried floor $\epsilon$ and upper cap $b_{\text{cap}}$ resolves both inverted selectivity and static high-$b$ clamping cliffs:
+
+$$b_{\text{raw}} = \mathrm{clip}\!\left(\frac{\psi_{\text{target}}}{p_K + \delta},\; 1.0,\; \min\!\Big(b_{\text{cap}},\; \frac{\max(S - \epsilon, p_K)}{p_K + \delta}\Big)\right), \qquad b_{\text{eff}} = 1.0 + (b_{\text{raw}} - 1.0) \cdot \frac{p_K}{p_K + \tau}$$
+
+- **Verified `A9` Table 38 Production Defaults:** `psi_target = 0.80`, `eps_carry = 0.05`, `tau_gate = 0.05`, `b_cap = 5.0`, `delta = 1e-6`.
+- **Inverted-Selectivity Protection:** At $p_K = 0.002, S = 0.802$, naive $\psi / p_K \approx 400\times$ whereas relevance-gated $b_{\text{eff}} \approx 1.154$ (leaving Carried-Brick queries virtually untouched).
+- **Strict Carried-Context Floor Theorem:** Whenever $p_C > \epsilon$, $b_{\text{eff}} p_K \le b_{\text{raw}} p_K \le S - \epsilon \implies p'_C = \frac{p_C}{b_{\text{eff}} p_K + p_C} S \ge \frac{p_C S}{S - \epsilon + p_C} > \epsilon$; whenever $p_C \le \epsilon$, $b_{\text{eff}} = 1.0 \implies p'_C = p_C$. Thus $p'_C \ge \min(p_C, \epsilon)$ strictly (`max_clamp_floor_violation == 0.0`), cutting static `b=20` clamping KL by **`-80.9%`** (`K=8`) / **`-76.8%`** (`K=16`).
+- **Exact `0.0` Bypass:** Whenever `psi_target <= 0.0` or `b_eff == 1.0` (with `v_scale_k == 1.0`), an explicit `is_b1 = (b_eff == 1.0)` guard skips division (`alpha_k = alpha_c = 1.0`, weights literally `z_k, z_c`), guaranteeing bit-exact **`0.0`** diff and strict pie invariance `|p'_K + p'_C - S| <= 1e-6`.
+
+### 2B.2 Bayram Per-Query-Head Exclusion Mask (`head_exempt_mask`)
+
+At 35B scale (`Qwen4-35B-A3B`, 10 QSA layers × 16 query heads, GQA `8:1`), exact-copy retrieval heads strongly concentrate in NoPE dimensions (`Spearman ρ = +0.3761, p = 1.0e-6`), and `6/10` QSA layers share a single KV head between exempt copy heads and active query heads. Passing an optional boolean `head_exempt_mask` (`[H_q]` or `[L, H_q]`, `True` = exempt) inside the combine epilogue pins exempt query heads strictly to `b_{l,h} = 1.0` and `v_scale_k = 1.0`:
+- **Bit-exact `0.0` diff** on exempt query heads (via the `is_b1` guard).
+- **Zero GQA KV-head collision** because masking happens per query head `h` after KV tile reduction, never mutating shared KV pages.
+
+### 2B.3 `PRISM-Δ` V-Only Anchor Steering (`v_scale_k`)
+
+An optional multiplier `v_scale_k >= 1.0` (`1.0` default = exact identity) scales `O_K` directly inside the 3-way LSE merge:
+
+$$O = (w_K \cdot v_{K,\text{eff}}) \cdot O_K + w_C \cdot O_C + w_R \cdot O_R$$
+
+where $w_K = p'_K, w_C = p'_C, w_R = p_R$ are untouched by `v_scale_k`. When paired with `b_eff = 1.0` (`mode="static", balance=1.0` or `psi_target=0.0`), softmax probabilities are **100% unperturbed** (`p'_K == p_K`, `p'_C == p_C`), yet live 45.6k `Qwen4-35B-A3B` achieves **`-37.7%` sharper Exact Span NLL (`0.1042` vs `0.1673`)** and **`100.0%` Zero-Shot Paraphrase EM** at **`0.0 pt` Coding/ARC-C regression**.
+
+### 2B.4 Strict BOS Token-0 / `KVD_SYSTEM_PRIMER` Sink Isolation (`assert_bos_in_rest_slice`)
+
+Token `0` (BOS) and the full `KVD_SYSTEM_PRIMER` prefix (e.g., `[0, 53)` on `Qwen4-35B`) MUST always reside strictly in the untouched Rest slice `R` — NEVER in `K` or `C`. Placing BOS inside `K` boosts the global attention sink instead of anchor content (`A9` Pivot #4: isolating `R_sink = [0, 53)` lifted live 45.6k `Qwen4` Paraphrase EM from `81.2%` to `100.0%`). Call `assert_bos_in_rest_slice(k_spans, r_spans=..., c_spans=..., primer_len=...)` before mount/dispatch to enforce this invariant at runtime.
 
 ---
 
@@ -161,20 +196,24 @@ __global__ void keystone_flash_decode_combine_3way_kernel(
 }
 ```
 
-### Reference Triton Combine Kernel (Portable Prototype / PyTorch Inductor)
+### Reference Triton Combine Kernel (`A9` Gated AutoBoost + Bayram Mask + `PRISM-Δ` V-Steer)
 
 ```python
 import triton
 import triton.language as tl
 
 @triton.jit
-def keystone_combine_3way_triton(
+def keystone_combine_3way_autoboost_triton(
     Ok_ptr, Lk_ptr, Oc_ptr, Lc_ptr, Or_ptr, Lr_ptr, Out_ptr,
-    balance,
-    stride_row,
+    head_exempt_ptr,                      # uint8/bool [H_q]: 1 = Bayram-exempt (b=1, v=1)
+    balance, psi_target, eps_carry, delta, tau_gate, b_cap, v_scale_k,
+    H_q, stride_row,
     HEAD_DIM: tl.constexpr,
+    MODE: tl.constexpr,                   # 0=static, 1=ratio_clip, 2=exact_target, 3=gated_autoboost
+    USE_HEAD_MASK: tl.constexpr,
 ):
     row = tl.program_id(0)
+    h = row % H_q
     offs = tl.arange(0, HEAD_DIM)
 
     lk = tl.load(Lk_ptr + row).to(tl.float32)
@@ -187,22 +226,52 @@ def keystone_combine_3way_triton(
     z_k = tl.exp(lk - m_safe)
     z_c = tl.exp(lc - m_safe)
     z_r = tl.exp(lr - m_safe)
-    z_tot = z_k + z_c + z_r
+    z_tot = tl.maximum(z_k + z_c + z_r, 1e-38)
 
     s_num = z_k + z_c
-    denom = balance * z_k + z_c
-    use_ks = (balance != 1.0) & (denom > 0.0)
-    alpha_c = tl.where(use_ks, s_num / tl.where(denom > 0.0, denom, 1.0), 1.0)
-    alpha_k = tl.where(use_ks, balance * alpha_c, 1.0)
+    p_k = z_k / z_tot
+    p_c = z_c / z_tot
+    S = s_num / z_tot
 
-    w_k = alpha_k * z_k
-    w_c = alpha_c * z_c
+    if MODE == 0:
+        b_eff = balance
+    elif MODE == 3:
+        b_unclamped = psi_target / (p_k + delta)
+        b_soft = tl.maximum(S - eps_carry, p_k) / (p_k + delta)
+        b_hi = tl.maximum(tl.minimum(b_cap, b_soft), 1.0)
+        b_raw = tl.minimum(tl.maximum(b_unclamped, 1.0), b_hi)
+        gate = p_k / (p_k + tl.maximum(tau_gate, 1e-12))
+        b_dyn = 1.0 + (b_raw - 1.0) * gate
+        b_eff = tl.where((p_k > 1e-12) & (p_c > 1e-12) & (psi_target > 0.0), b_dyn, 1.0)
+    else:
+        b_unclamped = psi_target / (p_k + delta)
+        b_soft = tl.maximum(tl.maximum(S - eps_carry, p_k) / (p_k + delta), 1.0)
+        b_dyn = tl.minimum(tl.maximum(b_unclamped, 1.0), b_soft)
+        b_eff = tl.where((p_k > 1e-12) & (p_c > 1e-12) & (psi_target > 0.0), b_dyn, 1.0)
+
+    if USE_HEAD_MASK:
+        exempt = tl.load(head_exempt_ptr + h) != 0
+        b_eff = tl.where(exempt, 1.0, b_eff)
+        v_k_eff = tl.where(exempt, 1.0, v_scale_k)
+    else:
+        v_k_eff = v_scale_k
+
+    # Bit-exact 0.0 diff guard on exempt / b_eff == 1.0 heads
+    is_b1 = b_eff == 1.0
+    denom = b_eff * z_k + z_c
+    use_ks = (~is_b1) & (denom > 0.0)
+    alpha_c = tl.where(use_ks, s_num / tl.where(use_ks, denom, 1.0), 1.0)
+    alpha_k = tl.where(use_ks, b_eff * alpha_c, 1.0)
+
+    w_k = tl.where(use_ks, alpha_k * z_k, z_k)
+    w_c = tl.where(use_ks, alpha_c * z_c, z_c)
+    w_k_v = tl.where(v_k_eff != 1.0, w_k * v_k_eff, w_k)
 
     ok = tl.where(z_k > 0.0, tl.load(Ok_ptr + row * stride_row + offs).to(tl.float32), 0.0)
     oc = tl.where(z_c > 0.0, tl.load(Oc_ptr + row * stride_row + offs).to(tl.float32), 0.0)
     or_ = tl.where(z_r > 0.0, tl.load(Or_ptr + row * stride_row + offs).to(tl.float32), 0.0)
 
-    out = tl.where(z_tot > 0.0, (w_k * ok + w_c * oc + z_r * or_) / tl.where(z_tot > 0.0, z_tot, 1.0), 0.0)
+    out = tl.where(z_tot > 0.0, (w_k_v * ok + w_c * oc + z_r * or_) / z_tot, 0.0)
     tl.store(Out_ptr + row * stride_row + offs, out)
 ```
 
@@ -228,17 +297,21 @@ All KVDeck control surfaces carry optional, 100% backward-compatible fields with
 
 | Surface | Path / Symbol | Fields |
 | :--- | :--- | :--- |
-| Core Python Primitive | `kvlink.keystone_kvb` (`KeystoneKVBConfig`) | `balance`, `anchor_slice_name`, `tier_weights`, `gdn_damping_gamma`, `target_layers` |
+| Core Python Primitive | `kvlink.keystone_kvb` (`KeystoneKVBConfig`) | `balance`, `anchor_slice_name`, `tier_weights`, `gdn_damping_gamma`, `target_layers`, `mode`, `psi_target`, `eps_carry`, `tau_gate`, `b_cap`, `delta`, `v_scale_k`, `head_exempt_mask` |
 | Auto-Router Mount Plan | `kvlink.studio.auto_router.MountDecision` (`IngestPlan`, `AutoRouteResult`) | `keystone_balance`, `keystone_anchor_brick`, `gdn_damping_gamma` |
 | `kvdeckd` Mount & Status | `POST /v1/kvdeck/mount`, `GET /v1/kvdeck/status`, `GET /v1/kvdeck/bridge` | `keystone_balance`, `keystone_anchor_brick`, `gdn_damping_gamma`, `mount_decision` |
 | KV Server / Helios Adapter | `POST /v1/kv/mount`, `HeliosAdapter.mount_bus(...)` | `keystone_balance`, `keystone_anchor_brick`, `gdn_damping_gamma` |
 
-### Empirically Calibrated Defaults (`recommend_keystone_policy`)
+### Empirically Calibrated Defaults (`recommend_keystone_policy`, `W3c` + `A9` Table 38)
 
-| Model Family | `K` Bricks | `task_mode` | `balance` | `gdn_damping_gamma` | Target Layers |
-| :--- | :---: | :--- | :---: | :---: | :--- |
-| Any | `<= 4` | `general` | `1.0` | `1.0` | Full/QSA only (bypass) |
-| `imrope` / `mrope` / `qwen4` / `qwen3.5` | `>= 8` | `general` | `2.0` | `1.0` | Full/QSA only |
-| `nope` / `olmicro` | `>= 8` | `general` | `1.5` | `1.0` | Global NoPE only |
-| Any | Any | `verbatim_lexicon` | `2.0` | `0.5` | Full/QSA + GDN damped |
-| Any | Any | `verbatim_pure_qsa` | `2.0` | `0.0` | Full/QSA + GDN zeroed |
+| Model Family | `K` Bricks | `task_mode` | `mode` | `balance` | `psi / tau / eps / b_cap` | `v_scale_k` | `gdn_damping_gamma` | Target Layers |
+| :--- | :---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| Any | `<= 4` | `general` | `static` | `1.0` | bypass (`0.0`) | `1.0` | `1.0` | Full/QSA only (bypass) |
+| `imrope` / `mrope` / `qwen4` / `qwen3.5` | `>= 8` | `general` | `gated_autoboost` | `2.0` | `0.80 / 0.05 / 0.05 / 5.0` | `1.0` | `1.0` | Full/QSA only |
+| `nope` / `olmicro` | `>= 8` | `general` | `gated_autoboost` | `1.5` | `0.80 / 0.05 / 0.05 / 5.0` | `1.0` | `1.0` | Global NoPE only |
+| Any | Any | `multi_brick_anchor` / `split_brick` / `a9_prod` | `gated_autoboost` | `2.0` (`1.5` NoPE) | `0.80 / 0.05 / 0.05 / 5.0` | `1.0` | `0.50` | Full/QSA + GDN damped |
+| Any | Any | `verbatim_lexicon` | `gated_autoboost` | `2.0` | `0.80 / 0.05 / 0.05 / 5.0` | `1.0` | `0.50` | Full/QSA + GDN damped |
+| Any | Any | `prism_v` / `v_only_steer` | `static` | `1.0` | bypass (`0.0`) | `2.5` | `0.50` | Full/QSA V-steer + GDN damped |
+| Any | Any | `verbatim_pure_qsa` | `gated_autoboost` | `2.0` | `0.80 / 0.05 / 0.05 / 5.0` | `1.0` | `0.0` | Full/QSA + GDN zeroed |
+
+> **BOS / Primer Isolation Mandate:** Always pair active policies with `assert_bos_in_rest_slice(k_spans, r_spans=..., primer_len=...)` so token `0` and `KVD_SYSTEM_PRIMER` remain strictly in `R`.
