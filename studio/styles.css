@@ -6211,7 +6211,7 @@ button.pill-status {
 
 /* === TRACK B3: RUNTIME CONFIG, 75% WRAP & REFLECT, CHALLENGE & SENSORS === */
 .config-drawer {
-  width: min(520px, 96vw);
+  width: min(580px, 96vw);
 }
 .config-hdr-title-wrap {
   display: flex;
@@ -6374,6 +6374,260 @@ button.pill-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* v0.5.1 First-Class Config Panels: Keystone-KVB, Lightning-5M, Compose Mode & .kvcore/ */
+.config-arch-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.config-arch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.config-arch-chip:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.config-arch-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.config-arch-k {
+  font-weight: 700;
+  color: var(--text-dim);
+}
+.config-feature-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.config-feature-card.is-dirty {
+  border-color: var(--warn);
+}
+.config-feature-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.config-feature-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.config-feature-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.config-mono-badge,
+.config-mono-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.config-mono-code {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border: 1px solid var(--border);
+}
+.config-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 148px;
+}
+.config-range-slider {
+  width: 148px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.config-slider-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+.config-invariant-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--btn-emerald-border);
+  background: var(--btn-emerald-bg);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.config-invariant-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.config-field-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.config-sub-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.config-caution-pill {
+  cursor: help;
+}
+.config-seg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 7px;
+}
+.config-seg-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.config-seg-card:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.config-seg-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.config-seg-card.active {
+  background: var(--btn-accent-bg);
+  border-color: var(--accent);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.config-seg-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.config-seg-desc {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+.config-triple-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.config-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.config-mini-field.is-dirty {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, var(--bg-panel));
+}
+.config-mini-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+}
+.config-mini-input {
+  width: 100%;
+  min-width: 0;
+}
+.config-vram-budget {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.config-vram-sep {
+  color: var(--text-muted);
+}
+.config-kvcore-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.config-kvcore-select {
+  flex: 1;
+  min-width: 0;
+}
+.config-kvcore-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+.config-telemetry-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.config-telemetry-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.config-telemetry-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+.config-telemetry-val {
+  font-size: 11px;
+  color: var(--text);
 }
 
 /* 75% Context "Wrap & Reflect" Pill & Soft-Trigger Banner */

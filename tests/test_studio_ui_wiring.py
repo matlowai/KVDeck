@@ -101,6 +101,8 @@ class TestStudioUIStaticContracts(unittest.TestCase):
         expected_b3_routes = {
             "/api/studio/config",
             "/api/studio/config/preset",
+            "/api/studio/core/list_presets",
+            "/api/studio/core/switch",
             "/api/studio/router/preview",
             "/api/studio/router/stats",
             "/api/studio/kv/health_lint",
@@ -584,6 +586,270 @@ class TestStudioUIEndToEndServer(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(rstats["ok"])
         self.assertEqual(rstats["total_bricks"], 7)
+
+    def test_v051_config_keystone_lightning_compose_and_kvcore_roundtrip(self) -> None:
+        # 1. GET /api/studio/config exposes safe defaults for all 4 v0.5.1 features
+        code, cfg = self._api("GET", "/api/studio/config")
+        self.assertEqual(code, 200)
+        self.assertTrue(cfg["ok"])
+        self.assertFalse(cfg["keystone_kvb"]["enabled"])
+        self.assertAlmostEqual(cfg["keystone_kvb"]["boost_b"], 1.5)
+        self.assertAlmostEqual(cfg["keystone_kvb"]["tau_gate"], 0.05)
+        self.assertTrue(cfg["keystone_kvb"]["bayram_nope_exclusion"])
+        self.assertTrue(cfg["keystone_kvb"]["bos_in_r_sink_guard"])
+        self.assertAlmostEqual(cfg["keystone_kvb"]["gamma_gdn"], 1.0)
+
+        self.assertFalse(cfg["lightning_5m"]["enabled"])
+        self.assertEqual(cfg["lightning_5m"]["top_k_pages"], 32)
+        self.assertEqual(cfg["lightning_5m"]["top_k_tokens"], 2048)
+        self.assertEqual(cfg["lightning_5m"]["brick_gap"], 128)
+        self.assertEqual(cfg["lightning_5m"]["k_cand"], 8192)
+        self.assertAlmostEqual(cfg["lightning_5m"]["vram_budget_gib_fp8_5m"], 5.96)
+
+        self.assertEqual(cfg["compose_mode"], "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(cfg["kvcore"]["active_preset"], "strict_systems_engineer_starter")
+        self.assertEqual(cfg["kvcore"]["stale_bleed_pct"], 0.0)
+        self.assertEqual(cfg["kvcore"]["voe_alpha"], 0.0)
+        self.assertEqual(cfg["kvcore"]["voe_state"], "CALM_ZERO")
+
+        # 2. POST /api/studio/config round-trip with structured feature payloads
+        code, upd = self._api(
+            "POST",
+            "/api/studio/config",
+            {
+                "keystone_kvb": {
+                    "enabled": True,
+                    "boost_b": 2.25,
+                    "bayram_nope_exclusion": False,
+                    "gamma_gdn": 0.5,
+                },
+                "lightning_5m": {
+                    "enabled": True,
+                    "top_k_pages": 48,
+                    "brick_gap": 256,
+                    "k_cand": 12288,
+                },
+                "compose_mode": "decay_blend",
+                "kvcore": {"active_preset": "exploratory_architect_starter"},
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(upd["ok"])
+        self.assertTrue(upd["keystone_kvb"]["enabled"])
+        self.assertAlmostEqual(upd["keystone_kvb"]["boost_b"], 2.25)
+        self.assertFalse(upd["keystone_kvb"]["bayram_nope_exclusion"])
+        self.assertTrue(upd["keystone_kvb"]["bos_in_r_sink_guard"])
+        self.assertAlmostEqual(upd["keystone_kvb"]["gamma_gdn"], 0.5)
+        self.assertTrue(upd["lightning_5m"]["enabled"])
+        self.assertEqual(upd["lightning_5m"]["top_k_pages"], 48)
+        self.assertEqual(upd["lightning_5m"]["top_k_tokens"], 3072)
+        self.assertEqual(upd["lightning_5m"]["brick_gap"], 256)
+        self.assertEqual(upd["lightning_5m"]["k_cand"], 12288)
+        self.assertEqual(upd["compose_mode"], "decay_blend")
+        self.assertEqual(upd["kvcore"]["active_preset"], "exploratory_architect_starter")
+        self.assertTrue(upd["kvcore"]["sha256_verified"])
+
+        # Re-read via GET /api/studio/config to confirm persistence
+        code, cfg2 = self._api("GET", "/api/studio/config")
+        self.assertEqual(code, 200)
+        self.assertTrue(cfg2["keystone_kvb"]["enabled"])
+        self.assertAlmostEqual(cfg2["keystone_kvb"]["gamma_gdn"], 0.5)
+        self.assertTrue(cfg2["lightning_5m"]["enabled"])
+        self.assertEqual(cfg2["compose_mode"], "decay_blend")
+        self.assertEqual(cfg2["kvcore"]["active_preset"], "exploratory_architect_starter")
+
+        # BOS-in-R sink guard cannot be disabled
+        code, err = self._api(
+            "POST",
+            "/api/studio/config",
+            {"keystone_kvb": {"bos_in_r_sink_guard": False}},
+        )
+        self.assertEqual(code, 400)
+        self.assertFalse(err["ok"])
+
+        # 3. GET /api/studio/core/list_presets & POST /api/studio/core/switch
+        code, presets = self._api("GET", "/api/studio/core/list_presets")
+        self.assertEqual(code, 200)
+        self.assertTrue(presets["ok"])
+        starter_ids = {s["preset_id"] for s in presets["starter_bundles"]}
+        self.assertIn("strict_systems_engineer_starter", starter_ids)
+        self.assertIn("exploratory_architect_starter", starter_ids)
+        self.assertEqual(presets["b10_tombstones"]["stale_bleed_pct"], 0.0)
+        self.assertEqual(presets["voe_deadzone"]["alpha"], 0.0)
+        self.assertEqual(presets["voe_deadzone"]["state"], "CALM_ZERO")
+
+        code, sw = self._api(
+            "POST",
+            "/api/studio/core/switch",
+            {"preset_id": "strict_systems_engineer_starter"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(sw["ok"])
+        self.assertEqual(sw["preset_id"], "strict_systems_engineer_starter")
+        self.assertEqual(sw["soul_id"], "strict_systems_engineer")
+        self.assertTrue(sw["status"]["sha256_verified"])
+        self.assertTrue(bool(sw["core_sha256"]))
+
+
+class TestStudioV051FrontendHooksAndRenderers(unittest.TestCase):
+    def test_v051_dom_hooks_themes_and_zero_prohibited_branding(self) -> None:
+        index_html = (STUDIO_DIR / "index.html").read_text(encoding="utf-8")
+        ui_js = (STUDIO_DIR / "config_reflection_ui.js").read_text(encoding="utf-8")
+        shell_js = (STUDIO_DIR / "shell.js").read_text(encoding="utf-8")
+        styles_css = (STUDIO_DIR / "styles.css").read_text(encoding="utf-8")
+
+        self.assertIn('id="config-v051-status-bar"', index_html)
+        for token in (
+            "renderKeystoneAndComposePanelHtml",
+            "renderLightning5mPanelHtml",
+            "renderKvCorePanelHtml",
+            "renderV051StatusBarHtml",
+            "Keystone-AutoBoost",
+            "Bayram NoPE Copy-Head Exclusion",
+            "BOS-in-<code>R</code> Sink Guard",
+            "gamma_gdn",
+            "+63%",
+            "Lightning-5M Sparse Paging",
+            "5.96 GiB FP8 @ 5M tok",
+            "4.1–11.1 ms SM120 scan",
+            "25.2 µs virtual MRoPE scatter",
+            "jepa_gdn_ortho_sym_norm",
+            "decay_blend",
+            "k4_turn_overlap",
+            "strict_systems_engineer_starter",
+            "exploratory_architect_starter",
+            "B10 Cascading Tombstones",
+            "VoE Dead-Zone",
+            "sdk.core",
+        ):
+            self.assertIn(token, ui_js, f"Missing v0.5.1 token '{token}' in config_reflection_ui.js")
+
+        for act in ("act_open_keystone_compose", "act_open_lightning_5m", "act_open_kvcore_switcher"):
+            self.assertIn(act, shell_js)
+
+        # Verify all 7 WCAG themes exist in index.html and styles.css with identical variable sets
+        themes = ("sage-light", "evergreen-dark", "midnight", "archmage-dark", "manila", "hc-dark", "hc-light")
+        for th in themes:
+            self.assertIn(f'value="{th}"', index_html)
+            self.assertIn(f'[data-theme="{th}"]', styles_css)
+
+        # Zero prohibited internal branding anywhere in public studio/ assets
+        forbidden_brand = "bantam" + "factory"
+        for fpath in STUDIO_DIR.rglob("*"):
+            if fpath.is_file() and fpath.suffix in (".html", ".js", ".css", ".json", ".md"):
+                txt = fpath.read_text(encoding="utf-8", errors="replace").lower()
+                self.assertNotIn(forbidden_brand, txt, f"Prohibited branding found in {fpath.name}")
+
+    def test_v051_node_pure_renderers_and_xss_safety(self) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "node is required")
+        mod_url = (STUDIO_DIR / "config_reflection_ui.js").resolve().as_uri()
+        js_test = f"""
+        import {{
+          renderKeystoneAndComposePanelHtml,
+          renderLightning5mPanelHtml,
+          renderKvCorePanelHtml,
+          renderV051StatusBarHtml,
+        }} from {json.dumps(mod_url)};
+
+        const ksHtml = renderKeystoneAndComposePanelHtml({{
+          keystone_autoboost_enabled: false,
+          keystone_boost_b: 1.5,
+          keystone_bayram_nope_exclusion: true,
+          gamma_gdn: 1.0,
+          compose_mode: "jepa_gdn_ortho_sym_norm",
+        }}, {{}});
+        for (const tok of [
+          "Keystone-AutoBoost",
+          "Bayram NoPE",
+          "Always Enforced",
+          "gamma_gdn",
+          "Table 44",
+          "Table 37/38",
+          "+63%",
+          "jepa_gdn_ortho_sym_norm",
+          "decay_blend",
+          "Table 55B",
+        ]) {{
+          if (!ksHtml.includes(tok)) throw new Error("Keystone/Compose HTML missing: " + tok);
+        }}
+
+        const l5Html = renderLightning5mPanelHtml({{
+          lightning_5m_enabled: false,
+          lightning_5m_top_k_pages: 32,
+          lightning_5m_brick_gap: 128,
+          lightning_5m_k_cand: 8192,
+        }}, {{}});
+        for (const tok of [
+          "Exact 0-Overhead Bypass",
+          "2,048 tok",
+          "128",
+          "8192",
+          "5.96 GiB FP8 @ 5M tok",
+          "4.1–11.1 ms SM120 scan",
+          "25.2 µs virtual MRoPE scatter",
+        ]) {{
+          if (!l5Html.includes(tok)) throw new Error("Lightning-5M HTML missing: " + tok);
+        }}
+
+        const coreHtml = renderKvCorePanelHtml({{
+          values: {{ kvcore_active_preset: "strict_systems_engineer_starter" }},
+          savedValues: {{ kvcore_active_preset: "strict_systems_engineer_starter" }},
+          corePresets: {{
+            starter_bundles: [
+              {{ preset_id: "strict_systems_engineer_starter", soul_id: "strict_systems_engineer", label: "Strict <script>x</script>", sha256_verified: true }},
+              {{ preset_id: "exploratory_architect_starter", soul_id: "exploratory_architect", label: "Architect", sha256_verified: true }},
+            ],
+            active_core_status: {{
+              active_preset: "strict_systems_engineer_starter",
+              core_sha256: "ae2ea8a457747efa3f7644fa",
+              sha256_verified: true,
+              b10_tombstone_count: 3,
+              stale_bleed_pct: 0.0,
+              voe_alpha: 0.0,
+              voe_state: "CALM_ZERO",
+              voe_deadzone_active: true,
+            }},
+            b10_tombstones: {{ count: 3, stale_bleed_pct: 0.0 }},
+            voe_deadzone: {{ alpha: 0.0, state: "CALM_ZERO", calm: true }},
+          }},
+        }});
+        if (coreHtml.includes("<script>")) throw new Error("XSS in kvcore HTML");
+        for (const tok of [
+          "strict_systems_engineer_starter",
+          "exploratory_architect_starter",
+          "SHA-256 ae2ea8a45774",
+          "B10 Cascading Tombstones",
+          "0% stale-bleed",
+          "VoE α=0",
+          "CALM_ZERO",
+        ]) {{
+          if (!coreHtml.includes(tok)) throw new Error("kvcore HTML missing: " + tok);
+        }}
+
+        const barHtml = renderV051StatusBarHtml({{
+          values: {{
+            keystone_autoboost_enabled: false,
+            gamma_gdn: 0.5,
+            lightning_5m_enabled: false,
+            compose_mode: "decay_blend",
+            kvcore_active_preset: "exploratory_architect_starter",
+          }},
+          corePresets: {{ b10_tombstones: {{ count: 2 }}, voe_deadzone: {{ alpha: 0, calm: true }} }},
+        }});
+        if (!barHtml.includes("decay_blend") || !barHtml.includes("VoE α=0") || !barHtml.includes("B10:2")) {{
+          throw new Error("Status bar HTML invalid");
+        }}
+        console.log("V051_RENDER_OK");
+        """
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", js_test],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, f"v0.5.1 Node renderer test failed: {proc.stderr}")
+        self.assertIn("V051_RENDER_OK", proc.stdout)
 
 
 if __name__ == "__main__":

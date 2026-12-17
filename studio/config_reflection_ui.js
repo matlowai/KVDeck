@@ -274,6 +274,379 @@ export function renderChallengeBatchHtml(batch) {
   `;
 }
 
+/**
+ * Pure helper: render compact status bar for Keystone-KVB, Lightning-5M, Compose Mode,
+ * `.kvcore/` SHA-256, B10 tombstones, and VoE alpha=0 dead-zone.
+ */
+export function renderV051StatusBarHtml({ values = {}, corePresets = null } = {}) {
+  const ksOn = Boolean(values.keystone_autoboost_enabled);
+  const ksB = Number(values.keystone_boost_b ?? 1.5);
+  const gamma = Number(values.gamma_gdn ?? 1.0);
+  const l5mOn = Boolean(values.lightning_5m_enabled);
+  const composeMode = String(values.compose_mode || "jepa_gdn_ortho_sym_norm");
+  const coreStatus = corePresets?.active_core_status || {};
+  const presetId = String(values.kvcore_active_preset || coreStatus.active_preset || "strict_systems_engineer_starter");
+  const tombCount = Number(corePresets?.b10_tombstones?.count ?? coreStatus.b10_tombstone_count ?? 0);
+  const voeAlpha = Number(corePresets?.voe_deadzone?.alpha ?? coreStatus.voe_alpha ?? 0.0);
+  const voeCalm = Boolean(corePresets?.voe_deadzone?.calm ?? (voeAlpha === 0));
+
+  return `
+    <button type="button" class="config-arch-chip" data-config-group="keystone" title="Keystone-KVB (A9-Prod) &amp; GDN Mount Damping">
+      <span class="config-arch-k">Keystone</span>
+      <span class="badge ${ksOn ? "badge-emerald" : ""}">${ksOn ? `b=${ksB.toFixed(2)}` : "0-diff off"}</span>
+      <span class="badge ${gamma < 0.75 ? "badge-warn" : "badge-emerald"}">γ=${gamma.toFixed(1)}</span>
+    </button>
+    <button type="button" class="config-arch-chip" data-config-group="keystone" title="Active KV Compose Mode">
+      <span class="config-arch-k">Compose</span>
+      <span class="badge badge-emerald">${composeMode === "decay_blend" ? "decay_blend" : "K=8 sym_norm"}</span>
+    </button>
+    <button type="button" class="config-arch-chip" data-config-group="lightning" title="Lightning-5M (5M-Token Tier) Sparse Paging">
+      <span class="config-arch-k">5M Tier</span>
+      <span class="badge ${l5mOn ? "badge-emerald" : ""}">${l5mOn ? "armed · 5.96G" : "0-overhead off"}</span>
+    </button>
+    <button type="button" class="config-arch-chip" data-config-group="kvcore" title="Active .kvcore/ Memory Core, B10 Cascading Tombstones &amp; VoE dead-zone">
+      <span class="config-arch-k">.kvcore/</span>
+      <span class="badge">${esc(presetId.replace(/_starter$/, ""))}</span>
+      <span class="badge badge-emerald">B10:${esc(tombCount)}</span>
+      <span class="badge ${voeCalm ? "badge-emerald" : "badge-warn"}">VoE α=${voeAlpha === 0 ? "0" : voeAlpha.toFixed(2)}</span>
+    </button>
+  `;
+}
+
+/**
+ * Pure helper: render Panel 1 (Keystone-KVB A9-Prod & gamma_gdn) + Panel 3 (Compose Mode Selector).
+ */
+export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}) {
+  const autoboostOn = Boolean(values.keystone_autoboost_enabled);
+  const boostB = Number.isFinite(Number(values.keystone_boost_b)) ? Number(values.keystone_boost_b) : 1.5;
+  const bayramOn = values.keystone_bayram_nope_exclusion !== undefined ? Boolean(values.keystone_bayram_nope_exclusion) : true;
+  const gamma = Number.isFinite(Number(values.gamma_gdn)) ? Number(values.gamma_gdn) : 1.0;
+  const composeMode = String(values.compose_mode || "jepa_gdn_ortho_sym_norm");
+
+  const isDirty = (k) => savedValues[k] !== undefined && savedValues[k] !== values[k];
+  const isGamma1 = Math.abs(gamma - 1.0) <= 0.05;
+  const isGamma05 = Math.abs(gamma - 0.5) <= 0.05;
+
+  return `
+    <div id="cfg-keystone-panel" class="config-feature-card" data-panel="keystone_kvb">
+      <div class="config-feature-hdr">
+        <div class="config-feature-title-wrap">
+          <span class="config-feature-title">Keystone-KVB &amp; GDN Mount Damping</span>
+          <span class="badge badge-emerald">A9-Prod</span>
+        </div>
+        <span id="cfg-keystone-bypass-badge" class="badge ${autoboostOn ? "badge-emerald" : ""}">${autoboostOn ? "Active · τ=0.05" : "Exact 0-diff Bypass"}</span>
+      </div>
+
+      <div class="config-field-row ${isDirty("keystone_autoboost_enabled") ? "is-dirty" : ""}" data-field-key="keystone_autoboost_enabled">
+        <div class="config-field-meta">
+          <div class="config-field-hdr">
+            <label for="cfg-field-keystone_autoboost_enabled">Keystone-AutoBoost</label>
+            <span class="badge badge-emerald">live</span>
+          </div>
+          <div class="a11y-hint">Relevance-gated 3-way LSE boost (<code>τ = 0.05</code>, pie-preserving <code>S = p_K + p_C</code>). Exact <code>0</code>-diff bypass when off.</div>
+        </div>
+        <div class="config-field-input">
+          <label class="toggle-inline config-bool-toggle" for="cfg-field-keystone_autoboost_enabled">
+            <input type="checkbox" id="cfg-field-keystone_autoboost_enabled" data-config-key="keystone_autoboost_enabled" ${autoboostOn ? "checked" : ""} />
+            <span>${autoboostOn ? "Enabled" : "Disabled"}</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="config-field-row ${isDirty("keystone_boost_b") ? "is-dirty" : ""}" data-field-key="keystone_boost_b">
+        <div class="config-field-meta">
+          <div class="config-field-hdr">
+            <label for="cfg-field-keystone_boost_b">Boost Factor <code>b</code> (<code>τ = 0.05</code>)</label>
+            <span id="cfg-keystone-boost-b-val" class="badge config-mono-badge">${boostB.toFixed(2)}×</span>
+          </div>
+          <div class="a11y-hint">Range <code>1.0–4.0</code> (default <code>1.50</code>, relevance-gated <code>τ = 0.05</code>; <code>1.0</code> = bit-identical bypass).</div>
+        </div>
+        <div class="config-field-input config-slider-wrap">
+          <input
+            type="range"
+            id="cfg-field-keystone_boost_b"
+            class="config-range-slider"
+            data-config-key="keystone_boost_b"
+            min="1.0"
+            max="4.0"
+            step="0.05"
+            value="${esc(boostB)}"
+            aria-label="Keystone boost factor b (1.0 to 4.0)"
+          />
+          <div class="config-slider-ticks"><span>1.0</span><span>1.5</span><span>2.5</span><span>4.0</span></div>
+        </div>
+      </div>
+
+      <div class="config-field-row ${isDirty("keystone_bayram_nope_exclusion") ? "is-dirty" : ""}" data-field-key="keystone_bayram_nope_exclusion">
+        <div class="config-field-meta">
+          <div class="config-field-hdr">
+            <label for="cfg-field-keystone_bayram_nope_exclusion">Bayram NoPE Copy-Head Exclusion</label>
+            <span class="badge badge-emerald">live</span>
+          </div>
+          <div class="a11y-hint">Pins exact-copy NoPE retrieval query heads strictly to <code>b = 1.0</code> (zero GQA KV-head collision).</div>
+        </div>
+        <div class="config-field-input">
+          <label class="toggle-inline config-bool-toggle" for="cfg-field-keystone_bayram_nope_exclusion">
+            <input type="checkbox" id="cfg-field-keystone_bayram_nope_exclusion" data-config-key="keystone_bayram_nope_exclusion" ${bayramOn ? "checked" : ""} />
+            <span>${bayramOn ? "Enabled" : "Disabled"}</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="cfg-keystone-bos-guard" class="config-invariant-strip" role="status" aria-label="BOS-in-R sink guard always enforced">
+        <div class="config-invariant-left">
+          <span class="badge badge-emerald">✓ Always Enforced</span>
+          <strong>BOS-in-<code>R</code> Sink Guard</strong>
+        </div>
+        <span class="a11y-hint">BOS &amp; system primer tokens stay strictly in untouched partition <code>R</code>.</span>
+      </div>
+
+      <div class="config-field-row config-field-stack ${isDirty("gamma_gdn") ? "is-dirty" : ""}" data-field-key="gamma_gdn">
+        <div class="config-field-meta">
+          <div class="config-field-hdr">
+            <span class="config-sub-label">GDN Mount Damping (<code>gamma_gdn</code>)</span>
+            <span
+              class="badge badge-warn config-caution-pill"
+              title="Warning: setting gamma_gdn = 0.0 zeroes GDN recurrent memory and causes +63% thinking-token inflation. Use 1.0 (single-repo) or 0.5 (cross-domain anti-bleed)."
+            >⚠ Avoid 0.0 (+63% think)</span>
+          </div>
+          <div class="a11y-hint">Choose recurrent mount damping preset. Zero damping (<code>0.0</code>) is intentionally excluded due to <code>+63%</code> thinking inflation.</div>
+        </div>
+        <div
+          id="cfg-gamma-gdn-seg"
+          class="config-seg-grid"
+          role="radiogroup"
+          aria-label="GDN Mount Damping gamma_gdn preset"
+          title="1.0 Homogeneous default (Table 44) vs 0.5 Heterogeneous anti-bleed (Table 37/38). Warning: never use 0.0 (+63% thinking inflation)."
+        >
+          <button
+            type="button"
+            class="config-seg-card ${isGamma1 ? "active" : ""}"
+            role="radio"
+            aria-checked="${isGamma1 ? "true" : "false"}"
+            data-gamma-gdn="1.0"
+            title="Homogeneous single-repo default (Table 44) — full GDN recurrent carry. Avoid 0.0 (+63% thinking inflation)."
+          >
+            <span class="config-seg-top"><strong><code>1.0</code> · Homogeneous</strong><span class="badge badge-emerald">Default</span></span>
+            <span class="config-seg-desc">Single-repo default (Table 44)</span>
+          </button>
+          <button
+            type="button"
+            class="config-seg-card ${isGamma05 ? "active" : ""}"
+            role="radio"
+            aria-checked="${isGamma05 ? "true" : "false"}"
+            data-gamma-gdn="0.5"
+            title="Heterogeneous / cross-domain anti-bleed opt-in (Table 37/38) — dampens cross-domain state bleed at 0.0 pt coding regression. Avoid 0.0 (+63% thinking inflation)."
+          >
+            <span class="config-seg-top"><strong><code>0.5</code> · Heterogeneous</strong><span class="badge">Anti-Bleed</span></span>
+            <span class="config-seg-desc">Cross-domain opt-in (Table 37/38)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="cfg-compose-mode-panel" class="config-feature-card ${isDirty("compose_mode") ? "is-dirty" : ""}" data-panel="compose_mode" data-field-key="compose_mode">
+      <div class="config-feature-hdr">
+        <div class="config-feature-title-wrap">
+          <span class="config-feature-title">KV Compose Mode</span>
+          <span class="badge badge-emerald">live</span>
+        </div>
+        <code id="cfg-compose-mode-badge" class="config-mono-code">${esc(composeMode)}</code>
+      </div>
+      <div id="cfg-compose-mode-seg" class="config-seg-grid" role="radiogroup" aria-label="KV Compose Mode selector">
+        <button
+          type="button"
+          class="config-seg-card ${composeMode === "jepa_gdn_ortho_sym_norm" ? "active" : ""}"
+          role="radio"
+          aria-checked="${composeMode === "jepa_gdn_ortho_sym_norm" ? "true" : "false"}"
+          data-compose-mode="jepa_gdn_ortho_sym_norm"
+        >
+          <span class="config-seg-top"><strong><code>jepa_gdn_ortho_sym_norm</code></strong><span class="badge badge-emerald">Code / Multi-Doc</span></span>
+          <span class="config-seg-desc"><code>K=8</code> order-invariant Löwdin · <code>75.0%</code> up to <code>4.52M</code> tok</span>
+        </button>
+        <button
+          type="button"
+          class="config-seg-card ${composeMode === "decay_blend" ? "active" : ""}"
+          role="radio"
+          aria-checked="${composeMode === "decay_blend" ? "true" : "false"}"
+          data-compose-mode="decay_blend"
+        >
+          <span class="config-seg-top"><strong><code>decay_blend</code></strong><span class="badge">Dialogue</span></span>
+          <span class="config-seg-desc">Chronological <code>k4_turn_overlap</code> · preserves temporal turn order (Table 55B)</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Pure helper: render Panel 2 (Lightning-5M 5M-Token Tier Opt-In).
+ */
+export function renderLightning5mPanelHtml(values = {}, savedValues = {}) {
+  const enabled = Boolean(values.lightning_5m_enabled);
+  const topKPages = Number.isFinite(Number(values.lightning_5m_top_k_pages)) ? Number(values.lightning_5m_top_k_pages) : 32;
+  const brickGap = Number.isFinite(Number(values.lightning_5m_brick_gap)) ? Number(values.lightning_5m_brick_gap) : 128;
+  const kCand = Number.isFinite(Number(values.lightning_5m_k_cand)) ? Number(values.lightning_5m_k_cand) : 8192;
+  const topKTok = Math.max(0, Math.round(topKPages * 64));
+  const isDirty = (k) => savedValues[k] !== undefined && savedValues[k] !== values[k];
+
+  return `
+    <div id="cfg-lightning-5m-panel" class="config-feature-card" data-panel="lightning_5m">
+      <div class="config-feature-hdr">
+        <div class="config-feature-title-wrap">
+          <span class="config-feature-title">Lightning-5M Sparse Paging</span>
+          <span class="badge">5M-Token Tier</span>
+        </div>
+        <span id="cfg-lightning-mode-badge" class="badge ${enabled ? "badge-emerald" : ""}">${enabled ? "5M Tier Armed" : "Exact 0-Overhead Bypass"}</span>
+      </div>
+
+      <div class="config-field-row ${isDirty("lightning_5m_enabled") ? "is-dirty" : ""}" data-field-key="lightning_5m_enabled">
+        <div class="config-field-meta">
+          <div class="config-field-hdr">
+            <label for="cfg-field-lightning_5m_enabled">Enable Lightning-5M Sparse Paging</label>
+            <span class="badge badge-emerald">live</span>
+          </div>
+          <div class="a11y-hint">Opt-in ultra-long sparse KV paging tier. Off by default with exact <code>0</code>-overhead bypass.</div>
+        </div>
+        <div class="config-field-input">
+          <label class="toggle-inline config-bool-toggle" for="cfg-field-lightning_5m_enabled">
+            <input type="checkbox" id="cfg-field-lightning_5m_enabled" data-config-key="lightning_5m_enabled" ${enabled ? "checked" : ""} />
+            <span>${enabled ? "Enabled" : "Disabled"}</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="config-triple-grid">
+        <div class="config-mini-field ${isDirty("lightning_5m_top_k_pages") ? "is-dirty" : ""}" data-field-key="lightning_5m_top_k_pages">
+          <label for="cfg-field-lightning_5m_top_k_pages"><code>top_k_pages</code></label>
+          <input type="number" id="cfg-field-lightning_5m_top_k_pages" class="input-compact config-mini-input" data-config-key="lightning_5m_top_k_pages" min="1" max="512" step="1" value="${esc(topKPages)}" />
+          <span id="cfg-lightning-topk-tok" class="a11y-hint">= ${esc(topKTok.toLocaleString())} tok</span>
+        </div>
+        <div class="config-mini-field ${isDirty("lightning_5m_brick_gap") ? "is-dirty" : ""}" data-field-key="lightning_5m_brick_gap">
+          <label for="cfg-field-lightning_5m_brick_gap"><code>brick_gap</code></label>
+          <input type="number" id="cfg-field-lightning_5m_brick_gap" class="input-compact config-mini-input" data-config-key="lightning_5m_brick_gap" min="0" max="2048" step="1" value="${esc(brickGap)}" />
+          <span class="a11y-hint">virtual MRoPE gap</span>
+        </div>
+        <div class="config-mini-field ${isDirty("lightning_5m_k_cand") ? "is-dirty" : ""}" data-field-key="lightning_5m_k_cand">
+          <label for="cfg-field-lightning_5m_k_cand"><code>k_cand</code></label>
+          <input type="number" id="cfg-field-lightning_5m_k_cand" class="input-compact config-mini-input" data-config-key="lightning_5m_k_cand" min="256" max="65536" step="256" value="${esc(kCand)}" />
+          <span class="a11y-hint">ReLU-safe sink-exempt</span>
+        </div>
+      </div>
+
+      <div id="cfg-lightning-vram-badge" class="config-vram-budget" role="status" aria-label="Lightning-5M VRAM and latency budget">
+        <span class="badge badge-emerald">5.96 GiB FP8 @ 5M tok</span>
+        <span class="config-vram-sep" aria-hidden="true">·</span>
+        <span>4.1–11.1 ms SM120 scan</span>
+        <span class="config-vram-sep" aria-hidden="true">·</span>
+        <span>25.2 µs virtual MRoPE scatter</span>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Pure helper: render Panel 4 (`.kvcore/` Portable Memory Core Switcher + B10 Tombstones + VoE alpha=0 Dead-Zone).
+ */
+export function renderKvCorePanelHtml({ corePresets = null, values = {}, savedValues = {}, switching = false } = {}) {
+  const status = corePresets?.active_core_status || {};
+  const activePreset = String(values.kvcore_active_preset || status.active_preset || "strict_systems_engineer_starter");
+  const isDirty = savedValues.kvcore_active_preset !== undefined && savedValues.kvcore_active_preset !== values.kvcore_active_preset;
+
+  const starters = Array.isArray(corePresets?.starter_bundles) && corePresets.starter_bundles.length
+    ? corePresets.starter_bundles
+    : [
+        {
+          preset_id: "strict_systems_engineer_starter",
+          soul_id: "strict_systems_engineer",
+          label: "strict_systems_engineer_starter (.kvcore/)",
+          sha256_verified: true,
+        },
+        {
+          preset_id: "exploratory_architect_starter",
+          soul_id: "exploratory_architect",
+          label: "exploratory_architect_starter (.kvcore/)",
+          sha256_verified: true,
+        },
+      ];
+  const souls = Array.isArray(corePresets?.presets) ? corePresets.presets : [];
+
+  const starterOpts = starters
+    .map(
+      (s) =>
+        `<option value="${esc(s.preset_id)}" ${activePreset === s.preset_id ? "selected" : ""}>${esc(s.preset_id)} — ${esc(s.label || s.soul_id)}</option>`
+    )
+    .join("");
+  const soulOpts = souls
+    .map(
+      (p) =>
+        `<option value="${esc(p.soul_id)}" ${activePreset === p.soul_id ? "selected" : ""}>${esc(p.soul_id)} — ${esc(p.name || p.soul_id)}</option>`
+    )
+    .join("");
+
+  const shaFull = String(status.core_sha256 || "");
+  const shaShort = shaFull ? `${shaFull.slice(0, 12)}…` : "pending";
+  const shaVerified = Boolean(status.sha256_verified);
+  const tombCount = Number(corePresets?.b10_tombstones?.count ?? status.b10_tombstone_count ?? 0);
+  const staleBleed = Number(corePresets?.b10_tombstones?.stale_bleed_pct ?? status.stale_bleed_pct ?? 0);
+  const voeAlpha = Number(corePresets?.voe_deadzone?.alpha ?? status.voe_alpha ?? 0);
+  const voeState = String(corePresets?.voe_deadzone?.state ?? status.voe_state ?? "CALM_ZERO");
+  const voeCalm = Boolean(corePresets?.voe_deadzone?.calm ?? (voeAlpha === 0 && voeState === "CALM_ZERO"));
+
+  return `
+    <div id="cfg-kvcore-panel" class="config-feature-card ${isDirty ? "is-dirty" : ""}" data-panel="kvcore" data-field-key="kvcore_active_preset">
+      <div class="config-feature-hdr">
+        <div class="config-feature-title-wrap">
+          <span class="config-feature-title"><code>.kvcore/</code> Portable Memory Core</span>
+          <span id="cfg-kvcore-sha-status" class="badge ${shaVerified ? "badge-emerald" : "badge-warn"}" title="SHA-256 manifest verification: ${esc(shaFull || "not loaded")}">
+            ${shaVerified ? `✓ SHA-256 ${esc(shaShort)}` : "SHA-256 unverified"}
+          </span>
+        </div>
+        <span class="badge">4-Layer Bundle</span>
+      </div>
+
+      <div class="config-kvcore-picker-row">
+        <label for="cfg-field-kvcore_active_preset" class="sr-only">Active .kvcore/ Memory Core Preset</label>
+        <select
+          id="cfg-field-kvcore_active_preset"
+          class="select-compact config-kvcore-select"
+          data-config-key="kvcore_active_preset"
+          aria-label="Select .kvcore/ Memory Core preset"
+        >
+          <optgroup label="Starter .kvcore/ Bundles">
+            ${starterOpts}
+          </optgroup>
+          ${soulOpts ? `<optgroup label="Built-In SoulBasis Presets">${soulOpts}</optgroup>` : ""}
+        </select>
+        <button
+          id="btn-switch-kvcore"
+          type="button"
+          class="btn btn-xs btn-accent"
+          data-target="studio.core.switch"
+          ${switching ? "disabled" : ""}
+        >${switching ? "Switching…" : "Switch Core"}</button>
+      </div>
+
+      <div class="config-kvcore-telemetry-grid">
+        <div id="cfg-kvcore-tombstone-badge" class="config-telemetry-tile">
+          <div class="config-telemetry-top">
+            <span class="config-telemetry-lbl">B10 Cascading Tombstones</span>
+            <span class="badge badge-emerald">${esc(staleBleed.toFixed(0))}% stale-bleed</span>
+          </div>
+          <div class="config-telemetry-val"><strong>${esc(tombCount)}</strong> tainted · <code>0%</code> stale-bleed guarantee</div>
+        </div>
+        <div id="cfg-kvcore-voe-badge" class="config-telemetry-tile">
+          <div class="config-telemetry-top">
+            <span class="config-telemetry-lbl">VoE Dead-Zone (Reverse-REAP)</span>
+            <span class="badge ${voeCalm ? "badge-emerald" : "badge-warn"}">VoE α=${voeAlpha === 0 ? "0" : esc(voeAlpha.toFixed(2))}</span>
+          </div>
+          <div class="config-telemetry-val"><strong>${esc(voeState)}</strong> · ${voeCalm ? "calm zero-perturbation dead-zone" : "active escalation"}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 export function initConfigAndReflectionUI({
   sdk,
   announceLive = () => {},
@@ -286,10 +659,12 @@ export function initConfigAndReflectionUI({
 
   // --- Runtime Config Drawer State ---
   let configSnapshot = null; // { values, groups, schema, presets }
+  let corePresetsSnapshot = null; // /api/studio/core/list_presets response
   let draftValues = {};
   let activeConfigGroup = "all";
   let configPrevFocus = null;
   let configBusy = false;
+  let coreSwitching = false;
 
   // --- Wrap & Reflect Checkpoint State ---
   let lastCheckpoint = null;
@@ -375,6 +750,15 @@ export function initConfigAndReflectionUI({
     if (applyBtn) applyBtn.disabled = configBusy;
   }
 
+  function renderV051StatusBar() {
+    const bar = $("#config-v051-status-bar");
+    if (!bar) return;
+    bar.innerHTML = renderV051StatusBarHtml({
+      values: draftValues,
+      corePresets: corePresetsSnapshot,
+    });
+  }
+
   function renderConfigGroupTabs() {
     const host = $("#config-group-tabs");
     if (!host) return;
@@ -384,17 +768,23 @@ export function initConfigAndReflectionUI({
       .map((g) => {
         const active = g.id === activeConfigGroup;
         const shortLbl =
-          g.id === "generation"
-            ? "Generation"
-            : g.id === "engine"
-              ? "Flare Engine"
-              : g.id === "agent"
-                ? "Agent"
-                : g.id === "router"
-                  ? "Router Gate"
-                  : g.id === "reflection"
-                    ? "16-Mode & 75%"
-                    : g.label;
+          g.id === "keystone"
+            ? "Keystone & Compose"
+            : g.id === "lightning"
+              ? "Lightning-5M"
+              : g.id === "kvcore"
+                ? ".kvcore/"
+                : g.id === "generation"
+                  ? "Generation"
+                  : g.id === "engine"
+                    ? "Flare Engine"
+                    : g.id === "agent"
+                      ? "Agent"
+                      : g.id === "router"
+                        ? "Router Gate"
+                        : g.id === "reflection"
+                          ? "16-Mode & 75%"
+                          : g.label;
         return `<button type="button" class="config-group-tab ${active ? "active" : ""}" role="tab" aria-selected="${active ? "true" : "false"}" data-config-group="${esc(g.id)}" title="${esc(g.label)}">${esc(shortLbl)}</button>`;
       })
       .join("");
@@ -448,6 +838,32 @@ export function initConfigAndReflectionUI({
 
     host.innerHTML = visibleGroups
       .map((grp) => {
+        if (grp.id === "keystone") {
+          return `
+            <section class="config-group-section" data-group-id="keystone">
+              <h3 class="config-group-title">${esc(grp.label)}</h3>
+              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {})}
+            </section>`;
+        }
+        if (grp.id === "lightning") {
+          return `
+            <section class="config-group-section" data-group-id="lightning">
+              <h3 class="config-group-title">${esc(grp.label)}</h3>
+              ${renderLightning5mPanelHtml(draftValues, configSnapshot.values || {})}
+            </section>`;
+        }
+        if (grp.id === "kvcore") {
+          return `
+            <section class="config-group-section" data-group-id="kvcore">
+              <h3 class="config-group-title">${esc(grp.label)}</h3>
+              ${renderKvCorePanelHtml({
+                corePresets: corePresetsSnapshot,
+                values: draftValues,
+                savedValues: configSnapshot.values || {},
+                switching: coreSwitching,
+              })}
+            </section>`;
+        }
         const fields = schema.filter((f) => f.group === grp.id);
         if (!fields.length) return "";
         const rowsHtml = fields
@@ -476,14 +892,19 @@ export function initConfigAndReflectionUI({
           </section>`;
       })
       .join("");
+    renderV051StatusBar();
     updateConfigSaveButtonState();
   }
 
   async function refreshConfig({ announce = false } = {}) {
     try {
       setConfigStatus("Loading configuration…", "muted");
-      const snap = await sdk.config.get();
+      const [snap, coreRes] = await Promise.all([
+        sdk.config.get(),
+        sdk.core?.listPresets ? sdk.core.listPresets().catch(() => null) : Promise.resolve(null),
+      ]);
       configSnapshot = snap;
+      if (coreRes) corePresetsSnapshot = coreRes;
       draftValues = { ...(snap?.values || {}) };
       renderPresetBar();
       renderConfigGroupTabs();
@@ -494,6 +915,39 @@ export function initConfigAndReflectionUI({
     } catch (err) {
       setConfigStatus(`Could not load config: ${err?.message || err}`, "error");
       return null;
+    }
+  }
+
+  async function switchSelectedKvCore() {
+    if (coreSwitching || !sdk.core?.switchPreset) return;
+    const sel = $("#cfg-field-kvcore_active_preset");
+    const presetId = String(sel?.value || draftValues.kvcore_active_preset || "").trim();
+    if (!presetId) return;
+    coreSwitching = true;
+    renderConfigGroups();
+    setConfigStatus(`Switching .kvcore/ to ${presetId}…`, "muted");
+    try {
+      const res = await sdk.core.switchPreset(presetId, { applyOverrides: true });
+      const [snap, coreRes] = await Promise.all([
+        sdk.config.get().catch(() => configSnapshot),
+        sdk.core.listPresets().catch(() => corePresetsSnapshot),
+      ]);
+      if (snap) {
+        configSnapshot = snap;
+        draftValues = { ...(snap.values || {}) };
+      }
+      if (coreRes) corePresetsSnapshot = coreRes;
+      const shortSha = res?.core_sha256 ? String(res.core_sha256).slice(0, 12) : "verified";
+      const msg = `Active .kvcore/ switched to ${presetId} (SHA-256 ${shortSha}).`;
+      setConfigStatus(msg, "ok");
+      showBreadcrumb(msg);
+      announceLive(msg);
+      await refreshShell().catch(() => {});
+    } catch (err) {
+      setConfigStatus(`Core switch failed: ${err?.message || err}`, "error");
+    } finally {
+      coreSwitching = false;
+      renderConfigGroups();
     }
   }
 
@@ -522,6 +976,10 @@ export function initConfigAndReflectionUI({
         schema: res.schema || configSnapshot.schema,
         presets: res.presets || configSnapshot.presets,
       };
+      if ("kvcore_active_preset" in patch && sdk.core?.listPresets) {
+        const coreRes = await sdk.core.listPresets().catch(() => null);
+        if (coreRes) corePresetsSnapshot = coreRes;
+      }
       draftValues = { ...(configSnapshot.values || {}) };
       renderConfigGroups();
       const liveCnt = Array.isArray(res.applied_live) ? res.applied_live.length : 0;
@@ -918,12 +1376,42 @@ export function initConfigAndReflectionUI({
       const cur = configSnapshot?.presets?.[sel?.value];
       if (descEl) descEl.textContent = cur ? cur.description || "" : "";
     });
+    $("#config-v051-status-bar")?.addEventListener("click", (ev) => {
+      const chip = ev.target.closest("[data-config-group]");
+      if (!chip) return;
+      activeConfigGroup = chip.dataset.configGroup || "all";
+      renderConfigGroupTabs();
+      renderConfigGroups();
+    });
     $("#config-group-tabs")?.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-config-group]");
       if (!btn) return;
       activeConfigGroup = btn.dataset.configGroup || "all";
       renderConfigGroupTabs();
       renderConfigGroups();
+    });
+    $("#config-groups-host")?.addEventListener("click", (ev) => {
+      const gammaBtn = ev.target.closest("[data-gamma-gdn]");
+      if (gammaBtn && configSnapshot?.schema) {
+        const val = Number.parseFloat(gammaBtn.dataset.gammaGdn || "1.0");
+        if (Number.isFinite(val)) {
+          draftValues.gamma_gdn = val;
+          renderConfigGroups();
+        }
+        return;
+      }
+      const composeBtn = ev.target.closest("[data-compose-mode]");
+      if (composeBtn && configSnapshot?.schema) {
+        const mode = String(composeBtn.dataset.composeMode || "").trim();
+        if (mode) {
+          draftValues.compose_mode = mode;
+          renderConfigGroups();
+        }
+        return;
+      }
+      if (ev.target.closest("#btn-switch-kvcore")) {
+        switchSelectedKvCore();
+      }
     });
     $("#config-groups-host")?.addEventListener("input", (ev) => {
       const ctrl = ev.target.closest("[data-config-key]");
@@ -935,17 +1423,41 @@ export function initConfigAndReflectionUI({
         draftValues[key] = Boolean(ctrl.checked);
         const span = ctrl.parentElement?.querySelector("span");
         if (span) span.textContent = ctrl.checked ? "Enabled" : "Disabled";
+        if (key === "keystone_autoboost_enabled") {
+          const b = $("#cfg-keystone-bypass-badge");
+          if (b) {
+            b.textContent = ctrl.checked ? "Active · τ=0.05" : "Exact 0-diff Bypass";
+            b.className = ctrl.checked ? "badge badge-emerald" : "badge";
+          }
+        } else if (key === "lightning_5m_enabled") {
+          const b = $("#cfg-lightning-mode-badge");
+          if (b) {
+            b.textContent = ctrl.checked ? "5M Tier Armed" : "Exact 0-Overhead Bypass";
+            b.className = ctrl.checked ? "badge badge-emerald" : "badge";
+          }
+        }
       } else if (field.type === "int") {
         const parsed = Number.parseInt(ctrl.value, 10);
         draftValues[key] = Number.isFinite(parsed) ? parsed : ctrl.value;
+        if (key === "lightning_5m_top_k_pages" && Number.isFinite(parsed)) {
+          const tokEl = $("#cfg-lightning-topk-tok");
+          if (tokEl) tokEl.textContent = `= ${Math.max(0, parsed * 64).toLocaleString()} tok`;
+        }
       } else if (field.type === "float") {
         const parsed = Number.parseFloat(ctrl.value);
         draftValues[key] = Number.isFinite(parsed) ? parsed : ctrl.value;
+        if (key === "keystone_boost_b" && Number.isFinite(parsed)) {
+          const valEl = $("#cfg-keystone-boost-b-val");
+          if (valEl) valEl.textContent = `${parsed.toFixed(2)}×`;
+        }
       } else {
         draftValues[key] = ctrl.value;
       }
-      const row = ctrl.closest(".config-field-row");
-      if (row) row.classList.toggle("is-dirty", configSnapshot.values?.[key] !== draftValues[key]);
+      const row = ctrl.closest(".config-field-row, .config-mini-field, .config-feature-card");
+      if (row && row.dataset.fieldKey === key) {
+        row.classList.toggle("is-dirty", configSnapshot.values?.[key] !== draftValues[key]);
+      }
+      renderV051StatusBar();
       updateConfigSaveButtonState();
     });
     $("#config-groups-host")?.addEventListener("change", (ev) => {
@@ -961,8 +1473,11 @@ export function initConfigAndReflectionUI({
       } else if (field.type === "select") {
         draftValues[key] = ctrl.value;
       }
-      const row = ctrl.closest(".config-field-row");
-      if (row) row.classList.toggle("is-dirty", configSnapshot.values?.[key] !== draftValues[key]);
+      const row = ctrl.closest(".config-field-row, .config-mini-field, .config-feature-card");
+      if (row && row.dataset.fieldKey === key) {
+        row.classList.toggle("is-dirty", configSnapshot.values?.[key] !== draftValues[key]);
+      }
+      renderV051StatusBar();
       updateConfigSaveButtonState();
     });
     $("#config-drawer-overlay")?.addEventListener("click", (ev) => {

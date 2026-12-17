@@ -621,13 +621,25 @@ export function createStudioSDK() {
       get: () => apiFetch("/api/studio/config"),
       update: (values = {}) =>
         apiFetch("/api/studio/config", {
-          method: "PUT",
+          method: "POST",
           body: { values },
         }),
       applyPreset: (presetId) =>
         apiFetch("/api/studio/config/preset", {
           method: "POST",
           body: { preset_id: presetId },
+        }),
+    },
+
+    core: {
+      listPresets: () => apiFetch("/api/studio/core/list_presets"),
+      switchPreset: (presetId, { applyOverrides = true } = {}) =>
+        apiFetch("/api/studio/core/switch", {
+          method: "POST",
+          body: {
+            preset_id: presetId,
+            apply_overrides: Boolean(applyOverrides),
+          },
         }),
     },
 

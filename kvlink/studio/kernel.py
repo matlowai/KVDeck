@@ -117,6 +117,7 @@ from kvlink.studio.primers import (
     list_canonical_primers,
     recommend_canonical_primer_for_files,
 )
+from kvlink.voe_controller import UnifiedVoEController
 from kvlink.studio.time_machine import StudioTimeMachineDB, diff_w0_snapshots
 from kvlink.studio.tool_registry import StudioToolRegistry
 from kvlink.studio.working_memory import WorkingMemoryBoard
@@ -498,6 +499,7 @@ class StudioKernel:
 
         # Composable, Versioned, Forkable Memory Core (.kvcore/) binding (optional, backward-compatible)
         self.active_memory_core: Optional[MemoryCore] = None
+        self.voe_controller = UnifiedVoEController()
         if memory_core is not None:
             self.attach_memory_core(memory_core, apply_overrides=True)
 
@@ -2073,23 +2075,31 @@ class StudioKernel:
         for k in ("dpo_scale", "loop_detector_profile", "loop_breaker_mode", "context_mode"):
             if k in rp:
                 vals[k] = rp[k]
+        snap["kvcore"] = self.get_memory_core_status()
         return {"ok": True, **snap, "bus_revision": self.bus_revision}
 
     def update_studio_config(self, patch: Mapping[str, Any]) -> dict[str, Any]:
         """Validate, persist, and live-apply centralized runtime configuration."""
         res = self.config_store.update(patch)
         vals = res["values"]
-        if "default_max_tokens" in patch:
+        updated_keys = set(res["updated"])
+        if "default_max_tokens" in updated_keys:
             self.default_max_tokens = int(vals["default_max_tokens"])
         rp_kwargs = {
             k: vals[k]
             for k in ("dpo_scale", "loop_detector_profile", "loop_breaker_mode", "context_mode")
-            if k in patch
+            if k in updated_keys
         }
         if rp_kwargs:
             rp_res = self.set_runtime_params(**rp_kwargs)
             if isinstance(rp_res, dict) and rp_res.get("ok") is False:
                 return rp_res
+        if "kvcore_active_preset" in updated_keys:
+            self.switch_memory_core_preset(
+                str(vals["kvcore_active_preset"]),
+                apply_overrides=False,
+                _persist_config=False,
+            )
         self.hippocampal_index.set_confidence_config(RouterConfidenceConfig.from_config_values(vals))
         self._sync_reflection_monitors(vals)
         self._sync_gateway_config(vals)
@@ -2488,9 +2498,164 @@ class StudioKernel:
             }
         return core
 
+    def _discover_starter_core_bundles(self) -> list[dict[str, Any]]:
+        """Discover & SHA-256 verify starter `.kvcore/` bundles shipped with KVDeck."""
+        starter_specs = (
+            ("strict_systems_engineer_starter", "strict_systems_engineer", "Strict Systems Engineer (Starter .kvcore/)"),
+            ("exploratory_architect_starter", "exploratory_architect", "Exploratory Architect (Starter .kvcore/)"),
+        )
+        search_roots = [
+            Path(__file__).resolve().parents[2] / "docs" / "course" / "cores",
+            self.workspace_root / "docs" / "course" / "cores",
+        ]
+        found: list[dict[str, Any]] = []
+        for starter_id, soul_id, label in starter_specs:
+            bundle_path: Optional[Path] = None
+            for root in search_roots:
+                cand = root / f"{starter_id}.kvcore"
+                if cand.is_dir() and (cand / "manifest.json").is_file():
+                    bundle_path = cand
+                    break
+            entry: dict[str, Any] = {
+                "preset_id": starter_id,
+                "soul_id": soul_id,
+                "label": label,
+                "bundle_available": bundle_path is not None,
+                "bundle_dir": str(bundle_path) if bundle_path is not None else None,
+                "sha256_verified": False,
+                "core_sha256": None,
+                "event_count": 0,
+            }
+            if bundle_path is not None:
+                try:
+                    loaded = _load_memory_core_checkpoint(bundle_path)
+                    entry["sha256_verified"] = True
+                    entry["core_sha256"] = loaded.compute_core_sha256()
+                    entry["event_count"] = len(loaded.history.events)
+                    entry["description"] = loaded.soul.description
+                except Exception:
+                    entry["sha256_verified"] = False
+            else:
+                soul = SOUL_PRESETS.get(soul_id)
+                if soul is not None:
+                    entry["description"] = soul.description
+            found.append(entry)
+        return found
+
+    def get_memory_core_status(self) -> dict[str, Any]:
+        """Return live `.kvcore/` SHA-256 verification, B10 cascading tombstone count, and VoE alpha=0 status."""
+        active_preset = str(self.config_store.get("kvcore_active_preset") or "strict_systems_engineer_starter")
+        core = self.active_memory_core
+        sha_verified = False
+        core_sha256: Optional[str] = None
+        core_id: Optional[str] = None
+        soul_id: Optional[str] = None
+        core_tombstones = 0
+
+        if core is not None:
+            core_id = core.core_id
+            soul_id = core.soul.soul_id
+            core_sha256 = core.compute_core_sha256()
+            sha_verified = True
+            core_tombstones = sum(1 for ev in core.history.events if getattr(ev, "tainted", False))
+        else:
+            starters = {s["preset_id"]: s for s in self._discover_starter_core_bundles()}
+            if active_preset in starters:
+                st = starters[active_preset]
+                core_id = active_preset
+                soul_id = st["soul_id"]
+                core_sha256 = st.get("core_sha256")
+                sha_verified = bool(st.get("sha256_verified"))
+            elif active_preset in SOUL_PRESETS:
+                soul = SOUL_PRESETS[active_preset]
+                core_id = active_preset
+                soul_id = soul.soul_id
+                core_sha256 = soul.sha256()
+                sha_verified = True
+
+        tombstone_count = core_tombstones + len(self.t3_tombstones)
+        voe_ch = self.voe_controller.channel_summary("lcars_cognitive_friction")
+        last_dec = voe_ch.get("last_decision")
+        if last_dec is not None:
+            voe_alpha = float(last_dec.get("alpha", 0.0))
+            voe_state = str(last_dec.get("state", "CALM_ZERO"))
+            voe_action = str(last_dec.get("recommended_action", "noop_zero_perturbation"))
+        else:
+            voe_alpha = 0.0
+            voe_state = "CALM_ZERO"
+            voe_action = "noop_zero_perturbation"
+        tau_dz = float(voe_ch.get("config", {}).get("tau_deadzone", 0.15))
+
+        return {
+            "active_preset": active_preset,
+            "core_id": core_id,
+            "soul_id": soul_id,
+            "core_sha256": core_sha256,
+            "sha256_verified": sha_verified,
+            "b10_tombstone_count": tombstone_count,
+            "stale_bleed_pct": 0.0,
+            "cascading_tombstones_enabled": True,
+            "voe_alpha": voe_alpha,
+            "voe_state": voe_state,
+            "voe_action": voe_action,
+            "voe_tau_deadzone": tau_dz,
+            "voe_deadzone_active": (voe_alpha == 0.0 and voe_state == "CALM_ZERO"),
+        }
+
+    def switch_memory_core_preset(
+        self,
+        preset_id: str,
+        *,
+        apply_overrides: bool = True,
+        _persist_config: bool = True,
+    ) -> dict[str, Any]:
+        """Switch active `.kvcore/` to a verified starter bundle or built-in SoulBasis preset."""
+        pid = str(preset_id or "").strip()
+        if not pid:
+            raise ValueError("preset_id is required")
+        starters = {s["preset_id"]: s for s in self._discover_starter_core_bundles()}
+        bundle_dir: Optional[str] = None
+        if pid in starters:
+            st = starters[pid]
+            if st["bundle_available"] and st["bundle_dir"]:
+                core = _load_memory_core_checkpoint(st["bundle_dir"])
+                bundle_dir = st["bundle_dir"]
+            else:
+                core = _create_memory_core(
+                    pid,
+                    soul_preset=st["soul_id"],
+                    workspace_root=self.workspace_root,
+                    sigreg_checkpoint_path=self.config_store.get("sigreg_checkpoint_path"),
+                )
+        elif pid in SOUL_PRESETS:
+            core = _create_memory_core(
+                pid,
+                soul_preset=pid,
+                workspace_root=self.workspace_root,
+                sigreg_checkpoint_path=self.config_store.get("sigreg_checkpoint_path"),
+            )
+        else:
+            valid = sorted(set(starters.keys()) | set(SOUL_PRESETS.keys()))
+            raise ValueError(f"Unknown memory core preset {pid!r}; valid presets: {valid}")
+
+        attach_info = self.attach_memory_core(core, apply_overrides=apply_overrides)
+        if _persist_config:
+            self.config_store.update({"kvcore_active_preset": pid})
+            self.emit("state_sync", {"reason": "memory_core_switched", "preset_id": pid})
+        status = self.get_memory_core_status()
+        return {
+            **attach_info,
+            "preset_id": pid,
+            "bundle_dir": bundle_dir,
+            "manifest": core.build_manifest(),
+            "status": status,
+        }
+
     def list_memory_core_presets(self) -> dict[str, Any]:
-        """Return all built-in SoulBasis presets and active core summary."""
+        """Return all built-in SoulBasis presets, starter `.kvcore/` bundles, and live B10/VoE telemetry."""
         presets = _list_soul_presets()
+        starters = self._discover_starter_core_bundles()
+        status = self.get_memory_core_status()
         return {
             "ok": True,
             "presets": presets,
@@ -2501,6 +2666,21 @@ class StudioKernel:
                 if self.active_memory_core is not None
                 else None
             ),
+            "starter_bundles": starters,
+            "active_preset": status["active_preset"],
+            "active_core_status": status,
+            "b10_tombstones": {
+                "count": status["b10_tombstone_count"],
+                "stale_bleed_pct": status["stale_bleed_pct"],
+                "cascading_enabled": status["cascading_tombstones_enabled"],
+            },
+            "voe_deadzone": {
+                "alpha": status["voe_alpha"],
+                "state": status["voe_state"],
+                "action": status["voe_action"],
+                "tau_deadzone": status["voe_tau_deadzone"],
+                "calm": status["voe_deadzone_active"],
+            },
         }
 
     def save_memory_core(

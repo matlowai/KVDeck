@@ -127,6 +127,9 @@ class ConfigField:
 
 
 CONFIG_GROUPS: tuple[dict[str, str], ...] = (
+    {"id": "keystone", "label": "Keystone-KVB & Compose"},
+    {"id": "lightning", "label": "Lightning-5M Paging"},
+    {"id": "kvcore", "label": "Memory Core (.kvcore/)"},
     {"id": "generation", "label": "Generation & Sampling"},
     {"id": "engine", "label": "Flare / Helios Engine"},
     {"id": "agent", "label": "Agent Loop & Verification"},
@@ -579,6 +582,110 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         unit="rate",
         description="Rolling double-</think> rehearsal rate threshold that emits a Sensor #6 drift alert.",
     ),
+    # --- Keystone-KVB (A9-Prod), GDN Mount Damping & Compose Mode ---
+    ConfigField(
+        key="keystone_autoboost_enabled",
+        group="keystone",
+        label="Keystone-AutoBoost (A9-Prod)",
+        kind="bool",
+        default=False,
+        description="Relevance-gated (tau = 0.05) dynamic anchor boost on full/QSA layers; exact 0-diff bypass when disabled.",
+    ),
+    ConfigField(
+        key="keystone_boost_b",
+        group="keystone",
+        label="Keystone Boost Factor (b)",
+        kind="float",
+        default=1.5,
+        min_value=1.0,
+        max_value=4.0,
+        description="Relevance-gated anchor boost factor b (1.0–4.0, tau = 0.05; 1.0 = exact bit-identical bypass).",
+    ),
+    ConfigField(
+        key="keystone_bayram_nope_exclusion",
+        group="keystone",
+        label="Bayram NoPE Copy-Head Exclusion",
+        kind="bool",
+        default=True,
+        description="Pin exact-copy NoPE retrieval query heads strictly to b = 1.0 (zero GQA KV-head collision).",
+    ),
+    ConfigField(
+        key="gamma_gdn",
+        group="keystone",
+        label="GDN Mount Damping (gamma_gdn)",
+        kind="float",
+        default=1.0,
+        min_value=0.0,
+        max_value=1.0,
+        description="1.0 = homogeneous single-repo default (Table 44); 0.5 = heterogeneous/cross-domain anti-bleed opt-in (Table 37/38). Avoid 0.0 (+63% thinking inflation).",
+    ),
+    ConfigField(
+        key="compose_mode",
+        group="keystone",
+        label="KV Compose Mode",
+        kind="select",
+        default="jepa_gdn_ortho_sym_norm",
+        choices=("jepa_gdn_ortho_sym_norm", "decay_blend"),
+        description="jepa_gdn_ortho_sym_norm (default code/multi-doc: K=8 order-invariant Lowdin, 75.0% up to 4.52M tok) vs decay_blend (chronological k4_turn_overlap dialogue per Table 55B).",
+    ),
+    # --- Lightning-5M (5M-Token Tier) Opt-In ---
+    ConfigField(
+        key="lightning_5m_enabled",
+        group="lightning",
+        label="Lightning-5M Sparse Paging",
+        kind="bool",
+        default=False,
+        description="Opt-in 5M-token sparse KV paging tier; exact 0-overhead bypass when disabled.",
+    ),
+    ConfigField(
+        key="lightning_5m_top_k_pages",
+        group="lightning",
+        label="Top-K Pages (top_k_pages)",
+        kind="int",
+        default=32,
+        min_value=1,
+        max_value=512,
+        unit="pages",
+        description="Active sparse page budget (32 pages = 2,048 tokens at 64 tok/page).",
+    ),
+    ConfigField(
+        key="lightning_5m_brick_gap",
+        group="lightning",
+        label="Virtual MRoPE Brick Gap (brick_gap)",
+        kind="int",
+        default=128,
+        min_value=0,
+        max_value=2048,
+        unit="tokens",
+        description="Virtual MRoPE positional gap between stitched sparse bricks (default 128).",
+    ),
+    ConfigField(
+        key="lightning_5m_k_cand",
+        group="lightning",
+        label="Candidate Scan Pool (k_cand)",
+        kind="int",
+        default=8192,
+        min_value=256,
+        max_value=65536,
+        unit="tokens",
+        description="ReLU-safe sink-exempt candidate scan pool size (default 8192).",
+    ),
+    # --- Portable .kvcore/ Memory Core ---
+    ConfigField(
+        key="kvcore_active_preset",
+        group="kvcore",
+        label="Active .kvcore/ Memory Core",
+        kind="select",
+        default="strict_systems_engineer_starter",
+        choices=(
+            "strict_systems_engineer_starter",
+            "exploratory_architect_starter",
+            "strict_systems_engineer",
+            "exploratory_architect",
+            "minimal_control",
+        ),
+        description="Portable 4-layer .kvcore/ starter bundle or SoulBasis preset (SHA-256 verified, B10 cascading tombstones, VoE alpha=0 calm dead-zone).",
+    ),
 )
 
 FIELD_BY_KEY: dict[str, ConfigField] = {f.key: f for f in CONFIG_FIELDS}
@@ -713,6 +820,81 @@ def build_flare_cli_args(
     return args
 
 
+def normalize_config_patch(patch: Mapping[str, Any]) -> dict[str, Any]:
+    """Flatten structured feature dicts (`keystone_kvb`, `lightning_5m`, `kvcore`) into schema keys."""
+    if not isinstance(patch, Mapping):
+        raise ValueError("Configuration patch must be a JSON object")
+    flat: dict[str, Any] = {}
+    for raw_k, raw_v in patch.items():
+        key = str(raw_k)
+        if key == "keystone_kvb" and isinstance(raw_v, Mapping):
+            if "enabled" in raw_v:
+                flat["keystone_autoboost_enabled"] = raw_v["enabled"]
+            if "boost_b" in raw_v:
+                flat["keystone_boost_b"] = raw_v["boost_b"]
+            elif "b" in raw_v:
+                flat["keystone_boost_b"] = raw_v["b"]
+            if "bayram_nope_exclusion" in raw_v:
+                flat["keystone_bayram_nope_exclusion"] = raw_v["bayram_nope_exclusion"]
+            if "gamma_gdn" in raw_v:
+                flat["gamma_gdn"] = raw_v["gamma_gdn"]
+            if "bos_in_r_sink_guard" in raw_v and raw_v["bos_in_r_sink_guard"] is False:
+                raise ValueError("bos_in_r_sink_guard is always enforced and cannot be disabled")
+            continue
+        if key == "lightning_5m" and isinstance(raw_v, Mapping):
+            if "enabled" in raw_v:
+                flat["lightning_5m_enabled"] = raw_v["enabled"]
+            if "top_k_pages" in raw_v:
+                flat["lightning_5m_top_k_pages"] = raw_v["top_k_pages"]
+            if "brick_gap" in raw_v:
+                flat["lightning_5m_brick_gap"] = raw_v["brick_gap"]
+            if "k_cand" in raw_v:
+                flat["lightning_5m_k_cand"] = raw_v["k_cand"]
+            continue
+        if key == "kvcore":
+            if isinstance(raw_v, Mapping):
+                if "active_preset" in raw_v:
+                    flat["kvcore_active_preset"] = raw_v["active_preset"]
+                elif "preset_id" in raw_v:
+                    flat["kvcore_active_preset"] = raw_v["preset_id"]
+            elif isinstance(raw_v, str):
+                flat["kvcore_active_preset"] = raw_v
+            else:
+                raise ValueError("kvcore must be a preset string or object with 'active_preset'")
+            continue
+        flat[key] = raw_v
+    return flat
+
+
+def build_structured_config_views(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Build structured views (`keystone_kvb`, `lightning_5m`, `compose_mode`, `kvcore`) from config values."""
+    top_k_pages = int(values.get("lightning_5m_top_k_pages", 32))
+    return {
+        "keystone_kvb": {
+            "enabled": bool(values.get("keystone_autoboost_enabled", False)),
+            "boost_b": float(values.get("keystone_boost_b", 1.5)),
+            "tau_gate": 0.05,
+            "bayram_nope_exclusion": bool(values.get("keystone_bayram_nope_exclusion", True)),
+            "bos_in_r_sink_guard": True,
+            "gamma_gdn": float(values.get("gamma_gdn", 1.0)),
+        },
+        "lightning_5m": {
+            "enabled": bool(values.get("lightning_5m_enabled", False)),
+            "top_k_pages": top_k_pages,
+            "top_k_tokens": top_k_pages * 64,
+            "brick_gap": int(values.get("lightning_5m_brick_gap", 128)),
+            "k_cand": int(values.get("lightning_5m_k_cand", 8192)),
+            "vram_budget_gib_fp8_5m": 5.96,
+            "sm120_scan_ms_range": "4.1-11.1 ms",
+            "virtual_mrope_scatter_us": 25.2,
+        },
+        "compose_mode": str(values.get("compose_mode", "jepa_gdn_ortho_sym_norm")),
+        "kvcore": {
+            "active_preset": str(values.get("kvcore_active_preset", "strict_systems_engineer_starter")),
+        },
+    }
+
+
 class RuntimeConfigStore:
     """Validated, JSON-persisted single-source-of-truth config store for Studio & runners."""
 
@@ -757,12 +939,11 @@ class RuntimeConfigStore:
         return self._values[key]
 
     def update(self, patch: Mapping[str, Any]) -> dict[str, Any]:
-        if not isinstance(patch, Mapping):
-            raise ValueError("Configuration patch must be a JSON object")
+        flat_patch = normalize_config_patch(patch)
         validated: dict[str, Any] = {}
         restart_keys: list[str] = []
         live_keys: list[str] = []
-        for k, v in patch.items():
+        for k, v in flat_patch.items():
             key = str(k)
             field = FIELD_BY_KEY.get(key)
             if field is None:
@@ -781,6 +962,7 @@ class RuntimeConfigStore:
             "updated": sorted(validated.keys()),
             "applied_live": sorted(live_keys),
             "requires_restart": sorted(restart_keys),
+            **build_structured_config_views(self._values),
         }
 
     def apply_preset(self, preset_id: str) -> dict[str, Any]:
@@ -792,12 +974,14 @@ class RuntimeConfigStore:
         return res
 
     def snapshot(self) -> dict[str, Any]:
+        vals = self.values()
         return {
-            "values": self.values(),
+            "values": vals,
             "groups": list(CONFIG_GROUPS),
             "schema": [f.to_schema_dict() for f in CONFIG_FIELDS],
             "presets": {
                 pid: {"label": p["label"], "description": p["description"], "values": dict(p["values"])}
                 for pid, p in CONFIG_PRESETS.items()
             },
+            **build_structured_config_views(vals),
         }

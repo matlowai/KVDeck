@@ -114,7 +114,7 @@
           >Connecting…</button>
         </div>
         <button id="btn-open-tutorials" class="btn btn-sm tut-topbar-btn" type="button" data-target="studio.tutorials.open" aria-haspopup="dialog" aria-controls="tutorial-hub-overlay" aria-label="Open interactive tutorials" title="Interactive Studio Tutorials (hands-on guides with automatic session restore)">🎓 Tutorials</button>
-        <button id="btn-config-drawer" class="btn btn-sm" type="button" data-target="studio.config_drawer" aria-haspopup="dialog" aria-controls="config-drawer-overlay" aria-label="Runtime configuration and engine presets" title="Runtime Config, Flare Presets, Hippocampal Router &amp; 16-Mode Reflection Settings">⚙ Config</button>
+        <button id="btn-config-drawer" class="btn btn-sm" type="button" data-target="studio.config_drawer" aria-haspopup="dialog" aria-controls="config-drawer-overlay" aria-label="Runtime configuration and engine presets" title="Runtime Config: Keystone-KVB (A9-Prod), Lightning-5M, Compose Mode, .kvcore/ Memory Core, Flare Presets &amp; 16-Mode Reflection">⚙ Config</button>
         <button id="btn-a11y-drawer" class="btn btn-sm" type="button" data-target="studio.a11y_drawer" aria-haspopup="dialog" aria-controls="a11y-drawer-overlay" aria-label="Accessibility settings" title="Accessibility Settings (contrast, patterns, font size, keyboard send)">♿</button>
         <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" data-target="studio.cmd_palette" aria-label="Open command palette" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
         <button id="btn-undo" class="btn btn-sm" type="button" data-target="studio.undo" title="Undo last Studio event">↶ Undo</button>
@@ -721,7 +721,7 @@
     </div>
   </div>
 
-  <!-- Runtime Config & Engine Presets Drawer (Config Registry: Generation, Flare Engine, Agent, Router Gate, Reflection) -->
+      <!-- Runtime Config & Engine Presets Drawer (Keystone-KVB, Lightning-5M, Compose Mode, .kvcore/, Generation, Flare Engine, Agent, Router Gate, Reflection) -->
   <div id="config-drawer-overlay" class="a11y-drawer-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="config-drawer-title">
     <div class="a11y-drawer config-drawer">
       <div class="a11y-drawer-hdr">
@@ -742,6 +742,7 @@
         </div>
         <div id="config-preset-desc" class="a11y-hint"></div>
       </div>
+      <div id="config-v051-status-bar" class="config-arch-strip" role="region" aria-label="Active Keystone-KVB, Lightning-5M, Compose Mode, and .kvcore status"></div>
       <div id="config-group-tabs" class="config-group-tabs" role="tablist" aria-label="Configuration groups"></div>
       <div id="config-groups-host" class="a11y-drawer-body config-groups-host"></div>
       <div class="a11y-drawer-footer config-drawer-footer">

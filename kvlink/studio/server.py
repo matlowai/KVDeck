@@ -1447,6 +1447,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.clear_perf())
             return
 
+        if path == "/api/studio/config":
+            try:
+                raw_patch = body.get("values") if isinstance(body.get("values"), dict) else body
+                patch = {k: v for k, v in raw_patch.items() if k != "actor"} if isinstance(raw_patch, dict) else raw_patch
+                res = self.kernel.update_studio_config(patch)
+                self.send_json(200 if res.get("ok", True) else int(res.get("status") or 409), res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_STUDIO_CONFIG"})
+            return
+
         if path == "/api/studio/config/preset":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
@@ -1620,6 +1630,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SUBAGENT_HARVEST"})
+            return
+
+        if path == "/api/studio/core/switch":
+            preset_id = str(body.get("preset_id") or body.get("preset") or "").strip()
+            if not preset_id:
+                self.send_json(400, {"ok": False, "error": "'preset_id' is required", "code": "MISSING_CORE_PRESET"})
+                return
+            try:
+                res = self.kernel.switch_memory_core_preset(
+                    preset_id,
+                    apply_overrides=bool(body.get("apply_overrides", True)),
+                )
+                self.send_json(200, res)
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_SWITCH"})
             return
 
         if path == "/api/studio/core/save":
