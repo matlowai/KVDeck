@@ -1006,9 +1006,11 @@ class ResetDecision:
     residual_delta_prompt: Optional[str] = None
     chrono_ledger_request: Optional[dict[str, Any]] = None
     residual_delta_request: Optional[dict[str, Any]] = None
+    homeostatic_sleep_summary: Optional[dict[str, Any]] = None
+    stc_sweep_summary: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "should_reset": self.should_reset,
             "severity": self.severity,
             "current_tokens": self.current_tokens,
@@ -1022,6 +1024,11 @@ class ResetDecision:
             "chrono_ledger_request": self.chrono_ledger_request,
             "residual_delta_request": self.residual_delta_request,
         }
+        if self.homeostatic_sleep_summary is not None:
+            out["homeostatic_sleep_summary"] = self.homeostatic_sleep_summary
+        if self.stc_sweep_summary is not None:
+            out["stc_sweep_summary"] = self.stc_sweep_summary
+        return out
 
 
 @dataclass(frozen=True)
@@ -1082,12 +1089,24 @@ class ContextLifecycleManager:
         fill_threshold: Optional[float] = None,
         max_tokens: Optional[int] = None,
         model: Optional[str] = None,
+        apply_stc_shy: bool = False,
+        hippocampal_index: Optional[Any] = None,
+        memory_core: Optional[Any] = None,
+        shy_target_mean_salience: float = 1.0,
+        shy_decay_rate: float = 0.90,
+        shy_protected_ids: Sequence[str] = (),
+        stc_wraps_elapsed: int = 1,
     ) -> ResetDecision:
         """Evaluate context fill ratio against the 75% soft-reset watchdog threshold.
 
         When `current_tokens / window_tokens >= fill_threshold`, returns `should_reset=True`
         along with both ready-to-execute Chronological Ledger Wrap (`L3_chrono_ledger`) and
         Contrastive Residual Delta-Harvesting (`Δ_goodies`) prompts + 256k-enforced payloads.
+
+        Opt-in `STC-SHY-30R` hook (`apply_stc_shy=True`): when a wrap triggers, automatically
+        runs SHY homeostatic sleep downscaling on `hippocampal_index` (if provided) and sweeps
+        expired provisional synaptic tags on `memory_core` (if provided). Defaults to `False`
+        for strict backward compatibility.
         """
         cur = max(0, int(current_tokens))
         win = int(window_tokens)
@@ -1141,6 +1160,17 @@ class ContextLifecycleManager:
             max_tokens=eff_max_tokens,
             model=model,
         )
+        shy_summary: Optional[dict[str, Any]] = None
+        stc_summary: Optional[dict[str, Any]] = None
+        if apply_stc_shy:
+            if hippocampal_index is not None and hasattr(hippocampal_index, "apply_homeostatic_sleep_downscaling"):
+                shy_summary = hippocampal_index.apply_homeostatic_sleep_downscaling(
+                    target_mean_salience=shy_target_mean_salience,
+                    decay_rate=shy_decay_rate,
+                    protected_ids=shy_protected_ids,
+                )
+            if memory_core is not None and hasattr(memory_core, "sweep_decayed_tags"):
+                stc_summary = memory_core.sweep_decayed_tags(wraps_elapsed=stc_wraps_elapsed)
         return ResetDecision(
             should_reset=True,
             severity=severity,
@@ -1154,6 +1184,8 @@ class ContextLifecycleManager:
             residual_delta_prompt=delta_prompt,
             chrono_ledger_request=chrono_req,
             residual_delta_request=delta_req,
+            homeostatic_sleep_summary=shy_summary,
+            stc_sweep_summary=stc_summary,
         )
 
     def build_subagent_harvest_prompt(

@@ -55,7 +55,7 @@ $$p_{\text{task}} = 2 \cdot 2^{-2} = \mathbf{0.5000} \quad (\text{pure noise!}).
 **KVDeck Rule (Minimal Exact Math):**
 - For binary single-seed paired evaluations over $N$ independent tasks, compute **exact two-sided McNemar** on discordant task counts $(b, c)$ (implemented in [`_common.exact_mcnemar_two_sided`](../notebooks/_common.py#L50-L57)):
   $$p = \min\!\left(1,\; 2 \sum_{i=0}^{\min(b, c)} \binom{b+c}{i} 2^{-(b+c)}\right).$$
-- For multi-seed paired evaluations ($R$ seeds per task), aggregate to per-task mean differences $\bar{d}_i = \frac{1}{R}\sum_{r=1}^R (y_{i,r}^{(B)} - y_{i,r}^{(A)})$ for $i = 1, \dots, N$, and resample **tasks** (clusters) with replacement via **task-cluster bootstrap** (see [APPENDIX_MATH_PRIMER.md §6](../APPENDIX_MATH_PRIMER.md#6-exact-mcnemar--task-cluster-bootstrap)). Never inflate $N$ with repeated seeds!
+- For multi-seed paired evaluations ($R$ seeds per task), aggregate to per-task mean differences $\bar{d}_i = \frac{1}{R}\sum_{r=1}^R (y_{i,r}^{(B)} - y_{i,r}^{(A)})$ for $i = 1, \dots, N$, and resample **tasks** (clusters) with replacement via **task-cluster bootstrap** (see [APPENDIX_MATH_PRIMER.md §6](../APPENDIX_MATH_PRIMER.md#6-exact-mcnemar-test--task-cluster-bootstrap)). Never inflate $N$ with repeated seeds!
 
 ### 5. Failure Mode #5: Missing Adversarial Placebos & Confound Controls
 

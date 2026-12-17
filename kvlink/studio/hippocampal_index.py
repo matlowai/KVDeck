@@ -59,6 +59,11 @@ DEFAULT_DUAL_IDF_MIN_RARE_HITS: int = 2
 DEFAULT_DPP_GATED_LAM_MIN_THRESHOLD: float = 0.12
 DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD: float = 0.22
 
+# SHY (Tononi & Cirelli 2014) Homeostatic Sleep Downscaling Defaults (STC-SHY-30R)
+DEFAULT_SHY_TARGET_MEAN_SALIENCE: float = 1.0
+DEFAULT_SHY_DECAY_RATE: float = 0.90
+DEFAULT_SHY_EDGE_PRUNE_THRESHOLD: float = 0.05
+
 VALID_SIGREG_CHUNK_AGGS: tuple[str, ...] = ("top2", "max", "mean")
 VALID_ROUTE_CHANNELS: tuple[str, ...] = ("idf", "sigreg", "abstain")
 
@@ -2576,6 +2581,208 @@ class HippocampalIndex:
                 rec.salience = self._clamp_salience(rec.salience * f)
             return len(targets)
 
+    def apply_homeostatic_sleep_downscaling(
+        self,
+        target_mean_salience: float = DEFAULT_SHY_TARGET_MEAN_SALIENCE,
+        decay_rate: float = DEFAULT_SHY_DECAY_RATE,
+        min_salience: float = 0.1,
+        max_salience: float = 3.0,
+        protected_ids: Sequence[str] = (),
+        *,
+        edge_decay_rate: Optional[float] = None,
+        edge_prune_threshold: float = DEFAULT_SHY_EDGE_PRUNE_THRESHOLD,
+        max_total_edge_weight: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Apply SHY (Tononi & Cirelli 2014) homeostatic sleep downscaling & renormalization.
+
+        Prevents unbounded salience ceiling saturation (`3.0`) and Hebbian hub runaway across
+        30+ context wraps while preserving:
+          - Strict relative rank ordering among adjustable bricks,
+          - Pinned/protected roots in `protected_ids` (never downscaled or moved),
+          - Bounded mean salience (`target_mean_salience`) via water-filling multiplicative
+            renormalization inside `[min_salience, max_salience]`, and
+          - Multiplicative Hebbian co-activation edge downscaling, weak-edge pruning below
+            `edge_prune_threshold`, and optional total L1 edge budget (`max_total_edge_weight`).
+        """
+        target_mean = float(target_mean_salience)
+        decay = float(decay_rate)
+        lo_sal = float(min_salience)
+        hi_sal = float(max_salience)
+        eff_edge_decay = decay if edge_decay_rate is None else float(edge_decay_rate)
+        prune_eps = float(edge_prune_threshold)
+
+        if not math.isfinite(lo_sal) or lo_sal <= 0.0:
+            raise ValueError(f"min_salience must be finite and > 0 (got {min_salience!r})")
+        if not math.isfinite(hi_sal) or hi_sal < lo_sal:
+            raise ValueError(
+                f"max_salience must be finite and >= min_salience (got {max_salience!r} vs {min_salience!r})"
+            )
+        if not math.isfinite(target_mean) or not (lo_sal <= target_mean <= hi_sal):
+            raise ValueError(
+                f"target_mean_salience must lie in [min_salience, max_salience] "
+                f"(got {target_mean_salience!r} outside [{lo_sal}, {hi_sal}])"
+            )
+        if not math.isfinite(decay) or not (0.0 < decay <= 1.0):
+            raise ValueError(f"decay_rate must be in (0, 1] (got {decay_rate!r})")
+        if not math.isfinite(eff_edge_decay) or not (0.0 < eff_edge_decay <= 1.0):
+            raise ValueError(f"edge_decay_rate must be in (0, 1] (got {edge_decay_rate!r})")
+        if not math.isfinite(prune_eps) or prune_eps < 0.0:
+            raise ValueError(f"edge_prune_threshold must be >= 0 (got {edge_prune_threshold!r})")
+        if max_total_edge_weight is not None:
+            w_cap = float(max_total_edge_weight)
+            if not math.isfinite(w_cap) or w_cap <= 0.0:
+                raise ValueError(
+                    f"max_total_edge_weight must be finite and > 0 (got {max_total_edge_weight!r})"
+                )
+        else:
+            w_cap = None
+
+        protected_set = {str(b).strip() for b in protected_ids if str(b or "").strip()}
+
+        with self._lock:
+            all_bricks = list(self._bricks.values())
+            n_total = len(all_bricks)
+            protected_present = sorted(r.brick_id for r in all_bricks if r.brick_id in protected_set)
+            adjustable = [r for r in all_bricks if r.brick_id not in protected_set]
+
+            if n_total > 0:
+                all_before = [float(r.salience) for r in all_bricks]
+                mean_before = sum(all_before) / float(n_total)
+                max_before = max(all_before)
+            else:
+                mean_before = 0.0
+                max_before = 0.0
+
+            if adjustable:
+                adj_before = [max(1e-9, float(r.salience)) for r in adjustable]
+                unprot_mean_before = sum(adj_before) / float(len(adj_before))
+                # Strictly order-preserving sleep relaxation (identity when decay == 1.0)
+                # keeps extreme hubs from pinning at `max_salience` across 30+ wraps.
+                relaxed = [s ** decay for s in adj_before]
+                relaxed_mean = sum(relaxed) / float(len(relaxed))
+                scale = target_mean / relaxed_mean if relaxed_mean > 0.0 else 1.0
+
+                # Exact water-filling multiplicative renormalization inside [lo_sal, hi_sal]
+                if all(lo_sal <= scale * v <= hi_sal for v in relaxed):
+                    eff_scale = scale
+                else:
+                    s_lo = 0.0
+                    min_rel = min(relaxed)
+                    s_hi = max(scale, (hi_sal / min_rel) if min_rel > 0.0 else 1.0)
+                    for _ in range(60):
+                        mid = 0.5 * (s_lo + s_hi)
+                        m_val = sum(max(lo_sal, min(hi_sal, mid * v)) for v in relaxed) / float(len(relaxed))
+                        if m_val < target_mean:
+                            s_lo = mid
+                        else:
+                            s_hi = mid
+                    eff_scale = 0.5 * (s_lo + s_hi)
+
+                for rec, v in zip(adjustable, relaxed):
+                    rec.salience = max(lo_sal, min(hi_sal, eff_scale * v))
+                unprot_mean_after = sum(float(r.salience) for r in adjustable) / float(len(adjustable))
+            else:
+                eff_scale = 1.0
+                unprot_mean_before = 0.0
+                unprot_mean_after = 0.0
+
+            if n_total > 0:
+                all_after = [float(r.salience) for r in all_bricks]
+                mean_after = sum(all_after) / float(n_total)
+                max_after = max(all_after)
+            else:
+                mean_after = 0.0
+                max_after = 0.0
+
+            # Multiplicative sleep downscaling + weak-edge pruning on Hebbian co-activation graph
+            edges_before = len(self._hebbian_edges)
+            total_edge_before = sum(abs(float(w)) for w in self._hebbian_edges.values())
+            pruned_pairs: list[tuple[str, str]] = []
+
+            for pair, w in list(self._hebbian_edges.items()):
+                a, b = pair
+                if a in protected_set and b in protected_set:
+                    continue
+                w_new = float(w) * eff_edge_decay
+                if abs(w_new) < prune_eps:
+                    pruned_pairs.append(pair)
+                else:
+                    self._hebbian_edges[pair] = max(-1.0, min(2.0, w_new))
+
+            for pair in pruned_pairs:
+                self._hebbian_edges.pop(pair, None)
+                a, b = pair
+                if a in self._hebbian_adj:
+                    self._hebbian_adj[a].discard(b)
+                    if not self._hebbian_adj[a]:
+                        self._hebbian_adj.pop(a, None)
+                if b in self._hebbian_adj:
+                    self._hebbian_adj[b].discard(a)
+                    if not self._hebbian_adj[b]:
+                        self._hebbian_adj.pop(b, None)
+
+            if w_cap is not None and self._hebbian_edges:
+                prot_l1 = sum(
+                    abs(float(w))
+                    for (a, b), w in self._hebbian_edges.items()
+                    if a in protected_set and b in protected_set
+                )
+                unprot_pairs = [
+                    pair
+                    for pair in self._hebbian_edges
+                    if not (pair[0] in protected_set and pair[1] in protected_set)
+                ]
+                unprot_l1 = sum(abs(float(self._hebbian_edges[p])) for p in unprot_pairs)
+                rem_budget = max(0.0, w_cap - prot_l1)
+                if unprot_l1 > rem_budget:
+                    edge_renorm = (rem_budget / unprot_l1) if unprot_l1 > 0.0 else 0.0
+                    extra_pruned: list[tuple[str, str]] = []
+                    for pair in unprot_pairs:
+                        w_scaled = float(self._hebbian_edges[pair]) * edge_renorm
+                        if abs(w_scaled) < prune_eps:
+                            extra_pruned.append(pair)
+                        else:
+                            self._hebbian_edges[pair] = w_scaled
+                    for pair in extra_pruned:
+                        self._hebbian_edges.pop(pair, None)
+                        a, b = pair
+                        if a in self._hebbian_adj:
+                            self._hebbian_adj[a].discard(b)
+                            if not self._hebbian_adj[a]:
+                                self._hebbian_adj.pop(a, None)
+                        if b in self._hebbian_adj:
+                            self._hebbian_adj[b].discard(a)
+                            if not self._hebbian_adj[b]:
+                                self._hebbian_adj.pop(b, None)
+                    pruned_pairs.extend(extra_pruned)
+
+            edges_after = len(self._hebbian_edges)
+            total_edge_after = sum(abs(float(w)) for w in self._hebbian_edges.values())
+            max_edge_after = max((abs(float(w)) for w in self._hebbian_edges.values()), default=0.0)
+
+            return {
+                "brick_count": n_total,
+                "scaled_brick_count": len(adjustable),
+                "protected_brick_ids": protected_present,
+                "target_mean_salience": round(target_mean, 6),
+                "decay_rate": round(decay, 6),
+                "scale_factor": round(eff_scale, 6),
+                "mean_salience_before": round(mean_before, 6),
+                "mean_salience_after": round(mean_after, 6),
+                "unprotected_mean_salience_before": round(unprot_mean_before, 6),
+                "unprotected_mean_salience_after": round(unprot_mean_after, 6),
+                "max_salience_before": round(max_before, 6),
+                "max_salience_after": round(max_after, 6),
+                "hub_ratio_before": round(max_before / mean_before, 6) if mean_before > 0.0 else 0.0,
+                "hub_ratio_after": round(max_after / mean_after, 6) if mean_after > 0.0 else 0.0,
+                "edges_before": edges_before,
+                "edges_after": edges_after,
+                "edges_pruned": len(pruned_pairs),
+                "total_edge_weight_before": round(total_edge_before, 6),
+                "total_edge_weight_after": round(total_edge_after, 6),
+                "max_edge_weight_after": round(max_edge_after, 6),
+            }
+
     def record_coactivation(
         self,
         brick_ids: Sequence[str],
@@ -3862,6 +4069,9 @@ __all__ = [
     "DEFAULT_MIN_RARE_HITS",
     "DEFAULT_MIN_TOP1_SCORE",
     "DEFAULT_RARE_SYMBOL_IDF_FLOOR",
+    "DEFAULT_SHY_DECAY_RATE",
+    "DEFAULT_SHY_EDGE_PRUNE_THRESHOLD",
+    "DEFAULT_SHY_TARGET_MEAN_SALIENCE",
     "DEFAULT_SIGREG_CHUNK_AGG",
     "DEFAULT_SIGREG_DIM",
     "DEFAULT_SIGREG_FALLBACK_ENABLED",

@@ -57,6 +57,21 @@ VALID_EVENT_SOURCE_TAGS: tuple[str, ...] = (
     "reflection",
 )
 
+# Synaptic Tagging & Capture (Frey & Morris 1997 / STC-SHY-30R)
+VALID_SURPRISE_KINDS: tuple[str, ...] = (
+    "pytest_flip",
+    "crosscheck_reject",
+    "semantic_ast_break",
+    "obstruction_pivot_scar",
+    "do_not_revert",
+    "verified_edit",
+)
+VALID_STC_STATES: tuple[str, ...] = ("provisional", "captured")
+DEFAULT_STC_TTL_WRAPS: int = 3
+DEFAULT_STC_TAG_TAU_TURNS: float = 5.0
+DEFAULT_STC_CAUSAL_WINDOW: int = 5
+DEFAULT_STC_CAPTURE_THRESHOLD: float = 0.25
+
 LAYER_FILENAMES: tuple[str, ...] = (
     "basis.json",
     "l3_events.jsonl",
@@ -463,6 +478,11 @@ class CausalEvent:
     verification_tier: Optional[str] = None  # e.g. "observed_test" | "hypothesis" | "verified_edit" | "oracle"
     tainted: bool = False
     taint_reason: str = ""
+    stc_state: Optional[str] = None  # None (legacy/permanent) | "provisional" | "captured"
+    stc_tag_strength: Optional[float] = None
+    stc_ttl_wraps: Optional[int] = None
+    stc_captured_by: Optional[str] = None
+    stc_surprise_kind: Optional[str] = None
 
     def __post_init__(self) -> None:
         self.turn_id = int(self.turn_id)
@@ -490,6 +510,37 @@ class CausalEvent:
         )
         self.tainted = bool(self.tainted)
         self.taint_reason = str(self.taint_reason or "").strip()
+        if self.stc_state is not None and str(self.stc_state).strip():
+            st = str(self.stc_state).strip().lower()
+            if st not in VALID_STC_STATES:
+                raise ValueError(f"Invalid stc_state {st!r}; expected one of {list(VALID_STC_STATES)}")
+            self.stc_state = st
+        else:
+            self.stc_state = None
+        if self.stc_tag_strength is not None:
+            ts = float(self.stc_tag_strength)
+            if not math.isfinite(ts) or ts < 0.0 or ts > 1.0:
+                raise ValueError(f"stc_tag_strength must be in [0, 1] (got {self.stc_tag_strength!r})")
+            self.stc_tag_strength = round(ts, 6)
+        if self.stc_ttl_wraps is not None:
+            tw = int(self.stc_ttl_wraps)
+            if tw < 0:
+                raise ValueError(f"stc_ttl_wraps must be >= 0 (got {self.stc_ttl_wraps!r})")
+            self.stc_ttl_wraps = tw
+        self.stc_captured_by = (
+            str(self.stc_captured_by).strip()
+            if self.stc_captured_by is not None and str(self.stc_captured_by).strip()
+            else None
+        )
+        if self.stc_surprise_kind is not None and str(self.stc_surprise_kind).strip():
+            sk = str(self.stc_surprise_kind).strip().lower()
+            if sk not in VALID_SURPRISE_KINDS:
+                raise ValueError(
+                    f"Invalid stc_surprise_kind {sk!r}; expected one of {list(VALID_SURPRISE_KINDS)}"
+                )
+            self.stc_surprise_kind = sk
+        else:
+            self.stc_surprise_kind = None
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -516,6 +567,16 @@ class CausalEvent:
             d["tainted"] = True
             if self.taint_reason:
                 d["taint_reason"] = self.taint_reason
+        if self.stc_state is not None:
+            d["stc_state"] = self.stc_state
+        if self.stc_tag_strength is not None:
+            d["stc_tag_strength"] = round(float(self.stc_tag_strength), 6)
+        if self.stc_ttl_wraps is not None:
+            d["stc_ttl_wraps"] = int(self.stc_ttl_wraps)
+        if self.stc_captured_by is not None:
+            d["stc_captured_by"] = self.stc_captured_by
+        if self.stc_surprise_kind is not None:
+            d["stc_surprise_kind"] = self.stc_surprise_kind
         return d
 
     @classmethod
@@ -537,6 +598,11 @@ class CausalEvent:
             verification_tier=data.get("verification_tier"),
             tainted=bool(data.get("tainted", False)),
             taint_reason=str(data.get("taint_reason") or ""),
+            stc_state=data.get("stc_state"),
+            stc_tag_strength=data.get("stc_tag_strength"),
+            stc_ttl_wraps=data.get("stc_ttl_wraps"),
+            stc_captured_by=data.get("stc_captured_by"),
+            stc_surprise_kind=data.get("stc_surprise_kind"),
         )
 
 
@@ -631,6 +697,334 @@ class EpisodicHistory:
                         visited.add(ev.event_id)
                         queue.append(ev.event_id)
         return tainted_ids
+
+    # --- Synaptic Tagging & Capture (STC-SHY-30R / Frey & Morris 1997) ---
+
+    def _find_event_by_id(self, event_id: str) -> Optional[CausalEvent]:
+        eid = str(event_id or "").strip()
+        if not eid:
+            return None
+        for ev in reversed(self.events):
+            if ev.event_id == eid:
+                return ev
+        return None
+
+    def tag_provisional_event(
+        self,
+        event: Optional[CausalEvent] = None,
+        *,
+        turn_id: Optional[int] = None,
+        timestamp: Optional[float] = None,
+        brick_id: Optional[str] = None,
+        rev: Optional[int] = None,
+        target: str = "",
+        change_summary: str = "",
+        why: str = "",
+        do_not_revert: Sequence[str] = (),
+        dead_ends_rejected: Sequence[str] = (),
+        source_tag: str = "file_edit",
+        metadata: Optional[Mapping[str, Any]] = None,
+        event_id: Optional[str] = None,
+        parent_event_ids: Sequence[str] = (),
+        verification_tier: Optional[str] = None,
+        ttl_wraps: int = DEFAULT_STC_TTL_WRAPS,
+        tag_strength: float = 1.0,
+        auto_capture_roots: bool = True,
+    ) -> CausalEvent:
+        """Record (or tag in-place) a provisional `CausalEvent` with a decaying synaptic tag.
+
+        Routine exploratory turns receive `stc_state="provisional"` with `ttl_wraps` remaining
+        `75%` wraps until `sweep_decayed_tags()` expires them. To prevent Silent Invariant
+        Starvation (e.g., a quiet Turn-1 rule), events carrying explicit `do_not_revert` locks
+        or `verification_tier="verified_edit"` are unconditionally captured along with their
+        causal-parent DAG when `auto_capture_roots=True`.
+        """
+        ttl = int(ttl_wraps)
+        if ttl < 1:
+            raise ValueError(f"ttl_wraps must be >= 1 (got {ttl_wraps!r})")
+        strength = float(tag_strength)
+        if not math.isfinite(strength) or not (0.0 < strength <= 1.0):
+            raise ValueError(f"tag_strength must be in (0, 1] (got {tag_strength!r})")
+
+        ev: Optional[CausalEvent] = None
+        if (
+            event is None
+            and event_id is not None
+            and not target
+            and not change_summary
+            and not why
+            and not do_not_revert
+            and not dead_ends_rejected
+            and not parent_event_ids
+        ):
+            existing = self._find_event_by_id(event_id)
+            if existing is not None:
+                ev = existing
+
+        if ev is None:
+            next_turn = (self.events[-1].turn_id + 1) if self.events else 1
+            next_rev = len(self.events) + 1
+            eff_turn = next_turn if (event is None and turn_id is None) else (event.turn_id if event is not None else int(turn_id))
+            eff_rev = next_rev if (event is None and rev is None) else (event.rev if event is not None else int(rev))
+            eff_eid = (
+                (event.event_id if event is not None else None)
+                or (str(event_id).strip() if event_id is not None and str(event_id).strip() else None)
+                or f"ev_{eff_turn}_{eff_rev}"
+            )
+            if event is not None:
+                ev_copy = copy.deepcopy(event)
+                ev_copy.event_id = eff_eid
+                ev = self.append_event(event=ev_copy)
+            else:
+                ev = self.append_event(
+                    turn_id=eff_turn,
+                    timestamp=timestamp,
+                    brick_id=brick_id,
+                    rev=eff_rev,
+                    target=target,
+                    change_summary=change_summary,
+                    why=why,
+                    do_not_revert=do_not_revert,
+                    dead_ends_rejected=dead_ends_rejected,
+                    source_tag=source_tag,
+                    metadata=metadata,
+                    event_id=eff_eid,
+                    parent_event_ids=parent_event_ids,
+                    verification_tier=verification_tier,
+                )
+
+        if not ev.event_id:
+            ev.event_id = f"ev_{ev.turn_id}_{ev.rev}"
+
+        ev.stc_state = "provisional"
+        ev.stc_tag_strength = round(strength, 6)
+        ev.stc_ttl_wraps = ttl
+
+        # Mandatory Silent-Invariant-Starvation Guard: explicit do_not_revert / verified_edit roots
+        if auto_capture_roots and (ev.do_not_revert or ev.verification_tier == "verified_edit"):
+            root_kind = "do_not_revert" if ev.do_not_revert else "verified_edit"
+            self.capture_tagged_events_on_surprise(
+                ev.event_id,
+                root_kind,
+                causal_window=0,
+                prp_strength=1.0,
+                promote_to_lessons=True,
+            )
+        return ev
+
+    def capture_tagged_events_on_surprise(
+        self,
+        trigger_event_id: str,
+        surprise_kind: str,
+        causal_window: int = DEFAULT_STC_CAUSAL_WINDOW,
+        *,
+        prp_strength: float = 1.0,
+        tag_tau_turns: float = DEFAULT_STC_TAG_TAU_TURNS,
+        capture_threshold: float = DEFAULT_STC_CAPTURE_THRESHOLD,
+        promote_to_lessons: bool = True,
+    ) -> dict[str, Any]:
+        """Permanently capture a grounded surprise burst AND its retroactive causal-parent DAG.
+
+        Only grounded external surprise signals (`VALID_SURPRISE_KINDS`) are accepted (never
+        ungrounded LLM self-ratings). Propagates PRP capture both:
+          1. Upward through transitive `parent_event_ids` causal ancestors (regardless of turn gap), and
+          2. Retroactively/locally across `[trigger_turn - causal_window, trigger_turn + causal_window]`
+             whenever `T_e * exp(-|Δturn| / tag_tau_turns) * prp_strength >= capture_threshold`.
+        """
+        kind = str(surprise_kind or "").strip().lower()
+        if kind not in VALID_SURPRISE_KINDS:
+            raise ValueError(
+                f"Ungrounded or unknown surprise_kind {surprise_kind!r}; "
+                f"must be one of {list(VALID_SURPRISE_KINDS)}"
+            )
+        win = int(causal_window)
+        if win < 0:
+            raise ValueError(f"causal_window must be >= 0 (got {causal_window!r})")
+        prp = float(prp_strength)
+        if not math.isfinite(prp) or not (0.0 < prp <= 1.0):
+            raise ValueError(f"prp_strength must be in (0, 1] (got {prp_strength!r})")
+        tau = float(tag_tau_turns)
+        if not math.isfinite(tau) or tau <= 0.0:
+            raise ValueError(f"tag_tau_turns must be finite and > 0 (got {tag_tau_turns!r})")
+        theta = float(capture_threshold)
+        if not math.isfinite(theta) or not (0.0 <= theta <= 1.0):
+            raise ValueError(f"capture_threshold must be in [0, 1] (got {capture_threshold!r})")
+
+        trig_id = str(trigger_event_id or "").strip()
+        trigger_ev = self._find_event_by_id(trig_id)
+        if trigger_ev is None:
+            raise KeyError(f"Unknown trigger_event_id: {trigger_event_id!r}")
+
+        by_id: dict[str, CausalEvent] = {ev.event_id: ev for ev in self.events if ev.event_id}
+
+        # 1. Walk retroactive causal-parent DAG upward from trigger_ev (cycle-safe BFS)
+        dag_order: list[str] = []
+        dag_set: set[str] = set()
+        queue: list[str] = [trig_id]
+        visited: set[str] = {trig_id}
+        while queue:
+            cur_id = queue.pop(0)
+            cur_ev = by_id.get(cur_id)
+            if cur_ev is None or cur_ev.tainted:
+                continue
+            dag_order.append(cur_id)
+            dag_set.add(cur_id)
+            for pid in cur_ev.parent_event_ids:
+                if pid in by_id and pid not in visited:
+                    visited.add(pid)
+                    queue.append(pid)
+
+        # 2. Evaluate retroactive temporal window around trigger_ev.turn_id
+        window_candidates: list[tuple[CausalEvent, float]] = []
+        if win > 0:
+            for ev in self.events:
+                if ev.tainted or ev.event_id in dag_set:
+                    continue
+                if ev.stc_state != "provisional":
+                    continue
+                dt = abs(int(ev.turn_id) - int(trigger_ev.turn_id))
+                if dt > win:
+                    continue
+                base_tag = 1.0 if ev.stc_tag_strength is None else float(ev.stc_tag_strength)
+                score = base_tag * math.exp(-float(dt) / tau) * prp
+                if score >= theta:
+                    window_candidates.append((ev, score))
+
+        captured_ids: list[str] = []
+        dag_captured_ids: list[str] = []
+        window_captured_ids: list[str] = []
+        newly_captured_ids: list[str] = []
+        lessons_added = 0
+
+        def _promote_event(ev: CausalEvent, score: float, path: str) -> None:
+            nonlocal lessons_added
+            eid = ev.event_id or f"ev_{ev.turn_id}_{ev.rev}"
+            was_captured = ev.stc_state == "captured"
+            ev.stc_state = "captured"
+            ev.stc_ttl_wraps = None
+            ev.stc_tag_strength = round(max(float(ev.stc_tag_strength or 1.0), min(1.0, score)), 6)
+            if not was_captured or ev.stc_captured_by is None:
+                ev.stc_captured_by = trig_id
+                ev.stc_surprise_kind = kind
+            ev.metadata["stc_capture_score"] = round(score, 6)
+            ev.metadata["stc_capture_path"] = path
+            captured_ids.append(eid)
+            if not was_captured:
+                newly_captured_ids.append(eid)
+            if promote_to_lessons:
+                parts: list[str] = []
+                if ev.change_summary:
+                    parts.append(f"[STC:{kind} | turn={ev.turn_id} | {ev.target or eid}] {ev.change_summary}")
+                if ev.do_not_revert:
+                    parts.append(f"Do-Not-Revert: {'; '.join(ev.do_not_revert)}")
+                if ev.dead_ends_rejected:
+                    parts.append(f"Dead-End: {'; '.join(ev.dead_ends_rejected)}")
+                for line in parts:
+                    if self.append_lesson(line):
+                        lessons_added += 1
+
+        # Capture trigger + causal-parent DAG in chronological order
+        dag_events = [by_id[eid] for eid in dag_order if eid in by_id]
+        dag_events.sort(key=lambda e: (e.turn_id, e.rev))
+        for ev in dag_events:
+            eid = ev.event_id or ""
+            is_trigger = eid == trig_id
+            base_tag = 1.0 if ev.stc_tag_strength is None else float(ev.stc_tag_strength)
+            score = prp if is_trigger else max(base_tag * prp, theta)
+            _promote_event(ev, score, "trigger" if is_trigger else "causal_dag")
+            dag_captured_ids.append(eid)
+
+        # Capture surviving temporal-window provisional events
+        for ev, score in window_candidates:
+            eid = ev.event_id or f"ev_{ev.turn_id}_{ev.rev}"
+            _promote_event(ev, score, "temporal_window")
+            window_captured_ids.append(eid)
+
+        return {
+            "trigger_event_id": trig_id,
+            "surprise_kind": kind,
+            "causal_window": win,
+            "prp_strength": round(prp, 6),
+            "captured_event_ids": captured_ids,
+            "dag_captured_ids": dag_captured_ids,
+            "window_captured_ids": window_captured_ids,
+            "newly_captured_count": len(newly_captured_ids),
+            "lessons_added": lessons_added,
+        }
+
+    def sweep_decayed_tags(
+        self,
+        *,
+        wraps_elapsed: int = 1,
+        decay_factor: float = 0.70,
+        min_tag_strength: float = 0.05,
+        prune_expired: bool = True,
+    ) -> dict[str, Any]:
+        """Decay provisional synaptic tags across `75%` wrap boundaries and prune expired routine turns.
+
+        Captured (`stc_state == "captured"`) and legacy permanent (`stc_state is None`) events
+        are never touched or pruned.
+        """
+        wraps = int(wraps_elapsed)
+        if wraps < 0:
+            raise ValueError(f"wraps_elapsed must be >= 0 (got {wraps_elapsed!r})")
+        dec = float(decay_factor)
+        if not math.isfinite(dec) or not (0.0 < dec <= 1.0):
+            raise ValueError(f"decay_factor must be in (0, 1] (got {decay_factor!r})")
+        min_str = float(min_tag_strength)
+        if not math.isfinite(min_str) or min_str < 0.0:
+            raise ValueError(f"min_tag_strength must be >= 0 (got {min_tag_strength!r})")
+
+        before_count = len(self.events)
+        kept: list[CausalEvent] = []
+        expired_ids: list[str] = []
+        pruned_ids: list[str] = []
+        surviving_provisional = 0
+        captured_count = 0
+        permanent_count = 0
+
+        for idx, ev in enumerate(self.events):
+            eid = ev.event_id or f"ev_{ev.turn_id}_{ev.rev}_{idx}"
+            if ev.stc_state != "provisional":
+                kept.append(ev)
+                if ev.stc_state == "captured":
+                    captured_count += 1
+                else:
+                    permanent_count += 1
+                continue
+
+            cur_ttl = DEFAULT_STC_TTL_WRAPS if ev.stc_ttl_wraps is None else int(ev.stc_ttl_wraps)
+            new_ttl = cur_ttl - wraps
+            cur_str = 1.0 if ev.stc_tag_strength is None else float(ev.stc_tag_strength)
+            new_str = round(cur_str * (dec ** wraps), 6) if wraps > 0 else cur_str
+
+            if new_ttl <= 0 or new_str < min_str:
+                expired_ids.append(eid)
+                if prune_expired:
+                    pruned_ids.append(eid)
+                else:
+                    ev.stc_ttl_wraps = 0
+                    ev.stc_tag_strength = new_str
+                    ev.tainted = True
+                    ev.taint_reason = "stc_tag_expired"
+                    kept.append(ev)
+            else:
+                ev.stc_ttl_wraps = new_ttl
+                ev.stc_tag_strength = new_str
+                surviving_provisional += 1
+                kept.append(ev)
+
+        self.events = kept
+        return {
+            "wraps_elapsed": wraps,
+            "events_before": before_count,
+            "events_after": len(self.events),
+            "pruned_count": len(pruned_ids),
+            "expired_event_ids": expired_ids,
+            "surviving_provisional_count": surviving_provisional,
+            "captured_count": captured_count,
+            "permanent_count": permanent_count,
+        }
 
     def append_lesson(self, lesson: str) -> bool:
         """Append a deduplicated lesson line into `l3_lessons.md`."""
@@ -1015,6 +1409,94 @@ class MemoryCore:
 
     def deep_copy(self) -> MemoryCore:
         return copy.deepcopy(self)
+
+    def tag_provisional_event(
+        self,
+        event: Optional[CausalEvent] = None,
+        *,
+        turn_id: Optional[int] = None,
+        timestamp: Optional[float] = None,
+        brick_id: Optional[str] = None,
+        rev: Optional[int] = None,
+        target: str = "",
+        change_summary: str = "",
+        why: str = "",
+        do_not_revert: Sequence[str] = (),
+        dead_ends_rejected: Sequence[str] = (),
+        source_tag: str = "file_edit",
+        metadata: Optional[Mapping[str, Any]] = None,
+        event_id: Optional[str] = None,
+        parent_event_ids: Sequence[str] = (),
+        verification_tier: Optional[str] = None,
+        ttl_wraps: int = DEFAULT_STC_TTL_WRAPS,
+        tag_strength: float = 1.0,
+        auto_capture_roots: bool = True,
+    ) -> CausalEvent:
+        """Delegate to `self.history.tag_provisional_event(...)` and refresh `updated_at`."""
+        ev = self.history.tag_provisional_event(
+            event=event,
+            turn_id=turn_id,
+            timestamp=timestamp,
+            brick_id=brick_id,
+            rev=rev,
+            target=target,
+            change_summary=change_summary,
+            why=why,
+            do_not_revert=do_not_revert,
+            dead_ends_rejected=dead_ends_rejected,
+            source_tag=source_tag,
+            metadata=metadata,
+            event_id=event_id,
+            parent_event_ids=parent_event_ids,
+            verification_tier=verification_tier,
+            ttl_wraps=ttl_wraps,
+            tag_strength=tag_strength,
+            auto_capture_roots=auto_capture_roots,
+        )
+        self.updated_at = round(time.time(), 6)
+        return ev
+
+    def capture_tagged_events_on_surprise(
+        self,
+        trigger_event_id: str,
+        surprise_kind: str,
+        causal_window: int = DEFAULT_STC_CAUSAL_WINDOW,
+        *,
+        prp_strength: float = 1.0,
+        tag_tau_turns: float = DEFAULT_STC_TAG_TAU_TURNS,
+        capture_threshold: float = DEFAULT_STC_CAPTURE_THRESHOLD,
+        promote_to_lessons: bool = True,
+    ) -> dict[str, Any]:
+        """Delegate to `self.history.capture_tagged_events_on_surprise(...)` and refresh `updated_at`."""
+        res = self.history.capture_tagged_events_on_surprise(
+            trigger_event_id=trigger_event_id,
+            surprise_kind=surprise_kind,
+            causal_window=causal_window,
+            prp_strength=prp_strength,
+            tag_tau_turns=tag_tau_turns,
+            capture_threshold=capture_threshold,
+            promote_to_lessons=promote_to_lessons,
+        )
+        self.updated_at = round(time.time(), 6)
+        return res
+
+    def sweep_decayed_tags(
+        self,
+        *,
+        wraps_elapsed: int = 1,
+        decay_factor: float = 0.70,
+        min_tag_strength: float = 0.05,
+        prune_expired: bool = True,
+    ) -> dict[str, Any]:
+        """Delegate to `self.history.sweep_decayed_tags(...)` and refresh `updated_at`."""
+        res = self.history.sweep_decayed_tags(
+            wraps_elapsed=wraps_elapsed,
+            decay_factor=decay_factor,
+            min_tag_strength=min_tag_strength,
+            prune_expired=prune_expired,
+        )
+        self.updated_at = round(time.time(), 6)
+        return res
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1970,11 +2452,124 @@ class DualCoreSessionRunner:
         }
 
 
+# ---------------------------------------------------------------------------
+# Synaptic Tagging & Capture (STC-SHY-30R) Module-Level Helpers
+# ---------------------------------------------------------------------------
+
+def _resolve_episodic_history(target: MemoryCore | EpisodicHistory) -> EpisodicHistory:
+    if isinstance(target, MemoryCore):
+        return target.history
+    if isinstance(target, EpisodicHistory):
+        return target
+    raise TypeError(f"Expected MemoryCore or EpisodicHistory (got {type(target).__name__})")
+
+
+def tag_provisional_event(
+    target: MemoryCore | EpisodicHistory,
+    event: Optional[CausalEvent] = None,
+    *,
+    turn_id: Optional[int] = None,
+    timestamp: Optional[float] = None,
+    brick_id: Optional[str] = None,
+    rev: Optional[int] = None,
+    event_target: str = "",
+    change_summary: str = "",
+    why: str = "",
+    do_not_revert: Sequence[str] = (),
+    dead_ends_rejected: Sequence[str] = (),
+    source_tag: str = "file_edit",
+    metadata: Optional[Mapping[str, Any]] = None,
+    event_id: Optional[str] = None,
+    parent_event_ids: Sequence[str] = (),
+    verification_tier: Optional[str] = None,
+    ttl_wraps: int = DEFAULT_STC_TTL_WRAPS,
+    tag_strength: float = 1.0,
+    auto_capture_roots: bool = True,
+) -> CausalEvent:
+    """Attach a decaying provisional synaptic tag to an event in a `MemoryCore` or `EpisodicHistory`."""
+    hist = _resolve_episodic_history(target)
+    ev = hist.tag_provisional_event(
+        event=event,
+        turn_id=turn_id,
+        timestamp=timestamp,
+        brick_id=brick_id,
+        rev=rev,
+        target=event_target,
+        change_summary=change_summary,
+        why=why,
+        do_not_revert=do_not_revert,
+        dead_ends_rejected=dead_ends_rejected,
+        source_tag=source_tag,
+        metadata=metadata,
+        event_id=event_id,
+        parent_event_ids=parent_event_ids,
+        verification_tier=verification_tier,
+        ttl_wraps=ttl_wraps,
+        tag_strength=tag_strength,
+        auto_capture_roots=auto_capture_roots,
+    )
+    if isinstance(target, MemoryCore):
+        target.updated_at = round(time.time(), 6)
+    return ev
+
+
+def capture_tagged_events_on_surprise(
+    target: MemoryCore | EpisodicHistory,
+    trigger_event_id: str,
+    surprise_kind: str,
+    causal_window: int = DEFAULT_STC_CAUSAL_WINDOW,
+    *,
+    prp_strength: float = 1.0,
+    tag_tau_turns: float = DEFAULT_STC_TAG_TAU_TURNS,
+    capture_threshold: float = DEFAULT_STC_CAPTURE_THRESHOLD,
+    promote_to_lessons: bool = True,
+) -> dict[str, Any]:
+    """Permanently capture a surprise burst & its retroactive causal-parent DAG in `.kvcore/`."""
+    hist = _resolve_episodic_history(target)
+    res = hist.capture_tagged_events_on_surprise(
+        trigger_event_id=trigger_event_id,
+        surprise_kind=surprise_kind,
+        causal_window=causal_window,
+        prp_strength=prp_strength,
+        tag_tau_turns=tag_tau_turns,
+        capture_threshold=capture_threshold,
+        promote_to_lessons=promote_to_lessons,
+    )
+    if isinstance(target, MemoryCore):
+        target.updated_at = round(time.time(), 6)
+    return res
+
+
+def sweep_decayed_tags(
+    target: MemoryCore | EpisodicHistory,
+    *,
+    wraps_elapsed: int = 1,
+    decay_factor: float = 0.70,
+    min_tag_strength: float = 0.05,
+    prune_expired: bool = True,
+) -> dict[str, Any]:
+    """Decay provisional tags across `75%` wrap boundaries and prune expired routine events."""
+    hist = _resolve_episodic_history(target)
+    res = hist.sweep_decayed_tags(
+        wraps_elapsed=wraps_elapsed,
+        decay_factor=decay_factor,
+        min_tag_strength=min_tag_strength,
+        prune_expired=prune_expired,
+    )
+    if isinstance(target, MemoryCore):
+        target.updated_at = round(time.time(), 6)
+    return res
+
+
 __all__ = [
     "CausalEvent",
     "CoreDiff",
     "CoreIntegrityError",
     "DEFAULT_CORE_MAX_TOKENS",
+    "DEFAULT_STC_CAPTURE_THRESHOLD",
+    "DEFAULT_STC_CAUSAL_WINDOW",
+    "DEFAULT_STC_TAG_TAU_TURNS",
+    "DEFAULT_STC_TTL_WRAPS",
     "DualCoreSessionRunner",
     "EpisodicHistory",
     "GrowthPolicy",
@@ -1987,7 +2582,10 @@ __all__ = [
     "SOUL_PRESETS",
     "SoulBasis",
     "VALID_EVENT_SOURCE_TAGS",
+    "VALID_STC_STATES",
+    "VALID_SURPRISE_KINDS",
     "WorldMountState",
+    "capture_tagged_events_on_surprise",
     "compose_cores",
     "create_core",
     "diff_cores",
@@ -1999,4 +2597,6 @@ __all__ = [
     "save_checkpoint",
     "snapshot_hebbian_edges",
     "snapshot_world_mounts",
+    "sweep_decayed_tags",
+    "tag_provisional_event",
 ]

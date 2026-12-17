@@ -2293,8 +2293,18 @@ class StudioKernel:
         episode_label: str = "active_session",
         fill_threshold: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        apply_stc_shy: bool = False,
+        shy_target_mean_salience: float = 1.0,
+        shy_decay_rate: float = 0.90,
+        shy_protected_ids: Sequence[str] = (),
+        stc_wraps_elapsed: int = 1,
     ) -> dict[str, Any]:
-        """Evaluate 75%-fill context watchdog and build Chronological Ledger + Δ_goodies payloads."""
+        """Evaluate 75%-fill context watchdog and build Chronological Ledger + Δ_goodies payloads.
+
+        When `apply_stc_shy=True` and a reset triggers, applies SHY homeostatic sleep downscaling
+        on `self.hippocampal_index`, sweeps decayed provisional tags on `self.active_memory_core`,
+        and syncs the downscaled Hebbian graph back into `self.active_memory_core.reflexes`.
+        """
         dec = self.context_lifecycle.check_context_fill(
             current_tokens,
             window_tokens,
@@ -2302,7 +2312,16 @@ class StudioKernel:
             episode_label=episode_label,
             fill_threshold=fill_threshold,
             max_tokens=max_tokens,
+            apply_stc_shy=apply_stc_shy,
+            hippocampal_index=self.hippocampal_index if apply_stc_shy else None,
+            memory_core=self.active_memory_core if apply_stc_shy else None,
+            shy_target_mean_salience=shy_target_mean_salience,
+            shy_decay_rate=shy_decay_rate,
+            shy_protected_ids=shy_protected_ids,
+            stc_wraps_elapsed=stc_wraps_elapsed,
         )
+        if apply_stc_shy and dec.should_reset and self.active_memory_core is not None:
+            self.active_memory_core.reflexes.hebbian_edges = _snapshot_hebbian_edges(self.hippocampal_index)
         self.agent_telemetry.record(
             event_type="lifecycle_reset_check",
             branch_chosen=dec.severity,
