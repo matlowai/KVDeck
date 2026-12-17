@@ -64,6 +64,25 @@ DEFAULT_SHY_TARGET_MEAN_SALIENCE: float = 1.0
 DEFAULT_SHY_DECAY_RATE: float = 0.90
 DEFAULT_SHY_EDGE_PRUNE_THRESHOLD: float = 0.05
 
+# B10 Grounded-Surprise Firewall & REALM-Style Post-Retrieval Reconsolidation Defaults
+VALID_SURPRISE_KINDS: tuple[str, ...] = (
+    "pytest_flip",
+    "crosscheck_reject",
+    "semantic_ast_break",
+    "obstruction_pivot_scar",
+    "do_not_revert",
+    "verified_edit",
+)
+DEFAULT_RECONSOLIDATION_BOOST: float = 0.20
+DEFAULT_RECONSOLIDATION_CEILING_RATIO: float = 0.85
+
+# Track A Zero-Decode System-1 Triage (`System1DecisionHead` / `decide_batch()`)
+VALID_MATRYOSHKA_DIMS: tuple[int, ...] = (128, 256, 512, 768)
+DEFAULT_SYSTEM1_MARGIN_FLOOR: float = DEFAULT_SIGREG_MARGIN_THRESHOLD
+MIN_CLOSED_SET_OPTIONS: int = 2
+MAX_CLOSED_SET_OPTIONS: int = 26
+VALID_SYSTEM1_MODES: tuple[str, ...] = ("binary", "choice", "rank")
+
 VALID_SIGREG_CHUNK_AGGS: tuple[str, ...] = ("top2", "max", "mean")
 VALID_ROUTE_CHANNELS: tuple[str, ...] = ("idf", "sigreg", "abstain")
 
@@ -111,6 +130,122 @@ def normalize_rel_path(path: str) -> str:
 def _slugify(val: str, fallback: str = "general") -> str:
     s = _SLUG_BAD_RE.sub("-", str(val or "").strip().lower()).strip("-._")
     return s or fallback
+
+
+# ---------------------------------------------------------------------------
+# B10 Verbatim Temporal-Anchor Extraction & Salience Gini Telemetry
+# ---------------------------------------------------------------------------
+
+_ISO_DATETIME_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"
+)
+_FILE_EXT_PATTERN = (
+    r"py|pyi|rs|c|cc|cpp|h|hpp|cu|js|mjs|cjs|ts|tsx|jsx|go|java|rb|sh|"
+    r"md|markdown|rst|txt|adoc|json|jsonl|toml|yaml|yml|ini|cfg|env|"
+    r"kvb|kvcore|npz|pt|sql|csv|html|css|xml|log"
+)
+_FILE_PATH_EXT_RE = re.compile(
+    rf"(?<![A-Za-z0-9_./:-])(?:/?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:{_FILE_EXT_PATTERN})"
+    r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_ABS_UNIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_:])(?:/[A-Za-z_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)+)"
+    r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?(?![A-Za-z0-9_])"
+)
+_GIT_SHA_FULL_RE = re.compile(r"\b[0-9a-fA-F]{40}\b")
+_GIT_SHA_CTX_RE = re.compile(
+    r"(?:(?<=\bcommit\s)|(?<=\bsha=)|(?<=\bsha:)|(?<=\brev=)|(?<=@))[0-9a-fA-F]{7,40}\b",
+    re.IGNORECASE,
+)
+_GIT_SHA_MIXED_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])(?=[0-9a-f]{7,40}(?![A-Za-z0-9_]))(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![A-Za-z0-9_])"
+)
+_COMPARATOR_CONST_RE = re.compile(
+    r"(?:>=|<=|==|!=|>|<)\s*-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?(?:\s*(?:%|k|K|M|G|ms|GiB|GB|MB|KB|°C)\b|%)?"
+)
+_KV_CONST_RE = re.compile(
+    r"\b[A-Za-z_][A-Za-z0-9_]*\s*=\s*-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?(?:%|(?:k|K|M|G|ms|GiB|GB|MB|KB|°C)\b)?"
+)
+_PORT_CONST_RE = re.compile(
+    r"(?:\bport\s*[=:]?\s*\d{2,5}\b|(?:localhost|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}\b|(?<!\d):\d{2,5}\b)",
+    re.IGNORECASE,
+)
+_VERSION_CONST_RE = re.compile(
+    r"\b(?:v\d+(?:\.\d+){0,3}(?:[-+][A-Za-z0-9.-]+)?|\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)\b"
+)
+_NUMERIC_CONST_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:\d+(?:\.\d+)?%|\d+(?:\.\d+)?[eE][+-]?\d+|\d+(?:,\d{3})+(?:\.\d+)?|"
+    r"\d+(?:\.\d+)?(?:k|K|M|G|ms|GiB|GB|MB|KB|°C)\b|\d+\.\d+|\d{4,})(?![A-Za-z0-9_])"
+)
+
+_TEMPORAL_ANCHOR_PATTERNS: tuple[re.Pattern[str], ...] = (
+    _ISO_DATETIME_RE,
+    _FILE_PATH_EXT_RE,
+    _ABS_UNIX_PATH_RE,
+    _GIT_SHA_FULL_RE,
+    _GIT_SHA_CTX_RE,
+    _GIT_SHA_MIXED_RE,
+    _COMPARATOR_CONST_RE,
+    _KV_CONST_RE,
+    _PORT_CONST_RE,
+    _VERSION_CONST_RE,
+    _NUMERIC_CONST_RE,
+)
+
+
+def extract_temporal_anchors(text: str | Sequence[str]) -> list[str]:
+    """Extract verbatim temporal & factual anchors to protect against SHY/gist decay (`SWC-Temporal`).
+
+    Deterministically extracts (in first-seen verbatim order, deduplicated, zero overlap fragmentation):
+      1. ISO dates & ISO-8601 timestamps (`2026-12-17`, `2026-12-17T14:50:34Z`),
+      2. File paths & line ranges (`kvlink/studio/memory_core.py#L462-L580`, `auth/session.py:42`),
+      3. Git commit SHAs (`7-40` hex), and
+      4. Numeric version / port / threshold constants (`v1.2.3`, `:8188`, `>= 65536`, `max_tokens=262144`, `0.047`).
+    """
+    if isinstance(text, str):
+        segments: Sequence[str] = (text,)
+    else:
+        segments = tuple(str(seg) for seg in text if seg is not None and str(seg).strip())
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for seg in segments:
+        if not seg:
+            continue
+        occupied: list[tuple[int, int]] = []
+        hits: list[tuple[int, int, str]] = []
+        for pat in _TEMPORAL_ANCHOR_PATTERNS:
+            for match in pat.finditer(seg):
+                s, e = match.span()
+                if s >= e:
+                    continue
+                if any(not (e <= os_ or s >= oe_) for os_, oe_ in occupied):
+                    continue
+                tok = match.group(0).strip()
+                if not tok:
+                    continue
+                occupied.append((s, e))
+                hits.append((s, e, tok))
+        hits.sort(key=lambda item: (item[0], item[1]))
+        for _, _, tok in hits:
+            if tok not in seen:
+                seen.add(tok)
+                out.append(tok)
+    return out
+
+
+def compute_salience_gini(values: Sequence[float]) -> float:
+    """Compute exact Gini coefficient in `[0.0, 1.0)` over non-negative salience values."""
+    clean = sorted(max(0.0, float(v)) for v in values if math.isfinite(float(v)))
+    n = len(clean)
+    if n <= 1:
+        return 0.0
+    total = sum(clean)
+    if total <= 1e-12:
+        return 0.0
+    weighted = sum((2 * (idx + 1) - n - 1) * val for idx, val in enumerate(clean))
+    return round(max(0.0, min(1.0, weighted / (float(n) * total))), 6)
 
 
 def tokenize_identifiers(text: str) -> tuple[list[str], set[str]]:
@@ -1203,8 +1338,8 @@ def _coerce_2d_rows_py(vec: Any) -> list[list[float]]:
     if not isinstance(vec, (list, tuple)) or len(vec) == 0:
         raise ValueError("embedding must be a non-empty 1D or 2D vector")
     first = vec[0]
-    if isinstance(first, (list, tuple)):
-        rows = [[float(v) for v in row] for row in vec]
+    if isinstance(first, (list, tuple)) or hasattr(first, "tolist"):
+        rows = [[float(v) for v in (row.tolist() if hasattr(row, "tolist") else row)] for row in vec]
         dim = len(rows[0])
         if dim == 0 or any(len(r) != dim for r in rows):
             raise ValueError("all embedding rows must share a positive dimension")
@@ -1883,6 +2018,8 @@ class BrickRecord:
     sigreg_chunks: int = 0
     sigreg_dtype: str = "float16"
     canonical_ast_sha: str = ""
+    pinned_anchors: tuple[str, ...] = ()
+    recall_reconsolidation_count: int = 0
 
     @property
     def stale(self) -> bool:
@@ -1928,6 +2065,8 @@ class BrickRecord:
             "sigreg_dim": self.sigreg_dim,
             "sigreg_chunks": self.sigreg_chunks,
             "sigreg_dtype": self.sigreg_dtype if self.has_sigreg_embedding else None,
+            "pinned_anchors": list(self.pinned_anchors),
+            "recall_reconsolidation_count": int(self.recall_reconsolidation_count),
             "updated_at": self.updated_at,
         }
 
@@ -2119,6 +2258,477 @@ class DualChannelRouteDecision:
 
 
 # ---------------------------------------------------------------------------
+# Track A Zero-Decode System-1 Triage (`System1DecisionHead` / `decide_batch()`)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class System1Decision:
+    """Zero-decode cosine triage decision from `System1DecisionHead` (`<1 ms` CPU)."""
+
+    mode: str
+    decision: str
+    abstained: bool
+    margin: float
+    signed_margin: float
+    margin_floor: float
+    top_label: Optional[str]
+    top_score: float
+    second_score: float
+    scores: dict[str, float]
+    ranking: tuple[tuple[str, float], ...]
+    effective_dim: int
+    confidence: float
+    abstain_reason: Optional[str] = None
+    latency_ms: float = 0.0
+
+    @property
+    def ordered_labels(self) -> list[str]:
+        return [lbl for lbl, _ in self.ranking]
+
+    @property
+    def ordered_scores(self) -> list[float]:
+        return [sc for _, sc in self.ranking]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "decision": self.decision,
+            "abstained": self.abstained,
+            "margin": round(self.margin, 6),
+            "signed_margin": round(self.signed_margin, 6),
+            "margin_floor": round(self.margin_floor, 6),
+            "top_label": self.top_label,
+            "top_score": round(self.top_score, 6),
+            "second_score": round(self.second_score, 6),
+            "scores": {k: round(v, 6) for k, v in self.scores.items()},
+            "ranking": [[lbl, round(sc, 6)] for lbl, sc in self.ranking],
+            "effective_dim": self.effective_dim,
+            "confidence": round(self.confidence, 6),
+            "abstain_reason": self.abstain_reason,
+            "latency_ms": round(self.latency_ms, 4),
+        }
+
+
+def _validate_matryoshka_dim(matryoshka_dim: Optional[int], raw_dim: int) -> int:
+    if raw_dim <= 0:
+        raise ValueError(f"Embedding dimension must be positive (got {raw_dim})")
+    if matryoshka_dim is None:
+        return raw_dim
+    m_dim = int(matryoshka_dim)
+    if m_dim not in VALID_MATRYOSHKA_DIMS:
+        raise ValueError(
+            f"Unsupported matryoshka_dim={m_dim!r}; expected one of {list(VALID_MATRYOSHKA_DIMS)}"
+        )
+    if m_dim > raw_dim:
+        raise ValueError(
+            f"matryoshka_dim={m_dim} exceeds input embedding dimension {raw_dim}"
+        )
+    return m_dim
+
+
+class System1DecisionHead:
+    """Vectorized zero-decode System-1 triage head over MRL / SIGReg embeddings (`<1 ms` CPU).
+
+    Implements the `meta-encoder-v1` + `EfficientJev` decision-head pattern in pure NumPy
+    (zero `torch` imports, with pure-stdlib fallback) for `256d` FP16 MRL `EmbeddingGemma-2`
+    or `128d` SIGReg vectors:
+      - `"binary"`: calibrated `yes`/`no` routing with VoE / Sensor #2 dead-zone
+        (`|s_pos - s_neg| < margin_floor` -> `"abstain"`).
+      - `"choice"`: closed-set `2-26` option selection (brick-mount tier, domain routing,
+        tool triage) with top1-top2 margin dead-zone abstention.
+      - `"rank"`: ordered-score ranking over pre-encoded candidate prototypes (`Q @ P.T`)
+        with optional Matryoshka (`128 / 256 / 512 / 768`) prefix truncation prior to L2
+        re-normalization.
+    """
+
+    def __init__(
+        self,
+        *,
+        margin_floor: float = DEFAULT_SYSTEM1_MARGIN_FLOOR,
+        matryoshka_dim: Optional[int] = None,
+        default_prototypes: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        mf = float(margin_floor)
+        if not math.isfinite(mf) or mf < 0.0:
+            raise ValueError(f"margin_floor must be finite and >= 0 (got {margin_floor!r})")
+        if matryoshka_dim is not None and int(matryoshka_dim) not in VALID_MATRYOSHKA_DIMS:
+            raise ValueError(
+                f"Unsupported matryoshka_dim={matryoshka_dim!r}; expected one of {list(VALID_MATRYOSHKA_DIMS)}"
+            )
+        self._lock = threading.RLock()
+        self.margin_floor: float = mf
+        self.default_matryoshka_dim: Optional[int] = int(matryoshka_dim) if matryoshka_dim is not None else None
+        # Registered prototype banks: bank_name -> (labels_tuple, raw_array_or_rows, raw_dim, is_fp16)
+        self._banks: dict[str, tuple[tuple[str, ...], Any, int, bool]] = {}
+        if default_prototypes is not None:
+            self.register_prototypes("default", default_prototypes)
+
+    @staticmethod
+    def _coerce_prototypes_raw(
+        prototypes: Any,
+        labels: Optional[Sequence[str]] = None,
+    ) -> tuple[tuple[str, ...], Any, int]:
+        if isinstance(prototypes, Mapping):
+            if not prototypes:
+                raise ValueError("prototypes mapping must be non-empty")
+            lbls = tuple(str(k) for k in prototypes.keys())
+            rows = list(prototypes.values())
+        else:
+            np_mod = _get_numpy()
+            if np_mod is not None:
+                arr = np_mod.asarray(prototypes, dtype=np_mod.float32)
+                if arr.ndim == 1:
+                    arr = arr[None, :]
+                elif arr.ndim != 2:
+                    raise ValueError(f"prototypes array must be 2D [K, D] (got shape {arr.shape})")
+                k_rows, raw_dim = int(arr.shape[0]), int(arr.shape[1])
+                if k_rows == 0 or raw_dim == 0:
+                    raise ValueError(f"prototypes array must be non-empty (got shape {arr.shape})")
+                lbls = tuple(str(x) for x in labels) if labels is not None else tuple(f"opt_{i}" for i in range(k_rows))
+                if len(lbls) != k_rows:
+                    raise ValueError(f"labels length ({len(lbls)}) must match prototypes rows ({k_rows})")
+                return lbls, arr, raw_dim
+            rows = _coerce_2d_rows_py(prototypes)
+            lbls = tuple(str(x) for x in labels) if labels is not None else tuple(f"opt_{i}" for i in range(len(rows)))
+            if len(lbls) != len(rows):
+                raise ValueError(f"labels length ({len(lbls)}) must match prototypes rows ({len(rows)})")
+
+        np_mod = _get_numpy()
+        if np_mod is not None:
+            arr = np_mod.asarray(rows, dtype=np_mod.float32)
+            if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] == 0:
+                raise ValueError(f"prototypes must form a non-empty 2D [K, D] matrix (got shape {arr.shape})")
+            return lbls, arr, int(arr.shape[1])
+
+        py_rows = _coerce_2d_rows_py(rows)
+        return lbls, py_rows, len(py_rows[0])
+
+    @staticmethod
+    def _prepare_unit_matrix_np(
+        raw: Any,
+        *,
+        matryoshka_dim: Optional[int],
+        np_mod: Any,
+    ) -> tuple[Any, int]:
+        arr = np_mod.asarray(raw, dtype=np_mod.float32)
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        elif arr.ndim != 2:
+            raise ValueError(f"Expected 1D or 2D embedding matrix (got shape {arr.shape})")
+        if arr.shape[0] == 0 or arr.shape[1] == 0:
+            raise ValueError(f"Embedding matrix must be non-empty (got shape {arr.shape})")
+        eff_dim = _validate_matryoshka_dim(matryoshka_dim, int(arr.shape[1]))
+        if eff_dim < int(arr.shape[1]):
+            arr = arr[:, :eff_dim]
+        if not np_mod.all(np_mod.isfinite(arr)):
+            raise ValueError("Embedding matrix contains non-finite values")
+        norms = np_mod.linalg.norm(arr, axis=1, keepdims=True)
+        unit = np_mod.ascontiguousarray(arr / np_mod.maximum(norms, 1e-12), dtype=np_mod.float32)
+        return unit, eff_dim
+
+    @staticmethod
+    def _prepare_unit_matrix_py(
+        raw: Any,
+        *,
+        matryoshka_dim: Optional[int],
+    ) -> tuple[list[list[float]], int]:
+        rows = _coerce_2d_rows_py(raw)
+        raw_dim = len(rows[0])
+        eff_dim = _validate_matryoshka_dim(matryoshka_dim, raw_dim)
+        unit_rows: list[list[float]] = []
+        for row in rows:
+            sliced = row[:eff_dim]
+            for v in sliced:
+                if not math.isfinite(v):
+                    raise ValueError("Embedding matrix contains non-finite values")
+            nr = math.sqrt(sum(v * v for v in sliced))
+            inv = 1.0 / max(nr, 1e-12)
+            unit_rows.append([v * inv for v in sliced])
+        return unit_rows, eff_dim
+
+    def register_prototypes(
+        self,
+        bank_name: str,
+        prototypes: Any,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        matryoshka_dim: Optional[int] = None,
+        fp16: bool = True,
+    ) -> dict[str, Any]:
+        """Register a pre-encoded prototype bank (compact FP16 storage by default)."""
+        bname = str(bank_name or "").strip()
+        if not bname:
+            raise ValueError("bank_name must be a non-empty string")
+        lbls, raw_mat, raw_dim = self._coerce_prototypes_raw(prototypes, labels=labels)
+        eff_dim = _validate_matryoshka_dim(matryoshka_dim, raw_dim)
+        np_mod = _get_numpy()
+        if np_mod is not None:
+            unit_mat, eff_dim = self._prepare_unit_matrix_np(raw_mat, matryoshka_dim=matryoshka_dim, np_mod=np_mod)
+            stored = np_mod.ascontiguousarray(unit_mat.astype(np_mod.float16 if fp16 else np_mod.float32))
+            byte_size = int(stored.nbytes)
+        else:
+            stored, eff_dim = self._prepare_unit_matrix_py(raw_mat, matryoshka_dim=matryoshka_dim)
+            byte_size = len(lbls) * eff_dim * (2 if fp16 else 4)
+        with self._lock:
+            self._banks[bname] = (lbls, stored, eff_dim, bool(fp16))
+        return {
+            "bank_name": bname,
+            "num_prototypes": len(lbls),
+            "labels": list(lbls),
+            "dim": eff_dim,
+            "fp16": bool(fp16),
+            "bytes": byte_size,
+        }
+
+    def get_prototype_bank(self, bank_name: str) -> Optional[dict[str, Any]]:
+        bname = str(bank_name or "").strip()
+        with self._lock:
+            entry = self._banks.get(bname)
+            if entry is None:
+                return None
+            lbls, stored, dim, is_fp16 = entry
+            return {
+                "bank_name": bname,
+                "labels": list(lbls),
+                "num_prototypes": len(lbls),
+                "dim": dim,
+                "fp16": is_fp16,
+                "bytes": int(stored.nbytes) if hasattr(stored, "nbytes") else len(lbls) * dim * (2 if is_fp16 else 4),
+            }
+
+    def decide_batch(
+        self,
+        queries: Any,
+        prototypes: Optional[Any] = None,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        mode: str = "choice",
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Optional[int] = None,
+        positive_label: str = "yes",
+        negative_label: str = "no",
+        bank_name: Optional[str] = None,
+    ) -> list[System1Decision]:
+        """Vectorized zero-decode System-1 triage across a batch of query embeddings (`Q @ P.T`)."""
+        t0 = time.perf_counter()
+        eff_mode = str(mode or "choice").strip().lower()
+        if eff_mode not in VALID_SYSTEM1_MODES:
+            raise ValueError(f"Unknown mode {mode!r}; expected one of {list(VALID_SYSTEM1_MODES)}")
+
+        eff_margin_floor = self.margin_floor if margin_floor is None else float(margin_floor)
+        if not math.isfinite(eff_margin_floor) or eff_margin_floor < 0.0:
+            raise ValueError(f"margin_floor must be finite and >= 0 (got {margin_floor!r})")
+
+        eff_mrl = self.default_matryoshka_dim if matryoshka_dim is None else int(matryoshka_dim)
+        if eff_mrl is not None and eff_mrl not in VALID_MATRYOSHKA_DIMS:
+            raise ValueError(
+                f"Unsupported matryoshka_dim={eff_mrl!r}; expected one of {list(VALID_MATRYOSHKA_DIMS)}"
+            )
+
+        # Resolve candidate prototypes
+        if prototypes is not None:
+            proto_labels, proto_raw, proto_dim = self._coerce_prototypes_raw(prototypes, labels=labels)
+        else:
+            bkey = str(bank_name or "default").strip()
+            with self._lock:
+                bank_entry = self._banks.get(bkey)
+            if bank_entry is None:
+                raise ValueError(
+                    f"No prototypes provided and prototype bank {bkey!r} is not registered"
+                )
+            proto_labels, proto_raw, proto_dim, _ = bank_entry
+
+        num_opts = len(proto_labels)
+        if eff_mode == "binary":
+            if num_opts != 2:
+                raise ValueError(f"binary mode requires exactly 2 prototypes (got {num_opts})")
+            pos_lbl = str(positive_label or "yes")
+            neg_lbl = str(negative_label or "no")
+            if pos_lbl in proto_labels and neg_lbl in proto_labels:
+                pos_idx = proto_labels.index(pos_lbl)
+                neg_idx = proto_labels.index(neg_lbl)
+            else:
+                pos_idx, neg_idx = 0, 1
+                pos_lbl, neg_lbl = proto_labels[0], proto_labels[1]
+        elif eff_mode == "choice":
+            if not (MIN_CLOSED_SET_OPTIONS <= num_opts <= MAX_CLOSED_SET_OPTIONS):
+                raise ValueError(
+                    f"choice mode requires between {MIN_CLOSED_SET_OPTIONS} and {MAX_CLOSED_SET_OPTIONS} "
+                    f"options (got {num_opts})"
+                )
+            pos_idx = neg_idx = -1
+            pos_lbl = neg_lbl = ""
+        else:
+            if num_opts < 1:
+                raise ValueError("rank mode requires at least 1 prototype")
+            pos_idx = neg_idx = -1
+            pos_lbl = neg_lbl = ""
+
+        np_mod = _get_numpy()
+        if np_mod is not None:
+            q_unit, q_dim = self._prepare_unit_matrix_np(queries, matryoshka_dim=eff_mrl, np_mod=np_mod)
+            p_unit, p_dim = self._prepare_unit_matrix_np(proto_raw, matryoshka_dim=eff_mrl, np_mod=np_mod)
+            if q_dim != p_dim:
+                raise ValueError(f"Query dim ({q_dim}) does not match prototype dim ({p_dim})")
+            sim_mat = q_unit @ p_unit.T  # [B, K] exact cosine matrix
+            scores_rows: list[list[float]] = sim_mat.tolist()
+            order_rows: list[list[int]] = np_mod.argsort(-sim_mat, axis=1, kind="stable").tolist()
+            eff_dim = q_dim
+        else:
+            q_unit_py, q_dim = self._prepare_unit_matrix_py(queries, matryoshka_dim=eff_mrl)
+            p_unit_py, p_dim = self._prepare_unit_matrix_py(proto_raw, matryoshka_dim=eff_mrl)
+            if q_dim != p_dim:
+                raise ValueError(f"Query dim ({q_dim}) does not match prototype dim ({p_dim})")
+            scores_rows = [[_py_dot(qv, pv) for pv in p_unit_py] for qv in q_unit_py]
+            order_rows = [sorted(range(num_opts), key=lambda idx, r=row: (-r[idx], idx)) for row in scores_rows]
+            eff_dim = q_dim
+
+        batch_latency_ms = (time.perf_counter() - t0) * 1000.0
+        decisions: list[System1Decision] = []
+        floor_denom = max(eff_margin_floor * 2.5, 1e-6)
+        abstain_denom = max(eff_margin_floor, 1e-6)
+
+        for row_scores, row_order in zip(scores_rows, order_rows):
+            score_map = {proto_labels[j]: row_scores[j] for j in range(num_opts)}
+            ranking = tuple((proto_labels[j], row_scores[j]) for j in row_order)
+            top_lbl = proto_labels[row_order[0]]
+            top_sc = row_scores[row_order[0]]
+            second_sc = row_scores[row_order[1]] if num_opts > 1 else 0.0
+
+            if eff_mode == "binary":
+                s_pos = row_scores[pos_idx]
+                s_neg = row_scores[neg_idx]
+                signed_margin = s_pos - s_neg
+                margin = abs(signed_margin)
+                abstained = margin < eff_margin_floor
+                if abstained:
+                    dec_str = "abstain"
+                    abstain_reason: Optional[str] = "margin_below_dead_zone"
+                    conf = min(0.49, max(0.0, 0.45 * (margin / abstain_denom)))
+                else:
+                    dec_str = pos_lbl if signed_margin >= 0.0 else neg_lbl
+                    abstain_reason = None
+                    conf = max(0.51, min(1.0, 0.50 + 0.50 * min(1.0, margin / floor_denom)))
+            else:
+                margin = (top_sc - second_sc) if num_opts > 1 else top_sc
+                signed_margin = margin
+                abstained = (num_opts > 1) and (margin < eff_margin_floor)
+                if abstained:
+                    dec_str = "abstain"
+                    abstain_reason = "margin_below_dead_zone"
+                    conf = min(0.49, max(0.0, 0.45 * (margin / abstain_denom)))
+                else:
+                    dec_str = top_lbl
+                    abstain_reason = None
+                    conf = max(0.51, min(1.0, 0.50 + 0.50 * min(1.0, margin / floor_denom)))
+
+            decisions.append(
+                System1Decision(
+                    mode=eff_mode,
+                    decision=dec_str,
+                    abstained=abstained,
+                    margin=margin,
+                    signed_margin=signed_margin,
+                    margin_floor=eff_margin_floor,
+                    top_label=top_lbl,
+                    top_score=top_sc,
+                    second_score=second_sc,
+                    scores=score_map,
+                    ranking=ranking,
+                    effective_dim=eff_dim,
+                    confidence=conf,
+                    abstain_reason=abstain_reason,
+                    latency_ms=batch_latency_ms,
+                )
+            )
+        return decisions
+
+    def decide(
+        self,
+        query: Any,
+        prototypes: Optional[Any] = None,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        mode: str = "choice",
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Optional[int] = None,
+        positive_label: str = "yes",
+        negative_label: str = "no",
+        bank_name: Optional[str] = None,
+    ) -> System1Decision:
+        """Single-query convenience wrapper around `decide_batch()`."""
+        np_mod = _get_numpy()
+        if np_mod is not None:
+            q_arr = np_mod.asarray(query, dtype=np_mod.float32)
+            if q_arr.ndim == 1:
+                q_batch = q_arr[None, :]
+            elif q_arr.ndim == 2 and q_arr.shape[0] == 1:
+                q_batch = q_arr
+            else:
+                raise ValueError(f"decide() expects a single 1D query vector (got shape {q_arr.shape}); use decide_batch()")
+        else:
+            q_rows = _coerce_2d_rows_py(query)
+            if len(q_rows) != 1:
+                raise ValueError(f"decide() expects a single 1D query vector (got {len(q_rows)} rows); use decide_batch()")
+            q_batch = q_rows
+        return self.decide_batch(
+            q_batch,
+            prototypes=prototypes,
+            labels=labels,
+            mode=mode,
+            margin_floor=margin_floor,
+            matryoshka_dim=matryoshka_dim,
+            positive_label=positive_label,
+            negative_label=negative_label,
+            bank_name=bank_name,
+        )[0]
+
+    def decide_binary(
+        self,
+        query: Any,
+        positive_prototype: Any,
+        negative_prototype: Any,
+        *,
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Optional[int] = None,
+        positive_label: str = "yes",
+        negative_label: str = "no",
+    ) -> System1Decision:
+        """Binary `yes/no/abstain` System-1 triage against explicit positive/negative prototypes."""
+        return self.decide(
+            query,
+            prototypes={positive_label: positive_prototype, negative_label: negative_prototype},
+            mode="binary",
+            margin_floor=margin_floor,
+            matryoshka_dim=matryoshka_dim,
+            positive_label=positive_label,
+            negative_label=negative_label,
+        )
+
+    def decide_binary_batch(
+        self,
+        queries: Any,
+        positive_prototype: Any,
+        negative_prototype: Any,
+        *,
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Optional[int] = None,
+        positive_label: str = "yes",
+        negative_label: str = "no",
+    ) -> list[System1Decision]:
+        """Batched binary `yes/no/abstain` System-1 triage against explicit positive/negative prototypes."""
+        return self.decide_batch(
+            queries,
+            prototypes={positive_label: positive_prototype, negative_label: negative_prototype},
+            mode="binary",
+            margin_floor=margin_floor,
+            matryoshka_dim=matryoshka_dim,
+            positive_label=positive_label,
+            negative_label=negative_label,
+        )
+
+
+# ---------------------------------------------------------------------------
 # L1 Hippocampal Index & L1.5 SIGReg Dual-Channel Confidence-Gated Router
 # ---------------------------------------------------------------------------
 
@@ -2192,12 +2802,20 @@ class HippocampalIndex:
         self._sigreg_single_dim: int = 0
         self._sigreg_multi_ids: list[str] = []
         self._sigreg_py_single_rows: list[tuple[str, list[float]]] = []
+        self._system1_head: System1DecisionHead = System1DecisionHead(
+            margin_floor=self.confidence_config.sigreg_margin_threshold
+        )
 
     # --- Configuration & L1.5 SIGReg Projector ---
+
+    @property
+    def system1_head(self) -> System1DecisionHead:
+        return self._system1_head
 
     def set_confidence_config(self, config: RouterConfidenceConfig) -> None:
         with self._lock:
             self.confidence_config = config
+            self._system1_head.margin_floor = float(config.sigreg_margin_threshold)
 
     @property
     def sigreg_projector(self) -> Optional[SIGRegProjector]:
@@ -2275,6 +2893,8 @@ class HippocampalIndex:
         raw_nope_k: Optional[Any] = None,
         sigreg_dtype: str = "float16",
         canonical_ast_sha: Optional[str] = None,
+        pinned_anchors: Optional[Sequence[str]] = None,
+        auto_pin_anchors: bool = True,
     ) -> BrickRecord:
         """Register or refresh a brick in the L1 Hippocampal Index (clears stale methylation).
 
@@ -2365,6 +2985,7 @@ class HippocampalIndex:
             preserved_claims = set(existing.linked_claim_ids) if existing is not None else set()
             preserved_success = existing.success_hits if existing is not None else 0
             preserved_distractor = existing.distractor_hits if existing is not None else 0
+            preserved_recon = existing.recall_reconsolidation_count if existing is not None else 0
             eff_content_sha = str(content_sha or "")
 
             sr_bytes, sr_dim, sr_chunks, sr_dtype = self._pack_brick_embedding_unlocked(
@@ -2396,6 +3017,22 @@ class HippocampalIndex:
                 if canonical_ast_sha is not None
                 else (existing.canonical_ast_sha if (existing is not None and eff_content_sha and eff_content_sha == existing.content_sha) else "")
             )
+            anchor_list: list[str] = []
+            seen_anchors: set[str] = set()
+            if pinned_anchors:
+                for raw_a in pinned_anchors:
+                    tok = str(raw_a or "").strip()
+                    if tok and tok not in seen_anchors:
+                        seen_anchors.add(tok)
+                        anchor_list.append(tok)
+            if auto_pin_anchors:
+                extracted = extract_temporal_anchors(
+                    [*norm_files, *norm_headers, body_text, eff_content_sha]
+                )
+                for tok in extracted:
+                    if tok not in seen_anchors:
+                        seen_anchors.add(tok)
+                        anchor_list.append(tok)
 
             rec = BrickRecord(
                 brick_id=bid,
@@ -2420,6 +3057,8 @@ class HippocampalIndex:
                 sigreg_chunks=sr_chunks,
                 sigreg_dtype=sr_dtype,
                 canonical_ast_sha=eff_ast_sha,
+                pinned_anchors=tuple(anchor_list),
+                recall_reconsolidation_count=preserved_recon,
             )
             self._bricks[bid] = rec
             for term in rec.term_counts.keys():
@@ -2649,9 +3288,11 @@ class HippocampalIndex:
                 all_before = [float(r.salience) for r in all_bricks]
                 mean_before = sum(all_before) / float(n_total)
                 max_before = max(all_before)
+                gini_before = compute_salience_gini(all_before)
             else:
                 mean_before = 0.0
                 max_before = 0.0
+                gini_before = 0.0
 
             if adjustable:
                 adj_before = [max(1e-9, float(r.salience)) for r in adjustable]
@@ -2680,19 +3321,24 @@ class HippocampalIndex:
 
                 for rec, v in zip(adjustable, relaxed):
                     rec.salience = max(lo_sal, min(hi_sal, eff_scale * v))
-                unprot_mean_after = sum(float(r.salience) for r in adjustable) / float(len(adjustable))
+                unprot_after = [float(r.salience) for r in adjustable]
+                unprot_mean_after = sum(unprot_after) / float(len(adjustable))
+                unprot_gini_after = compute_salience_gini(unprot_after)
             else:
                 eff_scale = 1.0
                 unprot_mean_before = 0.0
                 unprot_mean_after = 0.0
+                unprot_gini_after = 0.0
 
             if n_total > 0:
                 all_after = [float(r.salience) for r in all_bricks]
                 mean_after = sum(all_after) / float(n_total)
                 max_after = max(all_after)
+                gini_after = compute_salience_gini(all_after)
             else:
                 mean_after = 0.0
                 max_after = 0.0
+                gini_after = 0.0
 
             # Multiplicative sleep downscaling + weak-edge pruning on Hebbian co-activation graph
             edges_before = len(self._hebbian_edges)
@@ -2759,6 +3405,7 @@ class HippocampalIndex:
             edges_after = len(self._hebbian_edges)
             total_edge_after = sum(abs(float(w)) for w in self._hebbian_edges.values())
             max_edge_after = max((abs(float(w)) for w in self._hebbian_edges.values()), default=0.0)
+            pinned_anchors_total = sum(len(r.pinned_anchors) for r in all_bricks)
 
             return {
                 "brick_count": n_total,
@@ -2773,6 +3420,10 @@ class HippocampalIndex:
                 "unprotected_mean_salience_after": round(unprot_mean_after, 6),
                 "max_salience_before": round(max_before, 6),
                 "max_salience_after": round(max_after, 6),
+                "salience_gini_before": gini_before,
+                "salience_gini_after": gini_after,
+                "unprotected_salience_gini_after": unprot_gini_after,
+                "pinned_anchors_total": pinned_anchors_total,
                 "hub_ratio_before": round(max_before / mean_before, 6) if mean_before > 0.0 else 0.0,
                 "hub_ratio_after": round(max_after / mean_after, 6) if mean_after > 0.0 else 0.0,
                 "edges_before": edges_before,
@@ -2781,6 +3432,102 @@ class HippocampalIndex:
                 "total_edge_weight_before": round(total_edge_before, 6),
                 "total_edge_weight_after": round(total_edge_after, 6),
                 "max_edge_weight_after": round(max_edge_after, 6),
+            }
+
+    def reconsolidate_on_recall(
+        self,
+        brick_id: str,
+        *,
+        surprise_kind: str,
+        salience_boost: float = DEFAULT_RECONSOLIDATION_BOOST,
+        max_salience: Optional[float] = None,
+        salience_ceiling_ratio: float = DEFAULT_RECONSOLIDATION_CEILING_RATIO,
+        coactivated_brick_ids: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """REALM-style bounded post-retrieval reconsolidation obeying the grounded-surprise firewall.
+
+        When an active (non-methylated) brick is retrieved and verified useful by a grounded
+        external signal (`VALID_SURPRISE_KINDS`), grants a diminishing-returns homeostatic
+        salience refresh strictly below the ceiling so active long-term truths resist premature
+        SHY pruning without causing ceiling saturation. Refuses ungrounded signals and stale bricks.
+        """
+        kind = str(surprise_kind or "").strip().lower()
+        if kind not in VALID_SURPRISE_KINDS:
+            raise ValueError(
+                f"Ungrounded or unknown surprise_kind {surprise_kind!r}; "
+                f"must be one of {list(VALID_SURPRISE_KINDS)}"
+            )
+        boost = float(salience_boost)
+        if not math.isfinite(boost) or boost <= 0.0:
+            raise ValueError(f"salience_boost must be finite and > 0 (got {salience_boost!r})")
+        ceil_ratio = float(salience_ceiling_ratio)
+        if not math.isfinite(ceil_ratio) or not (0.1 <= ceil_ratio <= 0.98):
+            raise ValueError(
+                f"salience_ceiling_ratio must be in [0.1, 0.98] (got {salience_ceiling_ratio!r})"
+            )
+
+        bid = str(brick_id or "").strip()
+        with self._lock:
+            rec = self._bricks.get(bid)
+            if rec is None:
+                raise KeyError(f"Unknown brick_id: {bid!r}")
+            if rec.methylated:
+                return {
+                    "brick_id": bid,
+                    "reconsolidated": False,
+                    "reason": "brick_methylated_stale",
+                    "surprise_kind": kind,
+                    "salience_before": round(rec.salience, 6),
+                    "salience_after": round(rec.salience, 6),
+                    "salience_delta": 0.0,
+                    "pinned_anchors_preserved": len(rec.pinned_anchors),
+                    "recall_reconsolidation_count": rec.recall_reconsolidation_count,
+                }
+
+            default_cap = self.salience_min + (self.salience_max - self.salience_min) * ceil_ratio
+            eff_cap = min(self.salience_max, float(max_salience)) if max_salience is not None else default_cap
+            if not math.isfinite(eff_cap) or eff_cap <= self.salience_min:
+                raise ValueError(f"max_salience must be > salience_min (got {max_salience!r})")
+
+            sal_before = float(rec.salience)
+            headroom = max(0.0, eff_cap - sal_before)
+            eff_delta = min(boost, headroom * 0.5) if headroom > 0.0 else 0.0
+            rec.salience = self._clamp_salience(min(eff_cap, sal_before + eff_delta))
+            rec.success_hits += 1
+            rec.recall_reconsolidation_count += 1
+            rec.updated_at = time.time()
+
+            # Optional bounded co-activation refresh for verified active partners (never methylated)
+            refreshed_edges: dict[str, float] = {}
+            for nb_raw in coactivated_brick_ids:
+                nb = str(nb_raw or "").strip()
+                if not nb or nb == bid:
+                    continue
+                nb_rec = self._bricks.get(nb)
+                if nb_rec is None or nb_rec.methylated:
+                    continue
+                pair = (bid, nb) if bid < nb else (nb, bid)
+                cur_w = float(self._hebbian_edges.get(pair, 0.0))
+                edge_cap = 1.80
+                edge_headroom = max(0.0, edge_cap - cur_w)
+                nxt_w = min(edge_cap, cur_w + min(0.10, edge_headroom * 0.35))
+                self._hebbian_edges[pair] = nxt_w
+                self._hebbian_adj.setdefault(bid, set()).add(nb)
+                self._hebbian_adj.setdefault(nb, set()).add(bid)
+                refreshed_edges[f"{pair[0]}<->{pair[1]}"] = round(nxt_w, 6)
+
+            return {
+                "brick_id": bid,
+                "reconsolidated": True,
+                "reason": "verified_recall_refresh",
+                "surprise_kind": kind,
+                "salience_before": round(sal_before, 6),
+                "salience_after": round(rec.salience, 6),
+                "salience_delta": round(rec.salience - sal_before, 6),
+                "salience_cap": round(eff_cap, 6),
+                "pinned_anchors_preserved": len(rec.pinned_anchors),
+                "recall_reconsolidation_count": rec.recall_reconsolidation_count,
+                "refreshed_edges": refreshed_edges,
             }
 
     def record_coactivation(
@@ -4013,6 +4760,146 @@ class HippocampalIndex:
             selection_mode=selection_mode,
         )
 
+    def register_decision_prototypes(
+        self,
+        bank_name: str,
+        prototypes: Any,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        matryoshka_dim: Optional[int] = None,
+        fp16: bool = True,
+    ) -> dict[str, Any]:
+        """Register a named prototype bank on this index's `System1DecisionHead`."""
+        return self._system1_head.register_prototypes(
+            bank_name,
+            prototypes,
+            labels=labels,
+            matryoshka_dim=matryoshka_dim,
+            fp16=fp16,
+        )
+
+    def _collect_indexed_brick_prototypes_unlocked(
+        self,
+        *,
+        include_stale: bool = False,
+        shelf_prefix: Optional[str] = None,
+    ) -> tuple[list[str], list[Any]]:
+        shelf_filter = str(shelf_prefix or "").strip().lower().rstrip("/")
+        np_mod = _get_numpy()
+        lbls: list[str] = []
+        vecs: list[Any] = []
+        for bid, rec in self._bricks.items():
+            if not include_stale and rec.methylated:
+                continue
+            if shelf_filter:
+                canon = rec.call_number.canonical
+                if canon != shelf_filter and not canon.startswith(shelf_filter + "/"):
+                    continue
+            if not rec.has_sigreg_embedding:
+                continue
+            mat = rec.get_sigreg_vectors()
+            if mat is None:
+                continue
+            if np_mod is not None:
+                arr = np_mod.asarray(mat, dtype=np_mod.float32)
+                vec = arr.mean(axis=0) if arr.ndim == 2 else arr.reshape(-1)
+            else:
+                if mat and isinstance(mat[0], (list, tuple)):
+                    n_c = len(mat)
+                    vec = [sum(float(r[d]) for r in mat) / float(n_c) for d in range(len(mat[0]))]
+                else:
+                    vec = [float(v) for v in mat]
+            lbls.append(bid)
+            vecs.append(vec)
+        return lbls, vecs
+
+    def decide_batch(
+        self,
+        queries: Any,
+        prototypes: Optional[Any] = None,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        mode: str = "choice",
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Optional[int] = None,
+        positive_label: str = "yes",
+        negative_label: str = "no",
+        bank_name: Optional[str] = None,
+        include_stale: bool = False,
+        shelf_prefix: Optional[str] = None,
+    ) -> list[System1Decision]:
+        """Zero-decode batched System-1 triage (`<1 ms` CPU) over explicit prototypes, named banks, or active indexed bricks."""
+        eff_protos = prototypes
+        eff_labels = labels
+        if eff_protos is None and bank_name is None:
+            with self._lock:
+                if self._system1_head.get_prototype_bank("default") is None:
+                    b_labels, b_vecs = self._collect_indexed_brick_prototypes_unlocked(
+                        include_stale=include_stale,
+                        shelf_prefix=shelf_prefix,
+                    )
+                    if not b_labels:
+                        raise ValueError(
+                            "No prototypes provided, no default bank registered, and no active indexed brick embeddings available"
+                        )
+                    eff_protos = b_vecs
+                    eff_labels = b_labels
+        return self._system1_head.decide_batch(
+            queries,
+            prototypes=eff_protos,
+            labels=eff_labels,
+            mode=mode,
+            margin_floor=margin_floor,
+            matryoshka_dim=matryoshka_dim,
+            positive_label=positive_label,
+            negative_label=negative_label,
+            bank_name=bank_name,
+        )
+
+    def decide(
+        self,
+        query: Any,
+        prototypes: Optional[Any] = None,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        mode: str = "choice",
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Optional[int] = None,
+        positive_label: str = "yes",
+        negative_label: str = "no",
+        bank_name: Optional[str] = None,
+        include_stale: bool = False,
+        shelf_prefix: Optional[str] = None,
+    ) -> System1Decision:
+        """Zero-decode single-query System-1 triage (`binary` / `choice` / `rank`) on CPU."""
+        np_mod = _get_numpy()
+        if np_mod is not None:
+            q_arr = np_mod.asarray(query, dtype=np_mod.float32)
+            if q_arr.ndim == 1:
+                q_batch = q_arr[None, :]
+            elif q_arr.ndim == 2 and q_arr.shape[0] == 1:
+                q_batch = q_arr
+            else:
+                raise ValueError(f"decide() expects a single 1D query vector (got shape {q_arr.shape}); use decide_batch()")
+        else:
+            q_rows = _coerce_2d_rows_py(query)
+            if len(q_rows) != 1:
+                raise ValueError(f"decide() expects a single 1D query vector (got {len(q_rows)} rows); use decide_batch()")
+            q_batch = q_rows
+        return self.decide_batch(
+            q_batch,
+            prototypes=prototypes,
+            labels=labels,
+            mode=mode,
+            margin_floor=margin_floor,
+            matryoshka_dim=matryoshka_dim,
+            positive_label=positive_label,
+            negative_label=negative_label,
+            bank_name=bank_name,
+            include_stale=include_stale,
+            shelf_prefix=shelf_prefix,
+        )[0]
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             n_total = len(self._bricks)
@@ -4069,6 +4956,8 @@ __all__ = [
     "DEFAULT_MIN_RARE_HITS",
     "DEFAULT_MIN_TOP1_SCORE",
     "DEFAULT_RARE_SYMBOL_IDF_FLOOR",
+    "DEFAULT_RECONSOLIDATION_BOOST",
+    "DEFAULT_RECONSOLIDATION_CEILING_RATIO",
     "DEFAULT_SHY_DECAY_RATE",
     "DEFAULT_SHY_EDGE_PRUNE_THRESHOLD",
     "DEFAULT_SHY_TARGET_MEAN_SALIENCE",
@@ -4079,22 +4968,32 @@ __all__ = [
     "DEFAULT_SIGREG_IN_DIM",
     "DEFAULT_SIGREG_LATE_NOPE_LAYERS",
     "DEFAULT_SIGREG_MARGIN_THRESHOLD",
+    "DEFAULT_SYSTEM1_MARGIN_FLOOR",
     "DualChannelRouteDecision",
     "EvidenceClaimRecord",
     "HippocampalIndex",
     "HiveScoutWidthRecommendation",
+    "MAX_CLOSED_SET_OPTIONS",
+    "MIN_CLOSED_SET_OPTIONS",
     "RankedBrick",
     "RouteDecision",
     "RouterConfidenceConfig",
     "SIGRegProjector",
     "StaleInvalidationResult",
     "SymbolBloomFilter",
+    "System1Decision",
+    "System1DecisionHead",
+    "VALID_MATRYOSHKA_DIMS",
     "VALID_ROUTE_ACTIONS",
     "VALID_ROUTE_CHANNELS",
     "VALID_SIGREG_CHUNK_AGGS",
+    "VALID_SURPRISE_KINDS",
+    "VALID_SYSTEM1_MODES",
     "assign_call_number",
     "canonical_ast_hash",
+    "compute_salience_gini",
     "estimate_tensor_compressibility",
+    "extract_temporal_anchors",
     "is_cosmetic_edit",
     "normalize_rel_path",
     "pack_sigreg_embedding",

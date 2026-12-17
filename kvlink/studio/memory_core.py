@@ -39,7 +39,13 @@ from kvlink.studio.adapters import (
     MIN_THINKING_MAX_TOKENS,
     QWEN4_THINKING_SAMPLING,
 )
-from kvlink.studio.hippocampal_index import HippocampalIndex, canonical_ast_hash
+from kvlink.studio.hippocampal_index import (
+    DEFAULT_RECONSOLIDATION_BOOST,
+    HippocampalIndex,
+    VALID_SURPRISE_KINDS,
+    canonical_ast_hash,
+    extract_temporal_anchors,
+)
 from kvlink.studio.reflection_engine import CANONICAL_MODE_IDS
 
 # ---------------------------------------------------------------------------
@@ -57,15 +63,7 @@ VALID_EVENT_SOURCE_TAGS: tuple[str, ...] = (
     "reflection",
 )
 
-# Synaptic Tagging & Capture (Frey & Morris 1997 / STC-SHY-30R)
-VALID_SURPRISE_KINDS: tuple[str, ...] = (
-    "pytest_flip",
-    "crosscheck_reject",
-    "semantic_ast_break",
-    "obstruction_pivot_scar",
-    "do_not_revert",
-    "verified_edit",
-)
+# Synaptic Tagging & Capture (Frey & Morris 1997 / STC-SHY-30R; VALID_SURPRISE_KINDS imported from hippocampal_index)
 VALID_STC_STATES: tuple[str, ...] = ("provisional", "captured")
 DEFAULT_STC_TTL_WRAPS: int = 3
 DEFAULT_STC_TAG_TAU_TURNS: float = 5.0
@@ -483,6 +481,7 @@ class CausalEvent:
     stc_ttl_wraps: Optional[int] = None
     stc_captured_by: Optional[str] = None
     stc_surprise_kind: Optional[str] = None
+    pinned_anchors: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         self.turn_id = int(self.turn_id)
@@ -542,6 +541,30 @@ class CausalEvent:
         else:
             self.stc_surprise_kind = None
 
+        # B10 Verbatim Temporal-Anchor Pinning (SWC-Temporal guard: immutable tuple)
+        raw_explicit = (
+            (self.pinned_anchors,)
+            if isinstance(self.pinned_anchors, str)
+            else tuple(self.pinned_anchors or ())
+        )
+        extracted = extract_temporal_anchors(
+            [
+                self.target,
+                self.change_summary,
+                self.why,
+                *self.do_not_revert,
+                *self.dead_ends_rejected,
+            ]
+        )
+        merged_anchors: list[str] = []
+        seen_anchors: set[str] = set()
+        for tok in (*raw_explicit, *extracted):
+            clean_tok = str(tok or "").strip()
+            if clean_tok and clean_tok not in seen_anchors:
+                seen_anchors.add(clean_tok)
+                merged_anchors.append(clean_tok)
+        self.pinned_anchors = tuple(merged_anchors)
+
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
             "turn_id": self.turn_id,
@@ -577,6 +600,8 @@ class CausalEvent:
             d["stc_captured_by"] = self.stc_captured_by
         if self.stc_surprise_kind is not None:
             d["stc_surprise_kind"] = self.stc_surprise_kind
+        if self.pinned_anchors:
+            d["pinned_anchors"] = list(self.pinned_anchors)
         return d
 
     @classmethod
@@ -603,7 +628,26 @@ class CausalEvent:
             stc_ttl_wraps=data.get("stc_ttl_wraps"),
             stc_captured_by=data.get("stc_captured_by"),
             stc_surprise_kind=data.get("stc_surprise_kind"),
+            pinned_anchors=tuple(data.get("pinned_anchors") or ()),
         )
+
+
+def _canonical_event_dedup_key(ev: CausalEvent) -> str:
+    """Canonical exact-dedup signature preserving distinct temporal anchors verbatim.
+
+    Events with different verbatim `pinned_anchors` (dates, SHAs, paths, ports, thresholds)
+    ALWAYS map to distinct keys so cluster-merge / temporal collapse can never occur.
+    """
+    payload = {
+        "target": ev.target.strip().lower(),
+        "brick_id": (ev.brick_id or "").strip().lower(),
+        "change_summary": _normalize_invariant_text(ev.change_summary),
+        "why": _normalize_invariant_text(ev.why),
+        "do_not_revert": sorted(_normalize_invariant_text(x) for x in ev.do_not_revert),
+        "dead_ends_rejected": sorted(_normalize_invariant_text(x) for x in ev.dead_ends_rejected),
+        "pinned_anchors": sorted(set(ev.pinned_anchors)),
+    }
+    return _sha256_bytes(_compact_json_line(payload).encode("utf-8"))
 
 
 @dataclass
@@ -631,10 +675,20 @@ class EpisodicHistory:
         event_id: Optional[str] = None,
         parent_event_ids: Sequence[str] = (),
         verification_tier: Optional[str] = None,
+        pinned_anchors: Sequence[str] = (),
     ) -> CausalEvent:
         """Append a chronological `CausalEvent` record."""
         if event is not None:
             ev = copy.deepcopy(event)
+            if pinned_anchors:
+                merged = list(ev.pinned_anchors)
+                seen = set(merged)
+                for tok in pinned_anchors:
+                    c = str(tok or "").strip()
+                    if c and c not in seen:
+                        seen.add(c)
+                        merged.append(c)
+                ev.pinned_anchors = tuple(merged)
         else:
             next_turn = (self.events[-1].turn_id + 1) if self.events else 1
             next_rev = len(self.events) + 1
@@ -653,9 +707,131 @@ class EpisodicHistory:
                 event_id=event_id,
                 parent_event_ids=list(parent_event_ids),
                 verification_tier=verification_tier,
+                pinned_anchors=tuple(pinned_anchors),
             )
         self.events.append(ev)
         return ev
+
+    def active_events(
+        self,
+        *,
+        target: Optional[str] = None,
+        brick_id: Optional[str] = None,
+    ) -> list[CausalEvent]:
+        """Return all non-tainted (live, non-tombstoned) events matching optional target/brick filters."""
+        tgt_norm = str(target or "").strip()
+        bid_norm = str(brick_id or "").strip()
+        out: list[CausalEvent] = []
+        for ev in self.events:
+            if ev.tainted:
+                continue
+            if tgt_norm and ev.target != tgt_norm:
+                continue
+            if bid_norm and ev.brick_id != bid_norm:
+                continue
+            out.append(ev)
+        return out
+
+    def supersede_event(
+        self,
+        *,
+        target: str,
+        change_summary: str,
+        turn_id: Optional[int] = None,
+        timestamp: Optional[float] = None,
+        brick_id: Optional[str] = None,
+        rev: Optional[int] = None,
+        why: str = "",
+        do_not_revert: Sequence[str] = (),
+        dead_ends_rejected: Sequence[str] = (),
+        source_tag: str = "file_edit",
+        metadata: Optional[Mapping[str, Any]] = None,
+        event_id: Optional[str] = None,
+        parent_event_ids: Sequence[str] = (),
+        verification_tier: Optional[str] = None,
+        pinned_anchors: Sequence[str] = (),
+        tombstone_reason: str = "superseded",
+        surprise_kind: Optional[str] = None,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        stale_file_path: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Hard cascading tombstone supersession (clears SleepGate's PI Depth-15 cliff).
+
+        Atomically taints all prior active events for `target` AND all transitive
+        `parent_event_ids` dependents before appending the new current-truth event with
+        auto-pinned verbatim temporal anchors.
+        """
+        tgt_norm = str(target or "").strip()
+        if not tgt_norm:
+            raise ValueError("target must be a non-empty string for supersede_event()")
+        tombstoned_ids = self.invalidate_event_cascade(target=tgt_norm, reason=tombstone_reason)
+        if hippocampal_index is not None and stale_file_path:
+            hippocampal_index.mark_stale(stale_file_path, reason=tombstone_reason)
+
+        next_turn = (self.events[-1].turn_id + 1) if self.events else 1
+        next_rev = len(self.events) + 1
+        eff_turn = next_turn if turn_id is None else int(turn_id)
+        eff_rev = next_rev if rev is None else int(rev)
+        eff_eid = (
+            str(event_id).strip()
+            if event_id is not None and str(event_id).strip()
+            else f"ev_{eff_turn}_{eff_rev}"
+        )
+
+        if surprise_kind is not None:
+            new_ev = self.tag_provisional_event(
+                turn_id=eff_turn,
+                timestamp=timestamp,
+                brick_id=brick_id,
+                rev=eff_rev,
+                target=tgt_norm,
+                change_summary=change_summary,
+                why=why,
+                do_not_revert=do_not_revert,
+                dead_ends_rejected=dead_ends_rejected,
+                source_tag=source_tag,
+                metadata=metadata,
+                event_id=eff_eid,
+                parent_event_ids=parent_event_ids,
+                verification_tier=verification_tier,
+                pinned_anchors=pinned_anchors,
+                auto_capture_roots=False,
+            )
+            cap_summary = self.capture_tagged_events_on_surprise(
+                new_ev.event_id or eff_eid,
+                surprise_kind,
+                causal_window=0,
+                promote_to_lessons=True,
+            )
+        else:
+            new_ev = self.append_event(
+                turn_id=eff_turn,
+                timestamp=timestamp,
+                brick_id=brick_id,
+                rev=eff_rev,
+                target=tgt_norm,
+                change_summary=change_summary,
+                why=why,
+                do_not_revert=do_not_revert,
+                dead_ends_rejected=dead_ends_rejected,
+                source_tag=source_tag,
+                metadata=metadata,
+                event_id=eff_eid,
+                parent_event_ids=parent_event_ids,
+                verification_tier=verification_tier,
+                pinned_anchors=pinned_anchors,
+            )
+            cap_summary = None
+
+        return {
+            "event": new_ev,
+            "event_id": new_ev.event_id,
+            "target": tgt_norm,
+            "tombstoned_event_ids": tombstoned_ids,
+            "active_for_target": len(self.active_events(target=tgt_norm)),
+            "pinned_anchors": list(new_ev.pinned_anchors),
+            "capture_summary": cap_summary,
+        }
 
     def invalidate_event_cascade(
         self,
@@ -727,6 +903,7 @@ class EpisodicHistory:
         event_id: Optional[str] = None,
         parent_event_ids: Sequence[str] = (),
         verification_tier: Optional[str] = None,
+        pinned_anchors: Sequence[str] = (),
         ttl_wraps: int = DEFAULT_STC_TTL_WRAPS,
         tag_strength: float = 1.0,
         auto_capture_roots: bool = True,
@@ -774,7 +951,7 @@ class EpisodicHistory:
             if event is not None:
                 ev_copy = copy.deepcopy(event)
                 ev_copy.event_id = eff_eid
-                ev = self.append_event(event=ev_copy)
+                ev = self.append_event(event=ev_copy, pinned_anchors=pinned_anchors)
             else:
                 ev = self.append_event(
                     turn_id=eff_turn,
@@ -791,6 +968,7 @@ class EpisodicHistory:
                     event_id=eff_eid,
                     parent_event_ids=parent_event_ids,
                     verification_tier=verification_tier,
+                    pinned_anchors=pinned_anchors,
                 )
 
         if not ev.event_id:
@@ -812,6 +990,212 @@ class EpisodicHistory:
             )
         return ev
 
+    def deduplicate_events(
+        self,
+        *,
+        only_captured_or_permanent: bool = False,
+    ) -> dict[str, Any]:
+        """Deduplicate-Never-Summarize guard (`arXiv:2605.08538` Cluster-Merge Decay protection).
+
+        Collapses ONLY exact canonical duplicate live events (matching target, brick, summary,
+        why, invariants, and exact verbatim `pinned_anchors`), updating `evidence_count` and
+        recency metadata without lossy text merging or overwriting distinct temporal events.
+        """
+        events_before = len(self.events)
+        anchors_before: set[str] = {
+            a for ev in self.events if not ev.tainted for a in ev.pinned_anchors
+        }
+
+        kept: list[CausalEvent] = []
+        canon_map: dict[str, CausalEvent] = {}
+        deduplicated_ids: list[str] = []
+        id_remap: dict[str, str] = {}
+
+        for idx, ev in enumerate(self.events):
+            eid = ev.event_id or f"ev_{ev.turn_id}_{ev.rev}_{idx}"
+            if ev.tainted or (only_captured_or_permanent and ev.stc_state == "provisional"):
+                kept.append(ev)
+                continue
+
+            ckey = _canonical_event_dedup_key(ev)
+            rep = canon_map.get(ckey)
+            if rep is None:
+                canon_map[ckey] = ev
+                kept.append(ev)
+                continue
+
+            # Exact canonical duplicate -> merge recency & evidence count, NEVER rewrite text/anchors
+            rep_eid = rep.event_id or f"ev_{rep.turn_id}_{rep.rev}"
+            rep_count = int(rep.metadata.get("evidence_count", 1))
+            dup_count = int(ev.metadata.get("evidence_count", 1))
+            rep.metadata["evidence_count"] = rep_count + dup_count
+            rep.metadata["last_seen_turn_id"] = max(
+                int(rep.metadata.get("last_seen_turn_id", rep.turn_id)),
+                int(ev.turn_id),
+            )
+            rep.metadata["last_seen_timestamp"] = round(
+                max(
+                    float(rep.metadata.get("last_seen_timestamp", rep.timestamp)),
+                    float(ev.timestamp),
+                ),
+                6,
+            )
+            merged_ids = list(rep.metadata.get("dedup_merged_event_ids") or [])
+            if eid not in merged_ids:
+                merged_ids.append(eid)
+            rep.metadata["dedup_merged_event_ids"] = merged_ids
+
+            # Preserve stronger capture state if duplicate was captured
+            if ev.stc_state == "captured" and rep.stc_state == "provisional":
+                rep.stc_state = "captured"
+                rep.stc_ttl_wraps = None
+                if rep.stc_captured_by is None:
+                    rep.stc_captured_by = ev.stc_captured_by
+                if rep.stc_surprise_kind is None:
+                    rep.stc_surprise_kind = ev.stc_surprise_kind
+            if ev.stc_tag_strength is not None:
+                cur_s = float(rep.stc_tag_strength or 0.0)
+                rep.stc_tag_strength = round(max(cur_s, float(ev.stc_tag_strength)), 6)
+
+            # Preserve parent causal links from duplicate onto representative (avoiding self-loops)
+            for pid in ev.parent_event_ids:
+                if pid != rep_eid and pid not in rep.parent_event_ids:
+                    rep.parent_event_ids.append(pid)
+
+            deduplicated_ids.append(eid)
+            if ev.event_id and rep.event_id and ev.event_id != rep.event_id:
+                id_remap[ev.event_id] = rep.event_id
+
+        # Remap any downstream parent_event_ids pointing at deduplicated copies
+        if id_remap:
+            for ev in kept:
+                if not ev.parent_event_ids:
+                    continue
+                new_parents: list[str] = []
+                for pid in ev.parent_event_ids:
+                    mapped = id_remap.get(pid, pid)
+                    if mapped != ev.event_id and mapped not in new_parents:
+                        new_parents.append(mapped)
+                ev.parent_event_ids = new_parents
+
+        self.events = kept
+        anchors_after: set[str] = {
+            a for ev in self.events if not ev.tainted for a in ev.pinned_anchors
+        }
+        survival_rate = (
+            1.0
+            if not anchors_before
+            else round(len(anchors_before & anchors_after) / float(len(anchors_before)), 6)
+        )
+        return {
+            "mode": "deduplicate_never_summarize",
+            "events_before": events_before,
+            "events_after": len(self.events),
+            "deduplicated_count": len(deduplicated_ids),
+            "deduplicated_event_ids": deduplicated_ids,
+            "distinct_events_preserved": sum(1 for ev in self.events if not ev.tainted),
+            "pinned_anchors_before": len(anchors_before),
+            "pinned_anchors_after": len(anchors_after),
+            "temporal_anchor_survival_rate": survival_rate,
+        }
+
+    def consolidate_sleep_dedup(
+        self,
+        *,
+        only_captured_or_permanent: bool = False,
+    ) -> dict[str, Any]:
+        """Sleep consolidation via exact deduplication (never lossy cluster summarization)."""
+        return self.deduplicate_events(only_captured_or_permanent=only_captured_or_permanent)
+
+    def reconsolidate_on_recall(
+        self,
+        event_id: str,
+        *,
+        surprise_kind: str,
+        ttl_refresh: int = DEFAULT_STC_TTL_WRAPS,
+        tag_boost: float = 0.20,
+        promote_on_recall: bool = False,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        salience_boost: float = DEFAULT_RECONSOLIDATION_BOOST,
+    ) -> dict[str, Any]:
+        """REALM-style post-retrieval reconsolidation obeying the grounded-surprise firewall.
+
+        Refreshes active (non-tainted) episodic events verified useful by a grounded external
+        signal (`VALID_SURPRISE_KINDS`) and optionally grants bounded homeostatic salience
+        refresh to the linked `HippocampalIndex` brick. Preserves `pinned_anchors` verbatim
+        and strictly refuses ungrounded signals and tainted/tombstoned events.
+        """
+        kind = str(surprise_kind or "").strip().lower()
+        if kind not in VALID_SURPRISE_KINDS:
+            raise ValueError(
+                f"Ungrounded or unknown surprise_kind {surprise_kind!r}; "
+                f"must be one of {list(VALID_SURPRISE_KINDS)}"
+            )
+        ttl = int(ttl_refresh)
+        if ttl < 1:
+            raise ValueError(f"ttl_refresh must be >= 1 (got {ttl_refresh!r})")
+        boost = float(tag_boost)
+        if not math.isfinite(boost) or boost <= 0.0:
+            raise ValueError(f"tag_boost must be finite and > 0 (got {tag_boost!r})")
+
+        eid = str(event_id or "").strip()
+        ev = self._find_event_by_id(eid)
+        if ev is None:
+            raise KeyError(f"Unknown event_id: {event_id!r}")
+
+        if ev.tainted:
+            return {
+                "event_id": eid,
+                "reconsolidated": False,
+                "reason": "event_tainted_tombstoned",
+                "surprise_kind": kind,
+                "stc_state": ev.stc_state,
+                "pinned_anchors_preserved": len(ev.pinned_anchors),
+                "brick_reconsolidation": None,
+            }
+
+        prev_strength = float(ev.stc_tag_strength) if ev.stc_tag_strength is not None else 1.0
+        prev_ttl = ev.stc_ttl_wraps
+        if ev.stc_state == "provisional":
+            ev.stc_ttl_wraps = max(int(prev_ttl or 0), ttl)
+            ev.stc_tag_strength = round(min(1.0, prev_strength + boost), 6)
+            if promote_on_recall:
+                self.capture_tagged_events_on_surprise(
+                    eid,
+                    kind,
+                    causal_window=0,
+                    prp_strength=1.0,
+                    promote_to_lessons=True,
+                )
+        else:
+            ev.stc_tag_strength = round(min(1.0, max(prev_strength, 0.85) + boost * 0.25), 6)
+
+        rec_count = int(ev.metadata.get("recall_reconsolidation_count", 0)) + 1
+        ev.metadata["recall_reconsolidation_count"] = rec_count
+        ev.metadata["last_reconsolidation_kind"] = kind
+        ev.metadata["last_reconsolidated_at"] = round(time.time(), 6)
+
+        brick_res: Optional[dict[str, Any]] = None
+        if hippocampal_index is not None and ev.brick_id and hippocampal_index.get_brick(ev.brick_id) is not None:
+            brick_res = hippocampal_index.reconsolidate_on_recall(
+                ev.brick_id,
+                surprise_kind=kind,
+                salience_boost=salience_boost,
+            )
+
+        return {
+            "event_id": eid,
+            "reconsolidated": True,
+            "reason": "verified_recall_refresh",
+            "surprise_kind": kind,
+            "stc_state": ev.stc_state,
+            "stc_ttl_wraps": ev.stc_ttl_wraps,
+            "stc_tag_strength": ev.stc_tag_strength,
+            "recall_reconsolidation_count": rec_count,
+            "pinned_anchors_preserved": len(ev.pinned_anchors),
+            "brick_reconsolidation": brick_res,
+        }
+
     def capture_tagged_events_on_surprise(
         self,
         trigger_event_id: str,
@@ -822,6 +1206,7 @@ class EpisodicHistory:
         tag_tau_turns: float = DEFAULT_STC_TAG_TAU_TURNS,
         capture_threshold: float = DEFAULT_STC_CAPTURE_THRESHOLD,
         promote_to_lessons: bool = True,
+        deduplicate: bool = True,
     ) -> dict[str, Any]:
         """Permanently capture a grounded surprise burst AND its retroactive causal-parent DAG.
 
@@ -914,7 +1299,11 @@ class EpisodicHistory:
             if promote_to_lessons:
                 parts: list[str] = []
                 if ev.change_summary:
-                    parts.append(f"[STC:{kind} | turn={ev.turn_id} | {ev.target or eid}] {ev.change_summary}")
+                    missing_anchors = [a for a in ev.pinned_anchors if a not in ev.change_summary and a != ev.target]
+                    anchor_suffix = f" [anchors: {', '.join(missing_anchors)}]" if missing_anchors else ""
+                    parts.append(
+                        f"[STC:{kind} | turn={ev.turn_id} | {ev.target or eid}] {ev.change_summary}{anchor_suffix}"
+                    )
                 if ev.do_not_revert:
                     parts.append(f"Do-Not-Revert: {'; '.join(ev.do_not_revert)}")
                 if ev.dead_ends_rejected:
@@ -940,6 +1329,16 @@ class EpisodicHistory:
             _promote_event(ev, score, "temporal_window")
             window_captured_ids.append(eid)
 
+        dedup_res: dict[str, Any]
+        if deduplicate:
+            dedup_res = self.deduplicate_events(only_captured_or_permanent=True)
+        else:
+            dedup_res = {
+                "deduplicated_count": 0,
+                "deduplicated_event_ids": [],
+                "temporal_anchor_survival_rate": 1.0,
+            }
+
         return {
             "trigger_event_id": trig_id,
             "surprise_kind": kind,
@@ -950,6 +1349,9 @@ class EpisodicHistory:
             "window_captured_ids": window_captured_ids,
             "newly_captured_count": len(newly_captured_ids),
             "lessons_added": lessons_added,
+            "deduplicated_count": dedup_res["deduplicated_count"],
+            "deduplicated_event_ids": dedup_res["deduplicated_event_ids"],
+            "temporal_anchor_survival_rate": dedup_res["temporal_anchor_survival_rate"],
         }
 
     def sweep_decayed_tags(
@@ -959,6 +1361,7 @@ class EpisodicHistory:
         decay_factor: float = 0.70,
         min_tag_strength: float = 0.05,
         prune_expired: bool = True,
+        deduplicate: bool = True,
     ) -> dict[str, Any]:
         """Decay provisional synaptic tags across `75%` wrap boundaries and prune expired routine turns.
 
@@ -976,6 +1379,12 @@ class EpisodicHistory:
             raise ValueError(f"min_tag_strength must be >= 0 (got {min_tag_strength!r})")
 
         before_count = len(self.events)
+        protected_anchors_before: set[str] = {
+            a
+            for ev in self.events
+            if not ev.tainted and ev.stc_state != "provisional"
+            for a in ev.pinned_anchors
+        }
         kept: list[CausalEvent] = []
         expired_ids: list[str] = []
         pruned_ids: list[str] = []
@@ -1015,6 +1424,30 @@ class EpisodicHistory:
                 kept.append(ev)
 
         self.events = kept
+        dedup_count = 0
+        dedup_ids: list[str] = []
+        if deduplicate:
+            dres = self.deduplicate_events(only_captured_or_permanent=True)
+            dedup_count = int(dres["deduplicated_count"])
+            dedup_ids = list(dres["deduplicated_event_ids"])
+            captured_count = sum(1 for ev in self.events if ev.stc_state == "captured")
+            permanent_count = sum(1 for ev in self.events if ev.stc_state is None)
+
+        protected_anchors_after: set[str] = {
+            a
+            for ev in self.events
+            if not ev.tainted and ev.stc_state != "provisional"
+            for a in ev.pinned_anchors
+        }
+        anchor_survival_rate = (
+            1.0
+            if not protected_anchors_before
+            else round(
+                len(protected_anchors_before & protected_anchors_after)
+                / float(len(protected_anchors_before)),
+                6,
+            )
+        )
         return {
             "wraps_elapsed": wraps,
             "events_before": before_count,
@@ -1024,6 +1457,10 @@ class EpisodicHistory:
             "surviving_provisional_count": surviving_provisional,
             "captured_count": captured_count,
             "permanent_count": permanent_count,
+            "deduplicated_count": dedup_count,
+            "deduplicated_event_ids": dedup_ids,
+            "pinned_anchors_preserved": len(protected_anchors_after),
+            "temporal_anchor_survival_rate": anchor_survival_rate,
         }
 
     def append_lesson(self, lesson: str) -> bool:
@@ -1076,6 +1513,8 @@ class EpisodicHistory:
                     lines.append(f"  - Do-Not-Revert: {'; '.join(ev.do_not_revert)}")
                 if ev.dead_ends_rejected:
                     lines.append(f"  - Dead-Ends Rejected: {'; '.join(ev.dead_ends_rejected)}")
+                if ev.pinned_anchors:
+                    lines.append(f"  - Pinned Anchors: {', '.join(ev.pinned_anchors)}")
 
         if self.lessons_md.strip():
             lines.extend(["", self.lessons_md.strip()])
@@ -1428,6 +1867,7 @@ class MemoryCore:
         event_id: Optional[str] = None,
         parent_event_ids: Sequence[str] = (),
         verification_tier: Optional[str] = None,
+        pinned_anchors: Sequence[str] = (),
         ttl_wraps: int = DEFAULT_STC_TTL_WRAPS,
         tag_strength: float = 1.0,
         auto_capture_roots: bool = True,
@@ -1449,6 +1889,7 @@ class MemoryCore:
             event_id=event_id,
             parent_event_ids=parent_event_ids,
             verification_tier=verification_tier,
+            pinned_anchors=pinned_anchors,
             ttl_wraps=ttl_wraps,
             tag_strength=tag_strength,
             auto_capture_roots=auto_capture_roots,
@@ -1466,6 +1907,7 @@ class MemoryCore:
         tag_tau_turns: float = DEFAULT_STC_TAG_TAU_TURNS,
         capture_threshold: float = DEFAULT_STC_CAPTURE_THRESHOLD,
         promote_to_lessons: bool = True,
+        deduplicate: bool = True,
     ) -> dict[str, Any]:
         """Delegate to `self.history.capture_tagged_events_on_surprise(...)` and refresh `updated_at`."""
         res = self.history.capture_tagged_events_on_surprise(
@@ -1476,6 +1918,7 @@ class MemoryCore:
             tag_tau_turns=tag_tau_turns,
             capture_threshold=capture_threshold,
             promote_to_lessons=promote_to_lessons,
+            deduplicate=deduplicate,
         )
         self.updated_at = round(time.time(), 6)
         return res
@@ -1487,6 +1930,7 @@ class MemoryCore:
         decay_factor: float = 0.70,
         min_tag_strength: float = 0.05,
         prune_expired: bool = True,
+        deduplicate: bool = True,
     ) -> dict[str, Any]:
         """Delegate to `self.history.sweep_decayed_tags(...)` and refresh `updated_at`."""
         res = self.history.sweep_decayed_tags(
@@ -1494,6 +1938,100 @@ class MemoryCore:
             decay_factor=decay_factor,
             min_tag_strength=min_tag_strength,
             prune_expired=prune_expired,
+            deduplicate=deduplicate,
+        )
+        self.updated_at = round(time.time(), 6)
+        return res
+
+    def consolidate_sleep_dedup(
+        self,
+        *,
+        only_captured_or_permanent: bool = False,
+    ) -> dict[str, Any]:
+        """Delegate to `self.history.consolidate_sleep_dedup(...)` and refresh `updated_at`."""
+        res = self.history.consolidate_sleep_dedup(
+            only_captured_or_permanent=only_captured_or_permanent,
+        )
+        self.updated_at = round(time.time(), 6)
+        return res
+
+    def reconsolidate_on_recall(
+        self,
+        event_id: str,
+        *,
+        surprise_kind: str,
+        ttl_refresh: int = DEFAULT_STC_TTL_WRAPS,
+        tag_boost: float = 0.20,
+        promote_on_recall: bool = False,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        salience_boost: float = DEFAULT_RECONSOLIDATION_BOOST,
+    ) -> dict[str, Any]:
+        """Delegate to `self.history.reconsolidate_on_recall(...)` and refresh `updated_at`."""
+        res = self.history.reconsolidate_on_recall(
+            event_id,
+            surprise_kind=surprise_kind,
+            ttl_refresh=ttl_refresh,
+            tag_boost=tag_boost,
+            promote_on_recall=promote_on_recall,
+            hippocampal_index=hippocampal_index,
+            salience_boost=salience_boost,
+        )
+        self.updated_at = round(time.time(), 6)
+        return res
+
+    def active_events(
+        self,
+        *,
+        target: Optional[str] = None,
+        brick_id: Optional[str] = None,
+    ) -> list[CausalEvent]:
+        """Return live (non-tainted) episodic events matching optional filters."""
+        return self.history.active_events(target=target, brick_id=brick_id)
+
+    def supersede_event(
+        self,
+        *,
+        target: str,
+        change_summary: str,
+        turn_id: Optional[int] = None,
+        timestamp: Optional[float] = None,
+        brick_id: Optional[str] = None,
+        rev: Optional[int] = None,
+        why: str = "",
+        do_not_revert: Sequence[str] = (),
+        dead_ends_rejected: Sequence[str] = (),
+        source_tag: str = "file_edit",
+        metadata: Optional[Mapping[str, Any]] = None,
+        event_id: Optional[str] = None,
+        parent_event_ids: Sequence[str] = (),
+        verification_tier: Optional[str] = None,
+        pinned_anchors: Sequence[str] = (),
+        tombstone_reason: str = "superseded",
+        surprise_kind: Optional[str] = None,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        stale_file_path: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Delegate to `self.history.supersede_event(...)` and refresh `updated_at`."""
+        res = self.history.supersede_event(
+            target=target,
+            change_summary=change_summary,
+            turn_id=turn_id,
+            timestamp=timestamp,
+            brick_id=brick_id,
+            rev=rev,
+            why=why,
+            do_not_revert=do_not_revert,
+            dead_ends_rejected=dead_ends_rejected,
+            source_tag=source_tag,
+            metadata=metadata,
+            event_id=event_id,
+            parent_event_ids=parent_event_ids,
+            verification_tier=verification_tier,
+            pinned_anchors=pinned_anchors,
+            tombstone_reason=tombstone_reason,
+            surprise_kind=surprise_kind,
+            hippocampal_index=hippocampal_index,
+            stale_file_path=stale_file_path,
         )
         self.updated_at = round(time.time(), 6)
         return res
@@ -2482,6 +3020,7 @@ def tag_provisional_event(
     event_id: Optional[str] = None,
     parent_event_ids: Sequence[str] = (),
     verification_tier: Optional[str] = None,
+    pinned_anchors: Sequence[str] = (),
     ttl_wraps: int = DEFAULT_STC_TTL_WRAPS,
     tag_strength: float = 1.0,
     auto_capture_roots: bool = True,
@@ -2504,6 +3043,7 @@ def tag_provisional_event(
         event_id=event_id,
         parent_event_ids=parent_event_ids,
         verification_tier=verification_tier,
+        pinned_anchors=pinned_anchors,
         ttl_wraps=ttl_wraps,
         tag_strength=tag_strength,
         auto_capture_roots=auto_capture_roots,
@@ -2523,6 +3063,7 @@ def capture_tagged_events_on_surprise(
     tag_tau_turns: float = DEFAULT_STC_TAG_TAU_TURNS,
     capture_threshold: float = DEFAULT_STC_CAPTURE_THRESHOLD,
     promote_to_lessons: bool = True,
+    deduplicate: bool = True,
 ) -> dict[str, Any]:
     """Permanently capture a surprise burst & its retroactive causal-parent DAG in `.kvcore/`."""
     hist = _resolve_episodic_history(target)
@@ -2534,6 +3075,7 @@ def capture_tagged_events_on_surprise(
         tag_tau_turns=tag_tau_turns,
         capture_threshold=capture_threshold,
         promote_to_lessons=promote_to_lessons,
+        deduplicate=deduplicate,
     )
     if isinstance(target, MemoryCore):
         target.updated_at = round(time.time(), 6)
@@ -2547,6 +3089,7 @@ def sweep_decayed_tags(
     decay_factor: float = 0.70,
     min_tag_strength: float = 0.05,
     prune_expired: bool = True,
+    deduplicate: bool = True,
 ) -> dict[str, Any]:
     """Decay provisional tags across `75%` wrap boundaries and prune expired routine events."""
     hist = _resolve_episodic_history(target)
@@ -2555,6 +3098,49 @@ def sweep_decayed_tags(
         decay_factor=decay_factor,
         min_tag_strength=min_tag_strength,
         prune_expired=prune_expired,
+        deduplicate=deduplicate,
+    )
+    if isinstance(target, MemoryCore):
+        target.updated_at = round(time.time(), 6)
+    return res
+
+
+def consolidate_sleep_dedup(
+    target: MemoryCore | EpisodicHistory,
+    *,
+    only_captured_or_permanent: bool = False,
+) -> dict[str, Any]:
+    """Run Deduplicate-Never-Summarize sleep consolidation on a `MemoryCore` or `EpisodicHistory`."""
+    hist = _resolve_episodic_history(target)
+    res = hist.consolidate_sleep_dedup(
+        only_captured_or_permanent=only_captured_or_permanent,
+    )
+    if isinstance(target, MemoryCore):
+        target.updated_at = round(time.time(), 6)
+    return res
+
+
+def reconsolidate_on_recall(
+    target: MemoryCore | EpisodicHistory,
+    event_id: str,
+    *,
+    surprise_kind: str,
+    ttl_refresh: int = DEFAULT_STC_TTL_WRAPS,
+    tag_boost: float = 0.20,
+    promote_on_recall: bool = False,
+    hippocampal_index: Optional[HippocampalIndex] = None,
+    salience_boost: float = DEFAULT_RECONSOLIDATION_BOOST,
+) -> dict[str, Any]:
+    """REALM-style post-retrieval reconsolidation on a `MemoryCore` or `EpisodicHistory`."""
+    hist = _resolve_episodic_history(target)
+    res = hist.reconsolidate_on_recall(
+        event_id,
+        surprise_kind=surprise_kind,
+        ttl_refresh=ttl_refresh,
+        tag_boost=tag_boost,
+        promote_on_recall=promote_on_recall,
+        hippocampal_index=hippocampal_index,
+        salience_boost=salience_boost,
     )
     if isinstance(target, MemoryCore):
         target.updated_at = round(time.time(), 6)
@@ -2587,11 +3173,14 @@ __all__ = [
     "WorldMountState",
     "capture_tagged_events_on_surprise",
     "compose_cores",
+    "consolidate_sleep_dedup",
     "create_core",
     "diff_cores",
+    "extract_temporal_anchors",
     "fork_core",
     "list_soul_presets",
     "load_checkpoint",
+    "reconsolidate_on_recall",
     "resolve_soul_preset",
     "restore_hebbian_edges",
     "save_checkpoint",
