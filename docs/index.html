@@ -887,14 +887,16 @@
     .road-card h3 { margin: 0 0 8px; font-size: 15.8px; }
     .road-card p { font-size: 14.2px; line-height: 1.6; color: var(--ink-muted); margin: 0 0 10px; }
     .road-card.studio-featured p { color: var(--ink-body); }
-    .road-card a.issue-link {
+    .road-card a.issue-link,
+    .tier-card a.issue-link {
       font-family: var(--mono);
       font-size: 12.2px;
       color: var(--accent);
       text-decoration: none;
       font-weight: 500;
     }
-    .road-card a.issue-link:hover { text-decoration: underline; }
+    .road-card a.issue-link:hover,
+    .tier-card a.issue-link:hover { text-decoration: underline; }
 
     /* Code & Citation */
     pre {
@@ -1558,6 +1560,7 @@
       </a>
       <div class="topbar-right">
         <div class="nav-links">
+          <a href="#whats-new">v0.5.1</a>
           <a href="#overview">Overview</a>
           <a href="#live-proof">Live Proof</a>
           <a href="#shared-memory">Multi-Agent</a>
@@ -1954,6 +1957,113 @@
   </header>
 
   <main id="main-content" tabindex="-1">
+    <!-- Section 00a: What's New in v0.5.1 (December 2026) -->
+    <section id="whats-new" aria-label="What is new in KVDeck v0.5.1">
+      <div class="prose">
+        <span class="section-num">Release Highlights &middot; December 2026 &middot; v0.5.1</span>
+        <h2>What&rsquo;s New in <code>v0.5.1</code></h2>
+        <p>
+          Six new open-source primitives shipped on top of the zero-dependency pure-stdlib runtime &mdash; from a
+          self-contained 12-module CPU course and order-invariant <code>K=8</code> super-scouts to
+          sub-millisecond <code>Keystone-KVB</code> FlashDecoding, SHA-256 <code>.kvcore/</code> memory cores, and
+          loopback HTTP/MCP agent tooling.
+        </p>
+      </div>
+      <div class="wide">
+        <div class="tier-grid">
+          <article class="tier-card">
+            <div class="tier-tag pine">Interactive CPU Course &middot; Zero Torch</div>
+            <h3>12-Module CPU Course (<code>M00&ndash;M11</code>)</h3>
+            <p>
+              Hands-on lessons + 12 executable <code>.ipynb</code> permutation labs covering measurement hygiene,
+              hybrid GDN+QSA memory, L&ouml;wdin <code>.kvb</code> geometry, <code>K=8</code> hives, SWR
+              <code>L3</code> maps, <code>SIGReg</code>, <code>CacheBridge</code>, <code>.kvcore/</code>,
+              <code>Keystone-KVB</code>, and KV-OS &mdash; runs on CPU in <code>&lt;5 s</code> per notebook with
+              zero <code>torch</code>.
+            </p>
+            <span class="metric-pill pine">&lt;5 s / notebook &middot; 12 labs &middot; CPU</span>
+            <p style="margin-top: 10px;">
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/docs/course/README.md">Explore <code>docs/course/README.md</code> &rarr;</a>
+            </p>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag">Super-Scouts &middot; &gt;786k&ndash;4.52M Tok</div>
+            <h3>Multi-Brick <code>K=8 sym_norm</code> Super-Scouts</h3>
+            <p>
+              Order-invariant L&ouml;wdin composition (<code>jepa_gdn_ortho_sym_norm</code>) hits
+              <strong><code>75.0%</code></strong> (<code>60/80</code>) across <code>80</code> exhaustive
+              <code>&gt;786k&ndash;4.52M</code>-token LongBench v2 trials &mdash; <strong><code>3&times;</code></strong>
+              lower variance vs. <code>K=4</code>, <strong><code>&minus;48%</code></strong> scout calls, peak
+              <code>&le; 16,384</code> KV pages, <code>0</code> leaks, and <code>0</code> cutoffs.
+            </p>
+            <span class="metric-pill">75.0% (60/80) &middot; 3&times; lower var &middot; &minus;48% calls</span>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag slate">FlashDecoding &middot; A9-Prod</div>
+            <h3><code>Keystone-KVB</code> (<code>0.247 ms</code> @ <code>131k</code>)</h3>
+            <p>
+              Pie-preserving 3-way <code>O(N)</code> FlashDecoding (<strong><code>0.247 ms</code></strong> @
+              <code>131k</code>), relevance-gated <strong><code>Keystone-AutoBoost</code></strong>
+              (<code>0.249 ms</code>), Bayram NoPE copy-head exclusion, <code>PRISM-V</code> anchor steering, and
+              <code>gamma_gdn=0.50</code> damping &mdash; <strong><code>100%</code> (<code>16/16</code>)</strong>
+              zero-shot paraphrase recovery on live <code>Qwen4-35B</code> with <code>+0.0 pt</code> coding safety.
+            </p>
+            <span class="metric-pill teal">0.247 ms @ 131k &middot; 100% (16/16) recovery</span>
+            <p style="margin-top: 10px;">
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/docs/KEYSTONE_KVB_FLASHDECODING_SPEC.md">Read <code>Keystone-KVB</code> Spec &rarr;</a>
+            </p>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag pine">Memory Cores &middot; SHA-256 Checkpoints</div>
+            <h3>Composable Memory Cores (<code>.kvcore/</code>) + <code>HippocampalIndex</code></h3>
+            <p>
+              SHA-256 verified <code>.kvcore/</code> memory bundles delivering
+              <strong><code>100%</code> current-truth</strong> and <strong><code>0%</code> stale bleed</strong>
+              through <code>PI Depth 50</code>, paired with <strong><code>0.44 ms</code></strong> vectorized
+              <code>decide_batch()</code> triage and <code>AutoRouterV2</code> micro-brick rescue.
+            </p>
+            <span class="metric-pill pine">100% truth &middot; 0% bleed @ Depth 50 &middot; 0.44 ms</span>
+            <p style="margin-top: 10px;">
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/kvlink/studio/hippocampal_index.py">Inspect <code>hippocampal_index.py</code> &rarr;</a>
+            </p>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag slate">Coding Agent Daemon &middot; Loopback HTTP/MCP</div>
+            <h3><code>pi-kvdeck</code> Extension + <code>kvdeckd</code> Daemon</h3>
+            <p>
+              Zero-npm <code>pi 1.9.0</code> coding-agent extension over loopback HTTP/MCP
+              (<code>kvdeckd</code> on <code>127.0.0.1:18740</code>) with Two-Plane prefix caching, 3-hash
+              <code>FastAST-CoW</code> invalidation, and <code>/soul</code>, <code>/core</code>,
+              <code>/wrap</code>, and <code>/ask</code> workflows.
+            </p>
+            <span class="metric-pill teal">127.0.0.1:18740 &middot; Two-Plane &middot; FastAST-CoW</span>
+            <p style="margin-top: 10px;">
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/pi_extension/README.md">See <code>pi_extension/README.md</code> &rarr;</a>
+            </p>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag">Core Runtime &middot; Standing Policy</div>
+            <h3>Zero-Dep Pure-Stdlib Core (<code>534</code> Tests)</h3>
+            <p>
+              <code>kvlink</code> installs with <strong><code>0</code> required dependencies</strong>
+              (<code>534</code> verified zero-GPU tests, zero eager <code>torch</code> imports) and enforces a
+              standing <strong><code>262,144</code> (<code>256k</code>)</strong> thinking-model output allowance
+              (<code>65,536</code> hard floor) across all runners, daemons, and benchmarks.
+            </p>
+            <span class="metric-pill">534 tests &middot; 0 required deps &middot; 262,144 ceiling</span>
+            <p style="margin-top: 10px;">
+              <a class="issue-link" href="#citation">Quickstart &amp; Test Commands &rarr;</a>
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
     <!-- Section 00: Plain-English Overview & Mental Model -->
     <section id="overview">
       <div class="prose">
@@ -4415,7 +4525,8 @@
         </p>
         <pre><code>git clone https://github.com/matlowai/KVDeck.git
 cd KVDeck
-python3 -m unittest discover -s tests -p "test_*.py"  # full zero-GPU unit, Studio, OS, BPE &amp; notebook suite
+pip install -e ".[dev]" &amp;&amp; pytest                     # full 534-test zero-GPU suite (no torch required)
+python3 -m unittest discover -s tests -p "test_*.py"  # pure-stdlib zero-dependency test suite
 python3 tests/test_kvlink_unit.py                     # 13/13 standalone core runtime &amp; KVB3 tests
 
 # Launch KVDeck Studio against a live KVDeck / Helios backend (http://127.0.0.1:8770)
@@ -4437,7 +4548,7 @@ res = stream_with_loop_guard(
     model="Qwen/Qwen4-35B-A3B",
     messages=[{"role": "user", "content": "Fix the bug in ..."}],
     mode="nudge_close_think",             # or "monitor_only" to audit a new model first
-    max_tokens=65536,
+    max_tokens=262144,                      # standing 256k default (65,536 hard floor)
     detector=detector,
 )</code></pre>
 
