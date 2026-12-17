@@ -51,6 +51,19 @@ from .join_table import (
     rank_files_by_prompt_overlap,
     verify_referential_integrity,
 )
+from .keystone_kvb import (
+    DEFAULT_ANCHOR_SLICE_NAME,
+    DEFAULT_GDN_DAMPING_GAMMA,
+    DEFAULT_KEYSTONE_BALANCE,
+    KeystoneKVBConfig,
+    apply_gdn_damping,
+    default_full_attention_layers,
+    keystone_flash_decode_combine_3way,
+    keystone_flash_decode_combine_multitier,
+    recommend_keystone_policy,
+    validate_gdn_damping_gamma,
+    validate_keystone_balance,
+)
 
 __version__ = "0.5.1"
 
@@ -114,4 +127,15 @@ __all__ = [
     "audit_tokenizer_seams",
     "check_seam_legality",
     "fingerprint_whitespace_merges",
+    "DEFAULT_ANCHOR_SLICE_NAME",
+    "DEFAULT_GDN_DAMPING_GAMMA",
+    "DEFAULT_KEYSTONE_BALANCE",
+    "KeystoneKVBConfig",
+    "apply_gdn_damping",
+    "default_full_attention_layers",
+    "keystone_flash_decode_combine_3way",
+    "keystone_flash_decode_combine_multitier",
+    "recommend_keystone_policy",
+    "validate_gdn_damping_gamma",
+    "validate_keystone_balance",
 ]

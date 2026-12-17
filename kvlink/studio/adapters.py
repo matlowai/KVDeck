@@ -2336,6 +2336,10 @@ class HeliosAdapter:
         brick_ids: list[str],
         compose_mode: str = "naive_last",
         gamma: float = 0.65,
+        *,
+        keystone_balance: float = 1.0,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: float = 1.0,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         mount_body: dict[str, Any] = {
@@ -2343,6 +2347,12 @@ class HeliosAdapter:
             "compose_mode": compose_mode,
             "gamma": gamma,
         }
+        if keystone_balance != 1.0:
+            mount_body["keystone_balance"] = float(keystone_balance)
+        if keystone_anchor_brick is not None:
+            mount_body["keystone_anchor_brick"] = str(keystone_anchor_brick)
+        if gdn_damping_gamma != 1.0:
+            mount_body["gdn_damping_gamma"] = float(gdn_damping_gamma)
         cp = self._default_core_parameters()
         if cp is not None:
             mount_body["core_parameters"] = cp

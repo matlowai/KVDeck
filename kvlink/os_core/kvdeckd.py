@@ -29,6 +29,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink.keystone_kvb import (
+    DEFAULT_GDN_DAMPING_GAMMA,
+    DEFAULT_KEYSTONE_BALANCE,
+    KeystoneKVBConfig,
+    validate_gdn_damping_gamma,
+    validate_keystone_balance,
+)
 from kvlink.os_core.backend_bridge import (
     DEFAULT_ORACLE_DOSSIER_BUDGET_TOKENS,
     ORACLE_PROMPT_TEMPLATES,
@@ -193,6 +200,9 @@ class KVDeckDaemon:
         watchdog: Optional[LCARSWatchdog] = None,
         pattern_buffer: Optional[TransporterPatternBuffer] = None,
         ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = None,
+        keystone_balance: float = DEFAULT_KEYSTONE_BALANCE,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: float = DEFAULT_GDN_DAMPING_GAMMA,
     ) -> None:
         clean_host = str(host or DEFAULT_KVDECKD_HOST).strip()
         if clean_host not in _LOOPBACK_HOSTS:
@@ -231,6 +241,11 @@ class KVDeckDaemon:
 
         self._pi_leaf_to_kv_node: dict[str, str] = {}
         self._active_flare_state: dict[str, Any] = {}
+        self._keystone_balance: float = validate_keystone_balance(keystone_balance)
+        self._keystone_anchor_brick: Optional[str] = (
+            str(keystone_anchor_brick).strip() or None if keystone_anchor_brick is not None else None
+        )
+        self._gdn_damping_gamma: float = validate_gdn_damping_gamma(gdn_damping_gamma)
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._started_at: float = time.time()
@@ -258,11 +273,22 @@ class KVDeckDaemon:
             k_bricks=len(brick_ids),
             k_threshold=self.auto_router.compose_mode_k_threshold,
         )
-        view_seed = "|".join([
+        view_parts = [
             rt.memory_core.compute_core_sha256()[:16],
             compose_mode,
             *brick_ids,
-        ])
+        ]
+        if (
+            self._keystone_balance != DEFAULT_KEYSTONE_BALANCE
+            or self._keystone_anchor_brick is not None
+            or self._gdn_damping_gamma != DEFAULT_GDN_DAMPING_GAMMA
+        ):
+            view_parts.extend([
+                f"ks_b={self._keystone_balance:.6g}",
+                f"ks_a={self._keystone_anchor_brick or ''}",
+                f"gdn_g={self._gdn_damping_gamma:.6g}",
+            ])
+        view_seed = "|".join(view_parts)
         view_id = f"kvdeck_view_{_sha12(view_seed)}"
         eff_max = _normalize_thinking_max_tokens(requested_max_tokens)
         state = {
@@ -270,6 +296,9 @@ class KVDeckDaemon:
             "brick_ids": list(brick_ids),
             "compose_mode": compose_mode,
             "max_tokens": eff_max,
+            "keystone_balance": self._keystone_balance,
+            "keystone_anchor_brick": self._keystone_anchor_brick,
+            "gdn_damping_gamma": self._gdn_damping_gamma,
         }
         self._active_flare_state = state
         return dict(state)
@@ -306,6 +335,9 @@ class KVDeckDaemon:
                 "has_oracle": bool(summary["has_oracle"]),
                 "kvlink_view_id": flare["kvlink_view_id"],
                 "compose_mode": flare["compose_mode"],
+                "keystone_balance": float(self._keystone_balance),
+                "keystone_anchor_brick": self._keystone_anchor_brick,
+                "gdn_damping_gamma": float(self._gdn_damping_gamma),
                 "context_window": DEFAULT_FLARE_CONTEXT_WINDOW,
                 "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
                 "min_max_tokens": MIN_THINKING_MAX_TOKENS,
@@ -1030,6 +1062,105 @@ class KVDeckDaemon:
                 "status": self.get_status(),
             }
 
+    def handle_mount(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Configure mounted bricks and optional Keystone-KVB / GDN damping parameters.
+
+        100% backward-compatible: omitting Keystone/GDN fields preserves ``balance=1.0``
+        and ``gdn_damping_gamma=1.0`` (exact bit-identical bypass).
+        """
+        with self._lock:
+            rt = self.runtime
+            rt.ensure_t0_anchor()
+
+            raw_paths = body.get("paths")
+            if raw_paths is None:
+                raw_paths = body.get("files")
+            mounted_now: list[str] = []
+            if isinstance(raw_paths, list):
+                ws_root = rt.workspace_root.resolve()
+                for raw_p in raw_paths:
+                    rel_clean = _strip_leading_at(str(raw_p or "").strip())
+                    if not rel_clean:
+                        continue
+                    try:
+                        cand = (ws_root / rel_clean).resolve()
+                        rel_str = str(cand.relative_to(ws_root))
+                    except Exception:
+                        return {
+                            "ok": False,
+                            "error": f"Path escapes workspace root: {raw_p!r}",
+                            "status": self.get_status(),
+                        }
+                    if not cand.is_file():
+                        return {
+                            "ok": False,
+                            "error": f"File not found: {rel_str}",
+                            "status": self.get_status(),
+                        }
+                    text = cand.read_text(encoding="utf-8", errors="replace")
+                    rt.mount_file_text(rel_str, text)
+                    mounted_now.append(rel_str)
+
+            raw_brick_ids = body.get("brick_ids")
+            if isinstance(raw_brick_ids, list) and raw_brick_ids:
+                plan_bricks = [str(b) for b in raw_brick_ids]
+            else:
+                plan_bricks = list(rt._mounted)
+
+            raw_bal = body.get("keystone_balance")
+            raw_anchor = body.get("keystone_anchor_brick")
+            raw_gamma = body.get("gdn_damping_gamma")
+            raw_tiers = body.get("tier_weights")
+            auto_ks = bool(body.get("auto_keystone", False))
+            model_family = str(body.get("model_family") or self.default_model or "generic")
+            task_mode = str(body.get("task_mode") or "general")
+            req_compose = body.get("compose_mode")
+
+            try:
+                if raw_tiers is not None and not isinstance(raw_tiers, Mapping):
+                    raise ValueError("tier_weights must be a mapping of tier name -> non-negative float")
+                tier_map = dict(raw_tiers) if isinstance(raw_tiers, Mapping) else None
+                decision = self.auto_router.build_mount_decision(
+                    plan_bricks,
+                    requested_compose_mode=str(req_compose) if req_compose else None,
+                    keystone_balance=float(raw_bal) if raw_bal is not None else (None if auto_ks else self._keystone_balance),
+                    keystone_anchor_brick=(
+                        (str(raw_anchor).strip() or None)
+                        if "keystone_anchor_brick" in body
+                        else self._keystone_anchor_brick
+                    ),
+                    gdn_damping_gamma=float(raw_gamma) if raw_gamma is not None else (None if auto_ks else self._gdn_damping_gamma),
+                    model_family=model_family,
+                    task_mode=task_mode,
+                    auto_keystone=auto_ks,
+                    tier_weights=tier_map,
+                )
+                # Validate full KeystoneKVBConfig invariants (including tier_weights)
+                _ = decision.keystone_config()
+            except (TypeError, ValueError) as exc:
+                return {
+                    "ok": False,
+                    "error": str(exc),
+                    "status": self.get_status(),
+                }
+
+            self._keystone_balance = decision.keystone_balance
+            self._keystone_anchor_brick = decision.keystone_anchor_brick
+            self._gdn_damping_gamma = decision.gdn_damping_gamma
+            flare = self._compute_flare_state()
+            return {
+                "ok": True,
+                "mounted_now": mounted_now,
+                "mounted_bricks": list(rt._mounted),
+                "mount_decision": decision.to_dict(),
+                "kvlink_view_id": flare["kvlink_view_id"],
+                "compose_mode": decision.compose_mode,
+                "keystone_balance": self._keystone_balance,
+                "keystone_anchor_brick": self._keystone_anchor_brick,
+                "gdn_damping_gamma": self._gdn_damping_gamma,
+                "status": self.get_status(),
+            }
+
     def handle_bridge(self) -> dict[str, Any]:
         with self._lock:
             status = self.get_status()
@@ -1068,6 +1199,9 @@ class KVDeckDaemon:
                 "ast_cow_refreshes": status["ast_refreshes"],
                 "mounted_bricks": status["mounted_bricks"],
                 "mounted_bricks_count": status["mounted_bricks_count"],
+                "keystone_balance": status["keystone_balance"],
+                "keystone_anchor_brick": status["keystone_anchor_brick"],
+                "gdn_damping_gamma": status["gdn_damping_gamma"],
                 "pattern_buffer_count": pb["count"],
                 "mem_available_gib": m.get("mem_available_gib"),
                 "watchdog_alerts": [a.to_dict() for a in wd.alerts],
@@ -1236,6 +1370,12 @@ class KVDeckDaemon:
                 payload["compose_mode"] = flare["compose_mode"]
             if "brick_ids" not in payload and flare.get("brick_ids"):
                 payload["brick_ids"] = list(flare["brick_ids"])
+            if "keystone_balance" not in payload and float(flare.get("keystone_balance", DEFAULT_KEYSTONE_BALANCE)) != DEFAULT_KEYSTONE_BALANCE:
+                payload["keystone_balance"] = float(flare["keystone_balance"])
+            if "keystone_anchor_brick" not in payload and flare.get("keystone_anchor_brick") is not None:
+                payload["keystone_anchor_brick"] = flare["keystone_anchor_brick"]
+            if "gdn_damping_gamma" not in payload and float(flare.get("gdn_damping_gamma", DEFAULT_GDN_DAMPING_GAMMA)) != DEFAULT_GDN_DAMPING_GAMMA:
+                payload["gdn_damping_gamma"] = float(flare["gdn_damping_gamma"])
             return payload
 
     def _open_upstream_connection(self) -> tuple[http.client.HTTPConnection, str]:
@@ -1492,6 +1632,10 @@ class KVDeckDaemon:
                         return
                     if path == "/v1/kvdeck/soul":
                         res = daemon.handle_soul(body)
+                        self._send_json(200 if res.get("ok") else 400, res)
+                        return
+                    if path == "/v1/kvdeck/mount":
+                        res = daemon.handle_mount(body)
                         self._send_json(200 if res.get("ok") else 400, res)
                         return
                     if path == "/v1/kvdeck/telemetry":

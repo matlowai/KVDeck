@@ -800,6 +800,27 @@ def make_handler(state: KVLinkServerState):
                         compose_mode = str(body.get("compose_mode") or body.get("gdn_compose_mode") or "decay_blend")
                         decay_gamma = float(body.get("decay_gamma", body.get("gdn_decay_gamma", 0.65)))
                         include_b0 = bool(body.get("include_b0", True))
+                        try:
+                            from .keystone_kvb import (
+                                DEFAULT_GDN_DAMPING_GAMMA,
+                                DEFAULT_KEYSTONE_BALANCE,
+                                validate_gdn_damping_gamma,
+                                validate_keystone_balance,
+                            )
+
+                            keystone_balance = validate_keystone_balance(
+                                body.get("keystone_balance", DEFAULT_KEYSTONE_BALANCE)
+                            )
+                            raw_anchor = body.get("keystone_anchor_brick")
+                            keystone_anchor_brick = (
+                                str(raw_anchor).strip() or None if raw_anchor is not None else None
+                            )
+                            gdn_damping_gamma = validate_gdn_damping_gamma(
+                                body.get("gdn_damping_gamma", DEFAULT_GDN_DAMPING_GAMMA)
+                            )
+                        except (TypeError, ValueError) as exc:
+                            self._send(400, {"ok": False, "error": str(exc)})
+                            return
 
                         # Validate brick presence and tier if daemon exposes list_bricks
                         total_tokens = 0
@@ -825,6 +846,9 @@ def make_handler(state: KVLinkServerState):
                             "compose_mode": compose_mode,
                             "decay_gamma": decay_gamma,
                             "include_b0": include_b0,
+                            "keystone_balance": keystone_balance,
+                            "keystone_anchor_brick": keystone_anchor_brick,
+                            "gdn_damping_gamma": gdn_damping_gamma,
                             "total_tokens": total_tokens,
                             "n_pages": n_pages,
                         }
@@ -834,6 +858,9 @@ def make_handler(state: KVLinkServerState):
                             "brick_ids": brick_ids,
                             "compose_mode": compose_mode,
                             "decay_gamma": decay_gamma,
+                            "keystone_balance": keystone_balance,
+                            "keystone_anchor_brick": keystone_anchor_brick,
+                            "gdn_damping_gamma": gdn_damping_gamma,
                             "total_tokens": total_tokens,
                             "n_pages": n_pages,
                             "total_pages": n_pages,

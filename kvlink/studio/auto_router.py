@@ -25,6 +25,14 @@ import struct
 import time
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink.keystone_kvb import (
+    DEFAULT_GDN_DAMPING_GAMMA,
+    DEFAULT_KEYSTONE_BALANCE,
+    KeystoneKVBConfig,
+    recommend_keystone_policy,
+    validate_gdn_damping_gamma,
+    validate_keystone_balance,
+)
 from kvlink.studio.adapters import (
     DEFAULT_COMPOSE_MODE_K_THRESHOLD,
     select_compose_mode_for_k,
@@ -349,6 +357,9 @@ class IngestPlan:
     classify_latency_ms: float = 0.0
     tensor_compressibility: Optional[dict[str, Any]] = None
     hive_scout_recommendation: Optional[dict[str, Any]] = None
+    keystone_balance: float = DEFAULT_KEYSTONE_BALANCE
+    keystone_anchor_brick: Optional[str] = None
+    gdn_damping_gamma: float = DEFAULT_GDN_DAMPING_GAMMA
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -368,12 +379,62 @@ class IngestPlan:
             "turn_boundary_method": self.turn_boundary_method,
             "turn_unit_count": self.turn_unit_count,
             "classify_latency_ms": self.classify_latency_ms,
+            "keystone_balance": self.keystone_balance,
+            "keystone_anchor_brick": self.keystone_anchor_brick,
+            "gdn_damping_gamma": self.gdn_damping_gamma,
         }
         if self.tensor_compressibility is not None:
             out["tensor_compressibility"] = dict(self.tensor_compressibility)
         if self.hive_scout_recommendation is not None:
             out["hive_scout_recommendation"] = dict(self.hive_scout_recommendation)
         return out
+
+
+@dataclass(frozen=True)
+class MountDecision:
+    """Declarative KV bus mount plan including Keystone-KVB & GDN damping parameters.
+
+    Defaults (``keystone_balance=1.0``, ``keystone_anchor_brick=None``,
+    ``gdn_damping_gamma=1.0``) are 100% backward-compatible bit-identical bypasses.
+    """
+
+    brick_ids: tuple[str, ...]
+    compose_mode: str
+    keystone_balance: float = DEFAULT_KEYSTONE_BALANCE
+    keystone_anchor_brick: Optional[str] = None
+    gdn_damping_gamma: float = DEFAULT_GDN_DAMPING_GAMMA
+    model_family: str = "generic"
+    task_mode: str = "general"
+    tier_weights: Optional[dict[str, float]] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "brick_ids", tuple(str(b) for b in self.brick_ids))
+        object.__setattr__(self, "keystone_balance", validate_keystone_balance(self.keystone_balance))
+        object.__setattr__(self, "gdn_damping_gamma", validate_gdn_damping_gamma(self.gdn_damping_gamma))
+        if self.keystone_anchor_brick is not None:
+            clean_anchor = str(self.keystone_anchor_brick).strip() or None
+            object.__setattr__(self, "keystone_anchor_brick", clean_anchor)
+
+    def keystone_config(self) -> KeystoneKVBConfig:
+        """Build the validated ``KeystoneKVBConfig`` corresponding to this mount plan."""
+        return KeystoneKVBConfig(
+            balance=self.keystone_balance,
+            anchor_slice_name=self.keystone_anchor_brick or "anchor",
+            tier_weights=dict(self.tier_weights) if self.tier_weights is not None else None,
+            gdn_damping_gamma=self.gdn_damping_gamma,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "brick_ids": list(self.brick_ids),
+            "compose_mode": self.compose_mode,
+            "keystone_balance": self.keystone_balance,
+            "keystone_anchor_brick": self.keystone_anchor_brick,
+            "gdn_damping_gamma": self.gdn_damping_gamma,
+            "model_family": self.model_family,
+            "task_mode": self.task_mode,
+            "tier_weights": dict(self.tier_weights) if self.tier_weights is not None else None,
+        }
 
 
 @dataclass(frozen=True)
@@ -387,6 +448,25 @@ class AutoRouteResult:
     selected_brick_ids: tuple[str, ...]
     vram_pct: float
     dual_decision: Optional[DualChannelRouteDecision] = None
+    keystone_balance: float = DEFAULT_KEYSTONE_BALANCE
+    keystone_anchor_brick: Optional[str] = None
+    gdn_damping_gamma: float = DEFAULT_GDN_DAMPING_GAMMA
+
+    def to_mount_decision(
+        self,
+        *,
+        model_family: str = "generic",
+        task_mode: str = "general",
+    ) -> MountDecision:
+        return MountDecision(
+            brick_ids=self.selected_brick_ids,
+            compose_mode=self.compose_mode,
+            keystone_balance=self.keystone_balance,
+            keystone_anchor_brick=self.keystone_anchor_brick,
+            gdn_damping_gamma=self.gdn_damping_gamma,
+            model_family=model_family,
+            task_mode=task_mode,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -397,6 +477,9 @@ class AutoRouteResult:
             "selected_brick_ids": list(self.selected_brick_ids),
             "vram_pct": round(self.vram_pct, 2),
             "dual_decision": self.dual_decision.to_dict() if self.dual_decision is not None else None,
+            "keystone_balance": self.keystone_balance,
+            "keystone_anchor_brick": self.keystone_anchor_brick,
+            "gdn_damping_gamma": self.gdn_damping_gamma,
         }
 
 
@@ -423,6 +506,11 @@ class AutoRouterV2:
         sigreg_margin_threshold: float = DEFAULT_SIGREG_MARGIN_THRESHOLD,
         use_tensor_compressibility: bool = False,
         low_coherence_threshold: float = DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD,
+        keystone_balance: Optional[float] = None,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: Optional[float] = None,
+        auto_keystone: bool = False,
+        model_family: str = "generic",
     ) -> None:
         self.enabled = bool(enabled)
         self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
@@ -434,6 +522,17 @@ class AutoRouterV2:
         self.sigreg_margin_threshold = float(sigreg_margin_threshold)
         self.use_tensor_compressibility = bool(use_tensor_compressibility)
         self.low_coherence_threshold = float(low_coherence_threshold)
+        self.keystone_balance = (
+            validate_keystone_balance(keystone_balance) if keystone_balance is not None else None
+        )
+        self.keystone_anchor_brick = (
+            str(keystone_anchor_brick).strip() or None if keystone_anchor_brick is not None else None
+        )
+        self.gdn_damping_gamma = (
+            validate_gdn_damping_gamma(gdn_damping_gamma) if gdn_damping_gamma is not None else None
+        )
+        self.auto_keystone = bool(auto_keystone)
+        self.model_family = str(model_family or "generic")
 
     def update_settings(
         self,
@@ -441,6 +540,10 @@ class AutoRouterV2:
         enabled: Optional[bool] = None,
         compose_mode_k_threshold: Optional[int] = None,
         sigreg_margin_threshold: Optional[float] = None,
+        keystone_balance: Optional[float] = None,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: Optional[float] = None,
+        auto_keystone: Optional[bool] = None,
     ) -> None:
         if enabled is not None:
             self.enabled = bool(enabled)
@@ -448,6 +551,98 @@ class AutoRouterV2:
             self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
         if sigreg_margin_threshold is not None:
             self.sigreg_margin_threshold = float(sigreg_margin_threshold)
+        if keystone_balance is not None:
+            self.keystone_balance = validate_keystone_balance(keystone_balance)
+        if keystone_anchor_brick is not None:
+            self.keystone_anchor_brick = str(keystone_anchor_brick).strip() or None
+        if gdn_damping_gamma is not None:
+            self.gdn_damping_gamma = validate_gdn_damping_gamma(gdn_damping_gamma)
+        if auto_keystone is not None:
+            self.auto_keystone = bool(auto_keystone)
+
+    def resolve_keystone_params(
+        self,
+        k_bricks: int,
+        *,
+        keystone_balance: Optional[float] = None,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: Optional[float] = None,
+        model_family: Optional[str] = None,
+        task_mode: str = "general",
+        auto_keystone: Optional[bool] = None,
+    ) -> tuple[float, Optional[str], float]:
+        """Resolve ``(keystone_balance, keystone_anchor_brick, gdn_damping_gamma)``.
+
+        100% backward-compatible: returns ``(1.0, None, 1.0)`` unless explicit values
+        are passed or ``auto_keystone=True`` is requested.
+        """
+        eff_auto = self.auto_keystone if auto_keystone is None else bool(auto_keystone)
+        eff_fam = str(model_family or self.model_family or "generic")
+        eff_anchor = (
+            (str(keystone_anchor_brick).strip() or None)
+            if keystone_anchor_brick is not None
+            else self.keystone_anchor_brick
+        )
+
+        rec: Optional[KeystoneKVBConfig] = None
+        if eff_auto:
+            rec = recommend_keystone_policy(eff_fam, max(0, int(k_bricks)), task_mode=task_mode)
+
+        if keystone_balance is not None:
+            eff_bal = validate_keystone_balance(keystone_balance)
+        elif self.keystone_balance is not None:
+            eff_bal = self.keystone_balance
+        elif rec is not None:
+            eff_bal = rec.balance
+        else:
+            eff_bal = DEFAULT_KEYSTONE_BALANCE
+
+        if gdn_damping_gamma is not None:
+            eff_gam = validate_gdn_damping_gamma(gdn_damping_gamma)
+        elif self.gdn_damping_gamma is not None:
+            eff_gam = self.gdn_damping_gamma
+        elif rec is not None:
+            eff_gam = rec.gdn_damping_gamma
+        else:
+            eff_gam = DEFAULT_GDN_DAMPING_GAMMA
+
+        return eff_bal, eff_anchor, eff_gam
+
+    def build_mount_decision(
+        self,
+        brick_ids: Sequence[str],
+        *,
+        requested_compose_mode: Optional[str] = None,
+        keystone_balance: Optional[float] = None,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: Optional[float] = None,
+        model_family: Optional[str] = None,
+        task_mode: str = "general",
+        auto_keystone: Optional[bool] = None,
+        tier_weights: Optional[dict[str, float]] = None,
+    ) -> MountDecision:
+        """Build a declarative ``MountDecision`` for a set of bricks."""
+        bids = tuple(str(b) for b in brick_ids)
+        eff_compose = self.select_compose_mode(len(bids), requested=requested_compose_mode)
+        eff_bal, eff_anchor, eff_gam = self.resolve_keystone_params(
+            len(bids),
+            keystone_balance=keystone_balance,
+            keystone_anchor_brick=keystone_anchor_brick,
+            gdn_damping_gamma=gdn_damping_gamma,
+            model_family=model_family,
+            task_mode=task_mode,
+            auto_keystone=auto_keystone,
+        )
+        return MountDecision(
+            brick_ids=bids,
+            compose_mode=eff_compose,
+            keystone_balance=eff_bal,
+            keystone_anchor_brick=eff_anchor,
+            gdn_damping_gamma=eff_gam,
+            model_family=str(model_family or self.model_family or "generic"),
+            task_mode=str(task_mode or "general"),
+            tier_weights=dict(tier_weights) if tier_weights is not None else None,
+        )
 
     def select_compose_mode(self, k_bricks: int, requested: Optional[str] = None) -> str:
         return select_compose_mode(
@@ -465,11 +660,33 @@ class AutoRouterV2:
         brick_vecs: Optional[Any] = None,
         sigreg_vecs: Optional[Any] = None,
         use_tensor_compressibility: Optional[bool] = None,
+        keystone_balance: Optional[float] = None,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: Optional[float] = None,
+        model_family: Optional[str] = None,
+        task_mode: str = "general",
+        auto_keystone: Optional[bool] = None,
     ) -> IngestPlan:
         """Classify raw document text into an optimal bricking & compose plan (0 domain labels)."""
         t0 = time.perf_counter_ns()
         raw = str(text or "")
         toks = int(est_tokens) if est_tokens is not None else estimate_tokens_fast(raw)
+
+        def _ks(k_val: int) -> dict[str, Any]:
+            bal, anc, gam = self.resolve_keystone_params(
+                k_val,
+                keystone_balance=keystone_balance,
+                keystone_anchor_brick=keystone_anchor_brick,
+                gdn_damping_gamma=gdn_damping_gamma,
+                model_family=model_family,
+                task_mode=task_mode,
+                auto_keystone=auto_keystone,
+            )
+            return {
+                "keystone_balance": bal,
+                "keystone_anchor_brick": anc,
+                "gdn_damping_gamma": gam,
+            }
 
         # Branch 1: Ultra-long (> 786,432 tok) -> Adaptive-K Super-Scout Hive (K=8 sym_norm vs K=4 doc-aligned guard)
         if toks > self.super_scout_token_threshold:
@@ -496,6 +713,7 @@ class AutoRouterV2:
                     turn_unit_count=hive_rec.recommended_k,
                     classify_latency_ms=ms,
                     hive_scout_recommendation=hive_rec.to_dict(),
+                    **_ks(hive_rec.recommended_k),
                 )
             return IngestPlan(
                 strategy="k8_superscout_hive",
@@ -510,6 +728,7 @@ class AutoRouterV2:
                 turn_unit_count=8,
                 classify_latency_ms=ms,
                 hive_scout_recommendation=hive_rec.to_dict() if hive_rec is not None else None,
+                **_ks(8),
             )
 
         ex = classify_exemplar_density(raw)
@@ -546,6 +765,7 @@ class AutoRouterV2:
                 turn_boundary_method=turn_method,
                 turn_unit_count=len(unit_spans),
                 classify_latency_ms=ms,
+                **_ks(1),
             )
 
         # Branch 3: Multi-session / multi-turn dialogue -> K=4 Turn-Overlap (512-tok bridge)
@@ -564,6 +784,7 @@ class AutoRouterV2:
                 turn_boundary_method=turn_method,
                 turn_unit_count=len(unit_spans),
                 classify_latency_ms=ms,
+                **_ks(4),
             )
 
         # Branch 4: Exemplar-dense LICL / Many-Shot / Manual -> K=4 Exemplar Vault
@@ -582,6 +803,7 @@ class AutoRouterV2:
                 turn_boundary_method=turn_method,
                 turn_unit_count=len(unit_spans),
                 classify_latency_ms=ms,
+                **_ks(4),
             )
 
         # Probe 5.5d Opt-In Pure-Tensor Auto-Compressibility Fallback (catches regex-obfuscated LICL/Structured/Dialogue!)
@@ -610,6 +832,7 @@ class AutoRouterV2:
                         turn_unit_count=len(unit_spans),
                         classify_latency_ms=round((time.perf_counter_ns() - t0) / 1e6, 4),
                         tensor_compressibility=tc_report,
+                        **_ks(4),
                     )
                 return IngestPlan(
                     strategy="k4_exemplar",
@@ -626,6 +849,7 @@ class AutoRouterV2:
                     turn_unit_count=len(unit_spans),
                     classify_latency_ms=round((time.perf_counter_ns() - t0) / 1e6, 4),
                     tensor_compressibility=tc_report,
+                    **_ks(4),
                 )
 
         # Branch 5: Default (Code / Declarative Prose / Structured Data) -> L3 + Dual-Channel w/ v2 Prose Guard
@@ -650,6 +874,7 @@ class AutoRouterV2:
             turn_unit_count=len(unit_spans),
             classify_latency_ms=ms,
             tensor_compressibility=tc_report,
+            **_ks(4),
         )
 
     def route_document_and_query(
@@ -668,6 +893,12 @@ class AutoRouterV2:
         brick_vecs: Optional[Any] = None,
         sigreg_vecs: Optional[Any] = None,
         use_tensor_compressibility: Optional[bool] = None,
+        keystone_balance: Optional[float] = None,
+        keystone_anchor_brick: Optional[str] = None,
+        gdn_damping_gamma: Optional[float] = None,
+        model_family: Optional[str] = None,
+        task_mode: str = "general",
+        auto_keystone: Optional[bool] = None,
     ) -> AutoRouteResult:
         """Run blind ingest classification and (for `l3_dual_channel`) live Dual-Channel routing."""
         plan = self.classify_document_blind(
@@ -677,7 +908,18 @@ class AutoRouterV2:
             brick_vecs=brick_vecs,
             sigreg_vecs=sigreg_vecs,
             use_tensor_compressibility=use_tensor_compressibility,
+            keystone_balance=keystone_balance,
+            keystone_anchor_brick=keystone_anchor_brick,
+            gdn_damping_gamma=gdn_damping_gamma,
+            model_family=model_family,
+            task_mode=task_mode,
+            auto_keystone=auto_keystone,
         )
+        plan_ks = {
+            "keystone_balance": plan.keystone_balance,
+            "keystone_anchor_brick": plan.keystone_anchor_brick,
+            "gdn_damping_gamma": plan.gdn_damping_gamma,
+        }
         if plan.strategy == "k8_superscout_hive":
             return AutoRouteResult(
                 ingest_plan=plan,
@@ -687,6 +929,7 @@ class AutoRouterV2:
                 selected_brick_ids=(),
                 vram_pct=100.0,
                 dual_decision=None,
+                **plan_ks,
             )
         if plan.strategy == "k4_doc_aligned_hive":
             return AutoRouteResult(
@@ -697,6 +940,7 @@ class AutoRouterV2:
                 selected_brick_ids=(),
                 vram_pct=100.0,
                 dual_decision=None,
+                **plan_ks,
             )
         if plan.strategy == "k1_unsplit_agent":
             return AutoRouteResult(
@@ -707,6 +951,7 @@ class AutoRouterV2:
                 selected_brick_ids=(),
                 vram_pct=100.0,
                 dual_decision=None,
+                **plan_ks,
             )
         if plan.strategy == "k4_turn_overlap":
             return AutoRouteResult(
@@ -717,6 +962,7 @@ class AutoRouterV2:
                 selected_brick_ids=(),
                 vram_pct=100.0,
                 dual_decision=None,
+                **plan_ks,
             )
         if plan.strategy == "k4_exemplar":
             return AutoRouteResult(
@@ -727,6 +973,7 @@ class AutoRouterV2:
                 selected_brick_ids=(),
                 vram_pct=100.0,
                 dual_decision=None,
+                **plan_ks,
             )
 
         # Default strategy: l3_dual_channel with v2 Prose Guard
@@ -739,6 +986,7 @@ class AutoRouterV2:
                 selected_brick_ids=(),
                 vram_pct=0.0,
                 dual_decision=None,
+                **plan_ks,
             )
 
         dec = hippocampal_index.route_dual_channel(
@@ -768,6 +1016,15 @@ class AutoRouterV2:
             vram_pct = 0.0
             eff_compose = plan.compose_mode
 
+        eff_bal, eff_anc, eff_gam = self.resolve_keystone_params(
+            len(sel) if sel else plan.k_bricks,
+            keystone_balance=keystone_balance,
+            keystone_anchor_brick=keystone_anchor_brick,
+            gdn_damping_gamma=gdn_damping_gamma,
+            model_family=model_family,
+            task_mode=task_mode,
+            auto_keystone=auto_keystone,
+        )
         return AutoRouteResult(
             ingest_plan=plan,
             final_branch=final_branch,
@@ -776,6 +1033,9 @@ class AutoRouterV2:
             selected_brick_ids=sel,
             vram_pct=vram_pct,
             dual_decision=dec,
+            keystone_balance=eff_bal,
+            keystone_anchor_brick=eff_anc,
+            gdn_damping_gamma=eff_gam,
         )
 
 
@@ -1039,6 +1299,7 @@ __all__ = [
     "IngestPlan",
     "KVB2_OFFLOAD_MAGIC",
     "KVB2_OFFLOAD_VERSION",
+    "MountDecision",
     "PROSE_CODE_RATE_FLOOR",
     "PROSE_IDF_MARGIN_THRESHOLD",
     "PROSE_IDF_MIN_RARE_HITS",
