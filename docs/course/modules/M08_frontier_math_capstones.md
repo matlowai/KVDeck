@@ -343,6 +343,19 @@ Textbook GPU roofline analysis models only **two** axes: memory bandwidth (`GB/s
 
 ---
 
+### Checkpoint 8 Update · Track 7: Pie-Preserving `Keystone-KVB` FlashDecoding & `Reverse-REAP` Dead-Zone Control
+
+Two algebraic invariants graduated directly into production modules in Checkpoint 8:
+
+1. **Exact $O(N)$ 3-Way / Multi-Tier `Keystone-KVB` FlashDecoding (`kvlink/keystone_kvb.py`, [`docs/KEYSTONE_KVB_FLASHDECODING_SPEC.md`](../../KEYSTONE_KVB_FLASHDECODING_SPEC.md)):**
+   - **Attribution:** Originated by **`roycho87/geiru_context_suite`** as the pie-preserving $S = p_K + p_C$ Keystone Attention split on MiniMax-H3 video continuation, and back-transferred by KVDeck to hybrid LLM `.kvb` brick composition (`Protocol W3` **`24/24` PASS**, `Protocol W3b` **`0% → 80% / 70%`** split-brick anchor recovery).
+   - **Exact $O(1)$-Overhead Epilogue:** Partitioning paged KV slices into Anchor (`K`), Carried (`C`), and Rest (`R`) gives $\alpha_K = \frac{b(z_K + z_C)}{b z_K + z_C}$, $\alpha_C = \frac{z_K + z_C}{b z_K + z_C}$ — preserving $p'_K + p'_C = p_K + p_C = S$, leaving $p'_R = p_R$ bit-for-bit untouched, self-gating automatically ($\alpha_C \to 1$ whenever $p_K \to 0$), and bypassing bit-identically at $b = 1.0$ with **zero extra GDDR7 KV reads**.
+   - **Task-Adaptive GDN Damping (`Exp X7`):** On verbatim lexicon composition, **`100%` QSA-only (`gamma_gdn = 0.0`, `3.24×` NLL sharpening) vs. `0%` GDN-only** proves Keystone reweighting must target full-attention / QSA layers **only**, paired with optional scalar damping $\gamma_{\text{gdn}} \in [0, 1]$ on composed GDN recurrent states.
+2. **Unified `Reverse-REAP` Predictive-Coding Dead-Zone Law (`kvlink/voe_controller.py`, `B8`):**
+   - Enforces the hard dead-zone invariant $\text{surprise} \le \tau_{\text{deadzone}} \implies \alpha \equiv 0.0$ (`CALM_ZERO`, exact zero perturbation) with hysteresis-gated escalation solely above $\tau_{\text{escalate}}$ across text/KV (`mount_kvb_keystone`), `80 ms` voice (`barge_in_reflex`), video (`trigger_17f_burst`), and 3DGS Spatial-CoW (`spatial_cow_rebake`).
+
+---
+
 ### Master Capstone Synthesis Matrix
 
 | Track | Math Discipline | Broken Seam Addressed | Unifying Laws | Live KVDeck Code Seam | Verified Status (Dec 17, 2026) |
@@ -353,6 +366,7 @@ Textbook GPU roofline analysis models only **two** axes: memory bandwidth (`GB/s
 | **4** | Determinantal Point Processes | Greedy top-$k$ cluster collapse + Löwdin ill-conditioning | L1, L2 | `hippocampal_index.py::select_bricks_dpp_gated` | **Ungated `β∈{0.3,0.5}` `KILL` (`-12.5pp`)**; **Gated `λ_min<0.12` LIVE** (`12/12` Easy, `-57.2%` tok on `15/16` docs) |
 | **5** | `Edit/Tree-JEPA` & Null-Space/Symplectic | Latent edit planning, `50M`-tok routing, `.kvcore` forgetting | L1, L2, L4, L5 | `memory_core.py`, `hippocampal_index.py` | Open Capstone Frontier |
 | **6** | Hardware Roofline Physics (SM120 GreenCtx) | Saturated dual-slot AR + DiT GPU co-residency | L1, L4 | `slot_broker.py`, `cuda.bindings.driver` | **Saturated Co-Residency `KILL`** (`250 W` TDP 3rd roofline, `E<=0.964`); **`<80 W` Sidecar `35/65` PASS** (`E=1.568`, `+4.2%` p99) |
+| **7** | Pie-Preserving Softmax Algebra & Dead-Zone Control | `K>=8` anchor dilution (`W3`/`W3b`), GDN smearing (`X7`), cross-modal surprise perturbation (`B8`) | L1, L2, L3, L5 | `kvlink/keystone_kvb.py`, `kvlink/voe_controller.py` | **LIVE** (`W3` `24/24`, `W3b` `0%→80%/70%`, `X7` `100%` QSA vs `0%` GDN / `3.24×` NLL, `B8` exact `α==0.0` dead-zone; `roycho87/geiru_context_suite` lineage) |
 
 ---
 

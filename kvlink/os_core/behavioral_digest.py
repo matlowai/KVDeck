@@ -26,12 +26,190 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import io
+import tokenize
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 
 def _h(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def raw_source_sha256(source: str) -> str:
+    """Fast C-level SHA-256 hex digest of UTF-8 source text (B5 Tier-0 byte identity)."""
+    return hashlib.sha256(str(source or "").encode("utf-8", errors="replace")).hexdigest()
+
+
+def extract_multiline_string_spans(tree: ast.AST) -> tuple[tuple[int, int], ...]:
+    """Extract sorted 1-indexed inclusive `(lineno, end_lineno)` spans of multiline strings/f-strings."""
+    spans: list[tuple[int, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr) or (
+            isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+        ):
+            lineno = int(getattr(node, "lineno", 0) or 0)
+            end_lineno = int(getattr(node, "end_lineno", 0) or 0)
+            if lineno > 0 and end_lineno > lineno:
+                spans.append((lineno, end_lineno))
+    if not spans:
+        return ()
+    spans.sort()
+    merged: list[tuple[int, int]] = [spans[0]]
+    for s, e in spans[1:]:
+        ps, pe = merged[-1]
+        if s <= pe:
+            if e > pe:
+                merged[-1] = (ps, e)
+        else:
+            merged.append((s, e))
+    return tuple(merged)
+
+
+def _strip_single_python_line_cosmetic(line: str) -> Optional[str]:
+    """Strip comments & trailing whitespace from one Python line outside multiline strings (fail-closed).
+
+    Returns:
+      - `""` if the line is blank or comment-only,
+      - the line with exact leading indentation preserved and trailing whitespace / comments removed,
+      - `None` if any unsafe construct appears (triple quotes, backslash continuation, token error).
+    """
+    if '"""' in line or "'''" in line:
+        return None
+    rstripped = line.rstrip(" \t")
+    if not rstripped:
+        return ""
+    if rstripped.endswith("\\"):
+        return None
+    stripped_lead = rstripped.lstrip(" \t")
+    if stripped_lead.startswith("#"):
+        return ""
+
+    has_quote = ("'" in rstripped) or ('"' in rstripped)
+    if not has_quote:
+        if "#" in rstripped:
+            code = rstripped.split("#", 1)[0].rstrip(" \t")
+            if code.endswith("\\"):
+                return None
+            return code if code.strip() else ""
+        return rstripped
+
+    if "#" not in rstripped:
+        # Quotes present, no `#` comment, no triple-quotes, no trailing backslash:
+        # trailing whitespace after tokens is lexically ignored by Python.
+        return rstripped
+
+    # Both quotes and `#` appear on this line: use stdlib `tokenize` on this single line (fail-closed).
+    indent_len = len(rstripped) - len(stripped_lead)
+    leading = rstripped[:indent_len]
+    body = stripped_lead
+    try:
+        comment_col: Optional[int] = None
+        for tok in tokenize.generate_tokens(io.StringIO(body).readline):
+            if tok.type == tokenize.COMMENT:
+                comment_col = tok.start[1]
+                break
+            if tok.type == tokenize.ERRORTOKEN:
+                return None
+    except (tokenize.TokenError, IndentationError):
+        return None
+
+    if comment_col is not None:
+        code_body = body[:comment_col].rstrip(" \t")
+        if code_body.endswith("\\"):
+            return None
+        return (leading + code_body) if code_body else ""
+    return rstripped
+
+
+def fast_python_lexical_equal(
+    old_source: str,
+    new_source: str,
+    *,
+    old_raw_sha256: Optional[str] = None,
+    new_raw_sha256: Optional[str] = None,
+    old_valid_syntax: bool = True,
+    old_multiline_spans: Optional[tuple[tuple[int, int], ...]] = None,
+) -> tuple[bool, str]:
+    """B5 FastAST-CoW Tier-0 + Tier-1 pre-filter guaranteeing 0 FN / 0 FP vs `ast.parse`.
+
+    Returns `(proven_cosmetic_equal, path_used)`:
+      - `(True, "sha256_identity")` on exact byte/hash match (0 AST work),
+      - `(True, "lexical_diff_window")` when the minimal differing line window is proven
+        strictly comment/blank-line/trailing-whitespace equivalent outside multiline strings
+        and backslash continuations,
+      - `(False, "fallback_needed")` whenever full `ast.parse` canonicalization is required.
+    """
+    if old_raw_sha256 and new_raw_sha256 and old_raw_sha256 == new_raw_sha256:
+        return True, "sha256_identity"
+    if old_source == new_source:
+        return True, "sha256_identity"
+    if not old_valid_syntax:
+        return False, "fallback_needed"
+
+    # Guard against non-\n Unicode linebreaks or bare \r that diverge from split("\n")
+    for ch in ("\x0c", "\u2028", "\u2029"):
+        if ch in old_source or ch in new_source:
+            return False, "fallback_needed"
+
+    old_norm = old_source.replace("\r\n", "\n") if "\r" in old_source else old_source
+    new_norm = new_source.replace("\r\n", "\n") if "\r" in new_source else new_source
+    if "\r" in old_norm or "\r" in new_norm:
+        return False, "fallback_needed"
+
+    old_lines = old_norm.split("\n")
+    new_lines = new_norm.split("\n")
+    n_old = len(old_lines)
+    n_new = len(new_lines)
+
+    lo = 0
+    lim = min(n_old, n_new)
+    while lo < lim and old_lines[lo] == new_lines[lo]:
+        lo += 1
+    hi_old = n_old
+    hi_new = n_new
+    while hi_old > lo and hi_new > lo and old_lines[hi_old - 1] == new_lines[hi_new - 1]:
+        hi_old -= 1
+        hi_new -= 1
+
+    # Bail out if immediately preceding unchanged line has a backslash line continuation
+    if lo > 0 and old_lines[lo - 1].rstrip(" \t").endswith("\\"):
+        return False, "fallback_needed"
+
+    # Verify changed window does not overlap any multiline string in old_source
+    if old_multiline_spans is None:
+        if '"""' in old_norm or "'''" in old_norm or '"""' in new_norm or "'''" in new_norm:
+            return False, "fallback_needed"
+    elif old_multiline_spans:
+        for s_ln, e_ln in old_multiline_spans:
+            if hi_old == lo:
+                # Pure insertion between 1-indexed line `lo` and `lo + 1`
+                if s_ln <= lo < e_ln:
+                    return False, "fallback_needed"
+            else:
+                # Modified 1-indexed lines `[lo + 1, hi_old]`
+                if (lo + 1) <= e_ln and hi_old >= s_ln:
+                    return False, "fallback_needed"
+
+    stripped_old: list[str] = []
+    for ln in old_lines[lo:hi_old]:
+        res = _strip_single_python_line_cosmetic(ln)
+        if res is None:
+            return False, "fallback_needed"
+        if res:
+            stripped_old.append(res)
+
+    stripped_new: list[str] = []
+    for ln in new_lines[lo:hi_new]:
+        res = _strip_single_python_line_cosmetic(ln)
+        if res is None:
+            return False, "fallback_needed"
+        if res:
+            stripped_new.append(res)
+
+    if stripped_old == stripped_new:
+        return True, "lexical_diff_window"
+    return False, "fallback_needed"
 
 
 def _unparse_safe(node: ast.AST | None) -> str:
@@ -317,10 +495,14 @@ class FileDigest:
     file_sig: str
     file_contract: str
     file_body: str
+    raw_sha256: str = ""
+    valid_syntax: bool = True
+    multiline_str_spans: tuple[tuple[int, int], ...] = ()
 
 
 def compute_file_digest(path: str, source: str) -> FileDigest:
     """Compute canonical 3-hash FileDigest in one pass. Non-Python fails closed to content hash."""
+    raw_sha = raw_source_sha256(source)
     if not path.endswith(".py"):
         norm = "\n".join(ln.rstrip() for ln in source.splitlines()).strip()
         ch = _h(norm)
@@ -332,6 +514,9 @@ def compute_file_digest(path: str, source: str) -> FileDigest:
             file_sig=ch,
             file_contract=ch,
             file_body=ch,
+            raw_sha256=raw_sha,
+            valid_syntax=True,
+            multiline_str_spans=(),
         )
 
     try:
@@ -339,7 +524,19 @@ def compute_file_digest(path: str, source: str) -> FileDigest:
     except SyntaxError:
         ch = _h("syntax_err:" + source)
         sym = SymbolDigest(qualname="<syntax_err>", kind="syntax_err", d_sig=ch, d_contract=ch, d_body=ch)
-        return FileDigest(path=path, language="python", symbols={"<syntax_err>": sym}, file_sig=ch, file_contract=ch, file_body=ch)
+        return FileDigest(
+            path=path,
+            language="python",
+            symbols={"<syntax_err>": sym},
+            file_sig=ch,
+            file_contract=ch,
+            file_body=ch,
+            raw_sha256=raw_sha,
+            valid_syntax=False,
+            multiline_str_spans=(),
+        )
+
+    multiline_spans = extract_multiline_string_spans(tree)
 
     symbols: dict[str, SymbolDigest] = {}
     ordinal_counts: dict[str, int] = {}
@@ -462,6 +659,9 @@ def compute_file_digest(path: str, source: str) -> FileDigest:
         file_sig=file_sig,
         file_contract=file_contract,
         file_body=file_body,
+        raw_sha256=raw_sha,
+        valid_syntax=True,
+        multiline_str_spans=multiline_spans,
     )
 
 
@@ -530,6 +730,82 @@ def update_file_digest_incremental(
     """
     if prev.language != "python" or old_source == new_source:
         return prev if old_source == new_source else compute_file_digest(prev.path, new_source)
+
+    # B5 Tier-0 + Tier-1 fast lexical cosmetic pre-filter (0 AST work on untouched/comment/ws edits)
+    new_raw_sha = raw_source_sha256(new_source)
+    if prev.raw_sha256 and prev.raw_sha256 == new_raw_sha:
+        return prev
+
+    is_lex_eq, _lex_path = fast_python_lexical_equal(
+        old_source,
+        new_source,
+        old_raw_sha256=prev.raw_sha256 or None,
+        new_raw_sha256=new_raw_sha,
+        old_valid_syntax=prev.valid_syntax,
+        old_multiline_spans=prev.multiline_str_spans if prev.raw_sha256 else None,
+    )
+    if is_lex_eq:
+        old_lines = old_source.replace("\r\n", "\n").split("\n")
+        new_lines = new_source.replace("\r\n", "\n").split("\n")
+        delta_lines = len(new_lines) - len(old_lines)
+        if delta_lines == 0:
+            return FileDigest(
+                path=prev.path,
+                language=prev.language,
+                symbols=prev.symbols,
+                file_sig=prev.file_sig,
+                file_contract=prev.file_contract,
+                file_body=prev.file_body,
+                raw_sha256=new_raw_sha,
+                valid_syntax=prev.valid_syntax,
+                multiline_str_spans=prev.multiline_str_spans,
+            )
+        lo = 0
+        lim = min(len(old_lines), len(new_lines))
+        while lo < lim and old_lines[lo] == new_lines[lo]:
+            lo += 1
+        edit_line_1 = lo + 1
+        shifted_syms: dict[str, SymbolDigest] = {}
+        for k, sd in prev.symbols.items():
+            if sd.lineno <= 0:
+                shifted_syms[k] = sd
+            elif sd.lineno >= edit_line_1:
+                shifted_syms[k] = SymbolDigest(
+                    qualname=sd.qualname,
+                    kind=sd.kind,
+                    d_sig=sd.d_sig,
+                    d_contract=sd.d_contract,
+                    d_body=sd.d_body,
+                    lineno=max(1, sd.lineno + delta_lines),
+                    end_lineno=max(1, sd.end_lineno + delta_lines),
+                )
+            elif sd.end_lineno >= edit_line_1:
+                shifted_syms[k] = SymbolDigest(
+                    qualname=sd.qualname,
+                    kind=sd.kind,
+                    d_sig=sd.d_sig,
+                    d_contract=sd.d_contract,
+                    d_body=sd.d_body,
+                    lineno=sd.lineno,
+                    end_lineno=max(sd.lineno, sd.end_lineno + delta_lines),
+                )
+            else:
+                shifted_syms[k] = sd
+        shifted_spans = tuple(
+            (s + delta_lines, e + delta_lines) if s >= edit_line_1 else (s, e)
+            for s, e in prev.multiline_str_spans
+        )
+        return FileDigest(
+            path=prev.path,
+            language=prev.language,
+            symbols=shifted_syms,
+            file_sig=prev.file_sig,
+            file_contract=prev.file_contract,
+            file_body=prev.file_body,
+            raw_sha256=new_raw_sha,
+            valid_syntax=prev.valid_syntax,
+            multiline_str_spans=shifted_spans,
+        )
 
     old_lines = old_source.splitlines()
     new_lines = new_source.splitlines()
@@ -640,6 +916,16 @@ def update_file_digest_incremental(
             new_symbols[k] = sd
 
     ordered_keys = sorted(new_symbols.keys())
+    shifted_spans = tuple(
+        (s + delta_lines, e + delta_lines) if s > target.end_lineno else (s, e)
+        for s, e in prev.multiline_str_spans
+        if not (s >= target.lineno and e <= target.end_lineno)
+    )
+    sub_spans = tuple(
+        (target.lineno + s - 1, target.lineno + e - 1)
+        for s, e in extract_multiline_string_spans(sub_tree)
+    )
+    merged_spans = tuple(sorted(shifted_spans + sub_spans))
     return FileDigest(
         path=prev.path,
         language="python",
@@ -647,4 +933,7 @@ def update_file_digest_incremental(
         file_sig=_h("\n".join(f"{k}:{new_symbols[k].d_sig}" for k in ordered_keys)),
         file_contract=_h("\n".join(f"{k}:{new_symbols[k].d_sig}:{new_symbols[k].d_contract}" for k in ordered_keys)),
         file_body=_h("\n".join(f"{k}:{new_symbols[k].d_body}" for k in ordered_keys)),
+        raw_sha256=new_raw_sha,
+        valid_syntax=True,
+        multiline_str_spans=merged_spans,
     )

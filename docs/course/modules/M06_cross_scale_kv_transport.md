@@ -197,6 +197,13 @@ Can we skip `Exp X4`'s end-to-end backprop loop altogether and recover verbatim 
 
 **Mechanistic Lesson (`PARTIAL_WIN`):** `4.98s` forward **Attention-Sharpness Ridge** jumps `31B` from `5.2% → 49.0%` Needle-Free SWA (`+42/-0`, `p = 4.55e-13`; **`93.8%` Port EM at `4k`**) with zero backprop, **beating** both heavy shrinkage and 1-pass backward-grad Fisher — yet honestly misses the strict `>= 70%` `2k` gate (`59.4%` Std / `46.9%` NF) because layer-independent Ridge cannot model multi-layer compounding on multi-token alphanumeric `Tag` strings (`43.8% / 37.5% / 6.2%` vs `X4` `93.8% / 87.5% / 81.2%`). **Production lock:** initialize bridges with `4.98s` `fisher_attn_sharpness_ridge`, then finish with short multi-layer E2E forward-KL (`X4`) when `>90%` multi-token recall is required!
 
+#### 5.5 Checkpoint 8 Update · Cross-Generation Audio Wall (`Exp X5-Qwen4-v2`) & Hybrid Layer Division (`Exp X7`)
+
+Two Checkpoint 8 experiments sharply bound where linear KV transport succeeds versus where architectural geometry intervenes:
+
+1. **Cross-Generation Audio→Text Wall (`Exp X5-Qwen4-v2`):** Whereas within-family `Gemma-4-12B → Gemma-4-31B` audio KV grafting (`Exp X5`, §5.3) cleared **`95.83%`** C1 spoken verbatim EM, attempting direct cross-generation KV grafting into the heterogeneous hybrid **`Qwen4-35B-A3B`** (`30` GDN + `10` QSA) hit a hard cross-family representational wall on verbatim token transport. Crucially, however, linear probes on mid-layer acoustic features still recovered **`L7 = 79.2%`** prosody classification — proving that paralinguistic / prosodic structure survives across generations even when raw token-level attention subspaces diverge. **Design rule:** use direct linear KV bridges (`X4`/`X5`) strictly within a shared model family; use explicit semantic/text bridges or prosody-conditioned side-channels across heterogeneous generations.
+2. **Strict QSA vs. GDN Functional Split (`Exp X7` — `100%` QSA-Only vs. `0%` GDN-Only):** On verbatim lexicon / exact-lookup composition in hybrid `Qwen4`, isolating the **`10` QSA full-attention layers (`gamma_gdn = 0.0`)** achieved **`100%`** verbatim recall with **`3.24×` NLL sharpening** (`kvlink/keystone_kvb.py::apply_gdn_damping`), whereas relying on **`GDN-only` (`30` recurrent layers)** collapsed to **`0%`**. Combined with `Keystone-KVB` (`Protocol W3` `24/24` PASS, `Protocol W3b` `0% → 80% / 70%`, originated from `roycho87/geiru_context_suite`), this locks the hybrid serving invariant: **reweight QSA/full-attention layers ONLY (`Keystone-KVB`), and damp composed GDN states (`gamma_gdn ∈ [0.0, 1.0]`) on exact-lookup workloads so recurrent gist never smears verbatim retrieval.**
+
 ---
 
 ## Beat 2 · Interactive Permutation Notebook (`M06`)

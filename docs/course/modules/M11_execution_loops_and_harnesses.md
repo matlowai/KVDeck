@@ -105,6 +105,25 @@ External scripts quietly peeled back Blackforge's native defaults, costing **`3.
 
 ---
 
+### 5. Checkpoint 8 Update · `B4` Clean-Room Anti-Sycophancy & The 4 Codified Lab Rituals
+
+Checkpoint 8 closed the verification loop by discovering two quantitative verifier failure modes in **Study `B4`** and codifying them alongside `DWS-30`, `Exp E1`, and `Protocol B v2` (`22.92%`, `FastASTCoWGuard` `10.9×` speedup) into **`kvlink/os_core/crosscheck.py`** and four permanent Lab Rituals:
+
+#### A. Study `B4` Findings (`kvlink/os_core/crosscheck.py`)
+1. **Writer-Reasoning Sycophancy (`+9.26 pp`):** Passing the author's `<think>...</think>`, `reasoning_content`, or narrative justification into a reviewer inflates false approvals by **`+9.26 pp`**. **`strip_writer_reasoning()`** hard-strips all thinking tags, reasoning fields, and writer justification prose before any verifier sees the candidate diff.
+2. **Diff-Anchor Spec Amnesia → Spec-Sandwiching + `TRN Spec-Lock`:** Long diffs push the acceptance spec out of local attention focus. **`build_sandwiched_crosscheck_prompt()`** pins the acceptance spec BEFORE the diff, repeats a crisp Spec-Alignment Checklist AFTER the diff, recommends **`KeystoneKVBConfig(balance=2.0, anchor_slice_name="issue_spec")`** (`roycho87/geiru_context_suite` pie-preserving anchor lineage), and scores 4 calibrated `0–25` dimensions (`spec_alignment`, `root_cause_fix`, `edge_cases`, `no_regression`) + verdict (`parse_crosscheck_rubric()`).
+3. **Position-Bias Cancellation:** **`build_pairwise_tournament_pairs()`** + **`rank_pairwise_tournament()`** run every candidate pair in both `(A, B)` and `(B, A)` orders, neutralizing position-bias splits automatically and emitting a 100% deterministic tie-free ranking.
+
+#### B. The 4 Codified Lab Rituals
+| Ritual | Name | Hard Operational Rule | Live Code / Evidence Anchor |
+|---|---|---|---|
+| **Ritual #1** | **Ceiling & C8 Audit Discipline** | Minimum C8 concurrency, `max_tokens = 262,144` (`256k` default / `65,536` floor), durable raw + token-ID `.qwen-audit/` capture, `MeanGen / MaxGen / Cutoffs` telemetry, zero invented GPU temp cutoffs. | `config_registry.py`, `adapters.py`, `lcars_watchdog.py` |
+| **Ritual #2** | **Adversarial Controls & Honest Kill-Switches** | Every run pairs treatment with matched cold/shuffled/zero controls (`Exp E1` honest `.kvb` kill-switch win, `Exp X5` shuffled control, `Protocol W3/W3b`, `Protocol B v2`) and preserves strict pre-registered `KILL` / `PARTIAL` verdicts verbatim. | `keystone_kvb.py`, `M06–M10` |
+| **Ritual #3** | **Execution-Grounded Verification (`EXEC-LOOP`)** | Ground patch selection in zero-leakage pre-patch repo test suites (`EXEC-LOOP-16`) + `<patch>...</patch>` envelopes + `R4` strict fallback rather than self-authored witness probes (`DWS-30` false-spec seduction). | `agent_loop.py`, `footprint_memoizer.py`, `coding_ab.py` |
+| **Ritual #4** | **Clean-Room Anti-Sycophancy Crosscheck** | Hard-strip writer `<think>` / `reasoning_content` (`strip_writer_reasoning`), Spec-Sandwich the diff with `KeystoneKVBConfig(balance=2.0, anchor_slice_name="issue_spec")`, and counterbalance `(A, B)` / `(B, A)` pairwise comparisons before shipping. | `kvlink/os_core/crosscheck.py` |
+
+---
+
 ## Beat 2 · Hands-On Interactive Permutation Notebook
 
 Open and run **[`notebooks/M11_execution_loops_and_harnesses.ipynb`](../notebooks/M11_execution_loops_and_harnesses.ipynb)** (`<5s` on CPU in `SCALE="cpu_fast"`, zero GPU & zero `torch`). You will run 4 concrete experiments grounded in real `kvlink` production helpers:

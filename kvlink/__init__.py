@@ -64,6 +64,18 @@ from .keystone_kvb import (
     validate_gdn_damping_gamma,
     validate_keystone_balance,
 )
+from .voe_controller import (
+    ACTION_CALM_ZERO,
+    ACTION_ELEVATED,
+    DEFAULT_VOE_CHANNELS,
+    MODALITY_ESCALATION_ACTIONS,
+    UnifiedVoEController,
+    VALID_VOE_MODALITIES,
+    VALID_VOE_STATES,
+    VoEChannelConfig,
+    VoEDecision,
+    compute_reverse_reap_alpha,
+)
 
 __version__ = "0.5.1"
 
@@ -138,4 +150,14 @@ __all__ = [
     "recommend_keystone_policy",
     "validate_gdn_damping_gamma",
     "validate_keystone_balance",
+    "ACTION_CALM_ZERO",
+    "ACTION_ELEVATED",
+    "DEFAULT_VOE_CHANNELS",
+    "MODALITY_ESCALATION_ACTIONS",
+    "UnifiedVoEController",
+    "VALID_VOE_MODALITIES",
+    "VALID_VOE_STATES",
+    "VoEChannelConfig",
+    "VoEDecision",
+    "compute_reverse_reap_alpha",
 ]

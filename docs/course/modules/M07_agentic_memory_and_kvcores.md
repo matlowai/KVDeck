@@ -238,6 +238,15 @@ To test KVDeck inside a real interactive coding-agent execution loop (`bwrap`-sa
 > 2. **Dead-Floor Dilution (`0/16` on all `8` `kvlink__*` tasks across ALL 3 arms):** Zero patches applied on Arms 1–2 (`1/16` on Arm 3), diluting Arm 3's **`+9.38pp`** SWE-bench Verified lead (`8/32 = 25.0%` vs `5/32 = 15.6%`) down to `+6.25pp` (`< +8.3pp` gate) and `1.46×` tok/solved (`< 2.0×` gate).
 > 3. **Zero Resets Exercised (`reset_count = 0` across all `160` episodes):** `24`-turn episodes stayed below the `64k` window, so Protocol B tested *live world-state mounting + AST-CoW* (where `arm3` beat `arm3b_no_ast_cow` `25.0%` vs `6.25%` and AST latency hit `p50=4.10 ms, p95=41.35 ms` under C8+`bwrap` load), NOT multi-reset compaction! Protocol B v2 fixes the `kvlink` harness, tightens the window to `W = 24k–32k` so real `75%` wraps fire, and runs over the live **`pi-kvdeck`** seam (`kvlink/os_core/kvdeckd.py` + `pi_extension/index.ts`, verified live in `pi 1.9.0`).
 
+#### 7.3 Checkpoint 8 Update · `Protocol B v2` (`22.92%`), `Exp E1`, `B5` Sub-1 ms `FastASTCoWGuard` & `B8` VoE Controller
+
+Closing the gaps diagnosed in §7.2 produced four verified production upgrades in Checkpoint 8:
+
+1. **`Protocol B v2` (`22.92%` Overall Pass@1) & `B5` Sub-1 ms `FastASTCoWGuard`:** Running the repaired harness over the live `pi-kvdeck` seam lifted overall Pass@1 from `16.67% → 22.92%`, while **`FastASTCoWGuard`** (`kvlink/studio/agent_gateway.py` + `kvlink/os_core/behavioral_digest.py`) cut AST-CoW pre-filter latency **`10.9×`** (**`p50 = 0.157 ms / p95 = 3.797 ms`**, **`100%` cosmetic skip**, **`0` FN / `0` FP** exact parity with `canonical_ast_hash`) by stacking Tier-0 `sha256` byte-identity + Tier-1 diff-window lexical stripping ahead of `ast.parse`.
+2. **`Exp E1` (Honest `.kvb` Kill-Switch Win):** End-to-end live mounting passed its pre-registered honest kill-switch control — delivering verified prefill and recall gains strictly when real `.kvb` memory bricks are mounted, and cleanly collapsing back to cold baseline behavior when the `.kvb` kill-switch is toggled off.
+3. **`B8` Unified Predictive-Coding VoE Dead-Zone Controller (`kvlink/voe_controller.py`):** Formalized the single cross-modal **`Reverse-REAP` dead-zone law** — emitting **exact `alpha == 0.0` (`CALM_ZERO`, zero perturbation)** whenever `surprise_score <= tau_deadzone` and escalating only above `tau_escalate` across `LCARS CognitiveFriction` (`mount_kvb_keystone`), `Duplex-JEPA` `80 ms` voice reflex (`barge_in_reflex`), `H3DuplexVoESensor` video bursts (`trigger_17f_burst`), and 3DGS Spatial-CoW (`spatial_cow_rebake`).
+4. **Keystone-KVB Anchor Protection (`roycho87/geiru_context_suite` Lineage):** Back-transferring the pie-preserving `S = p_K + p_C` Keystone Attention split (`kvlink/keystone_kvb.py`) into `K >= 8` brick composition (`Protocol W3` `24/24` PASS, `Protocol W3b` `0% → 80% / 70%`) keeps `.kvcore/` soul & acceptance-spec slices anchored without stealing attention mass from the active query/rest slice `R`.
+
 ---
 
 ## Beat 2 · Interactive Permutation Notebook (`M07`)
