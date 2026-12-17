@@ -31,12 +31,224 @@ import urllib.request
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 # Hard Standing Order: 256k default output ceiling (64k absolute floor) for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
 DEFAULT_THINKING_MAX_TOKENS: int = 262144
+DEFAULT_COMPOSE_MODE_K_THRESHOLD: int = 8
+
+
+class BackendTier(str, Enum):
+    """3-Ring portability tier for KVDeck backends."""
+
+    TEXT_API = "text_api"      # Ring 1: OpenAI / Anthropic / Gemini / vLLM / Ollama (0 KV endpoints)
+    HYBRID = "hybrid"          # Ring 2: Local KV-native body + Cloud TEXT_API oracle escalation
+    KV_NATIVE = "kv_native"    # Ring 3: Local Flare / Helios / LlamaCpp KV / TransformersKV
+
+
+@dataclass(frozen=True)
+class BackendCapability:
+    """Single typed capability contract shared across `kvlink.studio` and `kvlink.os_core`."""
+
+    tier: BackendTier
+    adapter_name: str
+    native_kv_bricks: bool = False
+    supports_kv_offload: bool = False           # VRAM <-> RAM_WARM DMA
+    supports_cuda_gdn_ortho: bool = False       # K>=8 jepa_gdn_ortho_sym_norm
+    supports_inline_brick_ids: bool = False     # Helios /v1/kv/mount inline IDs
+    supports_prefix_cache_control: bool = False # Anthropic cache_control / explicit breakpoints
+    supports_native_tool_calls: bool = True     # OpenAI/Anthropic structured JSON tools[]
+    supports_oracle_escalation: bool = False    # True iff oracle is wired (HYBRID / escalation)
+    is_thinking_model: bool = True              # Fail-closed to True (Standing Order)
+    default_max_tokens: int = DEFAULT_THINKING_MAX_TOKENS  # 262,144 (256k) standing default
+    min_max_tokens: int = MIN_THINKING_MAX_TOKENS          # 65,536 (64k) hard floor
+    kv_page_tokens: int = 64
+    max_parallel_lanes: int = 8                 # C8 on Flare; provider-limited on cloud
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tier": self.tier.value,
+            "adapter_name": self.adapter_name,
+            "native_kv_bricks": self.native_kv_bricks,
+            "supports_kv_offload": self.supports_kv_offload,
+            "supports_cuda_gdn_ortho": self.supports_cuda_gdn_ortho,
+            "supports_inline_brick_ids": self.supports_inline_brick_ids,
+            "supports_prefix_cache_control": self.supports_prefix_cache_control,
+            "supports_native_tool_calls": self.supports_native_tool_calls,
+            "supports_oracle_escalation": self.supports_oracle_escalation,
+            "is_thinking_model": self.is_thinking_model,
+            "default_max_tokens": self.default_max_tokens,
+            "min_max_tokens": self.min_max_tokens,
+            "kv_page_tokens": self.kv_page_tokens,
+            "max_parallel_lanes": self.max_parallel_lanes,
+        }
+
+
+def select_compose_mode_for_k(
+    k_bricks: int,
+    requested: Optional[str] = None,
+    *,
+    k_threshold: int = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
+    is_gdn: bool = True,
+    native_kv_bricks: bool = True,
+) -> str:
+    """Canonical unified 3-regime KV compose selection law (single source of truth).
+
+    1. Explicit non-empty `requested` override is always honored verbatim.
+    2. Non-KV (`TEXT_API`) backends -> `"none"`; non-GDN pure-attention KV -> `"naive_last"`.
+    3. GDN / Hybrid-Recurrent (`Helios` / `Qwen4-35B-A3B`):
+       - `K <= 2` (primer-conditioned `[T0]`/`[T0, f1]` or single-brick agent log): `"naive_last"`
+       - `3 <= K < k_threshold` (default `3..7`): `"decay_blend"`
+       - `K >= k_threshold` (default `>= 8`): `"jepa_gdn_ortho_sym_norm"`
+    """
+    if requested is not None:
+        req = str(requested).strip()
+        if req:
+            return req
+    if not native_kv_bricks:
+        return "none"
+    if not is_gdn:
+        return "naive_last"
+    eff_k = max(1, int(k_bricks))
+    eff_thresh = max(2, int(k_threshold))
+    if eff_k >= eff_thresh:
+        return "jepa_gdn_ortho_sym_norm"
+    if eff_k <= 2:
+        return "naive_last"
+    return "decay_blend"
+
+
+def _normalize_tier(tier: Optional[str | BackendTier]) -> Optional[BackendTier]:
+    if tier is None:
+        return None
+    if isinstance(tier, BackendTier):
+        return tier
+    raw = str(tier).strip().lower()
+    if not raw or raw == "auto":
+        return None
+    return BackendTier(raw)
+
+
+def infer_backend_capability(
+    adapter: Any,
+    *,
+    tier_override: Optional[str | BackendTier] = None,
+    oracle_adapter: Optional[Any] = None,
+    is_thinking_model: Optional[bool] = None,
+) -> BackendCapability:
+    """Derive a typed `BackendCapability` from any Layer-0 adapter without ad-hoc string checks."""
+    explicit_cap_fn = getattr(adapter, "capability", None)
+    base_cap: Optional[BackendCapability] = None
+    if callable(explicit_cap_fn):
+        try:
+            cand = explicit_cap_fn()
+            if isinstance(cand, BackendCapability):
+                base_cap = cand
+        except Exception:
+            base_cap = None
+
+    caps: dict[str, Any] = {}
+    cap_fn = getattr(adapter, "capabilities", None)
+    if callable(cap_fn):
+        try:
+            res = cap_fn()
+            if isinstance(res, Mapping):
+                caps = dict(res)
+        except Exception:
+            caps = {}
+
+    name = str(getattr(adapter, "name", "") or caps.get("adapter") or "unknown")
+    name_low = name.lower()
+    has_oracle = bool(
+        oracle_adapter is not None
+        or getattr(adapter, "oracle_adapter", None) is not None
+        or (base_cap is not None and base_cap.supports_oracle_escalation)
+        or caps.get("supports_oracle_escalation") is True
+    )
+
+    if base_cap is not None:
+        tier = _normalize_tier(tier_override) or (
+            BackendTier.HYBRID if (has_oracle and base_cap.native_kv_bricks) else base_cap.tier
+        )
+        thinking = (
+            bool(is_thinking_model)
+            if is_thinking_model is not None
+            else base_cap.is_thinking_model
+        )
+        return BackendCapability(
+            tier=tier,
+            adapter_name=base_cap.adapter_name,
+            native_kv_bricks=base_cap.native_kv_bricks if tier != BackendTier.TEXT_API else False,
+            supports_kv_offload=base_cap.supports_kv_offload if tier != BackendTier.TEXT_API else False,
+            supports_cuda_gdn_ortho=base_cap.supports_cuda_gdn_ortho if tier != BackendTier.TEXT_API else False,
+            supports_inline_brick_ids=base_cap.supports_inline_brick_ids if tier != BackendTier.TEXT_API else False,
+            supports_prefix_cache_control=base_cap.supports_prefix_cache_control,
+            supports_native_tool_calls=base_cap.supports_native_tool_calls,
+            supports_oracle_escalation=has_oracle or tier == BackendTier.HYBRID,
+            is_thinking_model=thinking,
+            default_max_tokens=base_cap.default_max_tokens,
+            min_max_tokens=base_cap.min_max_tokens,
+            kv_page_tokens=base_cap.kv_page_tokens,
+            max_parallel_lanes=base_cap.max_parallel_lanes,
+        )
+
+    native_kv = caps.get("native_kv_bricks")
+    if native_kv is None:
+        native_kv = any(k in name_low for k in ("helios", "flare", "llama_cpp", "transformers", "pytorch"))
+    native_kv = bool(native_kv)
+
+    forced_tier = _normalize_tier(tier_override)
+    if forced_tier is not None:
+        tier = forced_tier
+    elif has_oracle and native_kv:
+        tier = BackendTier.HYBRID
+    elif native_kv:
+        tier = BackendTier.KV_NATIVE
+    else:
+        tier = BackendTier.TEXT_API
+
+    if tier == BackendTier.TEXT_API:
+        native_kv = False
+
+    if is_thinking_model is not None:
+        thinking = bool(is_thinking_model)
+    elif isinstance(getattr(adapter, "is_thinking_model", None), bool):
+        thinking = bool(getattr(adapter, "is_thinking_model"))
+    elif isinstance(caps.get("is_thinking_model"), bool):
+        thinking = bool(caps["is_thinking_model"])
+    else:
+        thinking = True
+
+    is_helios_like = any(k in name_low for k in ("helios", "flare"))
+    provider = str(getattr(adapter, "provider", "") or caps.get("provider") or "").lower()
+    prefix_cache = bool(
+        caps.get("supports_prefix_cache_control")
+        or provider in ("anthropic", "claude", "openai", "gemini")
+        or tier == BackendTier.TEXT_API
+    )
+    lanes = 8 if (is_helios_like or caps.get("shared_vram_fork")) else 1
+    if "transformers" in name_low or "pytorch" in name_low:
+        lanes = 1
+
+    return BackendCapability(
+        tier=tier,
+        adapter_name=name,
+        native_kv_bricks=native_kv,
+        supports_kv_offload=bool(native_kv and (caps.get("supports_kv_offload") or caps.get("ram_warm_supported"))),
+        supports_cuda_gdn_ortho=bool(native_kv and is_helios_like),
+        supports_inline_brick_ids=bool(native_kv and is_helios_like),
+        supports_prefix_cache_control=prefix_cache,
+        supports_native_tool_calls=bool(caps.get("supports_native_tool_calls", True)),
+        supports_oracle_escalation=bool(has_oracle or tier == BackendTier.HYBRID),
+        is_thinking_model=thinking,
+        default_max_tokens=int(caps.get("default_max_tokens") or DEFAULT_THINKING_MAX_TOKENS),
+        min_max_tokens=int(caps.get("min_thinking_max_tokens") or MIN_THINKING_MAX_TOKENS),
+        kv_page_tokens=int(caps.get("kv_page_tokens") or 64),
+        max_parallel_lanes=lanes,
+    )
 
 QWEN4_THINKING_SAMPLING: dict[str, Any] = {
     "temperature": 1.0,
@@ -1259,17 +1471,39 @@ class HeliosAdapter:
             out["lora_patch"] = lora_resp
         return out
 
+    def capability(self) -> BackendCapability:
+        return BackendCapability(
+            tier=BackendTier.KV_NATIVE,
+            adapter_name=self.name,
+            native_kv_bricks=True,
+            supports_kv_offload=bool(self._supports_kv_offload),
+            supports_cuda_gdn_ortho=True,
+            supports_inline_brick_ids=True,
+            supports_prefix_cache_control=False,
+            supports_native_tool_calls=True,
+            supports_oracle_escalation=False,
+            is_thinking_model=True,
+            default_max_tokens=DEFAULT_THINKING_MAX_TOKENS,
+            min_max_tokens=MIN_THINKING_MAX_TOKENS,
+            kv_page_tokens=64,
+            max_parallel_lanes=8,
+        )
+
     def capabilities(self) -> dict[str, Any]:
         return {
             "adapter": self.name,
+            "tier": BackendTier.KV_NATIVE.value,
             "native_kv_bricks": True,
             "rope_remount": True,
             "shared_vram_fork": True,
             "physical_vram_map": True,
             "kv_page_tokens": 64,
+            "default_max_tokens": DEFAULT_THINKING_MAX_TOKENS,
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
             "supports_kv_bricks_list": self._supports_kv_bricks_list,
             "supports_kv_offload": self._supports_kv_offload,
+            "supports_cuda_gdn_ortho": True,
+            "supports_inline_brick_ids": True,
             "supports_sigkv": self._supports_sigkv,
             "ram_warm_supported": self._supports_kv_offload,
             "nvme_cold_supported": self._supports_kv_offload,
@@ -2319,9 +2553,8 @@ class HeliosAdapter:
         # `/v1/kv/mount` synthetic checkpoints (`kvlink_checkpoint_id`) to eliminate page leaks & races.
         if brick_ids:
             ids_str = [str(bid) for bid in brick_ids]
-            # #376 Bug #2 fix: <=2 bricks ([b0] or [b0, f1]) use naive_last so primer-conditioned f1
-            # is never over-damped by 0.65 * GDN(b0); >=3 bricks default to decay_blend unless overridden.
-            eff_compose = str(compose_mode) if compose_mode else ("naive_last" if len(ids_str) <= 2 else "decay_blend")
+            # Unified 3-regime law: <=2 -> naive_last, 3..7 -> decay_blend, >=8 -> jepa_gdn_ortho_sym_norm
+            eff_compose = select_compose_mode_for_k(len(ids_str), requested=compose_mode, is_gdn=True, native_kv_bricks=True)
             payload["kvlink_brick_ids"] = ids_str
             payload["kvlink_compose_mode"] = eff_compose
             payload["kvlink_tail_only"] = bool(tail_only)
@@ -2513,11 +2746,21 @@ class OpenAIFallbackAdapter:
         brick_ns: str = "sl",
         dpo_scale: float = DEFAULT_DPO_SCALE,
         loop_breaker_mode: str = DEFAULT_LOOP_BREAKER_MODE,
+        provider: str = "openai",
+        supports_prefix_cache_control: Optional[bool] = None,
+        is_thinking_model: bool = True,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self.default_model = default_model
         self.brick_ns = brick_ns
+        self.provider = str(provider or "openai").strip().lower()
+        self._supports_prefix_cache_control = (
+            bool(supports_prefix_cache_control)
+            if supports_prefix_cache_control is not None
+            else (self.provider in ("anthropic", "claude", "openai", "gemini"))
+        )
+        self.is_thinking_model = bool(is_thinking_model)
         self.dpo_scale = validate_dpo_scale(dpo_scale)
         self.loop_detector_profile: str = "python"
         self.loop_breaker_mode: str = validate_loop_breaker_mode(loop_breaker_mode)
@@ -2544,15 +2787,39 @@ class OpenAIFallbackAdapter:
             "note": "OpenAI / llama-server compatible live scale",
         }
 
+    def capability(self) -> BackendCapability:
+        return BackendCapability(
+            tier=BackendTier.TEXT_API,
+            adapter_name=self.name,
+            native_kv_bricks=False,
+            supports_kv_offload=False,
+            supports_cuda_gdn_ortho=False,
+            supports_inline_brick_ids=False,
+            supports_prefix_cache_control=self._supports_prefix_cache_control,
+            supports_native_tool_calls=True,
+            supports_oracle_escalation=False,
+            is_thinking_model=self.is_thinking_model,
+            default_max_tokens=DEFAULT_THINKING_MAX_TOKENS,
+            min_max_tokens=MIN_THINKING_MAX_TOKENS,
+            kv_page_tokens=64,
+            max_parallel_lanes=1,
+        )
+
     def capabilities(self) -> dict[str, Any]:
         return {
             "adapter": self.name,
+            "tier": BackendTier.TEXT_API.value,
+            "provider": self.provider,
             "native_kv_bricks": False,
             "rope_remount": False,
             "shared_vram_fork": False,
             "physical_vram_map": False,
             "kv_page_tokens": 64,
+            "default_max_tokens": DEFAULT_THINKING_MAX_TOKENS,
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
+            "supports_prefix_cache_control": self._supports_prefix_cache_control,
+            "supports_native_tool_calls": True,
+            "is_thinking_model": self.is_thinking_model,
             "supports_kv_bricks_list": False,
             "supports_kv_offload": False,
             "supports_sigkv": False,
@@ -3003,6 +3270,825 @@ class OpenAIFallbackAdapter:
             if last_loop_ev.get("h_top20") is not None:
                 done_ev["h_top20"] = last_loop_ev.get("h_top20")
         yield done_ev
+
+
+class AnthropicAdapter(OpenAIFallbackAdapter):
+    """Native Anthropic Messages API (`/v1/messages`) adapter with real `cache_control` breakpoints and SSE parsing."""
+
+    name: str = "anthropic"
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://api.anthropic.com",
+        api_key: str = "",
+        default_model: str = "claude-sonnet-4-5",
+        api_version: str = "2023-06-01",
+        brick_ns: str = "ant",
+        is_thinking_model: bool = True,
+        thinking_budget_tokens: Optional[int] = None,
+    ) -> None:
+        eff_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+        super().__init__(
+            base_url=base_url,
+            api_key=eff_key,
+            default_model=default_model,
+            brick_ns=brick_ns,
+            provider="anthropic",
+            supports_prefix_cache_control=True,
+            is_thinking_model=is_thinking_model,
+        )
+        # Ensure OpenAIFallbackAdapter's OPENAI_API_KEY fallback never leaks into Anthropic key
+        self.api_key = eff_key
+        self.api_version = str(api_version or "2023-06-01")
+        self.thinking_budget_tokens = (
+            int(thinking_budget_tokens) if thinking_budget_tokens is not None else None
+        )
+
+    def build_headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": self.api_version,
+        }
+        if self.api_key:
+            headers["x-api-key"] = self.api_key
+        return headers
+
+    @staticmethod
+    def _convert_tools(tools: Optional[Sequence[Mapping[str, Any]]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for tool in tools or ():
+            if not isinstance(tool, Mapping):
+                continue
+            if tool.get("type") == "function" and isinstance(tool.get("function"), Mapping):
+                fn = tool["function"]
+                name = str(fn.get("name") or "").strip()
+                desc = str(fn.get("description") or "")
+                schema = dict(fn.get("parameters") or {"type": "object", "properties": {}})
+            else:
+                name = str(tool.get("name") or "").strip()
+                desc = str(tool.get("description") or "")
+                schema = dict(
+                    tool.get("input_schema")
+                    or tool.get("parameters")
+                    or tool.get("schema")
+                    or {"type": "object", "properties": {}}
+                )
+            if name:
+                out.append({
+                    "name": name,
+                    "description": desc,
+                    "input_schema": schema,
+                })
+        return out
+
+    def build_messages_payload(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        checkpoint_id: Optional[str] = None,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        tools: Optional[Sequence[Mapping[str, Any]]] = None,
+        stream: bool = True,
+    ) -> dict[str, Any]:
+        """Build a genuine Anthropic `/v1/messages` payload with `cache_control: ephemeral` on the `t0` system block."""
+        eff_max = (
+            enforce_thinking_max_tokens(max_tokens)
+            if self.is_thinking_model
+            else max(1, int(max_tokens))
+        )
+        system_blocks: list[dict[str, Any]] = []
+        chat_messages: list[dict[str, Any]] = []
+
+        if checkpoint_id and checkpoint_id in self._checkpoints:
+            with self._lock:
+                bids = self._checkpoints.get(checkpoint_id, [])
+                sys_p = ""
+                chunks: list[str] = []
+                for bid in bids:
+                    b = self._bricks.get(bid)
+                    if b:
+                        if not sys_p and b.get("system_prompt"):
+                            sys_p = str(b["system_prompt"])
+                        chunks.append(str(b["body_text"]))
+            if sys_p:
+                system_blocks.append({
+                    "type": "text",
+                    "text": sys_p,
+                    "cache_control": {"type": "ephemeral"},
+                })
+            if chunks:
+                chat_messages.append({"role": "user", "content": "\n".join(chunks)})
+                chat_messages.append({"role": "assistant", "content": "Workspace context bricks mounted."})
+
+        for msg in messages:
+            role = str(msg.get("role") or "user").strip().lower()
+            content = msg.get("content")
+            if role == "system":
+                if isinstance(content, list):
+                    for blk in content:
+                        if isinstance(blk, Mapping):
+                            bcopy = dict(blk)
+                            bcopy.setdefault("type", "text")
+                            system_blocks.append(bcopy)
+                        elif str(blk or "").strip():
+                            system_blocks.append({"type": "text", "text": str(blk)})
+                elif str(content or "").strip():
+                    system_blocks.append({"type": "text", "text": str(content)})
+                continue
+
+            mapped_role = "assistant" if role == "assistant" else "user"
+            if isinstance(content, list):
+                text_val = "\n".join(
+                    str(b.get("text") if isinstance(b, Mapping) else b)
+                    for b in content
+                    if (b.get("text") if isinstance(b, Mapping) else b)
+                )
+            else:
+                text_val = str(content or "")
+            if chat_messages and chat_messages[-1]["role"] == mapped_role:
+                chat_messages[-1]["content"] = f"{chat_messages[-1]['content']}\n\n{text_val}".strip()
+            else:
+                chat_messages.append({"role": mapped_role, "content": text_val})
+
+        # Guarantee real `cache_control: {"type": "ephemeral"}` on the immutable t0 plane (first system block)
+        if system_blocks and "cache_control" not in system_blocks[0]:
+            system_blocks[0]["cache_control"] = {"type": "ephemeral"}
+
+        if not chat_messages:
+            chat_messages = [{"role": "user", "content": ""}]
+        elif chat_messages[0]["role"] != "user":
+            chat_messages.insert(0, {"role": "user", "content": "Continue."})
+
+        payload: dict[str, Any] = {
+            "model": model_id or self.default_model,
+            "max_tokens": eff_max,
+            "messages": chat_messages,
+            "stream": bool(stream),
+        }
+        if system_blocks:
+            payload["system"] = system_blocks
+        ant_tools = self._convert_tools(tools)
+        if ant_tools:
+            payload["tools"] = ant_tools
+        if self.thinking_budget_tokens is not None and self.is_thinking_model:
+            payload["thinking"] = {"type": "enabled", "budget_tokens": self.thinking_budget_tokens}
+        return payload
+
+    def parse_sse_lines(
+        self,
+        lines: Sequence[str | bytes] | Iterator[str | bytes],
+        *,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+    ) -> Iterator[dict[str, Any]]:
+        """Parse genuine Anthropic SSE frames (`content_block_delta` text/thinking/input_json_delta) into KVDeck events."""
+        t0 = time.perf_counter()
+        first_t: Optional[float] = None
+        think_toks = 0
+        content_chunks = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        cache_read_tokens = 0
+        cache_create_tokens = 0
+        stop_reason: Optional[str] = None
+        blocks: dict[int, dict[str, Any]] = {}
+        completed_tools: list[dict[str, Any]] = []
+
+        for raw_line in lines:
+            if isinstance(raw_line, (bytes, bytearray)):
+                line = raw_line.decode("utf-8", errors="replace").strip()
+            else:
+                line = str(raw_line).strip()
+            if not line or not line.startswith("data:"):
+                continue
+            chunk = line[5:].strip()
+            if not chunk or chunk == "[DONE]":
+                continue
+            try:
+                ev = json.loads(chunk)
+            except json.JSONDecodeError:
+                continue
+            ev_type = str(ev.get("type") or "")
+
+            if ev_type == "message_start":
+                usage = (ev.get("message") or {}).get("usage") or {}
+                prompt_tokens = int(usage.get("input_tokens") or prompt_tokens)
+                cache_read_tokens = int(usage.get("cache_read_input_tokens") or cache_read_tokens)
+                cache_create_tokens = int(usage.get("cache_creation_input_tokens") or cache_create_tokens)
+            elif ev_type == "content_block_start":
+                idx = int(ev.get("index") or 0)
+                cb = ev.get("content_block") or {}
+                btype = str(cb.get("type") or "text")
+                blocks[idx] = {
+                    "type": btype,
+                    "id": str(cb.get("id") or f"toolu_{idx}"),
+                    "name": str(cb.get("name") or ""),
+                    "input_raw": "",
+                    "input_obj": dict(cb.get("input")) if isinstance(cb.get("input"), dict) else None,
+                }
+            elif ev_type == "content_block_delta":
+                idx = int(ev.get("index") or 0)
+                delta = ev.get("delta") or {}
+                dtype = str(delta.get("type") or "")
+                if dtype == "text_delta":
+                    txt = str(delta.get("text") or "")
+                    if txt:
+                        if first_t is None:
+                            first_t = time.perf_counter()
+                            yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
+                        content_chunks += 1
+                        yield {"type": "content", "delta": txt}
+                elif dtype == "thinking_delta":
+                    th = str(delta.get("thinking") or "")
+                    if th:
+                        if first_t is None:
+                            first_t = time.perf_counter()
+                            yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
+                        think_toks += 1
+                        yield {"type": "think", "delta": th, "tokens": think_toks}
+                elif dtype == "input_json_delta":
+                    pj = str(delta.get("partial_json") or "")
+                    slot = blocks.setdefault(
+                        idx,
+                        {"type": "tool_use", "id": f"toolu_{idx}", "name": "", "input_raw": "", "input_obj": None},
+                    )
+                    slot["input_raw"] += pj
+                    if first_t is None:
+                        first_t = time.perf_counter()
+                        yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
+            elif ev_type == "content_block_stop":
+                idx = int(ev.get("index") or 0)
+                slot = blocks.get(idx)
+                if slot and slot.get("type") == "tool_use" and slot.get("name"):
+                    raw_json = str(slot.get("input_raw") or "").strip()
+                    if raw_json:
+                        try:
+                            args_obj = json.loads(raw_json)
+                        except json.JSONDecodeError:
+                            args_obj = {"_raw_arguments": raw_json}
+                    elif isinstance(slot.get("input_obj"), dict):
+                        args_obj = dict(slot["input_obj"])
+                    else:
+                        args_obj = {}
+                    completed_tools.append({
+                        "id": slot["id"],
+                        "name": slot["name"].strip(),
+                        "arguments": args_obj if isinstance(args_obj, dict) else {"value": args_obj},
+                    })
+                    slot["_emitted"] = True
+            elif ev_type == "message_delta":
+                md = ev.get("delta") or {}
+                if md.get("stop_reason"):
+                    stop_reason = str(md["stop_reason"])
+                usage = ev.get("usage") or {}
+                if usage.get("output_tokens") is not None:
+                    completion_tokens = int(usage["output_tokens"])
+
+        # Flush any unstopped tool_use blocks defensively
+        for idx in sorted(blocks):
+            slot = blocks[idx]
+            if slot.get("type") == "tool_use" and slot.get("name") and not slot.get("_emitted"):
+                raw_json = str(slot.get("input_raw") or "").strip()
+                try:
+                    args_obj = json.loads(raw_json) if raw_json else (slot.get("input_obj") or {})
+                except json.JSONDecodeError:
+                    args_obj = {"_raw_arguments": raw_json}
+                completed_tools.append({
+                    "id": slot["id"],
+                    "name": slot["name"].strip(),
+                    "arguments": args_obj if isinstance(args_obj, dict) else {"value": args_obj},
+                })
+
+        if completed_tools:
+            yield {"type": "tool_calls", "tool_calls": completed_tools}
+
+        t_end = time.perf_counter()
+        ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)
+        gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
+        eff_comp = completion_tokens or (think_toks + content_chunks)
+        norm_reason = (
+            "length"
+            if stop_reason == "max_tokens"
+            else ("tool_calls" if stop_reason == "tool_use" else (stop_reason or "stop"))
+        )
+        yield {
+            "type": "done",
+            "ttft_ms": round(ttft_ms, 2),
+            "wall_s": round(t_end - t0, 2),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": eff_comp,
+            "think_tokens": think_toks,
+            "decode_tps": round(eff_comp / gen_s, 1),
+            "finish_reason": norm_reason,
+            "cutoff": norm_reason == "length",
+            "max_tokens": int(max_tokens),
+            "cache_read_input_tokens": cache_read_tokens,
+            "cache_creation_input_tokens": cache_create_tokens,
+        }
+
+    def stream_completion(
+        self,
+        model_id: str,
+        messages: list[dict[str, Any]],
+        checkpoint_id: Optional[str] = None,
+        tail_only: bool = False,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        dpo_scale: Optional[float] = None,
+        loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
+        timeout_s: float = 600.0,
+    ) -> Iterator[dict[str, Any]]:
+        payload = self.build_messages_payload(
+            model_id=model_id,
+            messages=messages,
+            checkpoint_id=checkpoint_id,
+            max_tokens=max_tokens,
+            tools=tools,
+            stream=True,
+        )
+        req = urllib.request.Request(
+            f"{self.base_url}/v1/messages",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self.build_headers(),
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
+            yield from self.parse_sse_lines(resp, max_tokens=payload["max_tokens"])
+
+    def health(self) -> dict[str, Any]:
+        try:
+            req = urllib.request.Request(f"{self.base_url}/v1/models", headers=self.build_headers())
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = data.get("data") or []
+                mid = models[0]["id"] if models else self.default_model
+                return {
+                    "live": True,
+                    "adapter": self.name,
+                    "model_id": mid,
+                    "endpoint": self.base_url,
+                    "capabilities": self.capabilities(),
+                    "gpu_metrics": {},
+                }
+        except Exception as exc:
+            return {
+                "live": False,
+                "adapter": self.name,
+                "model_id": self.default_model,
+                "endpoint": self.base_url,
+                "capabilities": self.capabilities(),
+                "error": str(exc),
+                "gpu_metrics": {},
+            }
+
+
+class GeminiAdapter(OpenAIFallbackAdapter):
+    """Native Google Gemini `generateContent` / `streamGenerateContent` adapter (pure stdlib `urllib.request`)."""
+
+    name: str = "gemini"
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://generativelanguage.googleapis.com",
+        api_key: str = "",
+        default_model: str = "gemini-2.5-pro",
+        api_version: str = "v1beta",
+        brick_ns: str = "gem",
+        is_thinking_model: bool = True,
+    ) -> None:
+        eff_key = api_key or os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
+        super().__init__(
+            base_url=base_url,
+            api_key=eff_key,
+            default_model=default_model,
+            brick_ns=brick_ns,
+            provider="gemini",
+            supports_prefix_cache_control=True,
+            is_thinking_model=is_thinking_model,
+        )
+        self.api_key = eff_key
+        self.api_version = str(api_version or "v1beta").strip("/")
+
+    def build_headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["x-goog-api-key"] = self.api_key
+        return headers
+
+    @staticmethod
+    def _convert_tools(tools: Optional[Sequence[Mapping[str, Any]]]) -> list[dict[str, Any]]:
+        decls: list[dict[str, Any]] = []
+        for tool in tools or ():
+            if not isinstance(tool, Mapping):
+                continue
+            if tool.get("type") == "function" and isinstance(tool.get("function"), Mapping):
+                fn = tool["function"]
+                name = str(fn.get("name") or "").strip()
+                desc = str(fn.get("description") or "")
+                params = dict(fn.get("parameters") or {"type": "object", "properties": {}})
+            else:
+                name = str(tool.get("name") or "").strip()
+                desc = str(tool.get("description") or "")
+                params = dict(
+                    tool.get("parameters")
+                    or tool.get("input_schema")
+                    or tool.get("schema")
+                    or {"type": "object", "properties": {}}
+                )
+            if name:
+                decls.append({
+                    "name": name,
+                    "description": desc,
+                    "parameters": params,
+                })
+        return [{"functionDeclarations": decls}] if decls else []
+
+    def build_generate_payload(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        checkpoint_id: Optional[str] = None,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        tools: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        """Build a genuine Gemini `generateContent` / `streamGenerateContent` payload."""
+        eff_max = (
+            enforce_thinking_max_tokens(max_tokens)
+            if self.is_thinking_model
+            else max(1, int(max_tokens))
+        )
+        sys_parts: list[dict[str, str]] = []
+        contents: list[dict[str, Any]] = []
+
+        if checkpoint_id and checkpoint_id in self._checkpoints:
+            with self._lock:
+                bids = self._checkpoints.get(checkpoint_id, [])
+                sys_p = ""
+                chunks: list[str] = []
+                for bid in bids:
+                    b = self._bricks.get(bid)
+                    if b:
+                        if not sys_p and b.get("system_prompt"):
+                            sys_p = str(b["system_prompt"])
+                        chunks.append(str(b["body_text"]))
+            if sys_p:
+                sys_parts.append({"text": sys_p})
+            if chunks:
+                contents.append({"role": "user", "parts": [{"text": "\n".join(chunks)}]})
+                contents.append({"role": "model", "parts": [{"text": "Workspace context bricks mounted."}]})
+
+        for msg in messages:
+            role = str(msg.get("role") or "user").strip().lower()
+            content = msg.get("content")
+            if isinstance(content, list):
+                text_val = "\n".join(
+                    str(b.get("text") if isinstance(b, Mapping) else b)
+                    for b in content
+                    if (b.get("text") if isinstance(b, Mapping) else b)
+                )
+            else:
+                text_val = str(content or "")
+
+            if role == "system":
+                if text_val.strip():
+                    sys_parts.append({"text": text_val})
+                continue
+
+            gem_role = "model" if role in ("assistant", "model") else "user"
+            if contents and contents[-1]["role"] == gem_role:
+                contents[-1]["parts"].append({"text": text_val})
+            else:
+                contents.append({"role": gem_role, "parts": [{"text": text_val}]})
+
+        if not contents:
+            contents = [{"role": "user", "parts": [{"text": ""}]}]
+
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {
+                "maxOutputTokens": eff_max,
+            },
+        }
+        if sys_parts:
+            payload["systemInstruction"] = {"parts": sys_parts}
+        gem_tools = self._convert_tools(tools)
+        if gem_tools:
+            payload["tools"] = gem_tools
+        return payload
+
+    def parse_generate_response(
+        self,
+        data: Mapping[str, Any],
+        *,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+    ) -> Iterator[dict[str, Any]]:
+        """Parse a single non-streaming Gemini `generateContent` JSON response into KVDeck events."""
+        return self.parse_sse_lines([f"data: {json.dumps(dict(data))}"], max_tokens=max_tokens)
+
+    def parse_sse_lines(
+        self,
+        lines: Sequence[str | bytes] | Iterator[str | bytes],
+        *,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+    ) -> Iterator[dict[str, Any]]:
+        """Parse Gemini `streamGenerateContent?alt=sse` SSE chunks into KVDeck events."""
+        t0 = time.perf_counter()
+        first_t: Optional[float] = None
+        think_toks = 0
+        content_chunks = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        reported_think_tokens = 0
+        finish_reason: Optional[str] = None
+        collected_calls: list[dict[str, Any]] = []
+
+        for raw_line in lines:
+            if isinstance(raw_line, (bytes, bytearray)):
+                line = raw_line.decode("utf-8", errors="replace").strip()
+            else:
+                line = str(raw_line).strip()
+            if not line:
+                continue
+            if line.startswith("data:"):
+                chunk = line[5:].strip()
+            elif line.startswith("{"):
+                chunk = line
+            else:
+                continue
+            if not chunk or chunk == "[DONE]":
+                continue
+            try:
+                ev = json.loads(chunk)
+            except json.JSONDecodeError:
+                continue
+
+            usage = ev.get("usageMetadata") or {}
+            if usage.get("promptTokenCount") is not None:
+                prompt_tokens = int(usage["promptTokenCount"])
+            if usage.get("candidatesTokenCount") is not None:
+                completion_tokens = int(usage["candidatesTokenCount"])
+            if usage.get("thoughtsTokenCount") is not None:
+                reported_think_tokens = int(usage["thoughtsTokenCount"])
+
+            candidates = ev.get("candidates") or []
+            if not candidates:
+                continue
+            cand = candidates[0]
+            if cand.get("finishReason"):
+                finish_reason = str(cand["finishReason"])
+            parts = ((cand.get("content") or {}).get("parts")) or []
+            for part in parts:
+                if not isinstance(part, Mapping):
+                    continue
+                if "functionCall" in part and isinstance(part["functionCall"], Mapping):
+                    fc = part["functionCall"]
+                    fname = str(fc.get("name") or "").strip()
+                    fargs = fc.get("args")
+                    if fname:
+                        if first_t is None:
+                            first_t = time.perf_counter()
+                            yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
+                        collected_calls.append({
+                            "id": str(fc.get("id") or f"gem_fc_{len(collected_calls)}"),
+                            "name": fname,
+                            "arguments": dict(fargs) if isinstance(fargs, Mapping) else {},
+                        })
+                elif part.get("text"):
+                    txt = str(part["text"])
+                    if first_t is None:
+                        first_t = time.perf_counter()
+                        yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
+                    if part.get("thought") is True:
+                        think_toks += 1
+                        yield {"type": "think", "delta": txt, "tokens": think_toks}
+                    else:
+                        content_chunks += 1
+                        yield {"type": "content", "delta": txt}
+
+        if collected_calls:
+            yield {"type": "tool_calls", "tool_calls": collected_calls}
+
+        t_end = time.perf_counter()
+        ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)
+        gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
+        eff_think = reported_think_tokens or think_toks
+        eff_comp = completion_tokens or (think_toks + content_chunks)
+        norm_reason = (
+            "length"
+            if str(finish_reason or "").upper() == "MAX_TOKENS"
+            else ("tool_calls" if collected_calls and not content_chunks else str(finish_reason or "stop").lower())
+        )
+        yield {
+            "type": "done",
+            "ttft_ms": round(ttft_ms, 2),
+            "wall_s": round(t_end - t0, 2),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": eff_comp,
+            "think_tokens": eff_think,
+            "decode_tps": round(eff_comp / gen_s, 1),
+            "finish_reason": norm_reason,
+            "cutoff": norm_reason == "length",
+            "max_tokens": int(max_tokens),
+        }
+
+    def stream_completion(
+        self,
+        model_id: str,
+        messages: list[dict[str, Any]],
+        checkpoint_id: Optional[str] = None,
+        tail_only: bool = False,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        dpo_scale: Optional[float] = None,
+        loop_detector_profile: Optional[str] = None,
+        loop_breaker_mode: Optional[str] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
+        timeout_s: float = 600.0,
+    ) -> Iterator[dict[str, Any]]:
+        eff_model = str(model_id or self.default_model).strip()
+        payload = self.build_generate_payload(
+            model_id=eff_model,
+            messages=messages,
+            checkpoint_id=checkpoint_id,
+            max_tokens=max_tokens,
+            tools=tools,
+        )
+        encoded_model = urllib.parse.quote(eff_model, safe="-_.:")
+        url = f"{self.base_url}/{self.api_version}/models/{encoded_model}:streamGenerateContent?alt=sse"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self.build_headers(),
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
+            yield from self.parse_sse_lines(resp, max_tokens=payload["generationConfig"]["maxOutputTokens"])
+
+    def health(self) -> dict[str, Any]:
+        try:
+            url = f"{self.base_url}/{self.api_version}/models"
+            req = urllib.request.Request(url, headers=self.build_headers())
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = data.get("models") or []
+                mid = str(models[0].get("name") or self.default_model) if models else self.default_model
+                return {
+                    "live": True,
+                    "adapter": self.name,
+                    "model_id": mid,
+                    "endpoint": self.base_url,
+                    "capabilities": self.capabilities(),
+                    "gpu_metrics": {},
+                }
+        except Exception as exc:
+            return {
+                "live": False,
+                "adapter": self.name,
+                "model_id": self.default_model,
+                "endpoint": self.base_url,
+                "capabilities": self.capabilities(),
+                "error": str(exc),
+                "gpu_metrics": {},
+            }
+
+
+def create_adapter_from_spec(
+    spec: str,
+    *,
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    is_thinking_model: bool = True,
+) -> Any:
+    """Resolve a provider/model spec (`helios/...`, `openai/...`, `anthropic/...`, `gemini/...`, `llama_cpp/...`) into a live adapter."""
+    raw = str(spec or "").strip()
+    if not raw:
+        raise ValueError("Model spec must be non-empty (e.g. 'anthropic/claude-sonnet-4-5', 'gemini/gemini-2.5-pro', 'helios/qwen4')")
+
+    if "/" in raw:
+        provider_raw, model_part = raw.split("/", 1)
+        provider = provider_raw.strip().lower()
+        model_id = model_part.strip()
+    else:
+        low = raw.lower()
+        if low in ("helios", "flare", "openai", "anthropic", "claude", "gemini", "google", "llama_cpp", "llama-cpp"):
+            provider = low
+            model_id = ""
+        elif low.startswith("claude"):
+            provider = "anthropic"
+            model_id = raw
+        elif low.startswith("gemini"):
+            provider = "gemini"
+            model_id = raw
+        else:
+            provider = "openai"
+            model_id = raw
+
+    if provider in ("helios", "flare"):
+        adapter = HeliosAdapter(base_url=base_url or "http://127.0.0.1:8010")
+        if model_id:
+            adapter._last_model_id = model_id
+            adapter.default_model = model_id
+        return adapter
+
+    if provider in ("llama_cpp", "llama-cpp", "llamacpp"):
+        from kvlink.studio.llama_adapter import LlamaCppAdapter
+
+        adapter = LlamaCppAdapter(base_url=base_url or "http://127.0.0.1:8080")
+        if model_id:
+            adapter.default_model = model_id
+        return adapter
+
+    if provider in ("anthropic", "claude"):
+        eff_key = api_key if api_key is not None else os.environ.get("ANTHROPIC_API_KEY", "")
+        return AnthropicAdapter(
+            base_url=base_url or "https://api.anthropic.com",
+            api_key=eff_key,
+            default_model=model_id or "claude-sonnet-4-5",
+            is_thinking_model=is_thinking_model,
+        )
+
+    if provider in ("gemini", "google"):
+        eff_key = (
+            api_key
+            if api_key is not None
+            else (os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", ""))
+        )
+        return GeminiAdapter(
+            base_url=base_url or "https://generativelanguage.googleapis.com",
+            api_key=eff_key,
+            default_model=model_id or "gemini-2.5-pro",
+            is_thinking_model=is_thinking_model,
+        )
+
+    if provider == "openai":
+        eff_key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
+        return OpenAIFallbackAdapter(
+            base_url=base_url or "https://api.openai.com",
+            api_key=eff_key,
+            default_model=model_id or "gpt-4o",
+            provider="openai",
+            is_thinking_model=is_thinking_model,
+        )
+
+    raise ValueError(
+        f"Unsupported provider in model spec {spec!r}; expected one of "
+        "['helios', 'openai', 'anthropic', 'gemini', 'llama_cpp']"
+    )
+
+
+class HybridOracleAdapter:
+    """Ring 2 HYBRID adapter pairing a local KV-native body with a cloud TEXT_API oracle."""
+
+    name: str = "hybrid_oracle"
+
+    def __init__(
+        self,
+        local_adapter: Any,
+        oracle_adapter: Any,
+        *,
+        name: Optional[str] = None,
+    ) -> None:
+        self.local_adapter = local_adapter
+        self.oracle_adapter = oracle_adapter
+        if name:
+            self.name = str(name)
+        else:
+            local_name = getattr(local_adapter, "name", "local")
+            oracle_name = getattr(oracle_adapter, "name", "oracle")
+            self.name = f"hybrid:{local_name}+{oracle_name}"
+
+    def capability(self) -> BackendCapability:
+        local_cap = infer_backend_capability(self.local_adapter)
+        return BackendCapability(
+            tier=BackendTier.HYBRID,
+            adapter_name=self.name,
+            native_kv_bricks=local_cap.native_kv_bricks,
+            supports_kv_offload=local_cap.supports_kv_offload,
+            supports_cuda_gdn_ortho=local_cap.supports_cuda_gdn_ortho,
+            supports_inline_brick_ids=local_cap.supports_inline_brick_ids,
+            supports_prefix_cache_control=True,
+            supports_native_tool_calls=local_cap.supports_native_tool_calls,
+            supports_oracle_escalation=True,
+            is_thinking_model=local_cap.is_thinking_model,
+            default_max_tokens=local_cap.default_max_tokens,
+            min_max_tokens=local_cap.min_max_tokens,
+            kv_page_tokens=local_cap.kv_page_tokens,
+            max_parallel_lanes=local_cap.max_parallel_lanes,
+        )
+
+    def capabilities(self) -> dict[str, Any]:
+        base = dict(self.local_adapter.capabilities()) if callable(getattr(self.local_adapter, "capabilities", None)) else {}
+        base["adapter"] = self.name
+        base["tier"] = BackendTier.HYBRID.value
+        base["supports_oracle_escalation"] = True
+        base["oracle_adapter"] = getattr(self.oracle_adapter, "name", "oracle")
+        return base
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(self.local_adapter, item)
 
 
 def total_tokens_pos(n: int) -> bool:

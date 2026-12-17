@@ -2,6 +2,7 @@ from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from io import BytesIO
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -103,7 +104,11 @@ class TransportTests(unittest.TestCase):
             self.skipTest("optional adapter source absent")
         spec = spec_from_file_location("studio_local", source)
         studio = module_from_spec(spec)
-        spec.loader.exec_module(studio)
+        sys.modules["studio_local"] = studio
+        try:
+            spec.loader.exec_module(studio)
+        finally:
+            sys.modules.pop("studio_local", None)
         stub = SimpleNamespace(base_url="", api_key="", dpo_scale=1,
                                loop_breaker_mode="off", _dpo_scale_mode="live",
                                build_completion_payload=lambda **kw: dict(max_tokens=65536))

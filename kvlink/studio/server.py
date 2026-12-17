@@ -27,6 +27,7 @@ from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
+from kvlink.studio.memory_core import CoreIntegrityError
 from kvlink.studio.tutorial_runtime import (
     STUDIO_UI_TARGETS,
     run_tutorial_helper,
@@ -403,6 +404,54 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/router/stats":
             self.send_json(200, {"ok": True, **self.kernel.hippocampal_index.stats()})
+            return
+
+        if path == "/api/studio/telemetry/summary":
+            raw_inc = (qs.get("include_recent", ["0"])[0] or "0").strip().lower()
+            raw_lim = (qs.get("limit", ["20"])[0] or "20").strip()
+            try:
+                limit = max(1, min(500, int(raw_lim)))
+            except ValueError:
+                limit = 20
+            include_recent = raw_inc in ("1", "true", "yes")
+            self.send_json(200, self.kernel.get_agent_telemetry_summary(include_recent=include_recent, limit=limit))
+            return
+
+        if path == "/api/studio/core/list_presets":
+            self.send_json(200, self.kernel.list_memory_core_presets())
+            return
+
+        if path == "/api/studio/core/diff":
+            dir_a = (qs.get("bundle_dir_a", [""])[0] or "").strip()
+            dir_b = (qs.get("bundle_dir_b", [""])[0] or "").strip()
+            if not dir_a or not dir_b:
+                self.send_json(
+                    400,
+                    {"ok": False, "error": "'bundle_dir_a' and 'bundle_dir_b' are required", "code": "MISSING_CORE_DIRS"},
+                )
+                return
+            try:
+                self.send_json(200, self.kernel.diff_memory_cores(dir_a, dir_b))
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_DIFF"})
+            return
+
+        if path == "/api/studio/lifecycle/check_reset":
+            raw_cur = (qs.get("current_tokens", ["0"])[0] or "0").strip()
+            raw_win = (qs.get("window_tokens", ["0"])[0] or "0").strip()
+            raw_thresh = (qs.get("fill_threshold", [""])[0] or "").strip()
+            try:
+                res = self.kernel.check_context_lifecycle_reset(
+                    int(raw_cur),
+                    int(raw_win),
+                    l3_ledger=str(qs.get("l3_ledger", [""])[0] or ""),
+                    fill_threshold=float(raw_thresh) if raw_thresh else None,
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_LIFECYCLE_CHECK"})
             return
 
         if path == "/api/studio/kv/health_lint":
@@ -1487,6 +1536,163 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_DRIFT_SAMPLE"})
+            return
+
+        if path == "/api/studio/auto_route":
+            try:
+                text_or_path = body.get("text_or_path")
+                if text_or_path is None:
+                    text_or_path = body.get("text") if body.get("text") is not None else body.get("path", "")
+                raw_est = body.get("est_tokens")
+                res = self.kernel.auto_route_document(
+                    str(text_or_path or ""),
+                    query=str(body["query"]) if body.get("query") is not None else None,
+                    est_tokens=int(raw_est) if raw_est is not None else None,
+                    query_embedding=body.get("query_embedding"),
+                    query_nope_k=body.get("query_nope_k"),
+                    requested_compose_mode=(
+                        str(body["compose_mode"]) if body.get("compose_mode") is not None else None
+                    ),
+                    max_k=int(body.get("max_k", 1) or 1),
+                    shelf_prefix=str(body["shelf_prefix"]) if body.get("shelf_prefix") is not None else None,
+                    allow_cluster=bool(body.get("allow_cluster", False)),
+                    actor=view.principal,
+                )
+                self.send_json(200, res)
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "FILE_NOT_FOUND"})
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_AUTO_ROUTE"})
+            return
+
+        if path == "/api/studio/cow/file_edit":
+            try:
+                raw_skip = body.get("skip_cosmetic")
+                res = self.kernel.check_cow_file_edit(
+                    file_path=str(body.get("file_path") or body.get("path") or ""),
+                    new_source=str(body.get("new_source") if body.get("new_source") is not None else body.get("content", "")),
+                    brick_id=str(body["brick_id"]) if body.get("brick_id") is not None else None,
+                    old_source=str(body["old_source"]) if body.get("old_source") is not None else None,
+                    lang=str(body["lang"]) if body.get("lang") is not None else None,
+                    skip_cosmetic=bool(raw_skip) if raw_skip is not None else None,
+                    reason=str(body.get("reason") or "workspace_file_edit"),
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_COW_EDIT"})
+            return
+
+        if path == "/api/studio/lifecycle/check_reset":
+            try:
+                if body.get("current_tokens") is None or body.get("window_tokens") is None:
+                    self.send_json(
+                        400,
+                        {"ok": False, "error": "'current_tokens' and 'window_tokens' are required", "code": "MISSING_TOKENS"},
+                    )
+                    return
+                res = self.kernel.check_context_lifecycle_reset(
+                    int(body["current_tokens"]),
+                    int(body["window_tokens"]),
+                    l3_ledger=str(body.get("l3_ledger") or ""),
+                    episode_label=str(body.get("episode_label") or "active_session"),
+                    fill_threshold=float(body["fill_threshold"]) if body.get("fill_threshold") is not None else None,
+                    max_tokens=int(body["max_tokens"]) if body.get("max_tokens") is not None else None,
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_LIFECYCLE_CHECK"})
+            return
+
+        if path == "/api/studio/lifecycle/subagent_harvest":
+            try:
+                parent_l3 = str(body.get("parent_l3") if body.get("parent_l3") is not None else body.get("parent_l3_state", ""))
+                sub_txt = str(
+                    body.get("subagent_transcript")
+                    if body.get("subagent_transcript") is not None
+                    else body.get("subagent_trace_summary", "")
+                )
+                res = self.kernel.harvest_subagent_delta(
+                    parent_l3,
+                    sub_txt,
+                    subagent_role=str(body.get("subagent_role") or "worker"),
+                    max_tokens=int(body["max_tokens"]) if body.get("max_tokens") is not None else None,
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SUBAGENT_HARVEST"})
+            return
+
+        if path == "/api/studio/core/save":
+            try:
+                res = self.kernel.save_memory_core(
+                    core_id=str(body["core_id"]) if body.get("core_id") is not None else None,
+                    tag=str(body["tag"]) if body.get("tag") is not None else None,
+                    soul_preset=str(body["soul_preset"]) if body.get("soul_preset") is not None else None,
+                    save_dir=str(body["save_dir"]) if body.get("save_dir") is not None else None,
+                )
+                self.send_json(200, res)
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_SAVE"})
+            return
+
+        if path == "/api/studio/core/load":
+            bundle_dir = str(body.get("bundle_dir") or "").strip()
+            if not bundle_dir:
+                self.send_json(400, {"ok": False, "error": "'bundle_dir' is required", "code": "MISSING_BUNDLE_DIR"})
+                return
+            try:
+                res = self.kernel.load_memory_core(
+                    bundle_dir,
+                    apply_overrides=bool(body.get("apply_overrides", True)),
+                )
+                self.send_json(200, res)
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_LOAD"})
+            return
+
+        if path == "/api/studio/core/fork":
+            new_core_id = str(body.get("new_core_id") or "").strip()
+            if not new_core_id:
+                self.send_json(400, {"ok": False, "error": "'new_core_id' is required", "code": "MISSING_NEW_CORE_ID"})
+                return
+            try:
+                res = self.kernel.fork_memory_core(
+                    src_bundle_dir=str(body["src_bundle_dir"]) if body.get("src_bundle_dir") is not None else None,
+                    new_core_id=new_core_id,
+                    soul_preset_override=(
+                        str(body["soul_preset_override"])
+                        if body.get("soul_preset_override") is not None
+                        else None
+                    ),
+                    save_dir=str(body["save_dir"]) if body.get("save_dir") is not None else None,
+                    tag=str(body["tag"]) if body.get("tag") is not None else None,
+                    attach=bool(body.get("attach", False)),
+                )
+                self.send_json(200, res)
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_FORK"})
+            return
+
+        if path == "/api/studio/core/diff":
+            dir_a = str(body.get("bundle_dir_a") or "").strip()
+            dir_b = str(body.get("bundle_dir_b") or "").strip()
+            if not dir_a or not dir_b:
+                self.send_json(
+                    400,
+                    {"ok": False, "error": "'bundle_dir_a' and 'bundle_dir_b' are required", "code": "MISSING_CORE_DIRS"},
+                )
+                return
+            try:
+                res = self.kernel.diff_memory_cores(dir_a, dir_b)
+                self.send_json(200, res)
+            except FileNotFoundError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_DIFF"})
             return
 
         if path == "/api/studio/adapter/reconfigure":

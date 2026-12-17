@@ -14,6 +14,7 @@ from collections import deque
 import concurrent.futures
 import contextlib
 import copy
+from dataclasses import replace as _dc_replace
 import hashlib
 import hmac
 import inspect
@@ -56,7 +57,17 @@ from kvlink.studio.adapters import (
     validate_loop_detector_profile,
     validate_sigkv_excise_mode,
 )
+from kvlink.studio.agent_gateway import (
+    AgentTelemetryLog,
+    ContextLifecycleManager,
+    WorkspaceCoWTracker,
+)
 from kvlink.studio.arena import ArenaEngine
+from kvlink.studio.auto_router import (
+    AutoRouterV2,
+    register_kvb2_offload_brick as _register_kvb2_offload_brick,
+    select_compose_mode as _select_k_regime_compose_mode,
+)
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
@@ -72,7 +83,7 @@ from kvlink.studio.hardware import (
     probe_hardware as _probe_hardware_system,
     validate_backend_url,
 )
-from kvlink.studio.hippocampal_index import HippocampalIndex, RouterConfidenceConfig
+from kvlink.studio.hippocampal_index import HippocampalIndex, RouterConfidenceConfig, SIGRegProjector
 from kvlink.studio.reflection_engine import (
     ContextCheckpointMonitor,
     EnvelopeDriftMonitor,
@@ -83,6 +94,21 @@ from kvlink.studio.reflection_engine import (
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.mcp_bridge import StudioMCPBridge
+from kvlink.studio.memory_core import (
+    CoreIntegrityError,
+    MemoryCore,
+    SOUL_PRESETS,
+    create_core as _create_memory_core,
+    diff_cores as _diff_memory_cores,
+    fork_core as _fork_memory_core,
+    list_soul_presets as _list_soul_presets,
+    load_checkpoint as _load_memory_core_checkpoint,
+    resolve_soul_preset as _resolve_soul_preset,
+    restore_hebbian_edges as _restore_hebbian_edges,
+    save_checkpoint as _save_memory_core_checkpoint,
+    snapshot_hebbian_edges as _snapshot_hebbian_edges,
+    snapshot_world_mounts as _snapshot_world_mounts,
+)
 from kvlink.studio.mcp_client import StudioMCPClientManager
 from kvlink.studio.mem_search import StudioMemSearchIndex
 from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines, load_exp_f3_gate_summary
@@ -254,6 +280,7 @@ class StudioKernel:
         vault_path: Optional[Path | str] = None,
         extra_receipts_dirs: Optional[Sequence[Path | str]] = None,
         arena_traces_dir: Optional[Path | str] = None,
+        memory_core: Optional[MemoryCore] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve(strict=False)
         self.guardrails = guardrails or GuardrailsEngine(self.workspace_root)
@@ -445,12 +472,37 @@ class StudioKernel:
         )
 
         # L1 Hippocampal Pre-Mount Index & Sensor #2 Confidence-Gated Brick Router
+        _cfg_vals = self.config_store.values()
         self.hippocampal_index = HippocampalIndex(
-            confidence_config=RouterConfidenceConfig.from_config_values(self.config_store.values()),
+            confidence_config=RouterConfidenceConfig.from_config_values(_cfg_vals),
         )
 
+        # Seam 1 (Auto-Router v2) + Seam 2 (AST-CoW Watcher, 75% Context Lifecycle, Seam 3 Telemetry)
+        self.auto_router = AutoRouterV2(
+            enabled=bool(_cfg_vals.get("auto_router_enabled", True)),
+            compose_mode_k_threshold=int(_cfg_vals.get("compose_mode_k_threshold", 8)),
+            sigreg_margin_threshold=float(_cfg_vals.get("router_sigreg_margin_threshold", 0.047)),
+        )
+        self.cow_tracker = WorkspaceCoWTracker(
+            self.hippocampal_index,
+            skip_cosmetic=bool(_cfg_vals.get("ast_cow_skip_cosmetic", True)),
+        )
+        self.context_lifecycle = ContextLifecycleManager(
+            fill_threshold=float(_cfg_vals.get("context_reset_fill_threshold", 0.75)),
+            default_max_tokens=int(_cfg_vals.get("default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)),
+        )
+        self.agent_telemetry_path = (
+            (self.state_dir / f"agent_telemetry_{ws_sha}.jsonl") if self.auto_persist else None
+        )
+        self.agent_telemetry = AgentTelemetryLog(path=self.agent_telemetry_path)
+
+        # Composable, Versioned, Forkable Memory Core (.kvcore/) binding (optional, backward-compatible)
+        self.active_memory_core: Optional[MemoryCore] = None
+        if memory_core is not None:
+            self.attach_memory_core(memory_core, apply_overrides=True)
+
         # Self-Improving 16-Mode Reflection Engine, 75% Wrap & Reflect Monitor & Sensor #6 Drift Monitor
-        _refl_cfg = ReflectionConfig.from_config_values(self.config_store.values())
+        _refl_cfg = ReflectionConfig.from_config_values(_cfg_vals)
         self.reflection_engine = SessionReflectionEngine(
             config=_refl_cfg,
             hippocampal_index=self.hippocampal_index,
@@ -2040,6 +2092,7 @@ class StudioKernel:
                 return rp_res
         self.hippocampal_index.set_confidence_config(RouterConfidenceConfig.from_config_values(vals))
         self._sync_reflection_monitors(vals)
+        self._sync_gateway_config(vals)
         self.emit("state_sync", {"reason": "studio_config_updated", "updated": res["updated"]})
         return {"ok": True, **self.get_studio_config(), "updated": res["updated"], "applied_live": res["applied_live"], "requires_restart": res["requires_restart"]}
 
@@ -2057,6 +2110,7 @@ class StudioKernel:
             self.set_runtime_params(**rp_kwargs)
         self.hippocampal_index.set_confidence_config(RouterConfidenceConfig.from_config_values(vals))
         self._sync_reflection_monitors(vals)
+        self._sync_gateway_config(vals)
         self.emit("state_sync", {"reason": "studio_config_preset_applied", "preset": preset_id})
         return {"ok": True, "preset": preset_id, **self.get_studio_config(), "updated": preset_res["updated"], "applied_live": preset_res["applied_live"], "requires_restart": preset_res["requires_restart"]}
 
@@ -2066,6 +2120,469 @@ class StudioKernel:
         self.reflection_engine.set_config(refl_cfg)
         self.checkpoint_monitor.set_config(refl_cfg)
         self.drift_monitor.set_config(refl_cfg)
+
+    def _sync_gateway_config(self, vals: Mapping[str, Any]) -> None:
+        """Live-sync Seam 1 Auto-Router v2 and Seam 2 Agentic Memory Gateway settings."""
+        self.auto_router.update_settings(
+            enabled=bool(vals.get("auto_router_enabled", True)),
+            compose_mode_k_threshold=int(vals.get("compose_mode_k_threshold", 8)),
+            sigreg_margin_threshold=float(vals.get("router_sigreg_margin_threshold", 0.047)),
+        )
+        self.cow_tracker.set_skip_cosmetic(bool(vals.get("ast_cow_skip_cosmetic", True)))
+        self.context_lifecycle.set_fill_threshold(float(vals.get("context_reset_fill_threshold", 0.75)))
+        if "default_max_tokens" in vals:
+            self.context_lifecycle.default_max_tokens = int(vals["default_max_tokens"])
+
+    def load_sigreg_projector(self, checkpoint_path: Optional[str] = None) -> dict[str, Any]:
+        """Lazily load and attach a native Qwen4 SIGReg `.npz` projector to `HippocampalIndex`."""
+        ckpt = str(checkpoint_path or self.config_store.get("sigreg_checkpoint_path") or "").strip()
+        if not ckpt:
+            raise ValueError("sigreg_checkpoint_path is empty")
+        p = Path(ckpt)
+        if not p.is_file():
+            raise FileNotFoundError(f"SIGReg checkpoint not found: {ckpt}")
+        proj = SIGRegProjector.from_checkpoint(p)
+        self.hippocampal_index.attach_sigreg_projector(proj)
+        return {"ok": True, "checkpoint_path": str(p), "metadata": proj.metadata()}
+
+    def register_kvb2_offload_bytes(
+        self,
+        raw_kvb2: bytes | bytearray | memoryview,
+        *,
+        brick_id: Optional[str] = None,
+        body_text: str = "",
+        file_paths: Sequence[str] = (),
+        domain: Optional[str] = None,
+        real_tokens: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Decode Flare `KVB2OFFL` Block-4 NoPE `IDX_K` bytes and register centroid in `HippocampalIndex`."""
+        return _register_kvb2_offload_brick(
+            self.hippocampal_index,
+            raw_kvb2,
+            brick_id=brick_id,
+            body_text=body_text,
+            file_paths=file_paths,
+            domain=domain,
+            real_tokens=real_tokens,
+        )
+
+    def auto_route_document(
+        self,
+        text_or_path: str,
+        *,
+        query: Optional[str] = None,
+        est_tokens: Optional[int] = None,
+        query_embedding: Optional[Any] = None,
+        query_nope_k: Optional[Any] = None,
+        requested_compose_mode: Optional[str] = None,
+        max_k: int = 1,
+        shelf_prefix: Optional[str] = None,
+        allow_cluster: bool = False,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Seam 1 + Seam 2 unified blind ingest classification + Dual-Channel query routing."""
+        raw_input = str(text_or_path or "")
+        source_kind = "text"
+        resolved_text = raw_input
+        # If short single-line input matches an existing workspace file path, read it (respecting guardrails for agents)
+        if raw_input and "\n" not in raw_input and len(raw_input) <= 512:
+            cand_path = Path(raw_input)
+            if not cand_path.is_absolute():
+                cand_path = (self.workspace_root / raw_input).resolve()
+            else:
+                cand_path = cand_path.resolve()
+            try:
+                cand_path.relative_to(self.workspace_root)
+                in_ws = True
+            except ValueError:
+                in_ws = False
+            if in_ws and cand_path.is_file():
+                rel = str(cand_path.relative_to(self.workspace_root)).replace("\\", "/")
+                if actor == "agent":
+                    ent = {"id": f"file:{rel}", "uri": f"file://{rel}", "tags": []}
+                    if not self.guardrails.is_entity_visible(ent, actor="agent"):
+                        raise FileNotFoundError(f"File not found: {raw_input}")
+                resolved_text = cand_path.read_text(encoding="utf-8", errors="replace")
+                source_kind = "path"
+
+        if query_nope_k is not None and getattr(self.hippocampal_index, "_sigreg_projector", None) is None:
+            try:
+                self.load_sigreg_projector()
+            except Exception:
+                pass
+
+        res = self.auto_router.route_document_and_query(
+            resolved_text,
+            query=query,
+            est_tokens=est_tokens,
+            hippocampal_index=self.hippocampal_index,
+            query_embedding=query_embedding,
+            query_nope_k=query_nope_k,
+            requested_compose_mode=requested_compose_mode,
+            max_k=max_k,
+            shelf_prefix=shelf_prefix,
+            allow_cluster=allow_cluster,
+        )
+        dual = res.dual_decision
+        prefill_saved = max(0.0, 100.0 - float(res.vram_pct)) if res.ingest_plan.strategy == "l3_dual_channel" else (
+            48.2 if res.ingest_plan.strategy == "k8_superscout_hive" else 0.0
+        )
+        self.agent_telemetry.record(
+            event_type="auto_route",
+            branch_chosen=res.final_branch,
+            channel_used=res.channel_used,
+            idf_margin=dual.idf_margin if dual is not None else None,
+            sigreg_margin=dual.sigreg_margin if dual is not None else None,
+            compose_mode=res.compose_mode,
+            prefill_saved_pct=prefill_saved,
+            outcome_ok=True,
+            latency_ms=res.ingest_plan.classify_latency_ms + (dual.latency_ms if dual is not None else 0.0),
+        )
+        if self.active_memory_core is not None:
+            self.active_memory_core.reflexes.record_route(res.final_branch, res.channel_used)
+        return {
+            "ok": True,
+            "source_kind": source_kind,
+            "auto_router_enabled": self.auto_router.enabled,
+            **res.to_dict(),
+        }
+
+    def check_cow_file_edit(
+        self,
+        file_path: str = "",
+        new_source: str = "",
+        *,
+        brick_id: Optional[str] = None,
+        old_source: Optional[str] = None,
+        lang: Optional[str] = None,
+        skip_cosmetic: Optional[bool] = None,
+        reason: str = "workspace_file_edit",
+    ) -> dict[str, Any]:
+        """Evaluate a workspace file/brick edit through AST-CoW and log operational telemetry."""
+        ev = self.cow_tracker.process_file_edit(
+            file_path,
+            new_source,
+            brick_id=brick_id,
+            old_source=old_source,
+            lang=lang,
+            skip_cosmetic=skip_cosmetic,
+            reason=reason,
+        )
+        self.agent_telemetry.record(
+            event_type="cow_edit",
+            branch_chosen=ev.action,
+            ast_cow_skipped=(ev.action == "skip_cosmetic"),
+            prefill_saved_pct=ev.preserved_bricks_pct,
+            outcome_ok=True,
+            latency_ms=ev.ast_ms,
+        )
+        if self.active_memory_core is not None:
+            self.active_memory_core.reflexes.record_cow(ev.action)
+        return {
+            "ok": True,
+            "event": ev.to_dict(),
+            "tracker_summary": self.cow_tracker.summary(),
+        }
+
+    def check_context_lifecycle_reset(
+        self,
+        current_tokens: int,
+        window_tokens: int,
+        *,
+        l3_ledger: str = "",
+        episode_label: str = "active_session",
+        fill_threshold: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Evaluate 75%-fill context watchdog and build Chronological Ledger + Δ_goodies payloads."""
+        dec = self.context_lifecycle.check_context_fill(
+            current_tokens,
+            window_tokens,
+            l3_ledger=l3_ledger,
+            episode_label=episode_label,
+            fill_threshold=fill_threshold,
+            max_tokens=max_tokens,
+        )
+        self.agent_telemetry.record(
+            event_type="lifecycle_reset_check",
+            branch_chosen=dec.severity,
+            reset_triggered=dec.should_reset,
+            outcome_ok=True,
+        )
+        return {"ok": True, **dec.to_dict()}
+
+    def harvest_subagent_delta(
+        self,
+        parent_l3: str,
+        subagent_transcript: str,
+        *,
+        subagent_role: str = "worker",
+        max_tokens: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Build a 256k-compliant Subagent-Close Delta Harvester prompt & request payload."""
+        plan = self.context_lifecycle.build_subagent_harvest_prompt(
+            parent_l3,
+            subagent_transcript,
+            subagent_role=subagent_role,
+            max_tokens=max_tokens,
+        )
+        self.agent_telemetry.record(
+            event_type="subagent_harvest",
+            branch_chosen="subagent_delta_harvest",
+            outcome_ok=True,
+        )
+        return {"ok": True, **plan.to_dict()}
+
+    def get_agent_telemetry_summary(self, *, include_recent: bool = False, limit: int = 20) -> dict[str, Any]:
+        """Return Seam 3 zero-trace operational telemetry summary + AST-CoW tracker stats."""
+        out: dict[str, Any] = {
+            "ok": True,
+            "telemetry": self.agent_telemetry.summary(),
+            "cow_tracker": self.cow_tracker.summary(),
+            "auto_router": {
+                "enabled": self.auto_router.enabled,
+                "compose_mode_k_threshold": self.auto_router.compose_mode_k_threshold,
+                "sigreg_checkpoint_path": self.config_store.get("sigreg_checkpoint_path"),
+                "sigreg_projector_loaded": getattr(self.hippocampal_index, "_sigreg_projector", None) is not None,
+            },
+            "lifecycle": {
+                "fill_threshold": self.context_lifecycle.fill_threshold,
+                "default_max_tokens": self.context_lifecycle.default_max_tokens,
+            },
+        }
+        if include_recent:
+            out["recent_events"] = self.agent_telemetry.recent(limit=limit)
+        if self.active_memory_core is not None:
+            out["active_memory_core"] = {
+                "core_id": self.active_memory_core.core_id,
+                "soul_id": self.active_memory_core.soul.soul_id,
+                "core_sha256": self.active_memory_core.compute_core_sha256(),
+                "step_t": self.active_memory_core.reflexes.step_t,
+                "event_count": len(self.active_memory_core.history.events),
+            }
+        return out
+
+    # -----------------------------------------------------------------------
+    # Composable Memory Core (`.kvcore/`) Lifecycle Methods
+    # -----------------------------------------------------------------------
+
+    def attach_memory_core(
+        self,
+        core: MemoryCore,
+        *,
+        apply_overrides: bool = True,
+    ) -> dict[str, Any]:
+        """Bind a `MemoryCore` to this kernel and optionally apply its Soul router overrides."""
+        if not isinstance(core, MemoryCore):
+            raise TypeError("core must be a MemoryCore instance")
+        self.active_memory_core = core
+        applied_overrides: dict[str, Any] = {}
+        if apply_overrides:
+            ov = core.soul.growth_policy.router_overrides or {}
+            if "compose_mode_k_threshold" in ov:
+                kt = int(ov["compose_mode_k_threshold"])
+                self.auto_router.update_settings(compose_mode_k_threshold=kt)
+                applied_overrides["compose_mode_k_threshold"] = kt
+            if "router_sigreg_margin_threshold" in ov:
+                sm = float(ov["router_sigreg_margin_threshold"])
+                self.auto_router.update_settings(sigreg_margin_threshold=sm)
+                self.hippocampal_index.set_confidence_config(
+                    _dc_replace(self.hippocampal_index.confidence_config, sigreg_margin_threshold=sm)
+                )
+                applied_overrides["router_sigreg_margin_threshold"] = sm
+            if "context_reset_fill_threshold" in ov:
+                ft = float(ov["context_reset_fill_threshold"])
+                self.context_lifecycle.set_fill_threshold(ft)
+                applied_overrides["context_reset_fill_threshold"] = ft
+            if "ast_cow_skip_cosmetic" in ov:
+                sc = bool(ov["ast_cow_skip_cosmetic"])
+                self.cow_tracker.set_skip_cosmetic(sc)
+                applied_overrides["ast_cow_skip_cosmetic"] = sc
+            eff_max = enforce_thinking_max_tokens(
+                ov.get("default_max_tokens", core.soul.growth_policy.default_max_tokens)
+            )
+            self.context_lifecycle.default_max_tokens = eff_max
+            applied_overrides["default_max_tokens"] = eff_max
+
+        restored_edges = 0
+        if core.reflexes.hebbian_edges:
+            restored_edges = _restore_hebbian_edges(self.hippocampal_index, core.reflexes.hebbian_edges)
+
+        return {
+            "ok": True,
+            "core_id": core.core_id,
+            "soul_id": core.soul.soul_id,
+            "core_sha256": core.compute_core_sha256(),
+            "parent_sha256": core.parent_sha256,
+            "applied_overrides": applied_overrides,
+            "restored_hebbian_edges": restored_edges,
+        }
+
+    def sync_active_memory_core(
+        self,
+        *,
+        core_id: Optional[str] = None,
+        soul_preset: Optional[str] = None,
+    ) -> MemoryCore:
+        """Synchronize live kernel world mounts & reflexes into `self.active_memory_core`."""
+        if self.active_memory_core is None:
+            cid = str(core_id or "studio_default").strip() or "studio_default"
+            preset = str(soul_preset or "strict_systems_engineer").strip() or "strict_systems_engineer"
+            self.active_memory_core = _create_memory_core(
+                cid,
+                soul_preset=preset,
+                workspace_root=self.workspace_root,
+                sigreg_checkpoint_path=self.config_store.get("sigreg_checkpoint_path"),
+            )
+        else:
+            if core_id is not None and str(core_id).strip():
+                self.active_memory_core.core_id = str(core_id).strip()
+            if soul_preset is not None and str(soul_preset).strip():
+                self.active_memory_core.soul = _resolve_soul_preset(str(soul_preset).strip())
+
+        core = self.active_memory_core
+        live_world = _snapshot_world_mounts(
+            self.hippocampal_index,
+            workspace_root=core.world.workspace_root or self.workspace_root,
+            sigreg_checkpoint_path=core.world.sigreg_checkpoint_path or self.config_store.get("sigreg_checkpoint_path"),
+            l3_concept_map_path=core.world.l3_concept_map_path,
+            read_only_shared=core.world.read_only_shared,
+        )
+        # Preserve any externally recorded world brick IDs / AST hashes alongside live index state
+        core.world.workspace_root = live_world.workspace_root
+        core.world.brick_ids = sorted(set(core.world.brick_ids) | set(live_world.brick_ids))
+        core.world.ast_hashes.update(live_world.ast_hashes)
+        if live_world.sigreg_checkpoint_path:
+            core.world.sigreg_checkpoint_path = live_world.sigreg_checkpoint_path
+
+        live_edges = _snapshot_hebbian_edges(self.hippocampal_index)
+        if live_edges:
+            core.reflexes.hebbian_edges.update(live_edges)
+
+        cow_sum = self.cow_tracker.summary()
+        if int(cow_sum.get("total_edits", 0)) > int(core.reflexes.cow_stats.get("total_edits", 0)):
+            core.reflexes.cow_stats = {
+                "total_edits": int(cow_sum["total_edits"]),
+                "cosmetic_skipped": int(cow_sum["cosmetic_skipped"]),
+                "semantic_refreshed": int(cow_sum["semantic_refreshed"]),
+                "skip_rate": round(float(cow_sum["skip_rate"]), 4),
+            }
+        return core
+
+    def list_memory_core_presets(self) -> dict[str, Any]:
+        """Return all built-in SoulBasis presets and active core summary."""
+        presets = _list_soul_presets()
+        return {
+            "ok": True,
+            "presets": presets,
+            "preset_ids": list(SOUL_PRESETS.keys()),
+            "count": len(presets),
+            "active_core": (
+                self.active_memory_core.build_manifest()
+                if self.active_memory_core is not None
+                else None
+            ),
+        }
+
+    def save_memory_core(
+        self,
+        core_id: Optional[str] = None,
+        *,
+        tag: Optional[str] = None,
+        soul_preset: Optional[str] = None,
+        save_dir: Optional[str | Path] = None,
+    ) -> dict[str, Any]:
+        """Sync live kernel state into the active `MemoryCore` and atomically save a `.kvcore/` checkpoint."""
+        core = self.sync_active_memory_core(core_id=core_id, soul_preset=soul_preset)
+        dest_root = Path(save_dir).resolve(strict=False) if save_dir else (self.state_dir / "cores")
+        bundle_path = _save_memory_core_checkpoint(core, dest_root, tag=tag)
+        manifest = core.build_manifest(tag=tag)
+        return {
+            "ok": True,
+            "bundle_dir": str(bundle_path),
+            "core_id": core.core_id,
+            "soul_id": core.soul.soul_id,
+            "tag": manifest.get("tag"),
+            "core_sha256": manifest["core_sha256"],
+            "parent_sha256": manifest.get("parent_sha256"),
+            "manifest": manifest,
+        }
+
+    def load_memory_core(
+        self,
+        bundle_dir: str | Path,
+        *,
+        apply_overrides: bool = True,
+    ) -> dict[str, Any]:
+        """Load & SHA-256 verify a `.kvcore/` bundle and bind it onto this kernel."""
+        core = _load_memory_core_checkpoint(bundle_dir)
+        attach_info = self.attach_memory_core(core, apply_overrides=apply_overrides)
+        return {
+            **attach_info,
+            "bundle_dir": str(Path(bundle_dir).resolve(strict=False)),
+            "manifest": core.build_manifest(),
+            "event_count": len(core.history.events),
+            "invariant_count": len(core.history.extract_invariant_set()),
+        }
+
+    def fork_memory_core(
+        self,
+        src_bundle_dir: Optional[str | Path] = None,
+        *,
+        new_core_id: str,
+        soul_preset_override: Optional[str] = None,
+        save_dir: Optional[str | Path] = None,
+        tag: Optional[str] = None,
+        attach: bool = False,
+    ) -> dict[str, Any]:
+        """Fork a saved (or active) `.kvcore/` checkpoint with optional Soul override and atomic save."""
+        if not str(new_core_id or "").strip():
+            raise ValueError("new_core_id must be a non-empty string")
+        if src_bundle_dir is not None and str(src_bundle_dir).strip():
+            src_path = Path(src_bundle_dir).resolve(strict=False)
+            src_core = _load_memory_core_checkpoint(src_path)
+            default_save_dir = src_path.parent
+        else:
+            src_core = self.sync_active_memory_core()
+            default_save_dir = self.state_dir / "cores"
+
+        forked = _fork_memory_core(
+            src_core,
+            str(new_core_id).strip(),
+            soul_override=soul_preset_override if (soul_preset_override and str(soul_preset_override).strip()) else None,
+        )
+        dest_root = Path(save_dir).resolve(strict=False) if save_dir else default_save_dir
+        bundle_path = _save_memory_core_checkpoint(forked, dest_root, tag=tag)
+        if attach:
+            self.attach_memory_core(forked, apply_overrides=True)
+        manifest = forked.build_manifest(tag=tag)
+        return {
+            "ok": True,
+            "bundle_dir": str(bundle_path),
+            "core_id": forked.core_id,
+            "soul_id": forked.soul.soul_id,
+            "core_sha256": manifest["core_sha256"],
+            "parent_sha256": manifest["parent_sha256"],
+            "lineage": manifest["lineage"],
+            "attached": bool(attach),
+            "manifest": manifest,
+        }
+
+    def diff_memory_cores(
+        self,
+        bundle_dir_a: str | Path,
+        bundle_dir_b: str | Path,
+    ) -> dict[str, Any]:
+        """Load & SHA-256 verify two `.kvcore/` bundles and return their quantitative `CoreDiff`."""
+        core_a = _load_memory_core_checkpoint(bundle_dir_a)
+        core_b = _load_memory_core_checkpoint(bundle_dir_b)
+        diff = _diff_memory_cores(core_a, core_b)
+        return {
+            "ok": True,
+            "bundle_dir_a": str(Path(bundle_dir_a).resolve(strict=False)),
+            "bundle_dir_b": str(Path(bundle_dir_b).resolve(strict=False)),
+            **diff.to_dict(),
+        }
 
     def list_reflection_modes(self) -> dict[str, Any]:
         """Return all 16 canonical research-challenge modes and current reflection config."""
@@ -2224,10 +2741,35 @@ class StudioKernel:
         max_k: Optional[int] = None,
         shelf_prefix: Optional[str] = None,
         allow_cluster: bool = True,
+        query_embedding: Optional[Any] = None,
+        query_nope_k: Optional[Any] = None,
     ) -> dict[str, Any]:
-        """Route a query through the L1 Hippocampal Index & Sensor #2 Confidence Gate."""
+        """Route a query through the L1 Hippocampal Index & Sensor #2 (+ optional L1.5 SIGReg fallback)."""
         decision = self.hippocampal_index.route_with_confidence(
             query,
+            max_k=max_k,
+            shelf_prefix=shelf_prefix,
+            allow_cluster=allow_cluster,
+            query_embedding=query_embedding,
+            query_nope_k=query_nope_k,
+        )
+        return {"ok": True, **decision.to_dict()}
+
+    def route_bricks_dual_channel(
+        self,
+        query: str,
+        *,
+        query_embedding: Optional[Any] = None,
+        query_nope_k: Optional[Any] = None,
+        max_k: Optional[int] = None,
+        shelf_prefix: Optional[str] = None,
+        allow_cluster: bool = True,
+    ) -> dict[str, Any]:
+        """Route a query via the Dual-Channel (`L1 Symbol-IDF + L1.5 SIGReg`) confidence gate."""
+        decision = self.hippocampal_index.route_dual_channel(
+            query,
+            query_embedding=query_embedding,
+            query_nope_k=query_nope_k,
             max_k=max_k,
             shelf_prefix=shelf_prefix,
             allow_cluster=allow_cluster,
@@ -5428,8 +5970,13 @@ class StudioKernel:
                     for b in gpu_bricks
                 )
                 # Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2);
-                # >=3 bricks or RAM/NVMe-reloaded STRIPPED bricks use decay_blend.
-                eff_compose_mode = "decay_blend" if (has_stripped or len(helios_ids) >= 3) else "naive_last"
+                # 3..7 bricks (or RAM/NVMe-reloaded STRIPPED bricks) use decay_blend;
+                # K >= compose_mode_k_threshold (default 8) switches automatically to jepa_gdn_ortho_sym_norm!
+                _k_thresh = int(self.config_store.get("compose_mode_k_threshold"))
+                if len(helios_ids) >= _k_thresh:
+                    eff_compose_mode = _select_k_regime_compose_mode(len(helios_ids), k_threshold=_k_thresh)
+                else:
+                    eff_compose_mode = "decay_blend" if (has_stripped or len(helios_ids) >= 3) else "naive_last"
                 if skip_mount:
                     tot_toks = sum(int(m["tokens"]) for m in meta_list)
                     tot_pages = sum(int(m["pages"]) for m in meta_list)

@@ -29,7 +29,9 @@ class TestAuditSandbagFixes(unittest.TestCase):
             rt = KVOSRuntime(Path(td), _DummyHeliosAdapter())
             self.addCleanup(rt.close)
             loop = AgentLoop(rt)
-            tools = {t["name"]: t for t in loop.list_tools()}
+            default_tools = {t["name"]: t for t in loop.list_tools()}
+            self.assertEqual(set(default_tools.keys()), {"read", "write", "edit", "bash"})
+            tools = {t["name"]: t for t in loop.list_tools(expose_kv_tools=True)}
             for name in ("read", "write", "edit", "bash", "mem.search", "ast.mount", "kv.yoink", "kv.reload", "kv.update_memory", "kv.commit_turn"):
                 self.assertIn("parameters", tools[name])
                 self.assertTrue(tools[name]["parameters"]["properties"])

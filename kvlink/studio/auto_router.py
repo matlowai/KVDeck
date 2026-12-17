@@ -1,0 +1,1009 @@
+"""Seam 1 — KVDeck Unified Auto-Router v2, Auto K-Regime Compose Policy & KVB2OFFL NoPE IDX_K Reader.
+
+Implements the empirically proven, 100% domain-label-blind ingest classifier, query
+dual-channel prose-safe routing policy, Auto K-regime recurrent compose selection law,
+and Flare `KVB2OFFL` Block-4 NoPE `IDX_K` binary decoder (with pure-stdlib fallback so
+`kvlink` remains zero-torch and zero-mandatory-NumPy at import time).
+
+Validated branches (Prospective Blind Holdout #2 + Wave 5/6/7/9/10):
+  1. `> 786,432` tok -> `k8_superscout_hive` (`jepa_gdn_ortho_sym_norm`, K=8, peak_pages_cap=16384)
+  2. `json_player_boundary` & `<= 96,000` tok -> `k1_unsplit_agent` (`decay_blend`, K=1)
+  3. `json_session_boundary` / multi-turn dialogue -> `k4_turn_overlap` (`decay_blend`, K=4, overlap=512)
+  4. `exemplar_density >= 12.0` (LICL / Many-Shot) -> `k4_exemplar` (`decay_blend`, K=4)
+  5. Default (Code / Declarative Prose / Structured Data) -> `l3_dual_channel` (`decay_blend`, K=4,
+     `l3_uncapped=True`) + `HippocampalIndex.route_dual_channel()` with v2 Prose Guard
+     (stricter Ch1 IDF when `code_rate < 1.0`: `rare_hits >= 3`, `margin >= 1.50`).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import re
+import struct
+import time
+from typing import Any, Mapping, Optional, Sequence
+
+from kvlink.studio.adapters import (
+    DEFAULT_COMPOSE_MODE_K_THRESHOLD,
+    select_compose_mode_for_k,
+)
+from kvlink.studio.hippocampal_index import (
+    DEFAULT_DUAL_IDF_MARGIN_THRESHOLD,
+    DEFAULT_DUAL_IDF_MIN_RARE_HITS,
+    DEFAULT_SIGREG_MARGIN_THRESHOLD,
+    DualChannelRouteDecision,
+    HippocampalIndex,
+    estimate_tensor_compressibility,
+)
+
+# ---------------------------------------------------------------------------
+# Constants & Empirically Calibrated Thresholds
+# ---------------------------------------------------------------------------
+
+SUPER_SCOUT_TOKEN_THRESHOLD: int = 786_432
+COMPACT_AGENT_MAX_TOKENS: int = 96_000
+DEFAULT_TURN_OVERLAP_TOKENS: int = 512
+DEFAULT_SUPER_SCOUT_PEAK_PAGES_CAP: int = 16_384
+
+EXEMPLAR_DENSITY_THRESHOLD: float = 12.0
+PROSE_CODE_RATE_FLOOR: float = 1.0
+PROSE_IDF_MIN_RARE_HITS: int = 3
+PROSE_IDF_MARGIN_THRESHOLD: float = 1.50
+
+DEFAULT_QWEN4_SIGREG_CHECKPOINT: str = (
+    "/mnt/weights/ai/kvlink/microvoxel_edit_20261211_2201/biome/loop/lab/relink/"
+    "consolidation_20261215/paper_track_20261216/day_gpu0_sigreg_live_qwen4/"
+    "qwen4_sigreg_lam1_d128.npz"
+)
+CANDIDATE_FLARE_JEPA_ORTHO_BIN: str = (
+    "/mnt/weights/ai/flare/hyperflare-inference-hotswap/flare-cli/target/tmp/"
+    "relink-tools/flare-h7-jepa-ortho-cuda"
+)
+
+KVB2_OFFLOAD_MAGIC: bytes = b"KVB2OFFL"
+KVB2_OFFLOAD_VERSION: int = 1
+DEFAULT_SINK_DROP_RECORDS: int = 4
+
+VALID_INGEST_STRATEGIES: tuple[str, ...] = (
+    "k8_superscout_hive",
+    "k1_unsplit_agent",
+    "k4_turn_overlap",
+    "k4_exemplar",
+    "l3_dual_channel",
+)
+
+_RE_LINE_CODE = re.compile(r"\n(?:def |class |import |from |#include|function |fn |package )")
+_RE_NUM_EX = re.compile(r"\b(?:Ex(?:ample)?\s*\d+|Step\s*\d+)\s*[:.]")
+_RE_SPEAKER_TURN = re.compile(
+    r"(?:^|\n)(?=(?:User|Assistant|Human|System|Turn\s*\d+|Speaker\s*[\w-]+|\[[\d:/\-\sT]{4,24}\])\s*:)",
+    re.I,
+)
+_RE_BLANK_LINE = re.compile(r"\n\s*\n")
+_RE_NEWLINE = re.compile(r"\n")
+
+_NP_CACHE: Any = None
+_NP_CHECKED: bool = False
+
+
+def _get_numpy() -> Any:
+    """Lazily import NumPy if installed (never imports PyTorch)."""
+    global _NP_CACHE, _NP_CHECKED
+    if not _NP_CHECKED:
+        _NP_CHECKED = True
+        try:
+            import numpy as _np  # type: ignore[import-not-found]
+            _NP_CACHE = _np
+        except Exception:
+            _NP_CACHE = None
+    return _NP_CACHE
+
+
+# ---------------------------------------------------------------------------
+# Auto K-Regime Compose Mode Policy
+# ---------------------------------------------------------------------------
+
+def select_compose_mode(
+    k_bricks: int,
+    requested: Optional[str] = None,
+    *,
+    k_threshold: int = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
+    is_gdn: bool = True,
+    native_kv_bricks: bool = True,
+) -> str:
+    """Unified 3-regime recurrent compose selection law (delegates to `select_compose_mode_for_k`).
+
+    - Honors explicit non-empty `requested` overrides verbatim.
+    - `K <= 2` (primer-conditioned or single-brick agent log) -> `"naive_last"`.
+    - `3 <= K < k_threshold` (default `3..7`) -> `"decay_blend"`.
+    - `K >= k_threshold` (default `>= 8`) -> `"jepa_gdn_ortho_sym_norm"`.
+    """
+    return select_compose_mode_for_k(
+        k_bricks,
+        requested=requested,
+        k_threshold=k_threshold,
+        is_gdn=is_gdn,
+        native_kv_bricks=native_kv_bricks,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fast (<0.8 ms CPU, 100% Blind) Structural Classifiers
+# ---------------------------------------------------------------------------
+
+def _sample_windows(text: str, win: int = 4096) -> str:
+    """O(1) bounded 3-window slice (head / middle / tail = 12 KB) for <1 ms latency."""
+    n = len(text)
+    if n <= 3 * win:
+        return text
+    mid = (n - win) // 2
+    return text[:win] + "\n" + text[mid : mid + win] + "\n" + text[-win:]
+
+
+def classify_exemplar_density(text: str) -> dict[str, Any]:
+    """Question-blind <0.8 ms CPU structural exemplar-density detector.
+
+    Detects repeating few-shot Input/Output/Question/Options/Translation delimiter
+    cadences and procedural guide/manual example cadences while guarding against
+    multi-session dialogue JSONs and source-code repositories.
+    """
+    t0 = time.perf_counter_ns()
+    s = _sample_windows(str(text or ""), 4096)
+    sl = s.lower()
+    kb = max(1.0, len(s) / 1024.0)
+
+    is_dlg_json = (
+        ('"haystack_sessions"' in s)
+        or ('"player_data"' in s)
+        or ('"round_records"' in s)
+        or ('"session_date"' in s)
+    )
+    code_rate = 10.0 * len(_RE_LINE_CODE.findall(s)) / kb
+    is_code = code_rate >= 8.0
+
+    pair_hits = (
+        s.count('"role": "user"')
+        + s.count('"role":"user"')
+        + s.count('"role": "assistant"')
+        + s.count('"role":"assistant"')
+        + sl.count("document:")
+        + sl.count("question:")
+        + sl.count("options:")
+        + sl.count("input:")
+        + sl.count("output:")
+        + sl.count("answer:")
+        + sl.count("translation:")
+        + sl.count("sentence:")
+        + sl.count("example:")
+        + s.count("(A)")
+        + s.count("(B)")
+        + s.count("(C)")
+        + s.count("(D)")
+        + s.count('"_word"')
+        + sl.count('"zh_meanings"')
+        + sl.count('"meanings":')
+    )
+    fewshot_rate = 10.0 * pair_hits / kb
+
+    guide_hits = (
+        s.count("→")
+        + s.count("▶")
+        + s.count("►")
+        + s.count("■")
+        + s.count("●")
+        + s.count("..........")
+        + sl.count("user manual")
+        + sl.count("user's guide")
+        + sl.count("user’s guide")
+        + sl.count("table of contents")
+        + sl.count("early access guide")
+        + sl.count("reference book")
+        + sl.count("setup")
+        + sl.count("menu")
+        + sl.count("postposition")
+        + sl.count("glottocode")
+        + len(_RE_NUM_EX.findall(s))
+    )
+    guide_rate = 10.0 * guide_hits / kb
+
+    density = 0.0 if (is_dlg_json or is_code) else round(fewshot_rate + 0.5 * guide_rate, 2)
+    is_fewshot = (not is_dlg_json) and (not is_code) and (fewshot_rate >= 20.0)
+    flagged = (not is_dlg_json) and (not is_code) and (density >= EXEMPLAR_DENSITY_THRESHOLD)
+    ms = (time.perf_counter_ns() - t0) / 1e6
+    return {
+        "exemplar_density": density,
+        "fewshot_rate": round(fewshot_rate, 2),
+        "guide_rate": round(guide_rate, 2),
+        "code_rate": round(code_rate, 2),
+        "is_dlg_json": is_dlg_json,
+        "is_code": is_code,
+        "is_fewshot": is_fewshot,
+        "flagged": flagged,
+        "threshold": EXEMPLAR_DENSITY_THRESHOLD,
+        "latency_ms": round(ms, 4),
+    }
+
+
+def _find_json_array_elements(text: str, key: str, *, max_scan_chars: int = 2_000_000) -> Optional[list[tuple[int, int]]]:
+    """Locate exact (start, end) char spans of elements in top-level JSON array `"<key>": [ ... ]`."""
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*\[', text)
+    if not m:
+        return None
+    i = m.end()
+    n = min(len(text), i + max_scan_chars)
+    elems: list[tuple[int, int]] = []
+    in_str = False
+    esc = False
+    depth = 0
+    elem_start: Optional[int] = None
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+                if depth == 0 and elem_start is None:
+                    elem_start = i
+            elif ch in "{[":
+                if depth == 0 and elem_start is None:
+                    elem_start = i
+                depth += 1
+            elif ch in "}]":
+                if depth == 0 and ch == "]":
+                    if elem_start is not None:
+                        elems.append((elem_start, i))
+                    break
+                depth -= 1
+                if depth == 0 and elem_start is not None:
+                    elems.append((elem_start, i + 1))
+                    elem_start = None
+            elif ch == "," and depth == 0:
+                if elem_start is not None:
+                    elems.append((elem_start, i))
+                    elem_start = None
+            elif not ch.isspace() and depth == 0 and elem_start is None:
+                elem_start = i
+        i += 1
+    return elems if elems else None
+
+
+def detect_turn_boundary_units(text: str) -> tuple[list[tuple[int, int]], str]:
+    """100% Question-blind structural turn/session boundary detector.
+
+    Returns `(unit_char_spans, method_name)` partitioning `[0, len(text)]` contiguously:
+      - `json_session_boundary`: `"haystack_sessions": [...]` (>= 4 sessions)
+      - `json_player_boundary`: `"player_data": [...]` (>= 4 player records)
+      - `regex_speaker_turn_boundary`: `User:`/`Assistant:`/`Human:`/`Turn N:`/`Speaker X:`
+      - `blank_line_paragraph_boundary`: double-newline paragraphs
+      - `newline_boundary`: single-newline fallback
+    """
+    src = str(text or "")
+    n = len(src)
+    if n == 0:
+        return [], "empty"
+
+    # 1. Structured JSON multi-session dialogue history
+    elems = _find_json_array_elements(src, "haystack_sessions")
+    if elems and len(elems) >= 4:
+        cuts = [0] + [elems[j][0] for j in range(1, len(elems))] + [n]
+        return [(cuts[j], cuts[j + 1]) for j in range(len(cuts) - 1)], "json_session_boundary"
+
+    # 2. Structured JSON multi-agent / player turn history
+    elems = _find_json_array_elements(src, "player_data")
+    if elems and len(elems) >= 4:
+        cuts = [0] + [elems[j][0] for j in range(1, len(elems))] + [n]
+        return [(cuts[j], cuts[j + 1]) for j in range(len(cuts) - 1)], "json_player_boundary"
+
+    # 3. General plain-text speaker/turn boundary regex
+    turn_starts = sorted({m.start() for m in _RE_SPEAKER_TURN.finditer(src) if m.start() > 0})
+    if len(turn_starts) >= 4:
+        cuts = [0] + turn_starts + [n]
+        return [(cuts[j], cuts[j + 1]) for j in range(len(cuts) - 1)], "regex_speaker_turn_boundary"
+
+    # 4. Paragraph / blank-line fallback
+    para_starts = [m.end() for m in _RE_BLANK_LINE.finditer(src) if 0 < m.end() < n]
+    if len(para_starts) >= 4:
+        cuts = [0] + para_starts + [n]
+        return [(cuts[j], cuts[j + 1]) for j in range(len(cuts) - 1)], "blank_line_paragraph_boundary"
+
+    # 5. Single-newline fallback
+    nl_starts = [m.end() for m in _RE_NEWLINE.finditer(src) if 0 < m.end() < n]
+    cuts = [0] + nl_starts + [n]
+    return [(cuts[j], cuts[j + 1]) for j in range(len(cuts) - 1)], "newline_boundary"
+
+
+# ---------------------------------------------------------------------------
+# IngestPlan, AutoRouteResult & AutoRouterV2
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class IngestPlan:
+    """Deterministic blind ingest & query routing plan emitted by `AutoRouterV2`."""
+
+    strategy: str
+    compose_mode: str
+    k_bricks: int
+    est_tokens: int
+    overlap_tokens: int = 0
+    peak_pages_cap: Optional[int] = None
+    l3_uncapped: bool = False
+    prose_guard_active: bool = False
+    idf_min_rare_hits: int = DEFAULT_DUAL_IDF_MIN_RARE_HITS
+    idf_margin_threshold: float = DEFAULT_DUAL_IDF_MARGIN_THRESHOLD
+    sigreg_margin_threshold: float = DEFAULT_SIGREG_MARGIN_THRESHOLD
+    code_rate: float = 0.0
+    exemplar_density: float = 0.0
+    turn_boundary_method: str = "unknown"
+    turn_unit_count: int = 0
+    classify_latency_ms: float = 0.0
+    tensor_compressibility: Optional[dict[str, Any]] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "strategy": self.strategy,
+            "compose_mode": self.compose_mode,
+            "k_bricks": self.k_bricks,
+            "est_tokens": self.est_tokens,
+            "overlap_tokens": self.overlap_tokens,
+            "peak_pages_cap": self.peak_pages_cap,
+            "l3_uncapped": self.l3_uncapped,
+            "prose_guard_active": self.prose_guard_active,
+            "idf_min_rare_hits": self.idf_min_rare_hits,
+            "idf_margin_threshold": self.idf_margin_threshold,
+            "sigreg_margin_threshold": self.sigreg_margin_threshold,
+            "code_rate": self.code_rate,
+            "exemplar_density": self.exemplar_density,
+            "turn_boundary_method": self.turn_boundary_method,
+            "turn_unit_count": self.turn_unit_count,
+            "classify_latency_ms": self.classify_latency_ms,
+        }
+        if self.tensor_compressibility is not None:
+            out["tensor_compressibility"] = dict(self.tensor_compressibility)
+        return out
+
+
+@dataclass(frozen=True)
+class AutoRouteResult:
+    """Combined blind ingest classification + optional live Dual-Channel query routing result."""
+
+    ingest_plan: IngestPlan
+    final_branch: str
+    compose_mode: str
+    channel_used: str
+    selected_brick_ids: tuple[str, ...]
+    vram_pct: float
+    dual_decision: Optional[DualChannelRouteDecision] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ingest_plan": self.ingest_plan.to_dict(),
+            "final_branch": self.final_branch,
+            "compose_mode": self.compose_mode,
+            "channel_used": self.channel_used,
+            "selected_brick_ids": list(self.selected_brick_ids),
+            "vram_pct": round(self.vram_pct, 2),
+            "dual_decision": self.dual_decision.to_dict() if self.dual_decision is not None else None,
+        }
+
+
+def estimate_tokens_fast(text: str) -> int:
+    """Zero-dependency fast token estimate (~4 chars/token) when exact token count isn't given."""
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+class AutoRouterV2:
+    """100% Domain-Label-Blind Ingest + Query + K-Regime Compose Router."""
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        compose_mode_k_threshold: int = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
+        super_scout_token_threshold: int = SUPER_SCOUT_TOKEN_THRESHOLD,
+        compact_agent_max_tokens: int = COMPACT_AGENT_MAX_TOKENS,
+        prose_code_rate_floor: float = PROSE_CODE_RATE_FLOOR,
+        prose_idf_min_rare_hits: int = PROSE_IDF_MIN_RARE_HITS,
+        prose_idf_margin_threshold: float = PROSE_IDF_MARGIN_THRESHOLD,
+        sigreg_margin_threshold: float = DEFAULT_SIGREG_MARGIN_THRESHOLD,
+        use_tensor_compressibility: bool = False,
+    ) -> None:
+        self.enabled = bool(enabled)
+        self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
+        self.super_scout_token_threshold = int(super_scout_token_threshold)
+        self.compact_agent_max_tokens = int(compact_agent_max_tokens)
+        self.prose_code_rate_floor = float(prose_code_rate_floor)
+        self.prose_idf_min_rare_hits = int(prose_idf_min_rare_hits)
+        self.prose_idf_margin_threshold = float(prose_idf_margin_threshold)
+        self.sigreg_margin_threshold = float(sigreg_margin_threshold)
+        self.use_tensor_compressibility = bool(use_tensor_compressibility)
+
+    def update_settings(
+        self,
+        *,
+        enabled: Optional[bool] = None,
+        compose_mode_k_threshold: Optional[int] = None,
+        sigreg_margin_threshold: Optional[float] = None,
+    ) -> None:
+        if enabled is not None:
+            self.enabled = bool(enabled)
+        if compose_mode_k_threshold is not None:
+            self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
+        if sigreg_margin_threshold is not None:
+            self.sigreg_margin_threshold = float(sigreg_margin_threshold)
+
+    def select_compose_mode(self, k_bricks: int, requested: Optional[str] = None) -> str:
+        return select_compose_mode(
+            k_bricks,
+            requested=requested,
+            k_threshold=self.compose_mode_k_threshold,
+        )
+
+    def classify_document_blind(
+        self,
+        text: str,
+        est_tokens: Optional[int] = None,
+        *,
+        requested_compose_mode: Optional[str] = None,
+        brick_vecs: Optional[Any] = None,
+        sigreg_vecs: Optional[Any] = None,
+        use_tensor_compressibility: Optional[bool] = None,
+    ) -> IngestPlan:
+        """Classify raw document text into an optimal bricking & compose plan (0 domain labels)."""
+        t0 = time.perf_counter_ns()
+        raw = str(text or "")
+        toks = int(est_tokens) if est_tokens is not None else estimate_tokens_fast(raw)
+
+        # Branch 1: Ultra-long (> 786,432 tok) -> K=8 Super-Scout Hive w/ JEPA-GDN-Ortho
+        if toks > self.super_scout_token_threshold:
+            ms = round((time.perf_counter_ns() - t0) / 1e6, 4)
+            return IngestPlan(
+                strategy="k8_superscout_hive",
+                compose_mode=self.select_compose_mode(8, requested_compose_mode),
+                k_bricks=8,
+                est_tokens=toks,
+                overlap_tokens=0,
+                peak_pages_cap=DEFAULT_SUPER_SCOUT_PEAK_PAGES_CAP,
+                l3_uncapped=True,
+                prose_guard_active=False,
+                turn_boundary_method="superscout_length_gate",
+                turn_unit_count=8,
+                classify_latency_ms=ms,
+            )
+
+        ex = classify_exemplar_density(raw)
+        # Bound full-string turn scan to sampled windows on huge docs while preserving exact JSON head scan
+        scan_text = raw if len(raw) <= 1_500_000 else _sample_windows(raw, 200_000)
+        unit_spans, turn_method = detect_turn_boundary_units(scan_text)
+
+        is_compact_agent = bool(
+            turn_method == "json_player_boundary" and toks <= self.compact_agent_max_tokens
+        )
+        is_dialogue = bool(
+            ex["is_dlg_json"]
+            or turn_method in ("json_session_boundary", "json_player_boundary")
+            or (turn_method == "regex_speaker_turn_boundary" and len(unit_spans) >= 8)
+        )
+
+        code_rate = float(ex["code_rate"])
+        exemplar_density = float(ex["exemplar_density"])
+        ms = round((time.perf_counter_ns() - t0) / 1e6, 4)
+
+        # Branch 2: Compact json_player_boundary Agent Trace (<= 96k tok) -> K=1 Unsplit
+        if is_compact_agent:
+            return IngestPlan(
+                strategy="k1_unsplit_agent",
+                compose_mode=self.select_compose_mode(1, requested_compose_mode),
+                k_bricks=1,
+                est_tokens=toks,
+                overlap_tokens=0,
+                peak_pages_cap=None,
+                l3_uncapped=False,
+                prose_guard_active=False,
+                code_rate=code_rate,
+                exemplar_density=exemplar_density,
+                turn_boundary_method=turn_method,
+                turn_unit_count=len(unit_spans),
+                classify_latency_ms=ms,
+            )
+
+        # Branch 3: Multi-session / multi-turn dialogue -> K=4 Turn-Overlap (512-tok bridge)
+        if is_dialogue:
+            return IngestPlan(
+                strategy="k4_turn_overlap",
+                compose_mode=self.select_compose_mode(4, requested_compose_mode),
+                k_bricks=4,
+                est_tokens=toks,
+                overlap_tokens=DEFAULT_TURN_OVERLAP_TOKENS,
+                peak_pages_cap=None,
+                l3_uncapped=False,
+                prose_guard_active=False,
+                code_rate=code_rate,
+                exemplar_density=exemplar_density,
+                turn_boundary_method=turn_method,
+                turn_unit_count=len(unit_spans),
+                classify_latency_ms=ms,
+            )
+
+        # Branch 4: Exemplar-dense LICL / Many-Shot / Manual -> K=4 Exemplar Vault
+        if ex["flagged"]:
+            return IngestPlan(
+                strategy="k4_exemplar",
+                compose_mode=self.select_compose_mode(4, requested_compose_mode),
+                k_bricks=4,
+                est_tokens=toks,
+                overlap_tokens=0,
+                peak_pages_cap=None,
+                l3_uncapped=False,
+                prose_guard_active=False,
+                code_rate=code_rate,
+                exemplar_density=exemplar_density,
+                turn_boundary_method=turn_method,
+                turn_unit_count=len(unit_spans),
+                classify_latency_ms=ms,
+            )
+
+        # Probe 5.5d Opt-In Pure-Tensor Auto-Compressibility Fallback (catches regex-obfuscated LICL/Structured/Dialogue!)
+        eff_use_tc = self.use_tensor_compressibility if use_tensor_compressibility is None else bool(use_tensor_compressibility)
+        tc_report: Optional[dict[str, Any]] = None
+        if eff_use_tc and (brick_vecs is not None or sigreg_vecs is not None):
+            tc_report = estimate_tensor_compressibility(
+                brick_vecs if brick_vecs is not None else sigreg_vecs,
+                sigreg_vecs=sigreg_vecs,
+            )
+            if tc_report.get("l2_mandatory"):
+                rec_branch = str(tc_report.get("recommended_branch") or "k4_exemplar")
+                if rec_branch == "k4_turn_overlap":
+                    return IngestPlan(
+                        strategy="k4_turn_overlap",
+                        compose_mode=self.select_compose_mode(4, requested_compose_mode),
+                        k_bricks=4,
+                        est_tokens=toks,
+                        overlap_tokens=DEFAULT_TURN_OVERLAP_TOKENS,
+                        peak_pages_cap=None,
+                        l3_uncapped=False,
+                        prose_guard_active=False,
+                        code_rate=code_rate,
+                        exemplar_density=exemplar_density,
+                        turn_boundary_method="tensor_compressibility_drift",
+                        turn_unit_count=len(unit_spans),
+                        classify_latency_ms=round((time.perf_counter_ns() - t0) / 1e6, 4),
+                        tensor_compressibility=tc_report,
+                    )
+                return IngestPlan(
+                    strategy="k4_exemplar",
+                    compose_mode=self.select_compose_mode(4, requested_compose_mode),
+                    k_bricks=4,
+                    est_tokens=toks,
+                    overlap_tokens=0,
+                    peak_pages_cap=None,
+                    l3_uncapped=False,
+                    prose_guard_active=False,
+                    code_rate=code_rate,
+                    exemplar_density=exemplar_density,
+                    turn_boundary_method="tensor_compressibility_collapse",
+                    turn_unit_count=len(unit_spans),
+                    classify_latency_ms=round((time.perf_counter_ns() - t0) / 1e6, 4),
+                    tensor_compressibility=tc_report,
+                )
+
+        # Branch 5: Default (Code / Declarative Prose / Structured Data) -> L3 + Dual-Channel w/ v2 Prose Guard
+        is_code_bearing = code_rate >= self.prose_code_rate_floor
+        eff_idf_rare = DEFAULT_DUAL_IDF_MIN_RARE_HITS if is_code_bearing else self.prose_idf_min_rare_hits
+        eff_idf_margin = DEFAULT_DUAL_IDF_MARGIN_THRESHOLD if is_code_bearing else self.prose_idf_margin_threshold
+        return IngestPlan(
+            strategy="l3_dual_channel",
+            compose_mode=self.select_compose_mode(4, requested_compose_mode),
+            k_bricks=4,
+            est_tokens=toks,
+            overlap_tokens=0,
+            peak_pages_cap=None,
+            l3_uncapped=True,
+            prose_guard_active=not is_code_bearing,
+            idf_min_rare_hits=eff_idf_rare,
+            idf_margin_threshold=eff_idf_margin,
+            sigreg_margin_threshold=self.sigreg_margin_threshold,
+            code_rate=code_rate,
+            exemplar_density=exemplar_density,
+            turn_boundary_method=turn_method,
+            turn_unit_count=len(unit_spans),
+            classify_latency_ms=ms,
+            tensor_compressibility=tc_report,
+        )
+
+    def route_document_and_query(
+        self,
+        text: str,
+        *,
+        query: Optional[str] = None,
+        est_tokens: Optional[int] = None,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        query_embedding: Optional[Any] = None,
+        query_nope_k: Optional[Any] = None,
+        requested_compose_mode: Optional[str] = None,
+        max_k: int = 1,
+        shelf_prefix: Optional[str] = None,
+        allow_cluster: bool = False,
+        brick_vecs: Optional[Any] = None,
+        sigreg_vecs: Optional[Any] = None,
+        use_tensor_compressibility: Optional[bool] = None,
+    ) -> AutoRouteResult:
+        """Run blind ingest classification and (for `l3_dual_channel`) live Dual-Channel routing."""
+        plan = self.classify_document_blind(
+            text,
+            est_tokens=est_tokens,
+            requested_compose_mode=requested_compose_mode,
+            brick_vecs=brick_vecs,
+            sigreg_vecs=sigreg_vecs,
+            use_tensor_compressibility=use_tensor_compressibility,
+        )
+        if plan.strategy == "k8_superscout_hive":
+            return AutoRouteResult(
+                ingest_plan=plan,
+                final_branch="k8_superscout_hive",
+                compose_mode=plan.compose_mode,
+                channel_used="superscout_k8",
+                selected_brick_ids=(),
+                vram_pct=100.0,
+                dual_decision=None,
+            )
+        if plan.strategy == "k1_unsplit_agent":
+            return AutoRouteResult(
+                ingest_plan=plan,
+                final_branch="k1_unsplit_agent",
+                compose_mode=plan.compose_mode,
+                channel_used="k1_unsplit_agent",
+                selected_brick_ids=(),
+                vram_pct=100.0,
+                dual_decision=None,
+            )
+        if plan.strategy == "k4_turn_overlap":
+            return AutoRouteResult(
+                ingest_plan=plan,
+                final_branch="k4_turn_overlap",
+                compose_mode=plan.compose_mode,
+                channel_used="turn_overlap",
+                selected_brick_ids=(),
+                vram_pct=100.0,
+                dual_decision=None,
+            )
+        if plan.strategy == "k4_exemplar":
+            return AutoRouteResult(
+                ingest_plan=plan,
+                final_branch="k4_exemplar",
+                compose_mode=plan.compose_mode,
+                channel_used="exemplar_k4",
+                selected_brick_ids=(),
+                vram_pct=100.0,
+                dual_decision=None,
+            )
+
+        # Default strategy: l3_dual_channel with v2 Prose Guard
+        if hippocampal_index is None or not str(query or "").strip():
+            return AutoRouteResult(
+                ingest_plan=plan,
+                final_branch="l3_dual_channel",
+                compose_mode=plan.compose_mode,
+                channel_used="abstain",
+                selected_brick_ids=(),
+                vram_pct=0.0,
+                dual_decision=None,
+            )
+
+        dec = hippocampal_index.route_dual_channel(
+            str(query),
+            query_embedding=query_embedding,
+            query_nope_k=query_nope_k,
+            idf_min_rare_hits=plan.idf_min_rare_hits,
+            idf_margin_threshold=plan.idf_margin_threshold,
+            sigreg_margin_threshold=plan.sigreg_margin_threshold,
+            max_k=max_k,
+            shelf_prefix=shelf_prefix,
+            allow_cluster=allow_cluster,
+        )
+        if dec.mount and dec.channel_used == "idf":
+            final_branch = "l3_plus_ch1_idf"
+            sel = tuple(dec.brick_ids)
+            vram_pct = min(100.0, 25.0 * len(sel))
+            eff_compose = self.select_compose_mode(len(sel), requested_compose_mode)
+        elif dec.mount and dec.channel_used == "sigreg":
+            final_branch = "l3_plus_ch2_sigreg"
+            sel = tuple(dec.brick_ids)
+            vram_pct = min(100.0, 25.0 * len(sel))
+            eff_compose = self.select_compose_mode(len(sel), requested_compose_mode)
+        else:
+            final_branch = "l3_only_abstain"
+            sel = ()
+            vram_pct = 0.0
+            eff_compose = plan.compose_mode
+
+        return AutoRouteResult(
+            ingest_plan=plan,
+            final_branch=final_branch,
+            compose_mode=eff_compose,
+            channel_used=dec.channel_used,
+            selected_brick_ids=sel,
+            vram_pct=vram_pct,
+            dual_decision=dec,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Lightweight Flare KVB2OFFL Block-4 NoPE `IDX_K` Binary Parser
+# ---------------------------------------------------------------------------
+
+def parse_kvb2_offload_bytes(raw: bytes | bytearray | memoryview) -> tuple[dict[str, Any], memoryview]:
+    """Parse Flare `KVB2OFFL` binary container -> `(header_dict, pages_blob_view)`.
+
+    Matches `day_gpu0_sigreg_live_qwen4/common_sigreg_live.py` container layout:
+      [0:8]   magic = b"KVB2OFFL"
+      [8:12]  uint32 LE version (== 1)
+      [12:16] uint32 LE header_len
+      [16:16+header_len] UTF-8 JSON header (`brick_id`, `n_pages`, `plane_unit_bytes`, ...)
+      [+0:+8] uint64 LE pages_len
+      [+8:+8+pages_len] plane-major pages blob
+    """
+    mv = memoryview(raw)
+    if len(mv) < 24 or bytes(mv[:8]) != KVB2_OFFLOAD_MAGIC:
+        raise ValueError("Invalid KVB2OFFL magic header")
+    version, header_len = struct.unpack_from("<II", mv, 8)
+    if version != KVB2_OFFLOAD_VERSION:
+        raise ValueError(f"Unsupported KVB2OFFL version {version} (expected {KVB2_OFFLOAD_VERSION})")
+    cur = 16
+    if cur + header_len + 8 > len(mv):
+        raise ValueError("Truncated KVB2OFFL header or pages_len field")
+    header = json.loads(bytes(mv[cur : cur + header_len]).decode("utf-8"))
+    if not isinstance(header, dict):
+        raise ValueError("KVB2OFFL header JSON must be an object")
+    cur += header_len
+    pages_len = struct.unpack_from("<Q", mv, cur)[0]
+    cur += 8
+    if cur + pages_len > len(mv):
+        raise ValueError(f"Truncated KVB2OFFL pages blob: need {pages_len} bytes, have {len(mv) - cur}")
+    return header, mv[cur : cur + pages_len]
+
+
+def _decode_bf16_to_f32_list(buf: bytes | memoryview) -> list[float]:
+    """Pure-stdlib BF16 -> float32 decoder (zero NumPy required)."""
+    n_u16 = len(buf) // 2
+    if n_u16 * 2 != len(buf):
+        raise ValueError(f"BF16 buffer length {len(buf)} is not even")
+    u16s = struct.unpack(f"<{n_u16}H", buf)
+    u32_bytes = struct.pack(f"<{n_u16}I", *(u << 16 for u in u16s))
+    return list(struct.unpack(f"<{n_u16}f", u32_bytes))
+
+
+def extract_nope_idxk_from_kvb2_bytes(
+    raw: bytes | bytearray | memoryview,
+    *,
+    selector_plane_indices: Optional[Sequence[int]] = None,
+    sink_drop_records: int = DEFAULT_SINK_DROP_RECORDS,
+    real_tokens: Optional[int] = None,
+) -> dict[str, Any]:
+    """Extract position-invariant Qwen4 Block-4 NoPE `IDX_K` centroids from Flare `.kvb2` bytes.
+
+    Uses NumPy when available (`<1 ms` vectorized BF16 unpack) and falls back cleanly
+    to pure Python stdlib `struct` when NumPy is absent (preserving zero-torch /
+    zero-mandatory-NumPy import compatibility).
+
+    Returns a dictionary with:
+      - `header`: parsed KVB2OFFL JSON header
+      - `brick_id`: brick identifier from header
+      - `selector_plane_indices`: list[int] of decoded selector planes
+      - `n_layers`: number of selector planes (10 for Qwen4-35B-A3B QSA layers)
+      - `n_records`: total block-4 records per plane (`16 * n_pages`)
+      - `nope_dim`: NoPE feature dimension per layer (`64` for 128-d selector)
+      - `pooled_nope`: `[n_layers, nope_dim]` float32 ndarray (or nested list in stdlib mode)
+      - `flat_nope_vec`: `[n_layers * nope_dim]` float32 ndarray (or list; `640-d` for Qwen4)
+    """
+    header, pages_view = parse_kvb2_offload_bytes(raw)
+    n_pages = int(header["n_pages"])
+    if n_pages <= 0:
+        raise ValueError(f"KVB2OFFL n_pages must be positive (got {n_pages})")
+    unit_bytes_list = [int(u) for u in header["plane_unit_bytes"]]
+    if not unit_bytes_list:
+        raise ValueError("KVB2OFFL plane_unit_bytes is empty")
+
+    if selector_plane_indices is None:
+        sel_indices = [i for i, u in enumerate(unit_bytes_list) if u == 4096]
+        if len(sel_indices) != 10:
+            min_u = min(unit_bytes_list)
+            sel_indices = [i for i, u in enumerate(unit_bytes_list) if u == min_u]
+        if not sel_indices:
+            raise ValueError(f"Could not identify selector planes in unit_bytes={unit_bytes_list}")
+    else:
+        sel_indices = [int(i) for i in selector_plane_indices]
+
+    offsets: list[int] = []
+    cur = 0
+    for u in unit_bytes_list:
+        offsets.append(cur)
+        cur += u * n_pages
+    if cur != len(pages_view):
+        raise ValueError(f"KVB2OFFL pages_blob size mismatch: expected {cur}, got {len(pages_view)}")
+
+    n_records = 16 * n_pages
+    eff_real_recs = n_records
+    if real_tokens is not None and int(real_tokens) > 0:
+        eff_real_recs = min(n_records, max(1, int(real_tokens) // 4))
+    eff_sink_drop = min(max(0, int(sink_drop_records)), max(0, eff_real_recs // 4))
+    if eff_sink_drop >= eff_real_recs:
+        eff_sink_drop = 0
+
+    np_mod = _get_numpy()
+    if np_mod is not None:
+        nope_layers: list[Any] = []
+        nope_dim = 0
+        for p_idx in sel_indices:
+            u = unit_bytes_list[p_idx]
+            start = offsets[p_idx]
+            blob = pages_view[start : start + u * n_pages]
+            u16 = np_mod.frombuffer(blob, dtype=np_mod.uint16)
+            vals = (u16.astype(np_mod.uint32) << 16).view(np_mod.float32)
+            if vals.size % n_records != 0:
+                raise ValueError(f"Selector plane {p_idx} size {vals.size} not divisible by n_records={n_records}")
+            rec_dim = vals.size // n_records
+            arr = vals.reshape(n_records, rec_dim)
+            if rec_dim == 128:
+                nope_part = arr[:, 64:128]
+            elif rec_dim % 128 == 0:
+                n_heads = rec_dim // 128
+                nope_part = arr.reshape(n_records, n_heads, 128).mean(axis=1)[:, 64:128]
+            else:
+                half = rec_dim // 2
+                nope_part = arr[:, half:]
+            nope_dim = int(nope_part.shape[1])
+            pooled_layer = nope_part[eff_sink_drop:eff_real_recs, :].mean(axis=0).astype(np_mod.float32)
+            if not np_mod.all(np_mod.isfinite(pooled_layer)):
+                raise ValueError(f"Non-finite NoPE IDX_K values decoded in plane {p_idx}")
+            nope_layers.append(pooled_layer)
+
+        pooled_nope = np_mod.stack(nope_layers, axis=0)  # [L, nope_dim]
+        flat_nope_vec = pooled_nope.reshape(-1)
+        return {
+            "header": header,
+            "brick_id": str(header.get("brick_id") or ""),
+            "selector_plane_indices": sel_indices,
+            "n_layers": len(sel_indices),
+            "n_records": n_records,
+            "used_records": eff_real_recs - eff_sink_drop,
+            "sink_drop_records": eff_sink_drop,
+            "nope_dim": nope_dim,
+            "pooled_nope": pooled_nope,
+            "flat_nope_vec": flat_nope_vec,
+        }
+
+    # Pure stdlib fallback
+    pooled_rows: list[list[float]] = []
+    nope_dim = 0
+    for p_idx in sel_indices:
+        u = unit_bytes_list[p_idx]
+        start = offsets[p_idx]
+        blob = pages_view[start : start + u * n_pages]
+        vals = _decode_bf16_to_f32_list(blob)
+        if len(vals) % n_records != 0:
+            raise ValueError(f"Selector plane {p_idx} size {len(vals)} not divisible by n_records={n_records}")
+        rec_dim = len(vals) // n_records
+        half = 64 if rec_dim == 128 else (64 if rec_dim % 128 == 0 else rec_dim // 2)
+        nope_dim = half if rec_dim % 128 == 0 else (rec_dim - half)
+        acc = [0.0] * nope_dim
+        count = eff_real_recs - eff_sink_drop
+        for r_i in range(eff_sink_drop, eff_real_recs):
+            base = r_i * rec_dim
+            if rec_dim == 128:
+                for d in range(64):
+                    acc[d] += vals[base + 64 + d]
+            elif rec_dim % 128 == 0:
+                n_heads = rec_dim // 128
+                for d in range(64):
+                    s_h = 0.0
+                    for h in range(n_heads):
+                        s_h += vals[base + h * 128 + 64 + d]
+                    acc[d] += s_h / float(n_heads)
+            else:
+                for d in range(nope_dim):
+                    acc[d] += vals[base + half + d]
+        inv_c = 1.0 / float(max(1, count))
+        row = [v * inv_c for v in acc]
+        if any(not math.isfinite(v) for v in row):
+            raise ValueError(f"Non-finite NoPE IDX_K values decoded in plane {p_idx}")
+        pooled_rows.append(row)
+
+    flat_list = [v for row in pooled_rows for v in row]
+    return {
+        "header": header,
+        "brick_id": str(header.get("brick_id") or ""),
+        "selector_plane_indices": sel_indices,
+        "n_layers": len(sel_indices),
+        "n_records": n_records,
+        "used_records": eff_real_recs - eff_sink_drop,
+        "sink_drop_records": eff_sink_drop,
+        "nope_dim": nope_dim,
+        "pooled_nope": pooled_rows,
+        "flat_nope_vec": flat_list,
+    }
+
+
+def register_kvb2_offload_brick(
+    hippocampal_index: HippocampalIndex,
+    raw_kvb2: bytes | bytearray | memoryview,
+    *,
+    brick_id: Optional[str] = None,
+    body_text: str = "",
+    file_paths: Sequence[str] = (),
+    domain: Optional[str] = None,
+    real_tokens: Optional[int] = None,
+    sink_drop_records: int = DEFAULT_SINK_DROP_RECORDS,
+) -> dict[str, Any]:
+    """Decode Flare `.kvb2` bytes and auto-register its 256-byte FP16 SIGReg centroid in `HippocampalIndex`."""
+    decoded = extract_nope_idxk_from_kvb2_bytes(
+        raw_kvb2,
+        sink_drop_records=sink_drop_records,
+        real_tokens=real_tokens,
+    )
+    eff_bid = str(brick_id or decoded["brick_id"] or "").strip()
+    if not eff_bid:
+        raise ValueError("Could not determine brick_id from KVB2OFFL header or arguments")
+
+    flat_vec = decoded["flat_nope_vec"]
+    # Use attached SIGRegProjector when input dimensions match; otherwise store normalized raw NoPE embedding.
+    proj = getattr(hippocampal_index, "_sigreg_projector", None)
+    flat_len = int(flat_vec.shape[0]) if hasattr(flat_vec, "shape") else len(flat_vec)
+    use_proj = proj is not None and int(getattr(proj, "in_dim", -1)) == flat_len
+
+    rec = hippocampal_index.register_brick(
+        eff_bid,
+        file_paths=file_paths,
+        body_text=body_text,
+        domain=domain or "general",
+        raw_nope_k=flat_vec if use_proj else None,
+        sigreg_embedding=None if use_proj else flat_vec,
+        sigreg_dtype="float16",
+    )
+    return {
+        "ok": True,
+        "brick_id": rec.brick_id,
+        "projected_with_sigreg": use_proj,
+        "sigreg_dim": rec.sigreg_dim,
+        "sigreg_embedding_bytes": rec.sigreg_embedding_bytes,
+        "n_layers": decoded["n_layers"],
+        "n_records": decoded["n_records"],
+        "selector_plane_indices": decoded["selector_plane_indices"],
+    }
+
+
+__all__ = [
+    "AutoRouteResult",
+    "AutoRouterV2",
+    "CANDIDATE_FLARE_JEPA_ORTHO_BIN",
+    "COMPACT_AGENT_MAX_TOKENS",
+    "DEFAULT_COMPOSE_MODE_K_THRESHOLD",
+    "DEFAULT_QWEN4_SIGREG_CHECKPOINT",
+    "DEFAULT_SINK_DROP_RECORDS",
+    "DEFAULT_SUPER_SCOUT_PEAK_PAGES_CAP",
+    "DEFAULT_TURN_OVERLAP_TOKENS",
+    "EXEMPLAR_DENSITY_THRESHOLD",
+    "IngestPlan",
+    "KVB2_OFFLOAD_MAGIC",
+    "KVB2_OFFLOAD_VERSION",
+    "PROSE_CODE_RATE_FLOOR",
+    "PROSE_IDF_MARGIN_THRESHOLD",
+    "PROSE_IDF_MIN_RARE_HITS",
+    "SUPER_SCOUT_TOKEN_THRESHOLD",
+    "VALID_INGEST_STRATEGIES",
+    "classify_exemplar_density",
+    "detect_turn_boundary_units",
+    "estimate_tokens_fast",
+    "extract_nope_idxk_from_kvb2_bytes",
+    "parse_kvb2_offload_bytes",
+    "register_kvb2_offload_brick",
+    "select_compose_mode",
+]
