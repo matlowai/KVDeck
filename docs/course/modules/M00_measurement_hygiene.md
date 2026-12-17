@@ -1,0 +1,125 @@
+# Module 0 (`M00`) — Measurement Hygiene & The Anti-Sandbagging Contract
+
+> **Unifying Law:** **L1 · Honest Measurement** — *A metric without cold controls, full output ceilings, and adversarial placebos lies.*
+> **Prerequisites:** Basic Python + running an LLM API call. Reference primers: [APPENDIX_MATH_PRIMER.md](../APPENDIX_MATH_PRIMER.md) · [APPENDIX_SYSTEMS_AND_HARDWARE.md](../APPENDIX_SYSTEMS_AND_HARDWARE.md).
+> **Interactive Lab:** [notebooks/M00_measurement_hygiene.ipynb](../notebooks/M00_measurement_hygiene.ipynb) (`<5s` CPU / `SCALE` toggle).
+
+---
+
+## Beat 1 — Core Text: Why Benchmarks Lie Before Your Model Even Fails
+
+Most wasted GPU weeks in long-context and KV-cache research do not come from bad ideas. They come from **measurement bugs that silently sandbag the baseline or flatter the treatment** — turning a real bug into a fake `+10pp` win, or killing a working architecture because of an accidental ceiling.
+
+Before touching KV geometry (`M01`) or CUDA composition (`M02`), KVDeck enforces a **fail-closed measurement contract**. Every benchmark run must survive five concrete failure modes.
+
+### 1. Failure Mode #1: Reasoning-Model Ceiling Starvation (`4k / 8k / 32k` Caps)
+
+Thinking models (`Qwen4-35B-A3B`, `DeepSeek`, etc.) do not have Gaussian output lengths — they have **heavy-tailed** thinking distributions. Easy items close `</think>` in `1,500` tokens; hard multi-hop repo or math items legitimately spend `40,000–90,000` tokens before emitting the final 20-token answer.
+
+If you cap `max_tokens` at `4096`, `8192`, or even `32768` ("just for a fast bench"), you right-censor the exact hard problems where memory methods diverge. Worse: if your treatment happens to think slightly shorter than the baseline, a `32k` cap **fabricates an accuracy win out of thin air** purely by cutting off the baseline mid-`<think>`!
+
+**Real Code Anchor — Fail-Closed Output Policy:**
+In [journal_backup/output_policy.py](/mnt/weights/ai/kvlink/journal_backup/output_policy.py) and [kvlink/studio/config_registry.py](../../kvlink/studio/config_registry.py#L139-L149):
+- **Default allowance:** `HIGH_OUTPUT = 262_144` (`256k` tokens) across all runners, servers, and presets.
+- **Hard legacy floor:** `MIN_OUTPUT = 65_536` (`64k` tokens) — `RuntimeConfigStore.update({"default_max_tokens": 32768})` raises `ValueError` immediately (verified in [tests/test_audit_sandbag_fixes.py](../../tests/test_audit_sandbag_fixes.py#L119-L121)).
+- **Context sizing invariant:** Before admission, `output_policy.validate()` verifies:
+  $$n_{\text{ctx}} \;\ge\; L_{\text{prompt}} + M_{\text{allow}}, \qquad M_{\text{backend}} \;\ge\; M_{\text{allow}},$$
+  rejects any nested `thinking_token_budget` / `reasoning_budget` side-cap, rejects `enable_thinking: false`, and uses `json.loads(..., object_pairs_hook=unique)` in `check_wire()` to reject duplicate JSON keys on the wire!
+- **Mandatory Telemetry (`check_summary()`):** Every benchmark summary MUST report **`MeanGen`**, **`MaxGen`**, and **`Cutoffs`** (`closed_think == False` / ceiling hits) alongside accuracy. Any summary missing these three numbers is non-compliant.
+
+> **Important:** `262,144` is an **output allowance**, not a generation target. A clean task that needs `2,400` tokens stops at `2,400` tokens; the ceiling only guarantees that a `75,000`-token proof is never decapitated.
+
+### 2. Failure Mode #2: Warm Prefix-Cache Contamination (`cached_tokens > 0`)
+
+Modern inference servers silently reuse KV blocks across back-to-back requests sharing a prefix. If you run Treatment after Baseline (or run multiple questions against the same document without flushing), `cached_tokens > 0` turns a `128k` cold prefill into a `50 ms` warm hit — fabricating a fake `15×` TTFT speedup or distorting latency comparisons.
+
+**KVDeck Rule:**
+- Benchmark presets set `prefix_cache_memory_gb = 0` and `prefix_cache_disk_max_write_gb_per_day = 0` ([config_registry.py](../../kvlink/studio/config_registry.py#L600-L601)).
+- Cold baselines assert **`cached_tokens == 0`** on every single item. Wave 8 explicitly rejected and re-ran contaminated warm-cache measurements rather than publishing tainted numbers.
+
+### 3. Failure Mode #3: Silent Prompt / Context Truncation
+
+String slicing like `summary[:18000]` hidden inside a prompt builder looks harmless in unit tests on 500-token fixtures — and silently amputates evidence on real 100k-token repositories.
+
+**Real Lab Receipt:** On `27×3` LongBench Code, a buried `[:18000]` character slice silently clipped Active-KV `L3` summaries. Removing that single silent truncation immediately lifted `L3` accuracy by **`+8.64pp`** (`69.14% > 65.43%` Cold Flat at `0%` `.kvb` VRAM — see `M04`!). In production (`kvlink/studio/auto_router.py`), `IngestPlan.l3_uncapped = True` makes uncapped delivery an explicit audited field.
+
+### 4. Failure Mode #4: Sample-Unit Inflation (`N × R` Repeated Seeds)
+
+Suppose you evaluate `N = 16` benchmark tasks across `R = 3` random seeds (`48` total generations). A classic statistical bug is treating those `48` runs as `48` independent Bernoulli trials in a McNemar test.
+
+Why that breaks: the 3 seeds on Task #7 share the **same document, same question, and same failure geometry**. If Task #7 and Task #12 both flip `0 → 1` across all 3 seeds (just `2` independent tasks!), naive pooled McNemar sees `(b=6, c=0)` and reports:
+$$p_{\text{pooled}} = 2 \cdot 2^{-6} = \mathbf{0.03125} < 0.05 \quad (\text{FALSE POSITIVE!})$$
+whereas the true independent task-level McNemar sees `(b=2, c=0)`:
+$$p_{\text{task}} = 2 \cdot 2^{-2} = \mathbf{0.5000} \quad (\text{pure noise!}).$$
+
+**KVDeck Rule (Minimal Exact Math):**
+- For binary single-seed paired evaluations over $N$ independent tasks, compute **exact two-sided McNemar** on discordant task counts $(b, c)$ (implemented in [`_common.exact_mcnemar_two_sided`](../notebooks/_common.py#L50-L57)):
+  $$p = \min\!\left(1,\; 2 \sum_{i=0}^{\min(b, c)} \binom{b+c}{i} 2^{-(b+c)}\right).$$
+- For multi-seed paired evaluations ($R$ seeds per task), aggregate to per-task mean differences $\bar{d}_i = \frac{1}{R}\sum_{r=1}^R (y_{i,r}^{(B)} - y_{i,r}^{(A)})$ for $i = 1, \dots, N$, and resample **tasks** (clusters) with replacement via **task-cluster bootstrap** (see [APPENDIX_MATH_PRIMER.md §6](../APPENDIX_MATH_PRIMER.md#6-exact-mcnemar--task-cluster-bootstrap)). Never inflate $N$ with repeated seeds!
+
+### 5. Failure Mode #5: Missing Adversarial Placebos & Confound Controls
+
+Even with clean caps, cold caches, and valid $p$-values, a treatment can still win for the **wrong reason**:
+- **Thinking-Length Confound (`flat_matched_effort`):** What if a KV method only looks better because its prompt framing nudges the model to think longer? In our lab audit, running a matched-effort flat control (`flat_matched_effort`) dropped a suspected confound (`9/16 → 8/16`), refuting the thinking-length explanation and isolating the real memory effect.
+- **Shuffled-Prefix Placebo (`M06`):** In `CacheBridge X2`, adding a receiver LoRA without a `shuffled+LoRA` control hides **defensive gating** (the LoRA learns to ignore noisy KV, faking `~67%` of the apparent KL gain!).
+- **Length-Matched Edit Pairs (`M05`):** Without `0.0%` token-diff length-matched pairs, neural state-norm surprise (`VoE-CoW`) looks plausible — length-matched pairs immediately exposed its true `0.22–0.58` AUROC and triggered an honest kill-switch!
+
+### 6. Durable Local Raw Capture (Audit Trail Without Trace Leakage)
+
+Every local KVDeck benchmark preserves **100% of generated tokens** (including all `<think>...</think>` reasoning text and token IDs) durably on local disk *before* any answer extraction or scoring runs (`8,393+` verified local audits).
+- A digest, token count, or final extracted letter alone is **insufficient** — if a grader regex bug or reasoning-loop anomaly shows up two weeks later, you must be able to inspect the exact original wire response.
+- **Strict isolation:** Captured thinking traces stay local for audit/debugging only — never publish traces or feed raw thinking traces into grading or downstream synthesis.
+
+---
+
+### Systems Sidebar: Why C8 Concurrent Waves & Thermal Telemetry Hygiene Matter
+
+A common newcomer question: *"Why can't I just send requests one by one (`C1`) in a Python `for` loop if I'm only measuring accuracy?"*
+
+1. **Throughput & Real Serving Parity (`C8` Minimum):** On a `96 GiB` Blackwell GPU with `MTP=7`, a serial `C1` loop leaves tensor cores starving and takes `6–8×` longer wall-clock — tempting engineers to cut `max_tokens` or shrink `N`! KVDeck's standing benchmark policy sets **C8 (`>= 8` distinct problems in flight)** as the minimum concurrency, with isolated inputs, isolated billing/charges, and isolated local captures. You **drain the entire batch and reconcile every ticket** before releasing answers or advancing. Importantly, distinguish **measured overlap** (actual concurrent in-flight slots) from configured `--max-concurrency 8` or CPU `OMP_NUM_THREADS=8`: a serial sender pointing at a C8 server is still a `C1` run!
+2. **Thread & Memory Safety:** Never let CPU pre/post-processing starve the host or crash EPYC (`OMP_NUM_THREADS=8`, `MemAvailable >= 14 GiB`, `slot_broker.py wrap`; see [APPENDIX_SYSTEMS_AND_HARDWARE.md](../APPENDIX_SYSTEMS_AND_HARDWARE.md)).
+3. **Thermal Telemetry Hygiene:** Always record GPU temperatures as **telemetry** and report real hardware/driver warnings — **never invent arbitrary client-side temperature cutoffs, sleeps, throttles, or aborts** (a datasheet number like `92°C` is not a project-wide client cutoff). Leave hardware, firmware, driver, and broker protections in force unless an explicit operator safety policy states otherwise.
+
+---
+
+### Real Lab Receipts (Wins & Honest Catches)
+
+| Audit / Experiment | Type | Quantitative Receipt | Lesson Enforced |
+|---|---|---|---|
+| **Silent `[:18000]` L3 Truncation Bug** | Bug Caught & Fixed | **`+8.64pp`** recovered on `27×3` Code (`69.14% > 65.43%` Flat) | Never silently slice prompts; enforce `l3_uncapped=True` |
+| **`flat_matched_effort` Control** | Confound Refuted | **`9/16 → 8/16`** refuted thinking-length confound | Always match reasoning effort before crediting memory |
+| **Wave 8 Warm-Cache Rejection** | Contaminated Run Killed | Rejected `cached_tokens > 0` & re-ran cold (`cached_tokens == 0`) | Gate every cold baseline on `cached_tokens == 0` |
+| **Output Policy & Config Registry** | Automated Guardrail | `262,144` default / `65,536` hard floor (`32768` raises `ValueError`) | Fail-closed preflight in `output_policy.py` & `config_registry.py` |
+| **Local Raw Audit Trail** | Durable Verification | `8,393` verified local raw captures (full thinking + token IDs) | Never discard raw responses before scoring |
+
+**Code Anchors:** [journal_backup/output_policy.py](/mnt/weights/ai/kvlink/journal_backup/output_policy.py) · [workstreams/canary_c8.py](/mnt/weights/ai/kvlink/workstreams/canary_c8.py) · [kvlink/studio/config_registry.py](../../kvlink/studio/config_registry.py) · [tests/test_audit_sandbag_fixes.py](../../tests/test_audit_sandbag_fixes.py)
+
+---
+
+## Beat 2 — Interactive Permutation Lab
+
+Open and run **[`notebooks/M00_measurement_hygiene.ipynb`](../notebooks/M00_measurement_hygiene.ipynb)** (`<5s` on CPU in default `SCALE="cpu_fast"`, zero `torch`, or flip `SCALE="cpu_deep"` / `"cuda_chonk"` for large Monte Carlo sweeps).
+
+You will intentionally **break** three naive evaluation harnesses and watch the exact artifacts appear:
+1. **Thinking-Ceiling Permutation:** Sweep `max_tokens ∈ {2048, 8192, 32768, 65536, 262144}` on a heavy-tailed reasoning distribution and observe `8k`/`32k` caps fabricating massive accuracy drops via `closed_think = False` cutoffs.
+2. **Warm-Cache & `[:18000]` Truncation Permutation:** Sweep `cached_tokens` warm fractions (watching fake `10×+` speedups) and truncation limits `∈ {18000, 36000, 72000, None}` (watching `[:18000]` chop off `>8.6pp` of recall).
+3. **Seed-Inflated `N×3` McNemar vs. Task-Cluster Bootstrap:** Run a true-null Monte Carlo sweep over `N=16` tasks × `R=3` correlated seeds and watch naive pooled McNemar blow past `20%` false positives at $\alpha=0.05$ while task-cluster bootstrap stays cleanly calibrated!
+
+---
+
+## Beat 3 — Go Deeper & Open Rabbit Holes
+
+### Curated Threads to Revisit Later
+1. **Survival Analysis for Right-Censored Reasoning Traces:** When an older historical dataset (like non-compliant December 14 daytime records) *was* capped at `8k` or `32k`, raw `MeanGen` is downward-biased. Kaplan-Meier survival estimators treat `closed_think == False` traces as right-censored observations rather than true lengths — useful for forensic audits of external papers, though never a substitute for re-running at `262,144`!
+2. **Multiple-Testing Control Across Multi-Domain Suites:** When evaluating one router across 6 domains (`Code`, `MDQA`, `SDQA`, `Dialogue`, `LICL`, `Structured`), running 6 unadjusted tests raises family-wise error to $1 - 0.95^6 = 26.5\%$. Holm-Bonferroni step-down adjustment and prospective strictly-disjoint holdouts (as used in `M05` Auto-Router v1 → v2 across `64` unseen docs) guard against post-hoc cherry-picking.
+3. **Wire-Level Request Integrity:** Look closely at `check_wire()` in [journal_backup/output_policy.py](/mnt/weights/ai/kvlink/journal_backup/output_policy.py#L56-L63): why does it reject duplicate JSON keys (`{"max_tokens": 262144, "max_tokens": 4096}`)? Because different HTTP proxies and JSON parsers apply first-key-wins vs. last-key-wins inconsistently!
+
+### 3-Question Mini-16-Mode Self-Check
+
+1. **[Counterfactual]** Suppose your new KV compression method achieves `68%` accuracy (`MeanGen = 3,100`, `Cutoffs = 0/32`) while the Flat baseline scores `52%` (`MeanGen = 14,800`, `Cutoffs = 11/32`) under `max_tokens = 32768`. Did your method actually improve reasoning accuracy by `+16pp`, or could the entire gap vanish at `max_tokens = 262144`? How would you tell from the raw captures alone?
+2. **[Adversarial / Broken Near-Match]** A contributor submits a benchmark runner that sets `"max_tokens": 262144` at the top level of the JSON payload (passing a naive `payload["max_tokens"] >= 65536` check) while tucking `"extra_body": {"thinking_token_budget": 8192}` inside the same request. Why does this violate **L1**, and how does `output_policy.validate()` catch it recursively?
+3. **[Inversion]** Imagine you are deliberately trying to **fake** a `+15pp` win for a completely useless no-op memory system without tampering with the grading script. Name two distinct sandbagging mechanisms from this module you could combine to manufacture a "statistically significant" (`p < 0.05`) win — and name the exact two gates that neutralize both.
+
+---
+
+*Next Module:* [M01: Inside Hybrid Memory (Attention KV vs. GDN Fast Weights)](M01_hybrid_memory.md)

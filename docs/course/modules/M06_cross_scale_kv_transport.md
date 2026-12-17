@@ -1,0 +1,229 @@
+# Module 06 — Cross-Scale & Cross-Modal KV Transport (`CacheBridge X1 → X6`: Euclidean vs. Fisher Geometry)
+
+> **Prerequisites:** [Module 02 (`M02`)](M02_kvb_composition_geometry.md), [Module 05 (`M05`)](M05_jepa_sigreg_and_cow.md), [Math Primer](../APPENDIX_MATH_PRIMER.md), and familiarity with RoPE, LoRA, and softmax self-attention.  
+> **Unifying Laws in Action:** **L1 · Honest Measurement** (exposing the Defensive-Gating Mirage) · **L2 · Curved Geometry > Flat Euclidean** (MSE Ridge `3.1%` EM vs. Fisher-KL `96.9%` EM) · **L5 · Behavioral Target > Surface Norm** (downstream predictive KL > Frobenius key distance).  
+> **Code Anchors:** `day_box0_x2_glue/x2_glue_lora.py`, `day_box0_x3_long_ctx/x3_long_ctx.py`, `day_box0_x4_e2e_projector/x4_e2e_projector.py`, [`kvlink/arch/base.py`](../../../kvlink/arch/base.py).  
+> **Hands-On Lab:** [`notebooks/M06_cross_scale_kv_transport.ipynb`](../notebooks/M06_cross_scale_kv_transport.ipynb) (pure-NumPy CPU default `<5s`, plus optional `SCALE="cuda_chonk"` CUDA path).
+
+---
+
+## Learning Objectives
+
+By the end of this module you will be able to:
+1. Transport Global-attention KV caches from a smaller sender model (`Gemma-4-12B-QAT`) into a larger receiver model (`Gemma-4-31B-QAT`) via DeRoPE alignment, quant-matching, and Sink-Safe SWA repair.
+2. Catch the **Defensive-Gating Mirage** using `shuffled + LoRA` and counterfactual **zero-prefix `ΔKL`** before a receiver adapter tricks your benchmark.
+3. Explain — intuitively and mathematically — why Euclidean MSE Ridge achieves high key `R²` (`0.34`) yet collapses to **`3.1%`** verbatim needle recall, whereas a **`6.6%` RMS** Fisher-KL rotation vaults Exact Match to **`96.9% / 90.6% / 90.6%`** (`87.5%–90.6%` even under Zero-SWA-Leakage Needle-Free SWA!).
+4. Enforce cache-immutability invariants (`max_abs_diff == 0.0`) against real-world framework bugs (`transformers 5.12.1` `layer_types[:-0]`) and map the exact `KVArchAdapter` + `vLLM`/`Helios` seam needed to promote `CacheBridge` from PyTorch research to production serving.
+
+---
+
+## Beat 1 · Core Text: From Flat Euclidean Bridges to Fisher-KL Transport
+
+### 1. Why Cross-Scale KV Transport?
+
+In [Module 04](M04_two_tier_swr_memory.md) we crossed model and tokenizer boundaries using **declarative `L3` text distillation** (`Qwen4-35B → Gemma-4-12B` `+30.2pp`, `3.10×` beyond Gemma-4's native context window). That works wonderfully for declarative summaries, code architecture, and event ledgers — **but Law L4 warns us where prose stops**: verbatim keys, structured tables, dense exemplars, and non-text modalities lose fidelity the moment you squeeze them through an English bottleneck.
+
+Can a **smaller, cheaper sender** (`12B`) prefill a long document (or raw audio/vision stream!) and hand its **actual KV tensors** directly to a **larger receiver reasoner** (`31B`) without re-prefilling the `31B` backbone?
+
+```mermaid
+flowchart LR
+    DOC["Long Prompt / Audio (p = 0..L-1)"] --> S12["Sender: Gemma-4-12B-QAT (Global Layers)"]
+    S12 -->|"1. DeRoPE: R(-theta_S, p)"| K0S["Canonical Keys K0_S, Values V_S"]
+    K0S -->|"2. Linear Bridge (W_K, W_V)"| K0L["Projected Keys K0_hat_L, Values V_hat_L"]
+    K0L -->|"3. ReRoPE: R(+theta_L, p)"| KPL["Receiver Global KV (10/60 layers)"]
+    KPL --> R31["Receiver: Gemma-4-31B-QAT + r=4 Glue LoRA (q_proj, o_proj)"]
+    SWA["Sink-Safe Local SWA Tail (50/60 layers)"] --> R31
+    R31 --> OUT["31B Reasoning Output (0 native 31B prefix prefill)"]
+```
+
+Every arrow in that diagram hides a trap that killed naive attempts in our lab. Let's walk through `Exp X1 → X5` in the exact order those traps surfaced.
+
+---
+
+### 2. Step 1 (`Exp X1`): DeRoPE Alignment, Quant-Matching & Sink-Safe SWA Repair
+
+#### 2.1 Why You Must DeRoPE Before Projecting Keys
+In a RoPE model (and Gemma-4's proportional RoPE on Global layers, `partial_rotary_factor = 0.25`, `head_dim = 512`), every stored key vector $k_p$ is rotated by a position-dependent orthogonal matrix $R(\theta, p)$:
+$$k_p = R(\theta, p)\, k_0$$
+
+If you fit a single linear map $W_K$ directly from rotated sender keys $k_p^{(S)}$ to rotated receiver keys $k_p^{(L)}$, the map would have to approximate a *position-varying* operator $R(\theta_L, p)\, W_K\, R(-\theta_S, p)$ with a *static* matrix — impossible whenever positions vary or $\theta_S \neq \theta_L$!
+
+Instead, **canonicalize both caches to position $0$** (DeRoPE), project in canonical space, and re-rotate into the receiver's RoPE frame:
+$$\hat{k}_0^{(L)} = W_K \Big(R(-\theta_S, p)\, k_p^{(S)}\Big), \qquad \hat{k}_p^{(L)} = R(+\theta_L, p)\, \hat{k}_0^{(L)}$$
+
+In `kvlink/arch/base.py`, `KVArchAdapter.relocate_key_tensor(k, delta_pos=-p)` already encodes this exact orthogonal inverse rotation. On `Gemma-4`, our DeRoPE round-trip verification (`R(+\theta, p) R(-\theta, p) k_p`) hits **`min_cos = 0.999996`** across all Global heads and positions — confirming exact numerical invertibility before fitting a single weight.
+
+#### 2.2 The Quant-Matching Rule (`12B-QAT → 31B-QAT`)
+Intuitively, you might expect a higher-precision `12B-BF16` sender to produce cleaner source KV representations than a quantized `12B-QAT` sender. **Wrong.** When the receiver is `31B-QAT`, matching the quantization family (`12B-QAT → 31B-QAT`) beat `12B-BF16 → 31B-QAT` on **`10 / 10` Global layers**!
+
+Why? Quantization-Aware Training (QAT) reshapes activation outliers and channel scaling across layers in a family-consistent geometry. Matching sender and receiver quantization aligns their activation manifolds *before* the linear map even begins.
+
+#### 2.3 Sink-Safe Attention Repair (`15.7×` SWA ESS Fix)
+`Gemma-4-31B` is a **50 SWA + 10 Global** hybrid. Only the 10 Global layers carry long-range bridged KV; the 50 Sliding-Window Attention (SWA) layers only attend over a local window (e.g. `1024` tokens).
+
+When you naively stitch a query suffix onto a bridged prefix without preserving the initial **attention sink tokens** (BOS + first few prefix tokens) in the SWA layers, SWA softmax has nowhere to dump excess probability mass. The result is catastrophic **Effective Sample Size (ESS) collapse** — attention concentrates onto arbitrary local tokens, distorting residual stream norms before Global layers ever read them. Preserving the initial attention sinks alongside the local SWA tail (**Sink-Safe Attn-Repair**) restored SWA attention health with a **`15.7×` ESS fix**!
+
+---
+
+### 3. Step 2 (`Exp X2`): Receiver `Glue LoRA` & The Defensive-Gating Mirage
+
+Even with DeRoPE + quant-matching + Sink-Safe SWA, a frozen linear bridge leaves small rotational and scale mismatches in the receiver's Global attention queries and output projections.
+
+#### 3.1 Zero-Regression `r=4` `q_proj + o_proj` Glue LoRA
+In `day_box0_x2_glue/x2_glue_lora.py`, we attach a tiny **`3.48 MB`** rank-4 (`r = 4`) LoRA **strictly to `q_proj` and `o_proj`** on the receiver's Global layers — **never `k_proj` or `v_proj`**:
+- Because `k_proj` and `v_proj` remain untouched, native KV caches generated by `31B` itself are **bit-for-bit invariant**.
+- A scalar runtime gate `gate ∈ {0.0, 1.0}` multiplies the LoRA delta $\Delta W = \text{gate} \cdot (\alpha / r)\, B A$.
+- At **`gate = 0.0`**, Base-KV KL divergence on native `31B` requests is **literally `0.000000` nats** — zero regression by construction!
+- At **`gate = 1.0`** on transported `12B → 31B` KV, `Glue LoRA` drove bridge forward KL down to **`0.3465` nats** (`Top-5 token agreement = 97.2%`).
+
+#### 3.2 Law L1 Alert: The Defensive-Gating Mirage!
+At first glance, `KL = 0.3465` nats looked like an instant victory. **Then we ran the adversarial control (`shuffled + LoRA`) — and caught a classic ML mirage red-handed:**
+
+> [!WARNING]
+> **The Defensive-Gating Mirage:** If a receiver LoRA (`q_proj` / `o_proj`) is trained to minimize next-token KL over noisy transported KV, the easiest local minimum is **defensive suppression** — shrinking `q_proj` norms or rotating `o_proj` to *ignore the prefix* and rely on the `31B` model's strong parametric language-model prior!  
+> In our `X2` audit, **`shuffled + LoRA` faked a `-67%` KL reduction** despite attending to completely scrambled garbage keys!
+
+How do you make defensive gating mathematically impossible to hide? **Always evaluate the Counterfactual Zero-Prefix `ΔKL` Pair:**
+
+$$\Delta\text{KL}_{\text{vs\_zero}} = \text{KL}(\text{zero\_prefix}) - \text{KL}(\text{mapped} + \text{LoRA})$$
+$$\Delta\text{KL}_{\text{semantic}} = \text{KL}(\text{shuffled} + \text{LoRA}) - \text{KL}(\text{mapped} + \text{LoRA})$$
+
+| What a Bridge Actually Does | Raw `KL(mapped+LoRA)` | `KL(shuffled+LoRA)` | Counterfactual `ΔKL_vs_zero` | Semantic `ΔKL_semantic` | Verdict |
+|---|---|---|---|---|---|
+| **Defensive Gating (Cheating)** | Looks low (`-67%` vs unadapted!) | **Also drops `-67%`!** | `≈ 0` (no better than empty prefix) | **`≈ 0`** (blind to prefix content) | **MIRAGE — KILL** |
+| **True Semantic Transport** | Very low | Stays high (or near zero-prefix) | **Large `> 0`** (prefix beats empty!) | **Large `> 0`** (mapped crushes shuffled) | **GENUINE TRANSPORT** |
+
+You will reproduce this exact mirage — and expose it with `ΔKL_vs_zero` and `ΔKL_semantic` — in Experiment 3 of [`M06_cross_scale_kv_transport.ipynb`](../notebooks/M06_cross_scale_kv_transport.ipynb)!
+
+---
+
+### 4. Step 3 (`Exp X3 → X4`): The Euclidean vs. Fisher-KL Revelation
+
+Passing `X2` at short range (`~1k–2k`) still left the make-or-break question for KVDeck: **does a closed-form MSE Ridge bridge carry exact verbatim recall out to `4k / 8k / 16k` tokens, well past the `1024`-token SWA window?**
+
+#### 4.1 The Honest `X3` Boundary (`LENGTH_BOUNDARY`)
+In `day_box0_x3_long_ctx/x3_long_ctx.py`, we froze the closed-form Euclidean Ridge projectors:
+$$W_K^{\text{MSE}} = \arg\min_W \; \big\| K_0^{(S)} W - K_0^{(L)} \big\|_F^2 + \lambda \|W\|_F^2$$
+and tested long-context transfer at `2k`, `4k`, `8k`, and `16k` tokens. The results split sharply along **Law L2**:
+- **Distributional / Topic Signal (Alive out to `16k`!):** Even with a modest key reconstruction `R² = 0.34`, the frozen MSE bridge beat the `shuf_r8` shuffled control on **`16 / 16`** long documents, cutting negative log-likelihood by **`-5.59` nats**.
+- **Verbatim Needle / Symbol Recall (Collapsed past SWA!):** When asked to retrieve an exact needle/identifier buried past the SWA window, frozen MSE Ridge scored only **`3.1%` Exact Match** (`LENGTH_BOUNDARY`!).
+
+#### 4.2 Minimal Exact Math: Why Euclidean MSE Destroys Softmax Needle Retrieval
+Why can a bridge get `R² = 0.34` (or even `0.85` in a clean toy setting!) and carry `-5.59` nats of topic signal, yet fail `96.9%` of exact lookups?
+
+Decompose canonical key space into two orthogonal subspaces:
+$$k_0 = \underbrace{k_{\text{topic}}}_{\text{high variance }(\sim 94\%\text{ of }\|k\|_2^2)} \;\oplus\; \underbrace{k_{\text{needle}}}_{\text{low norm }(\sim 6\%\text{ of }\|k\|_2^2)}$$
+
+1. **Euclidean MSE weights every direction equally by raw activation variance:**
+   $$\mathcal{L}_{\text{MSE}}(W_K) = \mathbb{E}\big[\|k_0^{(S)} W_K - k_0^{(L)}\|_2^2\big]$$
+   Under Frobenius norm + Ridge shrinkage $\lambda \|W_K\|_F^2$, a `10%` relative error on $k_{\text{topic}}$ costs $15\times$ more MSE penalty than a `100%` error on $k_{\text{needle}}$! So `W_mse` spends nearly all of its capacity fitting the high-variance topic/syntax manifold and shrinks the tiny needle subspace toward zero.
+
+2. **Softmax Attention + Downstream Forward-KL weights directions by the Fisher Information Matrix $\mathbf{F}_{\text{attn}}$:**
+   $$\mathcal{L}_{\text{KL}}(W_K, W_V) = \mathbb{E}\Big[ D_{\text{KL}}\Big( P_L(\cdot \mid K_L, V_L) \;\Big\|\; P_L(\cdot \mid K_S W_K, V_S W_V) \Big) \Big]$$
+   Expanding $\mathcal{L}_{\text{KL}}$ to second order around the optimal bridge $W^*$:
+   $$\mathcal{L}_{\text{KL}}(W^* + \Delta W) \approx \frac{1}{2} \operatorname{vec}(\Delta W)^\top \, \mathbf{F}_{\text{attn}} \, \operatorname{vec}(\Delta W), \qquad \mathbf{F}_{\text{attn}} = \mathbb{E}\!\left[ J_z^\top \, \operatorname{Cov}_{p_L}(\phi) \, J_z \right]$$
+   where $J_z = \partial z / \partial W$ is the Jacobian of receiver logits $z$ through the softmax attention weights $a_i = \operatorname{softmax}(q^\top k_i / \sqrt{d})$!
+   - When the receiver executes a needle lookup, its query $q$ points sharply into the **low-norm needle subspace** with high attention temperature sensitivity $\frac{\partial a_i}{\partial k_j} = \frac{1}{\sqrt{d}} a_i (\delta_{ij} - a_j) q$.
+   - The Fisher metric $\mathbf{F}_{\text{attn}}$ therefore puts **enormous curvature** along the exact low-norm needle directions that Euclidean MSE treated as rounding noise!
+
+#### 4.3 The `Exp X4` Breakthrough: A `6.6%` RMS Rotation Changes Everything
+In `day_box0_x4_e2e_projector/x4_e2e_projector.py`, we kept `31B` frozen, initialized the **10 Global linear KV projectors** at `W_mse`, and unfroze them directly under **end-to-end `31B` forward-KL** (paired with the `3.48 MB` `r=4` `Glue LoRA`).
+
+The result is one of the sharpest demonstrations of **Law L2 (Curved Geometry > Flat Euclidean)** in the entire KVDeck program:
+
+| Experiment / Arm | Bridge Training Objective | Relative Weight Shift `‖W_kl - W_mse‖_rms` | `2k` Verbatim EM | `4k` Verbatim EM | `8k` Verbatim EM | `16k` Distributional KL | Notes & Controls |
+|---|---|---:|---:|---:|---:|---:|---|
+| **`X3` Frozen MSE Ridge** | Closed-form Euclidean MSE (`R²=0.34`) | `0.0%` (anchor) | `3.1%` | `3.1%` | `3.1%` | Baseline (`-5.59` nats vs `shuf_r8`) | Carries topic gist (`16/16`), fails exact lookup |
+| **`X4` E2E Forward-KL Bridge** | Unfrozen 10 Global linear projectors under `31B` forward-KL | **Only `6.6%` RMS!** | **`96.9%`** | **`90.6%`** | **`90.6%`** | **`-19.9%` KL** | Also cuts always-on native-KV drift **`4×`**! |
+| **`X4` Zero-SWA-Leakage (`Needle-Free SWA`)** | Same `X4` weights; SWA layers scrubbed of needle tokens | `6.6%` RMS | **`87.5%–90.6%`** | **`87.5%–90.6%`** | **`87.5%–90.6%`** | — | Proves 10 Global bridged layers carry the needle alone! |
+| **Adversarial Control (`Shuffled Global KV`)** | Same `X4` weights; Global keys permuted | `6.6%` RMS | **`0.0%`** | **`0.0%`** | **`0.0%`** | Collapsed | Zero defensive-gating leakage! |
+
+Pause and absorb that number: **`W_K` moved by only `6.6%` RMS from `W_mse`!** You did not need a deep nonlinear adapter, massive fine-tuning, or millions of tokens — the linear bridge subspace *already existed*. Euclidean MSE simply rotated it `6.6%` off the Fisher-critical needle directions; end-to-end forward-KL snapped those exact low-norm directions into alignment!
+
+---
+
+### 5. Systems Reality Checks & Honest Boundaries
+
+#### 5.1 The `transformers 5.12.1` `layer_types[:-0]` Cache-Exactness Lesson
+During `X3`/`X4` bring-up on `Gemma-4`, we hit a subtle upstream bug in `transformers 5.12.1`:
+- When a config sets `num_kv_shared_layers == 0`, Python's slice `layer_types[:-num_kv_shared_layers]` evaluates to **`layer_types[:-0] == layer_types[:0] == []`** — an empty list!
+- That single off-by-zero slice silently disabled SWA layer bookkeeping without raising an exception!
+
+**Standing Systems Invariant (Always Run Before Any KV Experiment):**
+Before mutating a single key or attaching a LoRA, run a **native-cache exactness tripwire**: extract the model's native KV cache, re-inject it unchanged through your exact serving/hook path, and assert **`max_abs_diff == 0.0`** on logits (and `KL == 0.000000` at `gate = 0.0`). If an unedited round-trip isn't exact to `0.0`, every downstream number is suspect.
+
+#### 5.2 Honest Research → Production Gap (Blueprint Gap #4)
+Unlike Modules `M01–M05` and `M07` (which point directly to production code in `kvlink/studio/` and `helios/`), **`CacheBridge X1–X4` currently lives in standalone PyTorch research scripts** (`x2_glue_lora.py`, `x3_long_ctx.py`, `x4_e2e_projector.py`).
+
+To serve `E2E-Bridge + r=4 Glue LoRA` live inside `Helios` or `vLLM`, three concrete seams must be wired on top of [`KVArchAdapter`](../../../kvlink/arch/base.py):
+
+| Serving Seam | Target Interface | Exact Responsibility |
+|---|---|---|
+| **1. Canonical Key Relocation** | `KVArchAdapter.relocate_key_tensor()` | Apply `DeRoPE(-p)` on sender Global layers and `ReRoPE(+p)` on receiver Global layers (`10/60` in Gemma-4; proportional `partial_rotary_factor=0.25`). |
+| **2. Global-Only Linear Bridge Kernel** | `CrossScaleBridgeAdapter.project_global_kv(k_s, v_s)` | Fused GEMM `(W_K, W_V)` over the 10 Global layers (`~40 MB` FP16 weights total), writing directly into receiver paged KV arena while leaving the 50 SWA layers untouched (Sink-Safe local prefill only). |
+| **3. Per-Request Gated `r=4` Glue LoRA** | `vLLM` Punica / `Helios` LoRA hook on `q_proj + o_proj` | Toggle `gate = 1.0` strictly for bridged requests and `gate = 0.0` for native requests — guaranteeing **`0.000000` native Base-KV KL** at multi-tenant serving time! |
+
+#### 5.3 Cross-Modal Audio KV Grafting (`Study Protocol C · Exp X5` — `PARTIAL` / `AUDIO_GRAFT_BREAKTHROUGH_PROVEN`)
+
+`Gemma-4-12B-QAT` ships with a native audio encoder; `Gemma-4-31B-QAT` is text-focused. What happens when `12B` prefills raw `16 kHz` spoken clips (`48` speaker-, content-, and repo-disjoint test clips across `4` unseen Kokoro voices & `4` unseen repos) and hands **only its 10 Global KV layers** to deaf text-only `31B` — with **`0` audio bytes, `0` audio tokens, and `0` transcript bytes** ever entering `31B` (`31B` SWA sees clean code only)?
+
+- **Stage A (Zero-Shot Frozen `X4` Text Bridge, `0` gradient steps):** Immediately won **`24/24`** C1 Answer NLL vs. shuffled (`-1.604` nats) and matched the text bridge on leak-free C2 Short-Answer EM (**`33.3%`** vs. `4.2%` shuffled), while verbatim C1 EM stayed at `2.1%`. Layer-wise geometry explained *why*: in `12B`, early Global layers **`L5 / L11`** live in acoustic coordinates (`mean_cos = 0.14–0.16`, `Sub16 = 0.04`), whereas mid-to-late Global layers **`L17–L47`** converge onto the text-semantic manifold (`CKA = 0.865–0.918`, `mean_cos = 0.640–0.805`)!
+- **Stage B (`18.1 min` Linear Audio Alignment on `64` Disjoint Clips, `26.59 GB` peak, `0.00000000` `gate=0` Base-KV KL):** Aligning the `125M` linear projector across `L5/L11` vaulted deaf `31B` to **`95.83% (46/48)` C1 spoken verbatim EM** (`0.00%` shuffled, `NLL 0.031`), **`75.00% (18/24; 79.2% F1)` leak-free C2 SA EM** (`4.17%` shuffled), and **`83.33%` C2 MC EM** (`37.5%` shuffled; direct-answer `MeanGen = 4.83`, `MaxGen = 22`, `Cutoffs = 0`).
+
+| Stage & Arm (`48` Held-Out Disjoint Spoken Clips) | C1 Spoken Verbatim EM ↑ | C1 Ans NLL | **C2 SA EM / F1** *(Leak-Free!)* ↑ | C2 MC EM | `gate=0` Base-KV KL | Notes & Controls |
+|---|---:|---:|---:|---:|---:|---|
+| `oracle_12b_audio` / `oracle_31b_text` | `100.0%` / `100.0%` | `0.002` / `0.000` | `95.8%` / `100.0%` | `100.0%` / `100.0%` | — | Native Oracles |
+| Stage A `global_zero` / `shuf_e2e_audio_ctrl` | `0.0%` / `0.0%` | `4.467` / `3.894` | `4.2%` / `4.2%` | `33.3%` / `95.8%`* | `0.00000000` | *Adversarial catch: Stage A `c2_mc` text-prior leak!* |
+| Stage A Zero-Shot `x4_linear` (`0` audio steps) | `2.1%` | `2.290` (`24/24`) | `33.3%` (`31.6%` F1) | `87.5%` | `0.00000000` | Proves `L5/L11` acoustic → `L17–L47` semantic shift |
+| Stage B Ctrl `x5_stageB_shuf_audio_ctrl` | **`0.0%`** | `8.309` | **`4.2%`** (`14.6%` F1) | `37.5%` | `0.00000000` | Clean Stage B negative control |
+| **Stage B `x5_stageB_audio_align` (`18.1 min`)** | **`95.83% (46/48)`** | **`0.031`** (`24/24`) | **`75.00% (79.2% F1)`** | **`83.33%`** | **`0.00000000`** | **`PARTIAL` (`AUDIO_GRAFT_BREAKTHROUGH_PROVEN`)** |
+
+> [!WARNING]
+> **Two Honest Law L1 Catches from `Exp X5`:**
+> 1. **Text-Prior Leakage Caught by Shuffled Control:** In Stage A, `shuf_e2e_audio_ctrl` scored **`95.83%`** on `c2_mc_em` (valid-norm mismatched Global KV kept `31B` fluent enough to pick the best engineering MC option from `code_snippet` alone!). Foregrounding leak-free open-ended C1 (`0.0%` shuf → `95.83%`) and C2 SA (`4.17%` shuf → `75.00%`) eliminated the shortcut completely.
+> 2. **Single-Checkpoint Raw-Code Retention Drift (`PARTIAL` Verdict):** Training Stage B on `~1.4k` chat-formatted clips without `2k/4k` raw code-copy replay lifted chat-text recall (`70.8% → 87.5%`, C2 SA `33.3% → 95.8%`), **but** dropped raw non-chat `X4` code retention to **`78.1% (2k) / 84.4% (4k) / 59.4% (8k)`** (below our `>=85%` single-ckpt gate). Production fix: dispatch a dedicated `125M` linear Audio-Bridge adapter alongside the frozen `X4` text bridge (both guaranteed `0.00000000` Base-KV KL at `gate = 0.0`).
+
+#### 5.4 Closed-Form Speed Limit (`Phase 5.5e · Exp X6` — 5-Second Fisher-Weighted Ridge · **`PARTIAL_WIN`**)
+
+Can we skip `Exp X4`'s end-to-end backprop loop altogether and recover verbatim recall via a **5-second closed-form Fisher / Attention-Sharpness weighted Ridge solve** (`W = (X^T D_F X + λI)^{-1} X^T D_F Y`) on strictly repo-disjoint `code[:12]` calibration data, tested on the exact `Exp X4` unseen OOD `2k / 4k / 8k` suite (`96` targets total, `gate = 0.0` Base-KV KL = **`0.00000000`**, all 3 shuffled controls = **`0.0%`**)?
+
+| Closed-Form Arm (`+` Frozen `X3` `r=4` Glue LoRA; `0` Projector SGD) | Solve Time | Standard SWA `2k / 4k / 8k` | **Needle-Free SWA `2k / 4k / 8k`** (`0` SWA bits!) | Pooled NF (`96`) | Key Takeaway |
+|---|---:|---:|---:|---:|---|
+| `uniform_ridge_lam05__x3_r4` *(X3 heavy shrinkage)* | `7.17s` | `18.8% / 18.8% / 6.2%` | `6.2% / 9.4% / 0.0%` | `5/96 (5.2%)` | Over-shrinkage amputated needle directions |
+| `uniform_ridge_lam002__x3_r4` *(25× lower λ control)* | `3.80s` | `46.9% / 59.4% / 37.5%` | `43.8% / 46.9% / 34.4%` | `40/96 (41.7%)` | `+35/-0` (`p=5.8e-11`) just from fixing λ! |
+| **`fisher_attn_sharpness_ridge__x3_r4` (WINNER)** | **`4.98s`** | **`59.4% / 65.6% / 40.6%`** | **`46.9% / 59.4% / 40.6%`** *(`93.8%` Port @ `4k`!)* | **`47/96 (49.0%)`** | **Clears `>=50%` 4k NF gate!** Beats `lam002` **`+8/-1` (`p=0.0391`)** |
+| `fisher_grad_tok` / `fisher_grad_diag` *(1-pass bwd)* | `13.7–15.9s` | `50.0% / 56.2% / 21.9%` | `34.4% / 46.9% / 21.9%` | `33/96 (34.4%)` | Noisy 1-pass gradients overfit `512`-tok cal (`8k` drop) |
+| `x4_e2e_linear_ref` *(Multi-Layer E2E Forward-KL Ref)* | SGD | `96.9% / 90.6% / 90.6%` | `93.8% / 90.6% / 84.4%` | `86/96 (89.6%)` | Required for multi-token `Tag` compounding across 10 layers |
+
+**Mechanistic Lesson (`PARTIAL_WIN`):** `4.98s` forward **Attention-Sharpness Ridge** jumps `31B` from `5.2% → 49.0%` Needle-Free SWA (`+42/-0`, `p = 4.55e-13`; **`93.8%` Port EM at `4k`**) with zero backprop, **beating** both heavy shrinkage and 1-pass backward-grad Fisher — yet honestly misses the strict `>= 70%` `2k` gate (`59.4%` Std / `46.9%` NF) because layer-independent Ridge cannot model multi-layer compounding on multi-token alphanumeric `Tag` strings (`43.8% / 37.5% / 6.2%` vs `X4` `93.8% / 87.5% / 81.2%`). **Production lock:** initialize bridges with `4.98s` `fisher_attn_sharpness_ridge`, then finish with short multi-layer E2E forward-KL (`X4`) when `>90%` multi-token recall is required!
+
+---
+
+## Beat 2 · Interactive Permutation Notebook (`M06`)
+
+Open and run [`notebooks/M06_cross_scale_kv_transport.ipynb`](../notebooks/M06_cross_scale_kv_transport.ipynb) to experience the Euclidean-vs-Fisher cliff and the Defensive-Gating Mirage firsthand!
+
+- **Default Mode (`SCALE="cpu_fast"`):** Runs in **`<5s`** on pure NumPy with **zero `torch` import** and deterministic seeds.
+- **Scale Toggle (`KVDECK_COURSE_SCALE`):** Flip `SCALE` in Cell 1 to `"cpu_deep"` for larger dimension/sequence sweeps, or `"cuda_chonk"` to run a real lazy-imported PyTorch CUDA autograd bridge at higher dimensions!
+- **Three Guided Permutation Experiments:**
+  1. **Closed-Form MSE Ridge Sweep (`λ`):** Watch `W_mse` achieve high key `R²` (`>0.80`) and clean topic distribution match while failing verbatim needle Exact-Match (`<15%` EM).
+  2. **Analytical Forward-KL Rotation Sweep (`steps × lr`):** Run 60 steps of exact forward-KL gradient descent initialized at `W_mse`. Watch `‖W_kl - W_mse‖_rms / ‖W_mse‖_rms` move **`<10%`** while verbatim needle EM vaults from **`<15% → >90%`**!
+  3. **Defensive-Gating Mirage & Counterfactual `ΔKL`:** Permute `mapped_kl`, `mapped_mse`, `shuffled`, and `zero_prefix` under an honest vs. defensive receiver gate — watch defensive gating fake `-50%+` KL improvement on `shuffled` keys, and watch `ΔKL_semantic` + `ΔKL_vs_zero` immediately catch the cheat!
+
+---
+
+## Beat 3 · Go Deeper & Open Rabbit Holes
+
+### Advanced Research Threads
+1. **Fisher-Weighted Closed-Form `CacheBridge` (Preview of [Module 08](M08_frontier_math_capstones.md)):** `Exp X4` needed backprop through `31B` to find the `6.6%` RMS Fisher rotation. Can we compute an empirical diagonal or Kronecker-factored attention Fisher $\hat{\mathbf{F}}_{\text{attn}}$ from a tiny calibration batch and solve a **closed-form Fisher-weighted Ridge** in 5 seconds with zero gradient descent?
+2. **Cross-Modal Audio & Vision KV Grafting (`Exp X5` & Beyond):** If `12B` audio/vision KV bridges cleanly into `31B` Global layers, a single frozen heavyweight text reasoner can hot-swap specialist sensory front-ends (audio, high-res vision, code-AST encoders) purely through paged KV transport!
+3. **Any-to-Any Universal KV Hub Space:** With $M$ models in a fleet, pairwise bridges scale as $O(M^2)$. Can a canonical isotropic hub space (combining `SIGReg` isotropy from `M05` with Fisher-KL alignment from `M06`) cut cross-scale bridges to $O(M)$ encoders + $O(M)$ decoders?
+4. **Speculative Bridge Prefill:** Prefill an incoming `128k` request on `12B` while `31B` is busy, transport the `X4` Global KV into `31B` to start streaming reasoning tokens immediately, and selectively recompute only the highest-entropy tokens (connecting to `CacheBlend` / `CacheWeave`).
+
+### Mini-16-Mode Self-Check (`modes.md`)
+
+Before advancing to [Module 07](M07_agentic_memory_and_kvcores.md), test your intuition against three targeted research-challenge modes:
+
+1. **Counterfactual Mode:** *Suppose `Exp X4` achieved `90.6%` needle EM at `8k`, but we forgot to run the `Needle-Free SWA` ablation. Construct a concrete mechanism by which the 50 unbridged SWA layers could have leaked the answer even if the 10 Global bridged layers were completely broken.*
+2. **Adversarial / Broken Near-Match Mode:** *An engineer replaces `q_proj + o_proj` Glue LoRA with a `k_proj + v_proj` LoRA on the receiver and reports `0.29` nats bridge KL (beating `0.3465`). Why is this a broken near-match for a multi-tenant KVDeck server, and which exact invariant (`0.000000` Base-KV KL) does it violate if left always-on?*
+3. **Inversion Mode:** *How could an `X5` Zero-Shot Audio KV-Grafting benchmark accidentally pass `audio_mapped > silence` without `31B` actually understanding the spoken words? Design the single sharpest adversarial control that would falsify a "volume/cadence shortcut."*

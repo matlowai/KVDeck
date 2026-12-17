@@ -1,0 +1,27 @@
+{
+  "core_id": "exploratory_architect",
+  "core_sha256": "ea37826f160c07078b697e7d6b81ac4d8a25da58add854bf6ae1df5df3199fec",
+  "created_at": 1765900800.0,
+  "default_max_tokens": 262144,
+  "event_count": 2,
+  "file_hashes": {
+    "basis.json": "dad9eb080cbbaa4bc52051c41eba822ef166a6d8371b1a9738d6fbc6a0842dbb",
+    "l3_events.jsonl": "e9465ce88e0345fdb9c55bc542d2f232f5bdbbd76851a17a3840faea090b8b6f",
+    "l3_lessons.md": "e43f42457408b57cb72ff4a0b52972070b0e4fd8e765fc6ee0929928689c536e",
+    "reflexes.json": "217370069ed17debf20f0ab15d0ba904ddec710abc640210295a30ed66a5baa8",
+    "world_mounts.json": "58ebdc40c95f52afd0ba8ff49903a1a4801452472b92797e1040553b35080476"
+  },
+  "format_version": "1.0.0",
+  "layer_hashes": {
+    "history": "90f609f6d37db6bfddd9dfbe43c099323f5c58ada85bd9963531a1773b16f287",
+    "reflexes": "217370069ed17debf20f0ab15d0ba904ddec710abc640210295a30ed66a5baa8",
+    "soul": "dad9eb080cbbaa4bc52051c41eba822ef166a6d8371b1a9738d6fbc6a0842dbb",
+    "world": "58ebdc40c95f52afd0ba8ff49903a1a4801452472b92797e1040553b35080476"
+  },
+  "lineage": [],
+  "parent_sha256": null,
+  "soul_id": "exploratory_architect",
+  "step_t": 3,
+  "tag": "starter",
+  "updated_at": 1797466291.910177
+}

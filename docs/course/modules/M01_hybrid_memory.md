@@ -1,0 +1,159 @@
+# Module 1 (`M01`) — Inside Hybrid Memory: Attention KV Caches vs. Gated DeltaNet Fast Weights
+
+> **Unifying Law:** **L3 · Boundaries & Local-to-Global Gluing** (with foundations for **L2 · Curved Geometry** in `M02` & `M05`).
+> **Prerequisites:** [M00: Measurement Hygiene](M00_measurement_hygiene.md) + standard Transformer self-attention (`Q, K, V`) and RoPE. Reference: [APPENDIX_SYSTEMS_AND_HARDWARE.md](../APPENDIX_SYSTEMS_AND_HARDWARE.md).
+> **Interactive Lab:** [notebooks/M01_hybrid_memory.ipynb](../notebooks/M01_hybrid_memory.ipynb) (`<5s` CPU / `SCALE` toggle).
+
+---
+
+## Beat 1 — Core Text: What Physically Lives Inside a `.kvb` Brick?
+
+If you learned Transformers on Llama-2 or Llama-3, "KV cache" means one simple thing: an identical `[K, V]` table at every single layer, growing linearly with sequence length $O(L)$ and rotated by NeoX RoPE across all `128` head dimensions.
+
+Modern frontier long-context models broke that uniformity — because uniform full-attention KV caches explode VRAM (`327 KB/tok` on Llama-3-70B BF16 → `305 GiB` at `1M` tokens!). Instead, they are **hybrid memory machines** combining two fundamentally different storage physics inside a single forward pass.
+
+### 1. Visual Comparison: Llama-3 vs. Qwen4-35B-A3B vs. Gemma-4-31B
+
+```mermaid
+flowchart TB
+    subgraph L3["Llama-3 (Uniform Pure Attention)"]
+        direction LR
+        L3L["32 or 80× Full Attention<br/>O(L) KV every layer<br/>100% NeoX RoPE [0:128)<br/>StateStrategy.NONE"]
+    end
+
+    subgraph Q4["Qwen4-35B-A3B (Hybrid GDN + QSA Sparse)"]
+        direction LR
+        Q4G["30× Gated DeltaNet (GDN)<br/>O(1) Fast-Weight Matrix S_t<br/>StateStrategy.GDN_RECURRENT"] --> Q4A["10× QSA Sparse Attention<br/>O(L) KV (head_dim=256)<br/>MRoPE [0:64) + NoPE [64:256)<br/>+ Block-4 IDX_K [64:128]"]
+    end
+
+    subgraph G4["Gemma-4-31B (Pure-Attn SWA + Global)"]
+        direction LR
+        G4S["50× Sliding-Window (W=1024)<br/>O(W) Bounded KV (head_dim=256)<br/>StateStrategy.NONE"] --> G4G["10× Global Full Attention<br/>O(L) KV (global_head_dim=512)<br/>D/2-Stride Proportional RoPE<br/>(partial_rotary_factor=0.25)"]
+    end
+```
+
+**Real Code Anchor — Pluggable Architecture Abstraction:**
+In [kvlink/arch/base.py](../../kvlink/arch/base.py#L18-L135), KVLink decouples every model's physical memory geometry behind two orthogonal enums inside `ArchCapabilities`:
+- **`PositionalStrategy`**: `NOPE`, `RELATIVE_BIAS`, `ROPE_NEOX`, `ROPE_PROPORTIONAL` (Gemma-4 `D/2`-stride), `MROPE` (Qwen4-35B-A3B), `IMROPE` (Qwen3.8-27B).
+- **`StateStrategy`**: `NONE` (pure attention: Llama-3, Gemma-4), `GDN_RECURRENT` (Qwen4, Qwen3.5, Olmicro), `SLIDING_RING_SCONV` (bounded sliding ring + short-conv).
+- **`BrickKVPayload`**: Holds `kv_layers` (per-layer `(k, v)` tensors of shape `[1, H_kv, S, D]`), optional `recurrent_state` (GDN matrices), optional `local_state` (QSA compressed indexer keys / short-conv tails), and `orig_pos_offset`.
+
+---
+
+### 2. Attention KV Caches: Non-Parametric Episodic Tables (`O(L)`)
+
+An attention layer's KV cache is a **verbatim key-value lookup table**: every token $t$ writes one row $(k_t, v_t)$ that stays untouched forever. That makes attention unbeatable for **exact symbol retrieval, needle lookup, and many-shot exemplar copying** (`L4` in `M04`).
+
+#### Relocating a `.kvb` Brick Without Re-Prefilling: RoPE vs. NoPE
+Suppose brick $B$ was extracted starting at position $p_{\text{orig}}$ and is now mounted at a new starting position $p_{\text{new}}$ (shift $\Delta\text{pos} = p_{\text{new}} - p_{\text{orig}}$). Because RoPE is an orthogonal block-diagonal 2D rotation matrix $R(p)$ satisfying the group law $R(p_{\text{new}}) = R(\Delta\text{pos}) R(p_{\text{orig}})$:
+
+$$k'_t = R(\Delta\text{pos})\, k_t \quad \text{on rotary dims } [0:\text{rotary\_dim}), \qquad k'_t = k_t \quad \text{on NoPE dims } [\text{rotary\_dim}:D).$$
+
+You NEVER recompute the FFN, projections, or $V$! You only apply a cheap orthogonal rotation to the rotary slice of stored $K$ (and QSA compressed indexer keys in [qwen4_gdn_mrope.py](../../kvlink/arch/qwen4_gdn_mrope.py#L126-L143)).
+
+- **Partial RoPE / NoPE Tail (`Qwen4-35B-A3B`):** Qwen4's QSA layers have `head_dim = 256` with `rotary_dim = 64` (`rope_theta = 1e7`). Its Block-4 compressed selector keys (`IDX_K`, `128`-d) split cleanly in half:
+  - Dims `[0:64]` carry **RoPE positional phase** (sensitive to $\Delta\text{pos}$).
+  - Dims `[64:128]` are **NoPE (No Positional Encoding)** — strictly position-invariant!
+- **Live Lab Receipt (`+64`-token shift test):** Shifting a real Qwen4 brick by `+64` tokens drops RoPE cosine similarity to **`0.6913`**, while the NoPE tail holds **`0.9923`**! That position-invariant `[64:128]` slice is the physical substrate for KVDeck's `SIGReg` Hippocampal Router (`M05`).
+- **Gemma-4 `D/2`-Stride Proportional RoPE Pitfall:** In [gemma4_hybrid.py](../../kvlink/arch/gemma4_hybrid.py#L49-L83), Gemma-4's global layers (`head_dim = 512`, `partial_rotary_factor = 0.25`) pair `x[p]` with `x[p + D//2]` (`p` with `p + 256`) and zero-pad `inv_freq` on inactive indices — NOT NeoX `[0:R)`. Using `StandardRoPEAdapter` on Gemma-4 silently scrambles every global layer!
+
+---
+
+### 3. Gated DeltaNet (GDN) Fast Weights: Online Gradient Descent (`O(1)`)
+
+The other `30/40` layers of `Qwen4-35B-A3B` have **no per-token KV cache at all**. Instead, each head maintains a fixed-size **fast-weight associative memory matrix** $S_t \in \mathbb{R}^{d_v \times d_k}$ updated sequentially at every token $t$:
+
+$$S_t = \alpha_t S_{t-1} + \beta_t \left(v_t - S_{t-1} k_t\right) k_t^T, \qquad y_t = S_t q_t.$$
+
+*(Notation note: when stored in `(d_k, d_v)` row-key layout as in PyTorch/Helios tensors `[H, d_k, d_v]`, the identical update is written in transpose form $S_t^\top = \alpha_t S_{t-1}^\top + \beta_t k_t (v_t - S_{t-1} k_t)^T$ with readout $y_t = (S_t^\top)^T q_t$. Both are algebraically identical!)*
+
+**Why this is online gradient descent:** Define the instantaneous associative recall loss $\mathcal{L}_t(S) = \frac{1}{2}\|S k_t - v_t\|_2^2$. Its gradient with respect to $S$ is:
+
+$$\nabla_S \mathcal{L}_t(S_{t-1}) = \left(S_{t-1} k_t - v_t\right) k_t^T.$$
+
+Therefore, **Gated DeltaNet is literally 1-step online gradient descent with weight decay $\alpha_t \in (0, 1]$ and step size $\beta_t \in (0, 2/\|k_t\|_2^2)$:**
+- **Decay $\alpha_t$ (forgetting gate):** Controls the stability–plasticity horizon. After $T$ steps, an unrefreshed memory shrinks by $\alpha^T$ (at $\alpha = 0.5$, 10 steps erase $99.9\%$; at $\alpha = 0.99$, $90.4\%$ survives).
+- **Delta term $(v_t - S_{t-1} k_t)$:** Unlike plain linear attention ($S_t = S_{t-1} + v_t k_t^T$), which blindly accumulates correlated keys until capacity saturates, the **delta rule** first *reads* what $S_{t-1}$ already predicts for $k_t$ and writes only the **prediction error**!
+- **Step-size stability bound:** Just like GD on a quadratic, if $\beta_t > 2 / \|k_t\|_2^2$, the rank-1 update overshoots and oscillates/explodes exponentially!
+- **The $O(1)$ payoff — and the `M02` cliffhanger:** Every brick's `30` GDN layers compress an entire `32k`–`128k` document into one constant-size state $S_{\text{brick}}$. Mounting **one** brick (`K=1`) is exact and saves `-92.9%` to `-99.8%` prefill! Mounting **$K$ independent bricks** (`K=4` or `K=8`) requires merging $K$ matrices $\{S_1, \dots, S_K\}$ into one — which is the geometric heart of **Module 2 (`M02`)**.
+
+---
+
+### 4. Anatomy of a `.kvb` / `KVB2OFFL` Brick & Special-Token Sanitization
+
+When Flare/Helios offloads a `.kvb` brick via `POST /v1/kv/offload`, it emits a compact, zero-copy binary container parsed by [`parse_kvb2_offload_bytes()`](../../kvlink/studio/auto_router.py#L679-L707) and [`extract_nope_idxk_from_kvb2_bytes()`](../../kvlink/studio/auto_router.py#L720-L868):
+
+```text
+Offset                 Field                 Meaning
+----------------------------------------------------------------------------------
+[0 : 8]                magic                 b"KVB2OFFL" (8-byte ASCII signature)
+[8 : 12]               version               uint32 LE (== 1)
+[12 : 16]              header_len            uint32 LE byte length of UTF-8 JSON
+[16 : 16+header_len]   header_json           {"brick_id", "n_pages", "plane_unit_bytes", ...}
+[+0 : +8]              pages_len             uint64 LE byte length of plane-major blob
+[+8 : +8+pages_len]    pages_blob            Plane-major pages (u_p * n_pages per plane p)
+```
+
+Inside `pages_blob`:
+- **Data planes** store FP8 K+V pages (`65,536 B/page` per QSA layer).
+- **Selector planes** (`plane_unit_bytes == 4096` for Qwen4's `10` QSA layers) store **`16` block-4 compressed records per 64-token page** × `128` BF16 dims (`16 × 128 × 2 = 4,096 B/page`).
+- `extract_nope_idxk_from_kvb2_bytes()` unpacks BF16 → FP32 (in `<1 ms` with NumPy, or pure-stdlib fallback), slices the **NoPE half `arr[:, 64:128]`**, drops the first **`sink_drop_records = 4`** attention-sink records (`16` tokens), and mean-pools across real records → a **`10 × 64 = 640-d`** position-invariant brick fingerprint!
+
+#### Honest Production Bug Catch: `<|...|>` Special-Token Injection
+During real repository indexing, we hit a nasty silent failure: source code files inside ML repos frequently contain literal special-token strings like `"<|im_end|>"`, `"<|vision_start|>"`, `"<|image_pad|>"`, or `"<|endoftext|>"` inside Python/JSON string literals! Passing raw `body_text` straight to `/v1/kv/extract` caused the tokenizer to parse those literals as **live control tokens** — terminating the brick mid-file or triggering multimodal pad errors!
+
+**Production Fix ([kvlink/studio/adapters.py](../../kvlink/studio/adapters.py#L215-L238)):**
+```python
+_SPECIAL_TOKEN_RE = re.compile(r"<\|([^\s|<>]{1,128})\|>")
+
+def _sanitize_brick_body_text_with_count(text: str) -> tuple[str, int]:
+    if not text or "<|" not in text:
+        return text, 0
+    return _SPECIAL_TOKEN_RE.subn(r"< |\1|>", text)
+```
+- Neutralizes `<|im_end|>` → `< |im_end|>` in **`body_text` ONLY** (leaving `system_prompt` chat templates untouched!).
+- Leaves ordinary code operators (`a < b`, `(a | b) > 0`, `f <| x |> g` with spaces) **bit-identical**!
+- Tracked live by **Sensor #5 (Brick Structural Health Lint)** (`total_neutralized_special_tokens`, `bricks_page_aligned_64`, locked down by [`test_extract_brick_sanitizes_special_tokens_in_body_only`](../../tests/test_audit_sandbag_fixes.py#L162-L223)).
+
+---
+
+### Real Lab Receipts (Wins & Bug Catches)
+
+| Finding | Measurement | Takeaway |
+|---|---|---|
+| **Single-Brick Mount (`H4` & Wave 9 `K=1`)** | **`-92.9%` to `-99.8%` query prefill** at `0.0pp` accuracy loss | Mounting a pre-extracted `.kvb` brick preserves exact hybrid state without re-reading context |
+| **Live `+64`-tok Shift Invariance** | **`NoPE cos = 0.9923`** vs. **`RoPE cos = 0.6913`** | Block-4 `IDX_K[:, 64:128]` is genuinely position-invariant for routing (`M05`) |
+| **Qwen4 Hybrid KV Footprint** | **`696,320 B/page`** (`10,880 B/tok`) vs. Llama-3-8B `131,072 B/tok` | `12×` smaller KV per token enables `1M` tokens in `10.625 GiB` |
+| **`<\|...\|>` Injection Bug Caught** | `17/17` special tokens neutralized, `0` false positives on normal code | Sanitize `body_text` only; never sanitize `system_prompt` |
+
+**Code Anchors:** [kvlink/arch/base.py](../../kvlink/arch/base.py) · [kvlink/arch/qwen4_gdn_mrope.py](../../kvlink/arch/qwen4_gdn_mrope.py) · [kvlink/arch/gemma4_hybrid.py](../../kvlink/arch/gemma4_hybrid.py) · [kvlink/studio/adapters.py](../../kvlink/studio/adapters.py) · [kvlink/studio/auto_router.py](../../kvlink/studio/auto_router.py)
+
+---
+
+## Beat 2 — Interactive Permutation Lab
+
+Open and run **[`notebooks/M01_hybrid_memory.ipynb`](../notebooks/M01_hybrid_memory.ipynb)** (`<5s` on CPU in default `SCALE="cpu_fast"`, zero `torch`, or flip `SCALE="cpu_deep"` / `"cuda_chonk"`).
+
+You will run three hands-on parameter permutations against **real `kvlink` modules**:
+1. **GDN Fast-Weight Online-GD Simulator:** Permute decay $\alpha \in \{0.5, 0.85, 0.99, 1.0\}$ and write-rate $\beta \in \{0.25, 0.75, 1.0, 2.2\}$ to watch exponential forgetting, exact orthogonal associative recall, and $\beta > 2/\|k\|^2$ step-size blowup!
+2. **Real `KVB2OFFL` Binary Synthesis & Positional Shift Permutation:** Construct a valid `KVB2OFFL` container with BF16 Block-4 `IDX_K` planes, decode it with real `kvlink.studio.auto_router.parse_kvb2_offload_bytes()` and `extract_nope_idxk_from_kvb2_bytes()`, and permute $\Delta\text{pos} \in \{0, 16, 64, 512\}$ comparing RoPE `[0:64]` decay, NoPE `[64:128]` invariance (`≈1.000`), and exact inverse RoPE relocation!
+3. **Real Brick Sanitizer (`<|...|>` Injection Suite):** Permute adversarial chat/vision/FIM tokens vs. benign operators through real `_sanitize_brick_body_text_with_count()` and verify `system_prompt` preservation.
+
+---
+
+## Beat 3 — Go Deeper & Open Rabbit Holes
+
+### Curated Threads to Revisit Later
+1. **From Fast Weight Programmers to Test-Time Training (TTT):** Gated DeltaNet is a direct linear-memory descendant of Schmidhuber's Fast Weight Programmers (1992) and Widrow-Hoff delta learning (1960). Replacing the linear matrix $S_t$ with a 2-layer MLP updated by inner-loop GD leads to **TTT-MLP** — raising a tantalizing KVDeck question: how would you compose $K$ *nonlinear* TTT-MLP bricks? (Hint: tangent-space linearization / NTK Löwdin in `M02` & `M08`!)
+2. **Attention Sinks & `sink_drop_records = 4`:** Notice why `extract_nope_idxk_from_kvb2_bytes()` drops the first `4` block-4 records (`16` tokens) before mean-pooling! Across virtually all causal Transformers, the earliest tokens absorb disproportionate softmax mass ("attention sinks", Xiao et al.) with anomalous key norms. Including those 4 records biases every brick's centroid toward boilerplate chat headers instead of document content.
+3. **Partial RoPE & Frequency Allocation:** Why does Qwen4 rotate only `64/256` dims (`25%`) and Gemma-4 Global rotate only `128/512` dims (`25%`)? Separating positional addressing (`RoPE`) from content identity (`NoPE`) both stabilizes long-context extrapolation and gives KVDeck a free semantic index channel (`IDX_K[:, 64:128]`).
+
+### 3-Question Mini-16-Mode Self-Check
+
+1. **[Counterfactual]** Suppose you relocate a Gemma-4-31B Global KV brick (`head_dim = 512`, `partial_rotary_factor = 0.25`) by $\Delta\text{pos} = +4096$ using `StandardRoPEAdapter` (rotating `[0:128)` with NeoX split at `64`) instead of `Gemma4HybridAdapter` (`D/2`-stride pairing `x[p] ↔ x[p + 256]`). Which exact coordinate ranges get corrupted, and why would a naive `K=1` unshifted (`Δpos = 0`) smoke test completely miss the bug?
+2. **[Adversarial / Broken Near-Match]** A well-meaning engineer refactors `extract_brick()` so `_sanitize_brick_body_text()` runs on the *entire rendered prompt* (chat template + `system_prompt` + `body_text`) instead of `body_text` only. What happens to Qwen4's `<|im_start|>system` and `<|im_end|>` role boundaries, and why did `test_extract_brick_sanitizes_special_tokens_in_body_only` explicitly assert `payload["chat_prefix_system"] == system_prompt`?
+3. **[Inversion]** Under what exact condition does a Gated DeltaNet layer fail to store a new key-value pair even on a single brick (`K=1`) with $\alpha = 1.0$? Think about (a) capacity ($M > d_k$ linearly dependent keys) and (b) the step-size instability threshold $\beta_t > 2/\|k_t\|_2^2$.
+
+---
+
+*Next Module:* [M02: Composing `.kvb` Bricks & The Geometry of Interference](M02_kvb_composition_geometry.md)

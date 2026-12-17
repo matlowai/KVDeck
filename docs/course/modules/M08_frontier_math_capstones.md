@@ -1,0 +1,379 @@
+# Module 8 (`M08`) — Frontier Math & Open Research Capstones
+
+> **Prerequisites:** `M02` (GDN Composition & Löwdin Geometry), `M05` (`SIGReg` Isotropy & `AST-CoW`), `M06` (`CacheBridge X1–X5`), `M07` (Long-Horizon Agents & `.kvcore`).  
+> **Primary Laws:** **L1** (Honest Measurement), **L2** (Curved Geometry > Flat Euclidean), **L3** (Boundaries & Local-to-Global Gluing), **L5** (Behavioral Target > Surface Norm).  
+> **Interactive Lab:** [M08_frontier_math_capstones.ipynb](../notebooks/M08_frontier_math_capstones.ipynb) (`<5s` CPU default `SCALE="cpu_fast"`, plus `"cpu_deep"` and `"cuda_chonk"` toggles).  
+> **Code Anchors:** `kvlink/arch/base.py`, `kvlink/studio/hippocampal_index.py`, `kvlink/studio/memory_core.py`, `helios/src/kvlink/kvb2_fp8_mrope_shift.cu`.  
+> **Continue Onward (Systems Deep-Dive Track):** [M09: BPE Seams, KVB3, FP8 MRoPE & Cross-Arch →](M09_lowlevel_kernels_and_arch.md) · [M10: KV-OS v3 Coherency & Time-Machine](M10_kvos_coherency_and_timemachine.md) · [M11: Execution Loops & Harnesses](M11_execution_loops_and_harnesses.md).
+
+---
+
+## Beat 1 — Core Text: Turning Deep Pure Math Into 5–10 Minute Falsifiable Probes
+
+### 0. The Anti-Hype Discipline: Why Pure Math Fails When It Skips the Kill-Switch
+
+By Module 7, you have seen every major breakthrough in KVDeck trace back to one of five first-principles laws (**L1–L5**):
+- **Löwdin symmetric orthogonalization** (`M02`) turned `K=8` GDN interference into a `+12.5pp` gain running in `1.38 ms` on CUDA.
+- **LeJEPA `SIGReg` isotropy** (`M05`) crushed Block-4 key cone collapse by `54.2×` (`0.77 → 0.014`) in `0.336 ms` of pure NumPy.
+- **Forward-KL curvature** (`M06`, `Exp X4`) moved `W_K` by just `6.6%` RMS and vaulted cross-scale verbatim recall from `3.1% → 96.9%`.
+- **Deterministic `canonical_ast_hash`** (`M05`/`M07`) replaced a failed unsupervised neural norm detector (`VoE-CoW`, AUROC `0.22–0.58`) with a `1.000` AUROC gate skipping `50%` of live refreshes.
+
+Notice the pattern: **good math is never decorative.** Every surviving technique in KVDeck began as a *concrete broken seam* observed in real lab telemetry, and every candidate mathematical fix faced a **5–10 minute falsifiable micro-probe** with a **pre-registered KILL gate** before anyone wrote a CUDA kernel or burned an overnight 31B run.
+
+> **The 4-Part KVDeck Micro-Probe Contract**
+> 1. **Named Seam & Mechanism:** State the exact failure boundary in the current stack (e.g., `X3` frozen Ridge stalling at `3.1%` EM; `K=16` GDN noise blowup; untouched caller files escaping single-file `ast_hash`).
+> 2. **5–10 Minute Minimal Probe:** Isolate the mechanism on frozen activations or a controlled synthetic regime before touching full serving infrastructure.
+> 3. **Adversarial Placebo Control (Law L1):** Pair every mathematical operator against an equal-budget null (shuffled KV prefix, random singular-value mask, greedy top-$k$ cosine, or length-matched cosmetic refactor).
+> 4. **Pre-Registered PASS & KILL Gates:** Write down the exact threshold that promotes the idea *and* the exact threshold that kills it cleanly — just as we killed `VoE-CoW`, `K=2 LICL`, and `MRoPE Reordering` (`p = 0.75`).
+
+Below are **five open Phase 5+ frontier capstones** where pure mathematics directly attacks the next real bottlenecks of KVDeck. Each track gives you the physical intuition, exact math, a builder-ready code sketch, and a pre-registered 5–10 minute micro-probe you can run today.
+
+---
+
+### Capstone Track 1 — Information Geometry (Fisher-Rao): Fisher-Weighted Closed-Form `CacheBridge`
+
+#### The Broken Seam (`M06` → `L2`, `L5`)
+In `M06`, `Exp X3` proved that a closed-form Euclidean MSE Ridge projector from `Gemma-4-12B-QAT` to `Gemma-4-31B-QAT` achieved reasonable variance explained ($R^2 = 0.34$) and preserved coarse topic distributions out to `16k` (`-5.59` nats vs. shuffled), yet collapsed to **`3.1%` verbatim symbol recall** past the sliding-window boundary. Then `Exp X4` unfroze the 10 Global linear projectors under `31B` forward-KL backprop: the key projection matrix $W_K$ moved by **only `6.6%` RMS**, yet verbatim recall jumped to **`96.9% / 90.6% / 90.6%`** (`2k/4k/8k`, holding `87.5%–90.6%` even under Zero-SWA-Leakage Needle-Free SWA vs. `0.0%` shuffled).
+
+Why did a `6.6%` perturbation unlock a `30×` jump in verbatim recall? Because **attention keys do not live in flat Euclidean space** (Law **L2**). Most variance in $K^*$ encodes high-norm syntax/style directions with low downstream sensitivity; exact needle retrieval lives in a low-norm, high-curvature subspace where small key errors shift softmax attention logits dramatically. Euclidean MSE treats all 128 dimensions with identity weight $I$, starving the razor-sharp addressing directions.
+
+#### Exact Math: Second-Order Fisher-Rao Metric on KV Space
+Let $p_\theta(y \mid K)$ denote the receiver model's next-token distribution conditioned on a Global attention key/value cache $K$. Expanding the forward KL divergence around the native 31B target cache $K^*$ to second order yields the **Fisher-Rao Riemannian metric**:
+$$D_{\mathrm{KL}}\!\left(p(\cdot \mid K^*) \,\|\, p(\cdot \mid \hat{K})\right) \;\approx\; \frac{1}{2}\,(\hat{K} - K^*)^\top \, F(K^*) \, (\hat{K} - K^*)$$
+where the local Fisher information matrix (equivalently, the Generalized Gauss-Newton curvature of the cross-entropy loss) is:
+$$F(K^*) \;=\; \mathbb{E}_{y \sim p(\cdot \mid K^*)}\!\left[\nabla_K \log p(y \mid K^*) \, \nabla_K \log p(y \mid K^*)^\top\right] \;=\; J_K^\top \, \operatorname{Cov}_p(h) \, J_K.$$
+For a linear bridge $\hat{K}_n = W X_n$ mapping 12B source keys $X_n \in \mathbb{R}^{d_s}$ to 31B target keys $Y_n = K^*_n \in \mathbb{R}^{d_t}$, replacing unweighted MSE with the Fisher-Rao quadratic form produces **Fisher-Weighted Closed-Form Ridge**:
+$$\hat{W}_F \;=\; \arg\min_W \sum_{n=1}^{N} \left\| F_n^{1/2}\,(W X_n - Y_n) \right\|_2^2 + \lambda \|W\|_F^2.$$
+
+Full $d_t \times d_t$ Fisher matrices per token are unnecessary: because attention reads keys through queries $a_t = Q_t K^\top / \sqrt{d}$, the empirical curvature along key coordinates is well-approximated by a **diagonal + rank-$r$ K-FAC / Hutchinson-Lanczos sketch** $F_n \approx D_n + U_n U_n^\top$ (or a token-level scalar curvature weight $w_n = \|\nabla_{K_n} \log p(y \mid K^*)\|_2^2$ measuring how strongly token $n$ affects output logits, which reduces directly to weighted normal equations!):
+$$\hat{W}_F \;=\; \left(\sum_{n=1}^{N} w_n Y_n X_n^\top\right) \left(\sum_{n=1}^{N} w_n X_n X_n^\top + \lambda I\right)^{-1} \qquad \text{(scalar token-curvature case)}$$
+and in the coordinate-wise diagonal Fisher case $F_n = \operatorname{diag}(f_{n,1}, \dots, f_{n,d_t})$, each row $j$ of $\hat{W}_F$ solves an independent $d_s \times d_s$ Cholesky system in milliseconds:
+$$\hat{w}_{F,j}^\top \;=\; \left(\sum_{n=1}^N f_{n,j}\, y_{n,j} X_n^\top\right)\left(\sum_{n=1}^N f_{n,j}\, X_n X_n^\top + \lambda I\right)^{-1}.$$
+
+#### Builder Code Sketch (5-Second Closed-Form Solver)
+```python
+import numpy as np
+
+def fit_diagonal_fisher_ridge(
+    X: np.ndarray,       # [N, d_src] 12B DeRoPE keys
+    Y: np.ndarray,       # [N, d_tgt] 31B DeRoPE target keys
+    F_diag: np.ndarray,  # [N, d_tgt] empirical squared-grad curvature per key coord
+    lam: float = 1e-2,
+) -> np.ndarray:
+    """Solve per-output-dim Fisher-weighted Ridge without gradient descent."""
+    N, d_src = X.shape
+    d_tgt = Y.shape[1]
+    W = np.zeros((d_tgt, d_src), dtype=np.float64)
+    eye = lam * np.eye(d_src, dtype=np.float64)
+    for j in range(d_tgt):
+        w = np.clip(F_diag[:, j], 1e-6, None)
+        Xw = X * w[:, None]
+        lhs = Xw.T @ X + eye
+        rhs = Xw.T @ Y[:, j]
+        W[j] = np.linalg.solve(lhs, rhs)
+    return W
+```
+
+#### Pre-Registered 5–10 Minute Micro-Probe
+- **Setup:** Freeze `12B-QAT` and `31B-QAT` on 256 needle-bearing calibration passages (`4k` context). Run **one** backward pass per sequence on the target answer tokens to accumulate empirical Fisher diagonal `F_diag` (zero optimizer steps!). Fit $\hat{W}_F$ in `< 5s` on GPU/CPU and plug directly into `Exp X4`'s `2k / 4k / 8k` Needle-Free SWA evaluation harness.
+- **Placebos (Law L1):** (a) Unweighted Euclidean Ridge (`X3` baseline, `3.1%` EM), (b) shuffled-key `F_diag` (randomly permuting Fisher weights across coordinates to prove gain comes from *which* coordinates are upweighted, not just effective regularization scale), (c) shuffled-prefix KV control (`0.0%` EM).
+- **PASS Gate:** Verbatim Needle-Free SWA EM $\ge 80\%$ at `4k` (`> 25×` Euclidean Ridge), `0.0%` on shuffled prefix, `< 0.50` nats KL, and `< 10s` total solve time (eliminating hours of `Exp X4` backprop when onboarding new model pairs!).
+- **KILL Gate:** If exact diagonal + rank-16 Fisher Ridge stalls `< 50%` EM while `Exp X4` hits `90%+`, **KILL** single-shot local Fisher approximation — proving that cross-layer multi-head co-adaptation (non-local curvature beyond a fixed $K^*$ Taylor expansion) is strictly required. Keep `Exp X4` E2E KL training.
+
+---
+
+### Capstone Track 2 — Random Matrix Theory & Free Probability: Gavish-Donoho Shrinkage for `K=16/32` GDN States
+
+#### The Broken Seam (`M02`, `M03` → `L2`)
+In `M02`, we discovered the **Production `K`-Regime Law**:
+- `K <= 4`: `decay_blend` holds `74.1%` cleanly.
+- `K = 8`: `decay_blend` collapses ($0.65^7 \approx 0.049$ early-brick erasure), while **Löwdin Symmetric Orthogonalization** (`jepa_gdn_ortho_sym_norm`, `1.38 ms` FP64 CUDA) recovers `+12.5pp`, cuts MeanGen `-51.6%`, and powers our `K=8` Super-Scouts across `40/40` `>786k` LongBench v2 documents (`-48.2%` scout calls).
+
+Why can't we simply run raw Löwdin `sym_norm` at `K=16` or `K=32` (`512k–1M` tokens per scout!)? Because each brick's GDN recurrent delta state $\Delta S_k \in \mathbb{R}^{D \times D}$ ($D = 128$ in Qwen4) is **not** a noiseless low-rank memory:
+$$\Delta S_k \;=\; S_k^{\text{sig}} + \sigma Z_k$$
+where $S_k^{\text{sig}}$ is a low-rank associative table of salient `(key, value)` bindings from brick $k$, and $\sigma Z_k$ is high-rank background token chatter behaving like an isotropic random matrix.
+
+When you compute the $K \times K$ Gram matrix $G_{ij} = \langle \Delta S_i, \Delta S_j \rangle_F$ across $K = 16$ or $32$ noisy bricks:
+1. Noise variance adds an $O(D^2 \sigma^2)$ ridge to the diagonal and $O(D \sigma^2)$ random cross-correlations off-diagonal.
+2. When Löwdin applies $G^{-1/2}$ to orthogonalize all $K$ states simultaneously, the **noise bulk consumes subspace degrees of freedom**, dragging down the minimum eigenvalue $\lambda_{\min}(G)$ and amplifying $\sigma Z_k$ when inverted!
+3. Meanwhile, **Free Probability** tells us that adding $K$ asymptotically free noisy matrices widens the singular-value bulk via **free additive convolution** ($\mu_1 \boxplus \dots \boxplus \mu_K$), scaling the noise floor by $\sqrt{K}$ while each planted fact's signal stays $O(1)$ — so raw SNR drops as $1/\sqrt{K}$ unless you strip the bulk *before* composition!
+
+#### Exact Math: Marchenko-Pastur Bulk & Gavish-Donoho Optimal Shrinkage
+For a square $D \times D$ matrix ($\beta = D/D = 1$) corrupted by i.i.d. zero-mean noise with entry standard deviation $\sigma$, the Marchenko-Pastur (MP) law dictates that pure-noise singular values $s_i$ concentrate strictly inside $[0, \, 2\sigma\sqrt{D}]$, with upper bulk edge:
+$$s_+ \;=\; 2\,\sigma\sqrt{D}.$$
+When $\sigma$ is unknown (as in real GDN states), Gavish & Donoho (2014, 2017) estimate $\sigma$ robustly from the **empirical median singular value** $s_{\mathrm{med}}(\Delta S_k)$:
+$$\hat{\sigma} \;=\; \frac{s_{\mathrm{med}}(\Delta S_k)}{\sqrt{D\,\mu_1}}, \qquad \sqrt{\mu_1} \approx 0.807946 \quad (\text{exact solution to } 2\theta + \sin 2\theta = \tfrac{\pi}{2},\; \mu_1 = 4\sin^2\theta).$$
+Normalizing each singular value by the bulk scale, $y_i = s_i / (\hat{\sigma}\sqrt{D})$, the **Gavish-Donoho Optimal Frobenius Shrinker** (Gavish & Donoho 2017) for square matrices ($\beta = 1$) has a strikingly clean closed form:
+$$\eta_F^*(y; \beta=1) \;=\; \begin{cases} \sqrt{y^2 - 4} & \text{if } y > 2, \\ 0 & \text{if } y \le 2, \end{cases} \qquad \hat{s}_i \;=\; \hat{\sigma}\sqrt{D}\cdot \eta_F^*(y_i; 1).$$
+Compare this to naive hard thresholding ($\tau_{\mathrm{hard}} = \frac{4}{\sqrt{3}}\hat{\sigma}\sqrt{D} \approx 2.858\, s_{\mathrm{med}}$):
+- Every singular value inside the MP bulk ($y \le 2$) is **zeroed cleanly**, deleting high-rank chatter before the $K \times K$ Gram matrix is ever formed!
+- Every spike above the bulk ($y > 2$) is **continuously shrunk** by $\sqrt{y^2 - 4}$ to correct for the **BBP phase-transition inflation** (Baik-Ben Arous-Péché: random noise pushes genuine signal singular values *outward* and rotates their singular vectors).
+- For large spikes ($y \gg 2$), $\sqrt{y^2 - 4} \to y$, preserving strong associative facts virtually untouched!
+
+The upgraded composition pipeline is strictly 2 stages:
+$$\Delta S_k \;\xrightarrow{\;\text{GD Optimal Shrinkage}\;}\; \widehat{\Delta S}_k = U_k \operatorname{diag}(\hat{s}_k) V_k^\top \;\xrightarrow{\;\text{Löwdin } G^{-1/2} + \text{norm\_preserve}\;}\; S_{\text{composed}}.$$
+
+#### Builder Code Sketch (Pure NumPy)
+```python
+import numpy as np
+
+MP_SQRT_MEDIAN_BETA1 = 0.807946  # exact sqrt(mu_1) for square MP law
+
+def gavish_donoho_shrink_square(S: np.ndarray) -> np.ndarray:
+    """Optimal Frobenius singular-value shrinkage for a square D x D GDN state."""
+    D = S.shape[0]
+    U, s, Vt = np.linalg.svd(S, full_matrices=False)
+    sigma_hat = float(np.median(s)) / (np.sqrt(D) * MP_SQRT_MEDIAN_BETA1)
+    scale = sigma_hat * np.sqrt(D)
+    if scale <= 1e-12:
+        return S.copy()
+    y = s / scale
+    s_shrunk = np.where(y > 2.0, scale * np.sqrt(np.maximum(y * y - 4.0, 0.0)), 0.0)
+    return (U * s_shrunk[None, :]) @ Vt
+```
+
+#### Pre-Registered 5–10 Minute Micro-Probe
+- **Setup:** First, inspect real `Qwen4-35B-A3B` 30-layer GDN delta matrices $\Delta S_k \in \mathbb{R}^{128 \times 128}$ dumped from `K=16` LongBench v2 bricks: plot the empirical singular-value histogram against the MP density to verify whether a genuine noise bulk + BBP spikes exist! Second, evaluate `K=16` and `K=32` composition (`GD-shrink + sym_norm` vs. raw `sym_norm` vs. `decay_blend`) on synthetic & live bricks (you will run the full synthetic permutation sweep right now in **Probe 2** of the `M08` notebook!).
+- **Placebo (Law L1):** **Random-Mask Shrinkage** — drop the *exact same count* of singular values at random instead of thresholding the MP bulk. If random masking matches GD shrinkage, the win is merely rank regularization, not RMT denoising.
+- **PASS Gate:** `K=16` multi-brick QA accuracy beats raw `sym_norm` by $\ge +5\text{pp}$ (or preserves `K=8` parity at `2×` wider scout context, halving `40/40` Hive scout calls again!) with `< 3 ms` added offline/brick-compile SVD cost (note: per-brick shrinkage can run **once at brick compile time**, adding **`0.00 ms`** to live mount latency!).
+- **KILL Gate:** If real Qwen4 GDN singular spectra are smooth power-laws with no MP bulk edge (so stripping small singular values drops recall $\ge 2\text{pp}$ even at `K=8`), **KILL** spectral truncation and stick with `K=8` Super-Scouts + hierarchical Hive waves.
+
+---
+
+### Capstone Track 3 — Sheaf Theory ($H^1$ Cohomology): `Sheaf-CoW` Cross-File & Cross-Agent Contradiction Detector
+
+#### The Broken Seam (`M05`, `M07` → `L3`, `L5`)
+In `M05` and `M07`, we killed unsupervised neural norm change detection (`VoE-CoW`, AUROC `0.22–0.58`) because `local_var_rename` perturbed hidden states `3.1×` more than an `off_by_one` bug, and replaced it with **`canonical_ast_hash`** (`1.000` AUROC, `< 1 ms`, skipping `50%` of live CoW refreshes across 10 resets).
+
+**Where does single-file `canonical_ast_hash` hit its hard boundary?**
+1. **Cross-file silent breaks:** An agent edits `schema.py` (`brick b0`), changing `timeout` from milliseconds to seconds or changing a returned dict key. `router.py` (`brick b1`) is **never edited** — its `canonical_ast_hash` is bit-for-bit identical! Single-file CoW refreshes `b0` and skips `b1`, leaving `b1`'s cached KV beliefs about `b0`'s contract silently stale.
+2. **Multi-agent cyclic contradictions:** Agent A edits `b0`, Agent B edits `b1`, Agent C edits `b2`. Every single file passes its own local lint/AST check, and every pairwise edge looks locally plausible — yet gluing the three bricks around the dependency cycle `b0 → b1 → b2 → b0` produces an impossible global state!
+
+This is literally the textbook definition of a **local-to-global gluing obstruction** (Law **L3**), and mathematics built an entire discipline to detect and localize it: **Cellular Sheaf Cohomology**.
+
+#### Exact Math: Cellular Sheaves, Coboundary $\delta^0$, and Sheaf Laplacian $L_{\mathcal{F}}$
+Represent a repository (or multi-agent brick workspace) as an undirected graph $G = (V, E)$ where vertices $v \in V$ are `.kvb` bricks and edges $e = (u, v) \in E$ are shared interfaces (imports, shared schemas, RPC contracts, or shared tests). A **cellular sheaf** $\mathcal{F}$ assigns:
+- A **vertex stalk** $\mathcal{F}(v) = \mathbb{R}^{d_v}$ to each brick $v$ (its state vector $x_v$: e.g., `SIGReg` 128-d embedding concatenated with typed interface contract features).
+- An **edge stalk** $\mathcal{F}(e) = \mathbb{R}^{d_e}$ to each shared interface $e = (u, v)$.
+- Linear **restriction maps** $\mathcal{F}_{u \trianglelefteq e}: \mathbb{R}^{d_u} \to \mathbb{R}^{d_e}$ and $\mathcal{F}_{v \trianglelefteq e}: \mathbb{R}^{d_v} \to \mathbb{R}^{d_e}$ that project each brick's private state onto what it *claims* about the shared interface $e$.
+
+Crucially, private internal coordinates of brick $u$ (like local variable names!) lie in the **kernel** $\ker(\mathcal{F}_{u \trianglelefteq e})$ — they vanish completely under restriction!
+
+Choose an arbitrary orientation $e = (u \to v)$ for each edge and define the **coboundary operator** $\delta^0: \bigoplus_v \mathcal{F}(v) \to \bigoplus_e \mathcal{F}(e)$:
+$$(\delta^0 x)_e \;=\; \mathcal{F}_{u \trianglelefteq e}\, x_u \;-\; \mathcal{F}_{v \trianglelefteq e}\, x_v.$$
+Then:
+- The **0-th cohomology** $H^0(G; \mathcal{F}) = \ker(\delta^0)$ is the subspace of **globally consistent workspaces** where every shared interface agrees exactly.
+- The **Sheaf Laplacian** is the symmetric positive semidefinite operator $L_{\mathcal{F}} = (\delta^0)^\top \delta^0$, giving the global **cohomological disagreement energy**:
+  $$E_{\mathcal{F}}(x) \;=\; x^\top L_{\mathcal{F}} x \;=\; \|\delta^0 x\|_2^2 \;=\; \sum_{e=(u,v) \in E} \underbrace{\left\| \mathcal{F}_{u \trianglelefteq e}\, x_u - \mathcal{F}_{v \trianglelefteq e}\, x_v \right\|_2^2}_{E_e(x) \;\ge\; 0}.$$
+- When a dependency cycle has **twisted holonomy** (non-trivial transport around `b0 → b1 → b2 → b0`), no nonzero constant section can satisfy all edges simultaneously: the obstruction lives in **$H^1(G; \mathcal{F}) = C^1 / \operatorname{im}(\delta^0)$**, and $E_{\mathcal{F}}(x) > 0$ immediately flags the contradiction — while per-edge energies $E_e(x)$ tell KVDeck **which exact untouched neighbor bricks** must be CoW-refreshed!
+
+#### Builder Code Sketch (Pure NumPy Coboundary & Sheaf Laplacian)
+```python
+import numpy as np
+
+def build_sheaf_coboundary(n_nodes: int, d_node: int, edges: list[tuple[int, int, np.ndarray, np.ndarray]]) -> np.ndarray:
+    """Assemble coboundary matrix B = delta^0 for edges (u, v, F_u_to_e, F_v_to_e)."""
+    rows = []
+    for u, v, Fu, Fv in edges:
+        d_e = Fu.shape[0]
+        block = np.zeros((d_e, n_nodes * d_node), dtype=np.float64)
+        block[:, u * d_node : (u + 1) * d_node] = Fu
+        block[:, v * d_node : (v + 1) * d_node] = -Fv
+        rows.append(block)
+    return np.vstack(rows)
+
+def sheaf_energy(B: np.ndarray, x_concat: np.ndarray) -> tuple[float, np.ndarray]:
+    """Return global obstruction energy x^T L_sheaf x and residual vector delta^0 x."""
+    residual = B @ x_concat
+    L_sheaf = B.T @ B
+    energy = float(x_concat.T @ L_sheaf @ x_concat)
+    return energy, residual
+```
+
+#### Pre-Registered 5–10 Minute Micro-Probe
+- **Setup:** Construct a 24-pair cross-file Python repo mutation suite: 12 silent cross-file semantic breaks (unit/schema/signature change in `b0` while caller `b1` is untouched) vs. 12 cosmetic refactors in `b0` across the same import edges. Compare (1) single-file `canonical_ast_hash` (blind to untouched `b1`), (2) raw hidden-state cosine drift, and (3) `Sheaf-CoW` edge energy $E_e(x)$ using restriction maps trained on typed AST interface exports + `SIGReg` features. (You will test the exact 3-brick cycle + cosmetic-invariance + $H^1$ holonomy detector in **Probe 3** of the `M08` notebook!).
+- **Placebo (Law L1):** Length-matched cosmetic refactor in `b0` (`local_var_rename`, docstrings) — must produce $E_e \approx 0$ (no false-positive cascade into untouched `b1`).
+- **PASS Gate:** Cross-file break AUROC $\ge 0.90$ on untouched callers at `< 5%` false-refresh rate on cosmetic edits and `< 2 ms` CPU graph evaluation.
+- **KILL Gate:** If neural restriction maps inherit `VoE-CoW`'s syntax sensitivity (AUROC `< 0.70` on cosmetic vs. semantic), **KILL** neural restriction maps immediately and build a **symbolic AST-interface sheaf** (typed function signatures / JSON schema contracts as the edge stalk), keeping `suffix_logit_kl` (`9.24×` Sem/Cos) as the semantic escalation layer!
+
+---
+
+### Capstone Track 4 — Determinantal Point Processes (DPPs) & Repulsive Attention in Isotropic `SIGReg` Space
+
+#### The Broken Seam (`M05`, `M03` → `L2`)
+In `M05`, `SIGReg` (`λ=1.0, D=128`) eliminated anisotropic cone collapse (`cos_collapse: 0.77 → 0.014`, `erank` `4.12×`), putting all bricks nearly uniformly on $\mathbb{S}^{127}$. Yet standard **greedy top-$k$ cosine routing** still makes a classic failure mode on real multi-file repos and long document collections: **cluster collapse**.
+
+Suppose a query requires 3 distinct facts:
+- **Topic A** (the main API module): covered by **4 redundant bricks** (`b0, b1, b2, b3`) that all score `0.85–0.90` relevance.
+- **Topic B** (an edge-case exception handler): covered by **1 unique brick** (`b4`) scoring `0.78`.
+- **Topic C** (a config override): covered by **1 unique brick** (`b5`) scoring `0.75`.
+
+With budget $k = 3$, greedy top-$k$ picks `{b0, b1, b2}` — **100% Topic A, 0% Topic B, 0% Topic C**! Worse still, mounting 3 nearly colinear bricks degrades GDN Löwdin conditioning because their Gram matrix $G_S$ becomes nearly singular ($\det(G_S) \approx 0$).
+
+#### Exact Math: $L$-Ensemble DPPs & Parallelotope Volume
+A **Determinantal Point Process (DPP)** defines a probability distribution over subsets $S \subseteq \{1, \dots, N\}$ via the principal minor of a positive semidefinite kernel matrix $L \in \mathbb{R}^{N \times N}$:
+$$L_{ij} \;=\; q_i \, (\phi_i^\top \phi_j) \, q_j, \qquad q_i \;=\; \exp\!\big(\beta \, s(q, b_i)\big), \qquad \|\phi_i\|_2 = 1$$
+where $s(q, b_i)$ is the brick's Dual-Channel relevance score (`L1 IDF + L1.5 SIGReg`), $\beta \ge 0$ tunes relevance vs. diversity, and $\phi_i \in \mathbb{S}^{127}$ is the brick's isotropic `SIGReg` embedding. Then:
+$$P(S) \;\propto\; \det(L_S) \;=\; \left(\prod_{i \in S} q_i^2\right) \cdot \det(G_S) \;=\; \left(\prod_{i \in S} q_i^2\right) \cdot \operatorname{Vol}^2\!\big(\{\phi_i : i \in S\}\big).$$
+Three properties make DPPs extraordinarily well-suited to KVDeck:
+1. **Fermionic Repulsion:** If brick $j$ is redundant with an already selected brick $i$ ($\phi_j \approx \phi_i$), the parallelotope collapses ($\operatorname{Vol} \to 0 \implies \det(L_S) \to 0$). The router automatically skips redundant clones in Topic A and grabs orthogonal evidence from Topics B and C!
+2. **Submodular Fast Greedy MAP (`< 0.1 ms`):** Because $f(S) = \log \det(L_S)$ is submodular, incremental Cholesky updates (Chen et al., NeurIPS 2018) select a $(1 - 1/e)$-optimal $k$-brick subset in **$O(k^2 N)$** time: at step $t$, each candidate's marginal gain is simply $\log(d_i^2)$ where $d_i^2$ is its remaining squared norm orthogonal to the already chosen bricks!
+3. **Unifying Bridge to `M02` (Löwdin Stability!):** Notice that $\det(G_S) = \prod_{m=1}^k \lambda_m(G_S)$. Maximizing $\det(L_S)$ doesn't just diversify retrieved evidence — it **maximizes the conditioning of the Gram matrix $G_S$**, directly preventing eigenvalue blowup inside Löwdin's $G_S^{-1/2}$ during `K=8` GDN composition!
+
+#### Builder Code Sketch (Fast Cholesky Greedy MAP DPP)
+```python
+import numpy as np
+
+def dpp_greedy_map(Phi: np.ndarray, scores: np.ndarray, k: int, beta: float = 1.5, eps: float = 1e-12) -> list[int]:
+    """Fast O(k^2 N) incremental-Cholesky greedy MAP DPP selection (Chen et al. 2018)."""
+    N = Phi.shape[0]
+    Phi_norm = Phi / np.maximum(np.linalg.norm(Phi, axis=1, keepdims=True), eps)
+    q = np.exp(beta * (scores - float(np.max(scores))))
+    B = Phi_norm * q[:, None]             # L = B @ B.T
+    di2 = np.sum(B * B, axis=1).copy()    # residual squared norm orthogonal to selected set
+    cis = np.zeros((k, N), dtype=np.float64)
+    selected: list[int] = []
+    for step in range(min(k, N)):
+        j = int(np.argmax(di2))
+        if di2[j] <= eps:
+            break
+        selected.append(j)
+        if step == k - 1:
+            break
+        dj = np.sqrt(di2[j])
+        # Compute new Cholesky row for all candidates i
+        eis = (B @ B[j] - (cis[:step, j] @ cis[:step, :] if step > 0 else 0.0)) / dj
+        cis[step] = eis
+        di2 = np.maximum(di2 - eis * eis, 0.0)
+        di2[j] = -1.0  # exclude already chosen
+    return selected
+```
+
+#### Pre-Registered 5–10 Minute Micro-Probe
+- **Setup:** Plug `dpp_greedy_map` into `HippocampalIndex.route_dual_channel()` (`kvlink/studio/hippocampal_index.py`) and evaluate on multi-hop MDQA + `40/40` Hive scout-routing logs, sweeping $k \in \{2, 3, 4, 8\}$ and $\beta \in \{0.5, 1.5, 3.0, 6.0\}$. (Run the full synthetic cluster-collapse permutation sweep in **Probe 1** of the `M08` notebook!).
+- **Placebos (Law L1):** (a) Standard greedy top-$k$ cosine, (b) uniform random-$k$ subset (checks whether pure randomness beats greedy without relevance $q_i$), (c) $\beta \to \infty$ sanity check (must recover exact greedy top-$k$).
+- **PASS Gate:** Multi-hop all-evidence coverage improves $\ge +8\text{pp}$ on clustered corpora with `0.0pp` regression on single-hop code queries and `< 0.5 ms` added CPU routing latency.
+- **KILL Gate:** If real repo brick embeddings have low intra-topic redundancy (coverage lift `< +1pp` or single-hop code precision drops `> 2pp`), **KILL** global DPP default and gate DPP strictly to multi-doc / Hive Scout diversity mode.
+
+---
+
+### Capstone Track 5 — Action-Conditioned `Edit-JEPA`, `Tree-JEPA` & Symplectic / Null-Space Continual Learning
+
+#### The Broken Seam (`M03`, `M05`, `M07` → `L2`, `L4`, `L5`)
+Modules `M03–M07` gave an agent bounded-VRAM memory (`4.5M` streaming hives), isotropic brick routing (`SIGReg`), and tamper-evident adapting memory cores (`.kvcore`). Three open scaling & agency bottlenecks sit right beyond `M07`:
+1. **Expensive Trial-and-Error Edits:** Coding agents currently spend thousands of thinking tokens + full `pytest` cycles to discover whether a proposed diff breaks a distant invariant.
+2. **Flat Routing Beyond `10,000` Bricks:** Scanning every brick's `SIGReg` vector linearly works effortlessly at `N = 256` (`0.336 ms`), but scaling a lifelong workspace to `50M+` tokens (`N = 10,000–100,000` bricks) needs hierarchical routing.
+3. **Catastrophic Forgetting in `.kvcore` Reflexes:** As a `.kvcore` cartridge accumulates `ReflexState` / `Glue LoRA` updates over hundreds of sessions (`M07`), unconstrained gradient steps overwrite earlier skills and drift Base-KV KL.
+
+#### Exact Math: Three Tightly Coupled Latent Mechanisms
+
+##### 5a. Action-Conditioned `Edit-JEPA` (Latent Edit → Outcome Planning)
+Instead of autoregressively simulating every changed token, train a tiny energy/predictor network $f_\theta$ strictly inside the **`128`-d isotropic `SIGReg` space** (`M05`):
+$$\hat{z}_{t+1} \;=\; f_\theta(z_t, a_t) \;\in\; \mathbb{R}^{128}, \qquad \mathcal{L}_{\mathrm{Edit\text{-}JEPA}} \;=\; \left\| \hat{z}_{t+1} - \operatorname{sg}(z_{t+1}) \right\|_2^2 + \lambda_{\mathrm{SIGReg}}\,\mathcal{R}_{\mathrm{iso}}(\hat{z}_{t+1}) + \mathcal{L}_{\mathrm{BCE}}\!\left(g_\psi(\hat{z}_{t+1}),\, y_{\mathrm{test}}\right)$$
+where $z_t$ is the current workspace `SIGReg` summary, $a_t$ is an encoded candidate unified diff / AST edit action, $\operatorname{sg}(\cdot)$ is stop-gradient (or EMA target encoder), and $g_\psi(\hat{z}_{t+1})$ predicts test-suite pass probability. Because `SIGReg` enforces isotropy, the latent predictor cannot collapse to trivial constants even without negative pairs — letting an agent roll out `M = 16` candidate edit trajectories in `< 2 ms` of latent space before committing a single expensive generation!
+
+##### 5b. `Tree-JEPA` Hierarchical `256k` Super-Cluster Routing Over `4.5M+` Hives
+Build a recursive $B$-ary tree ($B = 8$, matching our `K=8 sym_norm` `256k` Super-Scouts from `M03`!) over brick embeddings $\{z_1, \dots, z_N\}$:
+- **Leaf nodes:** Individual `32k` `.kvb` bricks with `256 B` FP16 `SIGReg` vectors.
+- **Internal nodes (`256k` Super-Clusters):** Each parent node $P$ aggregates its $K=8$ children via a learned isotropic pooling projection $z_P = \operatorname{norm}(W_{\mathrm{pool}} \sum_{c \in P} \alpha_c z_c)$ trained with `SIGReg` to preserve query inner-product bounds.
+- **Beam + DPP Descent:** At query time, descend the top-$b$ branches at each tree level using **DPP repulsive selection** (Track 4) so Scouts explore orthogonal super-clusters in $O(B \log_B N)$ time rather than scanning all $N$ bricks!
+
+##### 5c. Null-Space Projection & Symplectic Continual Updates for `.kvcore` Reflexes
+When a `.kvcore` updates its low-rank `Glue LoRA` / `ReflexState` weight matrix $W \leftarrow W + \Delta W$ on a new session while preserving anchored core behaviors (whose input activations span the top-$r$ singular subspace $U_r \in \mathbb{R}^{d \times r}$ of $C_{\mathrm{anchor}} = \sum_i x_i x_i^\top$), project the update onto the **orthogonal complement (null space)** $P_\perp$:
+$$P_\perp \;=\; I - U_r U_r^\top, \qquad \Delta W_{\mathrm{safe}} \;=\; \Delta W \, P_\perp \implies \Delta W_{\mathrm{safe}}\, x_i \;=\; 0 \quad \forall x_i \in \operatorname{span}(U_r).$$
+Going one step deeper, view long-horizon `.kvcore` weight/memory evolution as a **Hamiltonian dynamical system** with state $q_t$ (fast reflex weights) and conjugate momentum $p_t$ (consolidated episodic trace) governed by energy $H(q, p)$:
+$$q_{t+1} = q_t + \eta\,\nabla_p H(q_t, p_t), \qquad p_{t+1} = p_t - \eta\,\nabla_q H(q_{t+1}, p_t) \qquad (\text{symplectic Euler / leapfrog}).$$
+Unlike dissipative exponential decay (which caused `decay_blend`'s $0.65^7$ erasure in `M02`!), a **symplectic integrator** preserves phase-space volume ($\det(\partial(q_{t+1}, p_{t+1}) / \partial(q_t, p_t)) = 1$, Liouville's theorem), preventing runaway norm blowup *and* dissipative memory collapse over hundreds of adaptation cycles!
+
+#### Builder Code Sketch (Null-Space Orthogonal Complement Projector)
+```python
+import numpy as np
+
+def nullspace_project_update(delta_W: np.ndarray, X_anchor: np.ndarray, energy_keep: float = 0.99) -> np.ndarray:
+    """Project a .kvcore reflex update delta_W onto the null space of anchored activations."""
+    _, s, Vt = np.linalg.svd(X_anchor, full_matrices=False)
+    cum = np.cumsum(s * s) / max(float(np.sum(s * s)), 1e-12)
+    r = int(np.searchsorted(cum, energy_keep)) + 1
+    U_r = Vt[:r].T  # [d_in, r] orthonormal basis of anchored core inputs
+    return delta_W - (delta_W @ U_r) @ U_r.T  # exact delta_W @ (I - U_r U_r^T)
+```
+
+#### Pre-Registered 5–10 Minute Micro-Probes (3 Sub-Gates)
+| Sub-Track | 5–10 Min Probe Setup | Adversarial Placebo | PASS Gate | KILL Gate |
+|---|---|---|---|---|
+| **5a · `Edit-JEPA`** | Train 2-layer `128`-d MLP predictor on 500 `(z_t, diff_embed, pytest_pass)` tuples from `KV-OS v3` logs; evaluate on unseen repos. | Diff-length + file-count logistic baseline (no latent state $z_t$). | Unseen-repo pass/fail AUROC $\ge 0.78$ and $\ge +0.10$ over diff-length placebo. | AUROC `< 0.65` (latent `128`-d state lacks syntactic fidelity to predict test breaks → keep AST + fast memoized `pytest`). |
+| **5b · `Tree-JEPA`** | Build 2-level $64 \times 64 = 4,096$-brick (`16M`-tok) isotropic hierarchy; compare beam-DPP descent vs. flat exact scan. | Random cluster tree (no `SIGReg` semantic clustering). | $\ge 95\%$ top-8 recall parity vs. flat scan at $\le 15\%$ dot-product FLOPs. | Recall `< 85%` even with beam width 8 (flat FP16 SIMD scan at `N=4,096` is still `< 2 ms`, so skip tree complexity until `N > 50k`). |
+| **5c · Null-Space `.kvcore`** | Run 5 sequential `r=4` `Glue LoRA` session adaptations with vs. without $P_\perp$ projection on `DualCoreSessionRunner`. | Unconstrained SGD + isotropic weight decay. | Anchor Base-KV KL drift $\le 0.02$ nats across all 5 tasks while retaining $\ge 90\%$ new-task gain. | Null space saturates (`r ≈ d`) by task 3, choking new-task adaptation (`< 50%` gain) → switch to rank-growing orthogonal LoRA blocks. |
+
+---
+
+### Master Capstone Synthesis Matrix
+
+| Track | Math Discipline | Broken Seam Addressed | Unifying Laws | Live KVDeck Code Seam | Probe Budget | Primary Kill-Switch |
+|---|---|---|---|---|---|---|
+| **1** | Information Geometry (Fisher-Rao) | `X3` Euclidean Ridge `3.1%` EM vs. `X4` `96.9%` EM | L1, L2, L5 | `x3/x4` `CacheBridge` projectors | 5 min | Non-local multi-layer co-adaptation needed (`< 50%` EM) |
+| **2** | RMT & Free Probability | `K=16/32` GDN noise bulk under Löwdin $G^{-1/2}$ | L1, L2 | `kvlink/arch/base.py`, `kvb2_fp8_mrope_shift.cu` | 10 min | Real GDN spectra are power-law with no MP edge |
+| **3** | Sheaf Theory ($H^1$ Cohomology) | Cross-file / multi-agent breaks invisible to single-file `ast_hash` | L1, L3, L5 | `kvlink/studio/hippocampal_index.py` | 10 min | Neural maps copy `VoE-CoW` syntax noise → symbolic AST sheaf |
+| **4** | Determinantal Point Processes | Greedy top-$k$ cluster collapse + Löwdin ill-conditioning | L1, L2 | `hippocampal_index.py` (`route_dual_channel`) | 5 min | Sparse real repos show `< +1pp` multi-hop lift |
+| **5** | `Edit/Tree-JEPA` & Null-Space/Symplectic | Latent edit planning, `50M`-tok routing, `.kvcore` forgetting | L1, L2, L4, L5 | `memory_core.py`, `hippocampal_index.py` | 10 min | `128`-d latent misses syntax; flat SIMD beats tree; null space fills |
+
+---
+
+## Beat 2 — Interactive Permutation Notebook (`M08_frontier_math_capstones.ipynb`)
+
+Open and execute [M08_frontier_math_capstones.ipynb](../notebooks/M08_frontier_math_capstones.ipynb) to run **three live, falsifiable mathematical micro-probes** with systematic parameter sweeps:
+
+1. **Probe 1 — Greedy Top-$k$ vs. DPP $\det(L_S)$ Diversity Selection:** On a clustered synthetic brick corpus (4 redundant bricks on Topic A + 2 orthogonal bricks on Topics B & C), sweep $k \in \{2, 3, 4\}$ and temperature $\beta \in \{0.5, 1.5, 3.0, 6.0\}$. Watch greedy top-$k$ collapse onto Topic A (`1/3` coverage) while Cholesky-DPP captures **all 3/3 topics** and lifts $\log\det(G_S)$ volume and $\lambda_{\min}(G_S)$!
+2. **Probe 2 — Gavish-Donoho Optimal Singular-Value Shrinkage on $K \in \{4, 8, 16\}$ Noisy GDN States:** Permute noise level $\sigma$ and $K$, comparing `decay_blend` vs. raw Löwdin `sym_norm` vs. **Gavish-Donoho Denoised + Löwdin `sym_norm`** vs. an adversarial **Random-Mask Placebo**. Watch Marchenko-Pastur bulk stripping rescue `K=16` planted-fact recall SNR!
+3. **Probe 3 — Toy Sheaf $H^1$ Restriction Mismatch Detector:** Build a 3-brick dependency cycle (`schema.py – router.py – handler.py`) with explicit coboundary matrix $B = \delta^0$ and Sheaf Laplacian $L_{\mathcal{F}} = B^\top B$. Verify exact `0.000000` energy on both consistent workspaces **and** large private cosmetic refactors (solving the `VoE-CoW` trap!), vs. sharp positive obstruction + exact broken-edge localization on silent cross-file bugs and cyclic $H^1$ holonomy contradictions!
+
+> **Compute Scale Toggle (`Cell 1`):** Flip `SCALE` (or set `KVDECK_COURSE_SCALE`) between:
+> - `"cpu_fast"` *(default CI)* — `<5s` on CPU, **zero `torch` import verified**.
+> - `"cpu_deep"` — larger dimensions and denser parameter sweeps (`~1–2 min` CPU).
+> - `"cuda_chonk"` — lazy-imports PyTorch CUDA only inside that branch to scale DPP matrices, `K=16/32` `128×128` Gavish-Donoho SVD, and large Sheaf Laplacians on GPU!
+
+---
+
+## Beat 3 — Go Deeper & Curated Reading Map
+
+If one of these five tracks clicks with you, skip pop-math blog posts and go straight to the foundational primary sources below:
+
+### 1. Information Geometry & Second-Order Curvature
+- **Shun-ichi Amari**, *Information Geometry and Its Applications* (Springer, 2016) — the canonical textbook on the Fisher-Rao metric, natural gradients, and dually flat manifolds.
+- **James Martens & Roger Grosse**, *"Optimizing Neural Networks with Kronecker-Factored Approximate Curvature (K-FAC)"* (ICML 2015) — practical block-diagonal Fisher approximation directly adaptable to KV linear bridges.
+- **James Martens**, *"New Insights and Perspectives on the Natural Gradient Method"* (JMLR 2020) — clears up common misconceptions between Fisher, Generalized Gauss-Newton, and empirical Fisher.
+
+### 2. Random Matrix Theory & Free Probability
+- **Matan Gavish & David L. Donoho**, *"The Optimal Hard Threshold for Singular Values is $4/\sqrt{3}$"* (IEEE Trans. Information Theory, 2014) and *"Optimal Shrinkage of Singular Values"* (IEEE Trans. Information Theory, 2017) — exact derivations of $\omega(\beta)$ and $\eta_F^*(y; \beta)$ used in Probe 2.
+- **Vladimir A. Marchenko & Leonid A. Pastur**, *"Distribution of Eigenvalues for Some Sets of Random Matrices"* (Mat. Sb., 1967) — the bulk edge law.
+- **Jinho Baik, Gérard Ben Arous & Sandrine Péché**, *"Phase Transition of the Largest Eigenvalue for Nonnull Complex Sample Covariance Matrices"* (Annals of Probability, 2005) — why signal spikes above the bulk get pushed outward (the BBP transition).
+- **James A. Mingo & Roland Speicher**, *Free Probability and Random Matrices* (Fields Institute Monographs, Springer, 2017) — free additive convolution ($\boxplus$) for sums of independent high-dimensional matrices.
+
+### 3. Cellular Sheaf Theory & Graph Cohomology
+- **Jakob Hansen & Robert Ghrist**, *"Toward a Spectral Theory of Cellular Sheaves"* (Journal of Applied and Computational Topology, 2019) — crystal-clear linear-algebraic introduction to $\delta^0$, $L_{\mathcal{F}}$, and opinion/consensus dynamics on graphs.
+- **Cristian Bodnar, Francesco Di Giovanni, Benjamin Chamberlain, Pietro Liò & Michael Bronstein**, *"Neural Sheaf Diffusion: A Topological Perspective on Heterophily and Oversmoothing in GNNs"* (NeurIPS 2022) — learning restriction maps end-to-end when graph neighbors disagree.
+- **Michael Robinson**, *Topological Signal Processing* (Springer, 2014) — practical engineering applications of sheaves to sensor fusion and consistency verification.
+
+### 4. Determinantal Point Processes & Submodular Diversity
+- **Alex Kulesza & Ben Taskar**, *"Determinantal Point Processes for Machine Learning"* (Foundations and Trends in Machine Learning, 2012) — the single best self-contained monograph on $L$-ensembles, quality-vs-diversity decomposition, and geometry.
+- **Laming Chen, Guoxin Zhang & Eric Zhou**, *"Fast Greedy MAP Inference for Determinantal Point Process to Improve Recommendation Diversity"* (NeurIPS 2018) — the exact $O(k^2 N)$ incremental Cholesky algorithm implemented in Probe 1.
+
+### 5. JEPA World Models, Isotropy & Continual Geometry
+- **Yann LeCun**, *"A Path Towards Autonomous Machine Intelligence"* (2022) & **Randall Balestriero & Yann LeCun**, *LeJEPA / SIGReg* — non-contrastive latent prediction stabilized by isotropic Gaussian regularization.
+- **Gobinda Saha, Isha Garg & Kaushik Roy**, *"Gradient Projection Memory for Continual Learning (GPM)"* (ICLR 2021) & **Guanxiong Zeng et al.**, *"Continual Learning of Context-Dependent Processing in Neural Networks (OWM)"* (Nature Machine Intelligence, 2019) — orthogonal null-space projection for zero-forgetting weight updates.
+- **Ernst Hairer, Christian Lubich & Gerhard Wanner**, *Geometric Numerical Integration: Structure-Preserving Algorithms for Ordinary Differential Equations* (Springer, 2006) — why symplectic integrators conserve phase-space volume across long trajectories where dissipative schemes collapse.
+
+---
+
+### Mini-16-Mode Self-Check (3 Questions)
+
+Before starting a capstone PR or GPU run, pressure-test your intuition across three scientific modes:
+
+1. **Counterfactual Mode (Track 2 — Gavish-Donoho):**  
+   *Suppose you run Gavish-Donoho shrinkage on real `Qwen4-35B-A3B` GDN states and discover that `K=16` recall jumps `+8pp`, **even when** you keep `decay_blend` instead of Löwdin `sym_norm`. What does that counterfactual tell you about the dominant bottleneck — and what single follow-up ablation separates "denoising per brick" from "cross-brick orthogonalization"?*
+
+2. **Adversarial / Broken Near-Match Mode (Track 3 — `Sheaf-CoW`):**  
+   *Design a concrete 2-file Python edit pair where `b0` (`pricing.py`) and `b1` (`checkout.py`) share an untouched function signature `def compute_total(cents: int) -> int`, yet `b0` silently switches its semantic convention from tax-exclusive to tax-inclusive. Why would a purely symbolic AST-interface sheaf output $E_{\mathcal{F}} = 0.0$ on this broken near-match — and which KVDeck seam from `M05` catches it?*
+
+3. **Inversion Mode — How Could This Fake Success? (Track 1 — Fisher Ridge & Track 4 — DPP):**  
+   *Give one way a benchmark for **Fisher-Weighted Ridge** (Track 1) could look like a `+60pp` win while actually failing in deployment, and one way a **DPP router** (Track 4) could inflate its `log det(G_S)` and topic-coverage metrics while actually **hurting** downstream QA accuracy.*

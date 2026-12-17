@@ -1,0 +1,157 @@
+# Module 9 (`M09`) — Low-Level Brick Engineering: BPE Seam Legality, `KVB3` Integrity, FP8 MRoPE Kernels & Cross-Architecture Geometry
+
+> **Navigation:** [← M08: Frontier Math Capstones](M08_frontier_math_capstones.md) · [Course Index](../README.md) · [Math Primer](../APPENDIX_MATH_PRIMER.md) · [Systems & Hardware](../APPENDIX_SYSTEMS_AND_HARDWARE.md) · [Interactive Notebook (`M09`)](../notebooks/M09_lowlevel_kernels_and_arch.ipynb) · [M10: KV-OS v3 Coherency & Time-Machine →](M10_kvos_coherency_and_timemachine.md)  
+> **Prerequisites:** `M01` (Hybrid KV vs. GDN), `M02` (Multi-Brick Composition), `M06` (Cross-Scale KV Transport).  
+> **Unifying Laws in Action:** **L3 · Boundaries & Local-to-Global Gluing**, **L2 · Curved Geometry > Flat Euclidean**, and **L4 · Declarative vs. Non-Parametric Duality**.
+
+---
+
+## Learning Objectives
+
+By the end of this module you will be able to:
+1. Prove why naive whitespace page padding (`[198]*r`, `[220]*r`) triggers **two-sided BPE seam poison** (`47×` KL spikes and `16.8×` reasoning bloat) and enforce exact round-trip legality via [`kvlink/bpe_seam.py`](../../../kvlink/bpe_seam.py).
+2. Read, construct, and verify fail-closed **4 KiB-aligned `KVB3` containers** (`CRC32C` + 5× `BLAKE2b-128` identity tags + `IDX_K`-first layout) in [`kvlink/kvb_format.py`](../../../kvlink/kvb_format.py).
+3. Explain the exact algebra behind **SM120 FP8 E4M3FN in-place MRoPE rotation** (`k_descale` commutativity + zero-requant `uint4` NoPE streaming) across Kernels 1–9 of `helios/src/kvlink/kvb2_fp8_mrope_shift.cu`.
+4. Navigate **cross-architecture KV geometry traps** across `Qwen4-35B-A3B`, `Gemma-4` (`D/2`-stride `25%` proportional RoPE + tied `K = V` global layers), and `DeepSeek-V4.1-Flash` (`CSA2/MLA` FP4 + `196B` Layer 1/14 Engram — why raw MLA→GDN KV transfer is a **Hard NO-GO** while a `<15 GiB` **Platonic Engram Cartridge** into Qwen4 Layer-2 PLE is a falsifiable Conditional GO!).
+
+---
+
+## Beat 1 · Core Text: From Token Seams to SM120 Kernels & Cross-Family Architectures
+
+### 1. Two-Sided BPE Seam Poison: Why Page Padding Is Not Inert Whitespace
+
+When modular KV systems compile independent files into fixed GPU pages (`page_tokens = 64` for `Qwen4` / `Llama-3` / `Olmicro`; `128` for `Inkling 2 Mini` / `Gemma-4`), every file whose token length is not a multiple of `page_tokens` needs `rem` padding tokens to close the last page.
+
+A naive engineer pads with repeated single-newline tokens (`[198] * rem`) or repeated single-space tokens (`[220] * rem`). **That single line of code silently poisons hybrid models:**
+
+- Every modern byte-level BPE code tokenizer (`Qwen4`, `Inkling 2 Mini`, `Qwen3`, `Llama-3`, `Olmicro`) includes merged multi-whitespace tokens (`"\n\n"`, `"\n\n\n"`, `"  "`, `"    "`, `"\t\t"`).
+- Consequently, raw natural text can **never** emit the unmerged bigram `[198, 198]` (two separate single-newline tokens) or `[220, 220]`.
+- Feeding unmerged `[198, 198]` tokens across a brick boundary injects an out-of-distribution impulse directly into **30 Gated DeltaNet layers** (`Qwen4`) and **48 width-4 causal short-convolutions (`sconv W=4`)** (`Inkling 2 Mini`)!
+
+#### Verified Empirical Damage & Five-Tokenizer Audit ([`docs/BPE_SEAM_AUDIT.md`](../../BPE_SEAM_AUDIT.md))
+
+- **Live `Qwen4-35B-A3B` (`30k`-tok `django-17087`):** Just **7 unmerged `[198]` pad tokens** caused a **`47×` KL spike (`0.0042 → 0.1987`)** and **`16.8×` reasoning bloat (`182t → 3,061t`)** — cured `10.3×` (`298t`) by `BpeValidPagePadder`.
+- **Live `Inkling 2 Mini` (`sconv W=4`):** A *left-only* pad ending in `198` (`"\n"`) right before a downstream brick starting with `198` (`"\n### FILE:"`) recreated `[198, 198]` across the right seam, shocking all 48 short-convolutions!
+
+To close both seams permanently, [`kvlink/bpe_seam.py`](../../../kvlink/bpe_seam.py) enforces the **Two-Sided Seam Legality Invariant** for brick tail $u$, alignment pad $v$ (`len(v) == rem`), and downstream brick head $w$:
+
+$$\mathrm{encode}\big(\mathrm{decode}(u \mathbin{\Vert} v \mathbin{\Vert} w)\big) \;=\; u \mathbin{\Vert} v \mathbin{\Vert} w$$
+
+with **zero** adjacent unmerged `[nl, nl]` tokens inside $v$ or across $(u_{-1}, v_0)$ or $(v_{-1}, w_0)$. Across **`22,000` seam-remainder cases per strategy** (`400` boundary pairs × `11` remainders × `5` production tokenizers):
+
+| Production Tokenizer | Vocab | Raw Unpadded Illegal | Naive `[nl]*r` Valid (`[nl,nl]`%) | Naive `[" "]*r` Valid | Left-Only `BpeValid` (`[nl,nl]`%) | **Two-Sided `BpeValidPagePadder`** |
+|---|---:|---:|---:|---:|---:|---:|
+| **`Qwen4-35B-A3B`** | `248,077` | `18.0%` | `1.2%` (`93.5%`) | **`0.0%`** | `80.5%` (`9.1%`) | **`100.0%` (`0.0%`)** |
+| **`Inkling 2 Mini`** | `200,058` | `17.0%` | `1.2%` (`93.5%`) | **`0.0%`** | `80.9%` (`9.1%`) | **`100.0%` (`0.0%`)** |
+| **`Qwen3` / `Llama-3` / `Olmicro`** | `100k–152k` | `19.5%` | `0.4%` (`93.0%`) | **`0.0%`** | `79.5%` (`0.05%`) | **`100.0%` (`0.0%`)** |
+
+Notice two shocking lessons: **(1)** even *unpadded* raw brick concatenation produces `17.0%–19.5%` illegal seams, and **(2)** left-only padding still leaks `~20%` right-seam merges (`9.1%` direct `[198, 198]` shocks on Qwen4 & Inkling 2) until non-merging comment/separator templates (`"# - ... ~"`, `"~"`, `"|"`, `"^"`, `"@"`) are verified against *both* neighbors!
+
+---
+
+### 2. Fail-Closed Storage: The 4 KiB-Aligned `KVB3` Binary Container
+
+Once a brick is extracted cleanly, it must survive NVMe storage, host-RAM warm caches, and concurrent multi-agent mounts without silent corruption or cross-primer contamination. [`kvlink/kvb_format.py`](../../../kvlink/kvb_format.py) defines the pure-stdlib reference implementation of the **4 KiB-aligned `KVB3` container**:
+
+```text
+Offset 0x0000  [4,096 B]  Kvb3Superblock (136 B LE header + 3,960 B zero pad)
+                          magic="KVB3\0\0\0\0", version=3.0, header_crc32c (Castagnoli)
+                          5x BLAKE2b-128 identity tags:
+                            model_arch_id | primer_hash | params_hash | content_hash | payload_hash
+Offset 0x1000  [4 KiB*M]  Section Table (64 B per Kvb3SectionSpec, padded to 4 KiB)
+                          (kind, layer, dtype, flags, row_bytes, row_tokens, rows, offset, bytes, crc32c)
+Offset 0x2000+ [4 KiB*..] 4 KiB-aligned Section Payloads (IDX_K placed FIRST for 1-read routing!)
+```
+
+Three systems invariants make `KVB3` production-hardened for NVMe `O_DIRECT` / `mmap`:
+1. **10 Typed Section Kinds (`KvbSectionKind`):** `TOKENS (1)`, `ATTN_K (2)`, `ATTN_V (3)`, `ATTN_KV_GROUP (4)`, `IDX_K (5)`, `RECR_B/A/R (6/7/8)`, `PLE_P (9)`, `HOT_GROUPS (10)` — plus forward-compatible `SECTION_FLAG_OPTIONAL = 1 << 0` (used by `.kvb4` drafts for `PLATONIC_SIGREG_LATENT = 11` and `SUPERBLOCK_FLAG_DEROPE_CANONICAL = 1 << 1`).
+2. **Contiguous `IDX_K`-First Layout (`order_sections_idx_k_first`):** Placing `IDX_K` selector keys immediately after the section table lets a router read *only* the routing summary in a single contiguous 4 KiB NVMe read without faulting megabytes of `ATTN_K/V` pages into RAM.
+3. **Two-Phase Atomic Crash-Safe Commit + Fail-Closed Verification:** `write_kvb3()` writes a zeroed placeholder superblock, streams all 4 KiB-aligned sections + `fsync()`, seeks back to byte `0` to write the finalized superblock (`payload_hash` + `header_crc32c`), `fsync()`s again, and atomically `os.replace()`s the temp file. `read_kvb3()` refuses any bit-flip (`KvbFormatError`), truncation, unknown major version, or mismatched `model_arch_id / primer_hash / params_hash` (`KvbIdentityError`).
+
+---
+
+### 3. SM120 FP8 E4M3FN In-Place MRoPE Rotation & Batched Kernels (Kernels 1–9)
+
+In `M02` we studied Kernels 10–12 (GDN Löwdin orthogonalization). Beneath them in `helios/src/kvlink/kvb2_fp8_mrope_shift.cu` sit **Kernels 1–9** — the Blackwell SM120 (`RTX PRO 6000 / gb202`) assembly line that mounts quantized KV bricks at sub-millisecond latency without re-running prefill!
+
+#### The Algebraic Gem: Why FP8 In-Place Rotation Commutes With `k_descale`
+
+Helios stores paged keys `main_k_cache` (`[max_pages, 64, 2, 256]`, `32,768 B/page`) in **FP8 E4M3FN** (`max_finite = 448.0`) scaled by a per-layer scalar `k_descale` $s > 0$: $k_{\text{real}} = s \cdot k_{\text{fp8}}$. Suppose we relocate a brick by $\Delta p = \text{pos}_{\text{target}} - \text{orig\_pos\_offset}$. On every 2D rotary pair $(p, p + \text{half\_rot})$ for $p \in [0, 32)$ (`rotary_dim = 64`, `rope_theta = 1e7`):
+
+$$R(\Delta p) = \begin{pmatrix} \cos(\Delta p\,\omega_p) & -\sin(\Delta p\,\omega_p) \\ \sin(\Delta p\,\omega_p) & \cos(\Delta p\,\omega_p) \end{pmatrix}, \qquad \omega_p = \theta^{-2p / d_{\text{rot}}}.$$
+
+Because $R(\Delta p)$ is **linear and orthogonal** ($\|R(\Delta p) x\|_2 = \|x\|_2$), scalar multiplication commutes identically:
+
+$$\frac{1}{s}\, R(\Delta p)\big(s \cdot k_{\text{fp8}}\big) \;=\; R(\Delta p)\, k_{\text{fp8}}!$$
+
+**Consequence (`Kernel 4` & `Kernel 5`):** Rotating paged FP8 keys in-place needs **ZERO lookup of `k_descale`** (`inv_descale = 1.0f`)! Even better, in **`Kernel 5` (`kvb2_batch_copy_shift_main_k_fp8`)**, each 64-thread block splits into two overlapping warps:
+- **Warp 0 (`tid < 32`):** Decodes FP8 rotary dims `[0..63]` → applies NeoX half-rotation $R(\Delta p)$ → saturates back to FP8 E4M3FN.
+- **Warp 1 (`tid >= 32`):** Streams all `192` **NoPE dims `[64..255]`** via vectorized 16-byte **`uint4`** loads/stores with **ZERO dequantization and ZERO re-quantization loss**! (And when `dpos == 0`, the entire 256-byte row takes a pure `uint4` fast path.)
+
+#### Complete Map of Helios SM120 Kernels 1–9 (`kvb2_fp8_mrope_shift.cu`)
+
+| Kernel | Function | Hardware & Precision Design |
+|---|---|---|
+| **K1** | `kvb2_mount_k_mrope_fp8` | Pre-RoPE BF16 rotary `[0..63]` → interleaved 3-axis Qwen4 MRoPE `(11,11,10)` → single-pass FP8 quant + direct NoPE FP8 copy |
+| **K2** | `kvb2_shift_compressed_k_mrope` | Rotates pooled BF16 `compressed_k_cache` (16 records/page) by `delta_pos` |
+| **K3** | `kvb2_compose_gdn_state` | Single-layer GDN `STATE_ROWS` compose (`NAIVE_ZERO`, `NAIVE_LAST`, convex `DECAY_BLEND`) |
+| **K4** | `kvb2_shift_main_k_fp8_inplace` | In-place FP8 MRoPE shift exploiting `k_descale` commutativity (NoPE untouched) |
+| **K5** | `kvb2_batch_copy_shift_main_k_fp8` | **1-launch batched** FP8 K copy+shift across ALL planes × pages (Warp 0 rotary, Warp 1 `uint4` NoPE) |
+| **K6** | `kvb2_batch_copy_pages_u128` | **1-launch batched** `uint4` (16B) copy for position-invariant planes (`kv-*-value`) |
+| **K7** | `kvb2_batch_copy_shift_selector_bf16` | **1-launch batched** BF16 selector (`IDX_K`) copy + MRoPE shift (16 recs/page, `d=128`, `rot=64`) |
+| **K8** | `kvb2_batch_compose_gdn_state` | **1-launch batched** FMA weighted blend across ALL GDN spans × ALL bricks |
+| **K9** | `kvb2_batch_stitch_local_rings` | **1-launch batched** `uint4` cyclic ring-buffer stitch (`pos mod ring_pages`) for local SWA rings (`Inkling 2 Mini`: 80 rings × 9×128 KiB pages!) |
+
+---
+
+### 4. Cross-Architecture KV Geometry Taxonomy: `Qwen4` vs. `Gemma-4` vs. `DeepSeek-V4.1-Flash`
+
+A brick relocation or cross-model transport algorithm written for Llama-3 or Qwen4 will **silently destroy** another model family if you miss its exact geometric invariants. Compare the three flagship architectures documented in [`kvlink/arch/`](../../../kvlink/arch/registry.py) and `CROSS_MODEL_KV_DEEPSEEK_SYNTHESIS.md`:
+
+| Dimension | `Qwen4-35B-A3B` | `Gemma-4 (12B → 31B)` | `DeepSeek-V4.1-Flash` |
+|---|---|---|---|
+| **Backbone** | 40L Hybrid MoE (`30` GDN + `10` QSA Sparse) | Pure-Attn Dense (`48L` / `60L`, `5:1` SWA:Global) | **40L Causal Encoder-Decoder (CED)** MoE (`20L` Enc + `20L` Dec) |
+| **KV Geometry** | `10` QSA: `2×256` (`64` MRoPE + `192` NoPE) + `128`-d `IDX_K`; `30` GDN: `32×128×128` FP32 | SWA (`W=1024`, `d=256`): `8→16` KV heads; **Global (`d=512`)**: `1→4` KV heads, **`attention_k_eq_v = true`** ($K \equiv V$!) | **CSA2 / MLA:** `1` compressed KV head `d=512`, **FP4 (E2M1)** (`890 B/tok`), Full/Reindex/Reuse modes |
+| **RoPE Pairing** | NeoX half-rot `[0..32) ↔ [32..64)` (`θ=1e7`, denom `rotary_dim=64`) | **Global `D/2`-stride `25%` proportional RoPE:** `[0..64) ↔ [256..320)` (`θ=1e6`, denom `head_dim=512`!) | Decoupled MLA rotary key + compressed latent |
+| **Static N-Gram Port** | **`20B` Layer-2 PLE** (`19.07 GiB` Host RAM, `d=2048`) | Edge models (`E2B/E4B`) only | **`196B` Engram** (`~188 GiB` FP8 NVMe `mmap`) at **Layers 1 & 14** (`d=5120`) |
+
+#### Trap 1: Gemma-4's `D/2`-Stride Proportional RoPE & Tied `K = V` (`kvlink/arch/gemma4_hybrid.py`)
+
+In `Gemma-4` Global layers (`global_head_dim = 512`, `partial_rotary_factor = 0.25`, `rotary_dim = 128`), `apply_rotary_pos_emb` splits $K$ at **`D // 2 = 256`**, NOT at `rotary_dim // 2 = 64`!
+- Active rotary pairs are **`(p, p + 256)` for `p in [0..64)`** (`128` rotated dims), while **`[64..256)` and `[320..512)`** (`384` passive NoPE dims) must remain **bit-identical** (`inv_freq == 0`).
+- Calling standard NeoX relocation (`StandardRoPEAdapter`, which pairs `[0..64)` with `[64..128)`) **silently corrupts 64 NoPE dimensions and misses 64 rotary dimensions on every single global layer!**
+- Furthermore, because **`attention_k_eq_v = true`**, $K$ and $V$ are the exact same physical tensor! Per **`VReparo` (`arXiv:2610.15721`)**, Value drift rotates the receiver's residual stream linearly ($\sum_j p_j v_j W_O$) — causing far worse behavioral/safety drift (`HarmBench ASR 57.28% → 39.21%` when repaired) than Key drift (which is normalized through softmax). On Gemma-4 global layers, you cannot tune $W^K$ and $W^V$ independently; `CacheBridge` must optimize a joint attention + value-norm objective, while KVDeck's query-side **`Glue LoRA` (`peft_v4_nomoe`, `36.91 MiB`, `Base-KV KL = 0.0`)** acts as the zero-fuser receiver dual to `CacheLink` (`arXiv:2610.15509`)!
+
+#### Trap 2: `DeepSeek-V4.1-Flash` — Why Path 3A Dies & Path 3B Lives
+
+Can we pull `DeepSeek-V4.1-Flash`'s `475 GiB` intelligence (`196B` Engram + `552B` MoE) into `Qwen4-35B-A3B` on `blackforge` (`2×96 GiB = 192 GiB` VRAM)? Rigorous analysis splits this cleanly:
+
+1. **Path 3A — Direct Per-Token KV Transfer (`DeepSeek-REAP-192E` → `Qwen4`): HARD NO-GO.** Even though `50%` REAP (`384E → 192E`, legal vLLM dispatch size) + NVMe `mmap` Engram fits the 40L backbone in `~155 GiB` VRAM, raw KV transfer hits **four compounding walls**: (i) tokenizer mismatch (`129,280` vs. `248,320`), (ii) `1×512` MLA latent vs. `30` non-commutative GDN Householder matrices, (iii) FP4 E2M1 quantization floor, and (iv) `V`-stream behavioral drift. Use `REAP-192E` strictly for **Tier-1 `L3` SWR text maps** or **chunk-level `SIGReg` routing**.
+2. **Path 3B — Byte-Span-Aligned "Platonic Engram Cartridge" (`DeepSeek L1/L14` → `Qwen4 L2 PLE`): CONDITIONAL GO (`<15 GiB` VRAM!).** Because DeepSeek's 40L CED puts **both** Engram modules inside the Encoder at **Layers 1 and 14**, reading its context-gated Engram residual:
+   $$\alpha_t = \sigma\!\left(\frac{\text{RMSNorm}(\mathbf{h}_t)^\top \text{RMSNorm}(W_K \mathbf{e}_t)}{\sqrt{d}}\right), \qquad \mathbf{u}_t = \alpha_t (W_V \mathbf{e}_t), \qquad \mathbf{y}_t = \text{SiLU}(\text{Conv1D}(\text{RMSNorm}(\mathbf{u}_t))) + \mathbf{u}_t$$
+   **never needs the 20-layer Decoder at all!** Layer-1 extraction runs unpruned in **`<15 GiB` VRAM** (Embed + L0 + L1 + NVMe `mmap`), aligns to Qwen4 via exact UTF-8 byte spans, projects into Qwen4's homologous `20B` Layer-2 PLE port (`d=2048`), and injects behind a **zero-init context gate** (`ΔKL_STEM <= 0.01 nats` kill-switch) strictly for **static world/API knowledge** (never mutable repo code, which stays on CoW `.kvb3` bricks!).
+
+---
+
+## Beat 2 · Hands-On Interactive Permutation Notebook
+
+Open and run **[`notebooks/M09_lowlevel_kernels_and_arch.ipynb`](../notebooks/M09_lowlevel_kernels_and_arch.ipynb)** (`<5s` on CPU in `SCALE="cpu_fast"`, zero GPU & zero `torch`; flip `SCALE="cpu_deep"` or `SCALE="cuda_chonk"` to sweep larger tensors). You will run 4 live experiments importing real `kvlink` modules:
+
+1. **Experiment 1 (Two-Sided BPE Seam Audit — real `kvlink.bpe_seam`):** Sweep naive `[nl]*r`, `[" "]*r`, left-only, and two-sided `BpeValidPagePadder` across `rem ∈ {1, 2, 3, 7, 15, 63}` on a realistic `cl100k`-merge BPE tokenizer — proving `100.0%` two-sided legality vs. `<5%` naive!
+2. **Experiment 2 (`KVB3` Container & Fail-Closed Corruption — real `kvlink.kvb_format`):** Atomically write a 4 KiB-aligned `KVB3` brick (`IDX_K`-first), verify CRC32C & BLAKE2b-128 round-trip, then inject a 1-bit payload flip and a primer-hash mismatch to confirm fail-closed `KvbFormatError` & `KvbIdentityError`.
+3. **Experiment 3 (FP8 `k_descale` Commutativity & Gemma-4 `D/2`-Stride RoPE Trap):** Quantize/rotate FP8 E4M3FN keys verifying exact scalar `k_descale` commutativity and zero NoPE drift, then compare Gemma-4's `D/2`-stride `25%` proportional RoPE against naive NeoX RoPE (proving naive NeoX corrupts `64` NoPE dims!).
+4. **Experiment 4 (`VReparo` `K`-vs-`V` Sensitivity & DeepSeek Engram Polysemy Gate):** Perturb `K` vs. `V` at equal L2 norm to verify linear `V`-stream residual drift, and compare raw static Engram lookup $\mathbf{e}_t$ vs. context-gated $\alpha_t(\mathbf{h}_t, \mathbf{k}_t)\mathbf{v}_t$ on hash-colliding polysemous N-grams!
+
+---
+
+## Beat 3 · Go Deeper & Open Rabbit Holes
+
+### Advanced Connections & Research Threads
+- **Monotonic `k = 4..6` Layer Prefetch Ring Buffer (`CROSS_MODEL_KV_DEEPSEEK_SYNTHESIS.md §2.2`):** Unrestricted top-$k$ source-layer selection in `Heo et al.` forces holding an entire sender KV cache in VRAM. Restricting target layer $\ell$'s support to a monotonic depth-proportional window $\mathcal{S}_\ell$ of width $k \in \{4, 5, 6\}$ streams sender `.kvb3` pages through a bounded `~10%` VRAM ring buffer.
+- **Errors-in-Variables Quantized Calibration (`Fused-Fit`):** Fitting `CacheBridge` on BF16 tensors and applying it to FP8 / W4A16 bricks induces attenuation bias $(X + \epsilon_q)^\top W (X + \epsilon_q) = X^\top W X + \Sigma_q$. Always calibrate on the exact production quantized brick round-trip.
+- **Sliding-Window Ring Roll (`Kernel 9`):** On `Inkling 2 Mini`, 40 local attention visits use cyclic 9-page rings (`pos mod 9`). Rolling a brick across arbitrary mounted positions requires remapping `src_ring_slots → dst_ring_slots` in 1 vectorized `uint4` launch.
+
+### Mini-16-Mode Check (Pause Before Proceeding!)
+1. **Counterfactual:** Suppose a brick ends with `"    return x\n"` (`198`) and the next brick begins with `"\n### FILE: b.py"` (`198`). Why can a **left-only** BPE-valid padder still trigger a `sconv W=4` shock on `Inkling 2 Mini` even when `encode(decode(u || v)) == u || v` passes 100%?
+2. **Adversarial Near-Match:** You port KVLink's `Qwen4` FP8 shift kernel to `Gemma-4-31B` Global layers (`head_dim = 512`, `partial_rotary_factor = 0.25`) by setting `rotary_dim = 128` in standard NeoX pairing `(p, p + 64)`. What exact index ranges get silently corrupted, and what 1-line unit test catches it in `<1 ms`?
+3. **Inversion (How Could Path 3B Fake Success?):** Suppose your DeepSeek-L1 → Qwen4-L2 Platonic Engram Cartridge lowers perplexity by `8%` on Set B encyclopedic facts. Name the **two mandatory negative controls** (one placebo, one regression gate) that prove the gain isn't either statistical leakage or `V`-stream STEM/code bleed.

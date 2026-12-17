@@ -1,0 +1,129 @@
+# Module 11 (`M11`) — Execution-Grounded Coding Loops, False-Spec Seduction & Production Harness Engineering
+
+> **Navigation:** [← M10: KV-OS v3 Coherency & Time-Machine](M10_kvos_coherency_and_timemachine.md) · [Course Index](../README.md) · [Math Primer](../APPENDIX_MATH_PRIMER.md) · [Systems & Hardware](../APPENDIX_SYSTEMS_AND_HARDWARE.md) · [Interactive Notebook (`M11`)](../notebooks/M11_execution_loops_and_harnesses.ipynb)  
+> **Prerequisites:** `M00` (Measurement Hygiene), `M07` (Agentic Loops), `M10` (KV-OS v3 Coherency).  
+> **Unifying Laws in Action:** **L1 · Honest Measurement**, **L5 · Behavioral Target > Surface Norm**, and **L3 · Boundaries & Local-to-Global Gluing**.
+
+---
+
+## Learning Objectives
+
+By the end of this module you will be able to:
+1. Diagnose and prevent **false-spec seduction** — understanding why self-authored differential probes (`DWS-30`) *degraded* accuracy despite discriminating `23/30` tasks, while **zero-leakage pre-patch repository test suites (`EXEC-LOOP-16`)** eliminated it cleanly.
+2. Design **fragility-proof edit contracts (`<patch>...</patch>` vs. bare-path formats)** paired with deterministic **`R4` strict fallback** so formatting quirks never discard passing repairs.
+3. Engineer resilient **C8 reasoning-model waves** — isolating Qwen4 double-`</think>` (`248069`) rehearsals to single lanes, instantiating audit tokenizers lazily per lane, and sanitizing `<|...|>` tokens in brick bodies only.
+4. Catch and eliminate the **14 real agentic harness & launch sandbags** (`3.96×` decode speedup via `config_registry.py`, head+tail output clipping, tool parameter schemas, and clean dual-directory A/B benchmarking in `kvlink/studio/coding_ab.py`).
+
+---
+
+## Beat 1 · Core Text: Ground Truth Beats Clever Synthesis (Hard-Won Coding-Loop Receipts)
+
+Even with perfect `.kvb3` bricks (`M01–M09`) and an airtight coherency kernel (`M10`), a real coding agent can lose **10–30 percentage points** in the last mile — the loop between model reasoning, patch extraction, sandbox execution, and serving infrastructure. Everything in this module comes directly from audited C8 runs on `blackforge` (`consolidation_20261215/LESSONS_LEARNED.md`, `dws_30/RESULTS.md`, `exec_loop_16/RESULTS.md`, and `kvlink/studio/`).
+
+---
+
+### 1. False-Spec Seduction: The `DWS-30` Honest Kill vs. `EXEC-LOOP-16` Recovery
+
+A seductive idea in coding agents is **Differential Witness Synthesis (DWS)**: when you have 5 candidate patches, ask the model to write a standalone Python witness script that separates the candidates, execute it in an isolated no-network Docker sandbox, and let the consolidator pick the winner.
+
+We ran the exact paired experiment (**`DWS-30`**, `30` `panel30` SWE-bench tasks, `92` isolated Docker probe runs in `63.14s`, `0` hidden tests, `max_tokens = 262,144`, `0` cutoffs):
+
+| Arm (`30` Paired `panel30` Issues) | Raw Pass | Strict-Fallback Pass | Strict Valid | Cutoffs | MeanGen | MaxGen |
+|---|---:|---:|---:|---:|---:|---:|
+| **Matched Original Baseline (`orig_ctrl`)** | **20/30 (`66.7%`)** | **22/30 (`73.3%`)** | `26/30` | `0` | `10,657.7` | `40,852` |
+| **DWS Stage-3 (Self-Authored Witness Probes)** | **18/30 (`60.0%`)** | **21/30 (`70.0%`)** | `25/30` | `0` | `8,920.7` | `30,948` |
+
+**Look at the paradox:**
+- On surface proxy metrics, the probes looked *great*: `26/30` syntax-valid, **`23/30` discriminating** (`Base` vs. candidates or candidate vs. candidate), and `13/21` discriminating among multi-valid candidates!
+- Yet **end-to-end accuracy DROPPED (`+2 / -4` raw, `+1 / -2` fallback)** — specifically breaking two ambiguous math/API tasks (`sympy__sympy-15599` and `sympy__sympy-15875`) that the baseline **passed**!
+
+**The Mechanism — False-Spec Seduction:** When an issue specification is subtly ambiguous, the model's self-authored probe encodes its *own wrong assumption* about edge-case semantics. Running that probe inside Docker returns a crisp, authoritative exit code (`rc=0` vs. `rc=1`) that **seduces** the consolidator into rejecting a genuinely correct candidate in favor of a patch that satisfies the wrong self-authored spec!
+
+#### The Fix: Zero-Leakage Pre-Patch Repository Test Suites (`EXEC-LOOP-16`)
+
+In **`EXEC-LOOP-16`** (the hardest `16`-task cohort: all `6` `no_observed_win` + `4` `miss` + `6` `protect`, `0` hidden tests), we replaced self-authored witness specs with **pre-existing repository unit tests** already sitting in the pre-patch checkout (`sympy/core/tests/test_expr.py`, `test_assumptions.py`, `test_arit.py`, Django `expressions` / `queries`), executed in rootless no-network Docker (`85.51s` for all 16 tasks):
+
+- **False-Spec Seduction Eliminated:** Both **`sympy__sympy-15599` (`f2p=1/1, p2p=80/80`)** and **`sympy__sympy-15875` (`f2p=1/1, p2p=80/80`)** passed **`100%`** in Round 1 AND Round 2!
+- **Real Live Regression Repairs:** Repo tests caught real Round-1 failures on **`django__django-15368`** and **`django__django-15382`** (`expressions:rc=1`) and guided Round 2 to clean passing patches (`f2p=1/1, p2p=29/29` and `f2p=1/1, p2p=154/154`)!
+
+> **Law L5 Engineering Rule:** A self-authored probe can *only* confirm internal consistency with the model's current belief; **only an external ground-truth oracle (existing repo tests, type checkers, compilers) breaks confirmation bias.**
+
+---
+
+### 2. Edit-Envelope Fragility (`<patch>` vs. Bare-Path) & Deterministic `R4` Fallback
+
+Look closely at what went wrong in `EXEC-LOOP-16` Round 2 (`exec_loop_16/RESULTS.md`) — it is one of the highest-ROI lessons in the entire repository:
+
+| Round | Edit Envelope Format | Strict Parse Valid | Parse Failure Rate | Hidden Cost |
+|---|---|---:|---:|---|
+| **Round 1** | Explicit **`<patch>...</patch>`** XML delimiters | **`15/15` (`100%`)** *(1 undelivered)* | **`0.0%`** | Zero valid repairs lost to formatting |
+| **Round 2** | Bare-path prose-free `FORMAT` (`path/from/repository.py`) | **`11/16` (`68.8%`)** | **`31.2%` (`5/16`)** | Echoed `path/from/repository.py`, leading backticks, or fence wrappers — **hiding a passing `f2p=1/1, p2p=9/9` repair on `no_observed_win` task `sympy__sympy-13031`!** |
+
+**Two Rules That Save 10–30% Pass Rate at Zero GPU Cost:**
+1. **Always wrap structured edits in explicit, unmistakable delimiters (`<patch>...</patch>`):** Never rely on "output ONLY a bare path with zero prose or backticks" — thinking models routinely wrap code in markdown fences or echo placeholder paths from the prompt.
+2. **Always pair iterative refinement with Deterministic Strict Fallback (`R4`):** Across our consolidation studies, `original + first-valid fallback` (`13/20`) beat every static prompt-engineering arm at `0` GPU cost, and in `EXEC-LOOP-16`, Round 2 + Round-1 valid fallback immediately recovered `7/16 → 8/16` by rejecting invalid/unapplied Round-2 envelopes automatically!
+
+---
+
+### 3. Thinking-Stream Resilience & C8 Concurrency Engineering
+
+Running **C8 concurrent waves** on `WARMIND-Qwen4-35B-A3B-DUO` (`262,144` output allowance, `19.1 GiB` RAM-PLE) surfaces three subtle systems failure modes that never appear in toy C1 scripts (`LESSONS_LEARNED.md §2–§3`):
+
+1. **Qwen4 Double-`</think>` (`248069`) Rehearsal Isolation:** Occasionally Qwen4 emits `</think>` twice while rehearsing its answer structure (`marker_count == 2`).
+   - *Wrong reaction:* Crash the whole C8 wave or silently strip one `</think>` before saving.
+   - *Right reaction:* Retain the **complete raw response + token IDs durably** in `.qwen-audit/`, mark **ONLY that single ticket** `delivered=False` (`hold_reason="marker_count_2"`), and let the other 7 concurrent C8 lanes finish cleanly!
+2. **Lazy Per-Lane Tokenizer Instantiation (`~8 GiB` OOM Trap):** Eagerly constructing `80` `LocalQwenAudit` objects at batch start loads `80` HuggingFace tokenizers (`~100 MiB` each = `~8 GiB` RAM) on top of `19.1 GiB` RAM-PLE — immediately OOM-killing a `28 GiB` cgroup *before Ticket 1 even starts*! Instantiate tokenizers **lazily per active C8 lane** (max `8` in RAM = `~0.8 GiB`) and budget `--ram-gb 32`.
+3. **Special-Token Body Sanitization (`kvlink/studio/adapters.py::_sanitize_brick_body_text_with_count`):** Real ML codebases contain literal `<|vision_start|>`, `<|image_pad|>`, and `<|im_end|>` strings in tests and docs. Passing them raw into `/v1/kv/extract` triggers Flare `HTTP 500` (`mega_06`). Always neutralize `<|...|>` inside `body_text` **ONLY** — never inside `system_prompt` chat framing!
+
+---
+
+### 4. The 14 Real Agentic Harness & Launch Anti-Sandbagging Traps
+
+Before trusting any inherited launch script or coding harness, audit against the exact regressions we uncovered and fixed in `/mnt/work/AI/KVLink` (`LESSONS_LEARNED.md §1`):
+
+#### A. Flare Launch Flags — Single Source of Truth (`kvlink/studio/config_registry.py`)
+
+External scripts quietly peeled back Blackforge's native defaults, costing **`3.96×` decode throughput and `3.08×` end-to-end wall time**:
+
+| Parameter | Sandbagged Value | Production (`blackforge_flare_c8_fast`) | Measured Impact |
+|---|---|---|---|
+| `--mtp-draft-tokens` | `0` (disabled!) | **`7`** (adaptive) | `>2.5×` decode speedup (`100%` `.qwen-audit` SHA-256 parity) |
+| `--embedding-table-storage` | `disk` | **`ram`** (`19.07 GiB` PLE) | C8 decode **`3,246 → 4,225 t/s` (`+30%`)**, leaves `~37 GiB` free RAM (`>14 GiB` floor) |
+| `--max-concurrency` | `2` | **`8`** | Full Blackwell C8 utilization (`0` serialization bottleneck) |
+| `--memory-limit` | `64G` | **`84G`** | Unlocks `16,384+` KV page arena headroom on 96 GiB card |
+| `max_tokens` (per turn) | `4k / 16k / 64k` | **`262,144` (`256k`)** | Enforced via `enforce_thinking_max_tokens()` (hard legacy floor `65,536`) |
+
+#### B. Core Harness & Dual-Directory A/B Hygiene (`coding_tools.py`, `coding_ab.py`)
+
+| Trap Found in Audit | Why It Hurts Silently | Production Fix in `KVLink` |
+|---|---|---|
+| **Head-only tool output clipping** | Truncates the bottom of `pytest` / `rustc` stdout — destroying the actual `AssertionError` traceback! | **`format_head_tail()`** (`35%` head + `65%` tail in `kvlink/studio/coding_tools.py`) |
+| **Missing JSON tool parameter schemas** | Models guess arg names (`file_path` vs. `path`), spiking malformed tool calls | End-to-end schema verification for all builtin tools (`agent_loop.py`) |
+| **Unconditional top-20 logprobs (`monitor_entropy=True`)** | Adds **`2–4×` prefill/decode overhead** on every single turn | Keep `monitor_entropy=False` by default (opt-in diagnostic preset only) |
+| **Locks held across HTTP & double SHA-256 per `bash()`** | Blocks `/health` behind 64k SSE streams; burns CPU hashing untouched files | Release locks before network I/O; stat-only `(mtime_ns, size)` rescan |
+| **A/B trial contamination** | Asymmetric nudges or duplicate system prompts bias matched comparisons | **`kvlink/studio/coding_ab.py`**: standalone plain-copy dual-directory workbench (`KVDeck-OS` vs. `Pi --mode rpc`, zero `git worktree`, standardized `DIAGNOSTIC_TAGS`) |
+
+---
+
+## Beat 2 · Hands-On Interactive Permutation Notebook
+
+Open and run **[`notebooks/M11_execution_loops_and_harnesses.ipynb`](../notebooks/M11_execution_loops_and_harnesses.ipynb)** (`<5s` on CPU in `SCALE="cpu_fast"`, zero GPU & zero `torch`). You will run 4 concrete experiments grounded in real `kvlink` production helpers:
+
+1. **Experiment 1 (False-Spec Seduction Simulator):** Sweep self-authored probe spec alignment `p_spec ∈ {0.40, 0.60, 0.80, 0.95}` vs. zero-leakage pre-patch repo test suites (`1.0` oracle precision) — reproducing `DWS-30`'s net accuracy drop despite high probe discrimination vs. `EXEC-LOOP-16`'s recovery!
+2. **Experiment 2 (`<patch>` Delimiters vs. Bare-Path Envelopes + `R4` Fallback):** Stress-test realistic noisy LLM outputs (fences, echoed placeholders, prose preambles) comparing bare-path vs. `<patch>...</patch>` strict extraction and verifying `R4` fallback monotonicity.
+3. **Experiment 3 (C8 Double-`</think>` Isolation & Lazy Tokenizer RAM Budget):** Simulate an 8-lane C8 wave with 1 injected `marker_count_2` ticket (proving `7/8` clean delivery + durable raw capture) and sweep eager vs. lazy tokenizer memory against a `28 GiB` cgroup with `19.1 GiB` RAM-PLE.
+4. **Experiment 4 (Live Anti-Sandbagging Audit — real `kvlink` imports!):** Call `build_flare_cli_args(CONFIG_PRESETS["blackforge_flare_c8_fast"])`, `format_head_tail()`, `_sanitize_brick_body_text_with_count()`, and `enforce_thinking_max_tokens()` — proving head-only clipping destroys a pytest failure tail while `format_head_tail()` saves it, and verifying every production flag!
+
+---
+
+## Beat 3 · Go Deeper & Open Rabbit Holes
+
+### Advanced Connections & Research Threads
+- **Execution-Feedback + KV-OS Coherency Fusion:** Combine `M10`'s `FootprintMemoizedTestRunner` with `M11`'s `EXEC-LOOP` Docker verifier so Round 2 only re-runs repo tests whose dynamic footprint intersects the model's `<patch>` diff — cutting sandbox latency by `3×–10×` without losing a single regression check.
+- **Structured Diagnostic Tagging in Human-in-the-Loop A/B (`kvlink/studio/coding_ab.py`):** Notice the 12 `DIAGNOSTIC_TAGS` (`KV Reuse Win`, `AST Slice Win`, `Bash Stale Catch`, `Overthinking / Loop`, `DPO / Loop Breaker Win`, `Tool Format Issue`, etc.) — turning qualitative dogfooding sessions into structured Markdown lab notes that directly feed new regression tests!
+- **Glue DPO + Loop Breaker Co-Design (`peft_v4_nomoe @ 0.35`):** Pairing attention-only Glue DPO LoRA with the `5.25 KiB` Loop Detector/Breaker stops overthinking spirals *without* lowering the `262,144` output allowance.
+
+### Mini-16-Mode Check (Pause Before Proceeding!)
+1. **Counterfactual:** In `DWS-30`, `23/30` self-authored probes cleanly separated candidate patches in Docker, yet final pass rate *fell* from `20/30` to `18/30`. Why is "probe discrimination rate" a dangerous proxy metric, and what must you pair it with?
+2. **Adversarial Near-Match:** A teammate switches an agent's `pytest` stdout truncation from `format_head_tail(text, max_chars=4000, head_ratio=0.35)` to `text[:4000]` "to keep the top summary." On a 150-test Django suite with 1 failing test at the bottom, what happens to Round-2 repair accuracy?
+3. **Inversion (How Could a C8 Benchmark Pass Accuracy Yet Hide a `4×` Systems Bug?):** Suppose a newly refactored benchmark runner matches `75.0%` exact accuracy with `0` cutoffs, but wall time jumps `3.8×`. Name the **three Flare CLI / adapter flags** you check first inside `config_registry.py` and `adapters.py`.

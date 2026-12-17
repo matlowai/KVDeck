@@ -1,0 +1,268 @@
+# Module 07 — Long-Horizon Agentic Memory & Composable Memory Cores (`.kvcore`)
+
+> **Prerequisites:** [Module 04 (`M04`)](M04_two_tier_swr_memory.md), [Module 05 (`M05`)](M05_jepa_sigreg_and_cow.md), [Module 06 (`M06`)](M06_cross_scale_kv_transport.md).  
+> **Unifying Laws in Action:** **L4 · Declarative vs. Non-Parametric Duality** (Mutable `.kvb` World State vs. Append-Only `L3_events` Causal History) · **L5 · Behavioral Target > Surface Norm** (live AST-CoW `48/48` cosmetic skip) · **L1 · Honest Measurement** (`CSI` & `2×2` Soul-vs-Memory cross-swaps).  
+> **Code Anchors:** [`kvlink/studio/memory_core.py`](../../../kvlink/studio/memory_core.py), [`kvlink/studio/agent_gateway.py`](../../../kvlink/studio/agent_gateway.py), [`kvlink/studio/mcp_server.py`](../../../kvlink/studio/mcp_server.py), [`kvlink/studio/reflection_engine.py`](../../../kvlink/studio/reflection_engine.py), [`tests/test_memory_core.py`](../../../tests/test_memory_core.py).  
+> **Starter Demo Cores:** [`docs/course/cores/strict_systems_engineer_starter.kvcore/`](../cores/strict_systems_engineer_starter.kvcore/manifest.json) · [`docs/course/cores/exploratory_architect_starter.kvcore/`](../cores/exploratory_architect_starter.kvcore/manifest.json).  
+> **Hands-On Lab:** [`notebooks/M07_agentic_memory_and_kvcores.ipynb`](../notebooks/M07_agentic_memory_and_kvcores.ipynb) (runs real `kvlink.studio` modules in `<5s` on CPU, zero `torch`!).
+
+---
+
+## Learning Objectives
+
+By the end of this module you will be able to:
+1. Architect a **Two-Plane Software-Engineering Agent** separating **Mutable World State** (`.kvb` CoW + AST-CoW) from **Append-Only Causal History** (`L3_events` + `75%` Wrap & Residual `Δ_goodies` + Subagent-Close Harvesting).
+2. Explain the **`2 → 5 → 10` Context-Reset Scaling Curve** — why `92%` auto-compact decays (`85.9% → 77.7%`), why pure text reflection loses whole-repo synthesis at `3.33×` tokens, and why **KVDeck + AST-CoW holds `89.8%` (`+12.1pp`, `p = 0.0234`) with `0/48` stale assumptions**.
+3. Create, checkpoint, tamper-verify, fork, diff, and `2×2` cross-compose 4-layer SHA-256 **`.kvcore/`** Memory Cores with explicit `SoulBasis + GrowthPolicy`.
+4. Wire all **9 live MCP tools** (`kvlink.studio.mcp_server`) into Antigravity or Claude Code, audit zero-trace operational metrics via `AgentTelemetryLog`, and benchmark non-deterministic adapting minds via **`DualCoreSessionRunner`**, **Within-Soul Convergence (`CSI`)**, and **`2×2` Soul-vs-Memory Swaps** (Protocol A).
+
+---
+
+## Beat 1 · Core Text: Two-Plane Agent Architecture & Composable `.kvcore` Minds
+
+### 1. Why Long-Horizon Coding Agents Break
+
+Run any frontier coding agent over a multi-hour refactor with 10+ context resets and you watch two failure modes collide:
+1. **Append-Only Context Rot (`R1`, `92%` Auto-Compact):** Every file read, edit diff, and test trace piles up in one monolithic prompt until emergency compaction fires at `92%` fill. Compaction flattens exact variable names, thresholds, and earlier file mutations into vague prose — and once a file is edited later, older copies still linger in summary memory, triggering **stale-file hallucinations**.
+2. **Pure Text-Reflection Bloat (`R2`, `75%` Text Reset):** Resetting earlier at `75%` and re-summarizing everything in prose protects recent details slightly better, **but loses whole-repo structural synthesis** (`62.5% → 37.5%`) while burning **`3.33×`** more tokens repeatedly re-reading and re-summarizing unchanged files!
+
+**Law L4 (Declarative vs. Non-Parametric Duality)** tells us *why* both fail: they force **two physically opposite kinds of state** — *mutable codebase reality* and *immutable causal history* — into the same lossy text buffer.
+
+---
+
+### 2. The Two-Plane Software-Engineering Architecture
+
+KVDeck splits long-horizon agent memory cleanly into **two orthogonal planes**:
+
+```mermaid
+flowchart TD
+    EDIT["Agent / User File Edit"] --> AST{"Plane A: canonical_ast_hash\n(<0.8 ms isolated)"}
+    AST -->|"Cosmetic (comments, whitespace,\ndocstrings, alpha-renamed locals)"| SKIP["action='skip_cosmetic'\n100% .kvb Bricks Preserved (48/48)"]
+    AST -->|"Semantic AST Change"| COW["action='refresh_single_brick'\nSingle-Brick CoW Refresh (~760 ms)"]
+    COW --> WORLD["Mutable World State\n(Module-Aligned .kvb Arena + HippocampalIndex)"]
+    SKIP --> WORLD
+
+    TURN["Turn Actions / Overrides / Dead-Ends"] --> LEDGER["Plane B: Append-Only Causal History\n(2-line L3_events deltas, never silently truncated)"]
+    SUB["Closing Subagent Trace"] -->|"build_subagent_harvest_prompt()"| LEDGER
+    FILL{"Context Fill >= 75%?\n(ContextLifecycleManager)"} -->|"Yes (max_tokens=262,144)"| WRAP["L3_chrono_ledger Wrap +\nContrastive Residual Delta (Δ_goodies)"]
+    WRAP --> LEDGER
+
+    WORLD --> MODEL["Fresh Clean-KV Agent Turn\n(Mounted Exact .kvb + Compact L3_events)"]
+    LEDGER --> MODEL
+```
+
+#### Plane A · Mutable World State (`.kvb` CoW + AST-CoW)
+Implemented in [`WorkspaceCoWTracker`](../../../kvlink/studio/agent_gateway.py#L186-L400) backed by `HippocampalIndex`:
+- Source modules live as **verbatim, page-aligned `.kvb` bricks** (zero prose compression of active code!).
+- On every file edit, `WorkspaceCoWTracker.process_file_edit()` computes deterministic `canonical_ast_hash(source, strip_docstrings=True, alpha_rename_locals=True)` (established in [Module 05](M05_jepa_sigreg_and_cow.md) after killing unsupervised `VoE-CoW` neural norms at `0.22–0.58` AUROC!):
+  - **Cosmetic edit** (comments, formatting, docstrings, local variable renames): returns `action="skip_cosmetic"`, preserving **`100%`** of mounted `.kvb` bricks with zero GPU prefill! In live testing across 48 cosmetic edits, AST-CoW achieved **`48 / 48` (`100%`) cosmetic skips** (skipping `50%` of total refreshes on a balanced edit stream!).
+  * **Semantic edit** (operator change, threshold tweak, altered control flow): returns `action="refresh_single_brick"`, methylating **strictly the affected brick + linked L3 claims** while preserving `(K-1)/K` of the repository hot in VRAM, refreshing just that single brick in **`~760 ms`**. Paired with **Phase 5.5a incremental 1-brick `Δ_goodies` `L3` splicing** (`incremental_patch_l3_section`, `PASS` on `16` Code repos), semantic edits beat full 4-brick re-distillation by **`+20.05pp`** (`76.56%` vs `56.51%`, `p = 0.0209`) with **`48/48` (`100%`) post-edit exact**, `0/48` stale, **`11.85×` faster refresh (`1.72s`/repo)**, and **`16.89×` fewer refresh tokens** (`19,804` vs `334,538`; honest boundary: cross-module `synthesis_mc` stayed at `56.2%` vs Full `81.2%`, `p = 0.22`).
+
+#### Plane B · Append-Only Causal History (`L3_events` + `75%` Wrap & `Δ_goodies` + Subagent-Close Harvesting)
+Implemented in [`ContextLifecycleManager`](../../../kvlink/studio/agent_gateway.py#L544-L710) and [`EpisodicHistory`](../../../kvlink/studio/memory_core.py#L515-L692):
+- **2-Line `L3_events` Deltas:** Instead of re-dumping whole files into chat history, every mutation appends a crisp structured `CausalEvent` (`turn_id`, `brick_id`, `rev`, `target`, `change_summary`, `why`, `do_not_revert`, `dead_ends_rejected`, `source_tag ∈ {"file_edit", "wrap_75", "subagent_harvest", "reflection"}`). `render_ledger(max_events=None)` **never silently truncates**!
+- **`75%`-Fill Deliberate Wrap & Contrastive Residual `Δ_goodies`:** Before attention degrades at `92%`, `check_context_fill(current_tokens, window_tokens)` triggers at `>= 75%` (`recommend_reset`; `>= 88%` `urgent_reset`), generating both:
+  1. `L3_chrono_ledger` Wrap prompt (append-only chronological state-transition ledger preserving `[Turn t] X changed A -> B, superseding [Turn t0]`).
+  2. Contrastive Residual Delta-Harvesting prompt: $\Delta_{\text{goodies}} = \text{Scout}(\text{raw\_episode} \mid \text{already\_captured} = L3_{\text{base}})$, recovering any dropped paths, numbers, overrides, or dead-ends.
+- **Subagent-Close Harvesting (`build_subagent_harvest_prompt`):** Whenever a delegated subagent finishes, its closing findings are harvested strictly as a contrastive delta against `parent_l3_state` (`Δ_subagent`) — merging net-new verified paths, line ranges, overrides, and ruled-out dead-ends without re-bloating the parent!
+- **Standing Ceiling Contract (Law L1):** Every generated inference payload enforces Dylan's **`max_tokens = 262,144`** (`256k`) standing default and raises `ValueError` below the **`65,536`** (`64k`) hard floor.
+
+---
+
+### 3. Empirical Proof: The `2 → 5 → 10` Context-Reset Scaling Curve
+
+We benchmarked all three regimes head-to-head across **`2`, `5`, and `10` sequential context resets** over an evolving multi-module repository with mixed cosmetic and semantic file mutations:
+
+| Regime | Architecture | `2` Resets | `5` Resets | `10` Resets | Exact-Detail (`10R`) | Whole-Repo Synthesis | Stale Assumptions | Live AST Cosmetic Skips | Token Cost |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`R1` · 92% Auto-Compact** | Standard monolithic prompt + emergency 92% compaction | `85.9%` | `80.7%` | `77.7%` | `60.9%` | Degrades (`56.2%`) | `6.2%` | `0 / 48` | `1.00×` |
+| **`R2` · 75% Text Reflection** | Deliberate 75% text-only wrap + 4-core reflection | `85.9%` | `85.4%` | `84.0%` | `98.4%` | **Drops `62.5% → 37.5%`!** | `0.0%` | `0 / 48` | **`3.33×`** |
+| **`R3` · KVDeck + AST-CoW** | Two-Plane: `.kvb` CoW + AST-CoW + `L3_events` + `Δ_goodies` | `85.9%` | **`90.1%`** | **`89.8%`** | **`96.9%`** (`+35.9pp`!) | **Preserved (`62.5%`, `+25pp` vs R2)** | **`0 / 48`** | **`48 / 48` (`100%`)** | Low (hot `.kvb`) |
+
+Key statistical receipts:
+- **Overall `10`-Reset Accuracy:** `R3` (`89.8%`) beats `R1` (`77.7%`) by **`+12.1pp`** (`p = 0.0234`) and beats `R2` (`84.0%`) by `+5.8pp` without paying `R2`'s `3.33×` token tax or losing whole-repo synthesis!
+- **Exact-Detail Preservation:** **`96.9%`** vs. `R1` (**`+35.9pp`**, **`p = 0.00147`**) — because exact source code never gets compressed through prose!
+- **Zero Stale Code Hallucinations:** **`0 / 48`** stale assumptions while skipping **`48 / 48`** cosmetic refreshes!
+
+> [!WARNING]
+> **Honest Boundary (Systems Latency Audit):** While isolated Python `canonical_ast_hash()` runs in **`< 0.8 ms`**, under loaded multi-file contention our live benchmark measured a loaded mean of **`1.304 ms`** against our strict `< 1.0 ms` target gate. This is a clean pure-CPU systems target (e.g., Rust `tree-sitter` / byte-hash fast-path pre-check before Python `ast.parse`) — recorded honestly rather than hidden!
+
+---
+
+### 4. Composable Memory Cores (`.kvcore/`): The 4-Layer Content-Addressed Brain Cartridge
+
+Once an agent accumulates verified invariants, rejected dead-ends, Hebbian co-activation edges, and routing reflexes across 10 resets, **that learned state shouldn't evaporate when the session closes** — and it shouldn't be locked inside one opaque prompt file!
+
+[`kvlink/studio/memory_core.py`](../../../kvlink/studio/memory_core.py) introduces **`.kvcore/`** as a first-class, **4-layer content-addressed, SHA-256 verified, Git-forkable OS primitive** (100% pure Python stdlib, zero `torch` at load time):
+
+```text
+<core_id>_<tag>.kvcore/
+├── manifest.json       # SHA-256 per-file & per-layer hashes, core_sha256, parent_sha256, lineage, composition
+├── basis.json          # Layer 1: SoulBasis (identity, principles, GrowthPolicy, router_overrides, lora_anchor)
+├── l3_events.jsonl     # Layer 2a: Append-only chronological CausalEvent ledger
+├── l3_lessons.md       # Layer 2b: Consolidated episodic lessons & invariants
+├── world_mounts.json   # Layer 3: WorldMountState (decoupled, swappable workspace .kvb mounts + AST hashes)
+└── reflexes.json       # Layer 4: ReflexState (Hebbian edges, CoW skip stats, routing counters, step_t)
+```
+
+#### Why Separate These Exact 4 Layers?
+| Layer | File(s) | What Lives Here | Why It Is Decoupled |
+|---|---|---|---|
+| **Layer 1 · Soul / Basis** | `basis.json` | `SoulBasis` + `GrowthPolicy`: principles, `failure_reflection_modes`, `consolidation_reflection_modes` (validated against the 16 canonical modes), `delta_harvest_focus`, `router_overrides` (`sigreg_margin`, `fill_threshold`, `compose_mode_k_threshold`), `lora_anchor`, `default_max_tokens=262,144`. | Lets you define **explicit growth inclinations** (`strict_systems_engineer`, `exploratory_architect`, `minimal_control`) and swap Souls cleanly across identical repos! |
+| **Layer 2 · Episodic History** | `l3_events.jsonl`, `l3_lessons.md` | Append-only `CausalEvent` timeline + deduplicated invariants (`dnr:*`, `dead_end:*`). | Portable across workspaces, models, and tokenizers (`L4`), never silently truncated. |
+| **Layer 3 · World Mounts** | `world_mounts.json` | `workspace_root`, `brick_ids`, `ast_hashes`, `sigreg_checkpoint_path`, `read_only_shared`. | Lets two adapting cores share the **exact same read-only `.kvb` repository world** without duplicating VRAM! |
+| **Layer 4 · Reflex State** | `reflexes.json` | Learned `hebbian_edges` (`b_a<->b_b`), `cow_stats`, `routing_branch_counters`, `channel_counters`, `step_t`. | Fast-path non-verbal adaptation — tracks *how* the core routes and co-activates bricks over time. |
+
+#### First-Class Git-Like Operations & Tamper Proofing
+- **`save_checkpoint(core, root_dir, tag)`:** Writes all 5 files + `manifest.json` into a temporary sibling staging dir, calls `os.fsync()` on every file, re-reads and verifies every SHA-256 digest, and atomically swaps via `os.replace()`.
+- **`load_checkpoint(bundle_dir)`:** Recomputes every file SHA-256, every layer SHA-256, and the overall `core_sha256` — raising **`CoreIntegrityError`** on even a single 1-byte mutation!
+- **`fork_core(src, new_core_id, soul_override=...)`:** Deep-copies all mutable layers and appends `src.compute_core_sha256()` onto `parent_sha256` & `lineage`.
+- **`compose_cores(soul_from, history_from, world_from, reflexes_from, new_core_id)`:** Mix-and-match any 4 layers with full cryptographic provenance recorded in `manifest["composition"]`!
+
+Two ready-to-inspect starter `.kvcore/` bundles ship right inside this course under [`docs/course/cores/`](../cores/):
+- **`strict_systems_engineer_starter.kvcore/`** (`failure_modes: deductive, adversarial, reductionist, systems_thinking`; `fill_threshold=0.72`; `sigreg_margin=0.055`; auto-locks AST hash invariants on semantic edits)
+- **`exploratory_architect_starter.kvcore/`** (`failure_modes: analogical, inductive, first_principles, abductive`; `fill_threshold=0.78`; `sigreg_margin=0.038`; `compose_mode_k_threshold=6`)
+
+---
+
+### 5. Live Editor Dogfooding: All 9 MCP Tools & Seam 3 Zero-Trace Telemetry
+
+You do not have to wait for a custom IDE to use KVDeck's two-plane memory and `.kvcore` checkpoints in your daily coding workflow. [`kvlink/studio/mcp_server.py`](../../../kvlink/studio/mcp_server.py) exposes **9 live JSON-RPC 2.0 MCP tools** sharing exact `StudioKernel` state over stdio:
+
+| # | MCP Tool Name | Plane / Layer | What It Does |
+|---:|---|---|---|
+| 1 | `kvdeck_classify_and_route` | Plane A / Auto-Router v2 | 100% blind ingest routing (`K=8` Hive / `K=1` unsplit / `K=4` overlap / `L3 + Dual-Channel`) + query routing |
+| 2 | `kvdeck_check_cow_edit` | Plane A / AST-CoW | Runs `canonical_ast_hash` gate (`skip_cosmetic` vs. `refresh_single_brick`) |
+| 3 | `kvdeck_check_context_reset` | Plane B / Watchdog | Checks fill ratio vs. `75%` threshold; emits 256k-enforced `L3_chrono_ledger` + `Δ_goodies` prompts |
+| 4 | `kvdeck_harvest_subagent_delta` | Plane B / Subagent | Emits contrastive `Δ_subagent` harvest prompt against `parent_l3` |
+| 5 | `kvdeck_telemetry_summary` | Seam 3 / Telemetry | Returns zero-trace operational metrics (`branch_chosen`, `channel_used`, `ast_cow_skipped`, `prefill_saved_pct`) |
+| 6 | `kvdeck_core_save` | `.kvcore` Lifecycle | Syncs active `StudioKernel` into its 4-layer `.kvcore/` and atomically checkpoints with SHA-256 |
+| 7 | `kvdeck_core_load` | `.kvcore` Lifecycle | Verifies SHA-256 and attaches a `.kvcore/` bundle + Soul overrides onto the active kernel |
+| 8 | `kvdeck_core_fork` | `.kvcore` Lifecycle | Forks a `.kvcore/` checkpoint with `parent_sha256` lineage and optional `soul_preset_override` |
+| 9 | `kvdeck_core_diff` | `.kvcore` Benchmarking | Computes 4-layer SHA diff, invariant Jaccard, routing/Hebbian divergence, and `convergence_score` |
+
+#### Concrete Setup Snippet (Antigravity / Claude Code MCP Config)
+Add this server entry to your editor's MCP configuration (`mcp_config.json` / `.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "kvdeck-memory-gateway": {
+      "command": "python3",
+      "args": [
+        "-m",
+        "kvlink.studio.mcp_server",
+        "--workspace",
+        "/mnt/work/AI/KVLink"
+      ],
+      "env": {
+        "PYTHONPATH": "/mnt/work/AI/KVLink"
+      }
+    }
+  }
+}
+```
+
+#### Reading Seam 3 Telemetry (`AgentTelemetryLog`) Without Leaking Traces
+[`AgentTelemetryLog`](../../../kvlink/studio/agent_gateway.py#L716-L865) enforces a strict **zero-trace-leak allowlist** (`TELEMETRY_ALLOWED_FIELDS`): only scalar operational telemetry (`ts`, `event_type`, `branch_chosen`, `channel_used`, `idf_margin`, `sigreg_margin`, `ast_cow_skipped`, `compose_mode`, `prefill_saved_pct`, `reset_triggered`, `outcome_ok`, `latency_ms`) is ever persisted to JSONL. Raw prompts, source code, and model `<think>` traces are stripped on ingress — so you can safely inspect `kvdeck_telemetry_summary(include_recent=true)` to monitor routing health and AST-CoW skip rates without risking trace leakage!
+
+---
+
+### 6. Rigorous Non-Deterministic Core Benchmarking (Protocol A & `DualCoreSessionRunner`)
+
+How do you scientifically evaluate **adapting, stochastic minds**? Two independent runs of the *same* Soul (`strict_s1`, `strict_s2`) will phrase their lessons slightly differently — so exact string equality is useless. Conversely, comparing two runs on *different* edits or *different* repos confounds adaptation with workload luck.
+
+[`DualCoreSessionRunner`](../../../kvlink/studio/memory_core.py#L1543-L1895) solves this via **matched side-by-side execution** over an identical `read_only_shared=True` `WorldMountState`, broadcasting every file edit (`broadcast_file_edit`) and query (`broadcast_route_query`) to two completely isolated `StudioKernel` instances simultaneously.
+
+#### Protocol A: Three Quantitative Laws for Adapting Memory Cores
+
+1. **Within-Soul Convergence vs. Cross-Soul Divergence (`CSI`):**
+   `diff_cores(core_a, core_b)` computes a composite **`convergence_score ∈ [0, 1]`**:
+   $$\text{conv}(A, B) = 0.40 \cdot J_{\text{inv}}(A, B) + 0.25 \cdot \big(1 - d_{\text{TV}}(\text{route}_A, \text{route}_B)\big) + 0.20 \cdot \big(1 - d_{L1}(\text{Hebb}_A, \text{Hebb}_B)\big) + 0.15 \cdot J_{\text{policy}}(A, B)$$
+   Running 2+ stochastic seeds per Soul (`strict_s1, strict_s2` vs. `arch_s1, arch_s2`) yields the **Convergence Specificity Index (`CSI`)**:
+   $$\text{CSI} = \overline{\text{conv}}_{\text{within-soul}} - \overline{\text{conv}}_{\text{cross-soul}} > 0$$
+   A strictly positive `CSI` proves that a Soul's `GrowthPolicy` reliably steers independent stochastic runs into a **reproducible attractor** of invariants and reflexes rather than random drift!
+
+2. **Adaptation Slope vs. Stateless `Core_v0`:**
+   Hold out fresh unseen queries and compare `Core_t` (checkpointed at step `t = 10`) against its own frozen ancestor `Core_v0` (`t = 0`). Positive slope proves accumulated episodic + reflex state genuinely improves downstream accuracy/efficiency rather than adding dead-weight prompt tokens.
+
+3. **The `2×2` Soul-vs-Memory Cross-Swap Causal Factorization (`compose_cores`):**
+   Suppose `strict_systems_engineer` (`A`) outperforms `exploratory_architect` (`B`) on an audit task after 10 steps. **Why?** Is it because of *who it is* (`Soul_A`: stricter thresholds & deductive modes), or because of *what it lived through* (`Mem_A`: the invariants & Hebbian edges it harvested)?
+
+   `compose_cores()` settles the question causally by assembling all 4 quadrants:
+
+   | Quadrant | Layer 1 (`SoulBasis`) | Layers 2 & 4 (`History + Reflexes`) | What It Measures |
+   |---|---|---|---|
+   | **`(Soul_A, Mem_A)`** | Strict | Strict's lived history & reflexes | Pure Strict diagonal |
+   | **`(Soul_B, Mem_B)`** | Architect | Architect's lived history & reflexes | Pure Architect diagonal |
+   | **`(Soul_A, Mem_B)`** | **Strict** | **Architect's lived history & reflexes** | Pure Soul effect holding memory fixed! |
+   | **`(Soul_B, Mem_A)`** | **Architect** | **Strict's lived history & reflexes** | Pure Memory effect holding Soul fixed! |
+
+   This `2×2` factorization is impossible with monolithic text-prompt agents — it falls out *for free* because `.kvcore/` decouples Soul, History, World, and Reflexes into SHA-256-verifiable layers!
+
+---
+
+### 7. Live Empirical Receipts: Study Protocol A (`PASS`) & Study Protocol B (Strict §B.5 `KILL`)
+
+Both pre-registered Phase-5 protocols have now run live on `blackforge` GPU 0 (`flare-h7-jepa-ortho-cuda`, `262,144` standing output allowance, `100%` local `.qwen-audit/` verification, `0` leaked KV pages).
+
+#### 7.1 Study Protocol A (`.kvcore/` Growth, Convergence & `2×2` Swap) — **`PASS`** (`4/4` §A.5 Gates)
+Across `8` balanced (`4H/4E`) LongBench v2 Code repositories (`520/520` audited calls, `MeanGen = 2,004.57`, `MaxGen = 10,410`, **`Cutoffs = 0`**, **`Holds = 0`**, **`0` duplicate VRAM pages** across `32` shared `.kvb` bricks, `16/16` cosmetic skip + `16/16` semantic catch, `112/112` SHA-256 checkpoints verified, `8/8` `DualCoreSessionRunner` zero cross-session bleed):
+
+| Arm / `2×2` Cell (`N = 8` Repos; Pooled `2×2` `N = 16` Repo-Seed Obs) | Composite Acc | Exact Detail `4×` | Stale Rate | Posture `SEI` | Paired Δ / Causal Proof (`Exact Perm p`) |
+|---|---:|---:|---:|---:|---|
+| **`Stateless Core_v0` (s42)** | `73.44%` | `28.12%` | `0.00%` | `+0.887` | Baseline |
+| **`Shuffled-Memory Placebo` (s42)** | `66.41%` | `9.38%` | `12.50%` | `+0.872` | Placebo (`12.5%` stale drift) |
+| **`Strict × Strict` (s42 / s101 / Pooled)** | **`92.19%` / `98.44%` / `95.31%`** | `93.75%` | `0.00%` | **`+0.892`** | **`+18.75pp`** vs `Core_v0` (`p=0.03125`), **`+25.78pp`** vs Placebo (`p=0.015625`) |
+| **`Arch × Arch` (s42 / s101 / Pooled)** | **`89.84%` / `96.88%` / `93.36%`** | `98.44%` | `0.00%` | **`+0.204`** | `+16.41pp` vs `Core_v0` (`p=0.03125`), `+23.44pp` vs Placebo (`p=0.007812`) |
+| **`Strict Soul × Arch Mem` (Pooled `2×2`)** | **`96.09%`** | `96.88%` | `0.00%` | **`+0.861`** | **Soul Main Effect `Δ_soul(SEI) = +0.606` (`p = 0.0000`)** |
+| **`Arch Soul × Strict Mem` (Pooled `2×2`)** | **`93.75%`** | `93.75%` | `0.00%` | **`+0.336`** | **Memory Main Effect `Δ_mem(SEI) = +0.082` (`p = 0.3069`)** |
+| **Within-Soul Convergence `CSI` (`ckpt_t8`, `8/8` repos)** | Within `0.7176` vs Cross `0.3699` | — | — | — | **`CSI_empirical = +0.3477`** (`0` Soul prior) · **`CSI_official = +0.5244`** (`p=0.007812`) |
+
+> [!NOTE]
+> **Key Mechanistic Takeaway (`Protocol A`):** Swapping `01_soul/` cleanly steers behavioral rigor (`Δ_soul(SEI) = +0.606`, `p = 0.0000`) while `02_episodic/` preserves exact repo memory (`93.4%–96.1%` across all 4 quadrants) over one shared read-only `.kvb` mount (`0` duplicate VRAM pages). *(Honest detail: raw invariant string Jaccard is low at `0.0194` within-soul vs `0.0000` cross-soul because stochastic prose paraphrases across seeds, whereas composite behavioral + routing + Hebbian `CSI_empirical` clears `+0.3477` on `8/8` repos.)*
+
+#### 7.2 Study Protocol B (Live Multi-File Coding-Agent `bwrap` `pytest` Loop) — **Strict §B.5 `KILL`**
+To test KVDeck inside a real interactive coding-agent execution loop (`bwrap`-sandboxed `pytest`, `24` real tasks = `16` SWE-bench Verified + `8` `kvlink__*` snapshots with `12` mid-task file perturbations × `2` seeds = `48` episodes/arm, `3,721/3,721` `.qwen-audit/` verified, `0` leaked KV pages):
+
+| Arm (`48` Episodes; `arm3b` `16`-Ep Ablation) | Pass@1 Overall | SWE-bench (`32`) / `kvlink` (`16`) | Matched `8`-Task Perturbed (`16`) | Solved / GPU-Hr | Charged Tok / Solved PR | AST Cosmetic Skip / CoW | `MeanGen / MaxGen / Cutoffs` | Verdict |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `arm1_flat_92` (Flat 92%) | `10.42%` (`5/48`) | `5/32` (`15.6%`) / `0/16` | `2/16` (`12.5%`) | `1.98` | `2,408,912` | `0.0%` | `1,544.1 / 17,511 / 2` | Baseline |
+| `arm2_delib_75` (Delib 75%) | `10.42%` (`5/48`) | `5/32` (`15.6%`) / `0/16` | `3/16` (`18.8%`) | `1.79` | `2,525,790` | `0.0%` | `1,980.5 / 262,144 / 2` | Baseline |
+| **`arm3_kvdeck_live` (KVDeck + AST-CoW)** | **`16.67%` (`8/48`)** | **`8/32` (`25.0%`, `+9.38pp`)** / `0/16` | **`4/16` (`25.0%`)** | **`2.66` (`1.35×`)** | **`1,734,394` (`1.46×`↓, `p=0.0457`)** | **`100.0%` (`24/24` skip, `24/24` catch, `187 ms`)** | `2,059.2 / 35,869 / 1` | **Strict §B.5 `KILL`*** |
+| `arm3b_no_ast_cow` (Ablation, `8×2`) | `6.25%` (`1/16`) | `1/12` / `0/4` | `1/16` (`6.25%`) | `1.16` | `4,427,278` | `0.0%` (`16` FP, `238 ms`) | `1,740.5 / 15,324 / 0` | Ablation (`-18.8pp` vs `arm3`) |
+
+> [!WARNING]
+> **Law L1 Honest Forensics — Why `arm3_kvdeck_live` Led Every Operational Metric Yet Recorded Strict §B.5 `KILL`:**
+> 1. **Compliance Gate (`Cutoffs = 5` across arms [`2/2/1`]):** Only `1/5` was a true `262,144` ceiling hit (`arm2` on `kvlink__6e98c94a`); `4/5` were `6k–36k`-token unclosed-`<think>` holds (including `arm3`'s single hold at `6,508` tokens on `django__django-16315`, which actually *passed* `pass_at_1 = True`!). Strict pre-registration keeps the `KILL` verdict verbatim instead of rationalizing it away.
+> 2. **Dead-Floor Dilution (`0/16` on all `8` `kvlink__*` tasks across ALL 3 arms):** Zero patches applied on Arms 1–2 (`1/16` on Arm 3), diluting Arm 3's **`+9.38pp`** SWE-bench Verified lead (`8/32 = 25.0%` vs `5/32 = 15.6%`) down to `+6.25pp` (`< +8.3pp` gate) and `1.46×` tok/solved (`< 2.0×` gate).
+> 3. **Zero Resets Exercised (`reset_count = 0` across all `160` episodes):** `24`-turn episodes stayed below the `64k` window, so Protocol B tested *live world-state mounting + AST-CoW* (where `arm3` beat `arm3b_no_ast_cow` `25.0%` vs `6.25%` and AST latency hit `p50=4.10 ms, p95=41.35 ms` under C8+`bwrap` load), NOT multi-reset compaction! Protocol B v2 fixes the `kvlink` harness, tightens the window to `W = 24k–32k` so real `75%` wraps fire, and runs over the live **`pi-kvdeck`** seam (`kvlink/os_core/kvdeckd.py` + `pi_extension/index.ts`, verified live in `pi 1.9.0`).
+
+---
+
+## Beat 2 · Interactive Permutation Notebook (`M07`)
+
+Open and run [`notebooks/M07_agentic_memory_and_kvcores.ipynb`](../notebooks/M07_agentic_memory_and_kvcores.ipynb) — it executes **real** `kvlink.studio.memory_core` and `kvlink.studio.agent_gateway` production code (zero mocks of the core library, zero `torch`, `<5s` on CPU!):
+
+1. **Experiment 1 — Starter Core Integrity & 4-Way Forking:** Loads both real `.kvcore/` bundles from [`docs/course/cores/`](../cores/), verifies SHA-256 manifests, and forks `2 Souls × 2 Seeds` (`strict_s1, strict_s2, arch_s1, arch_s2`) with verified Git-like `parent_sha256` ancestry.
+2. **Experiment 2 — Live AST-CoW & `75%` Watchdog Permutation Sweep:** Runs `DualCoreSessionRunner.broadcast_file_edit()` across 4 cosmetic edits vs. 4 semantic edits — proving **`100%` cosmetic skip**, **`100%` single-brick semantic refresh**, and **`0` stale assumptions**, plus sweeping `ContextLifecycleManager.check_context_fill()` across `[0.50 .. 0.90]` to show Soul-specific thresholds (`0.72` vs. `0.78`) and `262,144` ceiling enforcement!
+3. **Experiment 3 — Within-Soul Convergence vs. Cross-Soul Divergence (`CSI > 0`):** Computes the full `4×4` pairwise `diff_cores().convergence_score` matrix and asserts `CSI > 0.25`.
+4. **Experiment 4 — `2×2` Soul-vs-Memory `compose_cores()` Cross-Swap & Tamper Detection:** Builds all 4 quadrants, verifies exact per-layer SHA provenance, and mutates 1 byte inside a saved checkpoint to prove `load_checkpoint()` raises `CoreIntegrityError`!
+
+---
+
+## Beat 3 · Go Deeper & Open Rabbit Holes
+
+### Advanced Research Threads
+1. **Multi-Core Agent Teams on One Shared `.kvb` World:** Imagine a live coding swarm where an **Orchestrator**, a **`strict_systems_engineer` Reviewer**, and an **`exploratory_architect` Designer** all attach to the exact same `read_only_shared=True` repository `.kvb` arena (`0×` extra VRAM for code bricks!) while maintaining private, forkable `.kvcore/` histories and merging discoveries strictly via `kvdeck_harvest_subagent_delta`.
+2. **Seam 3 Telemetry Flywheels:** Feed anonymized, zero-trace `AgentTelemetryLog` JSONL logs (`idf_margin`, `sigreg_margin`, `ast_cow_skipped`, `outcome_ok`) into an offline bandit or threshold optimizer to auto-tune each Soul's `router_overrides` without ever training on raw code or thinking traces.
+3. **Symplectic & Null-Space Continual Reflex Updates (Preview of [Module 08](M08_frontier_math_capstones.md)):** As `ReflexState` grows beyond scalar Hebbian edges into lightweight low-rank neural reflexes or `lora_anchor` weights, projecting updates into the null space of high-priority invariants prevents catastrophic forgetting across 100+ resets.
+4. **Cross-File `Sheaf-CoW` (Preview of [Module 08](M08_frontier_math_capstones.md)):** Single-file `canonical_ast_hash` catches 100% of intra-file semantic mutations, but what if editing `schema.py` silently invalidates an assumption inside untouched `handler.py`? Sheaf `H¹` restriction-mismatch checks generalize AST-CoW from single files to cross-file dependency graphs.
+
+### Mini-16-Mode Self-Check (`modes.md`)
+
+Before jumping into the frontier math capstones in [Module 08](M08_frontier_math_capstones.md), test your grasp with three challenge modes:
+
+1. **Counterfactual Mode:** *In the `2 → 5 → 10` Reset Scaling Curve, suppose `R3` (KVDeck + AST-CoW) kept Plane A (`.kvb` + AST-CoW) intact, but replaced Plane B's append-only `L3_events` + `Δ_goodies` with a standard overwritable summary (`R1`-style). Which exact category of agent errors would immediately return even though mounted `.kvb` code bricks are 100% fresh?*
+2. **Adversarial / Broken Near-Match Mode:** *Someone computes `CSI = within_soul_mean - cross_soul_mean` using `diff_cores().convergence_score` right after `fork_core()` at `step_t = 0` (before any edits or routes occur!) and celebrates `CSI = +0.15 > 0`. Why is that measurement a broken near-match, and which term in `convergence_score` created the tautological `+0.15` offset?*
+3. **Inversion Mode:** *How could an agent using `WorkspaceCoWTracker` with `alpha_rename_locals=True` suffer a **false cosmetic skip** (failing to refresh a brick when behavior actually changed) in Python? Think about dynamic introspection (`locals()`, `eval()`, `inspect.signature()`, or keyword arguments)!*

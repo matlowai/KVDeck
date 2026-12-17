@@ -1,0 +1,18 @@
+{
+  "ast_hashes": {
+    "src/bridge.py": "4dfbb4fab47f3457e93258e0c1cdd78e1448c16d5f0b8f162977bb6e1470cf13",
+    "src/cow.py": "e4046e88c25969434bfa2ce9a9f1d18b0d78e5b30f91d331722f8766850f0735",
+    "src/router.py": "316d84583d336030278a28ce4b14d147dcc05cd24769ec93856d8a6ce750ad95",
+    "src/watchdog.py": "c99f2fbf6252a91ca0d9b71fb317755441a0103c89ddc2e86321126c2ecb257b"
+  },
+  "brick_ids": [
+    "b_bridge",
+    "b_cow",
+    "b_router",
+    "b_watchdog"
+  ],
+  "l3_concept_map_path": null,
+  "read_only_shared": true,
+  "sigreg_checkpoint_path": null,
+  "workspace_root": "/mnt/work/AI/KVLink"
+}
