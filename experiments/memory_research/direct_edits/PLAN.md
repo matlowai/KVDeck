@@ -52,17 +52,17 @@ Collect versioned edit trajectories with legal source provenance, grounded targe
 |---|---|---|---|
 | F0 | Frozen revisions and traces → byte and tokenizer fixtures | None | Measured locally. Two histories, 11 transitions each, with no-op, stale and seam checks. |
 | F1 | F0 plus typed actions → single-file transaction prototype | F0 | Measured locally. Five process-exit points, competing writers, revocation and pinned bytes. Model cache publication remains open. |
-| F2 | F1 plus canonical backend → direct_edits/oracle | F1, available compute | Proposed. Establish noise floor and visibility of state |
-| F2s | F2 and edit timing → scheduling comparison | F2 | Proposed. Compare lazy, blocking, prefix-prefetch and shadow compilation including abandoned work and reader delays. |
+| F2 | F1 plus canonical backend → [independent reader checks](../../../docs/lab_notes/RELINKING_2026-12-12.md) | F1, available compute | Partial. A 64-token source reached real mounted readers, including undo and restart. Broader isolation and state equivalence remain open. |
+| F2s | F2 and edit timing → scheduling comparison | F2 | Offline chronological replay complete on two related sessions. Lazy won eight equal-price scenarios. Actual compilation economics remain open. |
 | H9e | H9 scores → [matched recall](../../relink/RECALL.md) | H9 | Measured on the gap case. All 48 triples had identical recall scores across seeds. Device RNG tracing remains open. |
 | H9i | Marker hypotheses → [role reversal](../../relink/RECALL.md) | H9e | Measured on one calculation. Neutral marker did at least as well as either role. No general suppression rule established. |
-| H9o | Fixed payload and predecessor schedules → serving-order controls | H9i | Proposed. Cross warm order and fresh workers, then vary the marker mapping. Identify or bound unchanged variation. |
+| H9o | Fixed payload and predecessor schedules → serving-order controls | H9i | Measured in short diagnostic runs. Immediate order was insufficient. Some score changes tracked scheduler refreshes. Direct graph attribution remains open. |
 | F3 | Oracle and existing patch path → incremental comparison | F2, H9o | Proposed. Compare C/D/E at the retained boundary, marker and decision under matched executable work. |
 | H10 | Verified prior decision → adoption and retention test | H9e | Proposed. Verify a decision the agent derived itself before testing whether it survives. |
 | F4 | Validated traces and provenance → training plan | F1, F3 and consent | Deferred. Require repeatable residuals against exact replay and simpler schedules before training. |
 | F5 | Trained and untrained variants → direct_edits/evaluation | F4, approved compute | Proposed. Held-out comparison with no correctness regression |
 
-## First F2 comparison
+## F2 controls and remaining comparisons
 
 [Methods and prior work](../../../docs/lab_notes/REVISION_RESEARCH_2026-12-12.md) detail four computational references, a writer-private canary and a comparison with demand-aware shadow compilation. Keep private and experimental states separate from a canonical reader. Any observed disclosure fails the sharing gate.
 

@@ -2,7 +2,11 @@
 
 December 12, 2026 · KVDeck lab notes · experimental development
 
-**Latest entry.** [Recall and marker reversal measurements](../../experiments/relink/RECALL.md) · [literature and design decisions](REVISION_RESEARCH_2026-12-12.md)
+**Latest entry.** [Opening rereads, timing and the proposed receipt experiment](#should-the-agent-reread-a-supplied-file)
+
+**Earlier entry.** [Guarded file updates, cold reads, prefix controls and Studio composition](#what-changed-after-the-next-reader-test)
+
+**Previous entry.** [Recall and marker reversal measurements](../../experiments/relink/RECALL.md) · [literature and design decisions](REVISION_RESEARCH_2026-12-12.md)
 
 **Earlier synthesis.** [Matched sampling, revision recovery and design decisions](#what-can-survive-an-edit) · [H9 results and limits](../../experiments/relink/CONTINUITY.md)
 
@@ -117,3 +121,57 @@ The reanalysis found that all 14 recall errors in the earlier full H9 task panel
 The magnitude reversal produced a small advantage for marking the old answer over the old parameter. The neutral digit matched or exceeded both. That neutral condition also shifted substantially from the preceding experiment. Vary prior request order independently of source and transcript history. [Both runs, controls and denominators](../../experiments/relink/RECALL.md) include the first late cursor and separate repeat. MeanGen 154, MaxGen 154 and Cutoffs 0 for each process.
 
 The [next research decisions](REVISION_RESEARCH_2026-12-12.md) treat canonical compilation as an independent reference and a candidate privacy boundary. Compare writer decode, writer replay, clean sequential consumption and clean batched prefill before moving any state between contexts. Keep verified claims and their evidence independent of the writer's opaque computation.
+
+## What changed after the next reader test
+
+**A guarded revision reached a real model-backed reader, survived undo and was reconstructed on a second worker.** A deterministic writer committed a Python file with width 16, then 24, then 32, then 16 again. An independent opener checked the current revision and the full token sequence. Returning to the same bytes allowed reuse of a verified 60-token input in the offline check. The old writer's revision still conflicted. For the model-backed test, a verified append made the source 64 tokens. The existing device block could be reused after undo. The new worker had no original device handle and built its own block from the authorized source.
+
+The two workers answered 32/32 and 8/8 constrained first-digit checks correctly. All 20 mounted calls advanced the intended block's use counter. The initial client import failed before inference and is retained separately. These were repeated width and signed-quotient probes, not 40 independent repairs. No model produced the edits. The filesystem tests covered a cooperating single-file protocol, independent opens, changed authority and process exits. They did not cover arbitrary external writers, power failure or leakage from writer-generated KV.
+
+### A better comparison changed our interpretation
+
+For width 24, the ordinary warmed route and a mounted block disagreed on the probability of the correct answer 3. We measured a genuinely cold request and then tested ordinary prefix reuse without any block operation.
+
+| Same full 86-token question | Conditional mass on 3 among ten digits |
+|---|---:|
+| Ordinary, zero positions cached | 57.22% |
+| Mounted 64-token source | 57.22% |
+| Ordinary, 64 positions cached | 57.22% |
+| Ordinary, 65 positions cached | 77.05% |
+
+All ten measured scores in the 64-position control equaled the uncached and mounted vectors. Reusing 65 positions reproduced the full earlier difference, TV 0.19833. All six scored full queries in the two ordinary-only prefix runs answered correctly. Subsequent 86-position hits preserved whichever distribution the earlier execution had produced. Record how a reference was built. The comparison used one selected input on separate processes. A partial-page defect or a particular kernel has not been established.
+
+### The first differing score is a useful diagnostic
+
+The earlier [request-history proposal](REVISION_RESEARCH_2026-12-12.md) led to exact replays. Changing just the two immediately preceding reads did not explain the marker-2 flip. The same change from 6 to 9 could still produce either the old 5 or the current 3 with matching request bodies, previous pair, counters and pause position. In two identical schedules, both runs exhibited the split. The first measured difference was already present at output index 0, before the intervention after 140 generated tokens.
+
+In ordinary uninterrupted controls, temporary changes coincided with the worker's [timing refreshes](https://github.com/matlowai/hyperflare-inference/blob/4add0cd57f623b10e2dab519798ae63d5c393170/docs/scheduling-runtime-design.md#funded-timing-refresh). Changing request cadence moved the refreshes from indices 30 and 60 to 18, 37, 55 and 73. Only three of those six refreshes were bracketed by identical request bodies. A further fixed-body worker showed two temporary departures at its two refreshes and all 84 answers stayed correct. In a live swap sequence a different pair of repeats first diverged at position 140, and neither large marker-2 flip endpoint itself had a refresh. Request-wide counters cannot identify the responsible launch.
+
+### Fast preparation can still waste work
+
+A retrospective replay used the [two-session observations](REVISION_RESEARCH_2026-12-12.md) and froze a decision rule on the first seven turns. On the later 15 turns, preparing files already read in the same turn covered 44 of 47 same-turn rereads. At an assumed 250 ms per revision, it covered 11.00 seconds of service and discarded 28.28. Lazy preparation ranked first in all eight scenarios with equal prices for discarded service and avoided wait. These are modeled costs on a single project's explicit tool trace. Actual device demand, reusable work between successive edits and available overlap remain unobserved.
+
+### Where to look in Studio
+
+A synthetic offline exercise used the real Studio kernel, coding runner policy, toolbox and declaration resolver with a test registry. After a three-line read the checkpoint prepared a whole-file member of a four-file pack. The method moved 616 lines while a valid decoy occupied the old position. The updated pack had the current method, yet deliberately seeded old working-memory and prior-turn text remained in the composed request. These observations stop at request composition. The next check needs independent evidence of what was serialized, received and consumed.
+
+The first phase included nine 84-call scheduling runs with MeanGen 154, MaxGen 154 and Cutoffs 0 per run. Six shorter reader runs totaled 64 calls including two priming calls, with MeanGen 2, MaxGen 2 and Cutoffs 0. The 42 separate extractions are outside those generation totals. These local aggregate results do not change the [50-task release decision](../../experiments/memory_research/release/FIFTY.md). Preserve the negative results and retain independent verified reconstruction as the baseline.
+
+## Should the agent reread a supplied file?
+
+December 12 · later analysis of the [50-task pi screen](../../experiments/memory_research/release/FIFTY.md). Matching 836 response IDs to the saved client journal and relay records separated the opening choice, tool result and two-edit outcome. No new inference or weight changes.
+
+| Opening action on the same 50 tasks | Count |
+|---|---:|
+| Both mounted and selected-text pi requested solver.py | 1 |
+| Mounted only | 23 |
+| Selected text only | 2 |
+| Neither | 24 |
+
+In all 24 mounted opening reads, the tool returned the same complete solver source. The next request retained all three handles, incurred no additional extraction and reused a median 96.14% of its prompt. The median fresh count was 73. Of 4,595 fresh positions across these calls, 2,964 came from one call after 2,888 generated tokens and a 141-byte file. Fresh work includes history and framing. A tool read is not a request for a complete new prefill.
+
+**Every one of those 24 reads was followed by a successful edit.** In each case the eventual original span occurred exactly once in the earlier source, and replacing it reproduced the recorded next revision byte for byte. Whether the agent could choose the same edit without the read remains unknown. All 24 completed both tasks with no corrective prompt. Of the 26 change-first sessions, 14 immediately read the changed solver. First successful change medians were 1,032.5 ms and 627.5 ms, but whole-session medians were 3,415.1 ms and 3,412.45 ms respectively. The groups differ in task and order. Do not infer a causal time saving.
+
+On the 49 common successes the mounted first-output wait after preparation was 48.59 ms shorter at the paired median. Adding just measured extraction made that partial interval 19.45 ms longer. The entire first relay call took 413.10 ms longer and the first successful mutation arrived 164 ms later. The opening relay represented 63.9% of the aggregate extra time. The 1.225 ratio of session medians still exceeds 1.10. The seven requests missing intermediate snapshots were reconciled through five distinct exact source reconstructions, leaving all 540 selected-context inputs bound to file digests. Replaying the compiler remains a separate check.
+
+**Next test.** Pi recommends inspecting files with the read tool and requires precise unique edit targets. The opening logs captured no action logits. An observed KL difference elsewhere cannot diagnose uncertainty here. Compare full current and partial or stale evidence, then test a neutral message, a verified availability receipt and an optional direct-edit suggestion. Keep the full read available for changed files, verification and ambiguous spans. A reminder in response to a read can avoid duplicate text but cannot recover the round spent requesting it. Measure independently verified edits, stale mistakes, necessary reads missed and whole-session cost before considering any fine-tune.

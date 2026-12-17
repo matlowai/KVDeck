@@ -2,7 +2,9 @@
 
 ## December 12 · Experimental series
 
-Start with [the running research journal](RELINKING_2026-12-12.md) for the original question, worker fixes, failed transfer, filesystem recovery and proposed shadow compilation.
+Start with [the running research journal](RELINKING_2026-12-12.md) for the original question, worker fixes, failed transfer, guarded file updates, measured prefix-boundary effects and the first Studio composition check.
+
+The latest local entry records the limits of the clean-reader experiment. Both ordinary prefix reuse and background scheduler decisions can matter to a comparison. The scheduling replay still favors lazy preparation when discarded work is charged equally.
 
 | Question | Record |
 |---|---|
