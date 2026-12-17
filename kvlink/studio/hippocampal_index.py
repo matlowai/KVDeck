@@ -83,6 +83,12 @@ DEFAULT_SYSTEM1_MARGIN_FLOOR: float = DEFAULT_SIGREG_MARGIN_THRESHOLD
 MIN_CLOSED_SET_OPTIONS: int = 2
 MAX_CLOSED_SET_OPTIONS: int = 26
 VALID_SYSTEM1_MODES: tuple[str, ...] = ("binary", "choice", "rank")
+# Table 56 HippocampalIndex-4M v3 Scattered Micro-Brick Rescue defaults
+DEFAULT_MARGIN_MODE: str = "top_m_vs_median"
+VALID_MARGIN_MODES: tuple[str, ...] = ("top_m_vs_median", "top1_vs_top2")
+DEFAULT_SCATTERED_TOP_M: int = 8
+DEFAULT_SCATTERED_MICRO_BRICK_TOKENS: int = 2048
+DEFAULT_SCATTERED_MARGIN_FLOOR: float = 0.010
 
 VALID_SIGREG_CHUNK_AGGS: tuple[str, ...] = ("top2", "max", "mean")
 VALID_ROUTE_CHANNELS: tuple[str, ...] = ("idf", "sigreg", "abstain")
@@ -2281,6 +2287,10 @@ class System1Decision:
     confidence: float
     abstain_reason: Optional[str] = None
     latency_ms: float = 0.0
+    margin_mode: str = "top1_vs_top2"
+    median_score: Optional[float] = None
+    top_m_mean_score: Optional[float] = None
+    top_m: Optional[int] = None
 
     @property
     def ordered_labels(self) -> list[str]:
@@ -2298,6 +2308,10 @@ class System1Decision:
             "margin": round(self.margin, 6),
             "signed_margin": round(self.signed_margin, 6),
             "margin_floor": round(self.margin_floor, 6),
+            "margin_mode": self.margin_mode,
+            "median_score": round(self.median_score, 6) if self.median_score is not None else None,
+            "top_m_mean_score": round(self.top_m_mean_score, 6) if self.top_m_mean_score is not None else None,
+            "top_m": self.top_m,
             "top_label": self.top_label,
             "top_score": round(self.top_score, 6),
             "second_score": round(self.second_score, 6),
@@ -2308,6 +2322,26 @@ class System1Decision:
             "abstain_reason": self.abstain_reason,
             "latency_ms": round(self.latency_ms, 4),
         }
+
+
+def _compute_median_sorted_desc(sorted_desc: Sequence[float]) -> float:
+    """Exact median of a non-empty descending score sequence (pure-stdlib, matches `np.median`)."""
+    n = len(sorted_desc)
+    if n == 0:
+        return 0.0
+    mid = n // 2
+    if n % 2 == 1:
+        return float(sorted_desc[mid])
+    return 0.5 * (float(sorted_desc[mid - 1]) + float(sorted_desc[mid]))
+
+
+def _validate_margin_mode(margin_mode: Optional[str], *, default: str) -> str:
+    eff = default if margin_mode is None else str(margin_mode).strip().lower()
+    if eff not in VALID_MARGIN_MODES:
+        raise ValueError(
+            f"Unknown margin_mode={margin_mode!r}; expected one of {list(VALID_MARGIN_MODES)}"
+        )
+    return eff
 
 
 def _validate_matryoshka_dim(matryoshka_dim: Optional[int], raw_dim: int) -> int:
@@ -2509,12 +2543,26 @@ class System1DecisionHead:
         positive_label: str = "yes",
         negative_label: str = "no",
         bank_name: Optional[str] = None,
+        margin_mode: Optional[str] = None,
+        top_m: Optional[int] = None,
     ) -> list[System1Decision]:
-        """Vectorized zero-decode System-1 triage across a batch of query embeddings (`Q @ P.T`)."""
+        """Vectorized zero-decode System-1 triage across a batch of query embeddings (`Q @ P.T`).
+
+        Margin modes:
+          - `"top_m_vs_median"` (default for `mode="rank"`): `mean(top_m) - median(scores)`
+            (Table 56 `HippocampalIndex-4M v3`, immune to multi-hop `top1 - top2` collapse).
+          - `"top1_vs_top2"` (default for `mode="choice"` / `"binary"`, opt-in legacy for `"rank"`):
+            `top1 - top2` (or `|s_pos - s_neg|` in `"binary"`).
+        """
         t0 = time.perf_counter()
         eff_mode = str(mode or "choice").strip().lower()
         if eff_mode not in VALID_SYSTEM1_MODES:
             raise ValueError(f"Unknown mode {mode!r}; expected one of {list(VALID_SYSTEM1_MODES)}")
+
+        default_mm = DEFAULT_MARGIN_MODE if eff_mode == "rank" else "top1_vs_top2"
+        eff_margin_mode = _validate_margin_mode(margin_mode, default=default_mm)
+        if eff_mode == "binary":
+            eff_margin_mode = "top1_vs_top2"
 
         eff_margin_floor = self.margin_floor if margin_floor is None else float(margin_floor)
         if not math.isfinite(eff_margin_floor) or eff_margin_floor < 0.0:
@@ -2592,9 +2640,13 @@ class System1DecisionHead:
         for row_scores, row_order in zip(scores_rows, order_rows):
             score_map = {proto_labels[j]: row_scores[j] for j in range(num_opts)}
             ranking = tuple((proto_labels[j], row_scores[j]) for j in row_order)
+            sorted_desc = [row_scores[j] for j in row_order]
             top_lbl = proto_labels[row_order[0]]
-            top_sc = row_scores[row_order[0]]
-            second_sc = row_scores[row_order[1]] if num_opts > 1 else 0.0
+            top_sc = sorted_desc[0]
+            second_sc = sorted_desc[1] if num_opts > 1 else 0.0
+            med_sc = _compute_median_sorted_desc(sorted_desc)
+            eff_top_m = min(max(1, int(top_m)) if top_m is not None else 1, num_opts)
+            top_m_mean = sum(sorted_desc[:eff_top_m]) / float(eff_top_m)
 
             if eff_mode == "binary":
                 s_pos = row_scores[pos_idx]
@@ -2611,17 +2663,22 @@ class System1DecisionHead:
                     abstain_reason = None
                     conf = max(0.51, min(1.0, 0.50 + 0.50 * min(1.0, margin / floor_denom)))
             else:
-                margin = (top_sc - second_sc) if num_opts > 1 else top_sc
+                if num_opts <= 1:
+                    margin = top_sc
+                elif eff_margin_mode == "top_m_vs_median":
+                    margin = top_m_mean - med_sc
+                else:
+                    margin = top_sc - second_sc
                 signed_margin = margin
                 abstained = (num_opts > 1) and (margin < eff_margin_floor)
                 if abstained:
                     dec_str = "abstain"
                     abstain_reason = "margin_below_dead_zone"
-                    conf = min(0.49, max(0.0, 0.45 * (margin / abstain_denom)))
+                    conf = min(0.49, max(0.0, 0.45 * (max(0.0, margin) / abstain_denom)))
                 else:
                     dec_str = top_lbl
                     abstain_reason = None
-                    conf = max(0.51, min(1.0, 0.50 + 0.50 * min(1.0, margin / floor_denom)))
+                    conf = max(0.51, min(1.0, 0.50 + 0.50 * min(1.0, max(0.0, margin) / floor_denom)))
 
             decisions.append(
                 System1Decision(
@@ -2640,6 +2697,10 @@ class System1DecisionHead:
                     confidence=conf,
                     abstain_reason=abstain_reason,
                     latency_ms=batch_latency_ms,
+                    margin_mode=eff_margin_mode,
+                    median_score=med_sc,
+                    top_m_mean_score=top_m_mean,
+                    top_m=eff_top_m,
                 )
             )
         return decisions
@@ -2656,6 +2717,8 @@ class System1DecisionHead:
         positive_label: str = "yes",
         negative_label: str = "no",
         bank_name: Optional[str] = None,
+        margin_mode: Optional[str] = None,
+        top_m: Optional[int] = None,
     ) -> System1Decision:
         """Single-query convenience wrapper around `decide_batch()`."""
         np_mod = _get_numpy()
@@ -2682,6 +2745,8 @@ class System1DecisionHead:
             positive_label=positive_label,
             negative_label=negative_label,
             bank_name=bank_name,
+            margin_mode=margin_mode,
+            top_m=top_m,
         )[0]
 
     def decide_binary(
@@ -4828,6 +4893,8 @@ class HippocampalIndex:
         bank_name: Optional[str] = None,
         include_stale: bool = False,
         shelf_prefix: Optional[str] = None,
+        margin_mode: Optional[str] = None,
+        top_m: Optional[int] = None,
     ) -> list[System1Decision]:
         """Zero-decode batched System-1 triage (`<1 ms` CPU) over explicit prototypes, named banks, or active indexed bricks."""
         eff_protos = prototypes
@@ -4855,6 +4922,8 @@ class HippocampalIndex:
             positive_label=positive_label,
             negative_label=negative_label,
             bank_name=bank_name,
+            margin_mode=margin_mode,
+            top_m=top_m,
         )
 
     def decide(
@@ -4871,6 +4940,8 @@ class HippocampalIndex:
         bank_name: Optional[str] = None,
         include_stale: bool = False,
         shelf_prefix: Optional[str] = None,
+        margin_mode: Optional[str] = None,
+        top_m: Optional[int] = None,
     ) -> System1Decision:
         """Zero-decode single-query System-1 triage (`binary` / `choice` / `rank`) on CPU."""
         np_mod = _get_numpy()
@@ -4899,6 +4970,8 @@ class HippocampalIndex:
             bank_name=bank_name,
             include_stale=include_stale,
             shelf_prefix=shelf_prefix,
+            margin_mode=margin_mode,
+            top_m=top_m,
         )[0]
 
     def triage_micro_bricks(
@@ -4913,19 +4986,24 @@ class HippocampalIndex:
         top_m: int = 1,
         include_stale: bool = False,
         shelf_prefix: Optional[str] = None,
+        margin_mode: str = DEFAULT_MARGIN_MODE,
     ) -> tuple[tuple[str, ...], System1Decision]:
-        """HippocampalIndex-4M micro-brick rescue triage powered by `decide_batch(mode="rank")`.
+        """HippocampalIndex-4M v3 micro-brick rescue triage powered by `decide_batch(mode="rank")`.
 
         Designed for `256d` MRL (`EmbeddingGemma-2` or any supplied dense vector/cosine
         scorer) to rescue prose documents where Ch1 Symbol-IDF + Ch2 SIGReg would
         otherwise abstain to `l3_only_abstain`:
           - Scores candidate bricks via `decide_batch(mode="rank", matryoshka_dim=...)`
             with a strict VoE / Sensor #2 dead-zone (`margin_floor`).
+          - Defaults to Table 56 `margin_mode="top_m_vs_median"` (`mean(top_m) - median(scores)`)
+            so multi-hop documents with multiple relevant bricks do not collapse on
+            `top1 - top2`; preserves `"top1_vs_top2"` as an opt-in legacy mode.
           - Excludes methylated (stale/tombstoned) indexed bricks unless `include_stale=True`.
           - Returns `(top_m_brick_ids, decision)` when `margin >= margin_floor`, or
             `((), abstained_decision)` when below `margin_floor` (or no active candidates).
         """
         eff_top_m = max(1, int(top_m))
+        eff_margin_mode = _validate_margin_mode(margin_mode, default=DEFAULT_MARGIN_MODE)
         eff_margin_floor = (
             self._system1_head.margin_floor
             if margin_floor is None
@@ -4933,6 +5011,29 @@ class HippocampalIndex:
         )
         if not math.isfinite(eff_margin_floor) or eff_margin_floor < 0.0:
             raise ValueError(f"margin_floor must be finite and >= 0 (got {margin_floor!r})")
+
+        def _make_empty_decision() -> System1Decision:
+            return System1Decision(
+                mode="rank",
+                decision="abstain",
+                abstained=True,
+                margin=0.0,
+                signed_margin=0.0,
+                margin_floor=eff_margin_floor,
+                top_label=None,
+                top_score=0.0,
+                second_score=0.0,
+                scores={},
+                ranking=(),
+                effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
+                confidence=0.0,
+                abstain_reason="no_eligible_bricks",
+                latency_ms=0.0,
+                margin_mode=eff_margin_mode,
+                median_score=None,
+                top_m_mean_score=None,
+                top_m=eff_top_m,
+            )
 
         shelf_filter = str(shelf_prefix or "").strip().lower().rstrip("/")
 
@@ -4959,24 +5060,7 @@ class HippocampalIndex:
                 )
                 keep_idxs = [i for i, lbl in enumerate(raw_labels) if _is_eligible_bid(lbl)]
                 if not keep_idxs:
-                    empty_dec = System1Decision(
-                        mode="rank",
-                        decision="abstain",
-                        abstained=True,
-                        margin=0.0,
-                        signed_margin=0.0,
-                        margin_floor=eff_margin_floor,
-                        top_label=None,
-                        top_score=0.0,
-                        second_score=0.0,
-                        scores={},
-                        ranking=(),
-                        effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
-                        confidence=0.0,
-                        abstain_reason="no_eligible_bricks",
-                        latency_ms=0.0,
-                    )
-                    return (), empty_dec
+                    return (), _make_empty_decision()
                 eff_labels = [raw_labels[i] for i in keep_idxs]
                 np_mod = _get_numpy()
                 if np_mod is not None and hasattr(raw_mat, "shape"):
@@ -4993,24 +5077,7 @@ class HippocampalIndex:
                 b_lbls, b_stored, _b_dim, _b_fp16 = entry
                 keep_idxs = [i for i, lbl in enumerate(b_lbls) if _is_eligible_bid(lbl)]
                 if not keep_idxs:
-                    empty_dec = System1Decision(
-                        mode="rank",
-                        decision="abstain",
-                        abstained=True,
-                        margin=0.0,
-                        signed_margin=0.0,
-                        margin_floor=eff_margin_floor,
-                        top_label=None,
-                        top_score=0.0,
-                        second_score=0.0,
-                        scores={},
-                        ranking=(),
-                        effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
-                        confidence=0.0,
-                        abstain_reason="no_eligible_bricks",
-                        latency_ms=0.0,
-                    )
-                    return (), empty_dec
+                    return (), _make_empty_decision()
                 if len(keep_idxs) < len(b_lbls):
                     eff_labels = [b_lbls[i] for i in keep_idxs]
                     np_mod = _get_numpy()
@@ -5027,24 +5094,7 @@ class HippocampalIndex:
                     b_lbls, b_stored, _b_dim, _b_fp16 = default_entry
                     keep_idxs = [i for i, lbl in enumerate(b_lbls) if _is_eligible_bid(lbl)]
                     if not keep_idxs:
-                        empty_dec = System1Decision(
-                            mode="rank",
-                            decision="abstain",
-                            abstained=True,
-                            margin=0.0,
-                            signed_margin=0.0,
-                            margin_floor=eff_margin_floor,
-                            top_label=None,
-                            top_score=0.0,
-                            second_score=0.0,
-                            scores={},
-                            ranking=(),
-                            effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
-                            confidence=0.0,
-                            abstain_reason="no_eligible_bricks",
-                            latency_ms=0.0,
-                        )
-                        return (), empty_dec
+                        return (), _make_empty_decision()
                     if len(keep_idxs) < len(b_lbls):
                         eff_labels = [b_lbls[i] for i in keep_idxs]
                         np_mod = _get_numpy()
@@ -5060,24 +5110,7 @@ class HippocampalIndex:
                         shelf_prefix=shelf_prefix,
                     )
                     if not b_labels:
-                        empty_dec = System1Decision(
-                            mode="rank",
-                            decision="abstain",
-                            abstained=True,
-                            margin=0.0,
-                            signed_margin=0.0,
-                            margin_floor=eff_margin_floor,
-                            top_label=None,
-                            top_score=0.0,
-                            second_score=0.0,
-                            scores={},
-                            ranking=(),
-                            effective_dim=int(matryoshka_dim) if matryoshka_dim is not None else 0,
-                            confidence=0.0,
-                            abstain_reason="no_eligible_bricks",
-                            latency_ms=0.0,
-                        )
-                        return (), empty_dec
+                        return (), _make_empty_decision()
                     eff_protos = b_vecs
                     eff_labels = b_labels
 
@@ -5110,6 +5143,8 @@ class HippocampalIndex:
             bank_name=eff_bank,
             include_stale=include_stale,
             shelf_prefix=shelf_prefix,
+            margin_mode=eff_margin_mode,
+            top_m=eff_top_m,
         )[0]
 
         # Strict VoE / Sensor #2 dead-zone gate (also guards single-brick low-cosine case)
@@ -5132,6 +5167,10 @@ class HippocampalIndex:
                     confidence=min(0.49, max(0.0, 0.45 * (max(0.0, decision.margin) / abstain_denom))),
                     abstain_reason="margin_below_dead_zone",
                     latency_ms=decision.latency_ms,
+                    margin_mode=decision.margin_mode,
+                    median_score=decision.median_score,
+                    top_m_mean_score=decision.top_m_mean_score,
+                    top_m=decision.top_m,
                 )
             return (), decision
 
@@ -5189,6 +5228,7 @@ __all__ = [
     "DEFAULT_DUAL_IDF_MIN_RARE_HITS",
     "DEFAULT_HIPPO_MATRYOSHKA_DIM",
     "DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD",
+    "DEFAULT_MARGIN_MODE",
     "DEFAULT_MAX_CLUSTER_K",
     "DEFAULT_MIN_CLUSTER_EDGE_WEIGHT",
     "DEFAULT_MIN_MARGIN_RATIO",
@@ -5197,6 +5237,9 @@ __all__ = [
     "DEFAULT_RARE_SYMBOL_IDF_FLOOR",
     "DEFAULT_RECONSOLIDATION_BOOST",
     "DEFAULT_RECONSOLIDATION_CEILING_RATIO",
+    "DEFAULT_SCATTERED_MARGIN_FLOOR",
+    "DEFAULT_SCATTERED_MICRO_BRICK_TOKENS",
+    "DEFAULT_SCATTERED_TOP_M",
     "DEFAULT_SHY_DECAY_RATE",
     "DEFAULT_SHY_EDGE_PRUNE_THRESHOLD",
     "DEFAULT_SHY_TARGET_MEAN_SALIENCE",
@@ -5222,6 +5265,7 @@ __all__ = [
     "SymbolBloomFilter",
     "System1Decision",
     "System1DecisionHead",
+    "VALID_MARGIN_MODES",
     "VALID_MATRYOSHKA_DIMS",
     "VALID_ROUTE_ACTIONS",
     "VALID_ROUTE_CHANNELS",

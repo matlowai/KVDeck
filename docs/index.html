@@ -1560,7 +1560,7 @@
       </a>
       <div class="topbar-right">
         <div class="nav-links">
-          <a href="#whats-new">v0.5.1</a>
+          <a href="#whats-new">v0.5.2</a>
           <a href="#overview">Overview</a>
           <a href="#live-proof">Live Proof</a>
           <a href="#shared-memory">Multi-Agent</a>
@@ -1584,7 +1584,7 @@
 
   <header class="hero">
     <div class="prose">
-      <div class="eyebrow">Open-Source Virtual Memory for LLMs &middot; v0.5.1 &middot; Apache-2.0 / MIT</div>
+      <div class="eyebrow">Open-Source Virtual Memory for LLMs &middot; v0.5.2 &middot; Apache-2.0 / MIT</div>
       <h1>Composable Virtual Memory for LLM Context.</h1>
       <p class="abstract">
         Every time an LLM generates a token, it attends over a cached working memory of your conversation and files
@@ -1597,7 +1597,7 @@
       </p>
       <div class="meta-strip">
         <span><strong>Author:</strong> Dylan Matlow</span>
-        <span><strong>Release:</strong> v0.5.1</span>
+        <span><strong>Release:</strong> v0.5.2</span>
         <span><strong>Backends:</strong> Open <code>llama.cpp</code> daemon (<code>0.947 ms</code> CUDA K-shift) &middot; Pure PyTorch / HF <code>transformers</code> (<code>kvlink/arch/</code>) &middot; Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>)</span>
         <span><strong>License:</strong> Apache-2.0 OR MIT &middot; Docs CC-BY-4.0</span>
         <span><strong>Lineage:</strong> Published Dec 5, 2026 as <code>matlowai/KVLink</code> (Repo ID <code>1485377239</code>; renamed in place to <code>KVDeck</code> to avoid collision with Yang et al., NeurIPS 2025 <code>arXiv:2502.16002</code>)</span>
@@ -1957,20 +1957,83 @@
   </header>
 
   <main id="main-content" tabindex="-1">
-    <!-- Section 00a: What's New in v0.5.1 (December 2026) -->
-    <section id="whats-new" aria-label="What is new in KVDeck v0.5.1">
+    <!-- Section 00a: What's New in v0.5.2 (December 2026) -->
+    <section id="whats-new" aria-label="What is new in KVDeck v0.5.2">
       <div class="prose">
-        <span class="section-num">Release Highlights &middot; December 2026 &middot; v0.5.1</span>
-        <h2>What&rsquo;s New in <code>v0.5.1</code></h2>
+        <span class="section-num">Release Highlights &middot; December 2026 &middot; v0.5.2</span>
+        <h2>What&rsquo;s New in <code>v0.5.2</code></h2>
         <p>
-          Six new open-source primitives shipped on top of the zero-dependency pure-stdlib runtime &mdash; from a
-          self-contained 12-module CPU course and order-invariant <code>K=8</code> super-scouts to
-          sub-millisecond <code>Keystone-KVB</code> FlashDecoding, SHA-256 <code>.kvcore/</code> memory cores, and
-          loopback HTTP/MCP agent tooling.
+          Verified December 2026 receipts and engine upgrades on top of the zero-dependency pure-stdlib runtime &mdash;
+          spanning live <code>5,000,000</code>-token codebase recall (<code>4.77&times;</code> beyond
+          <code>Qwen4-35B-A3B</code>&rsquo;s <code>1M</code> native context), <code>Hippo-v3</code> scattered
+          micro-brick rescue, Triple-Crown <code>.kvcore/</code> <code>B10</code> across Pure Apache-2.0
+          <code>Gemma-4-{12B,31B}</code> + <code>Qwen4-35B-A3B</code>, live E2E <code>Chimera-Qwen4</code> voice
+          inference, and <code>$0</code> Free HF CPU Space <code>olmicro</code> presets.
         </p>
       </div>
       <div class="wide">
         <div class="tier-grid">
+          <article class="tier-card">
+            <div class="tier-tag pine">Table 59 &middot; A11c-Code5M &middot; 4.77&times; Beyond 1M Native</div>
+            <h3><code>5,000,000</code>-Token Codebase Recall (<code>10/10</code> EM)</h3>
+            <p>
+              <strong><code>10/10</code> (<code>100.0%</code>) live verbatim exact match at <code>5,000,000</code> tokens</strong>
+              of real multi-language codebase (CUDA/Rust/Python/TS, up to <code>4.95M</code> tokens back) &mdash;
+              <code>4.77&times;</code> beyond <code>Qwen4-35B-A3B</code>&rsquo;s <code>1,048,576</code> (<code>1M</code>)
+              native window (<code>NLL = 0.0085</code>, <code>5.96 GiB</code> FP8, <code>5.96 ms</code> Stage-1 scan,
+              <code>0/10</code> blind, <code>0/10</code> shuffled).
+            </p>
+            <span class="metric-pill pine">10/10 (100%) @ 5M tok &middot; 5.96 ms scan &middot; 5.96 GiB FP8</span>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag">Table 56 &middot; HippocampalIndex-4M v3 &middot; Scattered Rescue</div>
+            <h3><code>Hippo-v3</code> Beats Dense-RAG at <code>&minus;86.89%</code> Prefill</h3>
+            <p>
+              <strong><code>65.62%</code></strong> on Prospective v2 &mdash; beating <code>Qwen3-Embedding</code>
+              Dense-RAG (<code>62.50%</code>) at <strong><code>&minus;86.89%</code></strong> less query prefill
+              (<code>+16.7 pp</code> &amp; <code>28.6&times;</code> less prefill vs. raw <code>1k</code> text chunks)
+              via <code>margin_mode="top_m_vs_median"</code> and <code>8 &times; 2,048</code>-tok scattered
+              <code>.kvb</code> micro-bricks (<code>drop_l3_tail=True</code>, <code>jepa_gdn_ortho_sym_norm</code>;
+              chronological <code>k4_turn_overlap</code> dialogue keeps <code>decay_blend</code>).
+            </p>
+            <span class="metric-pill">65.62% vs. 62.50% Dense-RAG &middot; &minus;86.89% prefill</span>
+            <p style="margin-top: 10px;">
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/kvlink/studio/auto_router.py">Inspect <code>auto_router.py</code> &rarr;</a>
+            </p>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag pine">Tables 52 / 54 / 55A &middot; Triple-Crown .kvcore/ B10</div>
+            <h3><code>100.0%</code> (<code>160/160</code>) EM &middot; <code>0.0%</code> Stale Bleed</h3>
+            <p>
+              SHA-256 verified <code>.kvcore/</code> bundles clear <strong><code>PI Depth 50</code></strong> at
+              <strong><code>100.0%</code> (<code>160/160</code>)</strong> exact match and
+              <strong><code>0.0%</code> stale bleed</strong> across Pure Apache-2.0
+              <code>google/gemma-4-12B</code>, <code>google/gemma-4-31B</code>
+              (<a href="https://gemma.ai/resources/apache-2/">Apache-2.0</a>), and <code>Qwen4-35B-A3B</code>
+              (<code>1,395.6 tok/s</code> RAM-PLE, <code>0</code> SSD I/O), paired with <code>0.44 ms</code>
+              <code>decide_batch()</code> triage.
+            </p>
+            <span class="metric-pill pine">160/160 EM &middot; 0.0% bleed @ Depth 50 &middot; 1,395.6 tok/s</span>
+            <p style="margin-top: 10px;">
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/kvlink/studio/hippocampal_index.py">Inspect <code>hippocampal_index.py</code> &rarr;</a>
+            </p>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-tag slate">Table 60 &middot; Project Chimera-Qwen4 &middot; Live Voice E2E</div>
+            <h3>Live Voice-In &rarr; Brain &rarr; Voice-Out (<code>702 ms</code> Min G2G)</h3>
+            <p>
+              <strong><code>5/5 PASS</code></strong> live end-to-end voice agent with
+              <strong><code>702 ms</code> min / <code>1.11 s</code> mean Glass-to-Glass</strong> latency,
+              <strong><code>+77.8 pp</code></strong> real-<code>.wav</code> prosody lift,
+              <strong><code>100%</code></strong> <code>.kvcore/</code> <code>B10</code> grounding, and
+              <code>0.000000</code> KL calm &mdash; 100% Apache-2.0 / OpenMDW-1.1 open stack.
+            </p>
+            <span class="metric-pill teal">5/5 PASS &middot; 702 ms min / 1.11 s mean G2G &middot; +77.8 pp prosody</span>
+          </article>
+
           <article class="tier-card">
             <div class="tier-tag pine">Interactive CPU Course &middot; Zero Torch</div>
             <h3>12-Module CPU Course (<code>M00&ndash;M11</code>)</h3>
@@ -1988,76 +2051,19 @@
           </article>
 
           <article class="tier-card">
-            <div class="tier-tag">Super-Scouts &middot; &gt;786k&ndash;4.52M Tok</div>
-            <h3>Multi-Brick <code>K=8 sym_norm</code> Super-Scouts</h3>
+            <div class="tier-tag slate">FlashDecoding &middot; A9-Prod &middot; $0 HF CPU Space</div>
+            <h3><code>Keystone-KVB</code> + <code>pi-kvdeck</code> + <code>$0</code> CPU Presets</h3>
             <p>
-              Order-invariant L&ouml;wdin composition (<code>jepa_gdn_ortho_sym_norm</code>) hits
-              <strong><code>75.0%</code></strong> (<code>60/80</code>) across <code>80</code> exhaustive
-              <code>&gt;786k&ndash;4.52M</code>-token LongBench v2 trials &mdash; <strong><code>3&times;</code></strong>
-              lower variance vs. <code>K=4</code>, <strong><code>&minus;48%</code></strong> scout calls, peak
-              <code>&le; 16,384</code> KV pages, <code>0</code> leaks, and <code>0</code> cutoffs.
+              <code>Keystone-KVB</code> delivers <strong><code>0.247 ms</code></strong> @ <code>131k</code> 3-way
+              FlashDecoding (<code>100%</code> <code>16/16</code> paraphrase recovery); <code>pi-kvdeck</code> +
+              <code>kvdeckd</code> brings Two-Plane loopback HTTP/MCP; and <code>hf_space/</code> ships 1-env-var
+              Pure Apache-2.0 presets for both ZeroGPU/T4 (<code>olmicro-2.7b</code>) and <code>$0</code> Free CPU
+              Spaces (<code>olmicro-810m/275m</code>, <code>Qwen3.5-0.8B</code>, <code>Qwen2.5-0.5B</code>) alongside a
+              standing <strong><code>262,144</code> (<code>256k</code>)</strong> thinking allowance.
             </p>
-            <span class="metric-pill">75.0% (60/80) &middot; 3&times; lower var &middot; &minus;48% calls</span>
-          </article>
-
-          <article class="tier-card">
-            <div class="tier-tag slate">FlashDecoding &middot; A9-Prod</div>
-            <h3><code>Keystone-KVB</code> (<code>0.247 ms</code> @ <code>131k</code>)</h3>
-            <p>
-              Pie-preserving 3-way <code>O(N)</code> FlashDecoding (<strong><code>0.247 ms</code></strong> @
-              <code>131k</code>), relevance-gated <strong><code>Keystone-AutoBoost</code></strong>
-              (<code>0.249 ms</code>), Bayram NoPE copy-head exclusion, <code>PRISM-V</code> anchor steering, and
-              <code>gamma_gdn=0.50</code> damping &mdash; <strong><code>100%</code> (<code>16/16</code>)</strong>
-              zero-shot paraphrase recovery on live <code>Qwen4-35B</code> with <code>+0.0 pt</code> coding safety.
-            </p>
-            <span class="metric-pill teal">0.247 ms @ 131k &middot; 100% (16/16) recovery</span>
+            <span class="metric-pill teal">0.247 ms @ 131k &middot; $0 CPU Space &middot; 262,144 ceiling</span>
             <p style="margin-top: 10px;">
-              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/docs/KEYSTONE_KVB_FLASHDECODING_SPEC.md">Read <code>Keystone-KVB</code> Spec &rarr;</a>
-            </p>
-          </article>
-
-          <article class="tier-card">
-            <div class="tier-tag pine">Memory Cores &middot; SHA-256 Checkpoints</div>
-            <h3>Composable Memory Cores (<code>.kvcore/</code>) + <code>HippocampalIndex</code></h3>
-            <p>
-              SHA-256 verified <code>.kvcore/</code> memory bundles delivering
-              <strong><code>100%</code> current-truth</strong> and <strong><code>0%</code> stale bleed</strong>
-              through <code>PI Depth 50</code>, paired with <strong><code>0.44 ms</code></strong> vectorized
-              <code>decide_batch()</code> triage and <code>AutoRouterV2</code> micro-brick rescue.
-            </p>
-            <span class="metric-pill pine">100% truth &middot; 0% bleed @ Depth 50 &middot; 0.44 ms</span>
-            <p style="margin-top: 10px;">
-              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/kvlink/studio/hippocampal_index.py">Inspect <code>hippocampal_index.py</code> &rarr;</a>
-            </p>
-          </article>
-
-          <article class="tier-card">
-            <div class="tier-tag slate">Coding Agent Daemon &middot; Loopback HTTP/MCP</div>
-            <h3><code>pi-kvdeck</code> Extension + <code>kvdeckd</code> Daemon</h3>
-            <p>
-              Zero-npm <code>pi 1.9.0</code> coding-agent extension over loopback HTTP/MCP
-              (<code>kvdeckd</code> on <code>127.0.0.1:18740</code>) with Two-Plane prefix caching, 3-hash
-              <code>FastAST-CoW</code> invalidation, and <code>/soul</code>, <code>/core</code>,
-              <code>/wrap</code>, and <code>/ask</code> workflows.
-            </p>
-            <span class="metric-pill teal">127.0.0.1:18740 &middot; Two-Plane &middot; FastAST-CoW</span>
-            <p style="margin-top: 10px;">
-              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/pi_extension/README.md">See <code>pi_extension/README.md</code> &rarr;</a>
-            </p>
-          </article>
-
-          <article class="tier-card">
-            <div class="tier-tag">Core Runtime &middot; Standing Policy</div>
-            <h3>Zero-Dep Pure-Stdlib Core (<code>534</code> Tests)</h3>
-            <p>
-              <code>kvlink</code> installs with <strong><code>0</code> required dependencies</strong>
-              (<code>534</code> verified zero-GPU tests, zero eager <code>torch</code> imports) and enforces a
-              standing <strong><code>262,144</code> (<code>256k</code>)</strong> thinking-model output allowance
-              (<code>65,536</code> hard floor) across all runners, daemons, and benchmarks.
-            </p>
-            <span class="metric-pill">534 tests &middot; 0 required deps &middot; 262,144 ceiling</span>
-            <p style="margin-top: 10px;">
-              <a class="issue-link" href="#citation">Quickstart &amp; Test Commands &rarr;</a>
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/hf_space/README.md">Launch <code>hf_space/</code> Presets &rarr;</a>
             </p>
           </article>
         </div>
@@ -2617,7 +2623,7 @@
                     <td><strong>Tier-2 RoPE Baseline</strong> &mdash; 4-failure-mode + 6-lane Rule-Remix demos</td>
                   </tr>
                   <tr>
-                    <td><strong>Gemma 4 (E4B / 26B-A4B / 31B)</strong></td>
+                    <td><strong>Gemma 4 (E4B / 12B / 26B-A4B / 31B, Pure Apache-2.0)</strong></td>
                     <td><code>D/2 Prop-RoPE</code></td>
                     <td>Yes</td>
                     <td>Pure SWA + Global (<code>0</code> GDN, no QSA)</td>
@@ -2828,7 +2834,7 @@
 
         <div class="status-split">
           <div class="status-box shipped">
-            <div class="tier-tag pine" style="margin-bottom: 4px;">Working &amp; Verified Today (v0.5.1)</div>
+            <div class="tier-tag pine" style="margin-bottom: 4px;">Working &amp; Verified Today (v0.5.2)</div>
             <ul>
               <li><strong>Open <code>llama.cpp</code> daemon (in repo):</strong> <code>.kvb</code> compile, host-RAM reuse across arbitrary orders/subsets, <code>76–87 ms</code> link (<code>168 ms</code> TTFT), in-place L1 resident patch, live watcher, and multi-branch forks (<code>stage5b</code>: <code>0</code> shared re-prefills).</li>
               <li><strong>Flare/Helios (<a href="https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071"><code>matlowai/hyperflare-inference</code></a>):</strong> <code>1.17–1.22 ms</code> GPU-to-GPU link, CoW physical VRAM sharing on <code>/v1/kv/patch</code>, RAII ephemeral view auto-cull (<code>0</code> leaked pages), <code>/v1/kv/evict</code>, and bit-exact VRAM&harr;RAM DMA offload.</li>
@@ -4458,7 +4464,7 @@
 
         <div class="roadmap-grid">
           <div class="road-card studio-featured">
-            <div class="road-kicker">Shipped Wave U6 &middot; v0.5.1 &middot; 0 WCAG 2.2 AA Violations</div>
+            <div class="road-kicker">Shipped Wave U6 &middot; v0.5.2 &middot; 0 WCAG 2.2 AA Violations</div>
             <h3>KVDeck Studio — Interactive Penguin Tutorials, Built-In Helper, &#9876; Coding A/B &amp; Workspace OS</h3>
             <p>
               Separates the <strong>KVDeck Knowledge &amp; State Kernel</strong> (pinned/active/vaulted bricks,
@@ -4557,7 +4563,7 @@ res = stream_with_loop_guard(
   author       = {Dylan Matlow},
   title        = {{KVDeck: Dynamic Linking, Split-Plane Workspace Memory, and BPE-Valid Modular KV Bricks for Hybrid Linear-Sparse LLMs}},
   year         = {2026},
-  version      = {0.5.1},
+  version      = {0.5.2},
   url          = {https://github.com/matlowai/KVDeck},
   note         = {Technical Report: https://matlowai.github.io/KVDeck/}
 }</code></pre>
@@ -4584,7 +4590,7 @@ res = stream_with_loop_guard(
       </div>
     </div>
     <div class="wide footer-a11y" id="accessibility-statement" aria-label="Accessibility statement">
-      <strong>Accessibility Statement (v0.5.1 &middot; Updated 2026-12-10):</strong>
+      <strong>Accessibility Statement (v0.5.2 &middot; Updated 2026-12-17):</strong>
       KVDeck Pages targets <strong>WCAG 2.2 Level AA</strong> for keyboard navigation, skip links, focus visibility,
       contrast, semantic tables, WebVTT video captions, and text alternatives for silent screen captures.
       Current verification covers automated checks and keyboard/visual inspection on desktop Chromium; full third-party

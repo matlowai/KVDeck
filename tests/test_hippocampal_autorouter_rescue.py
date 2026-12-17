@@ -32,10 +32,22 @@ except ImportError:
 
 from kvlink.studio import (
     AutoRouterV2,
+    DEFAULT_CHRONO_DIALOGUE_COMPOSE_MODE,
     DEFAULT_HIPPO_MARGIN_FLOOR,
+    DEFAULT_HIPPO_MARGIN_MODE,
     DEFAULT_HIPPO_MATRYOSHKA_DIM,
+    DEFAULT_HIPPO_V3_COMPOSE_MODE,
+    DEFAULT_HIPPO_V3_DROP_L3_TAIL,
+    DEFAULT_HIPPO_V3_MARGIN_FLOOR,
+    DEFAULT_HIPPO_V3_MICRO_BRICK_TOKENS,
+    DEFAULT_HIPPO_V3_SCATTERED_TOP_M,
+    HIPPO_V3_SCATTERED_PRESET,
     HippocampalIndex,
+    ScatteredMicroBrickPreset,
+    ScatteredMicroBrickRescueResult,
     System1Decision,
+    VALID_MARGIN_MODES,
+    build_hippo_v3_scattered_preset,
 )
 import kvlink.studio.hippocampal_index as hidx_mod
 
@@ -391,6 +403,285 @@ class TestHippocampalAutoRouterRescue(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}\nstdout={proc.stdout}")
         self.assertIn("OK_ZERO_TORCH_HIPPO_RESCUE", proc.stdout)
+
+    def test_table56_top_m_vs_median_rescues_multihop_where_top1_vs_top2_collapses(self) -> None:
+        # Multi-hop prose document: 24 micro-bricks where 8 scattered bricks are ALL strongly relevant
+        # with near-identical cosines (~0.80..0.81), while 16 background bricks sit near ~0.0.
+        # Under legacy `top1_vs_top2`, top1 - top2 ≈ 0.002 -> COLLAPSES & ABSTAINS!
+        # Under Table 56 `top_m_vs_median`, mean(top_8) - median ≈ 0.80 >> floor -> RESCUES!
+        dim = 256
+        q = np.zeros(dim, dtype=np.float32)
+        q[0] = 1.0
+
+        relevant_positions = [1, 4, 7, 10, 13, 16, 19, 22]
+        vecs = np.zeros((24, dim), dtype=np.float32)
+        labels = [f"hb2k_{i:03d}" for i in range(24)]
+        for i in range(24):
+            if i in relevant_positions:
+                rank_idx = relevant_positions.index(i)
+                # Tightly clustered top-8 cosines between ~0.79 and ~0.81
+                vecs[i, 0] = 0.81 - 0.002 * rank_idx
+                vecs[i, 1 + i] = float(np.sqrt(max(1e-6, 1.0 - vecs[i, 0] ** 2)))
+            else:
+                # Background bricks orthogonal to query
+                vecs[i, 32 + i] = 1.0
+
+        idx = HippocampalIndex()
+        # 1. Opt-in legacy `top1_vs_top2` collapses on multi-hop tie (margin ~0.002 < 0.05)
+        sel_legacy, dec_legacy = idx.triage_micro_bricks(
+            q,
+            brick_vectors=vecs,
+            brick_ids=labels,
+            top_m=8,
+            margin_floor=0.05,
+            margin_mode="top1_vs_top2",
+            matryoshka_dim=256,
+        )
+        self.assertEqual(sel_legacy, ())
+        self.assertTrue(dec_legacy.abstained)
+        self.assertEqual(dec_legacy.margin_mode, "top1_vs_top2")
+        self.assertLess(dec_legacy.margin, 0.05)
+
+        # 2. Default Table 56 `top_m_vs_median` rescues all 8 scattered bricks cleanly!
+        sel_v3, dec_v3 = idx.triage_micro_bricks(
+            q,
+            brick_vectors=vecs,
+            brick_ids=labels,
+            top_m=8,
+            margin_floor=0.05,
+            matryoshka_dim=256,
+        )
+        self.assertEqual(dec_v3.margin_mode, "top_m_vs_median")
+        self.assertFalse(dec_v3.abstained)
+        self.assertEqual(len(sel_v3), 8)
+        self.assertEqual(set(sel_v3), {f"hb2k_{p:03d}" for p in relevant_positions})
+        self.assertIsNotNone(dec_v3.median_score)
+        self.assertIsNotNone(dec_v3.top_m_mean_score)
+        self.assertAlmostEqual(
+            dec_v3.margin,
+            float(dec_v3.top_m_mean_score) - float(dec_v3.median_score),  # type: ignore[arg-type]
+            places=5,
+        )
+        self.assertGreater(dec_v3.margin, 0.70)
+
+        # 3. Pure-stdlib fallback produces exact same `top_m_vs_median` margin & selection
+        with mock.patch.object(hidx_mod, "_get_numpy", return_value=None):
+            sel_py, dec_py = idx.triage_micro_bricks(
+                q.tolist(),
+                brick_vectors=vecs.tolist(),
+                brick_ids=labels,
+                top_m=8,
+                margin_floor=0.05,
+                margin_mode="top_m_vs_median",
+                matryoshka_dim=256,
+            )
+        self.assertEqual(sel_py, sel_v3)
+        self.assertAlmostEqual(dec_py.margin, dec_v3.margin, places=5)
+        self.assertAlmostEqual(float(dec_py.median_score), float(dec_v3.median_score), places=5)  # type: ignore[arg-type]
+
+        # 4. Flat background noise still cleanly abstains under `top_m_vs_median`
+        flat_vecs = np.zeros((16, dim), dtype=np.float32)
+        for i in range(16):
+            flat_vecs[i, 0] = 0.25
+            flat_vecs[i, 10 + i] = float(np.sqrt(1.0 - 0.25 ** 2))
+        sel_flat, dec_flat = idx.triage_micro_bricks(
+            q,
+            brick_vectors=flat_vecs,
+            brick_ids=[f"flat_{i:02d}" for i in range(16)],
+            top_m=8,
+            margin_floor=0.010,
+            margin_mode="top_m_vs_median",
+            matryoshka_dim=256,
+        )
+        self.assertEqual(sel_flat, ())
+        self.assertTrue(dec_flat.abstained)
+        self.assertLess(dec_flat.margin, 0.010)
+
+        # 5. Invalid margin_mode rejected cleanly
+        with self.assertRaises(ValueError):
+            idx.triage_micro_bricks(q, brick_vectors=vecs, brick_ids=labels, margin_mode="bad_mode")
+
+    def test_table56_scattered_preset_drop_l3_tail_and_sym_norm_vs_chrono_decay_blend(self) -> None:
+        self.assertEqual(DEFAULT_HIPPO_MARGIN_MODE, "top_m_vs_median")
+        self.assertEqual(VALID_MARGIN_MODES, ("top_m_vs_median", "top1_vs_top2"))
+        self.assertEqual(HIPPO_V3_SCATTERED_PRESET.top_m, 8)
+        self.assertEqual(HIPPO_V3_SCATTERED_PRESET.micro_brick_tokens, 2048)
+        self.assertTrue(HIPPO_V3_SCATTERED_PRESET.drop_l3_tail)
+        self.assertEqual(HIPPO_V3_SCATTERED_PRESET.compose_mode, "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(HIPPO_V3_SCATTERED_PRESET.chronological_compose_mode, "decay_blend")
+        self.assertEqual(HIPPO_V3_SCATTERED_PRESET.margin_mode, "top_m_vs_median")
+        self.assertEqual(HIPPO_V3_SCATTERED_PRESET.margin_floor, DEFAULT_HIPPO_V3_MARGIN_FLOOR)
+
+        custom_preset = build_hippo_v3_scattered_preset(top_m=8, micro_brick_tokens=2048, drop_l3_tail=True)
+        self.assertIsInstance(custom_preset, ScatteredMicroBrickPreset)
+        self.assertEqual(custom_preset.to_dict()["compose_mode"], DEFAULT_HIPPO_V3_COMPOSE_MODE)
+
+        # Build 20 scattered 2k micro-bricks with 8 non-contiguous relevant hits (out of score order)
+        dim = 256
+        q = np.zeros(dim, dtype=np.float32)
+        q[0] = 1.0
+        # Highest score is at index 17, second at 2, third at 14, etc.
+        hit_specs = [
+            (17, 0.92),
+            (2, 0.90),
+            (14, 0.88),
+            (5, 0.86),
+            (19, 0.84),
+            (0, 0.82),
+            (11, 0.80),
+            (8, 0.78),
+        ]
+        hit_map = dict(hit_specs)
+        brick_ids = [f"mb2k_{i:02d}" for i in range(20)]
+        brick_vecs = np.zeros((20, dim), dtype=np.float32)
+        for i in range(20):
+            if i in hit_map:
+                brick_vecs[i, 0] = hit_map[i]
+                brick_vecs[i, 1 + i] = float(np.sqrt(max(1e-6, 1.0 - hit_map[i] ** 2)))
+            else:
+                brick_vecs[i, 40 + i] = 1.0
+
+        router = AutoRouterV2.from_hippo_v3_scattered_preset()
+
+        # 1. Direct `scattered_micro_brick_rescue()` helper
+        resc = router.scattered_micro_brick_rescue(
+            query_vector=q,
+            brick_vectors=brick_vecs,
+            brick_ids=brick_ids,
+        )
+        self.assertIsInstance(resc, ScatteredMicroBrickRescueResult)
+        self.assertTrue(resc.rescued)
+        self.assertTrue(resc.drop_l3_tail)
+        self.assertEqual(resc.micro_brick_tokens, 2048)
+        self.assertEqual(resc.top_m, 8)
+        self.assertEqual(resc.compose_mode, "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(resc.margin_mode, "top_m_vs_median")
+        # Score-ranked order matches descending hit_specs
+        self.assertEqual(resc.selected_brick_ids, tuple(f"mb2k_{i:02d}" for i, _ in hit_specs))
+        # Chronological document order preserves original ascending brick indices!
+        self.assertEqual(
+            resc.chronological_brick_ids,
+            tuple(f"mb2k_{i:02d}" for i in sorted(hit_map.keys())),
+        )
+        mount = resc.to_mount_decision(use_chronological_order=True)
+        self.assertEqual(mount.brick_ids, resc.chronological_brick_ids)
+        self.assertEqual(mount.compose_mode, "jepa_gdn_ortho_sym_norm")
+
+        # 2. End-to-end `route_document_and_query()` on scattered prose -> drop_l3_tail=True + sym_norm
+        res_scattered = router.route_document_and_query(
+            PROSE_ARCHIVE_DOC,
+            query="Which regional harbor districts revised winter storage contracts?",
+            est_tokens=160_000,
+            hippo_query_vector=q,
+            hippo_brick_vectors=brick_vecs,
+            hippo_brick_ids=brick_ids,
+        )
+        self.assertEqual(res_scattered.final_branch, "hippo_v3_scattered_micro_brick")
+        self.assertEqual(res_scattered.channel_used, "hippo_mrl")
+        self.assertEqual(res_scattered.compose_mode, "jepa_gdn_ortho_sym_norm")
+        self.assertTrue(res_scattered.drop_l3_tail)
+        self.assertEqual(res_scattered.micro_brick_tokens, 2048)
+        self.assertEqual(len(res_scattered.selected_brick_ids), 8)
+        self.assertTrue(res_scattered.to_dict()["drop_l3_tail"])
+        self.assertEqual(res_scattered.to_dict()["micro_brick_tokens"], 2048)
+
+        # 3. Same preset router on chronological multi-session dialogue -> k4_turn_overlap keeps `decay_blend`!
+        sessions = [
+            {"session_date": f"2026-01-0{k}", "turns": [{"role": "user", "content": f"Turn {k} update"}]}
+            for k in range(1, 7)
+        ]
+        import json as _json
+
+        chrono_dialogue = _json.dumps({"haystack_sessions": sessions})
+        res_dialogue = router.route_document_and_query(
+            chrono_dialogue,
+            query="What happened in session 4?",
+            est_tokens=120_000,
+            hippo_query_vector=q,
+            hippo_brick_vectors=brick_vecs,
+            hippo_brick_ids=brick_ids,
+        )
+        self.assertEqual(res_dialogue.ingest_plan.strategy, "k4_turn_overlap")
+        self.assertEqual(res_dialogue.final_branch, "k4_turn_overlap")
+        self.assertEqual(res_dialogue.compose_mode, DEFAULT_CHRONO_DIALOGUE_COMPOSE_MODE)
+        self.assertEqual(res_dialogue.compose_mode, "decay_blend")
+        self.assertFalse(res_dialogue.drop_l3_tail)
+
+
+class TestHippoV3PureStdlibNoNumpyRequired(unittest.TestCase):
+    """Pure-Python tests (run even when NumPy is absent, zero torch)."""
+
+    def test_pure_python_top_m_vs_median_scattered_and_chrono_compose_split(self) -> None:
+        dim = 128
+        q = [1.0] + [0.0] * (dim - 1)
+        # 20 bricks: 8 relevant with tightly clustered scores (top1 - top2 = 0.001), 12 orthogonal background
+        vecs: list[list[float]] = []
+        ids: list[str] = []
+        rel_idxs = [0, 3, 5, 8, 11, 13, 16, 19]
+        for i in range(20):
+            ids.append(f"py_mb_{i:02d}")
+            row = [0.0] * dim
+            if i in rel_idxs:
+                r = rel_idxs.index(i)
+                x0 = 0.85 - 0.001 * r
+                row[0] = x0
+                row[1 + i] = (1.0 - x0 * x0) ** 0.5
+            else:
+                row[30 + i] = 1.0
+            vecs.append(row)
+
+        router = AutoRouterV2.from_hippo_v3_scattered_preset(
+            preset=build_hippo_v3_scattered_preset(
+                top_m=DEFAULT_HIPPO_V3_SCATTERED_TOP_M,
+                micro_brick_tokens=DEFAULT_HIPPO_V3_MICRO_BRICK_TOKENS,
+                drop_l3_tail=DEFAULT_HIPPO_V3_DROP_L3_TAIL,
+                compose_mode=DEFAULT_HIPPO_V3_COMPOSE_MODE,
+                matryoshka_dim=128,
+            )
+        )
+        with mock.patch.object(hidx_mod, "_get_numpy", return_value=None):
+            # top_m_vs_median rescues all 8 scattered bricks without L3 tail
+            resc = router.scattered_micro_brick_rescue(
+                query_vector=q,
+                brick_vectors=vecs,
+                brick_ids=ids,
+                matryoshka_dim=128,
+            )
+            self.assertTrue(resc.rescued)
+            self.assertEqual(len(resc.selected_brick_ids), 8)
+            self.assertTrue(resc.drop_l3_tail)
+            self.assertEqual(resc.micro_brick_tokens, 2048)
+            self.assertEqual(resc.compose_mode, "jepa_gdn_ortho_sym_norm")
+            self.assertEqual(resc.margin_mode, "top_m_vs_median")
+            self.assertEqual(resc.chronological_brick_ids, tuple(f"py_mb_{i:02d}" for i in rel_idxs))
+
+            # Legacy top1_vs_top2 abstains on the exact same multi-hop vectors
+            resc_legacy = router.scattered_micro_brick_rescue(
+                query_vector=q,
+                brick_vectors=vecs,
+                brick_ids=ids,
+                margin_mode="top1_vs_top2",
+                margin_floor=0.05,
+                matryoshka_dim=128,
+            )
+            self.assertFalse(resc_legacy.rescued)
+            self.assertEqual(resc_legacy.selected_brick_ids, ())
+
+            # Chronological dialogue keeps decay_blend
+            dlg = "\n".join(
+                f"User: Turn {t} question\nAssistant: Turn {t} answer" for t in range(1, 10)
+            )
+            res_dlg = router.route_document_and_query(
+                dlg,
+                query="What did turn 5 say?",
+                est_tokens=50_000,
+                hippo_query_vector=q,
+                hippo_brick_vectors=vecs,
+                hippo_brick_ids=ids,
+            )
+            self.assertEqual(res_dlg.final_branch, "k4_turn_overlap")
+            self.assertEqual(res_dlg.compose_mode, "decay_blend")
+            self.assertFalse(res_dlg.drop_l3_tail)
 
 
 if __name__ == "__main__":

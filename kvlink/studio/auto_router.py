@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
@@ -42,12 +43,17 @@ from kvlink.studio.hippocampal_index import (
     DEFAULT_DUAL_IDF_MIN_RARE_HITS,
     DEFAULT_HIPPO_MATRYOSHKA_DIM,
     DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD,
+    DEFAULT_MARGIN_MODE,
+    DEFAULT_SCATTERED_MARGIN_FLOOR,
+    DEFAULT_SCATTERED_MICRO_BRICK_TOKENS,
+    DEFAULT_SCATTERED_TOP_M,
     DEFAULT_SIGREG_MARGIN_THRESHOLD,
     DEFAULT_SYSTEM1_MARGIN_FLOOR,
     DualChannelRouteDecision,
     HippocampalIndex,
     HiveScoutWidthRecommendation,
     System1Decision,
+    VALID_MARGIN_MODES,
     VALID_MATRYOSHKA_DIMS,
     estimate_tensor_compressibility,
     recommend_hive_scout_width,
@@ -58,6 +64,13 @@ from kvlink.studio.hippocampal_index import (
 # ---------------------------------------------------------------------------
 
 DEFAULT_HIPPO_MARGIN_FLOOR: float = DEFAULT_SYSTEM1_MARGIN_FLOOR
+DEFAULT_HIPPO_MARGIN_MODE: str = DEFAULT_MARGIN_MODE
+DEFAULT_HIPPO_V3_SCATTERED_TOP_M: int = DEFAULT_SCATTERED_TOP_M
+DEFAULT_HIPPO_V3_MICRO_BRICK_TOKENS: int = DEFAULT_SCATTERED_MICRO_BRICK_TOKENS
+DEFAULT_HIPPO_V3_MARGIN_FLOOR: float = DEFAULT_SCATTERED_MARGIN_FLOOR
+DEFAULT_HIPPO_V3_DROP_L3_TAIL: bool = True
+DEFAULT_HIPPO_V3_COMPOSE_MODE: str = "jepa_gdn_ortho_sym_norm"
+DEFAULT_CHRONO_DIALOGUE_COMPOSE_MODE: str = "decay_blend"
 _UNSET: Any = object()
 
 SUPER_SCOUT_TOKEN_THRESHOLD: int = 786_432
@@ -70,14 +83,13 @@ PROSE_CODE_RATE_FLOOR: float = 1.0
 PROSE_IDF_MIN_RARE_HITS: int = 3
 PROSE_IDF_MARGIN_THRESHOLD: float = 1.50
 
-DEFAULT_QWEN4_SIGREG_CHECKPOINT: str = (
-    "/mnt/weights/ai/kvlink/microvoxel_edit_20261211_2201/biome/loop/lab/relink/"
-    "consolidation_20261215/paper_track_20261216/day_gpu0_sigreg_live_qwen4/"
-    "qwen4_sigreg_lam1_d128.npz"
+DEFAULT_QWEN4_SIGREG_CHECKPOINT: str = os.environ.get(
+    "KVLINK_SIGREG_CHECKPOINT",
+    "checkpoints/qwen4_sigreg_lam1_d128.npz",
 )
-CANDIDATE_FLARE_JEPA_ORTHO_BIN: str = (
-    "/mnt/weights/ai/flare/hyperflare-inference-hotswap/flare-cli/target/tmp/"
-    "relink-tools/flare-h7-jepa-ortho-cuda"
+CANDIDATE_FLARE_JEPA_ORTHO_BIN: str = os.environ.get(
+    "KVLINK_FLARE_JEPA_ORTHO_BIN",
+    "flare-h7-jepa-ortho-cuda",
 )
 
 KVB2_OFFLOAD_MAGIC: bytes = b"KVB2OFFL"
@@ -445,6 +457,129 @@ class MountDecision:
 
 
 @dataclass(frozen=True)
+class ScatteredMicroBrickPreset:
+    """Table 56 `HippocampalIndex-4M v3` scattered micro-brick rescue preset.
+
+    Empirically verified (`3/3 FULL PASS`, `65.62%` Prospective v2, `-86.89%` query prefill):
+      - `top_m = 8` scattered `2,048`-tok `.kvb` micro-bricks (`16k` total prefill-free KV)
+      - `drop_l3_tail = True` (drops the `12.9k` L3 concept-map tail during scattered rescue)
+      - `margin_mode = "top_m_vs_median"` (`mean(top_m) - median(scores)`) to prevent
+        multi-hop `top1 - top2` collapse when multiple retrieved bricks are relevant
+      - `compose_mode = "jepa_gdn_ortho_sym_norm"` for scattered non-contiguous micro-bricks,
+        while chronological `k4_turn_overlap` dialogue retains `chronological_compose_mode = "decay_blend"`.
+    """
+
+    top_m: int = DEFAULT_HIPPO_V3_SCATTERED_TOP_M
+    micro_brick_tokens: int = DEFAULT_HIPPO_V3_MICRO_BRICK_TOKENS
+    drop_l3_tail: bool = DEFAULT_HIPPO_V3_DROP_L3_TAIL
+    compose_mode: str = DEFAULT_HIPPO_V3_COMPOSE_MODE
+    chronological_compose_mode: str = DEFAULT_CHRONO_DIALOGUE_COMPOSE_MODE
+    margin_mode: str = DEFAULT_HIPPO_MARGIN_MODE
+    margin_floor: float = DEFAULT_HIPPO_V3_MARGIN_FLOOR
+    matryoshka_dim: Optional[int] = DEFAULT_HIPPO_MATRYOSHKA_DIM
+
+    def __post_init__(self) -> None:
+        if int(self.top_m) < 1:
+            raise ValueError(f"top_m must be >= 1 (got {self.top_m!r})")
+        if int(self.micro_brick_tokens) < 64:
+            raise ValueError(f"micro_brick_tokens must be >= 64 (got {self.micro_brick_tokens!r})")
+        mm = str(self.margin_mode).strip().lower()
+        if mm not in VALID_MARGIN_MODES:
+            raise ValueError(f"Unknown margin_mode={self.margin_mode!r}; expected one of {list(VALID_MARGIN_MODES)}")
+        object.__setattr__(self, "margin_mode", mm)
+        mf = float(self.margin_floor)
+        if not math.isfinite(mf) or mf < 0.0:
+            raise ValueError(f"margin_floor must be finite and >= 0 (got {self.margin_floor!r})")
+        object.__setattr__(self, "margin_floor", mf)
+        if self.matryoshka_dim is not None and int(self.matryoshka_dim) not in VALID_MATRYOSHKA_DIMS:
+            raise ValueError(
+                f"Unsupported matryoshka_dim={self.matryoshka_dim!r}; expected one of {list(VALID_MATRYOSHKA_DIMS)} or None"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "top_m": self.top_m,
+            "micro_brick_tokens": self.micro_brick_tokens,
+            "drop_l3_tail": self.drop_l3_tail,
+            "compose_mode": self.compose_mode,
+            "chronological_compose_mode": self.chronological_compose_mode,
+            "margin_mode": self.margin_mode,
+            "margin_floor": self.margin_floor,
+            "matryoshka_dim": self.matryoshka_dim,
+        }
+
+
+HIPPO_V3_SCATTERED_PRESET: ScatteredMicroBrickPreset = ScatteredMicroBrickPreset()
+
+
+def build_hippo_v3_scattered_preset(
+    *,
+    top_m: int = DEFAULT_HIPPO_V3_SCATTERED_TOP_M,
+    micro_brick_tokens: int = DEFAULT_HIPPO_V3_MICRO_BRICK_TOKENS,
+    drop_l3_tail: bool = DEFAULT_HIPPO_V3_DROP_L3_TAIL,
+    compose_mode: str = DEFAULT_HIPPO_V3_COMPOSE_MODE,
+    chronological_compose_mode: str = DEFAULT_CHRONO_DIALOGUE_COMPOSE_MODE,
+    margin_mode: str = DEFAULT_HIPPO_MARGIN_MODE,
+    margin_floor: float = DEFAULT_HIPPO_V3_MARGIN_FLOOR,
+    matryoshka_dim: Optional[int] = DEFAULT_HIPPO_MATRYOSHKA_DIM,
+) -> ScatteredMicroBrickPreset:
+    """Build a validated Table 56 `HippocampalIndex-4M v3` scattered micro-brick rescue preset."""
+    return ScatteredMicroBrickPreset(
+        top_m=top_m,
+        micro_brick_tokens=micro_brick_tokens,
+        drop_l3_tail=drop_l3_tail,
+        compose_mode=compose_mode,
+        chronological_compose_mode=chronological_compose_mode,
+        margin_mode=margin_mode,
+        margin_floor=margin_floor,
+        matryoshka_dim=matryoshka_dim,
+    )
+
+
+@dataclass(frozen=True)
+class ScatteredMicroBrickRescueResult:
+    """Result of Table 56 `HippocampalIndex-4M v3` scattered micro-brick rescue."""
+
+    rescued: bool
+    selected_brick_ids: tuple[str, ...]
+    chronological_brick_ids: tuple[str, ...]
+    compose_mode: str
+    drop_l3_tail: bool
+    micro_brick_tokens: int
+    top_m: int
+    margin_mode: str
+    decision: Optional[System1Decision] = None
+
+    def to_mount_decision(
+        self,
+        *,
+        use_chronological_order: bool = True,
+        model_family: str = "generic",
+        task_mode: str = "general",
+    ) -> MountDecision:
+        bids = self.chronological_brick_ids if use_chronological_order else self.selected_brick_ids
+        return MountDecision(
+            brick_ids=bids,
+            compose_mode=self.compose_mode,
+            model_family=model_family,
+            task_mode=task_mode,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rescued": self.rescued,
+            "selected_brick_ids": list(self.selected_brick_ids),
+            "chronological_brick_ids": list(self.chronological_brick_ids),
+            "compose_mode": self.compose_mode,
+            "drop_l3_tail": self.drop_l3_tail,
+            "micro_brick_tokens": self.micro_brick_tokens,
+            "top_m": self.top_m,
+            "margin_mode": self.margin_mode,
+            "decision": self.decision.to_dict() if self.decision is not None else None,
+        }
+
+
+@dataclass(frozen=True)
 class AutoRouteResult:
     """Combined blind ingest classification + optional live Dual-Channel / Hippocampal-4M routing result."""
 
@@ -459,6 +594,8 @@ class AutoRouteResult:
     keystone_anchor_brick: Optional[str] = None
     gdn_damping_gamma: float = DEFAULT_GDN_DAMPING_GAMMA
     hippo_decision: Optional[System1Decision] = None
+    drop_l3_tail: bool = False
+    micro_brick_tokens: Optional[int] = None
 
     def to_mount_decision(
         self,
@@ -489,6 +626,8 @@ class AutoRouteResult:
             "keystone_anchor_brick": self.keystone_anchor_brick,
             "gdn_damping_gamma": self.gdn_damping_gamma,
             "hippo_decision": self.hippo_decision.to_dict() if self.hippo_decision is not None else None,
+            "drop_l3_tail": self.drop_l3_tail,
+            "micro_brick_tokens": self.micro_brick_tokens,
         }
         return out
 
@@ -524,9 +663,13 @@ class AutoRouterV2:
         hippocampal_index: Optional[HippocampalIndex] = None,
         hippo_rescue_enabled: Optional[bool] = None,
         hippo_margin_floor: float = DEFAULT_HIPPO_MARGIN_FLOOR,
+        hippo_margin_mode: str = DEFAULT_HIPPO_MARGIN_MODE,
         hippo_matryoshka_dim: Optional[int] = DEFAULT_HIPPO_MATRYOSHKA_DIM,
         hippo_top_m: Optional[int] = None,
         hippo_bank_name: Optional[str] = None,
+        hippo_drop_l3_tail: bool = False,
+        hippo_micro_brick_tokens: Optional[int] = None,
+        hippo_scattered_compose_mode: Optional[str] = None,
     ) -> None:
         self.enabled = bool(enabled)
         self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
@@ -560,6 +703,12 @@ class AutoRouterV2:
         if not math.isfinite(hmf) or hmf < 0.0:
             raise ValueError(f"hippo_margin_floor must be finite and >= 0 (got {hippo_margin_floor!r})")
         self.hippo_margin_floor: float = hmf
+        hmm = str(hippo_margin_mode or DEFAULT_HIPPO_MARGIN_MODE).strip().lower()
+        if hmm not in VALID_MARGIN_MODES:
+            raise ValueError(
+                f"Unknown hippo_margin_mode={hippo_margin_mode!r}; expected one of {list(VALID_MARGIN_MODES)}"
+            )
+        self.hippo_margin_mode: str = hmm
         if hippo_matryoshka_dim is not None and int(hippo_matryoshka_dim) not in VALID_MATRYOSHKA_DIMS:
             raise ValueError(
                 f"Unsupported hippo_matryoshka_dim={hippo_matryoshka_dim!r}; "
@@ -574,6 +723,45 @@ class AutoRouterV2:
         self.hippo_bank_name: Optional[str] = (
             str(hippo_bank_name).strip() or None if hippo_bank_name is not None else None
         )
+        self.hippo_drop_l3_tail: bool = bool(hippo_drop_l3_tail)
+        self.hippo_micro_brick_tokens: Optional[int] = (
+            max(64, int(hippo_micro_brick_tokens)) if hippo_micro_brick_tokens is not None else None
+        )
+        self.hippo_scattered_compose_mode: Optional[str] = (
+            str(hippo_scattered_compose_mode).strip() or None
+            if hippo_scattered_compose_mode is not None
+            else None
+        )
+
+    @classmethod
+    def from_hippo_v3_scattered_preset(
+        cls,
+        *,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        preset: ScatteredMicroBrickPreset = HIPPO_V3_SCATTERED_PRESET,
+        hippo_bank_name: Optional[str] = None,
+        **kwargs: Any,
+    ) -> "AutoRouterV2":
+        """Construct an `AutoRouterV2` pre-configured with Table 56 `HippocampalIndex-4M v3` scattered rescue.
+
+        Scattered micro-brick rescues use `top_m=8`, `micro_brick_tokens=2048`, `drop_l3_tail=True`,
+        `margin_mode="top_m_vs_median"`, and `compose_mode="jepa_gdn_ortho_sym_norm"`, while
+        chronological `k4_turn_overlap` dialogue branches retain `compose_mode="decay_blend"`.
+        """
+        defaults: dict[str, Any] = {
+            "hippocampal_index": hippocampal_index,
+            "hippo_rescue_enabled": True,
+            "hippo_margin_floor": preset.margin_floor,
+            "hippo_margin_mode": preset.margin_mode,
+            "hippo_matryoshka_dim": preset.matryoshka_dim,
+            "hippo_top_m": preset.top_m,
+            "hippo_bank_name": hippo_bank_name,
+            "hippo_drop_l3_tail": preset.drop_l3_tail,
+            "hippo_micro_brick_tokens": preset.micro_brick_tokens,
+            "hippo_scattered_compose_mode": preset.compose_mode,
+        }
+        defaults.update(kwargs)
+        return cls(**defaults)
 
     def update_settings(
         self,
@@ -588,9 +776,13 @@ class AutoRouterV2:
         hippocampal_index: Any = _UNSET,
         hippo_rescue_enabled: Optional[bool] = None,
         hippo_margin_floor: Optional[float] = None,
+        hippo_margin_mode: Optional[str] = None,
         hippo_matryoshka_dim: Any = _UNSET,
         hippo_top_m: Any = _UNSET,
         hippo_bank_name: Any = _UNSET,
+        hippo_drop_l3_tail: Optional[bool] = None,
+        hippo_micro_brick_tokens: Any = _UNSET,
+        hippo_scattered_compose_mode: Any = _UNSET,
     ) -> None:
         if enabled is not None:
             self.enabled = bool(enabled)
@@ -615,6 +807,13 @@ class AutoRouterV2:
             if not math.isfinite(hmf) or hmf < 0.0:
                 raise ValueError(f"hippo_margin_floor must be finite and >= 0 (got {hippo_margin_floor!r})")
             self.hippo_margin_floor = hmf
+        if hippo_margin_mode is not None:
+            hmm = str(hippo_margin_mode).strip().lower()
+            if hmm not in VALID_MARGIN_MODES:
+                raise ValueError(
+                    f"Unknown hippo_margin_mode={hippo_margin_mode!r}; expected one of {list(VALID_MARGIN_MODES)}"
+                )
+            self.hippo_margin_mode = hmm
         if hippo_matryoshka_dim is not _UNSET:
             if hippo_matryoshka_dim is not None and int(hippo_matryoshka_dim) not in VALID_MATRYOSHKA_DIMS:
                 raise ValueError(
@@ -629,6 +828,18 @@ class AutoRouterV2:
         if hippo_bank_name is not _UNSET:
             self.hippo_bank_name = (
                 str(hippo_bank_name).strip() or None if hippo_bank_name is not None else None
+            )
+        if hippo_drop_l3_tail is not None:
+            self.hippo_drop_l3_tail = bool(hippo_drop_l3_tail)
+        if hippo_micro_brick_tokens is not _UNSET:
+            self.hippo_micro_brick_tokens = (
+                max(64, int(hippo_micro_brick_tokens)) if hippo_micro_brick_tokens is not None else None
+            )
+        if hippo_scattered_compose_mode is not _UNSET:
+            self.hippo_scattered_compose_mode = (
+                str(hippo_scattered_compose_mode).strip() or None
+                if hippo_scattered_compose_mode is not None
+                else None
             )
 
     def resolve_keystone_params(
@@ -973,16 +1184,19 @@ class AutoRouterV2:
         brick_ids: Optional[Sequence[str]] = None,
         bank_name: Optional[str] = None,
         margin_floor: Optional[float] = None,
+        margin_mode: Optional[str] = None,
         matryoshka_dim: Any = _UNSET,
         top_m: Optional[int] = None,
         include_stale: bool = False,
         shelf_prefix: Optional[str] = None,
     ) -> tuple[tuple[str, ...], Optional[System1Decision]]:
-        """HippocampalIndex-4M dense micro-brick rescue via `decide_batch(mode='rank')`.
+        """HippocampalIndex-4M v3 dense micro-brick rescue via `decide_batch(mode='rank')`.
 
         Designed for `256d` MRL (`EmbeddingGemma-2` or any supplied vector/cosine scorer):
           - Scores candidate bricks via `HippocampalIndex.triage_micro_bricks()`
             (`decide_batch(mode="rank", matryoshka_dim=256)`).
+          - Defaults to Table 56 `margin_mode="top_m_vs_median"` (`mean(top_m) - median(scores)`)
+            while preserving `"top1_vs_top2"` as an opt-in legacy mode.
           - Enforces a strict VoE / Sensor #2 dead-zone (`margin_floor`): returns
             `(top_m_brick_ids, decision)` when cleared, or `((), decision)` on abstention.
         """
@@ -996,6 +1210,11 @@ class AutoRouterV2:
 
         eff_margin_floor = (
             self.hippo_margin_floor if margin_floor is None else float(margin_floor)
+        )
+        eff_margin_mode = (
+            self.hippo_margin_mode
+            if margin_mode is None
+            else str(margin_mode).strip().lower()
         )
         eff_mrl = (
             self.hippo_matryoshka_dim
@@ -1011,10 +1230,84 @@ class AutoRouterV2:
             brick_ids=brick_ids,
             bank_name=eff_bank,
             margin_floor=eff_margin_floor,
+            margin_mode=eff_margin_mode,
             matryoshka_dim=eff_mrl,
             top_m=eff_top_m,
             include_stale=include_stale,
             shelf_prefix=shelf_prefix,
+        )
+
+    def scattered_micro_brick_rescue(
+        self,
+        *,
+        query_vector: Any,
+        hippocampal_index: Optional[HippocampalIndex] = None,
+        brick_vectors: Optional[Any] = None,
+        brick_ids: Optional[Sequence[str]] = None,
+        bank_name: Optional[str] = None,
+        preset: ScatteredMicroBrickPreset = HIPPO_V3_SCATTERED_PRESET,
+        top_m: Optional[int] = None,
+        micro_brick_tokens: Optional[int] = None,
+        drop_l3_tail: Optional[bool] = None,
+        compose_mode: Optional[str] = None,
+        margin_mode: Optional[str] = None,
+        margin_floor: Optional[float] = None,
+        matryoshka_dim: Any = _UNSET,
+        include_stale: bool = False,
+        shelf_prefix: Optional[str] = None,
+    ) -> ScatteredMicroBrickRescueResult:
+        """Table 56 `HippocampalIndex-4M v3` scattered micro-brick rescue helper.
+
+        Defaults to `top_m=8`, `micro_brick_tokens=2048`, `drop_l3_tail=True`,
+        `margin_mode="top_m_vs_median"`, and `compose_mode="jepa_gdn_ortho_sym_norm"`.
+        Preserves both score-ranked `selected_brick_ids` and document-order
+        `chronological_brick_ids` (matching Table 56's chronological mount ordering).
+        """
+        eff_top_m = max(1, int(preset.top_m if top_m is None else top_m))
+        eff_mb_tokens = max(
+            64,
+            int(preset.micro_brick_tokens if micro_brick_tokens is None else micro_brick_tokens),
+        )
+        eff_drop_l3 = preset.drop_l3_tail if drop_l3_tail is None else bool(drop_l3_tail)
+        eff_compose = str(preset.compose_mode if compose_mode is None else compose_mode)
+        eff_margin_mode = str(preset.margin_mode if margin_mode is None else margin_mode).strip().lower()
+        eff_margin_floor = float(preset.margin_floor if margin_floor is None else margin_floor)
+        eff_mrl = preset.matryoshka_dim if matryoshka_dim is _UNSET else matryoshka_dim
+
+        selected, dec = self.micro_brick_rescue(
+            query_vector=query_vector,
+            hippocampal_index=hippocampal_index,
+            brick_vectors=brick_vectors,
+            brick_ids=brick_ids,
+            bank_name=bank_name,
+            margin_floor=eff_margin_floor,
+            margin_mode=eff_margin_mode,
+            matryoshka_dim=eff_mrl,
+            top_m=eff_top_m,
+            include_stale=include_stale,
+            shelf_prefix=shelf_prefix,
+        )
+        # Reconstruct original document order from candidate sequence / score map keys
+        if brick_ids is not None:
+            order_index = {str(lbl): idx for idx, lbl in enumerate(brick_ids)}
+        elif isinstance(brick_vectors, Mapping):
+            order_index = {str(lbl): idx for idx, lbl in enumerate(brick_vectors.keys())}
+        elif dec is not None and dec.scores:
+            order_index = {lbl: idx for idx, lbl in enumerate(dec.scores.keys())}
+        else:
+            order_index = {lbl: idx for idx, lbl in enumerate(selected)}
+
+        chrono_ids = tuple(sorted(selected, key=lambda lbl: order_index.get(lbl, len(order_index))))
+        return ScatteredMicroBrickRescueResult(
+            rescued=bool(selected),
+            selected_brick_ids=selected,
+            chronological_brick_ids=chrono_ids,
+            compose_mode=eff_compose,
+            drop_l3_tail=eff_drop_l3,
+            micro_brick_tokens=eff_mb_tokens,
+            top_m=eff_top_m,
+            margin_mode=eff_margin_mode,
+            decision=dec,
         )
 
     hippocampal_triage = micro_brick_rescue
@@ -1047,8 +1340,11 @@ class AutoRouterV2:
         hippo_brick_ids: Optional[Sequence[str]] = None,
         hippo_bank_name: Optional[str] = None,
         hippo_margin_floor: Optional[float] = None,
+        hippo_margin_mode: Optional[str] = None,
         hippo_matryoshka_dim: Any = _UNSET,
         hippo_top_m: Optional[int] = None,
+        hippo_drop_l3_tail: Optional[bool] = None,
+        hippo_micro_brick_tokens: Optional[int] = None,
     ) -> AutoRouteResult:
         """Run blind ingest classification and (for `l3_dual_channel`) live Dual-Channel + Hippocampal-4M routing."""
         plan = self.classify_document_blind(
@@ -1145,6 +1441,20 @@ class AutoRouterV2:
             if hippo_top_m is not None
             else (self.hippo_top_m if self.hippo_top_m is not None else max(1, int(max_k)))
         )
+        eff_drop_l3 = (
+            bool(hippo_drop_l3_tail)
+            if hippo_drop_l3_tail is not None
+            else self.hippo_drop_l3_tail
+        )
+        eff_mb_tokens = (
+            max(64, int(hippo_micro_brick_tokens))
+            if hippo_micro_brick_tokens is not None
+            else (
+                self.hippo_micro_brick_tokens
+                if self.hippo_micro_brick_tokens is not None
+                else (DEFAULT_HIPPO_V3_MICRO_BRICK_TOKENS if eff_drop_l3 else None)
+            )
+        )
 
         # Standalone pre-computed 256d MRL rescue when no HippocampalIndex is attached
         if eff_idx is None:
@@ -1161,12 +1471,20 @@ class AutoRouterV2:
                     brick_ids=hippo_brick_ids,
                     bank_name=hippo_bank_name,
                     margin_floor=hippo_margin_floor,
+                    margin_mode=hippo_margin_mode,
                     matryoshka_dim=hippo_matryoshka_dim,
                     top_m=eff_top_m,
                     shelf_prefix=shelf_prefix,
                 )
                 if rescue_ids:
-                    eff_compose = self.select_compose_mode(len(rescue_ids), requested_compose_mode)
+                    if eff_drop_l3:
+                        eff_compose = requested_compose_mode or (
+                            self.hippo_scattered_compose_mode or DEFAULT_HIPPO_V3_COMPOSE_MODE
+                        )
+                        branch_name = "hippo_v3_scattered_micro_brick"
+                    else:
+                        eff_compose = self.select_compose_mode(len(rescue_ids), requested_compose_mode)
+                        branch_name = "l3_plus_hippo_micro_brick"
                     eff_bal, eff_anc, eff_gam = self.resolve_keystone_params(
                         len(rescue_ids),
                         keystone_balance=keystone_balance,
@@ -1178,7 +1496,7 @@ class AutoRouterV2:
                     )
                     return AutoRouteResult(
                         ingest_plan=plan,
-                        final_branch="l3_plus_hippo_micro_brick",
+                        final_branch=branch_name,
                         compose_mode=eff_compose,
                         channel_used="hippo_mrl",
                         selected_brick_ids=rescue_ids,
@@ -1188,6 +1506,8 @@ class AutoRouterV2:
                         keystone_anchor_brick=eff_anc,
                         gdn_damping_gamma=eff_gam,
                         hippo_decision=hippo_dec,
+                        drop_l3_tail=eff_drop_l3,
+                        micro_brick_tokens=eff_mb_tokens,
                     )
                 return AutoRouteResult(
                     ingest_plan=plan,
@@ -1236,6 +1556,8 @@ class AutoRouterV2:
         )
         hippo_dec: Optional[System1Decision] = None
         channel_used = dec.channel_used
+        used_drop_l3_tail = False
+        used_mb_tokens: Optional[int] = None
 
         if dec.mount and dec.channel_used == "idf":
             final_branch = "l3_plus_ch1_idf"
@@ -1276,16 +1598,25 @@ class AutoRouterV2:
                         brick_ids=hippo_brick_ids,
                         bank_name=hippo_bank_name,
                         margin_floor=hippo_margin_floor,
+                        margin_mode=hippo_margin_mode,
                         matryoshka_dim=hippo_matryoshka_dim,
                         top_m=eff_top_m,
                         shelf_prefix=shelf_prefix,
                     )
                     if rescue_ids:
-                        final_branch = "l3_plus_hippo_micro_brick"
                         channel_used = "hippo_mrl"
                         sel = rescue_ids
                         vram_pct = min(100.0, 25.0 * len(sel))
-                        eff_compose = self.select_compose_mode(len(sel), requested_compose_mode)
+                        used_drop_l3_tail = eff_drop_l3
+                        used_mb_tokens = eff_mb_tokens
+                        if eff_drop_l3:
+                            final_branch = "hippo_v3_scattered_micro_brick"
+                            eff_compose = requested_compose_mode or (
+                                self.hippo_scattered_compose_mode or DEFAULT_HIPPO_V3_COMPOSE_MODE
+                            )
+                        else:
+                            final_branch = "l3_plus_hippo_micro_brick"
+                            eff_compose = self.select_compose_mode(len(sel), requested_compose_mode)
 
         eff_bal, eff_anc, eff_gam = self.resolve_keystone_params(
             len(sel) if sel else plan.k_bricks,
@@ -1308,6 +1639,8 @@ class AutoRouterV2:
             keystone_anchor_brick=eff_anc,
             gdn_damping_gamma=eff_gam,
             hippo_decision=hippo_dec,
+            drop_l3_tail=used_drop_l3_tail,
+            micro_brick_tokens=used_mb_tokens,
         )
 
 
@@ -1560,15 +1893,23 @@ __all__ = [
     "AutoRouterV2",
     "CANDIDATE_FLARE_JEPA_ORTHO_BIN",
     "COMPACT_AGENT_MAX_TOKENS",
+    "DEFAULT_CHRONO_DIALOGUE_COMPOSE_MODE",
     "DEFAULT_COMPOSE_MODE_K_THRESHOLD",
     "DEFAULT_HIPPO_MARGIN_FLOOR",
+    "DEFAULT_HIPPO_MARGIN_MODE",
     "DEFAULT_HIPPO_MATRYOSHKA_DIM",
+    "DEFAULT_HIPPO_V3_COMPOSE_MODE",
+    "DEFAULT_HIPPO_V3_DROP_L3_TAIL",
+    "DEFAULT_HIPPO_V3_MARGIN_FLOOR",
+    "DEFAULT_HIPPO_V3_MICRO_BRICK_TOKENS",
+    "DEFAULT_HIPPO_V3_SCATTERED_TOP_M",
     "DEFAULT_HIVE_LOW_COHERENCE_THRESHOLD",
     "DEFAULT_QWEN4_SIGREG_CHECKPOINT",
     "DEFAULT_SINK_DROP_RECORDS",
     "DEFAULT_SUPER_SCOUT_PEAK_PAGES_CAP",
     "DEFAULT_TURN_OVERLAP_TOKENS",
     "EXEMPLAR_DENSITY_THRESHOLD",
+    "HIPPO_V3_SCATTERED_PRESET",
     "HiveScoutWidthRecommendation",
     "IngestPlan",
     "KVB2_OFFLOAD_MAGIC",
@@ -1578,7 +1919,11 @@ __all__ = [
     "PROSE_IDF_MARGIN_THRESHOLD",
     "PROSE_IDF_MIN_RARE_HITS",
     "SUPER_SCOUT_TOKEN_THRESHOLD",
+    "ScatteredMicroBrickPreset",
+    "ScatteredMicroBrickRescueResult",
     "VALID_INGEST_STRATEGIES",
+    "VALID_MARGIN_MODES",
+    "build_hippo_v3_scattered_preset",
     "classify_exemplar_density",
     "detect_turn_boundary_units",
     "estimate_tokens_fast",
