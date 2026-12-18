@@ -6,6 +6,10 @@ Pure-Python stdlib package (zero eager `torch` / `numpy`) providing:
   - `spoken_normalizer`: Deterministic `<say>` spoken-text normalizer & `<think>`/`<say>` splitter.
   - `speculative_controller`: Speculative Predictive Listening (`Think-While-Listening`)
     state machine with `SIGKV` 3-regime course-correction & `<WAIT>`/`<YIELD_SPEAK>` gate.
+  - `prosody_dsp`: Formant-preserving WSOLA/PSOLA expressive dial, cepstral VTL warp,
+    single-actor persona minter, and adaptive word-scaled `max_frames`.
+  - `streaming_tts`: Sub-70ms `p6_c1` incremental BPE streaming config, `TCP_NODELAY`
+    helper, and dedicated producer-thread -> `asyncio.Queue` chunk bridge.
   - `chimerad`: Loopback 6-organ voice orchestrator with zero-GPU echo mode and live HTTP hooks.
 """
 from kvlink.chimera.abi import (
@@ -43,6 +47,34 @@ from kvlink.chimera.chimerad import (
     create_chimera_http_server,
     synthesize_loopback_wav_24khz,
 )
+from kvlink.chimera.prosody_dsp import (
+    DEFAULT_DIAL_ALPHAS,
+    DEFAULT_DIAL_AXES,
+    DEFAULT_DSP_SAMPLE_RATE,
+    DEFAULT_PERSONA_PRESETS,
+    PersonaMintSpec,
+    apply_biquad,
+    apply_cosine_fade_out,
+    apply_hann_edge_fade,
+    apply_wsola_expressive_dial,
+    cepstral_vtl_warp,
+    compute_adaptive_max_frames,
+    craft_persona_style_slots,
+    craft_wsola_dial_v2_refs,
+    detect_clicks,
+    estimate_f0_track,
+    float32_to_wav_bytes,
+    measure_formant_envelope_shift_pct,
+    mint_persona_stem,
+    mint_persona_variants,
+    pcm16_bytes_from_samples,
+    psola_pitch_shift,
+    td_psola_pitch_shift,
+    trim_edge_silence,
+    wav_bytes_to_float32,
+    wsola_time_scale,
+    wsola_time_stretch,
+)
 from kvlink.chimera.speculative_controller import (
     ListeningChunk,
     SigkvRegime,
@@ -63,12 +95,24 @@ from kvlink.chimera.spoken_normalizer import (
     normalize_say_stream_chunks,
     split_think_and_say,
 )
+from kvlink.chimera.streaming_tts import (
+    AudioStreamChunk,
+    ProducerQueueAudioStreamer,
+    StreamingTTSConfig,
+    enable_tcp_nodelay,
+    iter_incremental_bpe_frames,
+)
 
 __all__ = [
     "ABI_VERSION",
     "DEFAULT_BRAIN_MAX_TOKENS",
     "HARD_MIN_BRAIN_MAX_TOKENS",
     "DEFAULT_MOUTH_SAMPLE_RATE",
+    "DEFAULT_DSP_SAMPLE_RATE",
+    "DEFAULT_DIAL_AXES",
+    "DEFAULT_DIAL_ALPHAS",
+    "DEFAULT_PERSONA_PRESETS",
+    "PersonaMintSpec",
     "DescriptorError",
     "OrganRole",
     "CapabilityState",
@@ -107,6 +151,32 @@ __all__ = [
     "estimate_semantic_novelty",
     "SpeculativeListeningController",
     "reduce_chimera_events",
+    "compute_adaptive_max_frames",
+    "apply_hann_edge_fade",
+    "apply_cosine_fade_out",
+    "trim_edge_silence",
+    "detect_clicks",
+    "wsola_time_scale",
+    "wsola_time_stretch",
+    "estimate_f0_track",
+    "psola_pitch_shift",
+    "td_psola_pitch_shift",
+    "cepstral_vtl_warp",
+    "apply_biquad",
+    "measure_formant_envelope_shift_pct",
+    "apply_wsola_expressive_dial",
+    "craft_wsola_dial_v2_refs",
+    "mint_persona_stem",
+    "mint_persona_variants",
+    "craft_persona_style_slots",
+    "wav_bytes_to_float32",
+    "float32_to_wav_bytes",
+    "pcm16_bytes_from_samples",
+    "StreamingTTSConfig",
+    "AudioStreamChunk",
+    "enable_tcp_nodelay",
+    "iter_incremental_bpe_frames",
+    "ProducerQueueAudioStreamer",
     "OrganEndpointConfig",
     "analyze_pcm16_bytes",
     "synthesize_loopback_wav_24khz",

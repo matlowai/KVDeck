@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
-from kvlink.chimera import ChimeraDaemon
+from kvlink.chimera import ChimeraDaemon, enable_tcp_nodelay
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -1745,6 +1745,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/chimera/turn":
+            enable_tcp_nodelay(self.request)
             try:
                 res = self.server.chimera.process_turn(body)
                 self.send_json(200, res)
@@ -1753,11 +1754,30 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/chimera/barge_in":
+            enable_tcp_nodelay(self.request)
             try:
                 res = self.server.chimera.barge_in(body)
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_BARGE_IN"})
+            return
+
+        if path == "/api/studio/chimera/config":
+            enable_tcp_nodelay(self.request)
+            try:
+                res = self.server.chimera.update_streaming_config(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_CONFIG"})
+            return
+
+        if path == "/api/studio/chimera/voice_pack":
+            enable_tcp_nodelay(self.request)
+            try:
+                res = self.server.chimera.mint_voice_persona(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError, KeyError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_VOICE_PACK"})
             return
 
         if path == "/api/studio/adapter/reconfigure":

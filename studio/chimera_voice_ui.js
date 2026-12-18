@@ -111,6 +111,27 @@ export function renderChimeraStatePillHtml(controller = {}) {
 }
 
 /**
+ * Pure helper: render glass-to-glass TTFA + EOS-to-PCM16 latency pill.
+ */
+export function renderChimeraLatencyPillHtml(lastLatency = {}, streamingConfig = {}) {
+  const profile = String(lastLatency?.profile_id || streamingConfig?.profile_id || "p6_c1");
+  const ttfaRaw = lastLatency?.ttfa_ms;
+  const eosRaw = lastLatency?.eos_to_pcm16_ms;
+  const ttfaTxt = typeof ttfaRaw === "number" && Number.isFinite(ttfaRaw) ? `${ttfaRaw.toFixed(1)} ms` : "—";
+  const eosTxt = typeof eosRaw === "number" && Number.isFinite(eosRaw) ? `${eosRaw.toFixed(1)} ms` : "—";
+  const dial = Number(streamingConfig?.wsola_expressive_dial ?? 0);
+  const persona = String(streamingConfig?.persona_preset || "hero");
+  return `
+    <span class="chimera-latency-badge" data-profile="${esc(profile)}">${esc(profile)}</span>
+    <span class="chimera-latency-metric">TTFA ${esc(ttfaTxt)}</span>
+    <span class="chimera-latency-sep">·</span>
+    <span class="chimera-latency-metric">EOS→PCM16 ${esc(eosTxt)}</span>
+    <span class="chimera-latency-sep">·</span>
+    <span class="chimera-latency-metric">Dial ${esc(dial.toFixed(2))} · ${esc(persona)}</span>
+  `;
+}
+
+/**
  * Pure helper: render the 6-organ `ProviderDescriptor` status strip.
  */
 export function renderChimeraOrgansHtml(organs = {}) {
@@ -246,11 +267,23 @@ export function initChimeraVoiceUI({
   const testForm = document.querySelector("#chimera-text-turn-form");
   const testInput = document.querySelector("#chimera-text-turn-input");
   const statusMsgEl = document.querySelector("#chimera-status-msg");
+  const latencyPillEl = document.querySelector("#chimera-latency-pill");
+  const p6c1Chk = document.querySelector("#chk-chimera-p6c1");
+  const wsolaDialRange = document.querySelector("#range-chimera-wsola-dial");
+  const wsolaDialValEl = document.querySelector("#chimera-wsola-dial-val");
+  const personaSelect = document.querySelector("#select-chimera-persona");
+  const voiceWavInput = document.querySelector("#input-chimera-voice-wav");
+  const mintPersonaBtn = document.querySelector("#btn-chimera-mint-persona");
 
   let isOpen = false;
   let releaseFocusTrap = null;
   let voiceMode = "ptt"; // "ptt" | "full_duplex_vad"
   let micActive = false;
+  let p6c1LowLatency = true;
+  let wsolaDial = 0.0;
+  let personaPreset = "hero";
+  let pendingVoiceWavB64 = "";
+  let pendingVoiceWavName = "";
   let audioCtx = null;
   let micStream = null;
   let micSource = null;
@@ -273,6 +306,28 @@ export function initChimeraVoiceUI({
     if (!data || typeof data !== "object") return;
     lastStatus = data;
     if (statusStripEl) statusStripEl.innerHTML = renderChimeraStatePillHtml(data.controller || {});
+    if (latencyPillEl) {
+      latencyPillEl.innerHTML = renderChimeraLatencyPillHtml(
+        data.last_latency || {},
+        data.streaming_config || {
+          profile_id: p6c1LowLatency ? "p6_c1" : "p6_c2",
+          wsola_expressive_dial: wsolaDial,
+          persona_preset: personaPreset,
+        }
+      );
+    }
+    if (data.streaming_config && typeof data.streaming_config === "object") {
+      p6c1LowLatency = Boolean(
+        data.streaming_config.use_incremental_bpe_tokens &&
+          Number(data.streaming_config.first_chunk_frames ?? 1) === 1
+      );
+      wsolaDial = Number(data.streaming_config.wsola_expressive_dial ?? wsolaDial);
+      personaPreset = String(data.streaming_config.persona_preset || personaPreset);
+      if (p6c1Chk) p6c1Chk.checked = p6c1LowLatency;
+      if (wsolaDialRange) wsolaDialRange.value = String(wsolaDial);
+      if (wsolaDialValEl) wsolaDialValEl.textContent = wsolaDial.toFixed(2);
+      if (personaSelect && personaSelect.value !== personaPreset) personaSelect.value = personaPreset;
+    }
     if (organsEl) organsEl.innerHTML = renderChimeraOrgansHtml(data.organs || {});
     if (b10El) b10El.innerHTML = renderChimeraB10BadgesHtml(data.b10_facts || [], data.b10_tombstones || []);
     if (transcriptEl) transcriptEl.innerHTML = renderChimeraTranscriptHtml(data.history || []);
@@ -392,8 +447,21 @@ export function initChimeraVoiceUI({
         eou_prob: isFinal ? 0.95 : 0.25,
         rms,
         peak,
+        p6_c1_low_latency: p6c1LowLatency,
+        wsola_expressive_dial: wsolaDial,
+        persona_preset: personaPreset,
         auto_complete_speech: false,
       });
+      if (latencyPillEl && res?.timings_ms) {
+        latencyPillEl.innerHTML = renderChimeraLatencyPillHtml(
+          {
+            ttfa_ms: res.timings_ms.ttfa,
+            eos_to_pcm16_ms: res.timings_ms.eos_to_pcm16,
+            profile_id: res.streaming_config?.profile_id || (p6c1LowLatency ? "p6_c1" : "p6_c2"),
+          },
+          res.streaming_config || { wsola_expressive_dial: wsolaDial, persona_preset: personaPreset }
+        );
+      }
       if (res.rejected_silence) {
         setStatusMessage("Digital silence rejected (zero-hallucination guard active).");
       } else {
@@ -649,6 +717,85 @@ export function initChimeraVoiceUI({
 
   bargeInBtn?.addEventListener("click", () => {
     triggerBargeIn("studio_barge_in_button").catch(() => {});
+  });
+
+  async function syncStreamingConfig(updates = {}) {
+    if (!sdk?.chimera?.updateConfig) return;
+    try {
+      const res = await sdk.chimera.updateConfig(updates);
+      if (latencyPillEl) {
+        latencyPillEl.innerHTML = renderChimeraLatencyPillHtml(
+          lastStatus?.last_latency || {},
+          res?.streaming_config || {
+            profile_id: p6c1LowLatency ? "p6_c1" : "p6_c2",
+            wsola_expressive_dial: wsolaDial,
+            persona_preset: personaPreset,
+          }
+        );
+      }
+      setStatusMessage(
+        `Stream profile ${res?.streaming_config?.profile_id || "p6_c1"} · WSOLA dial ${wsolaDial.toFixed(2)} · persona ${personaPreset}`
+      );
+    } catch (err) {
+      setStatusMessage(`Config update failed: ${err?.message || err}`);
+    }
+  }
+
+  p6c1Chk?.addEventListener("change", () => {
+    p6c1LowLatency = Boolean(p6c1Chk.checked);
+    syncStreamingConfig({ p6_c1_low_latency: p6c1LowLatency }).catch(() => {});
+  });
+
+  wsolaDialRange?.addEventListener("input", () => {
+    wsolaDial = Math.max(0, Math.min(1, Number(wsolaDialRange.value || 0)));
+    if (wsolaDialValEl) wsolaDialValEl.textContent = wsolaDial.toFixed(2);
+  });
+
+  wsolaDialRange?.addEventListener("change", () => {
+    wsolaDial = Math.max(0, Math.min(1, Number(wsolaDialRange.value || 0)));
+    syncStreamingConfig({ wsola_expressive_dial: wsolaDial }).catch(() => {});
+  });
+
+  personaSelect?.addEventListener("change", () => {
+    personaPreset = String(personaSelect.value || "hero");
+    syncStreamingConfig({ persona_preset: personaPreset }).catch(() => {});
+  });
+
+  voiceWavInput?.addEventListener("change", async () => {
+    const file = voiceWavInput.files?.[0];
+    if (!file) return;
+    pendingVoiceWavName = file.name || "studio_clean_mic_10s.wav";
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+      pendingVoiceWavB64 = typeof btoa === "function" ? btoa(bin) : "";
+      setStatusMessage(`Loaded ${pendingVoiceWavName} (${(bytes.length / 1024).toFixed(1)} KB) — click Mint Persona.`);
+    } catch (err) {
+      setStatusMessage(`WAV read error: ${err?.message || err}`);
+    }
+  });
+
+  mintPersonaBtn?.addEventListener("click", async () => {
+    if (!sdk?.chimera?.mintVoicePack) return;
+    try {
+      const res = await sdk.chimera.mintVoicePack({
+        source_name: pendingVoiceWavName || "studio_clean_mic_10s.wav",
+        persona_preset: personaPreset,
+        wav_b64: pendingVoiceWavB64,
+        personas: ["hero", "grumpy", "sage", "scout", "chronicler"],
+      });
+      setStatusMessage(
+        `Minted persona '${res?.voice_pack?.active_persona || personaPreset}' (${res?.voice_pack?.dsp_engine || "ready"}).`
+      );
+      if (res?.preview_wav_b64) {
+        await playWavBase64(res.preview_wav_b64);
+      }
+      await refreshStatus();
+    } catch (err) {
+      setStatusMessage(`Persona mint error: ${err?.message || err}`);
+    }
   });
 
   testForm?.addEventListener("submit", async (ev) => {

@@ -7393,6 +7393,82 @@ button.pill-status {
   font-size: 10.5px;
   color: var(--text-dim);
 }
+
+.chimera-status-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chimera-latency-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.chimera-latency-badge {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.chimera-latency-sep {
+  color: var(--text-muted);
+}
+
+.chimera-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.chimera-dsp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.chimera-dial-group,
+.chimera-persona-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.chimera-dsp-val {
+  min-width: 30px;
+  text-align: right;
+  color: var(--text);
+}
+
+.chimera-persona-select {
+  min-width: 130px;
+}
+
+.chimera-wav-upload {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
 /* === END CHIMERA VOICE === */
 
 /* === WAVE 3: SWARM GANTT + PERF SCATTER === */

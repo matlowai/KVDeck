@@ -1537,6 +1537,16 @@ export function createStudioSDK() {
           method: "POST",
           body: payload,
         }),
+      updateConfig: (payload = {}) =>
+        apiFetch("/api/studio/chimera/config", {
+          method: "POST",
+          body: payload,
+        }),
+      mintVoicePack: (payload = {}) =>
+        apiFetch("/api/studio/chimera/voice_pack", {
+          method: "POST",
+          body: payload,
+        }),
     },
   };
 

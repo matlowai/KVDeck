@@ -56,6 +56,13 @@ SPELL_ACRONYMS: Dict[str, str] = {
     "kvb": "K V B",
     "lru": "L R U",
     "abi": "A B I",
+    "wsola": "W S O L A",
+    "psola": "P S O L A",
+    "ttfa": "T T F A",
+    "rvq": "R V Q",
+    "vtl": "V T L",
+    "pcm": "P C M",
+    "vad": "V A D",
 }
 
 _FILE_EXT_RE = re.compile(

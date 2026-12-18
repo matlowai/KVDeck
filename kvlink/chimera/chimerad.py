@@ -43,6 +43,13 @@ from kvlink.chimera.abi import (
     SpeculativeTurnState,
     default_chimera_organ_descriptors,
 )
+from kvlink.chimera.prosody_dsp import (
+    DEFAULT_PERSONA_PRESETS,
+    compute_adaptive_max_frames,
+    float32_to_wav_bytes,
+    mint_persona_variants,
+    wav_bytes_to_float32,
+)
 from kvlink.chimera.speculative_controller import (
     ListeningChunk,
     SpeculativeListeningController,
@@ -54,6 +61,10 @@ from kvlink.chimera.spoken_normalizer import (
     normalize_for_speech,
     normalize_say_stream_chunks,
     split_think_and_say,
+)
+from kvlink.chimera.streaming_tts import (
+    StreamingTTSConfig,
+    enable_tcp_nodelay,
 )
 
 DEFAULT_MOUTH_SAMPLE_RATE = 24_000
@@ -200,6 +211,7 @@ class ChimeraDaemon:
         endpoints: OrganEndpointConfig | None = None,
         kernel: Any | None = None,
         config: SpeculativeTurnConfig | None = None,
+        streaming_config: StreamingTTSConfig | None = None,
         session_id: str = "kvdeck-chimera-session",
     ) -> None:
         if mode not in ("loopback_echo", "live"):
@@ -209,6 +221,7 @@ class ChimeraDaemon:
         self.kernel = kernel
         self.clock = SessionClock(session_id)
         self.cancellation = CancellationRegistry()
+        self.streaming_config = streaming_config or StreamingTTSConfig()
         self.controller = SpeculativeListeningController(
             config=config or SpeculativeTurnConfig(max_output_tokens=self.endpoints.max_tokens),
             clock=self.clock,
@@ -219,6 +232,20 @@ class ChimeraDaemon:
         self._b10_tombstones: list[dict[str, Any]] = []
         self._transcript_history: list[dict[str, Any]] = []
         self._chunk_counter = 0
+        self._last_latency: dict[str, Any] = {
+            "ttfa_ms": None,
+            "eos_to_pcm16_ms": None,
+            "total_ms": None,
+            "profile_id": self.streaming_config.profile_id,
+        }
+        self._voice_pack: dict[str, Any] = {
+            "source_name": "default_studio_pack",
+            "custom_loaded": False,
+            "active_persona": self.streaming_config.persona_preset,
+            "minted_personas": sorted(DEFAULT_PERSONA_PRESETS.keys()),
+            "duration_s": 0.0,
+            "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+        }
         self._descriptors = self._build_descriptors()
 
         # Seed default starter B10 facts so Studio displays live grounding immediately
@@ -589,10 +616,97 @@ class ChimeraDaemon:
             "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
         }
 
-    def _run_mouth(self, say_text: str, *, prosody_label: str) -> dict[str, Any]:
+    def update_streaming_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Update `StreamingTTSConfig` (`p6_c1`, WSOLA-v2 dial, persona preset, TCP_NODELAY)."""
+        with self._lock:
+            self.streaming_config = self.streaming_config.with_updates(payload)
+            self._voice_pack["active_persona"] = self.streaming_config.persona_preset
+            self._last_latency["profile_id"] = self.streaming_config.profile_id
+            cfg_dict = self.streaming_config.to_dict()
+            vp_dict = dict(self._voice_pack)
+        return {"ok": True, "streaming_config": cfg_dict, "voice_pack": vp_dict}
+
+    def mint_voice_persona(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Select a persona preset or mint natural personas from a 10s studio clean-mic WAV."""
+        source_name = str(payload.get("source_name") or "studio_clean_mic_10s.wav").strip()
+        active_persona = str(
+            payload.get("persona_preset") or self.streaming_config.persona_preset or "hero"
+        ).strip().lower()
+        if active_persona not in DEFAULT_PERSONA_PRESETS:
+            raise ValueError(
+                f"Unknown persona_preset={active_persona!r}; expected one of {sorted(DEFAULT_PERSONA_PRESETS)}"
+            )
+        raw_personas = payload.get("personas")
+        if isinstance(raw_personas, list) and raw_personas:
+            req_personas = [str(p).strip().lower() for p in raw_personas if str(p).strip()]
+        else:
+            req_personas = ["hero", "grumpy", "sage"]
+        if active_persona not in req_personas:
+            req_personas.append(active_persona)
+
+        wav_b64 = str(payload.get("wav_b64") or "").strip()
+        minted_preview_b64 = ""
+        duration_s = 0.0
+        sample_rate = DEFAULT_MOUTH_SAMPLE_RATE
+        dsp_engine = "preset_only"
+
+        if wav_b64:
+            wav_bytes = base64.b64decode(wav_b64)
+            try:
+                src_wav, sr = wav_bytes_to_float32(wav_bytes)
+                sample_rate = int(sr)
+                duration_s = round(float(src_wav.size) / max(float(sr), 1.0), 3)
+                variants = mint_persona_variants(src_wav, sr=sr, personas=req_personas)
+                preview_wav = variants[active_persona]
+                minted_preview_b64 = base64.b64encode(float32_to_wav_bytes(preview_wav, sr=sr)).decode("ascii")
+                dsp_engine = "td_psola_cepstral_vtl_wsola"
+            except ImportError:
+                with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                    sample_rate = wf.getframerate()
+                    duration_s = round(wf.getnframes() / max(float(sample_rate), 1.0), 3)
+                minted_preview_b64 = wav_b64
+                dsp_engine = "stdlib_passthrough"
+
+        with self._lock:
+            self.streaming_config = self.streaming_config.with_updates({"persona_preset": active_persona})
+            self._voice_pack = {
+                "source_name": source_name if wav_b64 else "default_studio_pack",
+                "custom_loaded": bool(wav_b64),
+                "active_persona": active_persona,
+                "minted_personas": req_personas,
+                "duration_s": duration_s,
+                "sample_rate": sample_rate,
+                "dsp_engine": dsp_engine,
+            }
+            vp_dict = dict(self._voice_pack)
+            cfg_dict = self.streaming_config.to_dict()
+
+        return {
+            "ok": True,
+            "voice_pack": vp_dict,
+            "streaming_config": cfg_dict,
+            "preview_wav_b64": minted_preview_b64,
+        }
+
+    def _run_mouth(
+        self,
+        say_text: str,
+        *,
+        prosody_label: str,
+        streaming_cfg: StreamingTTSConfig | None = None,
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        cfg = streaming_cfg or self.streaming_config
         spoken_text = normalize_for_speech(say_text)
         clauses = normalize_say_stream_chunks(say_text)
+        adaptive_mf = compute_adaptive_max_frames(
+            spoken_text,
+            min_frames=cfg.min_max_frames,
+            frames_per_word=cfg.frames_per_word,
+            pad_frames=cfg.pad_frames,
+            max_frames=cfg.max_frames_cap,
+            style_hint=prosody_label,
+        )
 
         if self.mode == "live" and self.endpoints.mouth_url and spoken_text:
             try:
@@ -601,43 +715,62 @@ class ChimeraDaemon:
                     {
                         "text": spoken_text,
                         "clauses": clauses,
-                        "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+                        "sample_rate": cfg.sample_rate,
                         "prosody_label": prosody_label,
+                        "max_frames": adaptive_mf,
+                        "streaming_config": cfg.to_dict(),
                     },
                     timeout_s=self.endpoints.request_timeout_s,
                 )
                 wav_b64 = str(resp.get("audio_wav_b64") or "")
+                mouth_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                ttfa_ms = float(resp.get("ttfa_ms", mouth_ms))
                 return {
                     "spoken_text": spoken_text,
                     "clauses": clauses,
                     "audio_wav_b64": wav_b64,
-                    "sample_rate": int(resp.get("sample_rate", DEFAULT_MOUTH_SAMPLE_RATE)),
+                    "sample_rate": int(resp.get("sample_rate", cfg.sample_rate)),
                     "audio_duration_ms": float(resp.get("audio_duration_ms", 0.0)),
-                    "mouth_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "mouth_ms": mouth_ms,
+                    "ttfa_ms": round(ttfa_ms, 2),
+                    "adaptive_max_frames": adaptive_mf,
+                    "streaming_profile": cfg.profile_id,
                     "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
                 }
             except Exception as exc:
                 wav_bytes, dur_ms = synthesize_loopback_wav_24khz(spoken_text)
+                mouth_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 return {
                     "spoken_text": spoken_text,
                     "clauses": clauses,
                     "audio_wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
                     "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
                     "audio_duration_ms": dur_ms,
-                    "mouth_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "mouth_ms": mouth_ms,
+                    "ttfa_ms": mouth_ms,
+                    "adaptive_max_frames": adaptive_mf,
+                    "streaming_profile": cfg.profile_id,
                     "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
                     "degraded_reason": str(exc),
                 }
 
-        freq = 440.0 if prosody_label == "urgency" else 330.0
-        wav_bytes, dur_ms = synthesize_loopback_wav_24khz(spoken_text or "ready", base_freq_hz=freq)
+        persona_spec = DEFAULT_PERSONA_PRESETS.get(cfg.persona_preset)
+        pitch_scale = (2.0 ** (persona_spec.f0_semitones / 12.0)) if persona_spec else 1.0
+        base_freq = (440.0 if prosody_label == "urgency" else 330.0) * pitch_scale
+        if cfg.wsola_expressive_dial > 0.0:
+            base_freq *= 1.0 + 0.06 * cfg.wsola_expressive_dial
+        wav_bytes, dur_ms = synthesize_loopback_wav_24khz(spoken_text or "ready", base_freq_hz=base_freq)
+        mouth_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
             "spoken_text": spoken_text,
             "clauses": clauses,
             "audio_wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
             "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
             "audio_duration_ms": dur_ms,
-            "mouth_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "mouth_ms": mouth_ms,
+            "ttfa_ms": mouth_ms,
+            "adaptive_max_frames": adaptive_mf,
+            "streaming_profile": cfg.profile_id,
             "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
         }
 
@@ -648,6 +781,9 @@ class ChimeraDaemon:
             b10_facts = self._collect_b10_facts()
             tombstones = list(self._b10_tombstones[-12:])
             history = list(self._transcript_history[-20:])
+            streaming_cfg = self.streaming_config.to_dict()
+            voice_pack = dict(self._voice_pack)
+            last_latency = dict(self._last_latency)
         snap = self.controller.snapshot()
         reduced = reduce_chimera_events(snap["recent_transitions"])
         return {
@@ -658,6 +794,9 @@ class ChimeraDaemon:
             "max_tokens": self.endpoints.max_tokens,
             "sample_rate_in": 16000,
             "sample_rate_out": DEFAULT_MOUTH_SAMPLE_RATE,
+            "streaming_config": streaming_cfg,
+            "voice_pack": voice_pack,
+            "last_latency": last_latency,
             "organs": organs,
             "controller": snap,
             "flight_summary": reduced,
@@ -730,7 +869,20 @@ class ChimeraDaemon:
         audio_duration_ms = 0.0
         brain_ms = 0.0
         mouth_ms = 0.0
+        ttfa_ms: Optional[float] = None
+        adaptive_mf: Optional[int] = None
         brain_telemetry: dict[str, Any] = {}
+
+        with self._lock:
+            turn_streaming_cfg = self.streaming_config
+        cfg_override: dict[str, Any] = {}
+        if isinstance(payload.get("streaming_config"), Mapping):
+            cfg_override.update(payload["streaming_config"])
+        for k in ("p6_c1_low_latency", "wsola_expressive_dial", "wsola_axis", "persona_preset"):
+            if k in payload and payload[k] is not None:
+                cfg_override[k] = payload[k]
+        if cfg_override:
+            turn_streaming_cfg = turn_streaming_cfg.with_updates(cfg_override)
 
         if transition.yield_decision is TurnYieldDecision.YIELD_SPEAK and full_transcript:
             brain = self._run_brain(
@@ -752,12 +904,18 @@ class ChimeraDaemon:
                 "degraded_reason": brain.get("degraded_reason"),
             }
 
-            mouth = self._run_mouth(say_text, prosody_label=ear["prosody_label"])
+            mouth = self._run_mouth(
+                say_text,
+                prosody_label=ear["prosody_label"],
+                streaming_cfg=turn_streaming_cfg,
+            )
             spoken_text = mouth["spoken_text"]
             clauses = mouth["clauses"]
             audio_wav_b64 = mouth["audio_wav_b64"]
             audio_duration_ms = mouth["audio_duration_ms"]
             mouth_ms = mouth["mouth_ms"]
+            ttfa_ms = float(mouth.get("ttfa_ms", mouth_ms))
+            adaptive_mf = int(mouth.get("adaptive_max_frames", 200))
 
             turn_record = {
                 "seq": transition.seq,
@@ -772,6 +930,11 @@ class ChimeraDaemon:
                 "premount_topics": list(transition.premount_topics),
                 "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
                 "audio_duration_ms": audio_duration_ms,
+                "ttfa_ms": ttfa_ms,
+                "adaptive_max_frames": adaptive_mf,
+                "streaming_profile": turn_streaming_cfg.profile_id,
+                "persona_preset": turn_streaming_cfg.persona_preset,
+                "wsola_expressive_dial": turn_streaming_cfg.wsola_expressive_dial,
             }
             with self._lock:
                 self._transcript_history.append(turn_record)
@@ -782,6 +945,16 @@ class ChimeraDaemon:
                 self.controller.complete_speech_and_listen()
 
         total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+        eos_to_pcm16_ms = round(ear["ear_ms"] + brain_ms + (ttfa_ms if ttfa_ms is not None else mouth_ms), 2)
+        if ttfa_ms is not None:
+            with self._lock:
+                self._last_latency = {
+                    "ttfa_ms": round(ttfa_ms, 2),
+                    "eos_to_pcm16_ms": eos_to_pcm16_ms,
+                    "total_ms": total_ms,
+                    "profile_id": turn_streaming_cfg.profile_id,
+                    "adaptive_max_frames": adaptive_mf,
+                }
         return {
             "ok": True,
             "mode": self.mode,
@@ -800,6 +973,8 @@ class ChimeraDaemon:
             "audio_wav_b64": audio_wav_b64,
             "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
             "audio_duration_ms": audio_duration_ms,
+            "adaptive_max_frames": adaptive_mf,
+            "streaming_config": turn_streaming_cfg.to_dict(),
             "b10_facts": b10_facts,
             "b10_tombstones": list(self._b10_tombstones[-12:]),
             "brain_telemetry": brain_telemetry,
@@ -808,6 +983,8 @@ class ChimeraDaemon:
                 "ear": ear["ear_ms"],
                 "brain": brain_ms,
                 "mouth": mouth_ms,
+                "ttfa": ttfa_ms if ttfa_ms is not None else mouth_ms,
+                "eos_to_pcm16": eos_to_pcm16_ms,
                 "total": total_ms,
             },
         }
@@ -842,6 +1019,11 @@ class _ChimeraHTTPServer(ThreadingHTTPServer):
 class _ChimeraRequestHandler(BaseHTTPRequestHandler):
     server: _ChimeraHTTPServer  # type: ignore[assignment]
 
+    def setup(self) -> None:
+        if getattr(self.server.chimera.streaming_config, "tcp_nodelay", True):
+            enable_tcp_nodelay(self.request)
+        super().setup()
+
     def _send_json(self, code: int, obj: Any) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -875,6 +1057,18 @@ class _ChimeraRequestHandler(BaseHTTPRequestHandler):
             return
         if path in ("/barge_in", "/api/studio/chimera/barge_in"):
             self._send_json(200, self.server.chimera.barge_in(body))
+            return
+        if path in ("/config", "/api/studio/chimera/config"):
+            try:
+                self._send_json(200, self.server.chimera.update_streaming_config(body))
+            except (ValueError, TypeError) as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        if path in ("/voice_pack", "/api/studio/chimera/voice_pack"):
+            try:
+                self._send_json(200, self.server.chimera.mint_voice_persona(body))
+            except (ValueError, TypeError, KeyError) as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
             return
         self._send_json(404, {"ok": False, "error": f"Unknown POST path: {path}"})
 
