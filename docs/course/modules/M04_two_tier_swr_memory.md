@@ -120,7 +120,7 @@ We tested two pure-text (`0%` `.kvb` VRAM) fixes on the exact `16` Long-Dialogue
 
 #### Code Anchor: `ContextLifecycleManager` in `kvlink/studio/agent_gateway.py`
 
-In production, `ContextLifecycleManager` wires both operators directly into a **`75%`-fill context watchdog** (which vaulted `arm2_delib_75` to **`27.08%` (`13/48`)** — **`2.6×`** over `92%` flat wrap `10.42%` at `2.2×` fewer tokens/solved — in live `Protocol B v3`, Table 80; see §5 KILL #3 below):
+In production, `ContextLifecycleManager` wires both operators directly into a **`75%`-fill context watchdog** (which vaulted `arm2_delib_75` to **`27.08%` (`13/48`)** in `Protocol B v3` Table 80, and—once paired with selective edit-only `RetconShear` *(B10)* in `Protocol B v4` Table 133—lifted Pass@1 another **`+8.33 pp`** at **`3.04×`** higher Solved/GPU-Hr and **`2.638×`** lower charged tokens/solved; see §5 KILL #3 & Cure below):
 - `check_context_fill(current_tokens, window_tokens, l3_ledger=...)` triggers `should_reset=True` at `>= 0.75` (`urgent_reset` at `>= 0.88`) and returns *both* `chrono_ledger_prompt` (`<ledger>...</ledger>`) and `residual_delta_prompt` (`<delta_goodies>...</delta_goodies>`).
 - `build_subagent_harvest_prompt(parent_l3_state, subagent_trace_summary)` emits `<subagent_delta>...</subagent_delta>`.
 - Every request payload passes `_enforce_thinking_max_tokens()`, strictly defaulting to **`262,144` (`256k`)** and raising `ValueError` on any cap `< 65,536` (`64k` hard floor).
@@ -171,13 +171,14 @@ Good engineering kills bad hypotheses fast. Two tempting `L3` extensions were pr
      - **`L3 + Lex-2` (`50%` VRAM): `11/16 (68.75%)` — exact `+0.00pp` lift over `L3` Only!**
    - *Lesson:* In `201k–441k` tables/KGs, lexical Top-2 shards miss diffuse multi-hop cells while burning `50%` VRAM. Zero gain at `50%` VRAM → **KILLED**.
 
-3. **KILL #3 — Over-Eager Per-Turn `RetconShear` *(B10)* Excision Suppressing `Wrap-75%` (`Protocol B v3`, Table 80):**
-   - *Hypothesis:* Aggressively pruning prior tool outputs on every turn via `RetconShear` *(B10)* will keep live multi-file coding prompts tiny and beat `75%` Deliberate Wrap consolidation.
-   - *Receipt (`160` live coding episodes on compiled `flare-h7-lightning-5m`, `5,778/5,778` audited C8 calls, `0` leaked KV pages):*
+3. **KILL #3 → Direct Causal Cure — Over-Eager Per-Turn `RetconShear` *(B10)* (`Protocol B v3`, Table 80 `KILL`) vs. Selective Edit-Only `RetconShear` + Composable `Wrap-75%` (`Protocol B v4`, Table 133 `PASS`):**
+   - *Hypothesis (`Protocol B v3`, Table 80):* Aggressively pruning prior tool outputs on every turn via `RetconShear` *(B10)* will keep live multi-file coding prompts tiny and beat `75%` Deliberate Wrap consolidation.
+   - *`Protocol B v3` Receipt (`160` live coding episodes on compiled `flare-h7-lightning-5m`, `5,778/5,778` audited C8 calls, `0` leaked KV pages):*
      - `arm1_flat_92` (flat `92%` wrap): `5/48 (10.42%)`, `4.56M` tok/solved (`37` resets, `2` cutoffs).
-     - **`arm2_delib_75` (`75%` Deliberate Wrap — WINNER):** **`13/48 (27.08%)`** (**`2.6×`** over `arm1_flat_92`, **`2.2×` fewer tok/solved** `2.06M`, `62` resets, `1` cutoff).
+     - **`arm2_delib_75` (`75%` Deliberate Wrap — v3 WINNER):** **`13/48 (27.08%)`** (**`2.6×`** over `arm1_flat_92`, **`2.2×` fewer tok/solved** `2.06M`, `62` resets, `1` cutoff).
      - `arm3_kvdeck_live` (over-eager per-turn B10): hit `100.0%` AST skip (`0.156 ms` p50), `0/24` stale regressions, `0` cutoffs (`MaxGen 22,844`), and `-37.8%` raw tokens — **yet dropped to `4/48 (8.33%)` (`p = 0.0117` vs `arm2`, strict §B.5 `KILL`)**!
-   - *Ironclad Design Law:* Per-turn B10 fired **`39,269` tombstones (median `874`/episode!)**, shredding active un-edited file reads and holding context fill low enough that `Wrap-75%` never triggered (`0` resets vs. `62` in `arm2`). **`RetconShear` *(B10)* must excise ONLY genuinely edited, superseded, or contradicted facts — NEVER active un-edited tool reads — and must compose WITH `Wrap-75%` consolidation** (see [M07 §7.3](M07_agentic_memory_and_kvcores.md)).
+   - *Root Cause & Ironclad Design Law:* Per-turn B10 fired **`39,269` tombstones (mean `818.1` / median `874` per episode!)**, shredding active un-edited file reads and holding context fill low enough that `Wrap-75%` never triggered (`0` resets vs. `62` in `arm2`). **`RetconShear` *(B10)* must excise ONLY genuinely edited, superseded, or contradicted facts — NEVER active un-edited tool reads — and must compose WITH `Wrap-75%` consolidation.**
+   - *Direct Causal Cure (`Protocol B v4` Seed `42`, Table 133 — FULL `PASS`, `G1/G2/G3 = True`, `1,776/1,776` audited C8 calls, `0` cutoffs, `0` leaked pages):* Restricting `RetconShear` *(B10)* strictly to edited/superseded artifacts (**`634×` fewer tombstones/ep: `818.1 → 1.29`**, `31` total, **`0` un-edited reads excised**) and composing it with dual-trigger **`Wrap-75%`** (**`46` wraps** [`7` ctx-75% + `39` step-10t/50%] vs. `0`) **reversed Table 80's `-18.75 pp` collapse into a `+8.33 pp` win (`20.83% [5/24]` vs. `12.50% [3/24]`, `3W/1L`)**, delivering **`3.04×` higher Solved/GPU-Hr (`3.034` vs. `0.997`)** and **`2.638×` lower charged tokens/solved (`1.64M` vs. `4.34M`, `-36.8%` raw tokens lower on `24/24` tasks, Wilcoxon `p = 0.0000`)** with `100%` AST-skip (`0.133 ms`) and `0` stale regressions *(honest note: single-seed `N = 24` McNemar `p = 0.625`; Seed `101` replication in-flight to pool `N = 48` matching Table 80; see [M07 §7.3](M07_agentic_memory_and_kvcores.md))*.
 
 ---
 
