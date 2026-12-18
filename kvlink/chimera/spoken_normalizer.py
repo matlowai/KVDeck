@@ -54,6 +54,7 @@ SPELL_ACRONYMS: Dict[str, str] = {
     "json": "JSON",
     "kv": "K V",
     "kvb": "K V B",
+    "lru": "L R U",
 }
 
 _FILE_EXT_RE = re.compile(
@@ -73,6 +74,7 @@ _STANDALONE_HEX7_RE = re.compile(r"\b(?=[0-9a-f]{7}\b)(?=.*\d)(?=.*[a-f])[0-9a-f
 _KEY_EQ_VAL_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)=([A-Za-z0-9_./:-]+)\b")
 _RESOURCE_ID_RE = re.compile(r"\b([A-Za-z]{1,12})-([A-Za-z]{0,6}\d+)\b")
 _SNAKE_CASE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b")
+_MILLISECONDS_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*ms\b")
 
 _THINK_BLOCK_RE = re.compile(r"<think>([\s\S]*?)</think>", re.IGNORECASE)
 _OPEN_THINK_RE = re.compile(r"<think>([\s\S]*)$", re.IGNORECASE)
@@ -82,7 +84,7 @@ _CONTROL_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _BRACKET_CONTROL_RE = re.compile(
-    r"\[(?:urgent|calm|whisper|sarcastic|wait|yield|barge[_ -]?in|sigkv)\]",
+    r"\[(?:urgent|calm|whisper|sarcastic|wait|yield|barge[_ -]?in|sigkv|(?:beat|pause)\s*[: ]\s*\d+(?:\.\d+)?\s*(?:ms|s))\]",
     re.IGNORECASE,
 )
 
@@ -173,6 +175,12 @@ def _normalize_snake_case(match: re.Match[str]) -> str:
     return " ".join(out)
 
 
+def _normalize_milliseconds(match: re.Match[str]) -> str:
+    num = match.group(1)
+    unit = "millisecond" if num == "1" else "milliseconds"
+    return f"{num} {unit}"
+
+
 def split_think_and_say(raw_text: str) -> Tuple[str, str]:
     """Split raw Brain output into ``(think_text, say_text)`` cleanly.
 
@@ -256,6 +264,9 @@ def normalize_for_speech(text: str) -> str:
 
     # 9. Replace remaining word-internal hyphens (`steady-state`, `sign-off`, `on-call`)
     s = re.sub(r"(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])", " ", s)
+
+    # 9b. Expand millisecond durations (`400ms` -> `400 milliseconds`, `1ms` -> `1 millisecond`)
+    s = _MILLISECONDS_RE.sub(_normalize_milliseconds, s)
 
     # 10. Deduplicate accidental adjacent repeated labels
     s = re.sub(

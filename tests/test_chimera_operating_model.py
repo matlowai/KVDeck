@@ -188,6 +188,16 @@ class TestSpokenTextNormalizer(unittest.TestCase):
         self.assertGreaterEqual(len(clauses), 1)
         self.assertTrue(all(len(c) > 0 for c in clauses))
 
+    def test_lru_acronym_and_millisecond_unit_expansion(self) -> None:
+        self.assertEqual(normalize_for_speech("evict_lru_page"), "evict L R U page")
+        self.assertEqual(normalize_for_speech("timeout is 400ms"), "timeout is 400 milliseconds")
+        self.assertEqual(normalize_for_speech("jitter 1ms vs 12.5 ms"), "jitter 1 millisecond vs 12.5 milliseconds")
+        # Bracketed timing directives must be stripped cleanly without expanding into spoken words
+        self.assertEqual(
+            normalize_for_speech("Hold on. [beat:400ms] Shard timeout is 400ms. [pause 400ms] Done."),
+            "Hold on. Shard timeout is 400 milliseconds. Done.",
+        )
+
 
 class TestSpeculativeListeningController(unittest.TestCase):
     def test_standard_speculative_flow_and_voe_calm_zero(self) -> None:
