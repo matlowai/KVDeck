@@ -19,6 +19,7 @@ import hashlib
 import http.client
 import json
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -170,7 +171,10 @@ def _extract_usage_from_completion_obj(obj: Mapping[str, Any]) -> Optional[dict[
         c0 = choices[0]
         msg = c0.get("message") if isinstance(c0.get("message"), Mapping) else {}
         content_txt = str(msg.get("content") or "")
+        reasoning_txt = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
         if "<think>" in content_txt and "</think>" not in content_txt:
+            unclosed_think = True
+        elif c0.get("finish_reason") == "length" and reasoning_txt and not content_txt.strip():
             unclosed_think = True
         if content_txt.count("</think>") >= 2:
             marker_count_2 = True
@@ -1829,6 +1833,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"tier={runtime.tier.value}, soul={runtime.memory_core.soul.soul_id}, max_tokens={DEFAULT_THINKING_MAX_TOKENS})",
         flush=True,
     )
+    _stop_once = threading.Event()
+
+    def _handle_shutdown_signal(_signum: int, _frame: Any) -> None:
+        if not _stop_once.is_set():
+            _stop_once.set()
+            srv = daemon._server
+            if srv is not None:
+                threading.Thread(target=srv.shutdown, name="kvdeckd-shutdown", daemon=True).start()
+
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(_sig, _handle_shutdown_signal)
+        except Exception:
+            pass
     try:
         daemon.serve_forever()
     finally:

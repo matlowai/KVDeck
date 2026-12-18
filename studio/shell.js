@@ -18,6 +18,7 @@ import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
 import { createCodingAgentController } from "/viz_coding_agent.js";
 import { initTutorials } from "/tutorials.js";
 import { initConfigAndReflectionUI } from "/config_reflection_ui.js";
+import { initChimeraVoiceUI } from "/chimera_voice_ui.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
@@ -27,6 +28,7 @@ let webmcpBridgeCtrl = null;
 let codingAgentCtrl = null;
 let tutorialsCtrl = null;
 let configReflectionCtrl = null;
+let chimeraVoiceCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -4236,6 +4238,10 @@ window.KVLinkStudioDirector = {
     configReflectionCtrl?.openChallengeModal(opts);
     return Boolean(configReflectionCtrl);
   },
+  openChimeraVoice() {
+    chimeraVoiceCtrl?.openDrawer();
+    return Boolean(chimeraVoiceCtrl);
+  },
   refreshCheckpoint(opts = {}) {
     return configReflectionCtrl?.refreshCheckpoint(opts);
   },
@@ -4259,6 +4265,13 @@ async function boot() {
     trapFocusInModal: trapModalFocus,
     getState: () => sdk.getState(),
     refreshShell: () => sdk.refreshState(),
+  });
+  chimeraVoiceCtrl = initChimeraVoiceUI({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
   });
   webmcpBridgeCtrl = initWebMCPAndCompanionKB({
     sdk,

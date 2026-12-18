@@ -1524,6 +1524,20 @@ export function createStudioSDK() {
           body: { jsonrpc: "2.0", id, method, params },
         }),
     },
+
+    chimera: {
+      status: () => apiFetch("/api/studio/chimera/status"),
+      turn: (payload = {}) =>
+        apiFetch("/api/studio/chimera/turn", {
+          method: "POST",
+          body: payload,
+        }),
+      bargeIn: (payload = {}) =>
+        apiFetch("/api/studio/chimera/barge_in", {
+          method: "POST",
+          body: payload,
+        }),
+    },
   };
 
   if (typeof window !== "undefined") {

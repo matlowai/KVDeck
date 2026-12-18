@@ -7037,6 +7037,364 @@ button.pill-status {
 }
 /* === END TRACK B3 === */
 
+/* === CHIMERA VOICE LIVE MIC PANEL === */
+.chimera-drawer-panel {
+  width: min(820px, 95vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-elev);
+  overflow: hidden;
+}
+
+.chimera-drawer-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chimera-state-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chimera-state-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text);
+}
+
+.chimera-state-listening {
+  border-color: var(--t1);
+  background: color-mix(in srgb, var(--t1) 14%, var(--bg-elev));
+}
+
+.chimera-state-speculative {
+  border-color: var(--phase-think);
+  background: color-mix(in srgb, var(--phase-think) 16%, var(--bg-elev));
+}
+
+.chimera-state-sigkv {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg-elev));
+}
+
+.chimera-state-speaking {
+  border-color: var(--phase-output);
+  background: color-mix(in srgb, var(--phase-output) 18%, var(--bg-elev));
+}
+
+.chimera-state-bargein {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 18%, var(--bg-elev));
+}
+
+.chimera-meta-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+}
+
+.chimera-meta-sigkv {
+  border-color: var(--warn);
+  color: var(--text);
+}
+
+.chimera-controls-card {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chimera-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chimera-meter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.chimera-wave-canvas {
+  width: 240px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elev);
+}
+
+.chimera-meter-track {
+  flex: 1;
+  min-width: 120px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bar-track);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.chimera-meter-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 60ms linear;
+}
+
+.chimera-meter-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 120px;
+  text-align: right;
+}
+
+.chimera-text-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.chimera-text-input {
+  flex: 1;
+}
+
+.chimera-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chimera-section-hdr {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.chimera-b10-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chimera-b10-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.chimera-b10-key {
+  font-weight: 700;
+}
+
+.chimera-b10-rev {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.chimera-b10-tombstones {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chimera-b10-tomb {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px dashed var(--danger);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-decoration: line-through;
+}
+
+.chimera-organs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.chimera-organ-card {
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.chimera-organ-on {
+  border-color: var(--accent);
+}
+
+.chimera-organ-off {
+  opacity: 0.78;
+}
+
+.chimera-organ-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.chimera-organ-role {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.chimera-organ-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--tier-idle);
+}
+
+.chimera-organ-on .chimera-organ-dot {
+  background: var(--accent);
+}
+
+.chimera-organ-id {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chimera-organ-meta {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.chimera-transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chimera-turn-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.chimera-turn-user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: 12px;
+}
+
+.chimera-turn-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.chimera-turn-prosody {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.chimera-turn-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  background: var(--border);
+}
+
+.chimera-pane-think,
+.chimera-pane-say {
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  font-size: 12px;
+}
+
+.chimera-pane-lbl {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  margin-bottom: 4px;
+  color: var(--text-muted);
+}
+
+.chimera-pane-think .chimera-pane-lbl {
+  color: var(--phase-think);
+}
+
+.chimera-pane-say .chimera-pane-lbl {
+  color: var(--phase-output);
+}
+
+.chimera-pane-body {
+  color: var(--text);
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.chimera-spoken-norm {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+/* === END CHIMERA VOICE === */
+
 /* === WAVE 3: SWARM GANTT + PERF SCATTER === */
 .swarm-gantt-strip {
   margin-bottom: 10px;

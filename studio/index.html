@@ -114,6 +114,7 @@
           >Connecting…</button>
         </div>
         <button id="btn-open-tutorials" class="btn btn-sm tut-topbar-btn" type="button" data-target="studio.tutorials.open" aria-haspopup="dialog" aria-controls="tutorial-hub-overlay" aria-label="Open interactive tutorials" title="Interactive Studio Tutorials (hands-on guides with automatic session restore)">🎓 Tutorials</button>
+        <button id="btn-chimera-voice" class="btn btn-sm" type="button" data-target="studio.chimera_voice" aria-haspopup="dialog" aria-controls="chimera-voice-overlay" aria-label="Open Chimera Voice live microphone panel" title="Chimera Voice: 6-Organ Operating Model, Live Mic (Push-to-Talk &amp; Full-Duplex VAD), SpeculativeTurnState, &lt;think&gt;/&lt;say&gt; Split &amp; 24 kHz TTS">🎙 Chimera</button>
         <button id="btn-config-drawer" class="btn btn-sm" type="button" data-target="studio.config_drawer" aria-haspopup="dialog" aria-controls="config-drawer-overlay" aria-label="Runtime configuration and engine presets" title="Runtime Config: Keystone-KVB (A9-Prod), Lightning-5M, Compose Mode, .kvcore/ Memory Core, Flare Presets &amp; 16-Mode Reflection">⚙ Config</button>
         <button id="btn-a11y-drawer" class="btn btn-sm" type="button" data-target="studio.a11y_drawer" aria-haspopup="dialog" aria-controls="a11y-drawer-overlay" aria-label="Accessibility settings" title="Accessibility Settings (contrast, patterns, font size, keyboard send)">♿</button>
         <button id="btn-cmd-palette" class="btn btn-sm cmd-k-btn" type="button" data-target="studio.cmd_palette" aria-label="Open command palette" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
@@ -920,6 +921,54 @@
       </div>
       <div class="tut-modal-footer">
         <span class="muted-label">Tip: Returning to Prior State cleanly removes temporary tutorial snapshots.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chimera Voice Live Mic & 6-Organ Operating Model Drawer -->
+  <div id="chimera-voice-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chimera-voice-title">
+    <div class="chimera-drawer-panel">
+      <div class="a11y-drawer-hdr">
+        <h2 id="chimera-voice-title">🎙 Chimera Voice · 6-Organ Full-Duplex Mic Panel</h2>
+        <button id="btn-close-chimera-voice" type="button" class="btn btn-xs" aria-label="Close Chimera Voice panel">✕</button>
+      </div>
+      <div class="chimera-drawer-body">
+        <div id="chimera-state-strip" class="chimera-state-strip" aria-live="polite"></div>
+
+        <section class="chimera-controls-card" aria-label="Microphone capture and barge-in controls">
+          <div class="chimera-controls-row">
+            <button id="btn-chimera-mode-toggle" type="button" class="btn btn-sm" data-mode="ptt">Mode: Push-to-Talk</button>
+            <button id="btn-chimera-ptt" type="button" class="btn btn-sm btn-accent" aria-pressed="false">🎙 Hold to Talk</button>
+            <button id="btn-chimera-barge-in" type="button" class="btn btn-sm btn-danger">⏹ Barge-In Flush</button>
+          </div>
+          <div class="chimera-meter-row">
+            <canvas id="chimera-waveform-canvas" class="chimera-wave-canvas" width="360" height="48" aria-label="Live microphone waveform"></canvas>
+            <div class="chimera-meter-track" role="meter" aria-label="Microphone activity level">
+              <div id="chimera-meter-fill" class="chimera-meter-fill"></div>
+            </div>
+            <span id="chimera-meter-label" class="chimera-meter-label">Mic idle</span>
+          </div>
+          <form id="chimera-text-turn-form" class="chimera-text-form">
+            <input id="chimera-text-turn-input" type="text" class="input-compact chimera-text-input" placeholder="Test Chimera turn (e.g. 'Check ci/pr_812_policy.yaml commit aee0630')…" autocomplete="off" />
+            <button id="btn-chimera-send-turn" type="submit" class="btn btn-sm btn-accent">Send Turn</button>
+          </form>
+          <div id="chimera-status-msg" class="a11y-hint" role="status" aria-live="polite"></div>
+        </section>
+
+        <section class="chimera-section" aria-label="Active .kvcore B10 fact badges">
+          <div class="chimera-section-hdr">Active <code>.kvcore/</code> B10 Facts &amp; Cascading Tombstones</div>
+          <div id="chimera-b10-badges" class="chimera-b10-host"></div>
+        </section>
+
+        <section class="chimera-section" aria-label="Six-organ Chimera operating model status">
+          <div class="chimera-section-hdr">6-Organ Operating Model (Path-B ABI)</div>
+          <div id="chimera-organs-strip" class="chimera-organs-grid"></div>
+        </section>
+
+        <section class="chimera-section" aria-label="Split think and say transcript">
+          <div class="chimera-section-hdr">Live <code>&lt;think&gt;</code> vs <code>&lt;say&gt;</code> Split Transcript (24 kHz Playback)</div>
+          <div id="chimera-split-transcript" class="chimera-transcript-list"></div>
+        </section>
       </div>
     </div>
   </div>

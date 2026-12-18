@@ -16,11 +16,14 @@ import argparse
 import json
 import mimetypes
 import queue
+import signal
+import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
+from kvlink.chimera import ChimeraDaemon
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -66,8 +69,18 @@ class StudioHTTPServer(ThreadingHTTPServer):
         *,
         tutorial_audio_default: bool = True,
         tutorial_audio_explicit: bool = False,
+        chimera_mode: str = "auto",
+        chimera_ear_url: Optional[str] = None,
+        chimera_mouth_url: Optional[str] = None,
     ) -> None:
         self.kernel = kernel
+        self.chimera_mode = chimera_mode
+        self.chimera = ChimeraDaemon.from_kernel(
+            kernel,
+            mode=chimera_mode,
+            ear_url=chimera_ear_url,
+            mouth_url=chimera_mouth_url,
+        )
         self.tutorial_audio_default = bool(tutorial_audio_default)
         self.tutorial_audio_explicit = bool(tutorial_audio_explicit)
         super().__init__(server_address, StudioRequestHandler)
@@ -560,6 +573,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/arena/traces":
             self.send_json(200, {"ok": True, "traces": self.kernel.arena.list_traces()})
+            return
+
+        if path == "/api/studio/chimera/status":
+            self.send_json(200, self.server.chimera.get_status())
             return
 
         if path == "/api/studio/timeline":
@@ -1218,7 +1235,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/kv/evict":
             try:
-                res = self.kernel.evict_brick(str(body.get("brick_id") or ""), actor="human")
+                target = str(
+                    body.get("brick_id")
+                    or body.get("id")
+                    or body.get("path")
+                    or body.get("name")
+                    or ""
+                )
+                res = self.kernel.evict_brick(target, actor="human")
                 self.send_json(200, res)
             except AccessDeniedByGuardrail as e:
                 self.send_json(403, {"error": str(e)})
@@ -1720,6 +1744,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_DIFF"})
             return
 
+        if path == "/api/studio/chimera/turn":
+            try:
+                res = self.server.chimera.process_turn(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_TURN"})
+            return
+
+        if path == "/api/studio/chimera/barge_in":
+            try:
+                res = self.server.chimera.barge_in(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_BARGE_IN"})
+            return
+
         if path == "/api/studio/adapter/reconfigure":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
@@ -1733,6 +1773,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     api_key=body.get("api_key"),
                     actor=view.principal,
                 )
+                try:
+                    self.server.chimera.sync_from_kernel(self.kernel, mode=self.server.chimera_mode)
+                except Exception:
+                    pass
                 self.send_json(200, res)
             except ValueError as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ADAPTER_CONFIG"})
@@ -2576,6 +2620,9 @@ def create_server(
     extra_allowed_hosts: tuple[str, ...] = (),
     tutorial_audio_default: bool = True,
     tutorial_audio_explicit: bool = False,
+    chimera_mode: str = "auto",
+    chimera_ear_url: Optional[str] = None,
+    chimera_mouth_url: Optional[str] = None,
 ) -> StudioHTTPServer:
     from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
@@ -2631,6 +2678,9 @@ def create_server(
         kernel,
         tutorial_audio_default=tutorial_audio_default,
         tutorial_audio_explicit=tutorial_audio_explicit,
+        chimera_mode=chimera_mode,
+        chimera_ear_url=chimera_ear_url,
+        chimera_mouth_url=chimera_mouth_url,
     )
 
 
@@ -2661,6 +2711,14 @@ def main() -> None:
         action="store_true",
         help="Alias for --no-tutorial-audio (launch Studio with tutorial voice narration muted by default)",
     )
+    ap.add_argument(
+        "--chimera-mode",
+        choices=["auto", "loopback_echo", "live"],
+        default="auto",
+        help="Chimera voice orchestrator mode (auto promotes to live Brain when Studio backend is live)",
+    )
+    ap.add_argument("--chimera-ear-url", default=None, help="Optional live Chimera Ear HTTP endpoint")
+    ap.add_argument("--chimera-mouth-url", default=None, help="Optional live Chimera Mouth TTS HTTP endpoint")
     args = ap.parse_args()
 
     if args.mute_tutorial_audio:
@@ -2690,21 +2748,39 @@ def main() -> None:
         extra_allowed_hosts=tuple(args.allow_host or ()),
         tutorial_audio_default=tutorial_audio_default,
         tutorial_audio_explicit=tutorial_audio_explicit,
+        chimera_mode=args.chimera_mode,
+        chimera_ear_url=args.chimera_ear_url,
+        chimera_mouth_url=args.chimera_mouth_url,
     )
     h = srv.kernel.adapter.health()
     print(
         f"KVDeck Studio running at http://{args.host}:{args.port}/ "
         f"(workspace={srv.kernel.workspace_root}, adapter={args.adapter}, "
         f"backend={args.backend}, live={h.get('live')}, model={h.get('model_id')}, "
-        f"tutorial_audio={'on' if tutorial_audio_default else 'muted'})",
+        f"chimera={srv.chimera.mode}, tutorial_audio={'on' if tutorial_audio_default else 'muted'})",
         flush=True,
     )
+    _stop_once = threading.Event()
+
+    def _handle_shutdown_signal(_signum: int, _frame: Any) -> None:
+        if not _stop_once.is_set():
+            _stop_once.set()
+            threading.Thread(target=srv.shutdown, name="studio-shutdown", daemon=True).start()
+
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(_sig, _handle_shutdown_signal)
+        except Exception:
+            pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        srv.server_close()
+        try:
+            srv.kernel.close()
+        finally:
+            srv.server_close()
 
 
 if __name__ == "__main__":

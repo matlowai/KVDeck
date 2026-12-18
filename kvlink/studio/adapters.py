@@ -871,8 +871,19 @@ def _measure_weight_bytes(weights_dir: Path) -> tuple[Optional[int], Optional[in
     return gpu_w, ram_engram, "derived"
 
 
+def _resolve_target_gpu_index() -> str:
+    """Resolve target GPU index from `KVDECK_GPU_INDEX` or `CUDA_VISIBLE_DEVICES` (defaults to `0`)."""
+    raw = str(os.environ.get("KVDECK_GPU_INDEX") or "").strip()
+    if not raw:
+        cvd = str(os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip()
+        if cvd and cvd.lower() not in ("none", "void", "-1"):
+            raw = cvd.split(",", 1)[0].strip()
+    return raw if raw.isdigit() else "0"
+
+
 def _nvidia_smi_gpu0() -> dict[str, Any]:
-    """Query physical GPU 0 stats via `nvidia-smi`. Never fabricates fake numbers on error."""
+    """Query active GPU stats via `nvidia-smi` (respects `KVDECK_GPU_INDEX`/`CUDA_VISIBLE_DEVICES`). Never fabricates fake numbers on error."""
+    gpu_idx = _resolve_target_gpu_index()
     try:
         out = subprocess.check_output(
             [
@@ -880,7 +891,7 @@ def _nvidia_smi_gpu0() -> dict[str, Any]:
                 "--query-gpu=name,memory.used,memory.total,utilization.gpu",
                 "--format=csv,noheader,nounits",
                 "-i",
-                "0",
+                gpu_idx,
             ],
             text=True,
             timeout=3,
@@ -888,6 +899,7 @@ def _nvidia_smi_gpu0() -> dict[str, Any]:
         ).strip()
         parts = [p.strip() for p in out.splitlines()[0].split(",")]
         return {
+            "gpu_index": int(gpu_idx),
             "name": parts[0],
             "used_mib": int(parts[1]),
             "total_mib": int(parts[2]),
@@ -896,6 +908,7 @@ def _nvidia_smi_gpu0() -> dict[str, Any]:
         }
     except Exception as e:
         return {
+            "gpu_index": int(gpu_idx),
             "name": None,
             "used_mib": None,
             "total_mib": None,

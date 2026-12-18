@@ -12820,3 +12820,48 @@ class StudioKernel:
         )
         self.emit("state_sync", {"reason": "kb_brick_pinned", "brick_id": spec["brick_id"]})
         return {k: v for k, v in spec.items() if k != "text"}
+
+    def evict_mounted_bricks(self) -> dict[str, Any]:
+        """Evict all engine-mounted KV bricks owned by this StudioKernel cleanly (zero leaks on shutdown)."""
+        handles: set[str] = set()
+        with self._lock:
+            handles.update(h for h in self._active_helios_ids.values() if h)
+            self._active_helios_ids.clear()
+            self._active_brick_keys.clear()
+            self.brick_page_map.clear()
+            self._last_mounted_brick_ids.clear()
+        managed = getattr(self.adapter, "_managed", None)
+        if isinstance(managed, set):
+            handles.update(h for h in list(managed) if h)
+        engine_handles = sorted(handles)
+        if not engine_handles:
+            return {"ok": True, "evicted": [], "count": 0}
+        batch_evict = getattr(self.adapter, "_evict_handles", None)
+        if callable(batch_evict):
+            try:
+                res = batch_evict(engine_handles)
+                return {"ok": bool(res.get("ok", True)), "evicted": engine_handles, "count": len(engine_handles), **res}
+            except Exception as exc:
+                return {"ok": False, "evicted": [], "count": 0, "error": str(exc)}
+        evicted: list[str] = []
+        for hid in engine_handles:
+            try:
+                self.adapter.evict_brick(hid)
+                evicted.append(hid)
+            except Exception:
+                pass
+        return {"ok": True, "evicted": evicted, "count": len(evicted)}
+
+    def close(self) -> None:
+        """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
+        try:
+            self.evict_mounted_bricks()
+        except Exception:
+            pass
+        tm = getattr(self, "time_machine", None)
+        close_tm = getattr(tm, "close", None)
+        if callable(close_tm):
+            try:
+                close_tm()
+            except Exception:
+                pass

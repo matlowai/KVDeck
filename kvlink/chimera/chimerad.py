@@ -1,0 +1,930 @@
+"""`chimerad` — Lightweight 6-Organ Voice Orchestrator for KVDeck Studio.
+
+Bridges browser mic PCM16 chunks and all six Chimera organ endpoints:
+  - EAR    : `MOSS-Audio-8B D10-v2` (optional HTTP endpoint) or loopback PCM analyzer
+  - REFLEX : `SpeculativeListeningController` + `UnifiedVoEController` (`alpha=0` on calm)
+  - BRAIN  : `flare-h7-lightning-5m` / OpenAI-compatible endpoint (`max_tokens=262144`) or loopback echo
+  - MEMORY : `.kvcore/` `B10` cascading tombstone ledger (bridges into `StudioKernel` when attached)
+  - MOUTH  : `StatefulCausalStreamDecoder` v2 (`24 kHz` streaming TTS) or deterministic `24 kHz` PCM16 synth
+  - WORLD  : Spatial/Screen channel descriptor (unmixed `command`/`achieved`, `no_camera` bypass)
+
+Pure Python stdlib (zero eager `torch` / `numpy`), strictly loopback/private-LAN
+checked on outbound organ URLs, and ships with a deterministic CPU `loopback_echo`
+mode for instant unit testing and offline Studio dogfooding.
+"""
+from __future__ import annotations
+
+import argparse
+from array import array
+import base64
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import ipaddress
+import json
+import math
+import re
+import struct
+import threading
+import time
+from typing import Any, Mapping, Optional
+import urllib.error
+import urllib.parse
+import urllib.request
+import wave
+
+from kvlink.chimera.abi import (
+    CancellationRegistry,
+    DEFAULT_BRAIN_MAX_TOKENS,
+    HARD_MIN_BRAIN_MAX_TOKENS,
+    OrganRole,
+    ProviderDescriptor,
+    SessionClock,
+    SpeculativeTurnState,
+    default_chimera_organ_descriptors,
+)
+from kvlink.chimera.speculative_controller import (
+    ListeningChunk,
+    SpeculativeListeningController,
+    SpeculativeTurnConfig,
+    TurnYieldDecision,
+    reduce_chimera_events,
+)
+from kvlink.chimera.spoken_normalizer import (
+    normalize_for_speech,
+    normalize_say_stream_chunks,
+    split_think_and_say,
+)
+
+DEFAULT_MOUTH_SAMPLE_RATE = 24_000
+_B10_FACT_RE = re.compile(
+    r"\b([a-z][a-z0-9_]{1,32})\s*(?:=|is\s+now|updated\s+to|set\s+to|->)\s*([A-Za-z0-9_./:-]{1,48})\b",
+    re.IGNORECASE,
+)
+
+
+def _is_allowed_local_endpoint(url: str) -> bool:
+    """Restrict outbound organ HTTP hooks to loopback or private LAN addresses."""
+    raw = str(url or "").strip()
+    if not raw:
+        return True
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_loopback or ip.is_private)
+    except ValueError:
+        # Allow bare single-label LAN hostnames (e.g. `box0`, `blackforge`)
+        return "." not in host and bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", host))
+
+
+@dataclass(frozen=True)
+class OrganEndpointConfig:
+    """Optional live HTTP endpoints for the 6 Chimera organs (`None` = loopback/off)."""
+
+    ear_url: Optional[str] = None
+    reflex_url: Optional[str] = None
+    brain_url: Optional[str] = None
+    memory_url: Optional[str] = None
+    mouth_url: Optional[str] = None
+    world_url: Optional[str] = None
+    brain_model: str = "Qwen4-35B-A3B"
+    max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS
+    request_timeout_s: float = 120.0
+
+    def __post_init__(self) -> None:
+        if int(self.max_tokens) < HARD_MIN_BRAIN_MAX_TOKENS:
+            raise ValueError(
+                f"OrganEndpointConfig.max_tokens ({self.max_tokens}) must be >= {HARD_MIN_BRAIN_MAX_TOKENS}"
+            )
+        for field_name in ("ear_url", "reflex_url", "brain_url", "memory_url", "mouth_url", "world_url"):
+            val = getattr(self, field_name)
+            if val is not None and not _is_allowed_local_endpoint(val):
+                raise ValueError(
+                    f"OrganEndpointConfig.{field_name} must target loopback or private LAN, got {val!r}"
+                )
+
+
+def analyze_pcm16_bytes(pcm_bytes: bytes) -> dict[str, Any]:
+    """Compute exact RMS, peak, dBFS, and digital-silence verdict on mono PCM16 bytes."""
+    if not pcm_bytes:
+        return {"samples": 0, "rms": 0.0, "peak": 0.0, "dbfs": -120.0, "digital_silence": True}
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable <= 0:
+        return {"samples": 0, "rms": 0.0, "peak": 0.0, "dbfs": -120.0, "digital_silence": True}
+    arr = array("h")
+    arr.frombytes(pcm_bytes[:usable])
+    n = len(arr)
+    sum_sq = 0.0
+    peak_abs = 0
+    for s in arr:
+        a = -s if s < 0 else s
+        if a > peak_abs:
+            peak_abs = a
+        nf = s / 32768.0
+        sum_sq += nf * nf
+    rms = math.sqrt(sum_sq / n) if n else 0.0
+    peak = peak_abs / 32768.0
+    dbfs = 20.0 * math.log10(max(rms, 1e-6))
+    return {
+        "samples": n,
+        "rms": round(rms, 6),
+        "peak": round(peak, 6),
+        "dbfs": round(dbfs, 2),
+        "digital_silence": bool(peak_abs == 0),
+    }
+
+
+def synthesize_loopback_wav_24khz(
+    spoken_text: str,
+    *,
+    sample_rate: int = DEFAULT_MOUTH_SAMPLE_RATE,
+    base_freq_hz: float = 330.0,
+) -> tuple[bytes, float]:
+    """Generate a crisp, short deterministic `24 kHz` mono PCM16 WAV for CPU loopback mode."""
+    words = [w for w in re.split(r"\s+", spoken_text.strip()) if w]
+    dur_s = max(0.18, min(0.75, 0.14 + 0.04 * len(words)))
+    n_samples = int(sample_rate * dur_s)
+    fade = max(1, int(sample_rate * 0.02))
+    buf = io.BytesIO()
+    samples = bytearray(n_samples * 2)
+    two_pi = 2.0 * math.pi
+    for i in range(n_samples):
+        t = i / sample_rate
+        # Gentle two-tone earcon envelope (warm fifth: f0 + 1.5*f0)
+        env = 1.0
+        if i < fade:
+            env = i / fade
+        elif i > n_samples - fade:
+            env = max(0.0, (n_samples - i) / fade)
+        sig = 0.18 * env * (
+            0.70 * math.sin(two_pi * base_freq_hz * t)
+            + 0.30 * math.sin(two_pi * (base_freq_hz * 1.5) * t)
+        )
+        val = max(-32767, min(32767, int(sig * 32767.0)))
+        struct.pack_into("<h", samples, i * 2, val)
+
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(bytes(samples))
+    return buf.getvalue(), round(dur_s * 1000.0, 2)
+
+
+def _http_post_json(url: str, payload: Mapping[str, Any], *, timeout_s: float = 15.0) -> dict[str, Any]:
+    raw = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=raw,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        data = resp.read().decode("utf-8", errors="replace")
+    parsed = json.loads(data) if data.strip() else {}
+    return parsed if isinstance(parsed, dict) else {"result": parsed}
+
+
+class ChimeraDaemon:
+    """Six-organ Path-B voice orchestrator (`chimerad`) with loopback CPU mode."""
+
+    def __init__(
+        self,
+        *,
+        mode: str = "loopback_echo",
+        endpoints: OrganEndpointConfig | None = None,
+        kernel: Any | None = None,
+        config: SpeculativeTurnConfig | None = None,
+        session_id: str = "kvdeck-chimera-session",
+    ) -> None:
+        if mode not in ("loopback_echo", "live"):
+            raise ValueError(f"Unsupported chimerad mode={mode!r}; expected 'loopback_echo' or 'live'")
+        self.mode = mode
+        self.endpoints = endpoints or OrganEndpointConfig()
+        self.kernel = kernel
+        self.clock = SessionClock(session_id)
+        self.cancellation = CancellationRegistry()
+        self.controller = SpeculativeListeningController(
+            config=config or SpeculativeTurnConfig(max_output_tokens=self.endpoints.max_tokens),
+            clock=self.clock,
+            cancellation=self.cancellation,
+        )
+        self._lock = threading.RLock()
+        self._b10_facts: dict[str, dict[str, Any]] = {}
+        self._b10_tombstones: list[dict[str, Any]] = []
+        self._transcript_history: list[dict[str, Any]] = []
+        self._chunk_counter = 0
+        self._descriptors = self._build_descriptors()
+
+        # Seed default starter B10 facts so Studio displays live grounding immediately
+        self.upsert_b10_fact("policy_file", "ci/pr_812_policy.yaml", source="kvcore_starter")
+        self.upsert_b10_fact("active_promo", "FLASH50", source="kvcore_starter")
+        self.upsert_b10_fact("brain_max_tokens", str(self.endpoints.max_tokens), source="standing_order")
+
+    @classmethod
+    def from_kernel(
+        cls,
+        kernel: Any,
+        *,
+        mode: str = "auto",
+        ear_url: Optional[str] = None,
+        mouth_url: Optional[str] = None,
+        config: SpeculativeTurnConfig | None = None,
+        session_id: str = "kvdeck-chimera-session",
+    ) -> "ChimeraDaemon":
+        """Build a `ChimeraDaemon` bound to a `StudioKernel`, auto-wiring a live HTTP Brain when available."""
+        daemon = cls(
+            mode="loopback_echo" if mode != "live" else "live",
+            endpoints=OrganEndpointConfig(ear_url=ear_url, mouth_url=mouth_url),
+            kernel=kernel,
+            config=config,
+            session_id=session_id,
+        )
+        daemon.sync_from_kernel(kernel, mode=mode, ear_url=ear_url, mouth_url=mouth_url)
+        return daemon
+
+    def sync_from_kernel(
+        self,
+        kernel: Any,
+        *,
+        mode: str = "auto",
+        ear_url: Optional[str] = None,
+        mouth_url: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Auto-wire or refresh the live Brain organ from `StudioKernel.adapter` when live."""
+        if mode not in ("auto", "loopback_echo", "live"):
+            raise ValueError(f"Unsupported chimerad sync mode={mode!r}; expected 'auto', 'loopback_echo', or 'live'")
+        self.kernel = kernel
+        eff_ear = ear_url if ear_url is not None else self.endpoints.ear_url
+        eff_mouth = mouth_url if mouth_url is not None else self.endpoints.mouth_url
+        eff_max = max(
+            HARD_MIN_BRAIN_MAX_TOKENS,
+            int(getattr(kernel, "default_max_tokens", DEFAULT_BRAIN_MAX_TOKENS) or DEFAULT_BRAIN_MAX_TOKENS),
+        )
+
+        if mode == "loopback_echo":
+            with self._lock:
+                self.mode = "loopback_echo"
+                self.endpoints = OrganEndpointConfig(
+                    ear_url=eff_ear,
+                    brain_url=None,
+                    mouth_url=eff_mouth,
+                    max_tokens=eff_max,
+                )
+                self._descriptors = self._build_descriptors()
+            return {"mode": self.mode, "brain_url": None}
+
+        adapter = getattr(kernel, "adapter", None)
+        base_url = str(getattr(adapter, "base_url", "") or "").strip().rstrip("/")
+        brain_url: Optional[str] = None
+        brain_model = self.endpoints.brain_model
+        live = False
+
+        if base_url and _is_allowed_local_endpoint(base_url):
+            health_fn = getattr(adapter, "health", None)
+            if callable(health_fn):
+                try:
+                    h = health_fn()
+                    if isinstance(h, Mapping):
+                        live = bool(h.get("live"))
+                        mid = str(h.get("model_id") or "").strip()
+                        if mid:
+                            brain_model = mid
+                except Exception:
+                    live = False
+            if live or mode == "live":
+                brain_url = (
+                    f"{base_url}/chat/completions"
+                    if base_url.endswith("/v1")
+                    else f"{base_url}/v1/chat/completions"
+                )
+
+        target_mode = "live" if (mode == "live" or (mode == "auto" and live and brain_url)) else "loopback_echo"
+        with self._lock:
+            self.mode = target_mode
+            self.endpoints = OrganEndpointConfig(
+                ear_url=eff_ear,
+                brain_url=brain_url if target_mode == "live" else None,
+                mouth_url=eff_mouth,
+                brain_model=brain_model,
+                max_tokens=eff_max,
+                request_timeout_s=self.endpoints.request_timeout_s,
+            )
+            self._descriptors = self._build_descriptors()
+            self.upsert_b10_fact("brain_max_tokens", str(eff_max), source="standing_order")
+        return {"mode": self.mode, "brain_url": self.endpoints.brain_url, "brain_model": self.endpoints.brain_model}
+
+    def _build_descriptors(self) -> dict[OrganRole, ProviderDescriptor]:
+        is_loopback = self.mode == "loopback_echo"
+        available_roles = {
+            OrganRole.EAR: is_loopback or bool(self.endpoints.ear_url),
+            OrganRole.REFLEX: True,
+            OrganRole.BRAIN: is_loopback or bool(self.endpoints.brain_url),
+            OrganRole.MEMORY: True,
+            OrganRole.MOUTH: is_loopback or bool(self.endpoints.mouth_url),
+            OrganRole.WORLD: bool(self.endpoints.world_url),
+        }
+        return default_chimera_organ_descriptors(
+            available_roles=available_roles,
+            loopback_mode=is_loopback,
+        )
+
+    @property
+    def descriptors(self) -> dict[OrganRole, ProviderDescriptor]:
+        return dict(self._descriptors)
+
+    def upsert_b10_fact(self, key: str, value: str, *, source: str = "voice_turn") -> dict[str, Any]:
+        """Apply a `.kvcore/` `B10` cascading tombstone update (old value tombstoned, 0% bleed)."""
+        k = str(key or "").strip().lower()
+        v = str(value or "").strip()
+        if not k or not v:
+            return {"updated": False}
+        with self._lock:
+            prev = self._b10_facts.get(k)
+            rev = int(prev["revision"]) + 1 if prev else 1
+            if prev and prev["value"] != v:
+                self._b10_tombstones.append(
+                    {
+                        "key": k,
+                        "superseded_value": prev["value"],
+                        "replaced_by": v,
+                        "superseded_rev": prev["revision"],
+                        "ts_ms": self.clock.now_ms(),
+                    }
+                )
+                if len(self._b10_tombstones) > 64:
+                    del self._b10_tombstones[:-64]
+            rec = {
+                "key": k,
+                "value": v,
+                "revision": rev,
+                "source": source,
+                "status": "ACTIVE",
+                "ts_ms": self.clock.now_ms(),
+            }
+            self._b10_facts[k] = rec
+            return {"updated": True, "fact": rec}
+
+    def _collect_b10_facts(self) -> list[dict[str, Any]]:
+        with self._lock:
+            facts = [dict(v) for v in self._b10_facts.values()]
+        # Include active StudioKernel memory core badge if attached
+        if self.kernel is not None:
+            core_id = getattr(self.kernel, "active_core_id", None)
+            if core_id:
+                facts.append(
+                    {
+                        "key": "active_kvcore",
+                        "value": str(core_id),
+                        "revision": 1,
+                        "source": "studio_kernel",
+                        "status": "ACTIVE",
+                    }
+                )
+        return facts
+
+    def _run_ear(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        text = str(payload.get("transcript") or payload.get("text") or "").strip()
+        pcm_b64 = str(payload.get("pcm16_b64") or "").strip()
+        pcm_stats = {"samples": 0, "rms": 0.05, "peak": 0.12, "dbfs": -26.0, "digital_silence": False}
+        if pcm_b64:
+            try:
+                pcm_bytes = base64.b64decode(pcm_b64)
+                pcm_stats = analyze_pcm16_bytes(pcm_bytes)
+            except Exception:
+                pcm_stats = {"samples": 0, "rms": 0.0, "peak": 0.0, "dbfs": -120.0, "digital_silence": True}
+
+        if self.mode == "live" and self.endpoints.ear_url and pcm_b64 and not pcm_stats["digital_silence"]:
+            try:
+                resp = _http_post_json(
+                    self.endpoints.ear_url,
+                    {
+                        "pcm16_b64": pcm_b64,
+                        "sample_rate": int(payload.get("sample_rate", 16000) or 16000),
+                        "transcript_hint": text,
+                    },
+                    timeout_s=self.endpoints.request_timeout_s,
+                )
+                return {
+                    "transcript": str(resp.get("transcript") or text).strip(),
+                    "prosody_label": str(resp.get("prosody_label") or "calm"),
+                    "prosody_score": float(resp.get("prosody_score") or 0.0),
+                    "rms": float(resp.get("rms", pcm_stats["rms"])),
+                    "peak": float(resp.get("peak", pcm_stats["peak"])),
+                    "digital_silence": bool(pcm_stats["digital_silence"]),
+                    "ear_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "provider_id": self._descriptors[OrganRole.EAR].provider_id,
+                }
+            except Exception as exc:
+                return {
+                    "transcript": text,
+                    "prosody_label": "calm",
+                    "prosody_score": 0.0,
+                    "rms": pcm_stats["rms"],
+                    "peak": pcm_stats["peak"],
+                    "digital_silence": pcm_stats["digital_silence"],
+                    "ear_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "provider_id": self._descriptors[OrganRole.EAR].provider_id,
+                    "degraded_reason": str(exc),
+                }
+
+        # Deterministic CPU loopback Ear prosody heuristics (calm by default!)
+        prosody_label = str(payload.get("prosody_label") or "").strip().lower()
+        prosody_score = float(payload.get("prosody_score") or 0.0)
+        if not prosody_label:
+            if "!" in text or any(k in text.lower() for k in ("urgent", "emergency", "immediately", "critical")):
+                prosody_label = "urgency"
+                prosody_score = max(prosody_score, 0.86)
+            elif pcm_stats["rms"] > 0.0 and pcm_stats["rms"] < 0.015:
+                prosody_label = "whisper"
+                prosody_score = max(prosody_score, 0.72)
+            else:
+                prosody_label = "calm"
+                prosody_score = 0.0
+
+        return {
+            "transcript": text,
+            "prosody_label": prosody_label,
+            "prosody_score": prosody_score,
+            "rms": float(payload.get("rms", pcm_stats["rms"])),
+            "peak": float(payload.get("peak", pcm_stats["peak"])),
+            "dbfs": pcm_stats.get("dbfs", -26.0),
+            "digital_silence": bool(pcm_stats["digital_silence"] and not text),
+            "ear_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "provider_id": self._descriptors[OrganRole.EAR].provider_id,
+        }
+
+    def _run_brain(
+        self,
+        transcript: str,
+        *,
+        prosody_label: str,
+        b10_facts: list[dict[str, Any]],
+        premount_topics: tuple[str, ...],
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        if self.mode == "live" and self.endpoints.brain_url:
+            fact_lines = "; ".join(f"{f['key']}={f['value']}" for f in b10_facts[:12])
+            with self._lock:
+                recent_tombstones = list(self._b10_tombstones[-8:])
+            tomb_clause = ""
+            if recent_tombstones:
+                tomb_parts = [
+                    f"{t['key']}: superseded {t['superseded_value']} -> active {t['replaced_by']}"
+                    for t in recent_tombstones
+                ]
+                tomb_clause = (
+                    " SUPERSEDED/TOMBSTONED facts (NEVER report superseded values as active): "
+                    + "; ".join(tomb_parts)
+                    + "."
+                )
+            req_payload = {
+                "model": self.endpoints.brain_model,
+                "max_tokens": max(HARD_MIN_BRAIN_MAX_TOKENS, int(self.endpoints.max_tokens)),
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Chimera Brain running on KVDeck. Keep active .kvcore/ B10 facts "
+                            f"authoritative ({fact_lines}).{tomb_clause} "
+                            "Reply concisely and wrap the spoken answer in <say>...</say>."
+                        ),
+                    },
+                    {"role": "user", "content": transcript},
+                ],
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "top_k": 20,
+                "min_p": 0.0,
+                "presence_penalty": 0.0,
+                "frequency_penalty": 0.0,
+                "repetition_penalty": 1.0,
+                "stream": False,
+            }
+            try:
+                resp = _http_post_json(
+                    self.endpoints.brain_url,
+                    req_payload,
+                    timeout_s=self.endpoints.request_timeout_s,
+                )
+                choices = resp.get("choices") or []
+                raw_content = ""
+                reasoning_content = ""
+                finish_reason = None
+                if choices and isinstance(choices[0], dict):
+                    c0 = choices[0]
+                    finish_reason = c0.get("finish_reason")
+                    msg = c0.get("message") or {}
+                    raw_content = str(msg.get("content") or c0.get("text") or "")
+                    reasoning_content = str(
+                        msg.get("reasoning_content")
+                        or msg.get("reasoning")
+                        or ""
+                    ).strip()
+                else:
+                    raw_content = str(resp.get("text") or resp.get("content") or "")
+                parsed_think, say_txt = split_think_and_say(raw_content)
+                if reasoning_content and parsed_think:
+                    think_txt = f"{reasoning_content}\n{parsed_think}"
+                else:
+                    think_txt = reasoning_content or parsed_think
+                raw_combined = (
+                    f"<think>{reasoning_content}</think>\n{raw_content}"
+                    if reasoning_content and "<think>" not in raw_content.lower()
+                    else raw_content
+                )
+                usage = resp.get("usage") if isinstance(resp.get("usage"), Mapping) else {}
+                return {
+                    "raw": raw_combined,
+                    "think": think_txt,
+                    "say": say_txt or raw_content.strip(),
+                    "brain_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "max_tokens": req_payload["max_tokens"],
+                    "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
+                    "model": str(resp.get("model") or self.endpoints.brain_model),
+                    "finish_reason": finish_reason,
+                    "cutoff": bool(finish_reason == "length"),
+                    "usage": dict(usage),
+                    "raw_response": resp,
+                }
+            except Exception as exc:
+                fallback_say = f"Brain endpoint degraded ({exc}). Loopback echo: {transcript}"
+                return {
+                    "raw": f"<think>Live brain unavailable: {exc}</think><say>{fallback_say}</say>",
+                    "think": f"Live brain unavailable: {exc}",
+                    "say": fallback_say,
+                    "brain_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "max_tokens": self.endpoints.max_tokens,
+                    "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
+                    "degraded_reason": str(exc),
+                }
+
+        # Deterministic zero-GPU loopback Brain response
+        topic_summary = ", ".join(premount_topics[:4]) if premount_topics else "general_context"
+        fact_kv = {f["key"]: f["value"] for f in b10_facts}
+        policy_file = fact_kv.get("policy_file", "ci/pr_812_policy.yaml")
+        active_promo = fact_kv.get("active_promo", "FLASH50")
+        think_txt = (
+            f"Prosody={prosody_label}; premounted=[{topic_summary}]; "
+            f"B10 active_facts={len(b10_facts)} (policy_file={policy_file}, active_promo={active_promo}); "
+            f"max_tokens={self.endpoints.max_tokens}. Preparing concise <say> reply."
+        )
+        prefix = "Urgent confirmation: " if prosody_label == "urgency" else ""
+        say_txt = (
+            f"{prefix}Heard `{transcript}`. Active policy is `{policy_file}` with promo `{active_promo}`."
+        )
+        raw = f"<think>{think_txt}</think>\n<say>{say_txt}</say>"
+        return {
+            "raw": raw,
+            "think": think_txt,
+            "say": say_txt,
+            "brain_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "max_tokens": self.endpoints.max_tokens,
+            "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
+        }
+
+    def _run_mouth(self, say_text: str, *, prosody_label: str) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        spoken_text = normalize_for_speech(say_text)
+        clauses = normalize_say_stream_chunks(say_text)
+
+        if self.mode == "live" and self.endpoints.mouth_url and spoken_text:
+            try:
+                resp = _http_post_json(
+                    self.endpoints.mouth_url,
+                    {
+                        "text": spoken_text,
+                        "clauses": clauses,
+                        "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+                        "prosody_label": prosody_label,
+                    },
+                    timeout_s=self.endpoints.request_timeout_s,
+                )
+                wav_b64 = str(resp.get("audio_wav_b64") or "")
+                return {
+                    "spoken_text": spoken_text,
+                    "clauses": clauses,
+                    "audio_wav_b64": wav_b64,
+                    "sample_rate": int(resp.get("sample_rate", DEFAULT_MOUTH_SAMPLE_RATE)),
+                    "audio_duration_ms": float(resp.get("audio_duration_ms", 0.0)),
+                    "mouth_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
+                }
+            except Exception as exc:
+                wav_bytes, dur_ms = synthesize_loopback_wav_24khz(spoken_text)
+                return {
+                    "spoken_text": spoken_text,
+                    "clauses": clauses,
+                    "audio_wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+                    "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+                    "audio_duration_ms": dur_ms,
+                    "mouth_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
+                    "degraded_reason": str(exc),
+                }
+
+        freq = 440.0 if prosody_label == "urgency" else 330.0
+        wav_bytes, dur_ms = synthesize_loopback_wav_24khz(spoken_text or "ready", base_freq_hz=freq)
+        return {
+            "spoken_text": spoken_text,
+            "clauses": clauses,
+            "audio_wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+            "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+            "audio_duration_ms": dur_ms,
+            "mouth_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
+        }
+
+    def get_status(self) -> dict[str, Any]:
+        """Return full 6-organ status, controller state, B10 facts, and recent flight events."""
+        with self._lock:
+            organs = {role.value: desc.to_dict() for role, desc in self._descriptors.items()}
+            b10_facts = self._collect_b10_facts()
+            tombstones = list(self._b10_tombstones[-12:])
+            history = list(self._transcript_history[-20:])
+        snap = self.controller.snapshot()
+        reduced = reduce_chimera_events(snap["recent_transitions"])
+        return {
+            "ok": True,
+            "mode": self.mode,
+            "session_id": self.clock.session_id,
+            "clock_ms": self.clock.now_ms(),
+            "max_tokens": self.endpoints.max_tokens,
+            "sample_rate_in": 16000,
+            "sample_rate_out": DEFAULT_MOUTH_SAMPLE_RATE,
+            "organs": organs,
+            "controller": snap,
+            "flight_summary": reduced,
+            "b10_facts": b10_facts,
+            "b10_tombstones": tombstones,
+            "history": history,
+        }
+
+    def process_turn(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Handle a browser mic chunk or complete voice/text turn end-to-end."""
+        t_start = time.perf_counter()
+        ear = self._run_ear(payload)
+
+        # Optional B10 fact extraction from incoming user utterance
+        incoming_text = ear["transcript"]
+        if incoming_text:
+            for m in _B10_FACT_RE.finditer(incoming_text):
+                self.upsert_b10_fact(m.group(1), m.group(2), source="voice_turn")
+        if isinstance(payload.get("b10_updates"), Mapping):
+            for k, v in payload["b10_updates"].items():
+                self.upsert_b10_fact(str(k), str(v), source="explicit_b10")
+
+        with self._lock:
+            self._chunk_counter += 1
+            chunk_id = str(payload.get("chunk_id") or f"chk_{self._chunk_counter:05d}")
+
+        is_final = bool(payload.get("is_final", True))
+        vad_speech = bool(payload.get("vad_speech", not is_final))
+        default_eou = 0.95 if is_final else 0.25
+        eou_prob = float(payload.get("eou_prob", default_eou))
+        surprise = float(payload.get("surprise_score", 0.0))
+        duration_ms = float(payload.get("duration_ms", 200.0))
+        silence_ms = float(payload.get("silence_ms", 0.0))
+
+        chunk = ListeningChunk(
+            chunk_id=chunk_id,
+            duration_ms=duration_ms,
+            transcript_delta=incoming_text,
+            rms=0.0 if ear["digital_silence"] else float(ear["rms"]),
+            peak=0.0 if ear["digital_silence"] else float(ear["peak"]),
+            vad_speech=vad_speech,
+            eou_prob=eou_prob,
+            prosody_label=ear["prosody_label"],
+            prosody_score=ear["prosody_score"],
+            surprise_score=surprise,
+            is_final=is_final and not ear["digital_silence"],
+            silence_ms=silence_ms,
+        )
+        transition = self.controller.ingest_chunk(chunk)
+
+        if transition.rejected_silence:
+            return {
+                "ok": True,
+                "code": "NO_SPEECH_DIGITAL_SILENCE",
+                "rejected_silence": True,
+                "transition": transition.to_dict(),
+                "turn_state": transition.next_state.value,
+                "controller": self.controller.snapshot(),
+                "b10_facts": self._collect_b10_facts(),
+                "timings_ms": {"ear": ear["ear_ms"], "total": round((time.perf_counter() - t_start) * 1000.0, 2)},
+            }
+
+        b10_facts = self._collect_b10_facts()
+        full_transcript = self.controller.transcript or incoming_text
+        think_text = ""
+        say_text = ""
+        spoken_text = ""
+        clauses: list[str] = []
+        audio_wav_b64 = ""
+        audio_duration_ms = 0.0
+        brain_ms = 0.0
+        mouth_ms = 0.0
+        brain_telemetry: dict[str, Any] = {}
+
+        if transition.yield_decision is TurnYieldDecision.YIELD_SPEAK and full_transcript:
+            brain = self._run_brain(
+                full_transcript,
+                prosody_label=ear["prosody_label"],
+                b10_facts=b10_facts,
+                premount_topics=transition.premount_topics,
+            )
+            think_text = brain["think"]
+            say_text = brain["say"]
+            brain_ms = brain["brain_ms"]
+            brain_telemetry = {
+                "provider_id": brain.get("provider_id"),
+                "model": brain.get("model"),
+                "max_tokens": brain.get("max_tokens", self.endpoints.max_tokens),
+                "finish_reason": brain.get("finish_reason"),
+                "cutoff": bool(brain.get("cutoff", False)),
+                "usage": brain.get("usage") or {},
+                "degraded_reason": brain.get("degraded_reason"),
+            }
+
+            mouth = self._run_mouth(say_text, prosody_label=ear["prosody_label"])
+            spoken_text = mouth["spoken_text"]
+            clauses = mouth["clauses"]
+            audio_wav_b64 = mouth["audio_wav_b64"]
+            audio_duration_ms = mouth["audio_duration_ms"]
+            mouth_ms = mouth["mouth_ms"]
+
+            turn_record = {
+                "seq": transition.seq,
+                "turn_id": transition.turn_id,
+                "ts_ms": transition.ts_ms,
+                "user_transcript": full_transcript,
+                "prosody_label": ear["prosody_label"],
+                "voe_alpha": transition.voe_alpha,
+                "think": think_text,
+                "say": say_text,
+                "spoken_text": spoken_text,
+                "premount_topics": list(transition.premount_topics),
+                "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+                "audio_duration_ms": audio_duration_ms,
+            }
+            with self._lock:
+                self._transcript_history.append(turn_record)
+                if len(self._transcript_history) > 40:
+                    del self._transcript_history[:-40]
+
+            if bool(payload.get("auto_complete_speech", False)):
+                self.controller.complete_speech_and_listen()
+
+        total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+        return {
+            "ok": True,
+            "mode": self.mode,
+            "turn_id": transition.turn_id,
+            "turn_state": self.controller.state.value,
+            "transition": transition.to_dict(),
+            "yield_decision": transition.yield_decision.value,
+            "sigkv_regime": transition.sigkv_regime.value,
+            "voe_alpha": transition.voe_alpha,
+            "prosody_label": ear["prosody_label"],
+            "transcript": full_transcript,
+            "think": think_text,
+            "say": say_text,
+            "spoken_text": spoken_text,
+            "clauses": clauses,
+            "audio_wav_b64": audio_wav_b64,
+            "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+            "audio_duration_ms": audio_duration_ms,
+            "b10_facts": b10_facts,
+            "b10_tombstones": list(self._b10_tombstones[-12:]),
+            "brain_telemetry": brain_telemetry,
+            "controller": self.controller.snapshot(),
+            "timings_ms": {
+                "ear": ear["ear_ms"],
+                "brain": brain_ms,
+                "mouth": mouth_ms,
+                "total": total_ms,
+            },
+        }
+
+    def barge_in(self, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Propagate barge-in across CancellationRegistry and flush Mouth output."""
+        data = dict(payload or {})
+        reason = str(data.get("reason") or "studio_user_barge_in")
+        raw_excl = data.get("exclude_scopes")
+        exclude_scopes = tuple(str(s) for s in raw_excl) if isinstance(raw_excl, list) else ()
+        tr = self.controller.trigger_barge_in(reason=reason, exclude_scopes=exclude_scopes)
+        return {
+            "ok": True,
+            "turn_id": tr.turn_id,
+            "turn_state": tr.next_state.value,
+            "transition": tr.to_dict(),
+            "cancelled_keys": list(tr.cancelled_keys),
+            "mouth_flushed": True,
+            "controller": self.controller.snapshot(),
+        }
+
+
+class _ChimeraHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, addr: tuple[str, int], daemon: ChimeraDaemon) -> None:
+        self.chimera = daemon
+        super().__init__(addr, _ChimeraRequestHandler)
+
+
+class _ChimeraRequestHandler(BaseHTTPRequestHandler):
+    server: _ChimeraHTTPServer  # type: ignore[assignment]
+
+    def _send_json(self, code: int, obj: Any) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ("/health", "/api/studio/chimera/status", "/status"):
+            self._send_json(200, self.server.chimera.get_status())
+            return
+        self._send_json(404, {"ok": False, "error": f"Unknown GET path: {path}"})
+
+    def do_POST(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                body = {}
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+            return
+
+        if path in ("/turn", "/api/studio/chimera/turn"):
+            self._send_json(200, self.server.chimera.process_turn(body))
+            return
+        if path in ("/barge_in", "/api/studio/chimera/barge_in"):
+            self._send_json(200, self.server.chimera.barge_in(body))
+            return
+        self._send_json(404, {"ok": False, "error": f"Unknown POST path: {path}"})
+
+
+def create_chimera_http_server(
+    host: str = "127.0.0.1",
+    port: int = 8780,
+    *,
+    daemon: ChimeraDaemon | None = None,
+) -> _ChimeraHTTPServer:
+    """Create a loopback HTTP server exposing `chimerad` endpoints."""
+    return _ChimeraHTTPServer((host, int(port)), daemon or ChimeraDaemon())
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="chimerad — 6-Organ Voice Operating Model Loopback Server")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8780)
+    ap.add_argument("--mode", choices=["loopback_echo", "live"], default="loopback_echo")
+    ap.add_argument("--ear-url", default=None)
+    ap.add_argument("--brain-url", default=None)
+    ap.add_argument("--mouth-url", default=None)
+    ap.add_argument("--max-tokens", type=int, default=DEFAULT_BRAIN_MAX_TOKENS)
+    args = ap.parse_args()
+
+    endpoints = OrganEndpointConfig(
+        ear_url=args.ear_url,
+        brain_url=args.brain_url,
+        mouth_url=args.mouth_url,
+        max_tokens=args.max_tokens,
+    )
+    daemon = ChimeraDaemon(mode=args.mode, endpoints=endpoints)
+    srv = create_chimera_http_server(args.host, args.port, daemon=daemon)
+    print(f"chimerad listening on http://{args.host}:{args.port} (mode={args.mode})", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+__all__ = [
+    "DEFAULT_MOUTH_SAMPLE_RATE",
+    "OrganEndpointConfig",
+    "analyze_pcm16_bytes",
+    "synthesize_loopback_wav_24khz",
+    "ChimeraDaemon",
+    "create_chimera_http_server",
+]
+
+if __name__ == "__main__":
+    main()
