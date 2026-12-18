@@ -89,6 +89,11 @@ Before `M02`'s `1.38 ms` SM120 CUDA Löwdin kernel existed, Hive Scouts were cap
 | **Output Ceiling Cutoffs** | — | `1` | **`0`** | Clean termination |
 | **Peak Resident Pages / Leaks** | OOM | `<= 16,384` / `0` | **`<= 16,384` / `0`** | Hard VRAM invariant |
 
+#### Wave 8 Multi-Seed Scaling, Adaptive-`K` GDN Entanglement Guard & Cognitive Friction
+- **2-Seed Exhaustive `40/40 × 2 = 80`-Trial Census (`Table 26`):** Across both seeds on all `40` `>786k` documents (`Flat = 0/80`), **`K=8 jepa_gdn_ortho_sym_norm`** scored **`60/80` (`75.00% ± 3.54%`, cluster perm `p = 5e-6`)** vs. `K=4 decay_blend` **`56/80` (`70.00% ± 10.61%`)** — cutting cross-seed variance **`3×`**, scout calls **`-48.2%` (`1,178 → 610`)**, and total generated tokens **`-23.7%`** (`9.25 ms` cold SM120 CUDA mount, `0` cutoffs, `0` leaks). Extreme **`K = 16`** (`524k`-tok views, `24.74 ms` cold / `1.35 ms` warm) works as a call-compression mode on giant repos (`11/16 = 68.8%`, `-73.2%` scout calls) **but over-fragments short `26k–169k` repos** (`18/32` vs. `19/32`), locking `K=8` as the Hive Pareto optimum.
+- **Adaptive-`K` GDN Entanglement Guard (`kvlink/studio/hippocampal_index.py::recommend_hive_scout_width`):** Wave 8 uncovered one crisp failure mode: on `nchive_15_mdqa` (heterogeneous unrelated documents concatenated into one stream), `K=8` regressed `2/2 → 0/2` due to cross-document GDN entanglement. `recommend_hive_scout_width()` guards against this automatically: it keeps **`K=8 sym_norm`** on coherent corpora (Code, Structured Data, LICL) and steps down to **`K=4 decay_blend` (doc-aligned)** whenever inter-brick cosine coherence drops below **`0.22`**.
+- **Cognitive Friction Feedback Loop:** When scout or agent waves exhibit rising `tokens_per_correct_or_passed_step` (`compute_cognitive_friction()` in [M10 §5.B](M10_kvos_coherency_and_timemachine.md)), `LCARSWatchdog` emits `"step_down_k"` or `"trigger_dpp_gated"` directly into the router before reasoning spirals burn budget.
+
 ---
 
 ### 4. Sensor #4 Diagnostics: Attributing Hive Misses (Scout vs. Coordinator)

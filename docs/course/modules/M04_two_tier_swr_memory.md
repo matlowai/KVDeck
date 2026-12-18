@@ -179,10 +179,8 @@ Right now, `AutoRouterV2` separates Declarative (`L3`) from Non-Parametric (`L2`
 
 Can we predict whether a brick is compressible to `L3` **purely from its KV tensor geometry**?
 
-> **Open Connection — The Intrinsic-Rank Compressibility Sensor:**  
-> Given a brick's Block-4 NoPE Key matrix $K_{\text{NoPE}} \in \mathbb{R}^{M \times d}$, compute its spectral effective rank $\operatorname{erank}(K_{\text{NoPE}})$ (how many orthogonal semantic dimensions the brick actually spans) and intra-brick chunk cosine variance.
-> - **Low effective rank + high cross-chunk structure** → redundant declarative narrative/code → safe for **`L3` SWR distillation**.
-> - **High effective rank + uniform block entropy** → high-entropy exemplar manifold or dense relational table → keep raw **`L2` `.kvb`**.
+> **Verified Lab Breakthrough — Phase `5.5d` Pure-Tensor Auto-Compressibility (`PASS`, Table 23):**  
+> Testing spectral invariants of already-extracted `IDX_K` / `SIGReg` / GDN tensors (effective rank $\operatorname{erank}(K_{\text{NoPE}})$ + intra-brick chunk cosine variance) **confirmed** that pure tensor geometry separates `L3`-safe declarative bricks from `L2`-mandatory non-parametric bricks with **`0.9217` AUROC** on native `Qwen4-35B-A3B` (**`+0.2451`** above surface regexes `0.6766`), **`0.898–0.933`** across all 6 domains on `Olmicro`/`Qwen3.5`, and **`0.945–0.949`** zero-shot transfer under format obfuscation where regexes collapse (`0.815`)! And once an `L3` map exists on an evolving repo, **Phase `5.5a`** incremental 1-brick contrastive `Δ_goodies` splicing (`incremental_patch_l3_section`, [M07 §2](M07_agentic_memory_and_kvcores.md)) refreshes semantic edits **`11.85×` faster** at **`+20.05pp`** higher precision (`76.56%` vs. `56.51%`, `p = 0.0209`) than full 4-brick re-distillation.
 >
 > To make spectral rank and cosine geometry *calibrated* across domains, however, we first have to fix a fundamental pathology inside pretrained LLM Key vectors: **anisotropic cone collapse**. That is the exact starting point of [`Module 5 (M05)`](M05_jepa_sigreg_and_cow.md).
 
