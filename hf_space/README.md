@@ -10,7 +10,7 @@ app_port: 7860
 # KVDeck Studio (`v0.5.4`) — Editable, Composable Context Memory for LLMs
 
 [![5M Multi-File](https://img.shields.io/badge/5M_Multi--File-17%2F18_(94.4%25)_%2B_0.867ms_Edit-059669)](https://github.com/matlowai/KVDeck)
-[![Triple-Crown B10 D200](https://img.shields.io/badge/Triple--Crown_B10_D200-48%2F48_(100%25)_%C2%B7_120.5x_12B-2563eb)](https://github.com/matlowai/KVDeck)
+[![Triple-Crown RetconShear D200](https://img.shields.io/badge/Triple--Crown_RetconShear_D200-48%2F48_(100%25)_%C2%B7_120.5x_12B-2563eb)](https://github.com/matlowai/KVDeck)
 [![MiniMax-H3 Video](https://img.shields.io/badge/Video_Memory-70.5s_Zero--Decay_%C2%B7_--99.1%25_Ghosts-7c3aed)](https://github.com/matlowai/KVDeck)
 [![CH3-v2 QSA](https://img.shields.io/badge/CH3--v2_441KB_QSA-0.000000_KL_%C2%B7_G2%3D%E2%88%9E-d97706)](https://github.com/matlowai/KVDeck)
 
@@ -31,10 +31,10 @@ This Space runs **KVDeck Studio** on either a **`$0` Free Hugging Face CPU Basic
 
 - **What's Proven Today (Audited With Paired Negative Controls):**
   - **Mid-Bus Edit, Yoink & Zero-Prefill Reload:** Independently compiled `.kvb` bricks behind an immutable `T0` anchor work across **6 model-architecture adapters** (`NoPE+GDN`, `RelativeBias`, `NeoX RoPE`, `IMRoPE`, `MRoPE+QSA`, and `Gemma-4 D/2 Prop-RoPE`) in pure PyTorch/`transformers`, `llama.cpp`, and Flare/Helios.
-  - **Long-Horizon Tombstoned Memory (`.kvcore/` `B10`) & `5M`-Token Multi-Hop:** **`48/48` (`100%`) strict exact match & `0%` stale bleed** at proactive-interference Depth-200 (`605` events) across `Qwen4-35B`, `Gemma-4-31B`, and `Gemma-4-12B` (`7.05×–120.54×` wave speedups), plus **`17/18` (`94.4%`)** coupled multi-file reasoning and **`0.867 ms` live mid-session contract edits at `5,013,504` tokens** with zero `5M` re-prefill.
+  - **Long-Horizon Tombstoned Memory (`.kvcore/` `RetconShear` *(B10)*) & `5M`-Token Multi-Hop:** **`48/48` (`100%`) strict exact match & `0%` stale bleed** at proactive-interference Depth-200 (`605` events) across `Qwen4-35B`, `Gemma-4-31B`, and `Gemma-4-12B` (`7.05×–120.54×` wave speedups), plus **`17/18` (`94.4%`)** coupled multi-file reasoning and **`0.867 ms` live mid-session contract edits at `5,013,504` tokens** with zero `5M` re-prefill.
   - **Cross-Modal Voice & Persistent Video World Memory:** Audio KV grafting (`Exp X5-v2`) holds `0.00 pp` relative loss through `+6 dB` fan noise, `CH3-v2` steers untagged prompts with a `441 KB` self-gating QSA adapter at exact `0.000000` Base-KV KL, and `MiniMax-H3` + `ComfyUI-MAINodes` hold `70.5 s` zero-decay multi-room persistence (`-99.1%` ghost reduction vs. official `Geiru Best`).
 - **Where We're Going (Active Alpha Proofing):**
-  - Stress-testing the **3-Tier `5M` Coding Fallback Ladder** — specifically **Tier 2 (`A12e`)** targeted Working-KV subagent forks + `.kvcore/` `B10` traceback-hop self-repair on messy real-world SWE-bench repositories.
+  - Stress-testing the **3-Tier `5M` Coding Fallback Ladder** — specifically **Tier 2 (`A12e`)** targeted Working-KV subagent forks + `.kvcore/` `RetconShear` traceback-hop self-repair on messy real-world SWE-bench repositories.
   - Hardening `chimerad` (the 6-organ voice operating model + Studio `chimera_voice` live mic panel) in reverberant real-world rooms.
   - Expanding community GPU/CPU compatibility, independent replications, and reproducible single-command benchmarks.
 
@@ -62,8 +62,8 @@ Set a single Space Variable **`KVLINK_PRESET`** (default: **`auto`** — automat
 <details>
 <summary><strong>Verified <code>v0.5.4</code> Research Highlights (Plain-Language Summary)</strong></summary>
 
-- **`5,013,504`-Token Reasoning & Live Edits (`4.78×` Beyond `1M` Native):** `17/18` (`94.44%`, `9/9` chained multi-hop, `0.562 ms` blind Stage-1 routing) + **`0.867 ms` live mid-session `.kvcore/` `B10` contract edit at `5M`** with zero `5M` re-prefill (`6/6` `v2` pass, `0/6` bleed, `p = 0.03125`) + cross-family 3-seed replication (`41/54 = 100.0%` Oracle retention across `Qwen4-35B` & `Gemma-4-31B`, `p = 0.00391`).
-- **Triple-Crown `.kvcore/` `B10` Depth-200 (`605` Events):** **`48/48` (`100.0%`) strict exact match & `0.0%` stale bleed** (`7.05×` `Qwen4-35B`, `23.02×` `Gemma-4-31B` [`80/80` across Depths `10..200`, `p = 1.65e-24`], and **`120.54×`** `Gemma-4-12B` `3,183.5 → 26.4 s`, `p = 3.05e-5`).
+- **`5,013,504`-Token Reasoning & Live Edits (`4.78×` Beyond `1M` Native):** `17/18` (`94.44%`, `9/9` chained multi-hop, `0.562 ms` blind Stage-1 routing) + **`0.867 ms` live mid-session `.kvcore/` `RetconShear` *(B10)* contract edit at `5M`** with zero `5M` re-prefill (`6/6` `v2` pass, `0/6` bleed, `p = 0.03125`) + cross-family 3-seed replication (`41/54 = 100.0%` Oracle retention across `Qwen4-35B` & `Gemma-4-31B`, `p = 0.00391`).
+- **Triple-Crown `.kvcore/` `RetconShear` *(B10)* Depth-200 (`605` Events):** **`48/48` (`100.0%`) strict exact match & `0.0%` stale bleed** (`7.05×` `Qwen4-35B`, `23.02×` `Gemma-4-31B` [`80/80` across Depths `10..200`, `p = 1.65e-24`], and **`120.54×`** `Gemma-4-12B` `3,183.5 → 26.4 s`, `p = 3.05e-5`).
 - **Persistent Multi-Room Video World Memory (`MiniMax-H3`) & `ComfyUI-MAINodes`:** `70.5 s` 12-clip zero-decay rollout (`SSIM 0.797 → 0.811`), `100%` bidirectional `ADD → DELETE`, **`-99.1%` ghost reduction vs. full official `Geiru Best`** (`N = 5` diverse worlds, `p = 0.000081`, `dz = -7.33`), 3-Lane Storyboard Bus (`T0/T1/T2` + `SceneBank` Room-A Yoink/Return), `3.40×` @ `4,096t`, and `Top-8` `1.29×` Selective DiT Dual-Keystone.
 - **Chimera 6-Organ Voice, Fan-Noise Immunity & `441 KB` Self-Gating QSA:** `Exp X5-v2` holds `0.00 pp` bridge degradation through `+6 dB` fan noise, click-free `StatefulCausalStreamDecoder` (`+116.6 dB` SNR, `0` clicks) + single-speaker `p302` `10.74 dB` expressive cure (`p = 3.05e-5`) + real-room `RT60` reverb (`D10-v3` `93.8%`, `Duplex-JEPA >= 96.26%` Calm `α = 0`), `441 KB` `CH3-v2` QSA `[L15, L19, L23]` (`0.000000` Base-KV KL, `G2 = ∞`, `+56.0 pp`, `0` external hooks), and `chimerad` + Studio `chimera_voice` live mic runtime (`SpeculativeTurnState` + `<say>` normalizer).
 
