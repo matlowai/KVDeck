@@ -17,6 +17,18 @@ from .gemma4_hybrid import (
     apply_proportional_rope_delta,
     build_proportional_inv_freq,
 )
+from .mistral5_nope_gdp import (
+    MISTRAL5_DSA_TOPK,
+    MISTRAL5_GDP_HEAD_ELEMS,
+    MISTRAL5_GDP_HEADS,
+    MISTRAL5_HEAD_DIM,
+    MISTRAL5_MTP_KV_BYTES_PER_PAGE,
+    MISTRAL5_NUM_GLOBAL_LAYERS,
+    MISTRAL5_NUM_RECURRENT_LAYERS,
+    MISTRAL5_PAGE_TOKENS,
+    MISTRAL5_PLAIN_KV_BYTES_PER_PAGE,
+    Mistral5NoPeGDPAdapter,
+)
 from .nope_gdn import OlmicroNoPEGDNAdapter
 from .qwen35_gdn_imrope import Qwen35GDNIMRoPEAdapter
 from .qwen4_gdn_mrope import Qwen4GDNMRoPEAdapter
@@ -47,6 +59,16 @@ __all__ = [
     "INKLING2_WINDOW_TOKENS",
     "Inkling2RelPosLocalAdapter",
     "KVArchAdapter",
+    "MISTRAL5_DSA_TOPK",
+    "MISTRAL5_GDP_HEAD_ELEMS",
+    "MISTRAL5_GDP_HEADS",
+    "MISTRAL5_HEAD_DIM",
+    "MISTRAL5_MTP_KV_BYTES_PER_PAGE",
+    "MISTRAL5_NUM_GLOBAL_LAYERS",
+    "MISTRAL5_NUM_RECURRENT_LAYERS",
+    "MISTRAL5_PAGE_TOKENS",
+    "MISTRAL5_PLAIN_KV_BYTES_PER_PAGE",
+    "Mistral5NoPeGDPAdapter",
     "OlmicroNoPEGDNAdapter",
     "PositionalStrategy",
     "Qwen35GDNIMRoPEAdapter",

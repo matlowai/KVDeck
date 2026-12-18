@@ -5,6 +5,7 @@ from typing import Any, Callable, Optional
 
 from .base import ArchCapabilities, KVArchAdapter, config_get
 from .gemma4_hybrid import Gemma4HybridAdapter
+from .mistral5_nope_gdp import Mistral5NoPeGDPAdapter
 from .nope_gdn import OlmicroNoPEGDNAdapter
 from .qwen35_gdn_imrope import Qwen35GDNIMRoPEAdapter
 from .qwen4_gdn_mrope import Qwen4GDNMRoPEAdapter
@@ -15,11 +16,18 @@ AdapterFactory = Callable[[], KVArchAdapter]
 
 _REGISTRY: dict[str, AdapterFactory] = {
     "gemma4_hybrid_prop_rope": Gemma4HybridAdapter,
+    "mistral5_nope_gdp": Mistral5NoPeGDPAdapter,
     "qwen4_gdn_mrope": Qwen4GDNMRoPEAdapter,
     "qwen35_gdn_imrope": Qwen35GDNIMRoPEAdapter,
     "inkling2_local_relpos": Inkling2RelPosLocalAdapter,
     "olmicro_nope_gdn": OlmicroNoPEGDNAdapter,
     "rope_standard": StandardRoPEAdapter,
+}
+
+_ALIASES: dict[str, str] = {
+    "mistral5": "mistral5_nope_gdp",
+    "nemochonk": "mistral5_nope_gdp",
+    "ncnano": "mistral5_nope_gdp",
 }
 
 
@@ -34,11 +42,12 @@ def register_arch_adapter(arch_id: str, factory: AdapterFactory, *, overwrite: b
 
 
 def get_arch_adapter(arch_id: str) -> KVArchAdapter:
-    """Instantiate a registered `KVArchAdapter` by canonical `arch_id`."""
+    """Instantiate a registered `KVArchAdapter` by canonical `arch_id` or registered alias."""
     key = str(arch_id or "").strip().lower()
-    if key not in _REGISTRY:
+    canonical = _ALIASES.get(key, key)
+    if canonical not in _REGISTRY:
         raise KeyError(f"Unknown KVArchAdapter {arch_id!r}; available: {sorted(_REGISTRY)}")
-    return _REGISTRY[key]()
+    return _REGISTRY[canonical]()
 
 
 def list_arch_adapters() -> dict[str, ArchCapabilities]:
@@ -64,6 +73,8 @@ def resolve_arch_adapter(
 
     if "inkling" in arch_blob or "tml-d24" in arch_blob or "tml_d24" in arch_blob:
         chosen = Inkling2RelPosLocalAdapter()
+    elif any(k in arch_blob for k in ("mistral5", "nemochonk", "ncnano")):
+        chosen = Mistral5NoPeGDPAdapter()
     elif "gemma4" in arch_blob or "gemma-4" in arch_blob or "gemma_4" in arch_blob:
         chosen = Gemma4HybridAdapter()
     elif "olmicro" in arch_blob:
