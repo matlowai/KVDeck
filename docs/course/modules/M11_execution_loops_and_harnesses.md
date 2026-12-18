@@ -122,6 +122,16 @@ Checkpoint 8 closed the verification loop by discovering two quantitative verifi
 | **Ritual #3** | **Execution-Grounded Verification (`EXEC-LOOP`)** | Ground patch selection in zero-leakage pre-patch repo test suites (`EXEC-LOOP-16`) + `<patch>...</patch>` envelopes + `R4` strict fallback rather than self-authored witness probes (`DWS-30` false-spec seduction). | `agent_loop.py`, `footprint_memoizer.py`, `coding_ab.py` |
 | **Ritual #4** | **Clean-Room Anti-Sycophancy Crosscheck** | Hard-strip writer `<think>` / `reasoning_content` (`strip_writer_reasoning`), Spec-Sandwich the diff with `KeystoneKVBConfig(balance=2.0, anchor_slice_name="issue_spec")`, and counterbalance `(A, B)` / `(B, A)` pairwise comparisons before shipping. | `kvlink/os_core/crosscheck.py` |
 
+#### C. Scaling Execution-Grounded Coding to `5M` Tokens: The 3-Tier `5M` Coding Fallback Ladder
+
+> [!NOTE]
+> **Alpha / Research Preview Caveat:** While `EXEC-LOOP-16`, `crosscheck.py`, `A12c-v3` (`41/54 = 100%` Oracle retention), and `A12d-5M` (`17/18 = 94.44%` + `0.867 ms` `B10` live edit) are verified on paired audited suites, full multi-turn real-world coding at `5M`-token scale (**Tier 2 `A12e` Traceback-Hop Self-Repair** on messy SWE-bench repos) is an **active alpha proofing track** — treat it as a live experimental frontier still undergoing end-to-end stress testing.
+
+When execution-grounded coding loops (`EXEC-LOOP` + `crosscheck.py`) run inside a `2M–5M+`-token repository, KVDeck chains three progressively broader retrieval-and-repair tiers (cross-linked with [M07 §7.5](M07_agentic_memory_and_kvcores.md) and [M08 Track 8](M08_frontier_math_capstones.md)):
+1. **Tier 1 — Blind `5M` Stage-1 Neural MMU → Contiguous `.kvb` Working-Set Promotion (`A12c` / `A12d`):** Sub-millisecond (`0.562 ms`) Stage-1 routing + `Hop-2` expansion promotes the coupled 3–4-file working set straight into contiguous `.kvb` VRAM slabs (`17/18 = 94.44%`, `9/9` chained multi-hop, `0/108` cutoffs).
+2. **Tier 2 — Targeted Working-KV Subagent Fork + `.kvcore/` `B10` Traceback-Hop Self-Repair (`A12e`, Active Alpha Proofing):** If a zero-leakage sandbox test (`EXEC-LOOP`) fails with a traceback naming an unmounted caller or broken assumption, the loop forks a lightweight working-KV subagent over the traceback-referenced files, harvests only its contrastive `Δ_subagent` fix, and writes a `<1 ms` `.kvcore/` `B10` tombstone — repairing stale beliefs with **zero `5M` re-prefill** and zero false-spec seduction!
+3. **Tier 3 — `Hippo-v3` Scattered `8×2k` Micro-Bricks + `L3` Concept Map:** When relevant clues are scattered across dozens of distant files or VRAM working-set slots are saturated, `Hippo-v3` (`margin_mode="top_m_vs_median"` + Löwdin `jepa_gdn_ortho_sym_norm`, `65.62%` Prospective v2 vs. `62.50%` Dense-RAG at `-86.89%` query prefill) + `0%`-VRAM `L3` Concept Maps provide a bounded-memory fallback.
+
 ---
 
 ## Beat 2 · Hands-On Interactive Permutation Notebook

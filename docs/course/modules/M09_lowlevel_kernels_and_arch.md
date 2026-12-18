@@ -104,16 +104,19 @@ $$\frac{1}{s}\, R(\Delta p)\big(s \cdot k_{\text{fp8}}\big) \;=\; R(\Delta p)\, 
 
 ---
 
-### 4. Cross-Architecture KV Geometry Taxonomy: `Qwen4` vs. `Gemma-4` vs. `DeepSeek-V4.1-Flash`
+### 4. Cross-Architecture KV Geometry Taxonomy: The 6-Family `KVArchAdapter` Registry, `KVPlayground` & `DeepSeek-V4.1-Flash`
 
-A brick relocation or cross-model transport algorithm written for Llama-3 or Qwen4 will **silently destroy** another model family if you miss its exact geometric invariants. Compare the three flagship architectures documented in [`kvlink/arch/`](../../../kvlink/arch/registry.py) and `CROSS_MODEL_KV_DEEPSEEK_SYNTHESIS.md`:
+A brick relocation or cross-model transport algorithm written for Llama-3 or Qwen4 will **silently destroy** another model family if you miss its exact geometric invariants. [`kvlink/arch/registry.py`](../../../kvlink/arch/registry.py) registers **6 pluggable `KVArchAdapter` families** (auto-selected via `resolve_arch_adapter()`, plus `register_arch_adapter()` for custom architectures) — all directly runnable on pure PyTorch/`transformers` through [`KVPlayground`](../../../kvlink/backends/playground.py) (supporting `set_anchor()` Law #10 `T0`, mid-bus `edit()`, VRAM→CPU **`yoink()`**, **`0`-prefill DMA `reload()`**, `reorder()`, and `ugly_twin_check()` KL verification!):
 
-| Dimension | `Qwen4-35B-A3B` | `Gemma-4 (12B → 31B)` | `DeepSeek-V4.1-Flash` |
+| Adapter (`kvlink/arch/registry.py`) | Backbone & State Geometry | Positional / Relocation Geometry | Low-Level Brick & Serving Notes |
 |---|---|---|---|
-| **Backbone** | 40L Hybrid MoE (`30` GDN + `10` QSA Sparse) | Pure-Attn Dense (`48L` / `60L`, `5:1` SWA:Global) | **40L Causal Encoder-Decoder (CED)** MoE (`20L` Enc + `20L` Dec) |
-| **KV Geometry** | `10` QSA: `2×256` (`64` MRoPE + `192` NoPE) + `128`-d `IDX_K`; `30` GDN: `32×128×128` FP32 | SWA (`W=1024`, `d=256`): `8→16` KV heads; **Global (`d=512`)**: `1→4` KV heads, **`attention_k_eq_v = true`** ($K \equiv V$!) | **CSA2 / MLA:** `1` compressed KV head `d=512`, **FP4 (E2M1)** (`890 B/tok`), Full/Reindex/Reuse modes |
-| **RoPE Pairing** | NeoX half-rot `[0..32) ↔ [32..64)` (`θ=1e7`, denom `rotary_dim=64`) | **Global `D/2`-stride `25%` proportional RoPE:** `[0..64) ↔ [256..320)` (`θ=1e6`, denom `head_dim=512`!) | Decoupled MLA rotary key + compressed latent |
-| **Static N-Gram Port** | **`20B` Layer-2 PLE** (`19.07 GiB` Host RAM, `d=2048`) | Edge models (`E2B/E4B`) only | **`196B` Engram** (`~188 GiB` FP8 NVMe `mmap`) at **Layers 1 & 14** (`d=5120`) |
+| **`olmicro_nope_gdn`** (`OlmicroNoPEGDNAdapter`) | `allenai/olmicro-{275m,810m,2.7b}`: `24` GDN + `6` Global | **100% `NoPE`** (`rot=0`, `needs_key_rotation=False`) | **`0.000000 nats`** zero-rotation order invariance; `$0` HF CPU & Colab T4 reference (`kvlink/arch/nope_gdn.py`) |
+| **`inkling2_local_relpos`** (`Inkling2RelPosLocalAdapter`) | `Inkling 2 Mini`: `40` SWA-1024 + `8` Global (`0` GDN) | **`RelativeBias`** (`0` RoPE shift) | Cyclic `mod 1152` 9-page local rings stitched in 1 launch by **`Kernel 9`** (`kvlink/arch/relpos_local.py`) |
+| **`rope_standard`** (`StandardRoPEAdapter`) | `Llama-3`, `Qwen2.5`: Dense Global (`0` GDN) | **NeoX `RoPE`** (`[0..rot/2) ↔ [rot/2..rot)`) | Classic baseline (`kvlink/arch/rope_standard.py`); `128 KiB/tok` BF16 on Llama-3-8B |
+| **`qwen35_gdn_imrope`** (`Qwen35GDNIMRoPEAdapter`) | `Qwen3.5-0.8B` / `Qwen3.8-27B`: Dense Hybrid (`48` GDN + `16` Full-Attn on 27B) | **`IMRoPE`** (`rot=64`, `[11,11,10,0]`, `θ=1e7`) | Text-token `IMRoPE` reduces identically to NeoX `rot=64` (`kvlink/arch/qwen35_gdn_imrope.py`) |
+| **`qwen4_gdn_mrope`** (`Qwen4GDNMRoPEAdapter`) | `Qwen4-35B-A3B`: `40L` Hybrid MoE (`30` GDN + `10` QSA Sparse) + `20B` Layer-2 PLE | **`MRoPE`** (`64` NeoX + `192` NoPE, `θ=1e7`) + `128`-d `IDX_K` | Production SM120 FP8 E4M3FN reference (`10.6 KiB/tok`, Kernels 1–12; `kvlink/arch/qwen4_gdn_mrope.py`) |
+| **`gemma4_hybrid_prop_rope`** (`Gemma4HybridAdapter`) | `Gemma-4` (`E4B`/`12B`/`26B-A4B`/`31B`): Pure-Attn `5:1` SWA (`W=1024`) + Global (`d=512`, **`attention_k_eq_v = true`**) | **Global `D/2`-stride `25%` Prop-RoPE:** `[0..64) ↔ [256..320)` (`θ=1e6`, denom `512`) | Pure Apache-2.0 control (`kvlink/arch/gemma4_hybrid.py`); `40.3×` KL collapse if NeoX adapter is misapplied |
+| *Analysis Target:* **`DeepSeek-V4.1-Flash`** *(see Trap 2)* | `40L` Causal Encoder-Decoder MoE (`20L` Enc + `20L` Dec) + `196B` L1/L14 Engram (`~188 GiB` NVMe `mmap`) | **CSA2 / MLA:** `1` compressed KV head `d=512`, **FP4 (E2M1)** (`890 B/tok`) | Path 3A raw MLA→GDN **Hard NO-GO**; Path 3B `<15 GiB` Platonic Engram Cartridge Conditional GO |
 
 #### Trap 1: Gemma-4's `D/2`-Stride Proportional RoPE & Tied `K = V` (`kvlink/arch/gemma4_hybrid.py`)
 

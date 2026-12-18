@@ -128,7 +128,10 @@ All of these kernel invariants become visible and debuggable inside **KVLink Stu
 
 ---
 
-### 5. Live `pi-kvdeck` Seam & LCARS Bridge OS (Verified Production Dogfood Stack)
+### 5. Live `pi-kvdeck` Seam, LCARS Bridge OS & `chimerad` Studio Voice Runtime (Verified Production Dogfood Stack)
+
+> [!NOTE]
+> **Alpha / Research Preview Caveat:** `kvdeckd`, `pi-kvdeck`, `LCARSWatchdog`, and `chimerad` are tested with deterministic pure-stdlib CPU suites and live dogfood sessions on Blackforge, but remain **alpha research infrastructure** still undergoing multi-turn real-world stress testing and cross-platform hardware proofing across community GPUs and CPUs.
 
 To bridge the `kvlink.os_core` kernel directly into a real interactive terminal coding agent (`@earendil-works/pi-coding-agent` `1.9.0`), KVDeck runs a thin TypeScript extension ([`pi_extension/index.ts`](../../../pi_extension/index.ts)) over loopback HTTP (`:18740`) to the headless Python daemon ([`kvlink/os_core/kvdeckd.py`](../../../kvlink/os_core/kvdeckd.py)).
 
@@ -159,7 +162,12 @@ Three pure-stdlib operational subsystems turn live agent execution into an audit
 #### C. Verified Scale-Out: Triple-Crown `.kvcore/` `B10` at Depth-200 (`605` Events) & `0.867 ms` Live `5M`-Token Contract Edits (Tables 77, 79, 85, 89)
 When KV-OS coherency runs at long horizons, tombstoning superseded facts instead of appending corrections eliminates both stale-state bleed and quadratic prefill/thinking blowup:
 - **Triple-Crown `.kvcore/` `B10` PI Depth-200 (`605` Events, `601` Excised — `48/48 = 100.0%` Strict EM & `0.0%` Bleed):** Across `Qwen4-35B-A3B` (**`7.05×`** wave speedup `42.85 → 6.08 s`, `56.85×↓` prompt, Table 77), Pure Apache-2.0 `Gemma-4-31B-QAT` (**`23.02×`** wave speedup `711.7 → 30.9 s`, **`80/80`** across `D = 10..200`, `p = 1.65e-24`, Table 85), and `Gemma-4-12B-QAT` (**`120.54×`** wave speedup **`3,183.5 → 26.4 s`**, stopping a `216,817`-tok append-only thinking spiral & `25%` bleed, Table 89), `.kvcore/` `B10` held flat `O(1)` prompt (`732–779` tok) and `16/16` Wilcoxon wins (`p = 3.05e-5`) on all three models.
-- **`A12d-5M-DynamicEdit` Phase 2 (`0.867 ms` Live Mid-Session Edit @ `5,013,504` Tokens, ZERO `5M` Re-Prefill, Table 79):** Mutating a live contract (`v1 → v2`) mid-session inside a `5M`-token (`4.78×` beyond `1M` native) workspace achieved **`6/6` (`100.0%`) `v2` pass & `0/6` stale bleed** (`1.67×↓` thinking tokens, exact Oracle parity) vs. **`0/6` pass & `66.7%` (`4/6`) stale `v1` bleed** without tombstoning (exact McNemar `6/0`, **`p = 0.03125`**). See [Module 07 §7.4](M07_agentic_memory_and_kvcores.md) for the full Depth-200 comparison table.
+- **`A12d-5M-DynamicEdit` Phase 2 (`0.867 ms` Live Mid-Session Edit @ `5,013,504` Tokens, ZERO `5M` Re-Prefill):** Mutating a live contract (`v1 → v2`) mid-session inside a `5M`-token (`4.78×` beyond `1M` native) workspace achieved **`6/6` (`100.0%`) `v2` pass & `0/6` stale bleed** (`1.67×↓` thinking tokens, exact Oracle parity) vs. **`0/6` pass & `66.7%` (`4/6`) stale `v1` bleed** without tombstoning (exact McNemar `6/0`, **`p = 0.03125`**). See [Module 07 §7.4](M07_agentic_memory_and_kvcores.md) for the full Depth-200 comparison table.
+
+#### D. Cross-Link: `chimerad` 6-Organ Voice Runtime & Studio `chimera_voice` Live Mic Skin
+The same `StudioKernel` + `.kvcore/` `B10` tombstone ledger + `SIGKV` 3-regime course-correction primitives also drive **KVDeck Studio's full-duplex voice panel** ([`studio/chimera_voice_ui.js`](../../../studio/chimera_voice_ui.js)) via `ChimeraDaemon.from_kernel()` in [`kvlink/chimera/chimerad.py`](../../../kvlink/chimera/chimerad.py):
+- Browser mic starts strictly **OFF** by default, captures `16 kHz` mono PCM16 chunks over `AudioWorklet`, and surfaces the live `SpeculativeTurnState` pill (`LISTENING` / `SPECULATIVE_THINK` / `COURSE_CORRECT_SIGKV` / `YIELD_SPEAK` / `BARGE_IN_FLUSH`), `<think>` vs. normalized `<say>` transcript split, active `.kvcore/` `B10` fact badges, and atomic `/api/studio/chimera/barge_in` cancellation.
+- Ships with a zero-GPU `loopback_echo` mode for offline Studio dogfooding while enforcing loopback/private-LAN endpoint checks and the `262,144` standing brain output allowance (`65,536` floor). See **[Module 06 §6.4](M06_cross_scale_kv_transport.md)** for the full 6-organ `OrganRole` ABI, `SpeculativeListeningController` FSM, and `<say>` normalizer!
 
 ---
 

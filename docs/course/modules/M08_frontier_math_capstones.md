@@ -356,7 +356,10 @@ Two algebraic invariants graduated directly into production modules in Checkpoin
 
 ---
 
-### Capstone Track 8 — Cross-Family Multi-Hop Reasoning & Live Edits at `2M–5M` Tokens (`A12c-v3` & `A12d-5M`, Tables 62e, 79, 86)
+### Capstone Track 8 — Cross-Family Multi-Hop Reasoning, Live Edits & The 3-Tier `5M` Coding Fallback Ladder (`A12c` / `A12d` / `A12e` + `Hippo-v3`)
+
+> [!NOTE]
+> **Alpha / Research Preview Caveat (Tracks 8 & 9):** Every `2M–5M` reasoning receipt and persistent video world-memory run below includes paired blind/shuffled/official controls. However, both `5M` real-world coding (`A12e` Tier-2 traceback-hop self-repair on messy SWE-bench repos) and multi-room `MiniMax-H3` / `ComfyUI-MAINodes` video memory are **alpha research subsystems** still undergoing broader benchmark proofing and community GPU generalization.
 
 #### The Broken Seam (Sub-Millisecond Multi-Hop Recall Beyond `1M` Native Context)
 Single-hop retrieval (`Hop-1`) over a multi-million-token repository finds files named directly in the prompt, **but misses downstream chained dependencies** (`file A → imports B → configures C`) buried millions of tokens away. Worse, if a live contract changes mid-session at `5M` tokens, naive append-only re-prefill is impossible and untombstoned edits bleed stale `v1` definitions.
@@ -376,17 +379,31 @@ Single-hop retrieval (`Hop-1`) over a multi-million-token repository finds files
    | **`arm2_a12cv3_hop2` (`0.562 ms` blind Stage-1)** | **`17/18` (`94.44%`)** | **`8/9` / `9/9` Chained!** | **`3.00/3` (`1,505.7×`)** | `1,551.8 / 2,706 / 0` | **`94.44%` Oracle (`p = 1.0`)** |
    | `arm3_oracle` | `18/18` (`100.0%`) | `9/9` / `9/9` | `3.00/3` (`5,660.5×`) | `1,517.1 / 2,352 / 0` | Ceiling |
 
-   Paired with **Phase 2** (`0.867 ms` live mid-session `.kvcore/` `B10` contract edit @ `5M` with **ZERO `5M` re-prefill**: **`6/6` `100%` `v2` pass & `0/6` bleed** vs. `0/6` untombstoned `66.7%` bleed, `p = 0.03125`; see [M07 §7.4](M07_agentic_memory_and_kvcores.md)), KVDeck now handles both multi-hop retrieval and live state mutations nearly `5×` past `1M` native context.
+   Paired with **Phase 2** (`0.867 ms` live mid-session `.kvcore/` `B10` contract edit @ `5M` with **ZERO `5M` re-prefill**: **`6/6` `100%` `v2` pass & `0/6` bleed** vs. `0/6` untombstoned `66.7%` bleed, `p = 0.03125`; see [M07 §7.4](M07_agentic_memory_and_kvcores.md)), KVDeck organizes `5M` coding workloads into a **3-Tier `5M` Coding Fallback Ladder** (detailed in [M07 §7.5](M07_agentic_memory_and_kvcores.md) and [M11 §5.C](M11_execution_loops_and_harnesses.md)):
+   - **Tier 1 (`A12c` / `A12d`):** Blind `5M` Stage-1 Neural MMU (`0.562 ms`) → Contiguous `.kvb` Working-Set Promotion (`17/18 = 94.44%`, `9/9` chained multi-hop, `100%` Oracle retention across `Qwen4-35B` & `Gemma-4-31B`).
+   - **Tier 2 (`A12e`, Active Alpha Proofing):** Targeted Working-KV Subagent Fork + `.kvcore/` `B10` Traceback-Hop Self-Repair — using live sandbox test tracebacks to hop into missed callers and patch `.kvcore/` `B10` tombstones without re-prefilling `5M` tokens.
+   - **Tier 3 (`Hippo-v3 + L3`):** Scattered `8×2k` micro-bricks (`margin_mode="top_m_vs_median"`, Löwdin `jepa_gdn_ortho_sym_norm`, `65.62%` vs. Dense-RAG `62.50%` at `-86.89%` query prefill) paired with `0%`-VRAM `L3` Concept Maps when evidence is widely dispersed.
 
 ---
 
-### Capstone Track 9 — Persistent Multi-Room Video World Memory (`MiniMax-H3`) & `ComfyUI-MAINodes` (Tables 76b–c, 81–83, 88, 90–92)
+### Capstone Track 9 — Persistent Multi-Room Video World Memory (`MiniMax-H3`) & `ComfyUI-MAINodes`
 
-#### The Broken Seam (Video Diffusion Amnesia, Ghost Respawn & The Pink-Elephant Negation Law)
-Autoregressive video DiTs (`MiniMax-H3`, `24 fps`) suffer a twin memory failure whenever a camera leaves a room and later returns:
+#### The Broken Seam (Video Diffusion Amnesia, Ghost Respawn, Pink-Elephant Negation & `ContextNoise × KeystoneAttention`)
+Autoregressive video DiTs (`MiniMax-H3`, `24 fps`) suffer four coupled memory traps whenever a camera leaves a room and later returns:
 - **Sliding-Window Amnesia (`arm0`):** Dropping Room A from the sliding window causes Room A's architecture and even the protagonist to vanish upon return (`DINOv2 = 0.068–0.258`).
 - **Stale Keyframe Ghost Respawn (`arm1` & Full Official `Geiru Best`):** Anchoring return clips to Room A's initial `t = 0` keyframe restores the room's walls, **but resurrects deleted/picked-up objects back onto bare surfaces (`5/5` ghost respawns)** — or erases newly placed objects (**ghost-deletion**)!
-- **The Pink-Elephant Negation Law (`W2c-v3`, Table 76c):** Writing `"no apple on the desk"` in the text prompt *still* leaks the word `"apple"` into cross-attention and causes the DiT to place a red apple back on the desk! True **`.kvcore/` `B10` Entity Omission** (stripping tombstoned entities completely from the conditioning prompt + anchoring to the verified post-mutation latent `lat_post` + `capstone back` doorway lock) solves both failures simultaneously.
+- **The Pink-Elephant Negation Law vs. True `.kvcore/` `B10` Entity Omission (`W2c-v3`):** Writing `"no apple on the desk"` in the text prompt *still* injects the token `"apple"` into cross-attention and causes the DiT to hallucinate a red apple back onto the desk! True **`.kvcore/` `B10` Entity Omission** — stripping tombstoned entities completely from the conditioning prompt and anchoring strictly to the verified post-mutation latent `lat_post` + `capstone back` doorway lock — cures both failures simultaneously.
+- **The `ContextNoise × KeystoneAttention` (`mask < 0.5`) Donor-Pool Interaction:** In paired testing against Full Official `Geiru Best`, enabling `ContextNoise` sets `mask >= 0.6` on latents `1..3` — which **shrinks `KeystoneAttention`'s `mask < 0.5` donor pool by `50%` (`6 → 3` latents)** on cross-room returns! Understanding that exact mask threshold interaction explains why naive `ContextNoise` stacking degrades cross-room return conditioning unless donor latents remain cleanly below `mask < 0.5`.
+
+#### The Shipped `ComfyUI-MAINodes` Architecture (`kvdeck_text_bricks.py`, Zero Edits to ComfyUI Core)
+The standalone `ComfyUI-MAINodes` (`kvdeck-text-bricks`) runtime packages KVDeck's memory primitives directly into **6 ergonomic ComfyUI nodes** for `MiniMax-H3` (`Qwen3-VL-32B`, `50` layers) with zero pickle I/O:
+1. **3-Lane Storyboard Memory Bus (`KVDeckSceneBank` / `MAINodes_H3SceneBankStore`):**
+   - **Lane `T0` (`pinned_t0`):** Immutable Cast / World / Camera bricks compiled with automatic `T0` sink-primer stripping (`411×` error cure: `14,803 → 36.0`) and pinned across every shot.
+   - **Lane `T1` (`locations_t1`):** Named swappable Location slots (`SceneLocationSlot`, e.g., `"room_a"`, `"hallway_b"`) storing both the compiled `KVDECK_TEXT_BRICK` and optional post-mutation keyframe `LATENT`. When the camera leaves Room A → Room B → Room A, `yoink_to_ram("room_a")` offloads Room A's text KV + latent cleanly to CPU RAM and `select_location("room_a")` reloads it intact upon return — zero re-encoding, zero background drift!
+   - **Lane `T2` (`MAINodes_H3TextBrickAssemble`):** Live `[Shot Action]` suffix stitched onto `T0 + T1` via an exact rectangular causal mask (`build_rectangular_causal_mask`), emitting standard ComfyUI `CONDITIONING` with exact `minimax_token_tags`, `minimax_refs`, and `kvdeck_brick_spans`.
+2. **Disk Persistence, `B10` Prompt-Card Patching & Orthogonal Selective DiT Dual-Keystone:**
+   - `MAINodes_H3TextBrickCompile` + `MAINodes_H3TextBrickSaveLoad` persist zero-pickle `.kvb.safetensors` + `.kvb.json` bricks (`max_abs = 0.0` in `1.73–1.99 ms`), while `MAINodes_H3PromptCardPatcher` applies canonical hashing + `B10` entity tombstones to single prompt cards.
+   - `MAINodes_H3DiTBrickKeystone` (`apply_text_brick_keystone_sdpa`) runs pie-preserving multi-brick Keystone reweighting strictly inside the `"text"` segment ($p'_m = S\, w_m p_m / \sum_j w_j p_j$, conserving the exact non-text pie $1 - S$ so it composes with `geiru_context_suite`'s video Keystone with zero conflict!). Running it selectively on **`Top-8` strided DiT blocks (`16,20..44`)** hits the **`1.29×`** Pareto sweet spot (`50.1%` of full 50-block steering at just `16%` of blocks vs. `2.81×` all-50).
 
 #### Live Verified Receipts (Every Clip Eyeball-Verified + Quantitative)
 1. **Zero-Decay `70.5 s` 12-Clip Multi-Room Cinema Rollout (`W2e-Cinema70s`, `1,692` Frames, Table 83):**

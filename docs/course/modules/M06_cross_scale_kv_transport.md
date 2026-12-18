@@ -2,7 +2,7 @@
 
 > **Prerequisites:** [Module 02 (`M02`)](M02_kvb_composition_geometry.md), [Module 05 (`M05`)](M05_jepa_sigreg_and_cow.md), [Math Primer](../APPENDIX_MATH_PRIMER.md), and familiarity with RoPE, LoRA, and softmax self-attention.  
 > **Unifying Laws in Action:** **L1 · Honest Measurement** (exposing the Defensive-Gating Mirage) · **L2 · Curved Geometry > Flat Euclidean** (MSE Ridge `3.1%` EM vs. Fisher-KL `96.9%` EM) · **L5 · Behavioral Target > Surface Norm** (downstream predictive KL > Frobenius key distance).  
-> **Code Anchors:** `day_box0_x2_glue/x2_glue_lora.py`, `day_box0_x3_long_ctx/x3_long_ctx.py`, `day_box0_x4_e2e_projector/x4_e2e_projector.py`, [`kvlink/arch/base.py`](../../../kvlink/arch/base.py).  
+> **Code Anchors:** `day_box0_x2_glue/x2_glue_lora.py`, `day_box0_x3_long_ctx/x3_long_ctx.py`, `day_box0_x4_e2e_projector/x4_e2e_projector.py`, [`kvlink/arch/base.py`](../../../kvlink/arch/base.py), [`kvlink/chimera/`](../../../kvlink/chimera/__init__.py), [`studio/chimera_voice_ui.js`](../../../studio/chimera_voice_ui.js).  
 > **Hands-On Lab:** [`notebooks/M06_cross_scale_kv_transport.ipynb`](../notebooks/M06_cross_scale_kv_transport.ipynb) (pure-NumPy CPU default `<5s`, plus optional `SCALE="cuda_chonk"` CUDA path).
 
 ---
@@ -206,9 +206,12 @@ Two Checkpoint 8 experiments sharply bound where linear KV transport succeeds ve
 
 ---
 
-### 6. Acoustic Stress-Testing, Click-Free Expressive Audio & Self-Gating QSA Adapters (Tables 74, 78, 84, 87)
+### 6. Acoustic Stress-Testing, Click-Free Expressive Audio, Self-Gating QSA & The `kvlink/chimera/` 6-Organ Voice Operating Model
 
-Once cross-modal KV grafting (`X5`) and prosodic side-channels worked in clean studio conditions, three real-world deployment questions remained: *Does audio KV grafting survive loud hardware fan noise and reverberant rooms? Can streaming neural audio output carry rich vocal expression without clicks or speaker-identity drift? And can a tiny QSA adapter steer `Qwen4-35B-A3B` on untagged prompts with literally `0.000000` Base-KV KL and zero external hooks?*
+> [!NOTE]
+> **Alpha / Research Preview Caveat:** While every acoustic stress check, `CH3-v2` self-gate sweep, and pure-Python `kvlink/chimera/` unit test carries paired negative controls (`gate = 0` exact `0.000000` KL, shuffled audio controls, zero-GPU loopback echo), the full live multi-organ `Chimera` voice stack is **alpha research software** still undergoing real-room hardware generalization, live-mic multi-turn stress testing, and independent proofing across non-Blackwell GPUs/CPUs.
+
+Once cross-modal KV grafting (`X5`) and prosodic side-channels worked in clean studio conditions, four real-world deployment questions remained: *Does audio KV grafting survive loud hardware fan noise and reverberant rooms? Can streaming neural audio output carry rich vocal expression without clicks or speaker-identity drift? Can a tiny QSA adapter steer `Qwen4-35B-A3B` on untagged prompts with literally `0.000000` Base-KV KL and zero external hooks? And how do all six organs compose cleanly into a real full-duplex browser-mic runtime?*
 
 #### 6.1 `Exp X5-v2` Fan-Noise Immunity & `Duplex-JEPA` Operating Floor (Table 74)
 Evaluating the shipped `243.48 MiB` `Exp X5-v2` bridge + `1.27 MiB` `Duplex-JEPA` (`0.148 ms`) across synthetic hardware fan noise (`78%` pink + `22%` PC-fan) with **zero retraining**, **zero audio bytes entering deaf `31B`**, **`gate = 0` Base-KV KL = `0.00000000` (`12/12`)**, and **`256/256` NLL wins vs. shuffled** revealed **`0.00 pp` bridge noise degradation all the way down to `+6 dB` fan noise**:
@@ -248,6 +251,28 @@ Can a sub-`500 KB` closed-form linear adapter attached strictly to `Qwen4-35B-A3
 **Two Sharp Mechanistic Discoveries (`Table 78`):**
 1. **The Sparse-MoE Discrete Router Floor:** Scaling calm calibration from `N = 539` (`13%` rank) to **`N_calm = 25,697` (`6/6` full-rank `4096/4096`)** cured un-gated OOD silencing (`0.88× → 8.68×`) and specificity (`-0.81% → +12.38%`), **yet un-gated `G1` hit a hard `0.0701` KL floor even at `λ = 1000`**! Why? In a Sparse-MoE backbone (`Qwen4-35B-A3B`), even an infinitesimal non-zero residual perturbation flips discrete top-$k$ router assignments on boundary tokens, creating a step-discontinuity that smooth Ridge shrinkage cannot zero out.
 2. **Strictly-Causal `441 KB` Internal Mahalanobis Self-Gate (`G1 = 0.000000`, `G2 = ∞`, `0` External Hooks):** Embedding a tiny causal Mahalanobis dead-zone self-gate directly inside the `441.06 KB` adapter zeroes the residual cleanly on calm/code tokens — delivering **`0.000000` Base-KV KL** across `5,037` unseen tokens, **`0.000000` `ΔCode_NLL`** across `4,324` code tokens, **`G2 = ∞`**, **`0/12`** shuffled false-fires, and **`+56.0 pp`** (`14/25`) untagged 4-class steering with **zero external hooks** (plus direct-response action-token lift `19/25 = +76.0 pp`, `+13.93%` prob lift: `barge_in +226.2%`, `hushed +83.0%`, `urgent +47.5%`). When an external `D10-v2` acoustic gate is available, pairing it with the `420 KB` pure LoRA preserves `0.000000` KL and `G2 = ∞` while sharpening specificity to **`+14.98%`** (`+27.11%` on `para9`).
+
+#### 6.4 The `kvlink/chimera/` 6-Organ Voice Operating Model (`chimerad`, `SpeculativeTurnState`, `<say>` Normalizer & Studio `chimera_voice`)
+To turn these bridged audio/QSA mechanisms into a concrete, testable runtime without forcing eager GPU imports, [`kvlink/chimera/`](../../../kvlink/chimera/__init__.py) ships a pure-Python stdlib **6-organ voice operating model** (`chimerad`) wired directly into **KVDeck Studio** (also cross-linked from [M10 §5.D](M10_kvos_coherency_and_timemachine.md)):
+
+```mermaid
+flowchart LR
+    MIC["Studio Live Mic\n(chimera_voice_ui.js\n16 kHz PCM16, OFF by default)"] --> EAR["1. EAR\n(MOSS-Audio-8B D10-v2\nor loopback PCM16)"]
+    EAR --> REFLEX["2. REFLEX\n(SpeculativeListeningController +\nUnifiedVoEController α=0 calm)"]
+    REFLEX -->|"SIGKV 3-Regime\n+ Pre-Mount"| BRAIN["3. BRAIN\n(Qwen4-35B / OpenAI\nmax_tokens=262,144)"]
+    MEM["4. MEMORY / ADAPTER\n(.kvcore/ B10 tombstones +\n441 KB CH3-v2 QSA self-gate)"] <--> BRAIN
+    WORLD["6. WORLD\n(Spatial/Screen channel,\nno_camera bypass)"] --> BRAIN
+    BRAIN -->|"<think> vs <say>\nnormalize_for_speech()"| MOUTH["5. MOUTH / VOICE\n(StatefulCausalStreamDecoder v2\n24 kHz TTS or loopback WAV)"]
+    MOUTH -->|"Atomic Barge-In\nCancellationRegistry"| MIC
+```
+
+1. **6-Organ Evidence-Backed ABI ([`kvlink/chimera/abi.py`](../../../kvlink/chimera/abi.py)):** Defines immutable `ProviderDescriptor` contracts across `OrganRole ∈ {EAR, REFLEX, BRAIN, MEMORY, MOUTH, WORLD}` (bridging Ear, Reflex, Brain, Memory/Adapter [`.kvcore/` `B10` + `CH3-v2` QSA], Mouth/Voice [`StatefulCausalStreamDecoder` v2], and World). Enforces zero-GPU startup (`available=False`), mandatory `EvidenceRef` pointers on `OBSERVED`/`VERIFIED` claims, `max_tokens >= 65,536` (`262,144` default), and zero placement smuggling (`device_id`/`gpu_index`/`node` rejected at import time).
+2. **`CH1` Think-While-Listening FSM (`SpeculativeTurnState`, [`kvlink/chimera/speculative_controller.py`](../../../kvlink/chimera/speculative_controller.py)):** Drives a 5-state finite-state machine over rolling `160–240 ms` `T2` listening chunks (rejecting digital silence automatically):
+   - **`LISTENING` → `SPECULATIVE_THINK`:** Extracts partial `.kvcore/` / `.kvb` pre-mount entity topics (`extract_premount_topics()`) and starts speculative reasoning while the human is still talking.
+   - **`COURSE_CORRECT_SIGKV`:** Applies the exact 3-regime `SIGKV` course-correction ladder mid-listen — `SILENT_SWAP` (low novelty `<= 0.35`), `A3_NEW_NOTICE_SIG` (new entity / moderate shift `<= 0.70`), and `CANCEL_RESTART` (explicit plot-twist cue like *"actually"*, *"wait no"*, *"switch to"*).
+   - **`<WAIT>` vs. `<YIELD_SPEAK>` Turn-Yield Gate & `BARGE_IN_FLUSH`:** Jointly checks acoustic `eou_prob` and semantic completeness (`is_semantically_incomplete()`), holding `<WAIT>` across mid-thought human pauses while propagating sub-100 ms `BARGE_IN_FLUSH` via `CancellationRegistry` + `UnifiedVoEController` (exact `VoE α == 0.0` on calm turns).
+3. **Deterministic `<say>` Spoken-Text Normalizer ([`kvlink/chimera/spoken_normalizer.py`](../../../kvlink/chimera/spoken_normalizer.py)):** `split_think_and_say()`, `normalize_for_speech()`, and `normalize_say_stream_chunks()` strip `<think>`/control tags and turn raw engineering identifiers (`ci/pr_812_policy.yaml`, `cap-rk12-r125`, 7-char git hex commits, `snake_case`, `key=value`) into natural spoken English for `24 kHz` streaming TTS — while preserving 100% verbatim tokens inside Studio UI and `.kvcore/` memory!
+4. **`chimerad` & Studio `chimera_voice` Live Mic Skin ([`kvlink/chimera/chimerad.py`](../../../kvlink/chimera/chimerad.py), [`studio/chimera_voice_ui.js`](../../../studio/chimera_voice_ui.js)):** `ChimeraDaemon` restricts outbound organ HTTP hooks strictly to loopback or private LAN, supports instant zero-GPU `loopback_echo` mode (`synthesize_loopback_wav_24khz()`) alongside live `StudioKernel` binding (`ChimeraDaemon.from_kernel()`), and drives the Studio `chimera_voice` panel (browser mic strictly OFF by default, `AudioWorklet` + `16 kHz` PCM16 chunking, live `SpeculativeTurnState` pill, `<think>` vs. `<say>` transcript split, active `.kvcore/` `B10` fact badges, and atomic `/api/studio/chimera/barge_in` playback stop).
 
 ---
 

@@ -2,10 +2,13 @@
 
 > **Systems, Geometry & Scientific Method of Modular KV Memory, Cross-Scale Transport, and Long-Horizon Agentic Cores**
 
-Welcome to the official hands-on course for **KVDeck / KVLink**. Every module follows a deliberate **3-Beat Rhythm**:
+Welcome to the official hands-on course for **KVDeck / KVLink** (`v0.5.4`). Every module follows a deliberate **3-Beat Rhythm**:
 1. **Core Text (`modules/M0X_*.md`):** Physical intuition & code first → minimal exact math → real lab receipts (both wins **and** honest kills).
 2. **Interactive Permutation Notebook (`notebooks/M0X_*.ipynb`):** Guided problems & systematic parameter permutations that let you *break* naive baselines, sweep the key variables yourself, and verify every mathematical law interactively on CPU (`<5s`, zero GPU / zero `torch` required!).
 3. **Go Deeper & Open Rabbit Holes (end of each module):** Deeper mathematical/systems connections and future research threads to explore later — giving you full onboarding without overwhelming the core path.
+
+> [!NOTE]
+> **Alpha / Research Preview — Under Active Proofing:** Every interactive CPU lab in this course (`M00–M11`) is deterministic (`<5s` on CPU, zero `torch`) and every empirical receipt we report includes paired negative controls (cold baselines, shuffled placebos, zero-prefix checks, and preserved honest `KILL` / `PARTIAL` verdicts). At the same time, the broader **KVDeck**, **Chimera** voice runtime, and **Persistent-World** video subsystems taught across these modules are **alpha research software** still undergoing independent proofing, multi-turn real-world stress testing (such as messy SWE-bench tasks at `5M`-token scale), and hardware generalization across community GPUs and CPUs. Expect rapid iteration, verify invariants on your own workloads, and treat every frontier track as a live scientific claim to test rather than finished turnkey infrastructure.
 
 - **Master Super-Structure & Gap Audit:** [COURSE_BLUEPRINT.md](COURSE_BLUEPRINT.md)
 - **Prerequisites & Primers:** [APPENDIX_MATH_PRIMER.md](APPENDIX_MATH_PRIMER.md) · [APPENDIX_SYSTEMS_AND_HARDWARE.md](APPENDIX_SYSTEMS_AND_HARDWARE.md)
@@ -17,17 +20,17 @@ Run every notebook headlessly on CPU with `pip install -e ".[dev]" && pytest tes
 | # | Lesson (`modules/`) | Interactive CPU Lab (`notebooks/`) | Focus |
 | :-: | :--- | :--- | :--- |
 | **M00** | [M00: Measurement Hygiene](modules/M00_measurement_hygiene.md) | [M00 Notebook](notebooks/M00_measurement_hygiene.ipynb) | Anti-sandbagging, `256k` output allowance, cold-cache & McNemar hygiene |
-| **M01** | [M01: Hybrid Memory](modules/M01_hybrid_memory.md) | [M01 Notebook](notebooks/M01_hybrid_memory.ipynb) | Attention KV vs. GDN fast weights, `KVB2OFFL`, RoPE/NoPE & sanitization |
+| **M01** | [M01: Hybrid Memory](modules/M01_hybrid_memory.md) | [M01 Notebook](notebooks/M01_hybrid_memory.ipynb) | Attention KV vs. GDN fast weights, `KVB2OFFL`, 6-family `KVArchAdapter` registry & `KVPlayground` Mid-Bus Yoink/DMA |
 | **M02** | [M02: `.kvb` Composition Geometry](modules/M02_kvb_composition_geometry.md) | [M02 Notebook](notebooks/M02_kvb_composition_geometry.ipynb) | `decay_blend` vs. Löwdin `jepa_gdn_ortho_sym_norm`, `K=8` invariance |
 | **M03** | [M03: Boundaries & Hives](modules/M03_boundaries_and_hives.md) | [M03 Notebook](notebooks/M03_boundaries_and_hives.ipynb) | `K=8` Super-Scout Streaming Hives up to `4.52M` tokens, Adaptive-`K` guard |
 | **M04** | [M04: Two-Tier SWR Memory](modules/M04_two_tier_swr_memory.md) | [M04 Notebook](notebooks/M04_two_tier_swr_memory.ipynb) | Active-KV `L3` Concept Maps, Chrono Ledgers & `Δ_goodies` delta harvesting |
 | **M05** | [M05: JEPA, `SIGReg` & AST-CoW](modules/M05_jepa_sigreg_and_cow.md) | [M05 Notebook](notebooks/M05_jepa_sigreg_and_cow.ipynb) | Dual-channel `L1 IDF + L1.5 SIGReg` routing, `HippocampalIndex`, `FastAST-CoW` |
-| **M06** | [M06: Cross-Scale KV Transport](modules/M06_cross_scale_kv_transport.md) | [M06 Notebook](notebooks/M06_cross_scale_kv_transport.ipynb) | `CacheBridge` `12B → 31B`, `X5-v2` `+6 dB` fan immunity, `CH4` `p302` cure & `441 KB` `CH3-v2` QSA self-gate |
-| **M07** | [M07: Agentic Memory & `.kvcore`](modules/M07_agentic_memory_and_kvcores.md) | [M07 Notebook](notebooks/M07_agentic_memory_and_kvcores.ipynb) | Composable `.kvcore/` Souls, Triple-Crown `B10` Depth-200 (`120.5×`), `0.867 ms` `5M` live edits & MCP gateway |
-| **M08** | [M08: Frontier Math Capstones](modules/M08_frontier_math_capstones.md) | [M08 Notebook](notebooks/M08_frontier_math_capstones.ipynb) | `Keystone-KVB`, `A12c-v3`/`A12d-5M` multi-hop (`17/18`), `MiniMax-H3` `70.5 s` video memory & `MAINodes` `3.40×` |
-| **M09** | [M09: Low-Level Kernels & Arch](modules/M09_lowlevel_kernels_and_arch.md) | [M09 Notebook](notebooks/M09_lowlevel_kernels_and_arch.ipynb) | SM120 CUDA `compose_gdn_ortho`, `KVB2/KVB3` layout & multi-arch adapters |
-| **M10** | [M10: KV-OS Coherency & TimeMachine](modules/M10_kvos_coherency_and_timemachine.md) | [M10 Notebook](notebooks/M10_kvos_coherency_and_timemachine.ipynb) | `KVOSRuntime`, `kvdeckd`, TimeMachine, `pi-kvdeck`, `LCARSWatchdog`, `B10` Depth-200 & `5M` live contract edits |
-| **M11** | [M11: Execution Loops & Harnesses](modules/M11_execution_loops_and_harnesses.md) | [M11 Notebook](notebooks/M11_execution_loops_and_harnesses.ipynb) | `crosscheck.py` clean-room verifier, `bwrap` grounding & C8 audit rituals |
+| **M06** | [M06: Cross-Scale KV Transport & Chimera Voice](modules/M06_cross_scale_kv_transport.md) | [M06 Notebook](notebooks/M06_cross_scale_kv_transport.ipynb) | `CacheBridge` `12B → 31B`, `X5-v2` `+6 dB` fan immunity, `p302` cure, `441 KB` `CH3-v2` QSA & `chimerad` 6-organ voice / `SpeculativeTurnState` *(Alpha)* |
+| **M07** | [M07: Agentic Memory & `.kvcore`](modules/M07_agentic_memory_and_kvcores.md) | [M07 Notebook](notebooks/M07_agentic_memory_and_kvcores.ipynb) | Composable `.kvcore/` Souls, Triple-Crown `B10` Depth-200 (`120.5×`), `0.867 ms` `5M` edits, 3-Tier `5M` Fallback Ladder & MCP gateway *(Alpha)* |
+| **M08** | [M08: Frontier Math Capstones](modules/M08_frontier_math_capstones.md) | [M08 Notebook](notebooks/M08_frontier_math_capstones.ipynb) | `Keystone-KVB`, 3-Tier `5M` Fallback Ladder (`A12c/d/e` + `Hippo-v3`), `MiniMax-H3` `70.5 s` video memory & `ComfyUI-MAINodes` 3-Lane Storyboard Bus *(Alpha)* |
+| **M09** | [M09: Low-Level Kernels & Arch](modules/M09_lowlevel_kernels_and_arch.md) | [M09 Notebook](notebooks/M09_lowlevel_kernels_and_arch.ipynb) | SM120 CUDA `compose_gdn_ortho`, `KVB2/KVB3` layout, 6-family `KVArchAdapter` taxonomy & `KVPlayground` |
+| **M10** | [M10: KV-OS Coherency & TimeMachine](modules/M10_kvos_coherency_and_timemachine.md) | [M10 Notebook](notebooks/M10_kvos_coherency_and_timemachine.ipynb) | `KVOSRuntime`, `kvdeckd`, TimeMachine, `pi-kvdeck`, `LCARSWatchdog`, `chimerad` Studio voice bridge & `B10` Depth-200 *(Alpha)* |
+| **M11** | [M11: Execution Loops & Harnesses](modules/M11_execution_loops_and_harnesses.md) | [M11 Notebook](notebooks/M11_execution_loops_and_harnesses.ipynb) | `crosscheck.py` clean-room verifier, `bwrap` grounding, 3-Tier `5M` coding fallback (`A12e`) & C8 audit rituals *(Alpha)* |
 
 - **Shared Notebook Helpers:** [notebooks/_common.py](notebooks/_common.py)
 - **Starter `.kvcore/` Bundles:** [strict_systems_engineer_starter.kvcore/](cores/strict_systems_engineer_starter.kvcore/) · [exploratory_architect_starter.kvcore/](cores/exploratory_architect_starter.kvcore/)

@@ -247,7 +247,10 @@ Closing the gaps diagnosed in §7.2 produced four verified production upgrades i
 3. **`B8` Unified Predictive-Coding VoE Dead-Zone Controller (`kvlink/voe_controller.py`):** Formalized the single cross-modal **`Reverse-REAP` dead-zone law** — emitting **exact `alpha == 0.0` (`CALM_ZERO`, zero perturbation)** whenever `surprise_score <= tau_deadzone` and escalating only above `tau_escalate` across `LCARS CognitiveFriction` (`mount_kvb_keystone`), `Duplex-JEPA` `80 ms` voice reflex (`barge_in_reflex`), `H3DuplexVoESensor` video bursts (`trigger_17f_burst`), and 3DGS Spatial-CoW (`spatial_cow_rebake`).
 4. **Keystone-KVB Anchor Protection (`roycho87/geiru_context_suite` Lineage):** Back-transferring the pie-preserving `S = p_K + p_C` Keystone Attention split (`kvlink/keystone_kvb.py`) into `K >= 8` brick composition (`Protocol W3` `24/24` PASS, `Protocol W3b` `0% → 80% / 70%`) keeps `.kvcore/` soul & acceptance-spec slices anchored without stealing attention mass from the active query/rest slice `R`.
 
-#### 7.4 Triple-Crown `.kvcore/` `B10` at PI Depth-200 (`605` Events) & Live `0.867 ms` Mid-Session Edit at `5M` Tokens (Tables 77, 79, 85, 89)
+#### 7.4 Triple-Crown `.kvcore/` `B10` at PI Depth-200 (`605` Events) & Live `0.867 ms` Mid-Session Edit at `5M` Tokens
+
+> [!NOTE]
+> **Alpha / Research Preview Caveat:** While the Triple-Crown `B10` Depth-200 (`48/48`) and `A12d-5M` (`0.867 ms` edit) receipts below are fully audited with paired append-only and shuffled controls, scaling `.kvcore/` + `5M`-token working-set memory onto messy, multi-turn real-world coding suites (e.g., SWE-bench at `5M` scale under `A12e`) remains **alpha research software** under active proofing.
 
 How far does `.kvcore/` `B10` cascading-tombstone excision scale before proactive interference (PI) breaks a model — and does it still work mid-session inside a **`5,013,504`-token** (`4.78×` beyond `1M` native) codebase without re-prefilling?
 
@@ -267,6 +270,15 @@ How far does `.kvcore/` `B10` cascading-tombstone excision scale before proactiv
    Inside a live **`5,013,504`-token** (`4.78×` beyond `Qwen4-35B-A3B`'s `1M` native window, `153 × 32k` bricks) codebase session, mutating a live architectural contract (`v1 → v2`) via `.kvcore/` `B10` tombstoning took **`0.867 ms`** with **ZERO `5M` re-prefill**:
    - **`arm_edit_b10_tombstoned` (`0.867 ms`, `0` re-prefill):** **`6/6` (`100.0%`) `v2` Pass** and **`0/6` (`0.0%`) stale `v1` bleed** (`MeanGen = 1,586.5`, `1.67×↓` vs. untombstoned, matching the clean `v2` Oracle `6/6` bit-for-bit, `0` cutoffs).
    - **`arm_edit_stale_no_tombstone` (append-only `v2` without tombstoning `v1`):** **`0/6` (`0.0%`) `v2` Pass** and **`4/6` (`66.7%`) stale `v1` bleed** (`2/6` abstain, `MeanGen = 2,652.7`; exact McNemar `6/0`, **`p = 0.03125`**). See [Module 08](M08_frontier_math_capstones.md) for Phase 1's 18-task `5M` multi-file reasoning scaling (`17/18 = 94.44%`).
+
+#### 7.5 The 3-Tier `5M` Coding Fallback Ladder (`A12c/d` → `A12e` → `Hippo-v3 + L3`)
+When an agent operates over a multi-million-token repository (`2M–5M+` tokens, far past a model's native window), no single retrieval mode fits every query. KVDeck organizes `5M` coding memory into an explicit **3-Tier Fallback Ladder** (cross-linked with [M08 Track 8](M08_frontier_math_capstones.md) and [M11 §5.C](M11_execution_loops_and_harnesses.md)):
+
+| Tier | Mechanism & Code Path | When It Fires | Verified Status / Proofing Frontier |
+|---|---|---|---|
+| **Tier 1** | **Blind `5M` Stage-1 Neural MMU → Contiguous `.kvb` Working-Set Promotion** (`A12c` / `A12d`) | Default primary path for coupled multi-file reasoning (`5,013,504` tok, `153 × 32k` bricks). `0.562 ms` blind Stage-1 + `Hop-2` expansion promotes exact dependencies into contiguous VRAM `.kvb` slabs. | **Proven on paired multi-hop suites:** `A12d-5M` **`17/18` (`94.44%`, `9/9` Chained)** + `0.867 ms` `B10` edit (`6/6`, `p = 0.03125`); Cross-Family `A12c-v3` **`41/54 = 100%` Oracle retention** (`Qwen4-35B` + `Gemma-4-31B`, `p = 0.00391`). |
+| **Tier 2** | **Targeted Working-KV Subagent Fork + `.kvcore/` `B10` Traceback-Hop Self-Repair** (`A12e`) | Fires when Tier-1 misses an implicit dependency or a real sandbox test (`EXEC-LOOP`) fails with a traceback pointing into an unmounted file: forks a lightweight working-KV subagent over the traceback-linked files, harvests `Δ_subagent`, and updates `.kvcore/` `B10` tombstones (`<1 ms`) without re-prefilling `5M` tokens. | **Active Alpha Proofing Track:** Under stress testing on messy multi-turn SWE-bench coding at `5M` scale (see [M11 §5.C](M11_execution_loops_and_harnesses.md)). |
+| **Tier 3** | **`Hippo-v3` Scattered `8×2k` Micro-Bricks + `L3` Concept Map** (`hippocampal_index.py::decide_batch(margin_mode="top_m_vs_median")` + `jepa_gdn_ortho_sym_norm`) | Fallback when relevant evidence is thinly scattered across many unrelated modules or VRAM working-set slots are tight: composes `8 × 2k` scattered micro-bricks via Löwdin `sym_norm`, backed by `0%`-VRAM `L3` Concept Maps. | **Verified rescue baseline:** `Hippo-v3` hits **`65.62%`** on Prospective v2 — beating `Qwen3-Embedding` Dense-RAG (`62.50%`) at **`-86.89%`** less query prefill, with `L3` providing cross-model declarative fallback. |
 
 ---
 
