@@ -55,12 +55,13 @@ SPELL_ACRONYMS: Dict[str, str] = {
     "kv": "K V",
     "kvb": "K V B",
     "lru": "L R U",
+    "abi": "A B I",
 }
 
 _FILE_EXT_RE = re.compile(
     r"(?P<the>\bthe\s+)?"
     r"(?P<path>(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.(?:yaml|yml|json|toml|ini|conf|cfg|py|sh|md|txt|log|sql|csv)"
-    r"|\b[A-Za-z0-9_]+_[A-Za-z0-9_]+\.(?:yaml|yml|json|toml|ini|conf|cfg|py|sh|md|txt|log|sql|csv))\b",
+    r"|\b[A-Za-z][A-Za-z0-9_-]*\.(?:yaml|yml|json|toml|ini|conf|cfg|py|sh|md|txt|log|sql|csv))\b",
     re.IGNORECASE,
 )
 
@@ -164,9 +165,11 @@ def _normalize_resource_id(match: re.Match[str]) -> str:
 def _normalize_snake_case(match: re.Match[str]) -> str:
     parts = match.group(0).split("_")
     out: List[str] = []
-    for p in parts:
+    for idx, p in enumerate(parts):
         low = p.lower()
-        if low in SPELL_ACRONYMS:
+        if idx == len(parts) - 1 and low == "ms":
+            out.append("milliseconds")
+        elif low in SPELL_ACRONYMS:
             out.append(SPELL_ACRONYMS[low])
         elif p.isdigit():
             out.append(_speak_digits_preserving_leading_zero(p))

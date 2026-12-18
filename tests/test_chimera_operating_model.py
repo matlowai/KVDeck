@@ -198,6 +198,15 @@ class TestSpokenTextNormalizer(unittest.TestCase):
             "Hold on. Shard timeout is 400 milliseconds. Done.",
         )
 
+    def test_abi_file_and_trailing_ms_snake_case(self) -> None:
+        self.assertEqual(normalize_for_speech("abi.py"), "the A B I file")
+        self.assertEqual(normalize_for_speech("kvlink/chimera/abi.py"), "the A B I file")
+        self.assertEqual(normalize_for_speech("shard_timeout_ms"), "shard timeout milliseconds")
+        self.assertEqual(
+            normalize_for_speech("Check abi.py and shard_timeout_ms=400ms."),
+            "Check the A B I file and shard timeout milliseconds, 400 milliseconds.",
+        )
+
 
 class TestSpeculativeListeningController(unittest.TestCase):
     def test_standard_speculative_flow_and_voe_calm_zero(self) -> None:
