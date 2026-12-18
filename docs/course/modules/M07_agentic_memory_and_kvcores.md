@@ -247,6 +247,27 @@ Closing the gaps diagnosed in §7.2 produced four verified production upgrades i
 3. **`B8` Unified Predictive-Coding VoE Dead-Zone Controller (`kvlink/voe_controller.py`):** Formalized the single cross-modal **`Reverse-REAP` dead-zone law** — emitting **exact `alpha == 0.0` (`CALM_ZERO`, zero perturbation)** whenever `surprise_score <= tau_deadzone` and escalating only above `tau_escalate` across `LCARS CognitiveFriction` (`mount_kvb_keystone`), `Duplex-JEPA` `80 ms` voice reflex (`barge_in_reflex`), `H3DuplexVoESensor` video bursts (`trigger_17f_burst`), and 3DGS Spatial-CoW (`spatial_cow_rebake`).
 4. **Keystone-KVB Anchor Protection (`roycho87/geiru_context_suite` Lineage):** Back-transferring the pie-preserving `S = p_K + p_C` Keystone Attention split (`kvlink/keystone_kvb.py`) into `K >= 8` brick composition (`Protocol W3` `24/24` PASS, `Protocol W3b` `0% → 80% / 70%`) keeps `.kvcore/` soul & acceptance-spec slices anchored without stealing attention mass from the active query/rest slice `R`.
 
+#### 7.4 Triple-Crown `.kvcore/` `B10` at PI Depth-200 (`605` Events) & Live `0.867 ms` Mid-Session Edit at `5M` Tokens (Tables 77, 79, 85, 89)
+
+How far does `.kvcore/` `B10` cascading-tombstone excision scale before proactive interference (PI) breaks a model — and does it still work mid-session inside a **`5,013,504`-token** (`4.78×` beyond `1M` native) codebase without re-prefilling?
+
+1. **Triple-Crown `.kvcore/` `B10` PI Depth-200 (`605` Events, `601` Tombstoned — `48/48 = 100.0%` Strict EM, `0/48 = 0.0%` Bleed Across ALL 3 Models):**
+   Across **`144/144`** audited C8 calls spanning three model families (`Qwen4-35B-A3B` on compiled RAM-PLE `flare-h7-lightning-5m` + Pure Apache-2.0 `Gemma-4-31B-QAT` and `Gemma-4-12B-QAT`, all `max_tokens >= 214k`, `0` cutoffs on `.kvcore/` `B10`, `0/16` causal shuffled placebos on all three):
+
+   | Model Family (`PI Depth = 200`, `605` Events, `16` Repos × `3` Arms) | Append-Only Strict EM / Bleed | **`.kvcore/` `B10` Strict EM / Bleed** | Prompt Shrink | Think Shrink | **Wave Speedup (Append → `B10`)** | Exact Paired Stats |
+   |---|---:|---:|---:|---:|---:|---|
+   | **`Qwen4-35B-A3B`** *(Table 77, `1,588 tok/s`)* | `93.75%` (`15/16`) / `6.25%` | **`100.0%` (`16/16`) / `0.00%`** | **`56.85×↓`** (`41.6k → 732t`) | `2.66×↓` (`1,605 → 603t`) | **`7.05×`** (`42.85 s → 6.08 s`; `7.67×` item) | `16/16` Wilcoxon `p = 3.05e-5` |
+   | **`Gemma-4-31B-QAT` TP=2** *(Table 85, Apache-2.0)* | `93.75%` (`15/16`) / `6.25%`* | **`100.0%` (`16/16`) / `0.00%`** | **`58.05×↓`** (`45.2k → 779t`) | `6.82×↓` (`4,658 → 683t`) | **`23.02×`** (`711.7 s → 30.9 s`; `21.26×` item) | `16/16` `p = 3.05e-5`; **`80/80` `D=10..200` `p = 1.65e-24`!** |
+   | **`Gemma-4-12B-QAT`** *(Table 89, Apache-2.0)* | **`68.75%` (`11/16`) / `25.00%`**† | **`100.0%` (`16/16`) / `0.00%`** | **`58.05×↓`** (`45.2k → 779t`) | **`32.35×↓`** (`31,085 → 961t`) | **`120.54×`** (**`3,183.5 s → 26.4 s`!**) | McNemar `5/0` (`p_1s=0.031`), Wilcoxon `p = 3.05e-5` |
+   | **Triple-Crown Pooled (`48` Tasks)** | `85.42%` (`41/48`) / `12.50%` | **`100.0%` (`48/48`) / `0.00%`** | **`~57.6×↓`** | Flat `O(1)` (`603–961t`) | **`7.05× – 120.54×`** | **`0/48` Bleed · `0/48` Cutoffs · `0/48` Shuffled** |
+
+   *\*First proactive-interference crack observed on flagship `Gemma-4-31B` (`ratelim` dep bleed at Depth 200). †On `Gemma-4-12B`, raw append-only suffered a `216,817`-token thinking spiral (`1` cutoff) and `25%` stale bleed, while `.kvcore/` `B10` stayed completely flat `O(1)` (`961` tok mean, `26.41 s` total wave).*
+
+2. **`A12d-5M-DynamicEdit` Phase 2 — Live `0.867 ms` Mid-Session `.kvcore/` Edit at `5,013,504` Tokens (Table 79):**
+   Inside a live **`5,013,504`-token** (`4.78×` beyond `Qwen4-35B-A3B`'s `1M` native window, `153 × 32k` bricks) codebase session, mutating a live architectural contract (`v1 → v2`) via `.kvcore/` `B10` tombstoning took **`0.867 ms`** with **ZERO `5M` re-prefill**:
+   - **`arm_edit_b10_tombstoned` (`0.867 ms`, `0` re-prefill):** **`6/6` (`100.0%`) `v2` Pass** and **`0/6` (`0.0%`) stale `v1` bleed** (`MeanGen = 1,586.5`, `1.67×↓` vs. untombstoned, matching the clean `v2` Oracle `6/6` bit-for-bit, `0` cutoffs).
+   - **`arm_edit_stale_no_tombstone` (append-only `v2` without tombstoning `v1`):** **`0/6` (`0.0%`) `v2` Pass** and **`4/6` (`66.7%`) stale `v1` bleed** (`2/6` abstain, `MeanGen = 2,652.7`; exact McNemar `6/0`, **`p = 0.03125`**). See [Module 08](M08_frontier_math_capstones.md) for Phase 1's 18-task `5M` multi-file reasoning scaling (`17/18 = 94.44%`).
+
 ---
 
 ## Beat 2 · Interactive Permutation Notebook (`M07`)

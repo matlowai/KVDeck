@@ -156,6 +156,11 @@ Three pure-stdlib operational subsystems turn live agent execution into an audit
 3. **Tactical Bridge HUD (`GET /v1/kvdeck/bridge`) & Captain's Log Shift Handoff (`POST /v1/kvdeck/handoff`):**
    - Renders a single-line Bridge HUD (`Defcon`, active tier, soul SHA, mounted brick count, prefix hit %, AST-CoW skips, context fill %) and generates structured Stardate Markdown shift handoffs summarizing watchdog history, mounted bricks, and active scars for seamless operator/agent transitions.
 
+#### C. Verified Scale-Out: Triple-Crown `.kvcore/` `B10` at Depth-200 (`605` Events) & `0.867 ms` Live `5M`-Token Contract Edits (Tables 77, 79, 85, 89)
+When KV-OS coherency runs at long horizons, tombstoning superseded facts instead of appending corrections eliminates both stale-state bleed and quadratic prefill/thinking blowup:
+- **Triple-Crown `.kvcore/` `B10` PI Depth-200 (`605` Events, `601` Excised — `48/48 = 100.0%` Strict EM & `0.0%` Bleed):** Across `Qwen4-35B-A3B` (**`7.05×`** wave speedup `42.85 → 6.08 s`, `56.85×↓` prompt, Table 77), Pure Apache-2.0 `Gemma-4-31B-QAT` (**`23.02×`** wave speedup `711.7 → 30.9 s`, **`80/80`** across `D = 10..200`, `p = 1.65e-24`, Table 85), and `Gemma-4-12B-QAT` (**`120.54×`** wave speedup **`3,183.5 → 26.4 s`**, stopping a `216,817`-tok append-only thinking spiral & `25%` bleed, Table 89), `.kvcore/` `B10` held flat `O(1)` prompt (`732–779` tok) and `16/16` Wilcoxon wins (`p = 3.05e-5`) on all three models.
+- **`A12d-5M-DynamicEdit` Phase 2 (`0.867 ms` Live Mid-Session Edit @ `5,013,504` Tokens, ZERO `5M` Re-Prefill, Table 79):** Mutating a live contract (`v1 → v2`) mid-session inside a `5M`-token (`4.78×` beyond `1M` native) workspace achieved **`6/6` (`100.0%`) `v2` pass & `0/6` stale bleed** (`1.67×↓` thinking tokens, exact Oracle parity) vs. **`0/6` pass & `66.7%` (`4/6`) stale `v1` bleed** without tombstoning (exact McNemar `6/0`, **`p = 0.03125`**). See [Module 07 §7.4](M07_agentic_memory_and_kvcores.md) for the full Depth-200 comparison table.
+
 ---
 
 ## Beat 2 · Hands-On Interactive Permutation Notebook

@@ -356,17 +356,67 @@ Two algebraic invariants graduated directly into production modules in Checkpoin
 
 ---
 
+### Capstone Track 8 — Cross-Family Multi-Hop Reasoning & Live Edits at `2M–5M` Tokens (`A12c-v3` & `A12d-5M`, Tables 62e, 79, 86)
+
+#### The Broken Seam (Sub-Millisecond Multi-Hop Recall Beyond `1M` Native Context)
+Single-hop retrieval (`Hop-1`) over a multi-million-token repository finds files named directly in the prompt, **but misses downstream chained dependencies** (`file A → imports B → configures C`) buried millions of tokens away. Worse, if a live contract changes mid-session at `5M` tokens, naive append-only re-prefill is impossible and untombstoned edits bleed stale `v1` definitions.
+
+#### Live Verified Receipts: Cross-Family 3-Seed `A12c-v3` (`2M + 5M`) & `A12d-5M-DynamicEdit` Phase 1
+1. **Cross-Family 3-Seed `A12c-v3` Replication (`n = 54` Paired Trials Across `Qwen4-35B` & `Gemma-4-31B`, Tables 62e & 86):**
+   - **`Qwen4-35B-A3B` (`2M + 5M`, `3` Seeds `[42, 101, 202]`, `180/180` Audited C8 Calls, `2,116 tok/s`, `0/180` Cutoffs, Table 62e):** Two-stage blind `Hop-2` (`arm2_twostage_hop2_contiguous`) scored **`29/36` (`80.56% ± 4.81%`)** (`15/18` @ `2M`, `14/18` @ `5M`, `3.00/3` slabs hit) = **`100.0%` Oracle retention (`29/29`)**, beating `Hop-1` (`23/36`, `+6/-0`, exact two-sided McNemar `p = 0.0312`) and blind/shuffled (`0/36`, `p = 3.73e-9`).
+   - **`Gemma-4-31B-QAT` TP=2 (`2,097,152` tok = `8.0×` Beyond `256k` Native, `3` Seeds, `90/90` Audited C8 Calls, `0/90` Cutoffs, `1.175 ms` Stage-1 `790×↓`, Table 86):** `arm2` scored **`12/18` (`66.67% ± 0.00%`, `4/6` every seed)** = **`100.0%` Oracle retention (`12/12`)**, beating `Hop-1` (`9/18`, `+3/-0`) and blind/shuffled (`0/18`, `p = 4.88e-4`).
+   - **Cross-Family Pooled Power (`n = 54`):** **`41/54` (`75.93%`) = `100.0%` Oracle retention (`41/41`)**, **`+9/-0` over `Hop-1` (exact two-sided McNemar `p = 0.00391`)**, and **`41/0` vs. blind & shuffled (`p = 9.09e-13`)**!
+2. **`A12d-5M-DynamicEdit` Phase 1 — 18 Coupled 3–4-File Tasks at `5,013,504` Tokens (`4.78×` Beyond `1M` Native, Table 79):**
+   Across `153 × 32k` bricks spanning `6` domains (`108/108` audited C8 calls on compiled RAM-PLE `flare-h7-lightning-5m`, `1,719.9 tok/s` E2E, `0/108` cutoffs):
+
+   | Arm (`5,013,504` Tokens, `18` Coupled 3–4-File Tasks) | Pass@1 | Explicit (`9`) / Chained (`9`) | Slabs Hit & Compression | `MeanGen / MaxGen / Cut` | Exact McNemar vs. `arm2` |
+   |---|---:|---:|---:|---:|---|
+   | `arm0_blind` / `arm_neg_shuffled` | `0/18` (`0.0%`) | `0/9` / `0/9` | `0.00/3` | `68–215 / 570 / 0` | `17/0` (**`p = 1.53e-5`**) |
+   | `arm1_hop1_only` | `10/18` (`55.56%`) | `9/9` / `1/9` | `2.22/3` (`1,054×`) | `1,211.1 / 3,446 / 0` | `8/1` (**`p = 0.0391`**) |
+   | **`arm2_a12cv3_hop2` (`0.562 ms` blind Stage-1)** | **`17/18` (`94.44%`)** | **`8/9` / `9/9` Chained!** | **`3.00/3` (`1,505.7×`)** | `1,551.8 / 2,706 / 0` | **`94.44%` Oracle (`p = 1.0`)** |
+   | `arm3_oracle` | `18/18` (`100.0%`) | `9/9` / `9/9` | `3.00/3` (`5,660.5×`) | `1,517.1 / 2,352 / 0` | Ceiling |
+
+   Paired with **Phase 2** (`0.867 ms` live mid-session `.kvcore/` `B10` contract edit @ `5M` with **ZERO `5M` re-prefill**: **`6/6` `100%` `v2` pass & `0/6` bleed** vs. `0/6` untombstoned `66.7%` bleed, `p = 0.03125`; see [M07 §7.4](M07_agentic_memory_and_kvcores.md)), KVDeck now handles both multi-hop retrieval and live state mutations nearly `5×` past `1M` native context.
+
+---
+
+### Capstone Track 9 — Persistent Multi-Room Video World Memory (`MiniMax-H3`) & `ComfyUI-MAINodes` (Tables 76b–c, 81–83, 88, 90–92)
+
+#### The Broken Seam (Video Diffusion Amnesia, Ghost Respawn & The Pink-Elephant Negation Law)
+Autoregressive video DiTs (`MiniMax-H3`, `24 fps`) suffer a twin memory failure whenever a camera leaves a room and later returns:
+- **Sliding-Window Amnesia (`arm0`):** Dropping Room A from the sliding window causes Room A's architecture and even the protagonist to vanish upon return (`DINOv2 = 0.068–0.258`).
+- **Stale Keyframe Ghost Respawn (`arm1` & Full Official `Geiru Best`):** Anchoring return clips to Room A's initial `t = 0` keyframe restores the room's walls, **but resurrects deleted/picked-up objects back onto bare surfaces (`5/5` ghost respawns)** — or erases newly placed objects (**ghost-deletion**)!
+- **The Pink-Elephant Negation Law (`W2c-v3`, Table 76c):** Writing `"no apple on the desk"` in the text prompt *still* leaks the word `"apple"` into cross-attention and causes the DiT to place a red apple back on the desk! True **`.kvcore/` `B10` Entity Omission** (stripping tombstoned entities completely from the conditioning prompt + anchoring to the verified post-mutation latent `lat_post` + `capstone back` doorway lock) solves both failures simultaneously.
+
+#### Live Verified Receipts (Every Clip Eyeball-Verified + Quantitative)
+1. **Zero-Decay `70.5 s` 12-Clip Multi-Room Cinema Rollout (`W2e-Cinema70s`, `1,692` Frames, Table 83):**
+   Across 3 full zero-cut multi-room cycles (`Study → Conservatory → Copper Kitchen → Study`, `Clips 4..12`, `W2d` 2-object mutation in Table 81):
+   - **Room-A 4-Revisit Persistence (`Clips 4, 7, 10, 12` → `t = 70.5 s`):** **`SSIM = 0.797 → 0.811`** (mean **`0.8053`**, slope **`+0.00132/clip`** — **zero decay!** vs. sliding `0.2472`, `+0.558` gain), **`Wall SSIM = 0.8520`**, **`4/4` `BOTH_CLEARED_ROOM_A_LOCKED`** (`Max Red = 0.0008 / Blue = 0.0014` across all 4 revisits!), Room B `0.982` & Room C `0.952` `DINOv2`, **`100%` (`9/9`) `VoE α = 0`** static write-skip, and **`1.873×`** cumulative `Mode 2A` `Qwen3-VL-32B` text-brick speedup at `cos = 1.0000000`.
+2. **Bidirectional `ADD → DELETE` World-State Lifecycle (`W2i`, Table 91):**
+   Full `Empty → ADD → 100% Off-Camera Room B → PERSISTS → DELETE → 100% Off-Camera Room B → BARE AGAIN` passed **`100%` on BOTH transitions**: Phase-1 `ADD` persisted the crimson box (`1.0345` vs. naive initial-KF ghost-deletion `0.0000`), and Phase-2 `DELETE` restored a `100%` bare desk (`0.0000` vs. stale `ADD`-KF ghost-respawn `0.9752`), with live Mode-2A `1.59–1.63×` @ `cos = 1.0000000`.
+3. **`N = 5` Diverse Worlds Generalization & Full Official `Geiru Best` Steelman (`W2f`, `W2g`, `W2d-GeiruBest`, `W2j`, Tables 81b, 88, 90, 92):**
+   - Across `5` distinct worlds with zero per-environment tuning (`cyber_lab`, `alchemy_tower`, `kyoto_teahouse`, `starship_bridge`, `paris_patisserie`), `KVDeck SceneBank + B10` swept **`5/5`** structural wins (`SSIM = 0.704 ± 0.150` vs. `0.290`, `p = 0.00338`, `dz = 2.79`; Doorway `0.810`, `p = 0.00046`), and `W2g`'s full-frame object-exit gate cured `env2_alchemy_tower` to **`0.0000` ghost / `0 px` cobalt (`-100%`)**.
+   - **Paired Steelman vs. Full Official `Geiru Best` (`Arm 1b`, Table 92):** Official `Geiru Best` (`ContextNoise 1.0` + full Clip 1 `front=0, back=40`) suffered **`5/5` (`6/6` incl. empty-hand cart-drop) surface ghost respawns** (`1.045 ± 0.138`), whereas **`KVDeck SceneBank + B10/DeGhost` (`Arm 2`) cut ghosts `-99.1%` (`0.010 ± 0.019`, `5/5` unanimous, `t = -16.40`, `p = 0.000081`, `dz = -7.33`)**, won `5/5` Doorway (`p = 0.0208`) + `+0.190` Wall SSIM (`p_1s = 0.0469`), and exposed why `ContextNoise` (`mask >= 0.6` on latents `1..3`) shrinks `KeystoneAttention`'s `mask < 0.5` donor pool by `50%` (`6 → 3` latents) on cross-room returns (honestly crediting `Geiru Best` for edging `Flow` `0.267 vs. 0.241`).
+4. **Shipped `ComfyUI-MAINodes` `3.40×` Crossover & `Top-8` Selective DiT Dual-Keystone (`W2b-v2`, `W2g`, Tables 82 & 90):**
+   - All `6/6` shipped `ComfyUI-MAINodes` (`kvdeck-text-bricks`) nodes passed live (`0` pickle, `max_abs = 0.0` `.kvb.safetensors` in `1.73–1.99 ms`, `T0` primer **`411×`** error cure `14,803 → 36.0`, `Mode 2A` `cos = 0.99996` visual twin).
+   - **Length Crossover on `Qwen3-VL-32B NVFP4` (`256 → 4,096` tokens, `80%` cached prefix):** At **`4,096` tokens**, **`Mode 2A` hits `3.40×`** (`cos = 0.99944`, `>1.0× / >2.0×` crossovers at `256t / 869t`), **`Mode 1B` hits `3.03×`** (`374t / 1,603t`), and **`Mode 2B` (`10%` CacheBlend) hits `2.60×`** (`520t / 1,966t`).
+   - **Selective DiT Dual-Keystone Pareto Sweet Spot (`+0.643 s` / `+3.61%` per block):** Running Dual-Keystone on **`Top-8` strided blocks (`16,20..44`)** costs only **`1.29×`** (`22.95 s` vs. `17.82 s`) while recovering **`50.1%` of full 50-block steering (`dY = 2.89%`, `DINO = 0.8926`)** at just `16%` of blocks (vs. `2.81×` for all 50 blocks).
+
+---
+
 ### Master Capstone Synthesis Matrix
 
-| Track | Math Discipline | Broken Seam Addressed | Unifying Laws | Live KVDeck Code Seam | Verified Status (Dec 17, 2026) |
+| Track | Math Discipline | Broken Seam Addressed | Unifying Laws | Live KVDeck Code Seam | Verified Status (Dec 18, 2026) |
 |---|---|---|---|---|---|
-| **1** | Information Geometry (Fisher-Rao) | `X3` Euclidean Ridge `3.1%` EM vs. `X4` `96.9%` EM | L1, L2, L5 | `x3/x4/x6` `CacheBridge` projectors | Open / Warm-Start Frontier |
+| **1** | Information Geometry (Fisher-Rao) | `X3` Euclidean Ridge `3.1%` EM vs. `X4` `96.9%` EM | L1, L2, L5 | `x3/x4/x6` `CacheBridge` projectors | **`X6` `4.98s` `PARTIAL_WIN`** (`49.0%` NF / `93.8%` Port @ `4k`; warm-start for `X4` `96.9%`) |
 | **2** | RMT & Free Probability | `K=16/32` GDN noise bulk under Löwdin $G^{-1/2}$ | L1, L2 | `kvlink/arch/base.py`, `auto_router.py` | **GD `KILL`** ($\alpha=1.16\text{–}1.31$, zero MP bulk); **Raw Löwdin `K=16` PASS** + **Wave 8 `40/40×2` Census `60/80` (`75.00%`)** + Adaptive-`K` Guard |
 | **3** | Sheaf Theory ($H^1$ Cohomology) | Cross-file / multi-agent breaks invisible to single-file `ast_hash` | L1, L3, L5 | `agent_gateway.py::scan_cross_brick_dependencies` | **Symbolic AST Scanner `PARTIAL`/`LIVE`** (`45.2 ms`, `1,005` refs, `+12.5pp` synthesis) |
 | **4** | Determinantal Point Processes | Greedy top-$k$ cluster collapse + Löwdin ill-conditioning | L1, L2 | `hippocampal_index.py::select_bricks_dpp_gated` | **Ungated `β∈{0.3,0.5}` `KILL` (`-12.5pp`)**; **Gated `λ_min<0.12` LIVE** (`12/12` Easy, `-57.2%` tok on `15/16` docs) |
 | **5** | `Edit/Tree-JEPA` & Null-Space/Symplectic | Latent edit planning, `50M`-tok routing, `.kvcore` forgetting | L1, L2, L4, L5 | `memory_core.py`, `hippocampal_index.py` | Open Capstone Frontier |
 | **6** | Hardware Roofline Physics (SM120 GreenCtx) | Saturated dual-slot AR + DiT GPU co-residency | L1, L4 | `slot_broker.py`, `cuda.bindings.driver` | **Saturated Co-Residency `KILL`** (`250 W` TDP 3rd roofline, `E<=0.964`); **`<80 W` Sidecar `35/65` PASS** (`E=1.568`, `+4.2%` p99) |
 | **7** | Pie-Preserving Softmax Algebra & Dead-Zone Control | `K>=8` anchor dilution (`W3`/`W3b`), GDN smearing (`X7`), cross-modal surprise perturbation (`B8`) | L1, L2, L3, L5 | `kvlink/keystone_kvb.py`, `kvlink/voe_controller.py` | **LIVE** (`W3` `24/24`, `W3b` `0%→80%/70%`, `X7` `100%` QSA vs `0%` GDN / `3.24×` NLL, `B8` exact `α==0.0` dead-zone; `roycho87/geiru_context_suite` lineage) |
+| **8** | Two-Stage Multi-Hop & Tombstone Dynamics (`2M–5M`) | Chained multi-file recall & live mid-session edits past `1M` native | L1, L3, L4 | `hippocampal_index.py`, `memory_core.py` | **LIVE** (`A12c-v3` `41/54 = 100%` Oracle across `Qwen4` + `Gemma-4-31B`, `p=0.00391`; `A12d-5M` `17/18 = 94.44%` + `0.867 ms` `6/6` edit `p=0.03125`) |
+| **9** | Video SceneBank, B10 Omission & Selective DiT Keystone | Multi-room video amnesia, ghost respawn (`Geiru Best`), short-prompt overhead | L1, L3, L5 | `ComfyUI-MAINodes` (`kvdeck-text-bricks`) | **LIVE** (`70.5 s` `SSIM 0.797→0.811`, `ADD→DELETE` `100%`, `N=5` `-99.1%` ghost vs `Geiru Best` `p=8.1e-5, dz=-7.33`, `3.40×` @ `4,096t`, `Top-8` `1.29×`) |
 
 ---
 

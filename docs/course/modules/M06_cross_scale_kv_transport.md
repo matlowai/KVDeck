@@ -206,6 +206,51 @@ Two Checkpoint 8 experiments sharply bound where linear KV transport succeeds ve
 
 ---
 
+### 6. Acoustic Stress-Testing, Click-Free Expressive Audio & Self-Gating QSA Adapters (Tables 74, 78, 84, 87)
+
+Once cross-modal KV grafting (`X5`) and prosodic side-channels worked in clean studio conditions, three real-world deployment questions remained: *Does audio KV grafting survive loud hardware fan noise and reverberant rooms? Can streaming neural audio output carry rich vocal expression without clicks or speaker-identity drift? And can a tiny QSA adapter steer `Qwen4-35B-A3B` on untagged prompts with literally `0.000000` Base-KV KL and zero external hooks?*
+
+#### 6.1 `Exp X5-v2` Fan-Noise Immunity & `Duplex-JEPA` Operating Floor (Table 74)
+Evaluating the shipped `243.48 MiB` `Exp X5-v2` bridge + `1.27 MiB` `Duplex-JEPA` (`0.148 ms`) across synthetic hardware fan noise (`78%` pink + `22%` PC-fan) with **zero retraining**, **zero audio bytes entering deaf `31B`**, **`gate = 0` Base-KV KL = `0.00000000` (`12/12`)**, and **`256/256` NLL wins vs. shuffled** revealed **`0.00 pp` bridge noise degradation all the way down to `+6 dB` fan noise**:
+
+| Acoustic SNR (`78%` Pink + `22%` PC-Fan) | `Exp X5-v2` C1 Verbatim (`48`) *(vs. `12B` Oracle)* | `Exp X5-v2` C2 SA (`24`) *(vs. Shuf)* | Unseen VCTK QA (`16`, 4 Accents × 4 Emotions) *(vs. `12B`)* | `Duplex-JEPA` `bargein_000s` AUROC / PostAUROC | `Duplex-JEPA` Recall (`8`) & Calm Exact `α = 0` |
+|---|---:|---:|---:|---:|---:|
+| **Clean** | **`97.92%` (`47/48`)** *(100.0%)* | **`83.33%` (`20/24`)** *(0.0%)* | **`81.25%` (`13/16`, F1 `84.2%`)** *(87.5%)* | **`0.7009 / 0.7346`** *(+11.3 pp vs. RMS)* | `5/8` (`141 ms`) · **`97.18%`** |
+| **`+20 dB`** | **`97.92%` (`47/48`)** *(100.0%)* | **`83.33%` (`20/24`)** *(0.0%)* | **`81.25%` (`13/16`, F1 `85.7%`)** *(87.5%)* | **`0.6790 / 0.6916`** *(+6.9 pp vs. RMS)* | `5/8` · **`96.99%`** |
+| **`+12 dB`** | **`100.00%` (`48/48`)** *(beats `97.9%`!)* | **`79.17%` (`19/24`)** *(0.0%)* | **`75.00%` (`12/16`, F1 `79.5%`)** *(81.3%)* | **`0.6799 / 0.6873`** *(+3.3 pp vs. RMS)* | `5/8` · **`98.50%`** |
+| **`+6 dB` (Heavy Fan — Operating Floor)** | **`93.75%` (`45/48`)** *(exact `0.00 pp` tie `93.8%`!)* | **`83.33%` (`20/24`)** *(0.0%)* | **`75.00%` (`12/16`, F1 `77.5%`)** *(exact `0.00 pp` tie `75.0%`!)* | **`0.7170 / 0.7090`** *(+5.6 pp vs. RMS)* | `5/8` (`46 ms`) · **`98.50%`** |
+| **`0 dB` (Cliff — Fail-Safe Silence)** | — | — | — | `0.6503 / 0.6769` *(-2.0 pp vs. RMS)* | `2/8` · **`97.56%`** *(safe silence!)* |
+
+> [!NOTE]
+> **Honest Noise Scope (`Exp X5-v2`):** Down to `+6 dB`, the linear KV bridge tracks the native `12B` audio oracle with **`0.00 pp`** relative loss on both C1 verbatim (`93.75% == 93.8%`) and unseen VCTK QA (`75.0% == 75.0%`, with whispered OOD QA holding `3/4 = 75%`). Strict multi-word rare key-phrase verbatim accuracy on unseen VCTK speakers dropped `56.25% → 31.25%` at `+6 dB` (vs. `87.5%` `12B` Oracle, `0.0%` shuffled) on unrepeated phonetic near-misses, and `Duplex-JEPA` cleanly falls back to safe silence (`97.56%` exact `α = 0`) at the `0 dB` cliff rather than false-triggering.
+
+#### 6.2 Click-Free `StatefulCausalStreamDecoder`, Single-Speaker `p302` Expressive Cure & Real-Room `RT60` Reverb (Tables 84 & 87)
+Closing the full-duplex voice loop (paired with `CH1` Speculative Predictive Listening: **`299.15 ms` / `5.22×`** Hippo EOS→Audio, `351.90 ms` / `4.43×` strict, **`8/8`** plot-twist `SIGKV` `p = 0.0078`, and **`0/8` vs. `7/8`** real `Nemotron-3` thinking-pause false interrupts `p = 0.0156`) surfaced three clean audio engineering discoveries:
+
+1. **Click-Free Streaming Audio (`StatefulCausalStreamDecoder`, Table 84):** Carrying exact causal decoder state across streaming chunks (`num_quantizers = 16`, `TTFA = 133.1–188.0 ms`, `RTF = 0.2308`) lifted streaming reconstruction SNR to **`+116.61 dB`** with **`0/56` clicks** and **`0` clipped samples** across all 6 expressive styles (`calm`, `urgent`, `hushed`, `warm`, `skeptical`, `excited`; `13.03 dB` multi-speaker dynamic span, `20/20` paired Wilcoxon `p = 1.91e-6`, Mann-Whitney `r = 1.0000`, `p = 6.80e-8`).
+2. **Single-Speaker `p302` Identity-Preserving `CH4` Cure (Table 87, Track 2):** Direct ears-on inspection of the multi-speaker `CH4` palette revealed that different style reference clips subtly shifted speaker timbre alongside affect. Replacing them with single-speaker expressive references from **one voice (`CSTR VCTK p302`)** delivered a **`10.74 dB` RMS dynamic span** (`-28.54 dB` hushed → `-17.81 dB` urgent = `82.4%` of the multi-speaker span from ONE voice, `28.8 Hz` `F0` span, `710 Hz` centroid span, `0/20` clicks, **`16/16` Wilcoxon `p = 3.05e-5`**, mean `Z = 10.53 σ`) while locking speaker identity tightly (**`MOSS-Audio-8B` neural cos `0.8125` vs. `0.7247`, `p = 6.28e-7`**; vocal-tract MFCC cos `0.9600` vs. `0.8921`, `p = 4.35e-4`).
+3. **Real-Room Reverberation (`RT60 ∈ {0.00, 0.35, 0.65 s}`, Table 87, Track 1):** Adding a single room-matched 3-second mic-check (`D10-v3`, zero retraining) held prosody/affect classification at **`93.8%` (`15/16`)** across all 3 clean reverberant rooms (`AUC 0.984–1.000`). Under compound `+12 dB` fan noise, `D10-v3` scored **`100.0%`** (`0.00 s`), **`81.2%`** (`93.8%` 4-clip, `0.35 s` office), and **`56.2%`** (`87.5%` 4-clip, `0.65 s` `-9.3 dB` DRR far-field boundary), while frozen `Duplex-JEPA` preserved **`>= 96.26%` Calm exact `α = 0`** across all 6 room/noise conditions.
+
+#### 6.3 `CH3-v2`: `441 KB` Full-Rank Self-Gating QSA `[L15, L19, L23]` Adapter & The Sparse-MoE Discrete Router Floor (Table 78)
+Can a sub-`500 KB` closed-form linear adapter attached strictly to `Qwen4-35B-A3B`'s mid-stack QSA attention layers **`[L15, L19, L23]`** (solved in a single pass with `max_new = 0`, FP64 Cholesky `6/6` SPD, KKT `1.58e-15–2.16e-14`, **`0` SGD steps**) steer untagged prompts *without* any external detector hook and *without* touching native calm/code fidelity?
+
+| `CH3-v2` Variant (`5,037` Unseen Calm/Code Toks + `25` Untagged 4-Class Fire) | `G1` All-Calm Base-KV KL (`mean / p95`) | `ΔCode_NLL` (`4,324` t) | `G2` OOD Silencing | `G3` All-25 Win / KL Red. | Specificity (True − Deranged) | `G3` `para9` Win / KL Red. |
+|---|---:|---:|---:|---:|---:|---:|
+| **`gate = 0` Invariant** | **`0.000000 / 0.0`** | **`0.000000`** | — | — | — | — |
+| `v1_repro` (`N=539`, `r=4`, `13%` rank) | `0.1846 / 0.7571` | `-1.24%` | `0.88×` (`FAIL`) | `14/25` (`-28.55%`) | `-0.81%` | `7/9` (`-35.40%`) |
+| `v2_lam20` (`N=25,697`, `r=8`, `4096/4096` full-rank) | `0.0883 / 0.3390` | `-0.19%` | `3.01×` | **`16/25` (`+64.0 pp`, `-30.32%`)** | **`+12.38%`** | `6/9` (`-37.86%`) |
+| `v2_lam300` (`r=8`, Un-Gated `G2` PASS) | `0.0706 / 0.2896` | `-0.16%` | **`7.14×` (`PASS`)** | `15/25` (`+60.0 pp`, `-12.08%`) | `+1.73%` | `6/9` (`-7.04%`) |
+| `v2_lam1000` *(exposes Sparse-MoE discrete router floor)* | `0.0701 / 0.2869` | `-0.10%` | **`8.68×` (`PASS`)** | `7/25` (`+0.38%`) | `-0.37%` | `2/9` (`-3.33%`) |
+| **`v2` + Internal Mahalanobis Self-Gate (`441.06 KB`, `0` ext. hooks!)** | **`0.000000 / 0.0`** | **`0.000000`** | **`∞` (`PASS`)** | **`14/25` (`+56.0 pp`, `-6.95%`)** | `-4.33%` | `5/9` (`-2.45%`) |
+| **`v2` + External `D10-v2` Gate (`420.01 KB`)** | **`0.000000 / 0.0`** | **`0.000000`** | **`∞` (`PASS`)** | `13/25` (`+52.0 pp`, **`-29.67%`**) | **`+14.98%`** | `4/9` (**`-34.26%`**, **`+27.11%`** gap) |
+| `neg_random_orthogonal_control` | `0.2253 / 0.9374` | `-0.43%` | `0.99×` (`FAIL`) | `4/25` (`+26.51%` WORSE) | — | `2/9` (`+6.46%` WORSE) |
+
+**Two Sharp Mechanistic Discoveries (`Table 78`):**
+1. **The Sparse-MoE Discrete Router Floor:** Scaling calm calibration from `N = 539` (`13%` rank) to **`N_calm = 25,697` (`6/6` full-rank `4096/4096`)** cured un-gated OOD silencing (`0.88× → 8.68×`) and specificity (`-0.81% → +12.38%`), **yet un-gated `G1` hit a hard `0.0701` KL floor even at `λ = 1000`**! Why? In a Sparse-MoE backbone (`Qwen4-35B-A3B`), even an infinitesimal non-zero residual perturbation flips discrete top-$k$ router assignments on boundary tokens, creating a step-discontinuity that smooth Ridge shrinkage cannot zero out.
+2. **Strictly-Causal `441 KB` Internal Mahalanobis Self-Gate (`G1 = 0.000000`, `G2 = ∞`, `0` External Hooks):** Embedding a tiny causal Mahalanobis dead-zone self-gate directly inside the `441.06 KB` adapter zeroes the residual cleanly on calm/code tokens — delivering **`0.000000` Base-KV KL** across `5,037` unseen tokens, **`0.000000` `ΔCode_NLL`** across `4,324` code tokens, **`G2 = ∞`**, **`0/12`** shuffled false-fires, and **`+56.0 pp`** (`14/25`) untagged 4-class steering with **zero external hooks** (plus direct-response action-token lift `19/25 = +76.0 pp`, `+13.93%` prob lift: `barge_in +226.2%`, `hushed +83.0%`, `urgent +47.5%`). When an external `D10-v2` acoustic gate is available, pairing it with the `420 KB` pure LoRA preserves `0.000000` KL and `G2 = ∞` while sharpening specificity to **`+14.98%`** (`+27.11%` on `para9`).
+
+---
+
 ## Beat 2 · Interactive Permutation Notebook (`M06`)
 
 Open and run [`notebooks/M06_cross_scale_kv_transport.ipynb`](../notebooks/M06_cross_scale_kv_transport.ipynb) to experience the Euclidean-vs-Fisher cliff and the Defensive-Gating Mirage firsthand!

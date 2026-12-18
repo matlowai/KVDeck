@@ -1961,104 +1961,109 @@
     <section id="whats-new" aria-label="What is new in KVDeck v0.5.2">
       <div class="prose">
         <span class="section-num">Release Highlights &middot; December 2026 &middot; v0.5.2</span>
-        <h2>What&rsquo;s New in <code>v0.5.2</code></h2>
+        <h2>What&rsquo;s New in <code>v0.5.2</code> (Tables <code>62e&ndash;92</code>)</h2>
         <p>
           Verified December 2026 receipts and engine upgrades on top of the zero-dependency pure-stdlib runtime &mdash;
-          spanning live <code>5,000,000</code>-token codebase recall (<code>4.77&times;</code> beyond
-          <code>Qwen4-35B-A3B</code>&rsquo;s <code>1M</code> native context), <code>Hippo-v3</code> scattered
-          micro-brick rescue, Triple-Crown <code>.kvcore/</code> <code>B10</code> across Pure Apache-2.0
-          <code>Gemma-4-{12B,31B}</code> + <code>Qwen4-35B-A3B</code>, live E2E <code>Chimera-Qwen4</code> voice
-          inference, and <code>$0</code> Free HF CPU Space <code>olmicro</code> presets.
+          spanning live <code>5,013,504</code>-token multi-file reasoning &amp; <code>0.867 ms</code> mid-session
+          <code>.kvcore/</code> edits (<code>4.78&times;</code> beyond <code>Qwen4-35B-A3B</code>&rsquo;s <code>1M</code>
+          native context), Triple-Crown <code>.kvcore/</code> <code>B10</code> through <code>PI Depth 200</code>
+          (up to <code>120.54&times;</code> wave speedup), persistent <code>70.5 s</code> multi-room video world memory
+          (<code>MiniMax-H3</code> &amp; <code>ComfyUI-MAINodes</code>), fan-immune / click-free <code>Chimera</code> audio
+          + <code>441 KB</code> self-gating QSA steering, and <code>$0</code> Free HF CPU Space presets.
         </p>
       </div>
       <div class="wide">
         <div class="tier-grid">
           <article class="tier-card">
-            <div class="tier-tag pine">Table 59 &middot; A11c-Code5M &middot; 4.77&times; Beyond 1M Native</div>
-            <h3><code>5,000,000</code>-Token Codebase Recall (<code>10/10</code> EM)</h3>
+            <div class="tier-tag pine">Tables 79 / 62e / 86 &middot; A12d-5M &amp; A12c-v3 &middot; 4.78&times; Beyond 1M Native</div>
+            <h3><code>5M</code> Multi-File Reasoning (<code>17/18</code>) &amp; <code>0.867 ms</code> Live Edits</h3>
             <p>
-              <strong><code>10/10</code> (<code>100.0%</code>) live verbatim exact match at <code>5,000,000</code> tokens</strong>
-              of real multi-language codebase (CUDA/Rust/Python/TS, up to <code>4.95M</code> tokens back) &mdash;
-              <code>4.77&times;</code> beyond <code>Qwen4-35B-A3B</code>&rsquo;s <code>1,048,576</code> (<code>1M</code>)
-              native window (<code>NLL = 0.0085</code>, <code>5.96 GiB</code> FP8, <code>5.96 ms</code> Stage-1 scan,
-              <code>0/10</code> blind, <code>0/10</code> shuffled).
+              <strong><code>17/18</code> (<code>94.44%</code>)</strong> across 18 coupled 3&ndash;4-file tasks at
+              <strong><code>5,013,504</code> tokens</strong> (<code>9/9</code> Chained Multi-Hop, <code>0.562 ms</code>
+              blind Stage-1, <code>p = 0.0391</code> vs. Hop-1, <code>0/108</code> cutoffs) +
+              <strong><code>0.867 ms</code> live mid-session <code>.kvcore/</code> edit @ <code>5M</code> with ZERO
+              <code>5M</code> re-prefill</strong> (<code>6/6 = 100%</code> <code>v2</code> pass &amp; <code>0/6</code>
+              bleed vs. <code>0/6</code> untombstoned <code>66.7%</code> bleed, <code>p = 0.03125</code>) +
+              <strong>Cross-Family 3-Seed <code>A12c-v3</code></strong> (<code>41/54 = 100.0%</code> Oracle retention,
+              <code>+9/&minus;0</code> vs. Hop-1, <code>p = 0.00391</code>).
             </p>
-            <span class="metric-pill pine">10/10 (100%) @ 5M tok &middot; 5.96 ms scan &middot; 5.96 GiB FP8</span>
+            <span class="metric-pill pine">17/18 @ 5M &middot; 0.867 ms 6/6 live edit &middot; 41/54 (100% Oracle)</span>
           </article>
 
           <article class="tier-card">
-            <div class="tier-tag">Table 56 &middot; HippocampalIndex-4M v3 &middot; Scattered Rescue</div>
-            <h3><code>Hippo-v3</code> Beats Dense-RAG at <code>&minus;86.89%</code> Prefill</h3>
+            <div class="tier-tag pine">Tables 77 / 85 / 89 &middot; Triple-Crown .kvcore/ B10 &middot; Depth 200</div>
+            <h3><code>48/48</code> (<code>100%</code>) EM &middot; Up to <code>120.54&times;</code> Wave Speedup</h3>
             <p>
-              <strong><code>65.62%</code></strong> on Prospective v2 &mdash; beating <code>Qwen3-Embedding</code>
-              Dense-RAG (<code>62.50%</code>) at <strong><code>&minus;86.89%</code></strong> less query prefill
-              (<code>+16.7 pp</code> &amp; <code>28.6&times;</code> less prefill vs. raw <code>1k</code> text chunks)
-              via <code>margin_mode="top_m_vs_median"</code> and <code>8 &times; 2,048</code>-tok scattered
-              <code>.kvb</code> micro-bricks (<code>drop_l3_tail=True</code>, <code>jepa_gdn_ortho_sym_norm</code>;
-              chronological <code>k4_turn_overlap</code> dialogue keeps <code>decay_blend</code>).
+              SHA-256 verified <code>.kvcore/</code> <code>B10</code> tombstoning clears <strong><code>PI Depth 200</code>
+              (<code>605</code> events)</strong> at <strong><code>48/48</code> (<code>100.0%</code>) Strict EM &amp;
+              <code>0.0%</code> bleed</strong> across <code>Qwen4-35B-A3B</code> (<code>7.05&times;</code>), Pure
+              Apache-2.0 <code>Gemma-4-31B</code> (<code>23.02&times;</code>, <code>80/80</code> <code>D=10..200</code>,
+              <code>p = 1.65e-24</code>), and <code>Gemma-4-12B</code> (<strong><code>120.54&times;</code></strong>
+              <code>3,183.5 &rarr; 26.4 s</code>, stopping a <code>216,817</code>-tok spiral; <code>p = 3.05e-5</code>
+              on all 3).
             </p>
-            <span class="metric-pill">65.62% vs. 62.50% Dense-RAG &middot; &minus;86.89% prefill</span>
+            <span class="metric-pill pine">48/48 EM &middot; 0% bleed @ D200 &middot; 120.54&times; 12B / 23.02&times; 31B</span>
             <p style="margin-top: 10px;">
-              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/kvlink/studio/auto_router.py">Inspect <code>auto_router.py</code> &rarr;</a>
+              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/kvlink/studio/memory_core.py">Inspect <code>memory_core.py</code> &rarr;</a>
             </p>
           </article>
 
           <article class="tier-card">
-            <div class="tier-tag pine">Tables 52 / 54 / 55A &middot; Triple-Crown .kvcore/ B10</div>
-            <h3><code>100.0%</code> (<code>160/160</code>) EM &middot; <code>0.0%</code> Stale Bleed</h3>
+            <div class="tier-tag pine">Tables 76b&ndash;c / 81&ndash;83 / 88 / 90&ndash;92 &middot; MiniMax-H3 &amp; MAINodes</div>
+            <h3><code>70.5 s</code> Zero-Decay Video Memory &amp; <code>&minus;99.1%</code> Ghost Cut</h3>
             <p>
-              SHA-256 verified <code>.kvcore/</code> bundles clear <strong><code>PI Depth 50</code></strong> at
-              <strong><code>100.0%</code> (<code>160/160</code>)</strong> exact match and
-              <strong><code>0.0%</code> stale bleed</strong> across Pure Apache-2.0
-              <code>google/gemma-4-12B</code>, <code>google/gemma-4-31B</code>
-              (<a href="https://gemma.ai/resources/apache-2/">Apache-2.0</a>), and <code>Qwen4-35B-A3B</code>
-              (<code>1,395.6 tok/s</code> RAM-PLE, <code>0</code> SSD I/O), paired with <code>0.44 ms</code>
-              <code>decide_batch()</code> triage.
+              <strong><code>70.5 s</code></strong> 12-clip multi-room rollout (<code>SSIM 0.797 &rarr; 0.811</code>,
+              <code>+0.558</code> vs. sliding), <strong>bidirectional <code>ADD &rarr; DELETE</code> <code>100%</code>
+              pass</strong>, and <strong><code>N = 5</code> worlds <code>&minus;99.1%</code> ghost reduction vs. Full
+              Official <code>Geiru Best</code></strong> (<code>0.010</code> vs. <code>1.045</code>,
+              <code>p = 0.000081</code>, <code>dz = &minus;7.33</code>), plus shipped <code>ComfyUI-MAINodes</code>
+              hitting <strong><code>3.40&times;</code></strong> @ <code>4,096t</code> &amp;
+              <strong><code>Top-8</code> <code>1.29&times;</code></strong> Selective DiT Dual-Keystone.
             </p>
-            <span class="metric-pill pine">160/160 EM &middot; 0.0% bleed @ Depth 50 &middot; 1,395.6 tok/s</span>
-            <p style="margin-top: 10px;">
-              <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/kvlink/studio/hippocampal_index.py">Inspect <code>hippocampal_index.py</code> &rarr;</a>
-            </p>
+            <span class="metric-pill pine">70.5 s SSIM 0.797&rarr;0.811 &middot; &minus;99.1% ghosts &middot; 3.40&times; @ 4,096t</span>
           </article>
 
           <article class="tier-card">
-            <div class="tier-tag slate">Table 60 &middot; Project Chimera-Qwen4 &middot; Live Voice E2E</div>
-            <h3>Live Voice-In &rarr; Brain &rarr; Voice-Out (<code>702 ms</code> Min G2G)</h3>
+            <div class="tier-tag slate">Tables 74 / 78 / 84 / 87 / 64 &middot; Chimera Audio &amp; 441 KB QSA</div>
+            <h3><code>+6 dB</code> Fan Immunity, Click-Free <code>p302</code> &amp; <code>0.000000</code> KL QSA</h3>
             <p>
-              <strong><code>5/5 PASS</code></strong> live end-to-end voice agent with
-              <strong><code>702 ms</code> min / <code>1.11 s</code> mean Glass-to-Glass</strong> latency,
-              <strong><code>+77.8 pp</code></strong> real-<code>.wav</code> prosody lift,
-              <strong><code>100%</code></strong> <code>.kvcore/</code> <code>B10</code> grounding, and
-              <code>0.000000</code> KL calm &mdash; 100% Apache-2.0 / OpenMDW-1.1 open stack.
+              <code>Exp X5-v2</code> holds <strong><code>0.00 pp</code></strong> noise loss through <code>+6 dB</code>
+              fan noise; <code>StatefulCausalStreamDecoder</code> (<strong><code>+116.6 dB</code> SNR, <code>0</code>
+              clicks</strong>) + single-speaker <code>p302</code> <code>10.74 dB</code> cure (<code>p = 3.05e-5</code>,
+              ID <code>p = 6.28e-7</code>) + <code>RT60</code> reverb (<code>D10-v3</code> <code>93.8%</code>,
+              <code>Duplex-JEPA &ge; 96.26%</code> Calm <code>&alpha;=0</code>); and <strong><code>CH3-v2</code>
+              <code>441 KB</code> Full-Rank Self-Gating QSA <code>[L15,L19,L23]</code></strong>
+              (<strong><code>0.000000</code> KL</strong> across <code>5,037</code> unseen tok, <code>G2 = &infin;</code>,
+              <code>+56.0 pp</code>, <code>0</code> ext. hooks).
             </p>
-            <span class="metric-pill teal">5/5 PASS &middot; 702 ms min / 1.11 s mean G2G &middot; +77.8 pp prosody</span>
+            <span class="metric-pill teal">0.00 pp @ +6 dB &middot; 0 clicks (+116.6 dB) &middot; 441 KB QSA G2=&infin;</span>
           </article>
 
           <article class="tier-card">
-            <div class="tier-tag pine">Interactive CPU Course &middot; Zero Torch</div>
-            <h3>12-Module CPU Course (<code>M00&ndash;M11</code>)</h3>
+            <div class="tier-tag">Table 56 &amp; Interactive CPU Course &middot; M00&ndash;M11</div>
+            <h3><code>Hippo-v3</code> Rescue &amp; 12-Module CPU Course (<code>&lt;5 s</code>/Lab)</h3>
             <p>
-              Hands-on lessons + 12 executable <code>.ipynb</code> permutation labs covering measurement hygiene,
-              hybrid GDN+QSA memory, L&ouml;wdin <code>.kvb</code> geometry, <code>K=8</code> hives, SWR
-              <code>L3</code> maps, <code>SIGReg</code>, <code>CacheBridge</code>, <code>.kvcore/</code>,
-              <code>Keystone-KVB</code>, and KV-OS &mdash; runs on CPU in <code>&lt;5 s</code> per notebook with
-              zero <code>torch</code>.
+              <code>Hippo-v3</code> hits <strong><code>65.62%</code></strong> on Prospective v2 &mdash; beating
+              Dense-RAG (<code>62.50%</code>) at <strong><code>&minus;86.89%</code></strong> less prefill. The
+              <strong>12-Module CPU Course (<code>M00&ndash;M11</code>)</strong> now spans all Tables
+              <code>62e&ndash;92</code> findings with 12 executable <code>.ipynb</code> permutation labs running in
+              <code>&lt;5 s</code> each on CPU with zero <code>torch</code>.
             </p>
-            <span class="metric-pill pine">&lt;5 s / notebook &middot; 12 labs &middot; CPU</span>
+            <span class="metric-pill">65.62% (&minus;86.89% prefill) &middot; 12 CPU labs &middot; zero torch</span>
             <p style="margin-top: 10px;">
               <a class="issue-link" href="https://github.com/matlowai/KVDeck/blob/main/docs/course/README.md">Explore <code>docs/course/README.md</code> &rarr;</a>
             </p>
           </article>
 
           <article class="tier-card">
-            <div class="tier-tag slate">FlashDecoding &middot; A9-Prod &middot; $0 HF CPU Space</div>
+            <div class="tier-tag slate">FlashDecoding &middot; pi-kvdeck &middot; $0 HF CPU Space</div>
             <h3><code>Keystone-KVB</code> + <code>pi-kvdeck</code> + <code>$0</code> CPU Presets</h3>
             <p>
               <code>Keystone-KVB</code> delivers <strong><code>0.247 ms</code></strong> @ <code>131k</code> 3-way
               FlashDecoding (<code>100%</code> <code>16/16</code> paraphrase recovery); <code>pi-kvdeck</code> +
               <code>kvdeckd</code> brings Two-Plane loopback HTTP/MCP; and <code>hf_space/</code> ships 1-env-var
-              Pure Apache-2.0 presets for both ZeroGPU/T4 (<code>olmicro-2.7b</code>) and <code>$0</code> Free CPU
-              Spaces (<code>olmicro-810m/275m</code>, <code>Qwen3.5-0.8B</code>, <code>Qwen2.5-0.5B</code>) alongside a
+              Pure Apache-2.0 presets for GPU (<code>olmicro-2.7b</code>) and <code>$0</code> Free CPU Spaces
+              (<code>olmicro-810m/275m</code>, <code>Qwen3.5-0.8B</code>, <code>Qwen2.5-0.5B</code>) alongside the
               standing <strong><code>262,144</code> (<code>256k</code>)</strong> thinking allowance.
             </p>
             <span class="metric-pill teal">0.247 ms @ 131k &middot; $0 CPU Space &middot; 262,144 ceiling</span>
@@ -2628,7 +2633,7 @@
                     <td>Yes</td>
                     <td>Pure SWA + Global (<code>0</code> GDN, no QSA)</td>
                     <td class="num"><strong>8.0 KiB</strong> (E4B FP8-eq) / <strong>112.6&ndash;450.6 KiB</strong> (26B/31B)</td>
-                    <td><strong>Tier-3 Pure-Attn Control (Live GPU Verified)</strong> &mdash; Stage 34 <code>gemma-4-E4B-it</code>: exact <strong><code>8/8 == 8/8</code></strong> (<code>KL=0.021</code>, <code>5.78&times;</code> TTFT) vs. <code>40.3&times;</code> NeoX collapse (<code>6/8</code>); 26B/31B carry <code>10.6&times;&ndash;42.5&times;</code> heavier KV bricks (vs. Qwen4 <code>10.6 KiB</code> FP8) &amp; no QSA selector</td>
+                    <td><strong>Tier-3 Pure-Attn Control &amp; Triple-Crown <code>.kvcore/</code> <code>B10</code></strong> &mdash; Stage 34 <code>gemma-4-E4B-it</code>: exact <strong><code>8/8 == 8/8</code></strong> (<code>KL=0.021</code>, <code>5.78&times;</code> TTFT) vs. <code>40.3&times;</code> NeoX collapse (<code>6/8</code>); <code>12B</code> / <code>31B</code> hit <strong><code>100%</code> EM &amp; <code>0%</code> bleed through <code>PI Depth 200</code></strong> (<code>120.54&times;</code> / <code>23.02&times;</code> wave speedups) + <code>A12c-v3</code> <code>2M</code> (<code>8.0&times;</code> beyond <code>256k</code> native, <code>100%</code> Oracle); 26B/31B carry <code>10.6&times;&ndash;42.5&times;</code> heavier KV bricks (vs. Qwen4 <code>10.6 KiB</code> FP8)</td>
                   </tr>
                 </tbody>
               </table>
@@ -4590,7 +4595,7 @@ res = stream_with_loop_guard(
       </div>
     </div>
     <div class="wide footer-a11y" id="accessibility-statement" aria-label="Accessibility statement">
-      <strong>Accessibility Statement (v0.5.2 &middot; Updated 2026-12-17):</strong>
+      <strong>Accessibility Statement (v0.5.2 &middot; Updated 2026-12-18):</strong>
       KVDeck Pages targets <strong>WCAG 2.2 Level AA</strong> for keyboard navigation, skip links, focus visibility,
       contrast, semantic tables, WebVTT video captions, and text alternatives for silent screen captures.
       Current verification covers automated checks and keyboard/visual inspection on desktop Chromium; full third-party
