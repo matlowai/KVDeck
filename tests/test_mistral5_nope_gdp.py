@@ -163,13 +163,20 @@ class TestMistral5GDPOrthoComposition(unittest.TestCase):
         b2 = warm + torch.randn((24, 64, 128), generator=gen, dtype=torch.float32) * 0.2
 
         out_abc = compose_recurrent_tensors(
-            [b0, b1, b2], mode="jepa_gdn_ortho_sym_norm", s_warm=warm
+            [{"block0.recurrent": b0}, {"block0.recurrent": b1}, {"block0.recurrent": b2}],
+            mode="jepa_gdn_ortho_sym_norm",
+            s_warm={"block0.recurrent": warm},
         )
         out_cba = compose_recurrent_tensors(
-            [b2, b1, b0], mode="jepa_gdn_ortho_sym_norm", s_warm=warm
+            [{"block0.recurrent": b2}, {"block0.recurrent": b1}, {"block0.recurrent": b0}],
+            mode="jepa_gdn_ortho_sym_norm",
+            s_warm={"block0.recurrent": warm},
         )
-        self.assertEqual(tuple(out_abc.shape), (24, 64, 128))
-        max_diff = float((out_abc - out_cba).abs().max().item())
+        assert out_abc is not None and out_cba is not None
+        t_abc = out_abc["block0.recurrent"]
+        t_cba = out_cba["block0.recurrent"]
+        self.assertEqual(tuple(t_abc.shape), (24, 64, 128))
+        max_diff = float((t_abc - t_cba).abs().max().item())
         self.assertLess(max_diff, 1e-5)
 
 
