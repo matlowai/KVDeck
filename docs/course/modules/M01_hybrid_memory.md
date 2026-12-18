@@ -39,11 +39,12 @@ In [kvlink/arch/base.py](../../../kvlink/arch/base.py#L18-L135), KVLink decouple
 - **`BrickKVPayload`**: Holds `kv_layers` (per-layer `(k, v)` tensors of shape `[1, H_kv, S, D]`), optional `recurrent_state` (GDN matrices), optional `local_state` (QSA compressed indexer keys / short-conv tails), and `orig_pos_offset`.
 
 #### 1.1 Multi-Family `KVArchAdapter` Registry & `KVPlayground` Mid-Bus Yoink / DMA Reload
-Rather than hard-coding one model family, [`kvlink/arch/registry.py`](../../../kvlink/arch/registry.py) auto-discovers (`resolve_arch_adapter()`) **6 registered `KVArchAdapter` families**:
+Rather than hard-coding one model family, [`kvlink/arch/registry.py`](../../../kvlink/arch/registry.py) auto-discovers (`resolve_arch_adapter()`) **7 registered `KVArchAdapter` families**:
 
 | Canonical `arch_id` | Model Family | Positional Strategy | State Strategy | Relocation Behavior |
 |---|---|---|---|---|
 | **`olmicro_nope_gdn`** | `allenai/olmicro-{275m,810m,2.7b}` *(Apache-2.0, `$0` CPU/T4)* | `NOPE` (`rot=0`) | `GDN_RECURRENT` (`24` GDN + `6` Global) | **Zero key rotation** (`0.000000 nats` across orders); GDN via `decay_blend` / Löwdin |
+| **`mistral5_nope_gdp`** | `Mistral 5` / `NemoChonk-Nano-95B-A7B` *(Live SM120 TP1)* | `NOPE` (`rot=0` MQA + DSA `index_k`) | `GDN_RECURRENT` (`32` rank-3 GDP `8,192`-elem + `8` Sparse MQA) | **Zero-copy `PageId` aliasing** (`alloc=0`, `5.16M` VRAM-resident on `1×96 GiB`, `40/40` to `769k`; [M09 §4.4](M09_lowlevel_kernels_and_arch.md)) |
 | **`inkling2_local_relpos`** | `Inkling 2 Mini` | `RELATIVE_BIAS` | `SLIDING_RING_SCONV` (`40` SWA-1024 `mod 1152` + `8` Global) | **Zero RoPE shift**, `0` GDN; cyclic ring-buffer slot remap |
 | **`rope_standard`** | `Llama-3`, `Qwen2.5` | `ROPE_NEOX` | `NONE` (Dense Global) | Standard NeoX half-rotation on `[0:rotary_dim)` |
 | **`qwen35_gdn_imrope`** | `Qwen3.5-0.8B` / `Qwen3.8-27B` | `IMROPE` (`rot=64`, `[11,11,10,0]`) | `GDN_RECURRENT` (`48` GDN + `16` Full-Attn on 27B) | Text tokens reduce identically to NeoX `rot=64` |
@@ -145,7 +146,7 @@ def _sanitize_brick_body_text_with_count(text: str) -> tuple[str, int]:
 | **Qwen4 Hybrid KV Footprint** | **`696,320 B/page`** (`10,880 B/tok`) vs. Llama-3-8B `131,072 B/tok` | `12×` smaller KV per token enables `1M` tokens in `10.625 GiB` |
 | **`<\|...\|>` Injection Bug Caught** | `17/17` special tokens neutralized, `0` false positives on normal code | Sanitize `body_text` only; never sanitize `system_prompt` |
 
-**Code Anchors:** [kvlink/arch/base.py](../../../kvlink/arch/base.py) · [kvlink/arch/registry.py](../../../kvlink/arch/registry.py) · [kvlink/arch/qwen4_gdn_mrope.py](../../../kvlink/arch/qwen4_gdn_mrope.py) · [kvlink/arch/qwen35_gdn_imrope.py](../../../kvlink/arch/qwen35_gdn_imrope.py) · [kvlink/arch/nope_gdn.py](../../../kvlink/arch/nope_gdn.py) · [kvlink/arch/gemma4_hybrid.py](../../../kvlink/arch/gemma4_hybrid.py) · [kvlink/backends/playground.py](../../../kvlink/backends/playground.py) · [kvlink/studio/adapters.py](../../../kvlink/studio/adapters.py) · [kvlink/studio/auto_router.py](../../../kvlink/studio/auto_router.py)
+**Code Anchors:** [kvlink/arch/base.py](../../../kvlink/arch/base.py) · [kvlink/arch/registry.py](../../../kvlink/arch/registry.py) · [kvlink/arch/qwen4_gdn_mrope.py](../../../kvlink/arch/qwen4_gdn_mrope.py) · [kvlink/arch/mistral5_nope_gdp.py](../../../kvlink/arch/mistral5_nope_gdp.py) · [kvlink/arch/qwen35_gdn_imrope.py](../../../kvlink/arch/qwen35_gdn_imrope.py) · [kvlink/arch/nope_gdn.py](../../../kvlink/arch/nope_gdn.py) · [kvlink/arch/gemma4_hybrid.py](../../../kvlink/arch/gemma4_hybrid.py) · [kvlink/backends/playground.py](../../../kvlink/backends/playground.py) · [kvlink/studio/adapters.py](../../../kvlink/studio/adapters.py) · [kvlink/studio/auto_router.py](../../../kvlink/studio/auto_router.py)
 
 ---
 
