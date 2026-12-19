@@ -608,7 +608,8 @@ class TestStudioUIEndToEndServer(unittest.TestCase):
 
         self.assertEqual(cfg["compose_mode"], "jepa_gdn_ortho_sym_norm")
         self.assertEqual(cfg["kvcore"]["active_preset"], "strict_systems_engineer_starter")
-        self.assertEqual(cfg["kvcore"]["stale_bleed_pct"], 0.0)
+        self.assertIsNone(cfg["kvcore"]["stale_bleed_pct"])
+        self.assertEqual(cfg["kvcore"]["stale_bleed_status"], "unmeasured")
         self.assertEqual(cfg["kvcore"]["voe_alpha"], 0.0)
         self.assertEqual(cfg["kvcore"]["voe_state"], "CALM_ZERO")
 
@@ -674,7 +675,8 @@ class TestStudioUIEndToEndServer(unittest.TestCase):
         starter_ids = {s["preset_id"] for s in presets["starter_bundles"]}
         self.assertIn("strict_systems_engineer_starter", starter_ids)
         self.assertIn("exploratory_architect_starter", starter_ids)
-        self.assertEqual(presets["b10_tombstones"]["stale_bleed_pct"], 0.0)
+        self.assertIsNone(presets["b10_tombstones"]["stale_bleed_pct"])
+        self.assertEqual(presets["b10_tombstones"]["stale_bleed_status"], "unmeasured")
         self.assertEqual(presets["voe_deadzone"]["alpha"], 0.0)
         self.assertEqual(presets["voe_deadzone"]["state"], "CALM_ZERO")
 

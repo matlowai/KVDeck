@@ -14,7 +14,7 @@ from collections import deque
 import concurrent.futures
 import contextlib
 import copy
-from dataclasses import replace as _dc_replace
+from dataclasses import dataclass, field, replace as _dc_replace
 import hashlib
 import hmac
 import inspect
@@ -52,6 +52,7 @@ from kvlink.studio.adapters import (
     KVBackendAdapter,
     OpenAIFallbackAdapter,
     enforce_thinking_max_tokens,
+    extract_cached_tokens,
     validate_dpo_scale,
     validate_loop_breaker_mode,
     validate_loop_detector_profile,
@@ -136,6 +137,8 @@ from kvlink.studio.agent_policy import (
     CodingAgentRunner,
     DEFAULT_CONTEXT_MODE,
     VALID_CONTEXT_MODES,
+    aggregate_cached_tokens,
+    normalize_model_round_receipt,
     validate_context_mode,
 )
 
@@ -272,6 +275,46 @@ def _resolve_default_studio_ui_dir() -> Path:
     return repo_dir
 
 
+@dataclass
+class SessionScope:
+    """P0.7 isolated per-session ownership for event bus, context policy, thread binding, and cancellation."""
+
+    session_id: str
+    context_mode: Optional[str] = None
+    auto_page_turns: Optional[bool] = None
+    active_thread_id: Optional[str] = None
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = field(default_factory=list)
+    created_at: float = field(default_factory=lambda: round(time.time(), 3))
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        self.metadata["cancel_reason"] = str(reason or "cancelled")
+        self.metadata["cancelled_at"] = round(time.time(), 3)
+        self.cancel_event.set()
+
+    def reset_cancel(self) -> None:
+        self.metadata.pop("cancel_reason", None)
+        self.metadata.pop("cancelled_at", None)
+        self.cancel_event.clear()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "context_mode": self.context_mode,
+            "auto_page_turns": self.auto_page_turns,
+            "active_thread_id": self.active_thread_id,
+            "cancelled": self.is_cancelled,
+            "subscriber_count": len(self.subscribers),
+            "created_at": self.created_at,
+            "metadata": dict(self.metadata),
+        }
+
+
 class StudioKernel:
     """Headless KVDeck Studio OS Kernel."""
 
@@ -375,6 +418,14 @@ class StudioKernel:
         self._coding_ab: Optional[Any] = None
         self.last_swarm_run: Optional[dict[str, Any]] = None
         self.last_bus_mutation: Optional[dict[str, Any]] = None
+        # P0.3: Honest stale-bleed evaluation telemetry (None/unmeasured until actually evaluated)
+        self._stale_bleed_eval: Optional[dict[str, Any]] = None
+        # P0.7: Per-session isolated event bus, context policy, and cancellation ownership
+        self._sessions_lock = threading.RLock()
+        self._default_session_id: str = "default"
+        self._sessions: dict[str, SessionScope] = {
+            "default": SessionScope(session_id="default"),
+        }
 
         # Wave 1: Bounded 64-sample Reasoning Oscilloscope telemetry ring buffer & totals
         self._reasoning_telemetry: deque[dict[str, Any]] = deque(maxlen=64)
@@ -1730,10 +1781,188 @@ class StudioKernel:
             self._coding_ab = CodingABCoordinator(self)
         return self._coding_ab
 
-    def set_context_mode(self, mode: str, *, thread_id: Optional[str] = None) -> dict[str, Any]:
-        """Switch Studio memory policy (`kv_os` | `legacy`); immutable per thread once turns exist."""
+    # ------------------------------------------------------------------
+    # P0.7 Per-Session Isolation (Event Bus, Context Policy & Cancellation)
+    # ------------------------------------------------------------------
+
+    def get_session(
+        self,
+        session_id: Optional[str] = None,
+        *,
+        create: bool = True,
+    ) -> Optional[SessionScope]:
+        """Return the isolated `SessionScope` for `session_id` (falling back to `"default"`)."""
+        sid = str(session_id or self._default_session_id).strip() or self._default_session_id
+        with self._sessions_lock:
+            scope = self._sessions.get(sid)
+            if scope is None and create:
+                scope = SessionScope(session_id=sid)
+                self._sessions[sid] = scope
+            return scope
+
+    def create_session(
+        self,
+        session_id: Optional[str] = None,
+        *,
+        context_mode: Optional[str] = None,
+        auto_page_turns: Optional[bool] = None,
+        thread_id: Optional[str] = None,
+    ) -> SessionScope:
+        """Create or configure an isolated `SessionScope` with its own policy, bus, and cancel token."""
+        sid = str(session_id or f"sess_{uuid.uuid4().hex[:8]}").strip()
+        eff_mode = validate_context_mode(context_mode) if context_mode is not None else None
+        with self._sessions_lock:
+            scope = self._sessions.get(sid)
+            if scope is None:
+                scope = SessionScope(
+                    session_id=sid,
+                    context_mode=eff_mode,
+                    auto_page_turns=auto_page_turns,
+                    active_thread_id=thread_id,
+                )
+                self._sessions[sid] = scope
+            else:
+                if eff_mode is not None:
+                    scope.context_mode = eff_mode
+                if auto_page_turns is not None:
+                    scope.auto_page_turns = bool(auto_page_turns)
+                if thread_id is not None:
+                    scope.active_thread_id = thread_id
+            return scope
+
+    def close_session(self, session_id: str) -> bool:
+        """Cancel and remove a non-default `SessionScope` cleanly."""
+        sid = str(session_id or "").strip()
+        if not sid or sid == self._default_session_id:
+            return False
+        with self._sessions_lock:
+            scope = self._sessions.pop(sid, None)
+        if scope is None:
+            return False
+        scope.cancel("session_closed")
+        return True
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        with self._sessions_lock:
+            return [s.to_dict() for s in self._sessions.values()]
+
+    def cancel_session(
+        self,
+        session_id: Optional[str] = None,
+        *,
+        reason: str = "user_cancel",
+    ) -> dict[str, Any]:
+        """Cancel ONLY the specified session (never affecting sibling sessions or global default)."""
+        scope = self.get_session(session_id, create=True)
+        assert scope is not None
+        scope.cancel(reason)
+        aborted_runner = False
+        if scope.active_thread_id:
+            with self._lock:
+                runner = self._active_coding_runners.get(scope.active_thread_id)
+            if runner is not None:
+                runner.abort()
+                aborted_runner = True
+        self.emit(
+            "session_cancelled",
+            {
+                "session_id": scope.session_id,
+                "reason": str(reason or "user_cancel"),
+                "aborted_runner": aborted_runner,
+            },
+            session_id=scope.session_id,
+        )
+        return {
+            "ok": True,
+            "session_id": scope.session_id,
+            "cancelled": True,
+            "reason": str(reason or "user_cancel"),
+            "aborted_runner": aborted_runner,
+        }
+
+    def reset_session_cancel(self, session_id: Optional[str] = None) -> None:
+        scope = self.get_session(session_id, create=False)
+        if scope is not None:
+            scope.reset_cancel()
+
+    def is_session_cancelled(self, session_id: Optional[str] = None) -> bool:
+        scope = self.get_session(session_id, create=False)
+        return bool(scope is not None and scope.is_cancelled)
+
+    def get_session_context_mode(
+        self,
+        session_id: Optional[str] = None,
+        *,
+        thread_id: Optional[str] = None,
+    ) -> str:
+        """Resolve effective context mode for a session/thread without leaking across sibling sessions."""
+        if session_id is not None:
+            scope = self.get_session(session_id, create=False)
+            if scope is not None and scope.context_mode is not None:
+                return validate_context_mode(scope.context_mode)
+        if thread_id:
+            with self._lock:
+                thr = self.threads.get(thread_id)
+                if thr and thr.get("mode"):
+                    return validate_context_mode(str(thr["mode"]))
+        return validate_context_mode(self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE))
+
+    def set_context_mode(
+        self,
+        mode: str,
+        *,
+        thread_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Switch Studio memory policy (`kv_os` | `legacy` / `legacy_linear`); immutable per thread once turns exist.
+
+        When `session_id` is provided, policy ownership is strictly scoped to that `SessionScope`
+        so simultaneous sessions or Side-by-Side lanes cannot overwrite one another's active context mode.
+        """
         val = validate_context_mode(mode)
         opened_sibling = False
+        if session_id is not None:
+            scope = self.get_session(session_id, create=True)
+            assert scope is not None
+            scope.context_mode = val
+            tid = thread_id or scope.active_thread_id
+            if tid:
+                with self._lock:
+                    thr = self.threads.get(tid)
+                    if thr is not None:
+                        cur_tmode = thr.get("mode")
+                        if not thr.get("turns"):
+                            thr["mode"] = val
+                        elif cur_tmode != val:
+                            opened_sibling = True
+                if opened_sibling:
+                    lbl = "KV-OS Agentic" if val == "kv_os" else "Legacy Turn-Based"
+                    new_thr = self.create_thread(title=f"{lbl} Session", select=False)
+                    with self._lock:
+                        self.threads[new_thr["id"]]["mode"] = val
+                    tid = new_thr["id"]
+                scope.active_thread_id = tid
+            self.emit(
+                "state_sync",
+                {
+                    "reason": "context_mode_updated",
+                    "context_mode": val,
+                    "thread_id": tid,
+                    "session_id": scope.session_id,
+                },
+                session_id=scope.session_id,
+            )
+            rp = dict(self.get_runtime_params())
+            rp["context_mode"] = val
+            return {
+                "ok": True,
+                "context_mode": val,
+                "session_id": scope.session_id,
+                "thread_id": tid,
+                "opened_sibling_thread": opened_sibling,
+                "runtime_params": rp,
+            }
+
         tid = thread_id or self.active_thread_id
         with self._lock:
             self.runtime_params["context_mode"] = val
@@ -1744,17 +1973,23 @@ class StudioKernel:
                     thr["mode"] = val
                 elif cur_tmode != val:
                     opened_sibling = True
+        default_scope = self.get_session(self._default_session_id, create=True)
+        if default_scope is not None:
+            default_scope.context_mode = val
         if opened_sibling:
             lbl = "KV-OS Agentic" if val == "kv_os" else "Legacy Turn-Based"
             new_thr = self.create_thread(title=f"{lbl} Session", select=True)
             with self._lock:
                 self.threads[new_thr["id"]]["mode"] = val
             tid = new_thr["id"]
+        if default_scope is not None:
+            default_scope.active_thread_id = tid
         self._save_runtime_params()
         self.emit("state_sync", {"reason": "context_mode_updated", "context_mode": val, "thread_id": tid})
         return {
             "ok": True,
             "context_mode": val,
+            "session_id": self._default_session_id,
             "thread_id": tid,
             "opened_sibling_thread": opened_sibling,
             "runtime_params": self.get_runtime_params(),
@@ -1832,6 +2067,7 @@ class StudioKernel:
         message: str,
         *,
         thread_id: Optional[str] = None,
+        session_id: Optional[str] = None,
         context_mode: Optional[str] = None,
         max_rounds: Optional[int] = None,
         timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
@@ -1844,13 +2080,21 @@ class StudioKernel:
         interactive_approvals: bool = False,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode."""
-        eff_mode = validate_context_mode(context_mode or self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE))
-        tid = thread_id or self.active_thread_id
+        eff_mode = (
+            validate_context_mode(context_mode)
+            if context_mode is not None
+            else self.get_session_context_mode(session_id, thread_id=thread_id)
+        )
+        scope = self.get_session(session_id, create=True) if session_id is not None else None
+        tid = thread_id or (scope.active_thread_id if scope and scope.active_thread_id else self.active_thread_id)
         w0_before = self.working_memory.snapshot()
         with self._lock:
             thr = self.threads.get(tid) if tid else None
             if thr is None:
-                thr_created = self.create_thread(title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session", select=True)
+                thr_created = self.create_thread(
+                    title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session",
+                    select=(session_id is None),
+                )
                 tid = thr_created["id"]
                 thr = self.threads[tid]
                 thr["mode"] = eff_mode
@@ -1858,11 +2102,16 @@ class StudioKernel:
                 thr["mode"] = eff_mode
             elif thr.get("mode") and thr.get("mode") != eff_mode:
                 # Honor immutable per-thread mode by opening a clean sibling thread
-                thr_created = self.create_thread(title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session", select=True)
+                thr_created = self.create_thread(
+                    title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session",
+                    select=(session_id is None),
+                )
                 tid = thr_created["id"]
                 thr = self.threads[tid]
                 thr["mode"] = eff_mode
             prior_turns = copy.deepcopy(thr.get("turns") or [])
+        if scope is not None:
+            scope.active_thread_id = tid
 
         runner = CodingAgentRunner(
             self,
@@ -1885,12 +2134,24 @@ class StudioKernel:
 
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         final_receipt: dict[str, Any] = {}
+        deferred_done_payload: Optional[dict[str, Any]] = None
         try:
             for ev_name, payload in runner.run(message, prior_turns=prior_turns):
+                if scope is not None and scope.is_cancelled:
+                    runner.abort()
                 if ev_name == "done":
                     final_receipt = dict(payload)
                     final_receipt["thread_id"] = tid
-                yield (ev_name, {**payload, "thread_id": tid})
+                    if session_id is not None:
+                        final_receipt["session_id"] = session_id
+                    deferred_done_payload = {**payload, "thread_id": tid}
+                    if session_id is not None:
+                        deferred_done_payload["session_id"] = session_id
+                    continue
+                out_pl = {**payload, "thread_id": tid}
+                if session_id is not None:
+                    out_pl["session_id"] = session_id
+                yield (ev_name, out_pl)
         finally:
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
@@ -1904,6 +2165,15 @@ class StudioKernel:
             with self._lock:
                 turn_index = len(self.threads.get(tid, {}).get("turns") or [])
                 parent_fid = self.threads[tid]["turns"][-1]["id"] if (tid in self.threads and self.threads[tid]["turns"]) else None
+            round_receipts = list(final_receipt.get("round_receipts") or final_receipt.get("round_timings") or [])
+            mounted_brick_ids = list(
+                final_receipt.get("bricks_mounted")
+                if final_receipt.get("bricks_mounted") is not None
+                else [b["id"] for b in (world_inputs.get("bricks") or []) if b.get("id")]
+            )
+            cached_toks = final_receipt.get("cached_tokens")
+            if cached_toks is None and round_receipts:
+                cached_toks = aggregate_cached_tokens(round_receipts)
             turn_rec = {
                 "id": turn_id,
                 "user": str(message or ""),
@@ -1923,16 +2193,23 @@ class StudioKernel:
                 "receipt": {
                     "context_mode": eff_mode,
                     "coding_agent": True,
+                    "session_id": session_id or self._default_session_id,
                     "aborted": bool(final_receipt.get("aborted")),
                     "timed_out": bool(final_receipt.get("timed_out")),
                     "timeout_s": final_receipt.get("timeout_s"),
                     "max_rounds_reached": bool(final_receipt.get("max_rounds_reached")),
                     "bus_revision": world_inputs.get("bus_revision", self.bus_revision),
-                    "mounted_bricks": [b["id"] for b in (world_inputs.get("bricks") or []) if b.get("id")],
+                    "mounted_bricks": mounted_brick_ids,
+                    "bricks_mounted": mounted_brick_ids,
+                    "tombstones_applied": int(final_receipt.get("tombstones_applied") or 0),
                     "rounds": final_receipt.get("rounds", 1),
+                    "round_receipts": round_receipts,
+                    "round_timings": round_receipts,
+                    "prompt_tokens": int(final_receipt.get("prompt_tokens") or final_receipt.get("cumulative_prompt_tokens") or 0),
+                    "cached_tokens": cached_toks,
                     "mean_gen": final_receipt.get("mean_gen", 0),
                     "max_gen": final_receipt.get("max_gen", 0),
-                    "completion_tokens": final_receipt.get("total_gen", 0),
+                    "completion_tokens": final_receipt.get("completion_tokens", final_receipt.get("total_gen", 0)),
                     "think_tokens": final_receipt.get("think_tokens", 0),
                     "cutoffs": final_receipt.get("cutoffs", 0),
                     "cutoff": bool(final_receipt.get("cutoffs", 0)),
@@ -1943,7 +2220,10 @@ class StudioKernel:
                     "loop_detector_profile": final_receipt.get("loop_detector_profile"),
                     "loop_breaker_mode": final_receipt.get("loop_breaker_mode"),
                     "wall_s": final_receipt.get("wall_s", 0.0),
-                    "ttft_ms": final_receipt.get("total_ttft_ms", 0.0),
+                    "total_ms": final_receipt.get("total_ms", round(float(final_receipt.get("wall_s") or 0.0) * 1000.0, 2)),
+                    "ttft_ms": final_receipt.get("ttft_ms", final_receipt.get("total_ttft_ms", 0.0)),
+                    "tok_per_s": final_receipt.get("tok_per_s", final_receipt.get("decode_tps", 0.0)),
+                    "decode_tps": final_receipt.get("decode_tps", final_receipt.get("tok_per_s", 0.0)),
                     "cumulative_prompt_tokens": final_receipt.get("cumulative_prompt_tokens", 0),
                     "uncached_prompt_tokens": final_receipt.get("uncached_prompt_tokens", 0),
                     "stale_edits": final_receipt.get("stale_edits", 0),
@@ -1968,31 +2248,38 @@ class StudioKernel:
                 tool_events=final_receipt.get("tool_events") or [],
                 parent_frame_id=parent_fid,
                 base_ms=turn_base_ms,
-                round_timings=final_receipt.get("round_timings") or [],
+                round_timings=round_receipts,
             )
             turn_rec["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
             # Advance Ephemeral T3 TTL at coding turn end and evict expired hydrated tool/skill bricks cleanly
-            try:
-                expired_t3 = self.graph.advance_turn_ttl()
-                if expired_t3:
-                    with self._lock:
+            if eff_mode == "kv_os":
+                try:
+                    expired_t3 = self.graph.advance_turn_ttl()
+                    if expired_t3:
+                        with self._lock:
+                            for eid in expired_t3:
+                                old_b = next((b for b in self.active_bricks if b["id"] == eid), None)
+                                if old_b:
+                                    self.active_bricks = [b for b in self.active_bricks if b["id"] != eid]
+                                    old_b["tier"] = "T4"
+                                    old_b["residency"] = "TEXT_ONLY"
+                                    self.vault_bricks[eid] = old_b
+                            self.bus_revision += 1
                         for eid in expired_t3:
-                            old_b = next((b for b in self.active_bricks if b["id"] == eid), None)
-                            if old_b:
-                                self.active_bricks = [b for b in self.active_bricks if b["id"] != eid]
-                                old_b["tier"] = "T4"
-                                old_b["residency"] = "TEXT_ONLY"
-                                self.vault_bricks[eid] = old_b
-                        self.bus_revision += 1
-                    for eid in expired_t3:
-                        try:
-                            self.adapter.evict_brick(eid)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
-            self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "coding_agent_turn_done"})
-            self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode})
+                            try:
+                                self.adapter.evict_brick(eid)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+            self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "coding_agent_turn_done"}, session_id=session_id)
+            self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode}, session_id=session_id)
+            if deferred_done_payload is not None:
+                deferred_done_payload["turn_id"] = turn_id
+                deferred_done_payload["cached_tokens"] = cached_toks
+                yield ("done", deferred_done_payload)
+        elif deferred_done_payload is not None:
+            yield ("done", deferred_done_payload)
 
     def set_loop_breaker_mode(self, mode: str) -> dict[str, Any]:
         """Update live Helios loop-breaker operating mode (`off` | `monitor` | `nudge`)."""
@@ -2590,7 +2877,10 @@ class StudioKernel:
         """Bind a `MemoryCore` to this kernel and optionally apply its Soul router overrides."""
         if not isinstance(core, MemoryCore):
             raise TypeError("core must be a MemoryCore instance")
+        prev_core_id = self.active_memory_core.core_id if self.active_memory_core is not None else None
         self.active_memory_core = core
+        if prev_core_id != core.core_id:
+            self._stale_bleed_eval = None
         applied_overrides: dict[str, Any] = {}
         if apply_overrides:
             ov = core.soul.growth_policy.router_overrides or {}
@@ -2728,6 +3018,49 @@ class StudioKernel:
             found.append(entry)
         return found
 
+    def record_stale_bleed_evaluation(
+        self,
+        *,
+        stale_bleed_pct: Optional[float] = None,
+        bleed_cases: Optional[int] = None,
+        total_cases: Optional[int] = None,
+        source: str = "canary_eval",
+    ) -> dict[str, Any]:
+        """P0.3: Record a genuine measured stale-bleed evaluation result."""
+        if stale_bleed_pct is not None:
+            pct = float(stale_bleed_pct)
+            if not (0.0 <= pct <= 100.0):
+                raise ValueError(f"stale_bleed_pct must be between 0.0 and 100.0 (got {stale_bleed_pct!r})")
+            ev = {
+                "stale_bleed_pct": round(pct, 4),
+                "bleed_cases": int(bleed_cases) if bleed_cases is not None else None,
+                "total_cases": int(total_cases) if total_cases is not None else None,
+                "source": str(source or "canary_eval"),
+                "evaluated_at": round(time.time(), 3),
+            }
+        elif bleed_cases is not None and total_cases is not None:
+            tot = int(total_cases)
+            bld = int(bleed_cases)
+            if tot <= 0 or bld < 0 or bld > tot:
+                raise ValueError(f"Invalid bleed/total counts: bleed_cases={bld}, total_cases={tot}")
+            ev = {
+                "stale_bleed_pct": round((100.0 * bld) / tot, 4),
+                "bleed_cases": bld,
+                "total_cases": tot,
+                "source": str(source or "canary_eval"),
+                "evaluated_at": round(time.time(), 3),
+            }
+        else:
+            raise ValueError("Provide either stale_bleed_pct or (bleed_cases, total_cases)")
+        with self._lock:
+            self._stale_bleed_eval = ev
+        return dict(ev)
+
+    def clear_stale_bleed_evaluation(self) -> None:
+        """Reset measured stale-bleed telemetry back to unmeasured (`None`)."""
+        with self._lock:
+            self._stale_bleed_eval = None
+
     def get_memory_core_status(self) -> dict[str, Any]:
         """Return live `.kvcore/` SHA-256 verification, B10 cascading tombstone count, and VoE alpha=0 status."""
         active_preset = str(self.config_store.get("kvcore_active_preset") or "strict_systems_engineer_starter")
@@ -2771,6 +3104,10 @@ class StudioKernel:
             voe_state = "CALM_ZERO"
             voe_action = "noop_zero_perturbation"
         tau_dz = float(voe_ch.get("config", {}).get("tau_deadzone", 0.15))
+        with self._lock:
+            sb_eval = dict(self._stale_bleed_eval) if self._stale_bleed_eval is not None else None
+        stale_bleed_pct = float(sb_eval["stale_bleed_pct"]) if sb_eval is not None else None
+        stale_bleed_status = "measured" if sb_eval is not None else "unmeasured"
 
         return {
             "active_preset": active_preset,
@@ -2779,7 +3116,10 @@ class StudioKernel:
             "core_sha256": core_sha256,
             "sha256_verified": sha_verified,
             "b10_tombstone_count": tombstone_count,
-            "stale_bleed_pct": 0.0,
+            "stale_bleed_pct": stale_bleed_pct,
+            "stale_bleed_status": stale_bleed_status,
+            "stale_bleed_measured": sb_eval is not None,
+            "stale_bleed_eval": sb_eval,
             "cascading_tombstones_enabled": True,
             "voe_alpha": voe_alpha,
             "voe_state": voe_state,
@@ -2858,6 +3198,8 @@ class StudioKernel:
             "b10_tombstones": {
                 "count": status["b10_tombstone_count"],
                 "stale_bleed_pct": status["stale_bleed_pct"],
+                "stale_bleed_status": status["stale_bleed_status"],
+                "stale_bleed_measured": status["stale_bleed_measured"],
                 "cascading_enabled": status["cascading_tombstones_enabled"],
             },
             "voe_deadzone": {
@@ -3243,20 +3585,57 @@ class StudioKernel:
     # SSE Event Bus
     # ------------------------------------------------------------------
 
-    def subscribe_events(self) -> queue.Queue[tuple[str, dict[str, Any]]]:
+    def subscribe_events(
+        self,
+        *,
+        session_id: Optional[str] = None,
+    ) -> queue.Queue[tuple[str, dict[str, Any]]]:
         q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=256)
+        if session_id is not None:
+            scope = self.get_session(session_id, create=True)
+            assert scope is not None
+            with self._sse_lock:
+                scope.subscribers.append(q)
+            return q
         with self._sse_lock:
             self._sse_subscribers.append(q)
         return q
 
-    def unsubscribe_events(self, q: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
+    def unsubscribe_events(
+        self,
+        q: queue.Queue[tuple[str, dict[str, Any]]],
+        *,
+        session_id: Optional[str] = None,
+    ) -> None:
+        if session_id is not None:
+            scope = self.get_session(session_id, create=False)
+            if scope is not None:
+                with self._sse_lock:
+                    if q in scope.subscribers:
+                        scope.subscribers.remove(q)
+            return
         with self._sse_lock:
             if q in self._sse_subscribers:
                 self._sse_subscribers.remove(q)
+        with self._sessions_lock:
+            scopes = list(self._sessions.values())
+        with self._sse_lock:
+            for sc in scopes:
+                if q in sc.subscribers:
+                    sc.subscribers.remove(q)
 
-    def emit(self, event_type: str, data: dict[str, Any]) -> None:
+    def emit(
+        self,
+        event_type: str,
+        data: dict[str, Any],
+        *,
+        session_id: Optional[str] = None,
+    ) -> None:
         now_ts = round(time.time(), 3)
         payload = {"ts": now_ts, **data}
+        eff_sid = str(session_id).strip() if session_id is not None and str(session_id).strip() else None
+        if eff_sid is not None:
+            payload.setdefault("session_id", eff_sid)
         if event_type == "timeline_span_start":
             sid = str(data.get("span_id") or "").strip()
             if sid:
@@ -3287,6 +3666,20 @@ class StudioKernel:
                 if fid:
                     for k in [k for k in self._live_timeline_spans if fid in k]:
                         self._live_timeline_spans.pop(k, None)
+        if eff_sid is not None:
+            scope = self.get_session(eff_sid, create=False)
+            if scope is not None:
+                with self._sse_lock:
+                    dead_s: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+                    for q in scope.subscribers:
+                        try:
+                            q.put_nowait((event_type, payload))
+                        except queue.Full:
+                            dead_s.append(q)
+                    for q in dead_s:
+                        if q in scope.subscribers:
+                            scope.subscribers.remove(q)
+            return
         with self._sse_lock:
             dead: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
             for q in self._sse_subscribers:
@@ -10232,18 +10625,54 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         gpu_ids: Optional[set[str]] = None,
         tool_transcript: str = "",
+        context_mode: Optional[str] = None,
+        auto_page_turns: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
 
         Guarantees ZERO bytes of denied or above-horizon bricks (even if mounted hot as T2 by a human)
         ever enter Brick-0, binder, inline micro-bricks, or the composed messages.
+
+        P0.1: When `context_mode="legacy"` (or `"legacy_linear"`), composes a genuine append-only
+        linear conversation message array with zero `.kvb` brick wrapping or turn paging.
         """
         tid = thread_id or self.active_thread_id
         eff_view = self._effective_chat_view(tid, view=view)
+        eff_mode = validate_context_mode(context_mode) if context_mode is not None else "kv_os"
+
+        if eff_mode == "legacy":
+            with self._lock:
+                thr = self.threads.get(tid) or {}
+                linear_turns = list(thr.get("turns") or [])
+            tools_section = self._build_tools_prompt_block() if enable_tools else ""
+            messages: list[dict[str, Any]] = []
+            if tools_section:
+                messages.append({"role": "system", "content": tools_section.strip()})
+            for t in linear_turns:
+                u_txt = str(t.get("user") or "")
+                a_txt = str(t.get("assistant") or "")
+                if u_txt:
+                    messages.append({"role": "user", "content": u_txt})
+                if a_txt:
+                    messages.append({"role": "assistant", "content": a_txt})
+            cur_user = f"{message}{tool_transcript}"
+            messages.append({"role": "user", "content": cur_user})
+            return {
+                "view": eff_view,
+                "context_mode": "legacy",
+                "bricks": [],
+                "brick0_text": "",
+                "binder": "",
+                "inline_blocks": [],
+                "user_tail": cur_user,
+                "messages": messages,
+            }
+
+        eff_auto_page = self.auto_page_turns if auto_page_turns is None else bool(auto_page_turns)
         with self._lock:
             raw_bricks = copy.deepcopy(self.active_bricks)
             thr = self.threads.get(tid) or {}
-            if self.auto_page_turns:
+            if eff_auto_page:
                 active_turns = []
             else:
                 active_turns = [t for t in (thr.get("turns") or []) if not t.get("paged_out")]
@@ -10275,6 +10704,7 @@ class StudioKernel:
         messages = [{"role": "user", "content": user_tail}]
         return {
             "view": eff_view,
+            "context_mode": "kv_os",
             "bricks": cur_bricks,
             "brick0_text": brick0_text,
             "binder": binder,
@@ -10292,39 +10722,75 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         max_rounds: int = 8,
         model: Optional[str] = None,
+        *,
+        context_mode: Optional[str] = None,
+        session_id: Optional[str] = None,
+        allow_native_bricks: bool = False,
+        auto_page_turns: Optional[bool] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Streaming Studio chat with immutable per-generation `bus_revision` pinning and strict `CallerView` filtering."""
+        """Streaming Studio chat with policy-based execution (`kv_os` | `legacy`), per-session isolation, and normalized receipts."""
         eff_max_tokens = enforce_thinking_max_tokens(
             max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
         )
-        tid = thread_id or self.active_thread_id
-        if tid not in self.threads:
-            self.threads[tid] = {
-                "id": tid,
-                "title": "Session",
-                "parent_id": None,
-                "fork_turn_index": None,
-                "base_checkpoint_id": None,
-                "horizon_rank": None,
-                "horizon_immutable": False,
-                "strip_summaries": False,
-                "turns": [],
-                "created_at": round(time.time(), 3),
-            }
-        self.active_thread_id = tid
+        scope = self.get_session(session_id, create=True) if session_id is not None else None
+        tid = thread_id or (scope.active_thread_id if scope and scope.active_thread_id else self.active_thread_id)
+        if context_mode is not None:
+            eff_mode = validate_context_mode(context_mode)
+        else:
+            eff_mode = self.get_session_context_mode(session_id, thread_id=tid)
+        use_native_kv = (eff_mode == "kv_os") or bool(allow_native_bricks)
+        if auto_page_turns is not None:
+            eff_auto_page = bool(auto_page_turns)
+        elif scope is not None and scope.auto_page_turns is not None:
+            eff_auto_page = bool(scope.auto_page_turns)
+        elif eff_mode == "legacy":
+            eff_auto_page = False
+        else:
+            eff_auto_page = bool(self.auto_page_turns)
+
+        with self._lock:
+            if tid not in self.threads:
+                self.threads[tid] = {
+                    "id": tid,
+                    "title": "Session",
+                    "parent_id": None,
+                    "fork_turn_index": None,
+                    "base_checkpoint_id": None,
+                    "horizon_rank": None,
+                    "horizon_immutable": False,
+                    "strip_summaries": False,
+                    "mode": eff_mode,
+                    "turns": [],
+                    "created_at": round(time.time(), 3),
+                }
+            elif not self.threads[tid].get("turns") and not self.threads[tid].get("mode"):
+                self.threads[tid]["mode"] = eff_mode
+        if session_id is None:
+            self.active_thread_id = tid
+        elif scope is not None:
+            scope.active_thread_id = tid
         chat_view = self._effective_chat_view(tid, view=view)
+
+        def _is_cancelled() -> bool:
+            return bool(scope is not None and scope.is_cancelled)
+
+        if _is_cancelled():
+            reason = str(scope.metadata.get("cancel_reason") or "cancelled") if scope else "cancelled"
+            yield ("cancelled", {"session_id": scope.session_id if scope else None, "thread_id": tid, "context_mode": eff_mode, "reason": reason})
+            yield ("done", {"ok": False, "cancelled": True, "session_id": scope.session_id if scope else None, "thread_id": tid, "context_mode": eff_mode})
+            return
 
         cleaned_msg, inline_actions = self._apply_inline_composer_commands(message, view=view)
         if inline_actions:
             yield ("inline_commands", {"actions": inline_actions})
         if not cleaned_msg:
-            yield ("done", {"ok": True, "inline_only": True, "actions": inline_actions})
+            yield ("done", {"ok": True, "inline_only": True, "actions": inline_actions, "context_mode": eff_mode})
             return
 
         health = self.adapter.health()
         if not health.get("live"):
             yield ("error", {"error": f"Backend ({self.adapter.name}) offline: {health.get('error', 'unreachable')}"})
-            yield ("done", {"ok": False})
+            yield ("done", {"ok": False, "context_mode": eff_mode})
             return
 
         req_model = str(model or "").strip()
@@ -10344,6 +10810,17 @@ class StudioKernel:
         eff_max_rounds = max(1, int(max_rounds)) if enable_tools else 1
         final_answer = ""
         last_stats: dict[str, Any] = {}
+        last_round_mount_info: dict[str, Any] = {
+            "bus_revision": self.bus_revision,
+            "checkpoint_id": None,
+            "compose_ms": 0.0,
+            "extract_total_ms": 0.0,
+            "total_tokens": 0,
+            "total_pages": 0,
+            "brick_meta": [],
+            "vram_map": {},
+        }
+        cancelled = False
 
         try:
             adapter_supports_brick_ids = False
@@ -10352,34 +10829,60 @@ class StudioKernel:
             except Exception:
                 adapter_supports_brick_ids = False
             for round_idx in range(eff_max_rounds):
+                if _is_cancelled():
+                    cancelled = True
+                    break
                 r_start_ms = round((time.perf_counter() - t_chat_wall0) * 1000.0, 2)
                 live_chat_sid = f"live_chat_{turn_id}_r{round_idx + 1}"
-                self.emit("timeline_span_start", {
-                    "thread_id": tid,
-                    "span_id": live_chat_sid,
-                    "agent_id": "main",
-                    "lane_kind": "agent",
-                    "track": "think",
-                    "label": f"<think> R{round_idx + 1} (streaming…)",
-                    "start_ms": round(turn_base_ms + r_start_ms, 2),
-                })
-                # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
-                mount_info = self.sync_kv(
-                    model_id=model_id,
-                    view=chat_view,
-                    skip_mount=adapter_supports_brick_ids,
+                self.emit(
+                    "timeline_span_start",
+                    {
+                        "thread_id": tid,
+                        "span_id": live_chat_sid,
+                        "agent_id": "main",
+                        "lane_kind": "agent",
+                        "track": "think",
+                        "label": f"<think> R{round_idx + 1} (streaming…)",
+                        "start_ms": round(turn_base_ms + r_start_ms, 2),
+                    },
+                    session_id=session_id,
                 )
-                pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
-                pinned_ckpt = mount_info["checkpoint_id"]
-                with self._lock:
-                    self._pinned_generations[gen_id] = {
+                if use_native_kv:
+                    # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
+                    mount_info = self.sync_kv(
+                        model_id=model_id,
+                        view=chat_view,
+                        skip_mount=adapter_supports_brick_ids,
+                    )
+                    pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
+                    pinned_ckpt = mount_info["checkpoint_id"]
+                    with self._lock:
+                        self._pinned_generations[gen_id] = {
+                            "bus_revision": pinned_bus_rev,
+                            "checkpoint_id": pinned_ckpt,
+                            "started_at": round(time.time(), 3),
+                        }
+                else:
+                    # P0.1: legacy_linear performs ZERO native .kvb brick extraction/mounting!
+                    pinned_bus_rev = int(self.bus_revision)
+                    pinned_ckpt = None
+                    mount_info = {
                         "bus_revision": pinned_bus_rev,
-                        "checkpoint_id": pinned_ckpt,
-                        "started_at": round(time.time(), 3),
+                        "checkpoint_id": None,
+                        "compose_ms": 0.0,
+                        "extract_total_ms": 0.0,
+                        "total_tokens": 0,
+                        "total_pages": 0,
+                        "brick_meta": [],
+                        "vram_map": {},
+                        "helios_brick_ids": [],
                     }
+                last_round_mount_info = mount_info
 
                 yield ("mount", {
                     "round": round_idx,
+                    "context_mode": eff_mode,
+                    "native_kv_bypassed": not use_native_kv,
                     "bus_revision": pinned_bus_rev,
                     "checkpoint_id": pinned_ckpt,
                     "compose_ms": mount_info["compose_ms"],
@@ -10390,7 +10893,7 @@ class StudioKernel:
                     "vram_map": mount_info["vram_map"],
                 })
 
-                gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []}
+                gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
                 composed = self.compose_chat_context(
                     cleaned_msg,
                     thread_id=tid,
@@ -10398,6 +10901,8 @@ class StudioKernel:
                     view=chat_view,
                     gpu_ids=gpu_ids,
                     tool_transcript=tool_transcript,
+                    context_mode="kv_os" if use_native_kv else "legacy",
+                    auto_page_turns=eff_auto_page,
                 )
                 cur_bricks = composed["bricks"]
                 messages = composed["messages"]
@@ -10424,8 +10929,8 @@ class StudioKernel:
                 stream_kwargs: dict[str, Any] = {
                     "model_id": model_id,
                     "messages": messages,
-                    "checkpoint_id": pinned_ckpt,
-                    "tail_only": bool(pinned_ckpt),
+                    "checkpoint_id": pinned_ckpt if use_native_kv else None,
+                    "tail_only": bool(pinned_ckpt) if use_native_kv else False,
                     "max_tokens": eff_max_tokens,
                 }
                 try:
@@ -10439,14 +10944,15 @@ class StudioKernel:
                     ):
                         stream_kwargs["loop_breaker_mode"] = active_loop_mode
                     # Wave U6.3: use Helios atomic pinned ephemeral inline view (`kvlink_brick_ids`)
-                    # whenever supported, eliminating unpinned `/v1/kv/mount` checkpoint leaks & races.
-                    if "brick_ids" in sig_params and mount_info.get("helios_brick_ids"):
+                    # ONLY when native KV is enabled (`use_native_kv=True`).
+                    if use_native_kv and "brick_ids" in sig_params and mount_info.get("helios_brick_ids"):
                         stream_kwargs["brick_ids"] = list(mount_info["helios_brick_ids"])
                         stream_kwargs["compose_mode"] = str(mount_info.get("compose_mode") or "naive_last")
                         stream_kwargs["checkpoint_id"] = None
                         stream_kwargs["tail_only"] = True
                 except Exception:
                     pass
+                round_stats: dict[str, Any] = {}
                 try:
                     last_h20_seen: Optional[float] = None
                     round_think_chunks = 0
@@ -10454,6 +10960,9 @@ class StudioKernel:
                     live_out_sid: Optional[str] = None
                     round_p_loop_series: list[float] = []
                     for ev in self.adapter.stream_completion(**stream_kwargs):
+                        if _is_cancelled():
+                            cancelled = True
+                            break
                         etype = ev.get("type")
                         if etype == "ttft":
                             yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
@@ -10508,24 +11017,29 @@ class StudioKernel:
                             if delta_txt and round_first_content_ms is None:
                                 round_first_content_ms = round((time.perf_counter() - t_chat_wall0) * 1000.0, 2)
                                 live_out_sid = f"live_out_{turn_id}_r{round_idx + 1}"
-                                self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "ok"})
-                                self.emit("timeline_span_start", {
-                                    "thread_id": tid,
-                                    "span_id": live_out_sid,
-                                    "agent_id": "main",
-                                    "lane_kind": "agent",
-                                    "track": "output",
-                                    "label": f"Reply R{round_idx + 1} (streaming…)",
-                                    "start_ms": round(turn_base_ms + round_first_content_ms, 2),
-                                })
+                                self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "ok"}, session_id=session_id)
+                                self.emit(
+                                    "timeline_span_start",
+                                    {
+                                        "thread_id": tid,
+                                        "span_id": live_out_sid,
+                                        "agent_id": "main",
+                                        "lane_kind": "agent",
+                                        "track": "output",
+                                        "label": f"Reply R{round_idx + 1} (streaming…)",
+                                        "start_ms": round(turn_base_ms + round_first_content_ms, 2),
+                                    },
+                                    session_id=session_id,
+                                )
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
                             content_acc.append(ev["delta"])
                             yield ("content", {"delta": ev["delta"]})
                         elif etype == "done":
-                            last_stats = ev
+                            round_stats = dict(ev)
+                            last_stats = round_stats
                             stream_finished = True
                             ev_ttft_val = float(ev.get("ttft_ms") or 0.0)
-                            if ev_ttft_val > 0.0:
+                            if use_native_kv and ev_ttft_val > 0.0:
                                 with self._lock:
                                     last_kv = self._last_kvlink_sample
                                 if last_kv is not None and int(last_kv.get("rev") or -1) == pinned_bus_rev:
@@ -10545,29 +11059,58 @@ class StudioKernel:
                     if not stream_finished:
                         self.perf.abort_stream(stream_req_id)
 
+                if cancelled:
+                    self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "cancelled"}, session_id=session_id)
+                    if live_out_sid:
+                        self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": "cancelled"}, session_id=session_id)
+                    break
+
+                r_elapsed_ms = round((time.perf_counter() - t_stream_start) * 1000.0, 2)
                 r_end_ms = round((time.perf_counter() - t_chat_wall0) * 1000.0, 2)
                 r_think_end_ms = (
                     round_first_content_ms
                     if (round_first_content_ms is not None and round_think_chunks > 0)
                     else r_end_ms
                 )
-                chat_round_timings.append({
-                    "round": round_idx + 1,
-                    "compose_ms": round(float(mount_info.get("compose_ms") or 0.0), 2),
-                    "think_start_ms": r_start_ms,
-                    "think_end_ms": r_think_end_ms,
-                    "reply_start_ms": round_first_content_ms,
-                    "reply_end_ms": r_end_ms,
-                    "think_tokens": int(last_stats.get("think_tokens") or round_think_chunks),
-                    "content_tokens": int(last_stats.get("completion_tokens") or stream_tok_chunks),
-                    "p_loop": last_stats.get("p_loop"),
-                    "p_loop_series": round_p_loop_series[-32:] if round_p_loop_series else None,
-                    "h_top20": last_stats.get("h_top20"),
-                    "cutoff": bool(last_stats.get("cutoff")),
-                })
-                self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "ok"})
+                round_mounted_ids = (
+                    [b["id"] for b in cur_bricks if b.get("id")]
+                    if use_native_kv
+                    else []
+                )
+                round_tombstones = 0
+                if use_native_kv:
+                    round_tombstones = len(self.t3_tombstones)
+                    if self.active_memory_core is not None:
+                        round_tombstones += sum(
+                            1 for ev in self.active_memory_core.history.events if getattr(ev, "tainted", False)
+                        )
+                est_msg_prompt_tokens = sum(estimate_tokens(str(m.get("content") or "")) for m in messages)
+                norm_rr = normalize_model_round_receipt(
+                    round_index=round_idx + 1,
+                    stats=round_stats,
+                    context_mode=eff_mode,
+                    bricks_mounted=round_mounted_ids,
+                    tombstones_applied=round_tombstones,
+                    fallback_prompt_tokens=int(mount_info.get("total_tokens") or est_msg_prompt_tokens),
+                    fallback_completion_tokens=stream_tok_chunks,
+                    fallback_think_tokens=round_think_chunks,
+                    fallback_total_ms=r_elapsed_ms,
+                    compose_ms=float(mount_info.get("compose_ms") or 0.0),
+                    extra={
+                        "think_start_ms": r_start_ms,
+                        "think_end_ms": r_think_end_ms,
+                        "reply_start_ms": round_first_content_ms,
+                        "reply_end_ms": r_end_ms,
+                        "content_tokens": int(round_stats.get("completion_tokens") or stream_tok_chunks),
+                        "p_loop": round_stats.get("p_loop"),
+                        "p_loop_series": round_p_loop_series[-32:] if round_p_loop_series else None,
+                        "h_top20": round_stats.get("h_top20"),
+                    },
+                )
+                chat_round_timings.append(norm_rr)
+                self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "ok"}, session_id=session_id)
                 if live_out_sid:
-                    self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": "ok"})
+                    self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": "ok"}, session_id=session_id)
 
                 full_content = "".join(content_acc)
                 final_answer = full_content
@@ -10619,6 +11162,13 @@ class StudioKernel:
                             t_summary = json.dumps(concise, ensure_ascii=False)
                         else:
                             t_summary = json.dumps(raw_payload, ensure_ascii=False)
+
+                        if not use_native_kv:
+                            # P0.1: Legacy flat mode appends tool output directly into linear text history (zero T3 bricks!)
+                            tool_transcript += (
+                                f"\n\n### TOOL RESULT: {tname}\nArgs: {json.dumps(targs)}\nResult: {t_summary}\n"
+                            )
+                            continue
 
                         t3_ent, superseded = self.graph.register_tool_brick(
                             tool_name=tname,
@@ -10672,38 +11222,83 @@ class StudioKernel:
             with self._lock:
                 self._pinned_generations.pop(gen_id, None)
 
-        # Advance Ephemeral T3 TTL at user turn end and evict expired bricks to T4 Vault
-        expired_t3 = self.graph.advance_turn_ttl()
-        if expired_t3:
-            with self._lock:
-                for eid in expired_t3:
-                    old_b = next((b for b in self.active_bricks if b["id"] == eid), None)
-                    if old_b:
-                        self.active_bricks = [b for b in self.active_bricks if b["id"] != eid]
-                        old_b["tier"] = "T4"
-                        old_b["residency"] = "TEXT_ONLY"
-                        self.vault_bricks[eid] = old_b
-                for b in self.active_bricks:
-                    if b.get("tier") == "T3":
-                        ent = self.graph.get_entity(b["id"])
-                        if ent:
-                            b["age_turns"] = ent.get("age_turns", b.get("age_turns", 0))
-                self.bus_revision += 1
-            self._save_persisted_vault()
-            for eid in expired_t3:
-                self.adapter.evict_brick(eid)
-            self.emit("ttl_evicted", {"evicted_ids": expired_t3})
+        if cancelled:
+            reason = str(scope.metadata.get("cancel_reason") or "cancelled") if scope else "cancelled"
+            yield ("cancelled", {
+                "session_id": scope.session_id if scope else None,
+                "thread_id": tid,
+                "turn_id": turn_id,
+                "context_mode": eff_mode,
+                "reason": reason,
+            })
+            yield ("done", {
+                "ok": False,
+                "cancelled": True,
+                "session_id": scope.session_id if scope else None,
+                "thread_id": tid,
+                "turn_id": turn_id,
+                "context_mode": eff_mode,
+            })
+            return
 
+        # Advance Ephemeral T3 TTL at user turn end and evict expired bricks to T4 Vault (KV-OS mode only)
+        expired_t3: list[str] = []
+        if use_native_kv:
+            expired_t3 = self.graph.advance_turn_ttl()
+            if expired_t3:
+                with self._lock:
+                    for eid in expired_t3:
+                        old_b = next((b for b in self.active_bricks if b["id"] == eid), None)
+                        if old_b:
+                            self.active_bricks = [b for b in self.active_bricks if b["id"] != eid]
+                            old_b["tier"] = "T4"
+                            old_b["residency"] = "TEXT_ONLY"
+                            self.vault_bricks[eid] = old_b
+                    for b in self.active_bricks:
+                        if b.get("tier") == "T3":
+                            ent = self.graph.get_entity(b["id"])
+                            if ent:
+                                b["age_turns"] = ent.get("age_turns", b.get("age_turns", 0))
+                    self.bus_revision += 1
+                self._save_persisted_vault()
+                for eid in expired_t3:
+                    self.adapter.evict_brick(eid)
+                self.emit("ttl_evicted", {"evicted_ids": expired_t3}, session_id=session_id)
+
+        last_rr = chat_round_timings[-1] if chat_round_timings else {}
+        agg_cached = aggregate_cached_tokens(chat_round_timings)
+        if agg_cached is None:
+            agg_cached = extract_cached_tokens(last_stats)
+        turn_total_ms = round((time.perf_counter() - t_chat_wall0) * 1000.0, 2)
+        if last_rr.get("total_ms") and len(chat_round_timings) == 1:
+            turn_total_ms = max(turn_total_ms, float(last_rr["total_ms"]))
+        eff_tok_per_s = float(
+            last_rr.get("tok_per_s")
+            if last_rr.get("tok_per_s") is not None
+            else (last_stats.get("tok_per_s") or last_stats.get("decode_tps") or 0.0)
+        )
+        eff_bricks_mounted = (
+            [b["id"] for b in self.active_bricks]
+            if use_native_kv
+            else []
+        )
+        eff_tombstones_applied = int(last_rr.get("tombstones_applied") or 0)
         receipt = {
             "turn_id": turn_id,
-            "bus_revision": self.last_mount_info.get("bus_revision", self.bus_revision),
-            "ttft_ms": last_stats.get("ttft_ms", 0.0),
-            "compose_ms": self.last_mount_info.get("compose_ms", 0.0),
-            "prompt_tokens": last_stats.get("prompt_tokens", self.last_mount_info.get("total_tokens", 0)),
-            "completion_tokens": last_stats.get("completion_tokens", 0),
-            "think_tokens": last_stats.get("think_tokens", 0),
-            "decode_tps": last_stats.get("decode_tps", 0.0),
-            "wall_s": last_stats.get("wall_s", 0.0),
+            "session_id": scope.session_id if scope is not None else self._default_session_id,
+            "context_mode": eff_mode,
+            "native_kv_bypassed": not use_native_kv,
+            "bus_revision": last_round_mount_info.get("bus_revision", self.bus_revision),
+            "ttft_ms": last_rr.get("ttft_ms", last_stats.get("ttft_ms", 0.0)),
+            "compose_ms": last_round_mount_info.get("compose_ms", 0.0) if use_native_kv else 0.0,
+            "total_ms": turn_total_ms,
+            "prompt_tokens": last_rr.get("prompt_tokens", last_stats.get("prompt_tokens", last_round_mount_info.get("total_tokens", 0))),
+            "cached_tokens": agg_cached,
+            "completion_tokens": last_rr.get("completion_tokens", last_stats.get("completion_tokens", 0)),
+            "think_tokens": last_rr.get("think_tokens", last_stats.get("think_tokens", 0)),
+            "decode_tps": eff_tok_per_s,
+            "tok_per_s": eff_tok_per_s,
+            "wall_s": last_stats.get("wall_s", round(turn_total_ms / 1000.0, 3)),
             "cutoff": bool(last_stats.get("cutoff", False)),
             "max_tokens": eff_max_tokens,
             "dpo_scale": last_stats.get("dpo_scale", self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE)),
@@ -10717,12 +11312,15 @@ class StudioKernel:
             "phase1_nov8_hits": int(last_stats.get("phase1_nov8_hits") or 0),
             "phase1_nov8_window": int(last_stats.get("phase1_nov8_window") or 12),
             "loop_breaker_mode": last_stats.get("loop_breaker_mode", self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE)),
-            "mounted_bricks": [b["id"] for b in self.active_bricks],
+            "mounted_bricks": eff_bricks_mounted,
+            "bricks_mounted": eff_bricks_mounted,
+            "tombstones_applied": eff_tombstones_applied,
+            "round_receipts": list(chat_round_timings),
             "tool_calls": tool_calls_log,
             "ttl_evicted": expired_t3,
         }
         thinking_txt = "".join(think_acc)
-        world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before)
+        world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
         with self._lock:
             turn_index = len(self.threads.get(tid, {}).get("turns") or [])
             parent_fid = self.threads[tid]["turns"][-1]["id"] if (tid in self.threads and self.threads[tid]["turns"]) else None
@@ -10730,13 +11328,14 @@ class StudioKernel:
             "id": turn_id,
             "user": cleaned_msg,
             "assistant": final_answer,
-            "paged_out": bool(self.auto_page_turns),
+            "paged_out": bool(eff_auto_page),
             "has_thinking": bool(thinking_txt),
             "turn_index": turn_index,
             "kind": "chat",
+            "context_mode": eff_mode,
             "frame_summary": {
-                "n_bricks": len(world_inputs.get("bricks") or []),
-                "brick_tokens": sum(int(b.get("tokens") or 0) for b in (world_inputs.get("bricks") or [])),
+                "n_bricks": len(world_inputs.get("bricks") or []) if use_native_kv else 0,
+                "brick_tokens": sum(int(b.get("tokens") or 0) for b in (world_inputs.get("bricks") or [])) if use_native_kv else 0,
                 "w0_rev": int((world_inputs.get("w0_after") or {}).get("revision") or 0),
                 "w0_changed": bool((world_inputs.get("w0_diff") or {}).get("changed")),
                 "n_tools": len(tool_calls_log),
@@ -10761,12 +11360,13 @@ class StudioKernel:
             round_timings=chat_round_timings,
         )
         turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
-        self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done"})
+        self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done"}, session_id=session_id)
 
         yield ("done", {
             "ok": True,
             "turn": turn_record,
-            "vram_map": self.adapter.vram_map(),
+            "receipt": receipt,
+            "vram_map": self.adapter.vram_map() if use_native_kv else {},
         })
 
     # ------------------------------------------------------------------

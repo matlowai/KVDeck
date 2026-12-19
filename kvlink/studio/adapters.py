@@ -340,6 +340,32 @@ def enforce_thinking_max_tokens(requested: Optional[int]) -> int:
     return max(int(requested), MIN_THINKING_MAX_TOKENS)
 
 
+def extract_cached_tokens(usage: Optional[Mapping[str, Any]]) -> Optional[int]:
+    """Extract provider-reported cached prompt tokens without dropping or coercing None to 0.
+
+    Supports OpenAI/vLLM/SGLang (`prompt_tokens_details.cached_tokens`),
+    top-level `cached_tokens`, Anthropic (`cache_read_input_tokens`),
+    and DeepSeek (`prompt_cache_hit_tokens`), as well as nested `usage` dicts.
+    """
+    if not isinstance(usage, Mapping):
+        return None
+    nested = usage.get("usage")
+    if isinstance(nested, Mapping):
+        nested_val = extract_cached_tokens(nested)
+        if nested_val is not None:
+            return nested_val
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, Mapping):
+        v = details.get("cached_tokens")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return max(0, int(v))
+    for k in ("cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens"):
+        v = usage.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return max(0, int(v))
+    return None
+
+
 def validate_dpo_scale(scale: float) -> float:
     """Validate `dpo_scale` strictly within `[0.0, 0.60]`."""
     val = float(scale)
@@ -2723,15 +2749,19 @@ class HeliosAdapter:
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
         comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
         prompt_toks = int(usage.get("prompt_tokens") or 0)
+        total_ms = round((t_end - t0) * 1000.0, 2)
+        decode_tps = round(comp_toks / gen_s, 1)
         done_ev: dict[str, Any] = {
-            "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+            "cached_tokens": extract_cached_tokens(usage),
             "type": "done",
             "ttft_ms": round(ttft_ms, 2),
             "wall_s": round(t_end - t0, 2),
+            "total_ms": total_ms,
             "prompt_tokens": prompt_toks,
             "completion_tokens": comp_toks,
             "think_tokens": think_toks,
-            "decode_tps": round(comp_toks / gen_s, 1),
+            "decode_tps": decode_tps,
+            "tok_per_s": decode_tps,
             "finish_reason": finish_reason or "stop",
             "cutoff": finish_reason == "length",
             "max_tokens": payload["max_tokens"],
@@ -3244,12 +3274,19 @@ class OpenAIFallbackAdapter:
             tools=tools,
         )
         # Context-fit max_tokens dynamically against server max_model_len (zero artificial sandbagging;
-        # preserves >= 65536 floor whenever the backend window permits it).
+        # P0.12 standing order: preserves >= 65536 floor across context-fit and HTTP-retry adjustments).
         srv_ctx = self._resolve_max_model_len()
         if srv_ctx and srv_ctx > 0:
             est_prompt = self._estimate_payload_prompt_tokens(payload.get("messages") or [], tools=tools)
             avail = srv_ctx - est_prompt - 1024
-            if avail > 0 and int(payload["max_tokens"]) > avail:
+            if self.is_thinking_model:
+                if avail >= MIN_THINKING_MAX_TOKENS and int(payload["max_tokens"]) > avail:
+                    payload["max_tokens"] = avail
+                elif avail < MIN_THINKING_MAX_TOKENS and int(payload["max_tokens"]) > MIN_THINKING_MAX_TOKENS:
+                    # Clamp to 65,536 floor rather than silently dropping a reasoning request below 64k.
+                    # If the server genuinely cannot fit prompt + 65,536, HTTP 400 retry below fails closed.
+                    payload["max_tokens"] = MIN_THINKING_MAX_TOKENS
+            elif avail > 0 and int(payload["max_tokens"]) > avail:
                 payload["max_tokens"] = avail
 
         headers = {"Content-Type": "application/json"}
@@ -3277,6 +3314,10 @@ class OpenAIFallbackAdapter:
         retried_max = False
         retried_stream_opts = False
         for _attempt in range(3):
+            if self.is_thinking_model:
+                payload["max_tokens"] = enforce_thinking_max_tokens(
+                    int(payload.get("max_tokens") or DEFAULT_THINKING_MAX_TOKENS)
+                )
             req = _make_req(payload)
             try:
                 resp_ctx = urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s)))
@@ -3293,6 +3334,12 @@ class OpenAIFallbackAdapter:
                     else None
                 )
                 if retry_max is not None and retry_max > 0:
+                    if self.is_thinking_model and retry_max < MIN_THINKING_MAX_TOKENS:
+                        raise ValueError(
+                            f"Refusing to drop thinking-model max_tokens to {retry_max} "
+                            f"(< {MIN_THINKING_MAX_TOKENS} hard floor) after HTTP 400 context overflow: "
+                            f"{err_body[:300]}"
+                        ) from None
                     payload["max_tokens"] = retry_max
                     retried_max = True
                     continue
@@ -3376,15 +3423,20 @@ class OpenAIFallbackAdapter:
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
         has_usage_comp = usage.get("completion_tokens") is not None
         comp_toks = int(usage["completion_tokens"]) if has_usage_comp else (think_toks + content_chunks)
+        total_ms = round((t_end - t0) * 1000.0, 2)
+        decode_tps = round(comp_toks / gen_s, 1)
         done_ev: dict[str, Any] = {
             "type": "done",
             "model": payload["model"],
             "ttft_ms": round(ttft_ms, 2),
             "wall_s": round(t_end - t0, 2),
+            "total_ms": total_ms,
             "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "cached_tokens": extract_cached_tokens(usage),
             "completion_tokens": comp_toks,
             "think_tokens": think_toks,
-            "decode_tps": round(comp_toks / gen_s, 1),
+            "decode_tps": decode_tps,
+            "tok_per_s": decode_tps,
             "finish_reason": finish_reason or "stop",
             "cutoff": finish_reason == "length",
             "max_tokens": payload["max_tokens"],

@@ -712,6 +712,26 @@ class EpisodicHistory:
         self.events.append(ev)
         return ev
 
+    def superseded_events(
+        self,
+        *,
+        target: Optional[str] = None,
+        brick_id: Optional[str] = None,
+    ) -> list[CausalEvent]:
+        """Return all tainted (superseded / tombstoned) events for human audit inspection."""
+        tgt_norm = str(target or "").strip()
+        bid_norm = str(brick_id or "").strip()
+        out: list[CausalEvent] = []
+        for ev in self.events:
+            if not ev.tainted:
+                continue
+            if tgt_norm and ev.target != tgt_norm:
+                continue
+            if bid_norm and ev.brick_id != bid_norm:
+                continue
+            out.append(ev)
+        return out
+
     def active_events(
         self,
         *,
@@ -1480,31 +1500,53 @@ class EpisodicHistory:
             self.lessons_md = "# Episodic Lessons & Invariants\n\n" + bullet + "\n"
         return True
 
-    def render_ledger(self, max_events: Optional[int] = None) -> str:
-        """Render the chronological L3 ledger as markdown (never silently truncating by default!)."""
-        total = len(self.events)
+    def render_ledger(
+        self,
+        max_events: Optional[int] = None,
+        *,
+        include_superseded: bool = False,
+    ) -> str:
+        """Render the chronological L3 ledger as markdown.
+
+        P0.4 contract: `include_superseded=False` (default) renders ONLY active
+        (non-tainted) facts for eligible model prompt inputs so superseded /
+        tombstoned values never leak into active context. Pass
+        `include_superseded=True` or call `render_audit_history()` for full
+        human inspection of tombstoned records.
+        """
+        source_events = list(self.events) if include_superseded else [ev for ev in self.events if not ev.tainted]
+        total = len(source_events)
         omitted = 0
         if max_events is not None:
             lim = max(0, int(max_events))
             if lim < total:
                 omitted = total - lim
-                selected = self.events[total - lim :] if lim > 0 else []
+                selected = source_events[total - lim :] if lim > 0 else []
             else:
-                selected = list(self.events)
+                selected = list(source_events)
         else:
-            selected = list(self.events)
+            selected = list(source_events)
 
-        lines: list[str] = [f"# Chronological L3 Causal Ledger ({total} total events)"]
+        superseded_count = sum(1 for ev in self.events if ev.tainted)
+        if include_superseded:
+            header = f"# Chronological L3 Causal Ledger ({total} total events; {superseded_count} superseded)"
+        else:
+            header = f"# Chronological L3 Causal Ledger ({total} active events)"
+        lines: list[str] = [header]
         if omitted > 0:
             lines.append(f"_Showing latest {len(selected)} events ({omitted} earlier events explicitly omitted via max_events={max_events})._")
         lines.append("")
         if not selected:
-            lines.append("(no episodic events recorded)")
+            lines.append("(no active episodic events recorded)" if not include_superseded else "(no episodic events recorded)")
         else:
             for ev in selected:
                 brick_part = f" brick={ev.brick_id}" if ev.brick_id else ""
+                sup_part = ""
+                if ev.tainted:
+                    reason = ev.taint_reason or "tombstoned"
+                    sup_part = f" [SUPERSEDED: {reason}]"
                 lines.append(
-                    f"- [Turn {ev.turn_id} | rev={ev.rev} | {ev.source_tag}{brick_part}] "
+                    f"- [Turn {ev.turn_id} | rev={ev.rev} | {ev.source_tag}{brick_part}]{sup_part} "
                     f"`{ev.target}`: {ev.change_summary}"
                 )
                 if ev.why:
@@ -1518,6 +1560,42 @@ class EpisodicHistory:
 
         if self.lessons_md.strip():
             lines.extend(["", self.lessons_md.strip()])
+        return "\n".join(lines).rstrip() + "\n"
+
+    def render_audit_history(self, max_events: Optional[int] = None) -> str:
+        """Render superseded/tombstoned episodic events strictly for human audit inspection."""
+        tainted_events = [ev for ev in self.events if ev.tainted]
+        total = len(tainted_events)
+        omitted = 0
+        if max_events is not None:
+            lim = max(0, int(max_events))
+            if lim < total:
+                omitted = total - lim
+                selected = tainted_events[total - lim :] if lim > 0 else []
+            else:
+                selected = list(tainted_events)
+        else:
+            selected = list(tainted_events)
+
+        lines: list[str] = [f"# L3 Superseded Audit History ({total} superseded events)"]
+        if omitted > 0:
+            lines.append(f"_Showing latest {len(selected)} superseded events ({omitted} earlier superseded events omitted via max_events={max_events})._")
+        lines.append("")
+        if not selected:
+            lines.append("(no superseded or tombstoned episodic events)")
+        else:
+            for ev in selected:
+                brick_part = f" brick={ev.brick_id}" if ev.brick_id else ""
+                eid_part = f" id={ev.event_id}" if ev.event_id else ""
+                reason = ev.taint_reason or "tombstoned"
+                lines.append(
+                    f"- [Turn {ev.turn_id} | rev={ev.rev} | {ev.source_tag}{brick_part}{eid_part}] "
+                    f"[SUPERSEDED: {reason}] `{ev.target}`: {ev.change_summary}"
+                )
+                if ev.why:
+                    lines.append(f"  - Why: {ev.why}")
+                if ev.pinned_anchors:
+                    lines.append(f"  - Pinned Anchors: {', '.join(ev.pinned_anchors)}")
         return "\n".join(lines).rstrip() + "\n"
 
     def extract_do_not_revert_set(self) -> set[str]:
@@ -1987,6 +2065,19 @@ class MemoryCore:
     ) -> list[CausalEvent]:
         """Return live (non-tainted) episodic events matching optional filters."""
         return self.history.active_events(target=target, brick_id=brick_id)
+
+    def superseded_events(
+        self,
+        *,
+        target: Optional[str] = None,
+        brick_id: Optional[str] = None,
+    ) -> list[CausalEvent]:
+        """Return tainted (superseded / tombstoned) episodic events for human audit inspection."""
+        return self.history.superseded_events(target=target, brick_id=brick_id)
+
+    def render_audit_history(self, max_events: Optional[int] = None) -> str:
+        """Render superseded/tombstoned episodic history for human inspection."""
+        return self.history.render_audit_history(max_events=max_events)
 
     def supersede_event(
         self,

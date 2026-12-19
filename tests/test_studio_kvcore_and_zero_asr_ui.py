@@ -245,7 +245,8 @@ class TestStudioKvCoreLayersAndZeroAsrEndpoints(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertFalse(any(f["key"] == "release_channel" for f in e_tomb["layers"]["02_episodic"]["facts"]))
         self.assertTrue(any(t["key"] == "release_channel" for t in e_tomb["layers"]["02_episodic"]["tombstones"]))
-        self.assertEqual(e_tomb["layers"]["02_episodic"]["stale_bleed_pct"], 0.0)
+        self.assertIsNone(e_tomb["layers"]["02_episodic"]["stale_bleed_pct"])
+        self.assertEqual(e_tomb["layers"]["02_episodic"]["stale_bleed_status"], "unmeasured")
 
         # 4. Edit 03_lexicon
         code, l_up = self._api(

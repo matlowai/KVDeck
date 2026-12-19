@@ -297,7 +297,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     "events": [ev.to_dict() for ev in core.history.events[-50:]],
                     "lessons_md": core.history.lessons_md,
                     "tombstone_count": len(tombstones),
-                    "stale_bleed_pct": 0.0,
+                    "stale_bleed_pct": status.get("stale_bleed_pct"),
+                    "stale_bleed_status": status.get("stale_bleed_status", "unmeasured"),
                 },
                 "03_lexicon": {
                     "terms": terms,
@@ -3115,7 +3116,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": "'mode' is required (allowed: kv_os, legacy)", "code": "INVALID_CONTEXT_MODE"})
                 return
             try:
-                res = self.kernel.set_context_mode(str(raw_cm), thread_id=body.get("thread_id"))
+                res = self.kernel.set_context_mode(
+                    str(raw_cm),
+                    thread_id=body.get("thread_id"),
+                    session_id=body.get("session_id"),
+                )
                 self.send_json(200, res)
             except ValueError as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CONTEXT_MODE"})
@@ -3598,6 +3603,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
                 model=body.get("model"),
+                context_mode=body.get("context_mode"),
+                session_id=body.get("session_id"),
+                allow_native_bricks=bool(body.get("allow_native_bricks", False)),
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

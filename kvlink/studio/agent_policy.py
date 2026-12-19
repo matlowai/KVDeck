@@ -33,7 +33,11 @@ from kvlink.os_core.coherency_kernel import (
     route_hotswap_regime,
 )
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
-from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import (
+    DEFAULT_THINKING_MAX_TOKENS,
+    MIN_THINKING_MAX_TOKENS,
+    extract_cached_tokens,
+)
 from kvlink.studio.coding_tools import (
     MATCHED_FILE_TOOLS,
     CodingToolbox,
@@ -124,9 +128,95 @@ def validate_context_mode(mode: Optional[str]) -> str:
     val = str(mode or DEFAULT_CONTEXT_MODE).strip().lower()
     if val in ("kvos", "kv-os", "kv_os", "agentic"):
         return "kv_os"
-    if val in ("legacy", "turn_based", "linear", "append_only"):
+    if val in ("legacy", "legacy_linear", "classic", "classic_flat", "turn_based", "linear", "append_only"):
         return "legacy"
     raise ValueError(f"context_mode must be one of {list(VALID_CONTEXT_MODES)} (got {mode!r})")
+
+
+def normalize_model_round_receipt(
+    *,
+    round_index: int,
+    stats: Optional[Mapping[str, Any]] = None,
+    context_mode: str = DEFAULT_CONTEXT_MODE,
+    bricks_mounted: Sequence[str] = (),
+    tombstones_applied: int = 0,
+    fallback_prompt_tokens: int = 0,
+    fallback_completion_tokens: int = 0,
+    fallback_think_tokens: int = 0,
+    fallback_total_ms: float = 0.0,
+    compose_ms: float = 0.0,
+    extra: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """P0.2 normalized per-round model receipt preserving provider cache counters without dropping/zeroing."""
+    st = dict(stats or {})
+    cached = extract_cached_tokens(st)
+    prompt_raw = st.get("prompt_tokens")
+    prompt_tokens = (
+        int(prompt_raw)
+        if isinstance(prompt_raw, (int, float)) and not isinstance(prompt_raw, bool) and int(prompt_raw) > 0
+        else int(fallback_prompt_tokens or 0)
+    )
+    comp_raw = st.get("completion_tokens")
+    completion_tokens = (
+        int(comp_raw)
+        if isinstance(comp_raw, (int, float)) and not isinstance(comp_raw, bool)
+        else int(fallback_completion_tokens or 0)
+    )
+    think_raw = st.get("think_tokens")
+    think_tokens = (
+        int(think_raw)
+        if isinstance(think_raw, (int, float)) and not isinstance(think_raw, bool)
+        else int(fallback_think_tokens or 0)
+    )
+    ttft_ms = round(float(st.get("ttft_ms") or 0.0), 2)
+    if isinstance(st.get("total_ms"), (int, float)) and not isinstance(st.get("total_ms"), bool):
+        total_ms = round(float(st["total_ms"]), 2)
+    elif isinstance(st.get("wall_s"), (int, float)) and not isinstance(st.get("wall_s"), bool) and float(st["wall_s"]) > 0:
+        total_ms = round(float(st["wall_s"]) * 1000.0, 2)
+    else:
+        total_ms = round(float(fallback_total_ms or 0.0), 2)
+    tps_raw = st.get("tok_per_s") if st.get("tok_per_s") is not None else st.get("decode_tps")
+    if isinstance(tps_raw, (int, float)) and not isinstance(tps_raw, bool):
+        tok_per_s = round(float(tps_raw), 1)
+    elif completion_tokens > 0 and total_ms > 0:
+        tok_per_s = round(completion_tokens / max(1e-4, total_ms / 1000.0), 1)
+    else:
+        tok_per_s = 0.0
+    eff_mode = validate_context_mode(context_mode)
+    mounted_list = [str(b) for b in (bricks_mounted or ()) if str(b or "").strip()]
+    rec: dict[str, Any] = {
+        "round": int(round_index),
+        "prompt_tokens": prompt_tokens,
+        "cached_tokens": cached,
+        "completion_tokens": completion_tokens,
+        "think_tokens": think_tokens,
+        "ttft_ms": ttft_ms,
+        "total_ms": total_ms,
+        "tok_per_s": tok_per_s,
+        "context_mode": eff_mode,
+        "bricks_mounted": mounted_list,
+        "tombstones_applied": max(0, int(tombstones_applied or 0)),
+        "compose_ms": round(float(compose_ms or 0.0), 2),
+        "finish_reason": str(st.get("finish_reason") or "stop"),
+        "cutoff": bool(st.get("cutoff") or str(st.get("finish_reason") or "") == "length"),
+    }
+    if extra:
+        for k, v in extra.items():
+            if k not in rec:
+                rec[k] = v
+    return rec
+
+
+def aggregate_cached_tokens(round_receipts: Sequence[Mapping[str, Any]]) -> Optional[int]:
+    """Sum provider-reported `cached_tokens` across rounds; return `None` if no round reported cache telemetry."""
+    seen = False
+    total = 0
+    for rr in round_receipts:
+        val = rr.get("cached_tokens")
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            seen = True
+            total += max(0, int(val))
+    return total if seen else None
 
 
 def estimate_tokens(text: str) -> int:
@@ -2332,7 +2422,8 @@ class CodingAgentRunner:
                 if (round_first_content_ms is not None and round_think_chunks > 0)
                 else round_end_ms
             )
-            total_model_s += time.perf_counter() - t_m0
+            round_model_s = time.perf_counter() - t_m0
+            total_model_s += round_model_s
             reply = "".join(content_parts)
             final_text = reply
             gen_tok = int(last_stats.get("completion_tokens") or estimate_tokens(reply))
@@ -2346,24 +2437,39 @@ class CodingAgentRunner:
             round_cut = finish_reason == "length" or last_stats.get("closed_think") is False
             if round_cut:
                 cutoffs += 1
-            round_timings.append({
-                "cached_tokens": last_stats.get("cached_tokens"),
-                "server_prompt_tokens": last_stats.get("prompt_tokens"),
-                "mounted_tokens": req.brick_tokens if req.tail_only else 0,
-                "brick_ids": list(req.brick_ids or []),
-                "round": round_idx,
-                "compose_ms": round(float(req.compose_ms or 0.0), 2),
-                "think_start_ms": round_think_start_ms,
-                "think_end_ms": round_think_end_ms,
-                "reply_start_ms": round_first_content_ms,
-                "reply_end_ms": round_end_ms,
-                "think_tokens": think_tok,
-                "content_tokens": gen_tok,
-                "p_loop": round(round_peak_p, 4) if round_peak_p is not None else None,
-                "p_loop_series": round_p_loop_series[-32:] if round_p_loop_series else None,
-                "h_top20": round_last_h20,
-                "cutoff": round_cut,
-            })
+            round_tombstones = 0
+            if self.mode == "kv_os":
+                round_tombstones = len(getattr(self.kernel, "t3_tombstones", ()) or ())
+                act_core = getattr(self.kernel, "active_memory_core", None)
+                if act_core is not None:
+                    round_tombstones += sum(1 for ev in act_core.history.events if getattr(ev, "tainted", False))
+            norm_rr = normalize_model_round_receipt(
+                round_index=round_idx,
+                stats=last_stats,
+                context_mode=self.mode,
+                bricks_mounted=list(req.brick_ids or []),
+                tombstones_applied=round_tombstones,
+                fallback_prompt_tokens=int(req.prompt_tokens or 0),
+                fallback_completion_tokens=gen_tok,
+                fallback_think_tokens=think_tok,
+                fallback_total_ms=round(round_model_s * 1000.0, 2),
+                compose_ms=float(req.compose_ms or 0.0),
+                extra={
+                    "server_prompt_tokens": last_stats.get("prompt_tokens"),
+                    "mounted_tokens": req.brick_tokens if req.tail_only else 0,
+                    "brick_ids": list(req.brick_ids or []),
+                    "think_start_ms": round_think_start_ms,
+                    "think_end_ms": round_think_end_ms,
+                    "reply_start_ms": round_first_content_ms,
+                    "reply_end_ms": round_end_ms,
+                    "content_tokens": gen_tok,
+                    "p_loop": round(round_peak_p, 4) if round_peak_p is not None else None,
+                    "p_loop_series": round_p_loop_series[-32:] if round_p_loop_series else None,
+                    "h_top20": round_last_h20,
+                },
+            )
+            norm_rr["cutoff"] = round_cut
+            round_timings.append(norm_rr)
             _emit_tl("timeline_span_end", {
                 "thread_id": getattr(self.kernel, "active_thread_id", None),
                 "span_id": live_th_sid,
@@ -2566,6 +2672,18 @@ class CodingAgentRunner:
                   and not completed_reply and not timed_out and not self._aborted and not incomplete_cutoff)
         if timed_out:
             yield ("timeout", {"round": rounds_executed, "timeout_s": self.timeout_s})
+        total_cached_tokens = aggregate_cached_tokens(round_timings)
+        last_rr = round_timings[-1] if round_timings else {}
+        total_ms = round(wall_s * 1000.0, 2)
+        agg_tok_per_s = (
+            float(last_rr.get("tok_per_s") or 0.0)
+            if len(round_timings) == 1 and last_rr.get("tok_per_s")
+            else round(sum(round_gen_tokens) / max(1e-4, total_model_s), 1)
+        )
+        all_bricks_mounted = list(dict.fromkeys(
+            bid for rr in round_timings for bid in (rr.get("bricks_mounted") or ())
+        ))
+        final_tombstones_applied = int(last_rr.get("tombstones_applied") or 0)
         receipt = {
             "ok": completed_reply and not timed_out and not self._aborted and not incomplete_cutoff,
             "timed_out": timed_out,
@@ -2577,6 +2695,16 @@ class CodingAgentRunner:
             "context_mode": self.mode,
             "rounds": rounds_executed,
             "round_timings": round_timings,
+            "round_receipts": list(round_timings),
+            "prompt_tokens": int(last_rr.get("prompt_tokens") or self.policy.cumulative_prompt_tokens),
+            "cached_tokens": total_cached_tokens,
+            "completion_tokens": sum(round_gen_tokens),
+            "ttft_ms": round(total_ttft_ms, 2),
+            "total_ms": total_ms,
+            "tok_per_s": agg_tok_per_s,
+            "decode_tps": agg_tok_per_s,
+            "bricks_mounted": all_bricks_mounted,
+            "tombstones_applied": final_tombstones_applied,
             "max_rounds_reached": capped,
             "n_ctx": self.n_ctx,
             "compact_high_water": getattr(self.policy, "compact_high_water", None),

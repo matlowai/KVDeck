@@ -605,6 +605,7 @@ class ArenaEngine:
         autonomous_kv_os: Optional[bool] = None,
         max_tokens: int = 262144,
         view: Optional[CallerView] = None,
+        session_id: Optional[str] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Run both lanes (Left: Standard Append-Only Chat, Right: KV-GraphRAG OS) concurrently with real SSE."""
         eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
@@ -721,6 +722,18 @@ class ArenaEngine:
         out_q: queue.Queue[Optional[tuple[str, dict[str, Any]]]] = queue.Queue()
         sprawl_acc: list[str] = []
         kvos_acc: list[str] = []
+        turn_tag = f"{session_id or 'arena'}_{turn_idx}_{uuid.uuid4().hex[:6]}"
+        sprawl_sid = f"{turn_tag}_sprawl"
+        kvos_sid = f"{turn_tag}_kvos"
+        parent_scope = self.kernel.get_session(session_id, create=True) if session_id is not None else None
+        sprawl_scope = self.kernel.create_session(sprawl_sid, context_mode="legacy", auto_page_turns=False)
+        kvos_scope = self.kernel.create_session(kvos_sid, context_mode="kv_os", auto_page_turns=True, thread_id="thr_arena_kvos")
+
+        def _lane_cancelled(lane_scope: Any) -> bool:
+            return bool(
+                lane_scope.is_cancelled
+                or (parent_scope is not None and parent_scope.is_cancelled)
+            )
 
         def _run_sprawl() -> None:
             try:
@@ -734,6 +747,10 @@ class ArenaEngine:
                     tail_only=False,
                     max_tokens=eff_max_tokens,
                 ):
+                    if _lane_cancelled(sprawl_scope):
+                        out_q.put(("cancelled", self._record_event("cancelled", {"session_id": sprawl_sid}, lane="sprawl")))
+                        out_q.put(("done", self._record_event("done", {"ok": False, "cancelled": True, "session_id": sprawl_sid}, lane="sprawl")))
+                        return
                     et = ev.get("type")
                     if et == "ttft":
                         if ev.get("ttft_ms") is not None:
@@ -772,6 +789,7 @@ class ArenaEngine:
                             "ttft_ms": done_ttft,
                             "wall_s": ev.get("wall_s"),
                             "prompt_tokens": int(ev.get("prompt_tokens") or est_ptok),
+                            "cached_tokens": ev.get("cached_tokens"),
                             "completion_tokens": int(ev.get("completion_tokens") or 0),
                             "decode_tps": float(ev.get("decode_tps") or 0.0),
                             "cutoff": bool(ev.get("cutoff", False)),
@@ -792,88 +810,92 @@ class ArenaEngine:
 
         def _run_kvos() -> None:
             try:
-                prev_auto_page = self.kernel.auto_page_turns
-                self.kernel.auto_page_turns = True
-                try:
-                    for ev_name, payload in self.kernel.stream_chat(
-                        message=msg,
-                        thread_id="thr_arena_kvos",
-                        enable_tools=True,
-                        max_tokens=eff_max_tokens,
-                        view=view,
-                    ):
-                        if ev_name == "mount":
-                            r_ev = self._record_event(
-                                "rack_diff",
-                                self._build_rack_snapshot(compose_ms=float(payload.get("compose_ms") or 0.0)),
-                                lane="kvos",
+                for ev_name, payload in self.kernel.stream_chat(
+                    message=msg,
+                    thread_id="thr_arena_kvos",
+                    enable_tools=True,
+                    max_tokens=eff_max_tokens,
+                    view=view,
+                    context_mode="kv_os",
+                    session_id=kvos_sid,
+                    auto_page_turns=True,
+                ):
+                    if _lane_cancelled(kvos_scope):
+                        kvos_scope.cancel("parent_cancelled")
+                    if ev_name == "mount":
+                        r_ev = self._record_event(
+                            "rack_diff",
+                            self._build_rack_snapshot(compose_ms=float(payload.get("compose_ms") or 0.0)),
+                            lane="kvos",
+                        )
+                        out_q.put(("rack_diff", r_ev))
+                    elif ev_name in ("tool_call", "tool_result"):
+                        rec = self._record_event(ev_name, payload, lane="kvos")
+                        out_q.put((ev_name, rec))
+                        if ev_name == "tool_result" and payload.get("tool_name") in ("kv.update_memory", "kv.commit_turn") and isinstance(payload.get("result"), dict):
+                            m_ev = self._record_event("memory_diff", payload["result"], lane="kvos")
+                            out_q.put(("memory_diff", m_ev))
+                    elif ev_name == "think":
+                        out_q.put(("think", self._record_event("think", {"delta": payload.get("delta", "")}, lane="kvos")))
+                    elif ev_name == "content":
+                        delta = str(payload.get("delta") or "")
+                        kvos_acc.append(delta)
+                        out_q.put(("content", self._record_event("content", {"delta": delta}, lane="kvos")))
+                    elif ev_name == "entropy":
+                        out_q.put(("entropy", self._record_event("entropy", payload, lane="kvos")))
+                    elif ev_name == "loop_telemetry":
+                        out_q.put(("loop_telemetry", self._record_event("loop_telemetry", payload, lane="kvos")))
+                    elif ev_name == "cancelled":
+                        out_q.put(("cancelled", self._record_event("cancelled", payload, lane="kvos")))
+                    elif ev_name == "done":
+                        raw_kvos_ans = "".join(kvos_acc)
+                        clean_ans, kv_commit_obj = parse_kv_commit_block(raw_kvos_ans)
+                        turn_obj = payload.get("turn") if isinstance(payload.get("turn"), dict) else {}
+                        receipt_obj = turn_obj.get("receipt") if isinstance(turn_obj.get("receipt"), dict) else {}
+                        stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else (receipt_obj or payload)
+                        raw_turn_toks = int(stats.get("prompt_tokens") or 0) + int(stats.get("completion_tokens") or 0)
+                        with self._lock:
+                            self.last_kvos_answer = clean_ans
+                            if turn_idx > 1:
+                                self.kvos_paged_turns += 1
+                        if kv_commit_obj:
+                            commit_res = self.kernel.commit_turn(
+                                turn_index=turn_idx,
+                                turn_summary=str(kv_commit_obj.get("turn_summary") or ""),
+                                keep_facts=kv_commit_obj.get("keep_facts") or (),
+                                ruled_out=kv_commit_obj.get("ruled_out") or (),
+                                open_questions=kv_commit_obj.get("open_questions") or (),
+                                call_graph_links=kv_commit_obj.get("call_graph_links") or (),
+                                brick_ops=kv_commit_obj.get("brick_ops") if isinstance(kv_commit_obj.get("brick_ops"), Mapping) else None,
+                                raw_turn_tokens=raw_turn_toks,
+                                authored_by="model",
+                                actor="agent",
                             )
-                            out_q.put(("rack_diff", r_ev))
-                        elif ev_name in ("tool_call", "tool_result"):
-                            rec = self._record_event(ev_name, payload, lane="kvos")
-                            out_q.put((ev_name, rec))
-                            if ev_name == "tool_result" and payload.get("tool_name") in ("kv.update_memory", "kv.commit_turn") and isinstance(payload.get("result"), dict):
-                                m_ev = self._record_event("memory_diff", payload["result"], lane="kvos")
-                                out_q.put(("memory_diff", m_ev))
-                        elif ev_name == "think":
-                            out_q.put(("think", self._record_event("think", {"delta": payload.get("delta", "")}, lane="kvos")))
-                        elif ev_name == "content":
-                            delta = str(payload.get("delta") or "")
-                            kvos_acc.append(delta)
-                            out_q.put(("content", self._record_event("content", {"delta": delta}, lane="kvos")))
-                        elif ev_name == "entropy":
-                            out_q.put(("entropy", self._record_event("entropy", payload, lane="kvos")))
-                        elif ev_name == "loop_telemetry":
-                            out_q.put(("loop_telemetry", self._record_event("loop_telemetry", payload, lane="kvos")))
-                        elif ev_name == "done":
-                            raw_kvos_ans = "".join(kvos_acc)
-                            clean_ans, kv_commit_obj = parse_kv_commit_block(raw_kvos_ans)
-                            turn_obj = payload.get("turn") if isinstance(payload.get("turn"), dict) else {}
-                            receipt_obj = turn_obj.get("receipt") if isinstance(turn_obj.get("receipt"), dict) else {}
-                            stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else (receipt_obj or payload)
-                            raw_turn_toks = int(stats.get("prompt_tokens") or 0) + int(stats.get("completion_tokens") or 0)
-                            with self._lock:
-                                self.last_kvos_answer = clean_ans
-                                if turn_idx > 1:
-                                    self.kvos_paged_turns += 1
-                            if kv_commit_obj:
-                                commit_res = self.kernel.commit_turn(
-                                    turn_index=turn_idx,
-                                    turn_summary=str(kv_commit_obj.get("turn_summary") or ""),
-                                    keep_facts=kv_commit_obj.get("keep_facts") or (),
-                                    ruled_out=kv_commit_obj.get("ruled_out") or (),
-                                    open_questions=kv_commit_obj.get("open_questions") or (),
-                                    call_graph_links=kv_commit_obj.get("call_graph_links") or (),
-                                    brick_ops=kv_commit_obj.get("brick_ops") if isinstance(kv_commit_obj.get("brick_ops"), Mapping) else None,
-                                    raw_turn_tokens=raw_turn_toks,
-                                    authored_by="model",
-                                    actor="agent",
-                                )
-                                m_ev = self._record_event("memory_diff", commit_res, lane="kvos")
-                                out_q.put(("memory_diff", m_ev))
-                            d_ev = self._record_event("done", {
-                                "ok": bool(payload.get("ok", True)),
-                                "ttft_ms": stats.get("ttft_ms"),
-                                "wall_s": stats.get("wall_s"),
-                                "prompt_tokens": int(stats.get("prompt_tokens") or 0),
-                                "completion_tokens": int(stats.get("completion_tokens") or 0),
-                                "decode_tps": float(stats.get("decode_tps") or 0.0),
-                                "cutoff": bool(stats.get("cutoff", False)),
-                                "max_tokens": eff_max_tokens,
-                                "paged_out": bool(turn_obj.get("paged_out", True)),
-                                "p_loop": stats.get("p_loop"),
-                                "h_top20": stats.get("h_top20"),
-                                "wait_governor_applied": int(stats.get("wait_governor_applied") or 0),
-                                "wait_governor_spared_high_conf": int(stats.get("wait_governor_spared_high_conf") or 0),
-                                "phase1_nov8_hits": int(stats.get("phase1_nov8_hits") or 0),
-                                "phase1_nov8_window": int(stats.get("phase1_nov8_window") or 12),
-                                "kvlink_loop": stats.get("kvlink_loop"),
-                            }, lane="kvos")
-                            out_q.put(("done", d_ev))
-                        elif ev_name == "error":
-                            out_q.put(("error", self._record_event("error", payload, lane="kvos")))
-                finally:
-                    self.kernel.auto_page_turns = prev_auto_page
+                            m_ev = self._record_event("memory_diff", commit_res, lane="kvos")
+                            out_q.put(("memory_diff", m_ev))
+                        d_ev = self._record_event("done", {
+                            "ok": bool(payload.get("ok", True)),
+                            "cancelled": bool(payload.get("cancelled", False)),
+                            "ttft_ms": stats.get("ttft_ms"),
+                            "wall_s": stats.get("wall_s"),
+                            "prompt_tokens": int(stats.get("prompt_tokens") or 0),
+                            "cached_tokens": stats.get("cached_tokens"),
+                            "completion_tokens": int(stats.get("completion_tokens") or 0),
+                            "decode_tps": float(stats.get("decode_tps") or 0.0),
+                            "cutoff": bool(stats.get("cutoff", False)),
+                            "max_tokens": eff_max_tokens,
+                            "paged_out": bool(turn_obj.get("paged_out", True)),
+                            "p_loop": stats.get("p_loop"),
+                            "h_top20": stats.get("h_top20"),
+                            "wait_governor_applied": int(stats.get("wait_governor_applied") or 0),
+                            "wait_governor_spared_high_conf": int(stats.get("wait_governor_spared_high_conf") or 0),
+                            "phase1_nov8_hits": int(stats.get("phase1_nov8_hits") or 0),
+                            "phase1_nov8_window": int(stats.get("phase1_nov8_window") or 12),
+                            "kvlink_loop": stats.get("kvlink_loop"),
+                        }, lane="kvos")
+                        out_q.put(("done", d_ev))
+                    elif ev_name == "error":
+                        out_q.put(("error", self._record_event("error", payload, lane="kvos")))
             except Exception as exc:
                 out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="kvos")))
             finally:
@@ -884,13 +906,19 @@ class ArenaEngine:
         t_left.start()
         t_right.start()
 
-        finished = 0
-        while finished < 2:
-            item = out_q.get()
-            if item is None:
-                finished += 1
-                continue
-            yield item
+        try:
+            finished = 0
+            while finished < 2:
+                item = out_q.get()
+                if item is None:
+                    finished += 1
+                    continue
+                yield item
+        finally:
+            t_left.join(timeout=2.0)
+            t_right.join(timeout=2.0)
+            self.kernel.close_session(sprawl_sid)
+            self.kernel.close_session(kvos_sid)
 
         try:
             trace_path = self.save_trace()
@@ -1093,9 +1121,10 @@ class ArenaEngine:
             finally:
                 out_q.put(None)
 
+        race_kvos_sid = f"arena_race_kvos_{uuid.uuid4().hex[:8]}"
+        self.kernel.create_session(race_kvos_sid, context_mode="kv_os", auto_page_turns=True, thread_id="thr_arena_kvos")
+
         def _run_kvos_pipeline() -> None:
-            prev_auto_page = self.kernel.auto_page_turns
-            self.kernel.auto_page_turns = True
             try:
                 for tspec in eff_turns:
                     tidx = int(tspec["turn_index"])
@@ -1126,6 +1155,9 @@ class ArenaEngine:
                         enable_tools=True,
                         max_tokens=eff_max_tokens,
                         view=view,
+                        context_mode="kv_os",
+                        session_id=race_kvos_sid,
+                        auto_page_turns=True,
                     ):
                         if ev_name == "mount":
                             r_ev = self._record_event(
@@ -1181,6 +1213,7 @@ class ArenaEngine:
                                 "ttft_ms": stats.get("ttft_ms"),
                                 "wall_s": stats.get("wall_s"),
                                 "prompt_tokens": int(stats.get("prompt_tokens") or 0),
+                                "cached_tokens": stats.get("cached_tokens"),
                                 "completion_tokens": int(stats.get("completion_tokens") or 0),
                                 "decode_tps": float(stats.get("decode_tps") or 0.0),
                                 "cutoff": bool(stats.get("cutoff", False)),
@@ -1200,7 +1233,7 @@ class ArenaEngine:
             except Exception as exc:
                 out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="kvos")))
             finally:
-                self.kernel.auto_page_turns = prev_auto_page
+                self.kernel.close_session(race_kvos_sid)
                 out_q.put(None)
 
         t_left = threading.Thread(target=_run_sprawl_pipeline, daemon=True)

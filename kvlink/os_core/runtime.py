@@ -1733,7 +1733,7 @@ class KVOSRuntime:
             self._handle_tokens.get(self._handles.get(lid, ""), estimate_tokens(self._file_sources.get(lid, "")))
             for lid in self._mounted
         )
-        l3_toks = estimate_tokens(self.memory_core.history.render_ledger()) + estimate_tokens(self._l3_concept_map)
+        l3_toks = estimate_tokens(self.memory_core.history.render_ledger(include_superseded=False)) + estimate_tokens(self._l3_concept_map)
         w0_toks = estimate_tokens(self.compactor.render_w0_markdown())
         extra_toks = estimate_tokens(extra_text) + sum(estimate_tokens(n) for n in self._pending_notices)
         return max(0, int(t0_toks + mounted_toks + l3_toks + w0_toks + extra_toks))
@@ -1751,7 +1751,7 @@ class KVOSRuntime:
         return self.context_lifecycle.check_context_fill(
             cur,
             win,
-            l3_ledger=self.memory_core.history.render_ledger(),
+            l3_ledger=self.memory_core.history.render_ledger(include_superseded=False),
             episode_label=self.memory_core.core_id,
             max_tokens=DEFAULT_THINKING_MAX_TOKENS,
             model=self.bridge.resolve_model_id(self.adapter),
@@ -1951,6 +1951,7 @@ class KVOSRuntime:
         # Avoid duplicating if already baked into self._t0_text
         eff_ctx = ctx_section if (ctx_section and ctx_section not in self._t0_text) else ""
         eff_skills = skill_section if (skill_section and skill_section not in self._t0_text) else ""
+        has_active_l3 = bool(self.memory_core.history.active_events() or self.memory_core.history.lessons_md.strip())
         return TwoPlanePromptBuilder.build(
             system_prompt=self.system_prompt,
             user_prompt=user_prompt,
@@ -1960,7 +1961,11 @@ class KVOSRuntime:
             t0_repo_map=self._t0_text,
             context_files_text=eff_ctx,
             skills_index_text=eff_skills,
-            l3_events_text=self.memory_core.history.render_ledger() if self.memory_core.history.events else "",
+            l3_events_text=(
+                self.memory_core.history.render_ledger(include_superseded=False)
+                if has_active_l3
+                else ""
+            ),
             scars_text=self._render_scars_text(),
             memory_table="\n".join(mem_lines),
             w0_markdown=self.compactor.render_w0_markdown(),
