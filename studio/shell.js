@@ -3944,7 +3944,14 @@ function renderCommandPalette() {
 }
 
 function trapModalFocus(container, ev) {
-  if (!container || ev.key !== "Tab") return;
+  if (!container) return () => {};
+  // Support 1-argument installer signature: trapFocusInModal(overlay) -> cleanup()
+  if (!ev) {
+    const onKeyDown = (e) => trapModalFocus(container, e);
+    container.addEventListener("keydown", onKeyDown);
+    return () => container.removeEventListener("keydown", onKeyDown);
+  }
+  if (ev.key !== "Tab") return;
   const focusable = Array.from(
     container.querySelectorAll(
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'

@@ -701,6 +701,23 @@ class TestStudioSprint2LoopbackHTTP(unittest.TestCase):
         c_trav, _ = self._get_raw("/tools/spatial_lens/../../etc/passwd")
         self.assertIn(c_trav, (400, 403, 404))
 
+        # 4. Zero-GPU /health, /api/health, /api/gpu_vram_map, and /favicon.ico return 200/204 (zero 404s)
+        st_h, body_h = self._api("GET", "/health", as_human=False)
+        self.assertEqual(st_h, 200)
+        self.assertTrue(body_h["ok"])
+
+        st_ah, body_ah = self._api("GET", "/api/health", as_human=False)
+        self.assertEqual(st_ah, 200)
+        self.assertTrue(body_ah["ok"])
+        self.assertTrue(body_ah["zero_gpu_mode"])
+
+        st_vm, body_vm = self._api("GET", "/api/gpu_vram_map", as_human=False)
+        self.assertEqual(st_vm, 200)
+        self.assertIsInstance(body_vm, dict)
+
+        st_fav, _ = self._get_raw("/favicon.ico")
+        self.assertEqual(st_fav, 204)
+
 
 class TestStudioUXHygieneAndHardRule8(unittest.TestCase):
     def test_chat_first_dom_hooks_node_helpers_hard_rule_8_and_zero_banned_terms(self) -> None:
@@ -807,8 +824,8 @@ class TestStudioUXHygieneAndHardRule8(unittest.TestCase):
         }}
 
         const fb = renderAudioFallbackBannerHtml({{ mode: "loopback", flare_audio_embeds: {{ active: false }} }});
-        if (!fb.includes("Audio-Free HTTP Chat Active")) {{
-          throw new Error("Audio-free fallback banner missing");
+        if (!fb.includes("Audio-Free HTTP Chat Active") || !fb.includes("Text/Tools Mode (attach GPU organs anytime)")) {{
+          throw new Error("Audio-free fallback banner or Text/Tools Mode pill missing");
         }}
         console.log("SPRINT2_CHIMERA_CHAT_UX_NODE_OK");
         """
@@ -816,6 +833,12 @@ class TestStudioUXHygieneAndHardRule8(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("SPRINT2_CHIMERA_CHAT_UX_NODE_OK", proc.stdout)
         self.assertIn("renderWatchdogPillState", chat_ux_js)
+
+    def test_modal_focus_trap_supports_single_arg_installer(self) -> None:
+        shell_js = (REPO_ROOT / "studio" / "shell.js").read_text(encoding="utf-8")
+        # Dual-signature trapModalFocus supports 1-arg installer used by Chimera modals
+        self.assertIn("if (!ev)", shell_js)
+        self.assertIn('removeEventListener("keydown", onKeyDown)', shell_js)
 
 
 if __name__ == "__main__":

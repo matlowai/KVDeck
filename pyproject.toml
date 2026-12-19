@@ -73,6 +73,7 @@ packages = [
   "kvlink",
   "kvlink.arch",
   "kvlink.backends",
+  "kvlink.chimera",
   "kvlink.os_core",
   "kvlink.studio",
   "kvlink._studio_assets",
@@ -109,6 +110,7 @@ kvlink = "kvlink"
 "kvlink._studio_assets.skins.graph_explorer" = ["*"]
 "kvlink._studio_assets.skins._template" = ["*"]
 "kvlink._docs_assets" = [
+  "QUICKSTART_PI_AND_CHIMERA.md",
   "STUDIO_PILOT.md",
   "STUDIO_CACHE_CHECKPOINTS.md",
   "STUDIO_FEEDBACK_RESEARCH.md",

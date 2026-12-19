@@ -368,6 +368,12 @@ class WorkspaceKVTools:
             s = max(1, int(start_line or 1))
             e = min(len(lines), int(end_line or len(lines)))
             snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(s, e + 1))
+        elif lines:
+            max_default_lines = 250
+            e = min(len(lines), max_default_lines)
+            snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(1, e + 1))
+            if len(lines) > max_default_lines:
+                snippet += f"\n... [{len(lines) - max_default_lines} more lines; pass start_line/end_line to view]"
 
         res: dict[str, Any] = {
             "ok": True,

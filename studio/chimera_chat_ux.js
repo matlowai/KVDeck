@@ -203,6 +203,7 @@ export function renderAudioFallbackBannerHtml(chimeraStatus = null) {
     return "";
   }
   return `
+    <span class="badge badge-emerald chimera-tier0-pill">Text/Tools Mode (attach GPU organs anytime)</span>
     <span class="chimera-fallback-text">
       <strong>Audio-Free HTTP Chat Active:</strong> Text + Tools + <code>.kvcore/</code> memory run cleanly over standard HTTP with zero audio GPUs attached (attach <code>PlatoEar</code> / <code>flare-h7</code> anytime for Direct Neural Audio voice).
     </span>

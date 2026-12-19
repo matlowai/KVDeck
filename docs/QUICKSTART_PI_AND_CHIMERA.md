@@ -1,6 +1,6 @@
 # KVDeck Quickstart: `kvdeck pi`, `kvdeck chat`, & Chimera Chat
 
-Get running in under 2 minutes with zero heavy ML dependencies required for Tier 0. Every CLI flag and slash command below is verified against `feat/chimera-live-studio @ 7a80bf0`.
+Get running in under 2 minutes with zero heavy ML dependencies required for Tier 0. Every CLI flag and slash command below is live-verified on `feat/chimera-live-studio`.
 
 ## Prerequisites & Install
 
@@ -56,7 +56,18 @@ kvdeck chat --workspace . --backend auto --sidecar http://127.0.0.1:18820 --soul
 
 *(Use `--show-think` to expand reasoning blocks by default, `--no-tui` to disable ANSI chrome, or `--no-session` for ephemeral runs.)*
 
-### 3. Launch Chimera Chat Web Studio (Zero Audio GPU Required)
+### 3. Manage Modular Seam Packs (`SKILL.md` + `mcp.json`, Zero Glue)
+
+Drop any `SKILL.md` and/or `mcp.json` folder into `.kv_os/packs/<name>/` (or `~/.kv_os/packs/<name>/`) and inspect or audit packs without writing Python glue:
+
+```bash
+kvdeck pack list
+kvdeck pack doctor
+kvdeck pack enable <pack_name>
+kvdeck pack disable <pack_name>
+```
+
+### 4. Launch Chimera Chat Web Studio (Zero Audio GPU Required)
 
 ```bash
 python -m kvlink.studio.server

@@ -665,6 +665,39 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            return
+
+        if path in ("/health", "/api/health"):
+            health_payload = self.kernel.adapter.health()
+            caps = health_payload.get("capabilities") if isinstance(health_payload.get("capabilities"), dict) else {}
+            studio_live = bool(health_payload.get("live"))
+            kv_native_live = bool(studio_live and caps.get("native_kv_bricks"))
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "service": "kvdeck_studio",
+                    "live": kv_native_live if path == "/api/health" else studio_live,
+                    "studio_live": studio_live,
+                    "kv_native_live": kv_native_live,
+                    "adapter": health_payload.get("adapter"),
+                    "model_id": health_payload.get("model_id"),
+                    "gpu_metrics": health_payload.get("gpu_metrics") or {},
+                    "zero_gpu_mode": not kv_native_live,
+                },
+            )
+            return
+
+        if path == "/api/gpu_vram_map":
+            vmap = self.kernel.adapter.vram_map()
+            self.send_json(200, vmap if isinstance(vmap, dict) else {"ok": True, "zero_gpu_mode": True})
+            return
+
         if path == "/api/studio/state":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_state(actor=view.principal, view=view))

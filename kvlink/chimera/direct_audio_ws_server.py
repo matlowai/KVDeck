@@ -1712,12 +1712,151 @@ class DirectAudioWsServer:
             await session.close()
             self.active_sessions.pop(session.session_id, None)
 
+    async def _handle_stdlib_rfc6455(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """Pure-stdlib async RFC6455 WebSocket handler fallback when `websockets` is not installed."""
+        import socket as _socket
+
+        try:
+            req_bytes = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
+        except Exception:
+            writer.close()
+            return
+        headers: dict[str, str] = {}
+        for line in req_bytes.decode("iso-8859-1", errors="replace").split("\r\n")[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        ws_key = headers.get("sec-websocket-key", "")
+        if not ws_key:
+            writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
+        accept = rfc6455_accept_key(ws_key)
+        raw_sock = writer.get_extra_info("socket")
+        if raw_sock is not None:
+            try:
+                raw_sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+        writer.write(
+            (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode("ascii")
+        )
+        await writer.drain()
+
+        send_lock = asyncio.Lock()
+
+        async def _ws_send_frame(opcode: int, payload: bytes) -> None:
+            hdr = bytearray([0x80 | (opcode & 0x0F)])
+            n = len(payload)
+            if n < 126:
+                hdr.append(n)
+            elif n < 65536:
+                hdr.append(126)
+                hdr.extend(struct.pack("!H", n))
+            else:
+                hdr.append(127)
+                hdr.extend(struct.pack("!Q", n))
+            async with send_lock:
+                writer.write(bytes(hdr) + payload)
+                await writer.drain()
+
+        async def _ws_recv_frame() -> tuple[int, bytes]:
+            b1, b2 = await reader.readexactly(2)
+            opcode = b1 & 0x0F
+            masked = bool(b2 & 0x80)
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", await reader.readexactly(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", await reader.readexactly(8))[0]
+            mask = await reader.readexactly(4) if masked else b""
+            data = await reader.readexactly(length) if length else b""
+            if masked and data:
+                data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+            return opcode, data
+
+        session = self._make_session()
+
+        async def _send_json(obj: dict[str, Any]) -> None:
+            await _ws_send_frame(0x1, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+        async def _send_bytes(raw: bytes) -> None:
+            await _ws_send_frame(0x2, raw)
+
+        session._send_json_fn = _send_json
+        session._send_bytes_fn = _send_bytes
+        self.active_sessions[session.session_id] = session
+        try:
+            await session.start()
+            await _send_json(
+                {
+                    "type": "session_ready",
+                    "session_id": session.session_id,
+                    "atomic_frame_ms": ATOMIC_WS_FRAME_MS,
+                    "atomic_frame_bytes": ATOMIC_WS_FRAME_BYTES,
+                    "tick_ms": session.accumulator.tick_ms,
+                    "ear": session.ear_bridge.status(),
+                    "sad_gate": session.ear_bridge.sad_gate.status(),
+                    "reflex": session.reflex_hook.status(),
+                    "mouth": session.mouth.status(),
+                    "brick_mount_guard": session.brick_guard.status(),
+                }
+            )
+            while True:
+                opcode, payload = await _ws_recv_frame()
+                if opcode == 0x8:
+                    try:
+                        await _ws_send_frame(0x8, payload[:2])
+                    except Exception:
+                        pass
+                    break
+                if opcode == 0x9:
+                    await _ws_send_frame(0xA, payload)
+                elif opcode == 0xA:
+                    continue
+                elif opcode == 0x2:
+                    await session.ingest_pcm_frame(payload)
+                elif opcode == 0x1:
+                    try:
+                        parsed = json.loads(payload.decode("utf-8", errors="replace"))
+                    except json.JSONDecodeError as exc:
+                        await _send_json({"type": "error", "error": f"Invalid JSON: {exc}"})
+                        continue
+                    if isinstance(parsed, Mapping):
+                        await session.handle_control_message(parsed)
+        except (asyncio.IncompleteReadError, ConnectionResetError, BrokenPipeError, OSError, asyncio.CancelledError):
+            pass
+        finally:
+            await session.close()
+            self.active_sessions.pop(session.session_id, None)
+            try:
+                writer.close()
+            except Exception:
+                pass
+
     async def start(self) -> int:
         """Reap stale `/dev/shm/kvdeck_platoear_*` segments and bind the WebSocket server."""
-        import websockets  # Lazy import (never eager at module load)
-
         self.boot_reap_report = reap_stale_shm_spans(prefix=self.shm_prefix, shm_dir=self.shm_dir)
-        self._ws_server = await websockets.serve(self._handle_ws, self.host, self.port)
+        try:
+            import websockets  # Lazy import (never eager at module load)
+
+            self._ws_server = await websockets.serve(self._handle_ws, self.host, self.port)
+        except ImportError:
+            self._ws_server = await asyncio.start_server(
+                self._handle_stdlib_rfc6455,
+                self.host,
+                self.port,
+            )
         sockets = getattr(self._ws_server, "sockets", None) or ()
         if sockets:
             self.port = int(sockets[0].getsockname()[1])

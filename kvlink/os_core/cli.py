@@ -26,7 +26,7 @@ from kvlink.studio.adapters import (
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 
-from .backend_discovery import discover_backend, discover_sidecar
+from .backend_discovery import compute_effective_max_tokens, discover_backend, discover_sidecar
 from .boot_canary import run_boot_canary
 from .runtime import KVOSRuntime
 
@@ -34,7 +34,18 @@ _MAX_INLINE_ATTACH_CHARS = 32_768
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="KVDeck CLI — Minimalist Pi-Class Two-Plane Coding Agent")
+    ap = argparse.ArgumentParser(
+        description="KVDeck CLI — Minimalist Pi-Class Two-Plane Coding Agent",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Subcommands:\n"
+            "  kvdeck pi       1-command pi-coding-agent launcher through kvdeckd\n"
+            "  kvdeck chat     1-command interactive/one-shot chat with --backend auto\n"
+            "  kvdeck canary   Sensor #1 — 3-second anti-sandbagging boot canary\n"
+            "  kvdeck pack     Manage drop-in modular seam packs (list|enable|disable|doctor)\n\n"
+            "Run 'kvdeck <subcommand> --help' for subcommand options."
+        ),
+    )
     ap.add_argument("--workspace", default=".")
     ap.add_argument(
         "--adapter",
@@ -249,6 +260,7 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
             adapter = OpenAIFallbackAdapter(
                 base_url=disc.url,
                 default_model=args.model or disc.default_model or "qwen4-thinking",
+                max_model_len=disc.max_model_len,
             )
     elif args.adapter == "openai" or args.tier == "text_api":
         adapter = OpenAIFallbackAdapter(
@@ -711,6 +723,7 @@ def run_pi_launcher(
     ap = argparse.ArgumentParser(
         prog="kvdeck pi",
         description="1-Command KVDeck + pi Launcher (auto-discovers backend, spawns loopback kvdeckd, runs Boot Canary)",
+        allow_abbrev=False,
     )
     ap.add_argument("--workspace", default=".")
     ap.add_argument("--backend", "--backend-url", dest="backend", default="auto")
@@ -891,9 +904,11 @@ def run_chat_launcher(
     ap = argparse.ArgumentParser(
         prog="kvdeck chat",
         description="1-Command KVDeck Interactive/One-Shot Chat Launcher with --backend auto",
+        allow_abbrev=False,
     )
     ap.add_argument("--workspace", default=".")
     ap.add_argument("--backend", "--backend-url", dest="backend", default="auto")
+    ap.add_argument("--tier", choices=["auto", "text_api", "kv_native", "hybrid"], default="auto")
     ap.add_argument("--sidecar", "--sidecar-url", dest="sidecar", default=None)
     ap.add_argument("--model", default=None)
     ap.add_argument("--soul", default="strict_systems_engineer")
@@ -951,17 +966,28 @@ def run_chat_launcher(
         out_s.flush()
         return 2
 
+    eff_max_tokens = int(args.max_tokens)
+    if disc.max_model_len:
+        try:
+            eff_max_tokens = compute_effective_max_tokens(
+                eff_max_tokens,
+                max_model_len=disc.max_model_len,
+                strict_floor=False,
+            )
+        except Exception:
+            pass
+    eff_tier = args.tier if args.tier != "auto" else ("kv_native" if (disc.reachable and disc.has_kvb) else "text_api")
     forwarded: list[str] = [
         "--workspace",
         str(args.workspace),
         "--backend",
         disc.url,
         "--tier",
-        "kv_native" if (disc.reachable and disc.has_kvb) else "text_api",
+        eff_tier,
         "--soul",
         str(args.soul),
         "--max-tokens",
-        str(int(args.max_tokens)),
+        str(eff_max_tokens),
     ]
     if args.model or disc.default_model:
         forwarded.extend(["--model", str(args.model or disc.default_model)])

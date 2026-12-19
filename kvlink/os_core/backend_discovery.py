@@ -308,8 +308,22 @@ def query_max_model_len(
     return next(iter(max_lens.values()), None)
 
 
+def _is_html_response(body: Any, headers: Mapping[str, str]) -> bool:
+    """Return True when an HTTP response looks like an HTML web page / SPA fallback rather than an LLM API."""
+    ctype = str(headers.get("content-type") or "").lower()
+    if "text/html" in ctype or "application/xhtml" in ctype:
+        return True
+    if isinstance(body, str):
+        head = body.lstrip()[:256].lower()
+        if head.startswith(("<!doctype html", "<html", "<!--")) and "<" in head:
+            return True
+    return False
+
+
 def _looks_like_flare_payload(body: Any, headers: Mapping[str, str]) -> tuple[bool, bool]:
     """Return `(is_flare_kvb, supports_lightning_5m)` from response payload + headers."""
+    if _is_html_response(body, headers):
+        return False, False
     server_hdr = str(headers.get("server") or "").lower()
     hdr_hit = any(tok in server_hdr for tok in ("flare", "helios", "kvlink", "kvdeck"))
     if isinstance(body, Mapping):
@@ -402,14 +416,31 @@ def probe_backend(
                 error=m_err or h_err or "connection_failed",
             )
 
+    # Reject unrelated HTML/SPA web servers (e.g. Vite/React dev servers returning 200 text/html for all routes)
+    m_is_html = m_status is not None and _is_html_response(m_body, m_hdrs)
+    h_is_html = h_status is not None and _is_html_response(h_body, h_hdrs)
+    if (m_is_html or m_status is None) and (h_is_html or h_status is None) and ollama_status is None and (m_is_html or h_is_html):
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        return DiscoveredBackend(
+            url=norm_url,
+            kind=BACKEND_KIND_UNREACHABLE,
+            tier="text_api",
+            reachable=False,
+            latency_ms=elapsed_ms,
+            network_scope=scope,
+            source=source,
+            details={"models_status": m_status, "health_status": h_status, "rejected_html_service": True},
+            error="non_llm_html_service",
+        )
+
     reachable = bool(
-        (m_status is not None and 200 <= m_status < 500)
-        or (h_status is not None and 200 <= h_status < 500)
+        (m_status is not None and 200 <= m_status < 500 and not m_is_html)
+        or (h_status is not None and 200 <= h_status < 500 and not h_is_html)
         or (ollama_status is not None and 200 <= ollama_status < 500)
     )
     health_ok = bool(
-        (h_status is not None and 200 <= h_status < 300)
-        or (m_status is not None and 200 <= m_status < 300)
+        (h_status is not None and 200 <= h_status < 300 and not h_is_html)
+        or (m_status is not None and 200 <= m_status < 300 and not m_is_html)
         or (ollama_status is not None and 200 <= ollama_status < 300)
     )
 
@@ -439,14 +470,16 @@ def probe_backend(
     # Explicit Flare KVB capability probe (/v1/kv/status) when not yet classified and budget permits
     if not has_kvb and time.monotonic() < deadline and (port == 18091 or hint_kind == BACKEND_KIND_FLARE_KVB or m_status == 200):
         kv_status, kv_hdrs, kv_body, _ = _http_get_probe(norm_url, "/v1/kv/status", timeout_s=_rem(0.35))
-        if kv_status is not None and 200 <= kv_status < 300:
-            has_kvb = True
-            _, l5m_kv = _looks_like_flare_payload(kv_body, kv_hdrs)
-            supports_lightning_5m = bool(l5m_kv or True)
-            kind = BACKEND_KIND_FLARE_KVB
-            details["flare_detected_via"] = "/v1/kv/status"
-            if isinstance(kv_body, Mapping):
-                details["kv_status"] = dict(kv_body)
+        if kv_status is not None and 200 <= kv_status < 300 and not _is_html_response(kv_body, kv_hdrs):
+            is_kv_json = isinstance(kv_body, Mapping)
+            is_kv_marker, l5m_kv = _looks_like_flare_payload(kv_body, kv_hdrs)
+            if is_kv_json or is_kv_marker:
+                has_kvb = True
+                supports_lightning_5m = bool(l5m_kv or True)
+                kind = BACKEND_KIND_FLARE_KVB
+                details["flare_detected_via"] = "/v1/kv/status"
+                if isinstance(kv_body, Mapping):
+                    details["kv_status"] = dict(kv_body)
 
     # Check other backend signatures when not Flare KVB
     if kind == BACKEND_KIND_OPENAI_COMPAT:

@@ -1158,5 +1158,105 @@ class TestSprint1DaemonEndpointsAndPiExtension(unittest.TestCase):
             self.assertIn("kvdeck-flare", f"{proc.stdout}\n{proc.stderr}")
 
 
+class TestOnboardingDogfoodRegressionFixes(unittest.TestCase):
+    """Regression tests for real paper-cuts caught during live CPU end-user dogfooding."""
+
+    def test_html_spa_server_never_classified_as_flare_kvb(self) -> None:
+        html_str = "<!doctype html><html><head><title>Vite SPA</title></head><body>App</body></html>"
+        html_hdrs = {"Content-Type": "text/html; charset=utf-8"}
+        srv = _MockBackendServer(
+            get_routes={
+                "/v1/models": (200, html_str, html_hdrs),
+                "/health": (200, html_str, html_hdrs),
+                "/v1/kv/status": (200, html_str, html_hdrs),
+            }
+        ).start()
+        try:
+            disc = probe_backend(srv.url, timeout_s=1.5)
+            self.assertFalse(disc.reachable)
+            self.assertFalse(disc.has_kvb)
+            self.assertEqual(disc.kind, BACKEND_KIND_UNREACHABLE)
+            self.assertEqual(disc.error, "non_llm_html_service")
+        finally:
+            srv.stop()
+
+    def test_openai_adapter_dynamic_max_model_len_and_400_retry(self) -> None:
+        from kvlink.studio.adapters import OpenAIFallbackAdapter
+
+        attempts: list[int] = []
+
+        def _chat_post(path: str, payload: dict[str, Any]) -> tuple[int, str, bytes]:
+            if path == "/v1/chat/completions":
+                mt = int(payload.get("max_tokens") or 0)
+                attempts.append(mt)
+                if mt + 1200 > 105_000:
+                    err = {
+                        "object": "error",
+                        "message": (
+                            f"This model's maximum context length is 105000 tokens. "
+                            f"However, you requested {mt + 1200} tokens (1200 tokens from the input messages)."
+                        ),
+                        "code": 400,
+                    }
+                    return 400, "application/json", json.dumps(err).encode("utf-8")
+                sse = (
+                    'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}\n\n'
+                    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":2}}\n\n'
+                    "data: [DONE]\n\n"
+                ).encode("utf-8")
+                return 200, "text/event-stream", sse
+            return 404, "application/json", b"{}"
+
+        models_body = {"data": [{"id": "mock-igor-30b", "max_model_len": 131072}]}
+        srv = _MockBackendServer(
+            get_routes={"/v1/models": (200, models_body, {})},
+            post_handler=_chat_post,
+        ).start()
+        try:
+            ad = OpenAIFallbackAdapter(base_url=srv.url, default_model="mock-igor-30b")
+            evs = list(ad.stream_completion("mock-igor-30b", [{"role": "user", "content": "hi"}], max_tokens=262144))
+            self.assertTrue(any(e.get("type") == "content" and e.get("delta") == "OK" for e in evs))
+            # First attempt clamped <= 131072, second retried cleanly under 105000 - 1200 - 128
+            self.assertEqual(len(attempts), 2)
+            self.assertLess(attempts[0], 131072)
+            self.assertLess(attempts[1], 105000 - 1200)
+            self.assertGreaterEqual(attempts[1], MIN_THINKING_MAX_TOKENS)
+        finally:
+            srv.stop()
+
+    def test_kvdeck_chat_preserves_mode_json_and_not_eaten_as_model(self) -> None:
+        from kvlink.os_core.cli import main as kvdeck_main
+
+        out_buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "hello.py").write_text("x = 1\n", encoding="utf-8")
+            rc = kvdeck_main(
+                ["chat", "--workspace", str(ws), "--allow-offline", "--dry-run", "--json", "--mode", "json"],
+                stdout=out_buf,
+            )
+            self.assertEqual(rc, 0)
+            plan = json.loads(out_buf.getvalue())
+            # Must NOT have parsed `--mode json` as `--model json`!
+            self.assertNotEqual(plan.get("model"), "json")
+
+    def test_tools_read_returns_default_snippet_without_line_range(self) -> None:
+        from kvlink.os_core.tools import WorkspaceKVTools
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            tools = WorkspaceKVTools(
+                ws,
+                on_mount_file=lambda p, t: {"brick_id": p, "tokens": 10},
+                on_patch_file=lambda p, t: {"brick_id": p, "tokens": 10},
+            )
+            res = tools.read("calc.py")
+            self.assertTrue(res["ok"])
+            self.assertIsNotNone(res["snippet"])
+            self.assertIn("1: def add(a, b):", res["snippet"])
+            self.assertIn("2:     return a + b", res["snippet"])
+
+
 if __name__ == "__main__":
     unittest.main()

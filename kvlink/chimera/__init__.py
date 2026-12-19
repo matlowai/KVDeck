@@ -190,14 +190,6 @@ from kvlink.chimera.direct_audio_ws_server import (
     rfc6455_send_frame,
     serve_rfc6455_direct_audio_connection,
 )
-from kvlink.chimera.launch_chimera_studio import (
-    ChimeraStudioLaunchConfig,
-    run_chimera_studio_dry_run,
-)
-from kvlink.chimera.launch_zero_asr import (
-    ZeroAsrLaunchConfig,
-    run_dry_run_pipeline,
-)
 from kvlink.studio.brick_mount_guard import (
     TABLE191_POLICY_ID,
     BrickMountVerificationResult,
@@ -381,3 +373,23 @@ __all__ = [
     "verify_keyed_2r_key",
     "is_zero_filled_qsa_payload",
 ]
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "ChimeraStudioLaunchConfig": ("kvlink.chimera.launch_chimera_studio", "ChimeraStudioLaunchConfig"),
+    "run_chimera_studio_dry_run": ("kvlink.chimera.launch_chimera_studio", "run_chimera_studio_dry_run"),
+    "ZeroAsrLaunchConfig": ("kvlink.chimera.launch_zero_asr", "ZeroAsrLaunchConfig"),
+    "run_dry_run_pipeline": ("kvlink.chimera.launch_zero_asr", "run_dry_run_pipeline"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        import importlib
+
+        mod_name, attr_name = target
+        mod = importlib.import_module(mod_name)
+        val = getattr(mod, attr_name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
