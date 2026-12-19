@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KVDeck Studio v2</title>
+  <!--__STUDIO_TOKEN__-->
+  <link rel="stylesheet" href="/v2/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Capability Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">KVDeck</span>
+          <span class="brand-tag">v2</span>
+        </div>
+
+        <div id="tier-pill" class="pill pill-tier" title="Operational capability tier verified from /api/studio/capabilities">
+          <span id="conn-dot" class="status-dot dot-idle" aria-hidden="true"></span>
+          <span id="tier-label">Detecting…</span>
+        </div>
+
+        <div id="model-pill" class="pill pill-muted" title="Active model and verified context window">
+          <span id="model-label">—</span>
+          <span class="pill-sep">·</span>
+          <span id="ctx-label">—</span>
+        </div>
+      </div>
+
+      <nav class="door-switcher" role="tablist" aria-label="Studio Doors">
+        <button id="tab-door-chat" class="door-tab is-active" role="tab" aria-selected="true" data-door="chat">
+          <span class="door-num">1</span>
+          <span>Calm Chat</span>
+        </button>
+        <button id="tab-door-memory" class="door-tab" role="tab" aria-selected="false" data-door="memory">
+          <span class="door-num">2</span>
+          <span>Memory Lab</span>
+        </button>
+        <button id="tab-door-compare" class="door-tab" role="tab" aria-selected="false" data-door="compare">
+          <span class="door-num">3</span>
+          <span>Live Compare</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <button id="btn-drawer-toggle" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="config-drawer">
+          <span>Config &amp; Events</span>
+          <span id="cursor-badge" class="mono-badge">c0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Multi-Door Workspace -->
+    <main class="main-stage">
+      <!-- DOOR 1: CALM CHAT -->
+      <section id="door-chat" class="door-view is-active" role="tabpanel" aria-labelledby="tab-door-chat">
+        <div class="chat-shell">
+          <!-- Soul & Policy Strip -->
+          <div class="chat-toolbar">
+            <div class="toolbar-group">
+              <span class="field-kicker">01_soul</span>
+              <select id="soul-select" class="select select-sm" aria-label="Select Soul preset"></select>
+              <button id="btn-soul-swap" class="btn btn-secondary btn-sm">Swap Soul</button>
+              <span id="soul-receipt-pill" class="receipt-chip is-hidden"></span>
+            </div>
+
+            <div class="toolbar-group">
+              <label class="inline-label" for="chat-policy-select">Policy</label>
+              <select id="chat-policy-select" class="select select-sm" aria-label="Context policy">
+                <option value="kv_os" selected>KV-OS</option>
+                <option value="legacy">Classic Flat</option>
+              </select>
+              <span id="chat-budget-pill" class="pill pill-mono" title="Requested / Effective max_tokens allowance">262,144 max</span>
+              <button id="btn-audio-dock-toggle" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="audio-dock">
+                <span>Direct Neural Audio</span>
+                <span id="audio-dock-state" class="mini-tag">Standby</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Collapsible Direct Neural Audio Dock -->
+          <div id="audio-dock" class="audio-dock is-collapsed" aria-hidden="true">
+            <div class="audio-dock-head">
+              <div>
+                <div class="audio-dock-title">PlatoEar (MOSS-0.6B → Qwen4-35B) · Direct Neural Audio</div>
+                <div id="audio-dock-subtitle" class="muted-text">Checking live capability claims…</div>
+              </div>
+              <div class="audio-dock-actions">
+                <button id="btn-audio-connect" class="btn btn-secondary btn-sm" disabled>Connect WS</button>
+                <button id="btn-audio-bargein" class="btn btn-danger-ghost btn-sm" disabled>Barge-In</button>
+              </div>
+            </div>
+            <div id="audio-dock-body" class="audio-dock-body"></div>
+          </div>
+
+          <!-- Conversation Stream -->
+          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+          <!-- Composer -->
+          <form id="chat-form" class="composer" autocomplete="off">
+            <textarea
+              id="chat-input"
+              class="composer-input"
+              rows="2"
+              placeholder="Ask, code, or inspect workspace memory… (Enter to send, Shift+Enter for newline)"
+            ></textarea>
+            <div class="composer-bar">
+              <div class="composer-meta">
+                <span id="chat-thread-meta" class="muted-text mono">Workspace ready</span>
+              </div>
+              <div class="composer-actions">
+                <button type="button" id="btn-new-chat" class="btn btn-ghost btn-sm">Clear View</button>
+                <button type="submit" id="btn-chat-send" class="btn btn-primary btn-sm">Send</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- DOOR 2: KV-AS-RAM MEMORY LAB -->
+      <section id="door-memory" class="door-view" role="tabpanel" aria-labelledby="tab-door-memory">
+        <div class="lab-shell">
+          <!-- Context-as-RAM Slot Ribbon -->
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Context-as-RAM Slot Ribbon</h2>
+                <p id="ribbon-subtitle" class="card-sub">Ordered logical workspace slots and verified physical residency.</p>
+              </div>
+              <div class="card-actions">
+                <span id="rev-pill" class="pill pill-mono">rev 0</span>
+                <span id="residency-mode-pill" class="pill pill-muted">Logical · TEXT_ONLY</span>
+                <button id="btn-kv-sync" class="btn btn-secondary btn-sm">Sync Bus</button>
+              </div>
+            </div>
+
+            <div class="ribbon-mount-row">
+              <select id="mount-file-select" class="select select-sm" aria-label="Workspace file to mount"></select>
+              <select id="mount-tier-select" class="select select-sm" aria-label="Logical role tier">
+                <option value="T1" selected>T1 · Mounted Context</option>
+                <option value="T0">T0 · Anchor</option>
+                <option value="T2">T2 · Hot Dock</option>
+                <option value="T3">T3 · Ephemeral</option>
+              </select>
+              <button id="btn-mount-file" class="btn btn-primary btn-sm">Mount File</button>
+              <div id="ribbon-stats" class="ribbon-stats mono"></div>
+            </div>
+
+            <div id="slot-ribbon-bar" class="slot-ribbon-bar" aria-label="Proportional memory slot ribbon"></div>
+            <div id="slot-brick-list" class="slot-brick-list"></div>
+          </article>
+
+          <!-- 4-Layer .kvcore/ Cartridge Inspector -->
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">4-Layer <code>.kvcore/</code> Cartridge Inspector</h2>
+                <p id="core-meta-sub" class="card-sub mono">schema: kvdeck.kvcore.4layer.v1</p>
+              </div>
+              <div class="card-actions">
+                <span id="core-sha-pill" class="pill pill-mono">sha256: —</span>
+                <button id="btn-core-save" class="btn btn-secondary btn-sm">Save Checkpoint</button>
+                <button id="btn-core-export" class="btn btn-primary btn-sm">Export Canonical Bundle</button>
+              </div>
+            </div>
+
+            <div class="layer-tabs" role="tablist" aria-label="Canonical kvcore layers">
+              <button class="layer-tab is-active" data-layer="00_core" role="tab" aria-selected="true">00_core</button>
+              <button class="layer-tab" data-layer="01_soul" role="tab" aria-selected="false">01_soul</button>
+              <button class="layer-tab" data-layer="02_episodic" role="tab" aria-selected="false">02_episodic</button>
+              <button class="layer-tab" data-layer="03_indexed" role="tab" aria-selected="false">03_indexed</button>
+            </div>
+
+            <div id="core-layer-panel" class="layer-panel"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- DOOR 3: LIVE COMPARE -->
+      <section id="door-compare" class="door-view" role="tabpanel" aria-labelledby="tab-door-compare">
+        <div class="compare-shell">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Live Compare · Classic Flat Chat vs. KVDeck KV-as-RAM</h2>
+                <p class="card-sub">Matched immutable workspace manifest with isolated per-lane cache namespaces.</p>
+              </div>
+              <div class="card-actions">
+                <span class="pill pill-emerald" title="Single-GPU fairness: Lane A and Lane B execute sequentially with zero contention">sequential_no_contention</span>
+                <button id="btn-compare-export" class="btn btn-secondary btn-sm" disabled>Export Receipt JSON</button>
+              </div>
+            </div>
+
+            <form id="compare-form" class="compare-controls">
+              <div class="compare-input-row">
+                <input
+                  id="compare-prompt"
+                  type="text"
+                  class="input"
+                  placeholder="Enter a matched evaluation prompt for Lane A (Classic Linear Flat) vs. Lane B (KVDeck KV-as-RAM)…"
+                  value="Summarize the active workspace files and key architectural invariants."
+                />
+                <label class="checkbox-label" title="Swap lane execution order to test order invariance">
+                  <input id="compare-counterbalance" type="checkbox" />
+                  <span>Counterbalance</span>
+                </label>
+                <button type="submit" id="btn-compare-run" class="btn btn-primary">Run Matched Compare</button>
+              </div>
+              <div class="compare-files-row">
+                <span class="field-kicker">Mount Files</span>
+                <div id="compare-file-chips" class="file-chip-list"></div>
+              </div>
+            </form>
+
+            <div id="compare-proof-strip" class="proof-strip"></div>
+          </article>
+
+          <div class="compare-lanes">
+            <article class="card lane-card">
+              <div class="lane-head">
+                <div>
+                  <div class="lane-kicker">Lane A</div>
+                  <h3 class="lane-title">Classic Linear Flat</h3>
+                </div>
+                <span id="lane-a-badge" class="pill pill-mono">legacy_native_bricks_disabled=true</span>
+              </div>
+              <div id="lane-a-metrics" class="metric-grid"></div>
+              <div id="lane-a-output" class="lane-output">Run a matched comparison to inspect Lane A output and cache telemetry.</div>
+            </article>
+
+            <article class="card lane-card lane-card-kv">
+              <div class="lane-head">
+                <div>
+                  <div class="lane-kicker lane-kicker-emerald">Lane B</div>
+                  <h3 class="lane-title">KVDeck KV-as-RAM</h3>
+                </div>
+                <span id="lane-b-badge" class="pill pill-emerald">kv_os</span>
+              </div>
+              <div id="lane-b-metrics" class="metric-grid"></div>
+              <div id="lane-b-facts" class="lane-facts-bar"></div>
+              <div id="lane-b-output" class="lane-output">Run a matched comparison to inspect Lane B output, cache reuse, and RetconShear (B10) state.</div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Collapsible Advanced / Effective Config & Unified Event Replay Drawer -->
+    <aside id="config-drawer" class="drawer" aria-hidden="true" aria-label="Effective Config and Unified Event Stream">
+      <div class="drawer-head">
+        <div>
+          <h2 class="drawer-title">Effective Config &amp; Events</h2>
+          <p class="muted-text mono">kvdeck.config.effective.v1 · kvdeck.event.v1</p>
+        </div>
+        <button id="btn-drawer-close" class="btn btn-ghost btn-sm" aria-label="Close drawer">Close</button>
+      </div>
+
+      <div class="drawer-tabs">
+        <button class="drawer-tab is-active" data-dtab="config">Effective Config</button>
+        <button class="drawer-tab" data-dtab="events">Event Replay Log</button>
+      </div>
+
+      <div id="drawer-pane-config" class="drawer-pane is-active">
+        <div class="drawer-toolbar">
+          <span id="cfg-adapter-meta" class="muted-text mono">adapter: —</span>
+          <button id="btn-cfg-refresh" class="btn btn-ghost btn-sm">Refresh</button>
+        </div>
+        <div id="effective-config-table" class="config-list"></div>
+      </div>
+
+      <div id="drawer-pane-events" class="drawer-pane">
+        <div class="drawer-toolbar">
+          <span id="events-cursor-meta" class="muted-text mono">cursor: 0</span>
+          <button id="btn-events-replay" class="btn btn-ghost btn-sm">Replay Since 0</button>
+        </div>
+        <div id="events-log-list" class="events-list"></div>
+      </div>
+    </aside>
+
+    <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="/v2/app.js"></script>
+</body>
+</html>

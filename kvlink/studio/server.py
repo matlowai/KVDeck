@@ -1671,6 +1671,57 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         return False
 
     def _serve_static(self, path: str) -> None:
+        # Serve KVDeck Studio v2 multi-door Web UI cleanly from `studio_v2/`
+        if path == "/v2" or path == "/v2/" or path.startswith("/v2/"):
+            v2_root = (Path(__file__).resolve().parents[2] / "studio_v2").resolve()
+            raw_rel = "" if path in ("/v2", "/v2/") else path[len("/v2/") :]
+            decoded_rel = urllib.parse.unquote(raw_rel).lstrip("/")
+            rel_v2 = "index.html" if decoded_rel == "" else decoded_rel
+            if (
+                "\x00" in raw_rel
+                or "\x00" in rel_v2
+                or "\\" in raw_rel
+                or "\\" in rel_v2
+                or ".." in raw_rel.split("/")
+                or ".." in rel_v2.split("/")
+            ):
+                self.send_error(403)
+                return
+            target = (v2_root / rel_v2).resolve()
+            if not target.is_relative_to(v2_root):
+                self.send_error(403)
+                return
+            if not target.exists() or not target.is_file():
+                self.send_error(404)
+                return
+            if rel_v2 == "index.html":
+                html = target.read_text(encoding="utf-8")
+                token_script = (
+                    f"<script>"
+                    f"window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};"
+                    f"</script>"
+                )
+                if "<!--__STUDIO_TOKEN__-->" in html:
+                    html = html.replace("<!--__STUDIO_TOKEN__-->", token_script, 1)
+                else:
+                    html = html.replace("</head>", f"  {token_script}\n</head>", 1)
+                data = html.encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            else:
+                data = target.read_bytes()
+                ctype = self._guess_mime(target)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if rel_v2 == "index.html":
+                self.send_header("Content-Security-Policy", SHELL_CSP)
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         # Serve already-vendored 3D Bus (`tools/spatial_lens/`) lazily on demand (0% idle GPU)
         if path == "/tools/spatial_lens" or path.startswith("/tools/spatial_lens/"):
             lens_root = (Path(__file__).resolve().parents[2] / "tools" / "spatial_lens").resolve()
