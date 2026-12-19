@@ -58,6 +58,7 @@ from kvlink.chimera.flare_audio_bridge import (
     DEFAULT_EAR_BRIDGE_VERSION,
     DEFAULT_FLARE_AUDIO_URL,
     DEFAULT_FLARE_BRAIN_MODEL,
+    DEFAULT_MUTE_GATE_MS,
     DUPLEX_JEPA_V5_TICK_MS,
     FLARE_AUDIO_HIDDEN_SIZE,
     FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
@@ -68,6 +69,7 @@ from kvlink.chimera.flare_audio_bridge import (
     DuplexJepaReflexHook,
     EarBridgeSpec,
     FlareAudioEmbedsClient,
+    NonDestructiveMuteGate,
     OnsetBreathChimeGuard,
     PlatoEarCartridgeRegistry,
     PluggableEarBridge,
@@ -574,7 +576,7 @@ def _float_samples_to_pcm16_bytes(samples: Sequence[float]) -> bytes:
 
 
 class DualMouthAdapter:
-    """Unified Dual-Mouth interface (`moss_realtime` | `h3_32x32`) + OnsetGuard + SteerSpeech 8-dial clamp."""
+    """Unified Dual-Mouth interface (`moss_realtime` | `h3_32x32`) + OnsetGuard + 24 ms MuteGate + SteerSpeech 8-dial clamp."""
 
     def __init__(
         self,
@@ -582,6 +584,7 @@ class DualMouthAdapter:
         mode: str = "moss_realtime",
         onset_guard_enabled: bool = True,
         steerspeech_clamp: Optional[SteerSpeechCH3v3DialClamp] = None,
+        mute_gate: Optional[NonDestructiveMuteGate] = None,
         h3_cinema_synth_fn: Optional[Callable[[str, dict[str, Any]], Sequence[bytes]]] = None,
     ) -> None:
         self.mode = normalize_mouth_mode(mode)
@@ -589,6 +592,10 @@ class DualMouthAdapter:
         self.onset_guard = OnsetBreathChimeGuard(sr=24_000)
         self.steerspeech_clamp = steerspeech_clamp or SteerSpeechCH3v3DialClamp()
         self.steering_state: dict[str, Any] = self.steerspeech_clamp.clamp_steering_scales_8([0.0] * 8)
+        self.mute_gate = mute_gate or NonDestructiveMuteGate(
+            gate_ms=DEFAULT_MUTE_GATE_MS,
+            sample_rate=24_000,
+        )
         self._h3_cinema_synth_fn = h3_cinema_synth_fn
 
     def select_mode(self, mode: str) -> str:
@@ -598,6 +605,10 @@ class DualMouthAdapter:
     def update_dials(self, scales: Sequence[float] | Mapping[str, float]) -> dict[str, Any]:
         self.steering_state = self.steerspeech_clamp.clamp_steering_scales_8(scales)
         return dict(self.steering_state)
+
+    def set_reflex_state(self, state: str) -> bool:
+        """Engage/release the `24 ms` non-destructive mute gate on `<BACKCHANNEL>` / `<IDLE>`."""
+        return self.mute_gate.set_reflex_state(state)
 
     async def stream_speech_chunks(
         self,
@@ -618,21 +629,29 @@ class DualMouthAdapter:
                 )
                 for idx, ch in enumerate(raw_chunks):
                     await asyncio.sleep(chunk_delay_s)
-                    yield bytes(ch), {"mouth_mode": "h3_32x32", "chunk_idx": idx, "sample_rate": 24_000}
+                    gated_pcm, gate_meta = self.mute_gate.process_pcm16(bytes(ch))
+                    yield gated_pcm, {
+                        "mouth_mode": "h3_32x32",
+                        "chunk_idx": idx,
+                        "sample_rate": 24_000,
+                        "mute_gate": gate_meta,
+                    }
                 return
             # Deterministic H3 32x32 cinema mouth synthetic chunks (480 ms / 3 chunks)
             for idx in range(3):
                 await asyncio.sleep(chunk_delay_s)
                 floats = _synth_24k_voiced_chunk(3840, f0_hz=172.0, phase_offset=idx * 3840)
-                yield _float_samples_to_pcm16_bytes(floats), {
+                gated_pcm, gate_meta = self.mute_gate.process_pcm16(_float_samples_to_pcm16_bytes(floats))
+                yield gated_pcm, {
                     "mouth_mode": "h3_32x32",
                     "chunk_idx": idx,
                     "sample_rate": 24_000,
                     "cinema_audio_kv": True,
+                    "mute_gate": gate_meta,
                 }
             return
 
-        # Default: MOSS-TTS-Realtime StatefulCausalStreamDecoder + OnsetBreathChimeGuard
+        # Default: MOSS-TTS-Realtime StatefulCausalStreamDecoder + OnsetBreathChimeGuard + 24 ms MuteGate
         self.onset_guard.reset()
         # 3 chunks x 160 ms (3840 samples @ 24 kHz)
         for idx in range(3):
@@ -645,12 +664,14 @@ class DualMouthAdapter:
                 pcm = _float_samples_to_pcm16_bytes(emitted)
             else:
                 pcm = _float_samples_to_pcm16_bytes(floats)
-            yield pcm, {
+            gated_pcm, gate_meta = self.mute_gate.process_pcm16(pcm)
+            yield gated_pcm, {
                 "mouth_mode": "moss_realtime",
                 "chunk_idx": idx,
                 "sample_rate": 24_000,
                 "onset_guard_unlocked": self.onset_guard.unlocked,
                 "steering_scales": list(self.steering_state["effective_scales"]),
+                "mute_gate": gate_meta,
             }
 
     def status(self) -> dict[str, Any]:
@@ -658,6 +679,7 @@ class DualMouthAdapter:
             "mouth_mode": self.mode,
             "onset_guard_enabled": self.onset_guard_enabled,
             "steering": dict(self.steering_state),
+            "mute_gate": self.mute_gate.status(),
         }
 
 
@@ -916,6 +938,8 @@ class DirectAudioSkydiveSession:
                 probs=duplex_probs_override,
             )
             self._last_duplex_decision = decision
+            # Engage 24 ms non-destructive mute gate on <BACKCHANNEL> / <IDLE>
+            self.mouth.set_reflex_state(decision.label)
             dec_dict = decision.to_dict()
             decisions_out.append(dec_dict)
 
@@ -930,6 +954,7 @@ class DirectAudioSkydiveSession:
                     "action": decision.action,
                     "duplex_probs": dict(decision.probs),
                     "sad_gate": sad_dec.to_dict(),
+                    "mute_gate": self.mouth.mute_gate.status(),
                     "effective_hz": sad_dec.effective_hz,
                     "sad_speech_prob": sad_dec.sad_speech_prob,
                     "is_speaking": self._is_speaking,
