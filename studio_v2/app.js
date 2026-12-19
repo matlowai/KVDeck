@@ -3,11 +3,15 @@
  * Doors: 1. Calm Chat | 2. Memory Lab | 3. Live Compare
  */
 import {
+  DBFS_FLOOR,
+  DEFAULT_ECHO_TAIL_MS,
   DEFAULT_MAX_TOKENS,
   api,
   connectDirectAudioWs,
   createEpochSafeAudioReceiver,
   createMicPcm16Streamer,
+  evaluateEchoGuard,
+  linearRmsToDbfs,
 } from "/v2/api.js";
 
 export function escapeHtml(val) {
@@ -121,7 +125,16 @@ const state = {
   micActive: false,
   micLoopbackOptIn: false,
   micFramesSent: 0,
+  micFramesSuppressed: 0,
   micRms: 0,
+  micDbfs: DBFS_FLOOR,
+  micNormLevel: 0,
+  micPeakNorm: 0,
+  micPeakHoldTs: 0,
+  echoMode: "full_duplex_aec",
+  pttPressed: false,
+  lastEchoGuardReason: "full_duplex_open",
+  lastAutoBargeInMs: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -291,13 +304,45 @@ function renderAudioDock() {
   }
 
   const rmsFill = $("mic-rms-fill");
+  const peakHold = $("mic-peak-hold");
+  const dbfsLabel = $("mic-dbfs-label");
   const framesLabel = $("mic-frames-label");
-  if (rmsFill) rmsFill.style.width = `${Math.min(100, Math.round(state.micRms * 260))}%`;
+  const pttBtn = $("btn-audio-ptt");
+  const guardPill = $("echo-guard-pill");
+
+  if (rmsFill) rmsFill.style.width = `${Math.round(state.micNormLevel * 100)}%`;
+  if (peakHold) {
+    peakHold.style.left = `${Math.min(98, Math.round(state.micPeakNorm * 100))}%`;
+    peakHold.style.opacity = state.micPeakNorm > 0.02 ? "0.95" : "0";
+  }
+  if (dbfsLabel) dbfsLabel.textContent = `${Math.round(state.micDbfs)} dB`;
   if (framesLabel) framesLabel.textContent = `${state.micFramesSent} fr`;
+  if (pttBtn) {
+    const isPtt = state.echoMode === "push_to_talk";
+    pttBtn.classList.toggle("is-hidden", !isPtt);
+    pttBtn.classList.toggle("btn-ptt-active", isPtt && state.pttPressed);
+    pttBtn.disabled = !isPtt || !state.micActive;
+    pttBtn.textContent = state.pttPressed ? "Talking… (Release)" : "Hold to Talk (Space)";
+  }
+  if (guardPill) {
+    const spk = snap;
+    const modeTag =
+      state.echoMode === "push_to_talk"
+        ? (state.pttPressed ? "PTT Live" : "PTT Idle")
+        : state.echoMode === "half_duplex_mute"
+          ? (spk.speakerActive || spk.inEchoTail ? "Half-Duplex Muted" : "Half-Duplex Open")
+          : spk.speakerActive
+            ? "AEC3 + Double-Talk"
+            : spk.inEchoTail
+              ? `Echo Tail ${DEFAULT_ECHO_TAIL_MS}ms`
+              : "AEC3 Ready";
+    guardPill.textContent = modeTag;
+  }
 
   const receiptSchema = receipt?.schema || "kvdeck.chimera.provider_receipt.v1";
   const brainMode = receipt?.providers?.brain?.mode || execMode;
   const rollbackMode = audioRollback.rollback_mode || audioRollback.state || "unverified";
+  const aecRef = snap.aec3ReferenceRouted ? "AEC3 ref" : "std out";
 
   body.innerHTML = `
     <div class="kv-mini">
@@ -309,8 +354,8 @@ function renderAudioDock() {
       <div class="kv-mini-val">${escapeHtml(receiptSchema)} · ${escapeHtml(brainMode)}</div>
     </div>
     <div class="kv-mini">
-      <div class="kv-mini-label">GDN Rollback</div>
-      <div class="kv-mini-val">${escapeHtml(rollbackMode)} (verified=${String(Boolean(audioRollback.verified))})</div>
+      <div class="kv-mini-label">GDN Rollback · Output</div>
+      <div class="kv-mini-val">${escapeHtml(rollbackMode)} · ${escapeHtml(aecRef)}</div>
     </div>
     <div class="kv-mini">
       <div class="kv-mini-label">WS Audio Epoch</div>
@@ -835,33 +880,61 @@ function ensureAudioReceiver() {
   if (state.audioReceiver) return state.audioReceiver;
   state.audioReceiver = createEpochSafeAudioReceiver({
     defaultSampleRate: 24000,
-    onPlayPcm(samples, { sampleRate }) {
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        if (!state.audioCtx) state.audioCtx = new AC({ sampleRate });
-        const buf = state.audioCtx.createBuffer(1, samples.length, sampleRate);
-        buf.getChannelData(0).set(samples);
-        const src = state.audioCtx.createBufferSource();
-        src.buffer = buf;
-        src.connect(state.audioCtx.destination);
-        const now = state.audioCtx.currentTime;
-        const startAt = Math.max(now, state.audioNextPlayTime);
-        src.start(startAt);
-        state.audioNextPlayTime = startAt + buf.duration;
-      } catch {
-        // AudioContext unavailable in headless env
-      }
+    echoTailMs: DEFAULT_ECHO_TAIL_MS,
+    enableSpeakerOutput: true,
+    onPlayPcm() {
       renderAudioDock();
     },
     onStopPlayback() {
-      if (state.audioCtx) {
-        state.audioNextPlayTime = state.audioCtx.currentTime;
-      }
       renderAudioDock();
     },
   });
   return state.audioReceiver;
+}
+
+function updateMicMeterUi(rms, dbfsInfo = null) {
+  const info = dbfsInfo || linearRmsToDbfs(rms, DBFS_FLOOR);
+  const now = Date.now();
+  state.micRms = rms;
+  state.micDbfs = info.dbfs;
+  state.micNormLevel = info.normalized;
+  if (info.normalized >= state.micPeakNorm) {
+    state.micPeakNorm = info.normalized;
+    state.micPeakHoldTs = now;
+  } else if (now - state.micPeakHoldTs > 420) {
+    state.micPeakNorm = Math.max(info.normalized, state.micPeakNorm - 0.035);
+  }
+  const fill = $("mic-rms-fill");
+  const peak = $("mic-peak-hold");
+  const dbfsLabel = $("mic-dbfs-label");
+  if (fill) fill.style.width = `${Math.round(state.micNormLevel * 100)}%`;
+  if (peak) {
+    peak.style.left = `${Math.min(98, Math.round(state.micPeakNorm * 100))}%`;
+    peak.style.opacity = state.micPeakNorm > 0.02 ? "0.95" : "0";
+  }
+  if (dbfsLabel) dbfsLabel.textContent = `${Math.round(state.micDbfs)} dB`;
+}
+
+function setPttPressed(pressed) {
+  const next = Boolean(pressed);
+  if (state.pttPressed === next) return;
+  state.pttPressed = next;
+  if (next && state.micActive && state.echoMode === "push_to_talk") {
+    const rx = ensureAudioReceiver();
+    const spk = rx.getSpeakerState();
+    if (spk.speakerActive || spk.inEchoTail) {
+      triggerDirectAudioBargeIn("studio_v2_ptt_barge_in").catch(() => {});
+    }
+  } else if (!next && state.micActive && state.echoMode === "push_to_talk") {
+    if (state.audioWs && state.audioWs.readyState === 1) {
+      try {
+        state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
+      } catch {
+        // ignore ws error
+      }
+    }
+  }
+  renderAudioDock();
 }
 
 function stopMicCapture({ sendCommit = false } = {}) {
@@ -869,7 +942,9 @@ function stopMicCapture({ sendCommit = false } = {}) {
     state.micStreamer.stop();
   }
   state.micActive = false;
-  state.micRms = 0;
+  state.pttPressed = false;
+  state.micPeakNorm = 0;
+  updateMicMeterUi(0, linearRmsToDbfs(0, DBFS_FLOOR));
   if (sendCommit && state.audioWs && state.audioWs.readyState === 1) {
     try {
       state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
@@ -893,7 +968,29 @@ async function toggleMicCapture() {
     state.micStreamer = createMicPcm16Streamer({
       targetSampleRate: 16000,
       frameMs: 20,
-      onFrame(frameBytes) {
+      onFrame(frameBytes, meta) {
+        const rx = ensureAudioReceiver();
+        const nowMs = Date.now();
+        const spk = rx.getSpeakerState(nowMs);
+        const guard = evaluateEchoGuard({
+          mode: state.echoMode,
+          micRms: meta.rms,
+          speakerActive: spk.speakerActive,
+          speakerRms: spk.speakerRms,
+          nowMs,
+          lastSpeakerActiveMs: spk.lastSpeakerActiveMs,
+          echoTailMs: DEFAULT_ECHO_TAIL_MS,
+          pttPressed: state.pttPressed,
+        });
+        state.lastEchoGuardReason = guard.reason;
+        if (guard.triggerBargeIn && nowMs - state.lastAutoBargeInMs > 350) {
+          state.lastAutoBargeInMs = nowMs;
+          triggerDirectAudioBargeIn(`studio_v2_${guard.reason}`).catch(() => {});
+        }
+        if (!guard.transmit) {
+          state.micFramesSuppressed += 1;
+          return;
+        }
         state.micFramesSent += 1;
         if (state.audioWs && state.audioWs.readyState === 1) {
           try {
@@ -905,10 +1002,8 @@ async function toggleMicCapture() {
         const framesLabel = $("mic-frames-label");
         if (framesLabel) framesLabel.textContent = `${state.micFramesSent} fr`;
       },
-      onLevel(rms) {
-        state.micRms = rms;
-        const fill = $("mic-rms-fill");
-        if (fill) fill.style.width = `${Math.min(100, Math.round(rms * 260))}%`;
+      onLevel(rms, dbfsInfo) {
+        updateMicMeterUi(rms, dbfsInfo);
       },
       onError(err) {
         showToast(`Mic error: ${err?.message || err}`, true);
@@ -919,7 +1014,7 @@ async function toggleMicCapture() {
     await state.micStreamer.start();
     state.micActive = true;
     renderAudioDock();
-    showToast("Microphone streaming (16 kHz / 20 ms PCM16)");
+    showToast(`Microphone streaming (${state.echoMode} · 16 kHz / 20 ms PCM16)`);
   } catch {
     state.micActive = false;
     renderAudioDock();
@@ -929,6 +1024,7 @@ async function toggleMicCapture() {
 function toggleDirectAudioWs() {
   if (state.audioWs && state.audioWs.readyState <= 1) {
     stopMicCapture();
+    if (state.audioReceiver) state.audioReceiver.flushSpeakerOutput();
     state.audioWs.close();
     state.audioWs = null;
     state.audioWsStatus = "disconnected";
@@ -943,6 +1039,7 @@ function toggleDirectAudioWs() {
       state.audioWsStatus = st;
       if (st === "closed" || st === "error") {
         stopMicCapture();
+        rx.flushSpeakerOutput();
       }
       renderAudioDock();
     },
@@ -956,14 +1053,14 @@ function toggleDirectAudioWs() {
   });
 }
 
-async function triggerDirectAudioBargeIn() {
+async function triggerDirectAudioBargeIn(reason = "studio_v2_barge_in") {
   const rx = ensureAudioReceiver();
-  const frame = rx.buildBargeIn("studio_v2_barge_in");
+  const frame = rx.buildBargeIn(reason);
   if (state.audioWs && state.audioWs.readyState === 1) {
     state.audioWs.send(JSON.stringify(frame));
   }
   try {
-    await api.bargeInChimera("studio_v2_barge_in");
+    await api.bargeInChimera(reason);
   } catch {
     // non-fatal if WS already flushed
   }
@@ -1181,7 +1278,32 @@ function wireEvents() {
   });
   $("btn-audio-connect").addEventListener("click", toggleDirectAudioWs);
   $("btn-audio-mic").addEventListener("click", toggleMicCapture);
-  $("btn-audio-bargein").addEventListener("click", triggerDirectAudioBargeIn);
+  $("btn-audio-bargein").addEventListener("click", () => triggerDirectAudioBargeIn("studio_v2_barge_in"));
+  $("audio-echo-mode").addEventListener("change", (evt) => {
+    state.echoMode = evt.target.value || "full_duplex_aec";
+    state.pttPressed = false;
+    renderAudioDock();
+  });
+  const pttBtn = $("btn-audio-ptt");
+  pttBtn.addEventListener("pointerdown", () => setPttPressed(true));
+  pttBtn.addEventListener("pointerup", () => setPttPressed(false));
+  pttBtn.addEventListener("pointerleave", () => setPttPressed(false));
+  pttBtn.addEventListener("pointercancel", () => setPttPressed(false));
+
+  window.addEventListener("keydown", (evt) => {
+    if (evt.code !== "Space" || evt.repeat) return;
+    if (state.echoMode !== "push_to_talk" || !state.micActive) return;
+    const tag = (document.activeElement?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    evt.preventDefault();
+    setPttPressed(true);
+  });
+  window.addEventListener("keyup", (evt) => {
+    if (evt.code !== "Space") return;
+    if (state.echoMode !== "push_to_talk") return;
+    setPttPressed(false);
+  });
+
   $("chk-audio-loopback").addEventListener("change", (evt) => {
     state.micLoopbackOptIn = Boolean(evt.target.checked);
     if (!state.micLoopbackOptIn && state.micActive) {

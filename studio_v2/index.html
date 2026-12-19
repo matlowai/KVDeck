@@ -95,15 +95,26 @@
               </div>
             </div>
             <div class="audio-mic-bar">
-              <label class="checkbox-label" title="Opt-in local browser mic capture and loopback verification on Tier 0">
-                <input id="chk-audio-loopback" type="checkbox" />
-                <span>Test local mic loopback</span>
-              </label>
-              <div class="mic-meter-wrap" title="Live microphone RMS level (16 kHz / 20 ms PCM16 frames)">
-                <span class="muted-text mono">Mic RMS</span>
+              <div class="audio-mic-controls">
+                <label class="inline-label" for="audio-echo-mode">Echo Guard</label>
+                <select id="audio-echo-mode" class="select select-sm" aria-label="Echo and duplex mode">
+                  <option value="full_duplex_aec" selected>Full-Duplex AEC3</option>
+                  <option value="half_duplex_mute">Half-Duplex Mute</option>
+                  <option value="push_to_talk">Push-to-Talk</option>
+                </select>
+                <button type="button" id="btn-audio-ptt" class="btn btn-secondary btn-sm is-hidden" disabled>Hold to Talk (Space)</button>
+                <label class="checkbox-label" title="Opt-in local browser mic capture and loopback verification on Tier 0">
+                  <input id="chk-audio-loopback" type="checkbox" />
+                  <span>Test local mic loopback</span>
+                </label>
+              </div>
+              <div class="mic-meter-wrap" title="Logarithmic dBFS RMS meter (-54 dB to 0 dB) with decaying peak-hold">
+                <span id="echo-guard-pill" class="mini-tag">AEC3 Ready</span>
                 <div class="mic-meter-track">
                   <div id="mic-rms-fill" class="mic-meter-fill"></div>
+                  <div id="mic-peak-hold" class="mic-peak-hold"></div>
                 </div>
+                <span id="mic-dbfs-label" class="muted-text mono">-54 dB</span>
                 <span id="mic-frames-label" class="muted-text mono">0 fr</span>
               </div>
             </div>

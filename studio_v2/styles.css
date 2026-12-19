@@ -514,6 +514,13 @@ code, pre, .mono {
   border: 1px solid var(--border);
 }
 
+.audio-mic-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .mic-meter-wrap {
   display: inline-flex;
   align-items: center;
@@ -521,8 +528,9 @@ code, pre, .mono {
 }
 
 .mic-meter-track {
-  width: 112px;
-  height: 7px;
+  position: relative;
+  width: 120px;
+  height: 8px;
   border-radius: 999px;
   background: var(--bg-3);
   border: 1px solid var(--border);
@@ -533,8 +541,25 @@ code, pre, .mono {
   width: 0%;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--emerald), var(--emerald-hi));
-  transition: width 60ms linear;
+  background: linear-gradient(90deg, var(--emerald), var(--emerald-hi) 78%, var(--amber) 94%);
+  transition: width 55ms linear;
+}
+
+.mic-peak-hold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0%;
+  width: 2px;
+  background: #f8fafc;
+  opacity: 0;
+  transition: left 90ms linear, opacity 120ms ease;
+}
+
+.btn-ptt-active {
+  background: var(--emerald);
+  border-color: var(--emerald-hi);
+  color: #05130d;
 }
 
 .audio-dock-body {

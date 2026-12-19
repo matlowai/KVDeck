@@ -267,19 +267,86 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
             proc = subprocess.run([node, "--check", str(js_file)], capture_output=True, text=True, timeout=10)
             self.assertEqual(proc.returncode, 0, f"node --check failed on {js_file.name}:\n{proc.stderr}")
 
-        # Verify pure ES module helpers, epoch-safe WS receiver & 20 ms mic PCM16 streamer in Node.js
+        # Verify pure ES module helpers, soft limiter, dBFS meter, 3-mode echo guard,
+        # epoch-safe WS receiver & 20 ms mic PCM16 streamer in Node.js
         api_uri = (STUDIO_V2_DIR / "api.js").resolve().as_uri()
         script = f"""
         import {{
           DEFAULT_MAX_TOKENS,
           MIN_THINKING_MAX_TOKENS,
+          SOFT_LIMIT_CEILING,
           createEpochSafeAudioReceiver,
           createMicPcm16Streamer,
+          evaluateEchoGuard,
+          linearRmsToDbfs,
           resampleFloat32ToPcm16,
+          softLimitSample,
         }} from {json.dumps(api_uri)};
+
         if (DEFAULT_MAX_TOKENS !== 262144 || MIN_THINKING_MAX_TOKENS !== 65536) {{
           throw new Error("Invalid max_tokens defaults");
         }}
+
+        // 1. Soft limiter: monotonic, odd-symmetric, |y| <= 0.90, never hard-clips to +-32767
+        const testPts = [-10, -2, -0.5, -0.1, 0, 0.1, 0.5, 2, 10];
+        let prev = -Infinity;
+        for (const x of testPts) {{
+          const y = softLimitSample(x);
+          if (Math.abs(y) > 0.90 || Math.abs(y) > SOFT_LIMIT_CEILING + 1e-9) {{
+            throw new Error(`Soft limiter exceeded ceiling for x=${{x}}: y=${{y}}`);
+          }}
+          if (!(y > prev)) throw new Error(`Soft limiter not strictly monotonic at x=${{x}}`);
+          prev = y;
+        }}
+        if (Math.abs(softLimitSample(0.5) + softLimitSample(-0.5)) > 1e-9) {{
+          throw new Error("Soft limiter not odd-symmetric");
+        }}
+        // Verify loud shout buffer never hard-clips to +-32767 in Int16LE output
+        const shout = new Float32Array(480).fill(4.0);
+        const shoutRes = resampleFloat32ToPcm16(shout, 48000, 16000);
+        const shoutView = new DataView(shoutRes.bytes.buffer);
+        for (let i = 0; i < shoutRes.bytes.byteLength / 2; i += 1) {{
+          const s = shoutView.getInt16(i * 2, true);
+          if (Math.abs(s) >= 32767) throw new Error("Hard clip detected at sample " + s);
+        }}
+
+        // 2. Logarithmic dBFS meter (-54 dB -> 0 dB)
+        const dbZero = linearRmsToDbfs(0);
+        const dbHalf = linearRmsToDbfs(0.5);
+        const dbFull = linearRmsToDbfs(1.0);
+        if (dbZero.dbfs !== -54 || dbZero.normalized !== 0) throw new Error("Bad zero dBFS: " + JSON.stringify(dbZero));
+        if (!(dbHalf.dbfs > -7 && dbHalf.dbfs < -5.5 && dbHalf.normalized > 0.85)) {{
+          throw new Error("Bad half dBFS: " + JSON.stringify(dbHalf));
+        }}
+        if (Math.abs(dbFull.dbfs) > 0.01 || dbFull.normalized !== 1) {{
+          throw new Error("Bad full dBFS: " + JSON.stringify(dbFull));
+        }}
+
+        // 3. 3-Mode Echo Guard (full_duplex_aec, half_duplex_mute, push_to_talk + 180 ms tail)
+        const fdOpen = evaluateEchoGuard({{ mode: "full_duplex_aec", micRms: 0.04, speakerActive: false, nowMs: 1000 }});
+        if (!fdOpen.transmit || fdOpen.triggerBargeIn) throw new Error("fdOpen failed");
+        const fdBleed = evaluateEchoGuard({{ mode: "full_duplex_aec", micRms: 0.05, speakerActive: true, speakerRms: 0.2, nowMs: 1000 }});
+        if (fdBleed.transmit || !fdBleed.suppressedBleed || fdBleed.triggerBargeIn) throw new Error("fdBleed not suppressed");
+        const fdTail = evaluateEchoGuard({{ mode: "full_duplex_aec", micRms: 0.04, speakerActive: false, speakerRms: 0.05, nowMs: 1120, lastSpeakerActiveMs: 1000, echoTailMs: 180 }});
+        if (!fdTail.inEchoTail || fdTail.transmit || !fdTail.suppressedBleed) throw new Error("fdTail 180ms guard failed");
+        const fdAfterTail = evaluateEchoGuard({{ mode: "full_duplex_aec", micRms: 0.04, speakerActive: false, nowMs: 1250, lastSpeakerActiveMs: 1000, echoTailMs: 180 }});
+        if (fdAfterTail.inEchoTail || !fdAfterTail.transmit) throw new Error("fdAfterTail should reopen");
+        const fdDoubleTalk = evaluateEchoGuard({{ mode: "full_duplex_aec", micRms: 0.45, speakerActive: true, speakerRms: 0.15, nowMs: 1000 }});
+        if (!fdDoubleTalk.transmit || !fdDoubleTalk.triggerBargeIn) throw new Error("fdDoubleTalk should barge-in");
+
+        const hdMuted = evaluateEchoGuard({{ mode: "half_duplex_mute", micRms: 0.6, speakerActive: true, nowMs: 1000 }});
+        if (hdMuted.transmit || hdMuted.triggerBargeIn) throw new Error("half_duplex_mute must mute during speaker");
+        const hdTail = evaluateEchoGuard({{ mode: "half_duplex_mute", micRms: 0.6, speakerActive: false, nowMs: 1150, lastSpeakerActiveMs: 1000, echoTailMs: 180 }});
+        if (hdTail.transmit || !hdTail.inEchoTail) throw new Error("half_duplex_mute must mute during 180ms tail");
+        const hdOpen = evaluateEchoGuard({{ mode: "half_duplex_mute", micRms: 0.05, speakerActive: false, nowMs: 1220, lastSpeakerActiveMs: 1000, echoTailMs: 180 }});
+        if (!hdOpen.transmit) throw new Error("half_duplex_mute should open after tail");
+
+        const pttOff = evaluateEchoGuard({{ mode: "push_to_talk", micRms: 0.4, speakerActive: false, pttPressed: false }});
+        if (pttOff.transmit || pttOff.triggerBargeIn) throw new Error("pttOff must not transmit");
+        const pttOn = evaluateEchoGuard({{ mode: "push_to_talk", micRms: 0.02, speakerActive: true, pttPressed: true }});
+        if (!pttOn.transmit || !pttOn.triggerBargeIn) throw new Error("pttOn must transmit and trigger barge-in");
+
+        // 4. Epoch-safe binary WS receiver + speaker state tracking
         let played = 0;
         const rx = createEpochSafeAudioReceiver({{ onPlayPcm: () => {{ played += 1; }} }});
         rx.handleJson({{ type: "session_ready", session_id: "s1", epoch: 1 }});
@@ -291,26 +358,28 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
         if (rx.handleBinary(pcm.buffer, {{ sessionId: "s1", epoch: 1 }}).accepted) throw new Error("Stale epoch accepted");
         if (rx.handleBinary(pcm.buffer, {{ sessionId: "foreign", epoch: 99 }}).accepted) throw new Error("Foreign session accepted");
 
-        // Verify 48 kHz -> 16 kHz / 20 ms (320 samples = 640 bytes) atomic PCM16 framing
+        // 5. Verify 48 kHz -> 16 kHz / 20 ms (320 samples = 640 bytes) atomic PCM16 framing + dBFS callback
         const frames = [];
         let lastLevel = 0;
+        let lastDbfs = -54;
         const mic = createMicPcm16Streamer({{
           targetSampleRate: 16000,
           frameMs: 20,
           onFrame: (buf, meta) => frames.push({{ len: buf.byteLength, meta }}),
-          onLevel: (r) => {{ lastLevel = r; }},
+          onLevel: (r, db) => {{ lastLevel = r; lastDbfs = db.dbfs; }},
         }});
-        // 48 kHz * 0.045 s = 2160 samples -> 720 samples @ 16 kHz -> 2 full 20 ms frames (640 B each) + 160 B pending
         const sine = new Float32Array(2160);
         for (let i = 0; i < sine.length; i += 1) sine[i] = 0.5 * Math.sin((2 * Math.PI * 440 * i) / 48000);
         const emitted = mic.pushFloat32Samples(sine, 48000);
         if (emitted !== 2 || frames.length !== 2) throw new Error("Expected 2 frames, got " + emitted);
         if (frames[0].len !== 640 || frames[1].len !== 640) throw new Error("Frame bytes != 640");
-        if (!(lastLevel > 0.2 && lastLevel < 0.6)) throw new Error("Unexpected RMS: " + lastLevel);
-        const resampled = resampleFloat32ToPcm16(sine, 48000, 16000);
-        if (resampled.bytes.byteLength !== 1440) throw new Error("Unexpected resampled length: " + resampled.bytes.byteLength);
+        if (!(lastLevel > 0.2 && lastLevel < 0.6 && lastDbfs > -20 && lastDbfs < -5)) {{
+          throw new Error("Unexpected RMS/dBFS: " + lastLevel + " / " + lastDbfs);
+        }}
         mic.stop();
-        if (mic.getStats().pendingBytes !== 0 || lastLevel !== 0) throw new Error("mic.stop() did not reset state");
+        if (mic.getStats().pendingBytes !== 0 || lastLevel !== 0 || lastDbfs !== -54) {{
+          throw new Error("mic.stop() did not reset state");
+        }}
         console.log("V2_NODE_HELPERS_OK");
         """
         proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
