@@ -70,7 +70,7 @@
         </label>
       </div>
       <div class="topbar-right">
-        <label class="selector-group dpo-control" id="dpo-control-wrap" title="Gate-1 bit-exact query adapter · 0 brick invalidation">
+        <label class="selector-group dpo-control hidden" id="dpo-control-wrap" title="Gate-1 bit-exact query adapter · 0 brick invalidation">
           <span class="selector-label">DPO</span>
           <input id="dpo-scale-slider" type="range" min="0" max="0.60" step="0.05" value="0.35" class="dpo-slider" aria-label="DPO query adapter scale" data-target="studio.dpo_slider" />
           <span id="dpo-scale-val" class="dpo-val">0.35</span>
@@ -1004,7 +1004,7 @@
               <option value="chronicler">Chronicler</option>
             </select>
           </div>
-          <div class="a11y-row">
+          <div class="a11y-row wizard-span-full">
             <label class="toggle-inline">
               <input id="wiz-save-disk-chk" type="checkbox" checked />
               <span>Save verified SHA-256 bundle to disk</span>

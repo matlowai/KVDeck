@@ -873,6 +873,24 @@ select option:hover {
   color: var(--btn-accent-ink);
 }
 .btn-accent:hover { background: var(--btn-accent-hover); }
+#btn-send-chat,
+#btn-submit-kvcore-wizard {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast, #fff);
+  font-weight: 600;
+}
+#btn-send-chat:hover,
+#btn-submit-kvcore-wizard:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  filter: brightness(0.92);
+}
+input[type="range"],
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+}
 .btn-danger {
   background: var(--btn-danger-bg);
   border-color: var(--btn-danger-border);
@@ -3984,8 +4002,8 @@ body.timeline-focus-mode:not(.arena-cinema-mode) .center-focus-restore-strip {
 }
 
 .slot-ribbon-bar.empty {
-  min-height: 16px;
-  align-items: center;
+  display: none;
+  min-height: 0;
 }
 
 .slot-seg-empty {
@@ -5515,6 +5533,9 @@ button.pill-status {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 10px;
+}
+.wizard-span-full {
+  grid-column: 1 / -1;
 }
 .a11y-divider {
   border: 0;
@@ -7304,6 +7325,12 @@ button.pill-status {
   color: var(--text);
 }
 
+.chimera-state-standby {
+  border-color: var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+}
+
 .chimera-state-listening {
   border-color: var(--t1);
   background: color-mix(in srgb, var(--t1) 14%, var(--bg-elev));
@@ -7742,7 +7769,12 @@ button.pill-status {
   gap: 5px;
 }
 
-.chimera-inline-join input,
+#chimera-cockpit-telemetry,
+#chimera-organ-cockpit .chimera-inline-join {
+  flex-wrap: wrap;
+}
+
+.chimera-inline-join input:not([type="checkbox"]):not([type="radio"]),
 .chimera-inline-join select {
   flex: 1;
   min-width: 0;
@@ -7828,24 +7860,44 @@ button.pill-status {
 
 .chimera-sliders-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-  gap: 8px;
-  padding-top: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 12px;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
 }
 
 .chimera-slider-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    "label val"
+    "track track";
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-dim);
+  min-width: 0;
+}
+
+.chimera-slider-item .chimera-dsp-label {
+  grid-area: label;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chimera-slider-item .chimera-dsp-val {
+  grid-area: val;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .chimera-slider-item input[type="range"] {
-  flex: 1;
-  min-width: 60px;
+  grid-area: track;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
 }
 
 .chimera-routing-card summary {
@@ -8569,6 +8621,7 @@ button.pill-status {
 }
 
 .composer-actions {
+  margin-left: auto;
   flex-wrap: wrap;
   justify-content: flex-end;
 }

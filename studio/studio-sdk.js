@@ -1173,18 +1173,23 @@ export function createStudioSDK() {
         }),
 
       async send(message, handlers = {}, opts = {}) {
+        const reqModel = typeof opts.model === "string" ? opts.model.trim() : "";
+        const payload = {
+          message,
+          thread_id: opts.threadId || state?.activeThreadId || null,
+          enable_tools: opts.enableTools !== false,
+          max_tokens: Math.max(65536, Number(opts.maxTokens || 262144)),
+        };
+        if (reqModel && reqModel.toLowerCase() !== "auto") {
+          payload.model = reqModel;
+        }
         const resp = await fetch("/api/studio/chat", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             ...(_humanToken ? { "X-Studio-Human-Token": _humanToken } : {}),
           },
-          body: JSON.stringify({
-            message,
-            thread_id: opts.threadId || state?.activeThreadId || null,
-            enable_tools: opts.enableTools !== false,
-            max_tokens: Math.max(65536, Number(opts.maxTokens || 65536)),
-          }),
+          body: JSON.stringify(payload),
           credentials: "same-origin",
         });
         if (!resp.ok || !resp.body) {

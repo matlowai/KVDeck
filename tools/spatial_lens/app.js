@@ -2395,18 +2395,30 @@ const spatial = new SpatialRenderer(document.getElementById('canvas-host'));
 
 function renderHeliosPill() {
   const pill = document.getElementById('helios-pill');
-  if (!pill) return;
+  const composerStatus = document.getElementById('composer-engine-status');
   const act = store.gpuMetrics.flare_active_requests;
   const free = store.gpuMetrics.flare_free_request_slots;
   if (store.heliosLive) {
-    pill.className = 'helios-pill live';
-    const slotStr = act !== undefined && free !== undefined ? ` · ${act}/${act + free} slots` : '';
-    pill.textContent = `● HELIOS :8010${slotStr}`;
-    pill.title = `Connected to ${store.heliosModel}`;
+    if (pill) {
+      pill.className = 'helios-pill live';
+      const slotStr = act !== undefined && free !== undefined ? ` · ${act}/${act + free} slots` : '';
+      pill.textContent = `● HELIOS :8010${slotStr}`;
+      pill.title = `Connected to ${store.heliosModel}`;
+    }
+    if (composerStatus) {
+      composerStatus.textContent = '● Live Helios :8010';
+      composerStatus.style.color = 'var(--emerald)';
+    }
   } else {
-    pill.className = 'helios-pill off';
-    pill.textContent = `○ HELIOS OFFLINE`;
-    pill.title = 'Start Helios on 127.0.0.1:8010 for live chat';
+    if (pill) {
+      pill.className = 'helios-pill off';
+      pill.textContent = '○ Sample Workspace (Demo Data)';
+      pill.title = 'Helios backend offline — displaying Sample Workspace (Demo Data)';
+    }
+    if (composerStatus) {
+      composerStatus.textContent = '○ Sample Workspace (Demo Data)';
+      composerStatus.style.color = 'var(--amber)';
+    }
   }
   const btnSend = document.getElementById('btn-send');
   if (btnSend) {
@@ -2427,16 +2439,18 @@ function renderAmbient() {
     <span class="chip t0">🗺️ T0 Anchor</span>
     <span class="chip t1">📦 ${refs.length} Bricks (${refs.reduce((a, b) => a + b.tokens, 0).toLocaleString()}t)</span>
     ${hot ? `<span class="chip t2">🔥 Hot: ${escapeHtml(hot.name)} v${hot.rev}</span>` : ''}
-    ${totalPages ? `<span class="chip binder">🧬 ${totalPages} × 64t GPU Pages</span>` : `<span class="chip binder">🔗 Live GPU Bus</span>`}
+    ${!store.heliosLive
+      ? `<span class="chip" style="border-color:rgba(245,165,36,0.55);background:rgba(245,165,36,0.14);color:#ffe4a8">🧪 Sample Workspace (Demo Data)</span>`
+      : (totalPages ? `<span class="chip binder">🧬 ${totalPages} × 64t GPU Pages</span>` : `<span class="chip binder">🔗 Live GPU Bus</span>`)}
     ${store.activeScenario ? `<button id="btn-unload-scenario-chip" class="chip" style="cursor:pointer;border-color:rgba(245,165,36,0.65);background:rgba(245,165,36,0.18);color:#ffe4a8" title="Evict tutorial scenario bricks from GPU 0 and restore your clean workspace">🧪 Tutorial Scenario Loaded · ✕ Unload</button>` : ''}
     <span class="chip ${is2d ? 'gpu-off' : 'gpu-on'}">${is2d ? 'WebGL: OFF (0% GPU)' : 'WebGL: Three.js Spatial'}</span>
   `;
   document.getElementById('btn-unload-scenario-chip')?.addEventListener('click', () => store.unloadScenario('manual unload'));
 
-  const composeTxt = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : 'syncing…';
+  const composeTxt = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : (store.heliosLive ? 'syncing…' : 'Demo Mode');
   const decodeTxt = store.activeDecodeTps !== null ? `${store.activeDecodeTps} tok/s (C=${store.concurrency})` : 'idle';
   document.getElementById('ambient-metrics').innerHTML = `
-    <span>GPU Mount: <b class="good">${composeTxt}</b></span>
+    <span>${store.heliosLive ? 'GPU Mount' : 'Workspace'}: <b class="good">${composeTxt}</b></span>
     <span>Bus: <b>${totalTok.toLocaleString()} / 196,608</b></span>
     <span>Vault: <b>${store.getVaultBricks().length} archived</b></span>
     <span>Decode: <b class="good">${decodeTxt}</b></span>
@@ -2448,7 +2462,7 @@ function renderAmbient() {
       const tpsEff = totalTok / Math.max(0.0001, store.lastComposeMs / 1000);
       elCompose.textContent = `${store.lastComposeMs.toFixed(2)} ms (${(tpsEff / 1e6).toFixed(1)}M t/s)`;
     } else {
-      elCompose.textContent = 'syncing GPU 0…';
+      elCompose.textContent = store.heliosLive ? 'syncing GPU 0…' : 'Demo Mode (offline)';
     }
   }
   const elTtft = document.getElementById('tel-ttft');
@@ -2459,9 +2473,23 @@ function renderAmbient() {
   if (elOcc) elOcc.textContent = `${totalTok.toLocaleString()} / 196,608 (${totalPages || '?'} pg)`;
 
   const vramEl = document.getElementById('tel-vram');
-  if (vramEl && store.vramMap?.gpu) {
-    const g = store.vramMap.gpu;
-    vramEl.textContent = `${(g.used_mib / 1024).toFixed(1)} / ${(g.total_mib / 1024).toFixed(1)} GiB (${g.util_pct}% GPU)`;
+  if (vramEl) {
+    const g = store.vramMap?.gpu;
+    const hasValidVram = Boolean(
+      store.heliosLive &&
+      g &&
+      typeof g.used_mib === 'number' &&
+      Number.isFinite(g.used_mib) &&
+      typeof g.total_mib === 'number' &&
+      Number.isFinite(g.total_mib) &&
+      g.total_mib > 0
+    );
+    if (hasValidVram) {
+      const utilStr = typeof g.util_pct === 'number' && Number.isFinite(g.util_pct) ? `${g.util_pct}% GPU` : 'util n/a';
+      vramEl.textContent = `${(g.used_mib / 1024).toFixed(1)} / ${(g.total_mib / 1024).toFixed(1)} GiB (${utilStr})`;
+    } else {
+      vramEl.textContent = store.heliosLive ? 'GPU telemetry unavailable' : 'GPU telemetry unavailable (Demo Mode)';
+    }
   }
 
   const gm = store.gpuMetrics || {};

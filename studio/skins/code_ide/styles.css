@@ -92,6 +92,7 @@
 
 .ide-textarea {
   width: 100%;
+  min-width: 0;
   height: 100%;
   border: none;
   resize: none;
@@ -104,6 +105,11 @@
   tab-size: 4;
   white-space: pre;
   overflow: auto;
+}
+.ide-textarea:placeholder-shown {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
 }
 .ide-textarea:focus-visible {
   outline: 2px solid var(--accent);

@@ -416,6 +416,8 @@ class TestStudioSprint2LoopbackHTTP(unittest.TestCase):
     def tearDown(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        self.thread.join(timeout=2.0)
+        self.kernel.close()
         self._tmp.cleanup()
 
     def _api(
@@ -569,6 +571,29 @@ class TestStudioSprint2LoopbackHTTP(unittest.TestCase):
         prefix_sha_after = self.kernel.active_memory_core.compute_core_sha256()
         self.assertEqual(prefix_sha_before, prefix_sha_after)
 
+        # 5. Unified GET /api/studio/snapshots routes swipe queries cleanly without being shadowed
+        c_get1, r_get1 = self._api("GET", "/api/studio/snapshots?message_id=msg_042&swipe_index=0")
+        self.assertEqual(c_get1, 200)
+        self.assertTrue(r_get1["ok"])
+        self.assertEqual(r_get1["snapshot"]["message_id"], "msg_042")
+        self.assertEqual(r_get1["snapshot"]["effective_state"]["location"], "Bridge")
+
+        # Alias swipe_id=0 works too
+        c_get_alias, r_get_alias = self._api("GET", "/api/studio/snapshots?message_id=msg_042&swipe_id=0")
+        self.assertEqual(c_get_alias, 200)
+        self.assertEqual(r_get_alias["snapshot"]["key"], "msg_042#0")
+
+        # List swipe snapshots by message_id
+        c_list_mid, r_list_mid = self._api("GET", "/api/studio/snapshots?message_id=msg_042")
+        self.assertEqual(c_list_mid, 200)
+        self.assertTrue(any(s.get("key") == "msg_042#0" for s in r_list_mid["snapshots"]))
+
+        # Bare GET /api/studio/snapshots preserves backward-compatible session snapshots list
+        c_bare, r_bare = self._api("GET", "/api/studio/snapshots")
+        self.assertEqual(c_bare, 200)
+        self.assertTrue(r_bare["ok"])
+        self.assertIsInstance(r_bare["snapshots"], list)
+
     def test_60s_wizard_compiler_deterministic_4_layer_sha256_and_clamping(self) -> None:
         answers = {
             "persona_name": "Ariadne Guide",
@@ -581,7 +606,7 @@ class TestStudioSprint2LoopbackHTTP(unittest.TestCase):
             "memory_rules": "Keep exact file paths.\nTrack cast knowledge strictly.",
             "characters": [
                 {"name": "Lyra", "role": "Pilot", "epistemic_visibility": "party_only", "notes": "Knows docking code"},
-                {"name": "Orin", "role": "Archivist", "epistemic_visibility": "bogus_vis"},
+                {"name": "Orin", "role": "Archivist", "epistemic_visibility": "private"},
             ],
             "lexicon": [{"term": "PlatoEar", "pronunciation": "Play-toh Ear", "notes": "Direct Neural Audio bridge"}],
         }
@@ -613,6 +638,26 @@ class TestStudioSprint2LoopbackHTTP(unittest.TestCase):
         self.assertTrue(resp["ok"])
         self.assertTrue(resp["sha256_verified"])
         self.assertEqual(self.kernel.active_memory_core.soul.name, "Ariadne Guide")
+
+        # Fail-closed character epistemic_visibility: mistyped restricted strings NEVER coerce to 'public'
+        for bad_vis in ("privte", "party-only", "bogus_vis"):
+            bad_answers = dict(answers)
+            bad_answers["characters"] = [
+                {"name": "Orin", "role": "Archivist", "epistemic_visibility": bad_vis},
+            ]
+            with self.assertRaises(ValueError) as ctx_err:
+                compile_kvcore_starter(bad_answers)
+            self.assertIn("party_only", str(ctx_err.exception))
+            self.assertIn("private", str(ctx_err.exception))
+
+            c_bad, r_bad = self._api(
+                "POST",
+                "/api/studio/wizard/compile_kvcore",
+                {"answers": bad_answers, "apply_to_active": False, "save": False},
+            )
+            self.assertEqual(c_bad, 400)
+            self.assertFalse(r_bad["ok"])
+            self.assertEqual(r_bad["code"], "INVALID_WIZARD_KVCORE")
 
     def test_chimera_lora_endpoint_safe_8_dial_scaling(self) -> None:
         c0, r0 = self._api("GET", "/api/studio/chimera/lora")
@@ -839,6 +884,157 @@ class TestStudioUXHygieneAndHardRule8(unittest.TestCase):
         # Dual-signature trapModalFocus supports 1-arg installer used by Chimera modals
         self.assertIn("if (!ev)", shell_js)
         self.assertIn('removeEventListener("keydown", onKeyDown)', shell_js)
+
+    def test_openai_fallback_real_usage_stream_options_fallback_and_model_override(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from kvlink.studio.adapters import OpenAIFallbackAdapter
+
+        seen_payloads: list[dict] = []
+        reject_stream_opts_once = {"reject": False}
+
+        class _UsageHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                if self.path == "/v1/models":
+                    body = json.dumps({"data": [{"id": "default-model", "max_model_len": 32768}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(n).decode("utf-8"))
+                seen_payloads.append(payload)
+                if reject_stream_opts_once["reject"] and "stream_options" in payload:
+                    err = json.dumps({"error": {"message": "Extra inputs are not permitted: stream_options"}}).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+                chunks = [
+                    'data: {"choices":[{"delta":{"content":"Hi "}}]}\n\n',
+                    'data: {"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}\n\n',
+                    'data: {"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":45}}\n\n',
+                    "data: [DONE]\n\n",
+                ]
+                raw = "".join(chunks).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = HTTPServer(("127.0.0.1", 0), _UsageHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_port}"
+            adapter = OpenAIFallbackAdapter(base_url=url, default_model="default-model")
+            evs = list(adapter.stream_completion("custom-override-model", [{"role": "user", "content": "ping"}]))
+            done = [e for e in evs if e.get("type") == "done"][-1]
+            self.assertEqual(seen_payloads[-1]["model"], "custom-override-model")
+            self.assertEqual(seen_payloads[-1].get("stream_options"), {"include_usage": True})
+            # Must use real usage tokens (123 / 45), NOT SSE chunk count (2)!
+            self.assertEqual(done["prompt_tokens"], 123)
+            self.assertEqual(done["completion_tokens"], 45)
+            self.assertEqual(done["model"], "custom-override-model")
+
+            # Graceful retry if server rejects stream_options with HTTP 400
+            seen_payloads.clear()
+            reject_stream_opts_once["reject"] = True
+            evs2 = list(adapter.stream_completion("custom-2", [{"role": "user", "content": "ping"}]))
+            done2 = [e for e in evs2 if e.get("type") == "done"][-1]
+            self.assertEqual(len(seen_payloads), 2)
+            self.assertIn("stream_options", seen_payloads[0])
+            self.assertNotIn("stream_options", seen_payloads[1])
+            self.assertEqual(done2["completion_tokens"], 45)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2.0)
+
+    def test_cli_chat_print_mode_skips_boot_canary_by_default(self) -> None:
+        from unittest import mock
+        from kvlink.os_core import cli as os_cli
+        from kvlink.os_core.backend_discovery import DiscoveredBackend
+
+        fake_disc = DiscoveredBackend(
+            url="http://127.0.0.1:8010",
+            kind="openai",
+            tier="text_api",
+            reachable=True,
+            default_model="test-model",
+            max_model_len=65536,
+        )
+        with (
+            mock.patch.object(os_cli, "discover_backend", return_value=fake_disc),
+            mock.patch.object(os_cli, "run_boot_canary") as mock_canary,
+            mock.patch.object(os_cli, "_main_legacy", return_value=0) as mock_legacy,
+        ):
+            rc = os_cli.run_chat_launcher(["--backend", "http://127.0.0.1:8010", "-p", "hello"])
+            self.assertEqual(rc, 0)
+            mock_canary.assert_not_called()
+            mock_legacy.assert_called_once()
+
+            # Explicit --canary opts back in on -p
+            mock_canary.return_value = mock.Mock(ok=True, to_dict=lambda: {"ok": True, "badge": "[CANARY PASS]"})
+            rc2 = os_cli.run_chat_launcher(["--backend", "http://127.0.0.1:8010", "--canary", "-p", "hello"])
+            self.assertEqual(rc2, 0)
+            mock_canary.assert_called_once()
+
+    def test_sdk_max_tokens_262144_model_passthrough_slot_ribbon_dynamic_ctx_and_chimera_standby(self) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin)
+        sdk_src = (REPO_ROOT / "studio" / "studio-sdk.js").read_text(encoding="utf-8")
+        self.assertIn("Number(opts.maxTokens || 262144)", sdk_src)
+        self.assertIn("payload.model = reqModel", sdk_src)
+
+        ribbon_url = (REPO_ROOT / "studio" / "viz_slot_ribbon.js").resolve().as_uri()
+        chi_url = (REPO_ROOT / "studio" / "chimera_voice_ui.js").resolve().as_uri()
+        js_code = f"""
+        import {{ resolveContextWindowTokens, formatContextWindowLabel }} from {json.dumps(ribbon_url)};
+        import {{ renderChimeraStatePillHtml, renderSteerSpeechDialsHtml }} from {json.dumps(chi_url)};
+
+        // Dynamic n_ctx formatting with 196k fallback only when unknown
+        if (formatContextWindowLabel(resolveContextWindowTokens({{ adapter: {{ max_model_len: 32768 }} }})) !== "32k") {{
+          throw new Error("Expected 32k for max_model_len=32768");
+        }}
+        if (formatContextWindowLabel(resolveContextWindowTokens({{ adapter: {{ max_model_len: 262144 }} }})) !== "256k") {{
+          throw new Error("Expected 256k for max_model_len=262144");
+        }}
+        if (formatContextWindowLabel(resolveContextWindowTokens({{ adapter: {{}} }})) !== "196k") {{
+          throw new Error("Expected 196k fallback when n_ctx unknown");
+        }}
+
+        // Chimera default pill is STANDBY · MIC OFF when mic is off
+        const standby = renderChimeraStatePillHtml({{ state: "LISTENING" }}, {{ micActive: false }});
+        if (!standby.includes("STANDBY · MIC OFF") || standby.includes(">LISTENING<")) {{
+          throw new Error("Expected STANDBY · MIC OFF when micActive=false: " + standby);
+        }}
+        const liveMic = renderChimeraStatePillHtml({{ state: "LISTENING" }}, {{ micActive: true }});
+        if (!liveMic.includes(">LISTENING<")) {{
+          throw new Error("Expected LISTENING when micActive=true: " + liveMic);
+        }}
+
+        // Angry slider has max="0.75" directly on the range input
+        const dials = renderSteerSpeechDialsHtml([0, 0.5, 0, 0, 0, 0, 0, 0]);
+        if (!dials.includes('id="range-chimera-steer-angry"') || !dials.includes('max="0.75"')) {{
+          throw new Error("Angry slider max=0.75 missing: " + dials);
+        }}
+        console.log("PORTABLE_CONTRACT_AND_UX_NODE_OK");
+        """
+        proc = subprocess.run([node_bin, "--input-type=module", "-e", js_code], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("PORTABLE_CONTRACT_AND_UX_NODE_OK", proc.stdout)
 
 
 if __name__ == "__main__":

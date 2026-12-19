@@ -577,14 +577,19 @@ def compile_kvcore_starter(
                     f"Character {cname!r} voice_pack={cvoice!r} clamped to {voice_pack!r}."
                 )
                 cvoice = voice_pack
-            raw_vis = str(entry.get("epistemic_visibility") or "public").strip().lower()
+            raw_vis_in = entry.get("epistemic_visibility")
+            raw_vis = (
+                "public"
+                if (raw_vis_in is None or str(raw_vis_in).strip() == "")
+                else str(raw_vis_in).strip().lower()
+            )
             if raw_vis not in VALID_EPISTEMIC_VISIBILITY:
-                clamped_warnings.append(
-                    f"Character {cname!r} epistemic_visibility={raw_vis!r} clamped to 'public'."
+                allowed = ", ".join(VALID_EPISTEMIC_VISIBILITY)
+                raise ValueError(
+                    f"Invalid epistemic_visibility={raw_vis!r} for character {cname!r}; "
+                    f"allowed values: {allowed}. Refusing to coerce restricted visibility to 'public'."
                 )
-                vis = "public"
-            else:
-                vis = raw_vis
+            vis = raw_vis
             compiled_cast.append(
                 {
                     "id": _slug(cname, f"char_{idx + 1}"),

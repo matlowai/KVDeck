@@ -2950,6 +2950,7 @@ class OpenAIFallbackAdapter:
                 "adapter": self.name,
                 "model_id": self.default_model,
                 "endpoint": self.base_url,
+                "max_model_len": self._max_model_len,
                 "capabilities": self.capabilities(),
                 "error": str(e),
                 "gpu_metrics": {},
@@ -3149,12 +3150,15 @@ class OpenAIFallbackAdapter:
                 prefix_msgs.append({"role": "user", "content": "\n".join(chunks)})
                 prefix_msgs.append({"role": "assistant", "content": "Workspace context bricks mounted."})
             assembled_msgs = prefix_msgs + assembled_msgs
+        req_model = str(model_id or "").strip()
+        eff_model = req_model if (req_model and req_model.lower() != "auto") else self.default_model
         payload: dict[str, Any] = {
-            "model": model_id or self.default_model,
+            "model": eff_model,
             "messages": assembled_msgs,
             "max_tokens": eff_max,
             **QWEN4_THINKING_SAMPLING,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if tools:
             payload["tools"] = list(tools)
@@ -3269,25 +3273,33 @@ class OpenAIFallbackAdapter:
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
 
-        req = _make_req(payload)
-        try:
-            resp_ctx = urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s)))
-        except urllib.error.HTTPError as exc:
-            err_body = ""
+        resp_ctx = None
+        retried_max = False
+        retried_stream_opts = False
+        for _attempt in range(3):
+            req = _make_req(payload)
             try:
-                err_body = exc.read().decode("utf-8", errors="replace").strip()
-            except Exception:
-                pass
-            retry_max = (
-                self._parse_context_overflow_max_tokens(err_body, int(payload["max_tokens"]))
-                if exc.code == 400 and err_body
-                else None
-            )
-            if retry_max is not None and retry_max > 0:
-                payload["max_tokens"] = retry_max
-                req = _make_req(payload)
                 resp_ctx = urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s)))
-            else:
+                break
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    pass
+                retry_max = (
+                    self._parse_context_overflow_max_tokens(err_body, int(payload["max_tokens"]))
+                    if exc.code == 400 and err_body and not retried_max
+                    else None
+                )
+                if retry_max is not None and retry_max > 0:
+                    payload["max_tokens"] = retry_max
+                    retried_max = True
+                    continue
+                if exc.code in (400, 422) and "stream_options" in payload and not retried_stream_opts:
+                    payload.pop("stream_options", None)
+                    retried_stream_opts = True
+                    continue
                 detail = f"{exc.reason}: {err_body[:400]}" if err_body else str(exc.reason)
                 raise urllib.error.HTTPError(req.full_url, exc.code, detail, exc.headers, None) from None
 
@@ -3362,9 +3374,11 @@ class OpenAIFallbackAdapter:
         t_end = time.perf_counter()
         ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
-        comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
+        has_usage_comp = usage.get("completion_tokens") is not None
+        comp_toks = int(usage["completion_tokens"]) if has_usage_comp else (think_toks + content_chunks)
         done_ev: dict[str, Any] = {
             "type": "done",
+            "model": payload["model"],
             "ttft_ms": round(ttft_ms, 2),
             "wall_s": round(t_end - t0, 2),
             "prompt_tokens": int(usage.get("prompt_tokens") or 0),

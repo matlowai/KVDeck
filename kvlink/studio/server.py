@@ -741,6 +741,37 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/snapshots":
+            mid = (qs.get("message_id") or [None])[0]
+            raw_swipe = (qs.get("swipe_index") or qs.get("swipe_id") or [None])[0]
+            tid = (qs.get("thread_id") or [None])[0]
+            scope = str((qs.get("scope") or qs.get("kind") or [""])[0]).strip().lower()
+            if (
+                mid is not None
+                or raw_swipe is not None
+                or scope in ("state", "swipe", "swipes")
+                or (tid is not None and scope != "session")
+            ):
+                try:
+                    if mid and raw_swipe is not None:
+                        snap = self.server.state_snapshots.get_snapshot(mid, int(raw_swipe))
+                        if snap is None:
+                            self.send_json(404, {"ok": False, "error": f"No snapshot for {mid}#{raw_swipe}"})
+                        else:
+                            self.send_json(200, {"ok": True, "snapshot": snap})
+                    else:
+                        snaps = self.server.state_snapshots.list_snapshots(message_id=mid)
+                        if tid:
+                            snaps = [
+                                s
+                                for s in snaps
+                                if s.get("thread_id") == tid
+                                or (isinstance(s.get("state"), dict) and s["state"].get("thread_id") == tid)
+                                or str(s.get("message_id") or "").startswith(f"{tid}:")
+                            ]
+                        self.send_json(200, {"ok": True, "snapshots": snaps})
+                except (ValueError, TypeError) as e:
+                    self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SNAPSHOT_QUERY"})
+                return
             view = self._resolve_caller_view(qs)
             self.send_json(200, {
                 "ok": True,
@@ -1136,28 +1167,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/sidecars/config":
             self.send_json(200, self.server.sidecar_orchestrator.get_config())
-            return
-
-        if path == "/api/studio/snapshots":
-            mid = (qs.get("message_id") or [None])[0]
-            raw_swipe = (qs.get("swipe_index") or [None])[0]
-            try:
-                if mid and raw_swipe is not None:
-                    snap = self.server.state_snapshots.get_snapshot(mid, int(raw_swipe))
-                    if snap is None:
-                        self.send_json(404, {"ok": False, "error": f"No snapshot for {mid}#{raw_swipe}"})
-                    else:
-                        self.send_json(200, {"ok": True, "snapshot": snap})
-                else:
-                    self.send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "snapshots": self.server.state_snapshots.list_snapshots(message_id=mid),
-                        },
-                    )
-            except (ValueError, TypeError) as e:
-                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SNAPSHOT_QUERY"})
             return
 
         if path == "/api/studio/timeline":
@@ -3588,6 +3597,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 enable_tools=bool(body.get("enable_tools", True)),
                 max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
+                model=body.get("model"),
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

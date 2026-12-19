@@ -10291,6 +10291,7 @@ class StudioKernel:
         max_tokens: Optional[int] = None,
         view: Optional[CallerView] = None,
         max_rounds: int = 8,
+        model: Optional[str] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Streaming Studio chat with immutable per-generation `bus_revision` pinning and strict `CallerView` filtering."""
         eff_max_tokens = enforce_thinking_max_tokens(
@@ -10326,7 +10327,11 @@ class StudioKernel:
             yield ("done", {"ok": False})
             return
 
-        model_id = str(health.get("model_id") or "qwen4")
+        req_model = str(model or "").strip()
+        if req_model and req_model.lower() != "auto":
+            model_id = req_model
+        else:
+            model_id = str(health.get("model_id") or getattr(self.adapter, "default_model", None) or "qwen4")
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         w0_before = self.working_memory.snapshot()
@@ -11223,7 +11228,11 @@ class StudioKernel:
         health = self.adapter.health()
         if not health.get("live"):
             raise RuntimeError(f"Backend ({self.adapter.name}) offline: {health.get('error', 'unreachable')}")
-        model_id = str(health.get("model_id") or "qwen4")
+        req_model = str(model or "").strip()
+        if req_model and req_model.lower() != "auto":
+            model_id = req_model
+        else:
+            model_id = str(health.get("model_id") or getattr(self.adapter, "default_model", None) or "qwen4")
 
         with self._lock:
             pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
@@ -13044,10 +13053,11 @@ class StudioKernel:
             self.evict_mounted_bricks()
         except Exception:
             pass
-        tm = getattr(self, "time_machine", None)
-        close_tm = getattr(tm, "close", None)
-        if callable(close_tm):
-            try:
-                close_tm()
-            except Exception:
-                pass
+        for attr in ("time_machine", "mem_search", "catalog"):
+            obj = getattr(self, attr, None)
+            closer = getattr(obj, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:
+                    pass

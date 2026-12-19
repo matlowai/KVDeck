@@ -16,6 +16,7 @@
  */
 
 const STATE_LABELS = Object.freeze({
+  STANDBY: "STANDBY · MIC OFF",
   LISTENING: "LISTENING",
   SPECULATIVE_THINK: "SPECULATIVE THINK",
   COURSE_CORRECT_SIGKV: "SIGKV COURSE-CORRECT",
@@ -24,6 +25,7 @@ const STATE_LABELS = Object.freeze({
 });
 
 const STATE_CLASS_MAP = Object.freeze({
+  STANDBY: "chimera-state-standby",
   LISTENING: "chimera-state-listening",
   SPECULATIVE_THINK: "chimera-state-speculative",
   COURSE_CORRECT_SIGKV: "chimera-state-sigkv",
@@ -173,10 +175,11 @@ export function renderSteerSpeechDialsHtml(scales = []) {
     const cap = STEERSPEECH_AXIS_MAX[axis] ?? 1.0;
     const clamped = val > cap;
     const eff = Math.min(val, cap);
+    const sliderMax = axis === "angry" ? "0.75" : "1";
     return `
       <label class="chimera-slider-item" for="range-chimera-steer-${esc(axis)}" data-steer-axis="${esc(axis)}">
         <span class="chimera-dsp-label">${esc(axis)}${axis === "angry" ? " (≤0.75)" : ""}</span>
-        <input id="range-chimera-steer-${esc(axis)}" class="chimera-steer-slider" data-steer-idx="${esc(idx)}" data-steer-axis="${esc(axis)}" type="range" min="0" max="1" step="0.05" value="${esc(eff.toFixed(2))}" aria-label="SteerSpeech ${esc(axis)} dial" />
+        <input id="range-chimera-steer-${esc(axis)}" class="chimera-steer-slider" data-steer-idx="${esc(idx)}" data-steer-axis="${esc(axis)}" type="range" min="0" max="${esc(sliderMax)}" step="0.05" value="${esc(eff.toFixed(2))}" aria-label="SteerSpeech ${esc(axis)} dial" />
         <span id="chimera-steer-val-${esc(axis)}" class="chimera-dsp-val">${esc(eff.toFixed(2))}${clamped ? "*" : ""}</span>
       </label>`;
   }).join("");
@@ -224,10 +227,11 @@ export function renderCockpitTelemetryHtml(telemetry = {}) {
 /**
  * Pure helper: render `SpeculativeTurnState` pill + SIGKV & VoE badges.
  */
-export function renderChimeraStatePillHtml(controller = {}) {
-  const st = String(controller?.state || "LISTENING");
+export function renderChimeraStatePillHtml(controller = {}, { micActive = false } = {}) {
+  const rawState = String(controller?.state || "STANDBY");
+  const st = rawState === "LISTENING" && !micActive ? "STANDBY" : rawState;
   const label = STATE_LABELS[st] || st;
-  const cls = STATE_CLASS_MAP[st] || "chimera-state-listening";
+  const cls = STATE_CLASS_MAP[st] || "chimera-state-standby";
   const regime = String(controller?.sigkv_regime || "NONE");
   const yieldDec = String(controller?.yield_decision || "<WAIT>");
   const isBackchannel = yieldDec === "<BACKCHANNEL>";
@@ -686,7 +690,7 @@ export function initChimeraVoiceUI({
   function renderStatus(data) {
     if (!data || typeof data !== "object") return;
     lastStatus = data;
-    if (statusStripEl) statusStripEl.innerHTML = renderChimeraStatePillHtml(data.controller || {});
+    if (statusStripEl) statusStripEl.innerHTML = renderChimeraStatePillHtml(data.controller || {}, { micActive });
     if (data.controller?.duplex_probs) {
       duplexProbs = { ...duplexProbs, ...data.controller.duplex_probs };
     }
@@ -1074,6 +1078,7 @@ export function initChimeraVoiceUI({
     }
     if (meterFillEl) meterFillEl.style.width = "0%";
     if (meterLabelEl) meterLabelEl.textContent = "Mic idle";
+    if (statusStripEl) statusStripEl.innerHTML = renderChimeraStatePillHtml(lastStatus?.controller || {}, { micActive: false });
 
     if (flushTurn && captured.length > 0) {
       const meter = computeMeterReading(captured);
@@ -1193,6 +1198,7 @@ export function initChimeraVoiceUI({
       }
 
       micActive = true;
+      if (statusStripEl) statusStripEl.innerHTML = renderChimeraStatePillHtml(lastStatus?.controller || { state: "LISTENING" }, { micActive: true });
       if (pttBtn) {
         pttBtn.setAttribute("aria-pressed", "true");
         pttBtn.textContent = voiceMode === "ptt" ? "⏹ Release to Send" : "⏹ Stop Full-Duplex Mic";
@@ -1226,6 +1232,9 @@ export function initChimeraVoiceUI({
     overlay.classList.remove("hidden");
     syncOverlayInert(overlay, true);
     releaseFocusTrap = trapFocusInModal(overlay);
+    if (statusStripEl) {
+      statusStripEl.innerHTML = renderChimeraStatePillHtml(lastStatus?.controller || { state: micActive ? "LISTENING" : "STANDBY" }, { micActive });
+    }
     renderDuplexBars();
     renderSteerDials();
     updateAecErleDisplay(aecErleDb);
@@ -1233,7 +1242,6 @@ export function initChimeraVoiceUI({
     refreshOrgans().catch(() => {});
     refreshTelemetry().catch(() => {});
     refreshStatus().catch(() => {});
-    showBreadcrumb("Chimera Voice panel opened");
     announceLive("Chimera Voice Direct Neural Audio full-duplex microphone panel opened.");
   }
 

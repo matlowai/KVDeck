@@ -914,6 +914,11 @@ def run_chat_launcher(
     ap.add_argument("--soul", default="strict_systems_engineer")
     ap.add_argument("--max-tokens", type=int, default=DEFAULT_THINKING_MAX_TOKENS)
     ap.add_argument("--no-canary", action="store_true")
+    ap.add_argument(
+        "--canary",
+        action="store_true",
+        help="Run Sensor #1 boot canary even on fast non-interactive -p/--print one-shots",
+    )
     ap.add_argument("--allow-remote", action="store_true")
     ap.add_argument("--allow-offline", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
@@ -922,9 +927,11 @@ def run_chat_launcher(
 
     disc = discover_backend(args.backend, timeout_s=1.2)
     eff_sidecar = args.sidecar or os.environ.get("KVDECK_SIDECAR_URL") or None
+    is_print_one_shot = any(tok in ("-p", "--print") for tok in remainder)
+    should_run_canary = (not args.no_canary) and (bool(args.canary) or not is_print_one_shot)
     canary_dict: Optional[dict[str, Any]] = None
     canary_ok = True
-    if not args.no_canary:
+    if should_run_canary:
         rep = run_boot_canary(
             disc.url,
             sidecar_url=eff_sidecar,

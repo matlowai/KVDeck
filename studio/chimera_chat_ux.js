@@ -262,6 +262,13 @@ export function initChimeraChatUX({
   brainToggleBtn?.addEventListener("click", () => {
     const nextOpen = document.body.classList.contains("chat-first-mode");
     applyBrainTelemetryState(nextOpen, { persist: true });
+    if (nextOpen) {
+      const activeWbTab = document.querySelector("#skin-tabbar .wb-tab.active")?.dataset?.wbTab || "";
+      const hasKvTab = Boolean(document.querySelector('#skin-tabbar .wb-tab[data-wb-tab="kv_inspector"]'));
+      if (hasKvTab && (!activeWbTab || activeWbTab === "editor")) {
+        sdk?.ui?.openTab?.("kv_inspector");
+      }
+    }
     announceLive(nextOpen ? "Brain and Telemetry visualizers shown" : "Switched to Chat-First layout");
   });
 

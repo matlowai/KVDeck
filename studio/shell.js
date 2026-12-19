@@ -2514,7 +2514,10 @@ async function sendChatMessage(explicitMsg = null) {
           window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: true, content: contentAcc, receipt: r || null } }));
         },
       },
-      { enableTools: $("#chk-enable-tools")?.checked }
+      {
+        enableTools: $("#chk-enable-tools")?.checked,
+        model: $("#composer-model-select")?.value || "",
+      }
     );
   } catch (err) {
     contentEl.textContent = `Error: ${err.message}`;
@@ -2590,6 +2593,16 @@ async function mountSkin(skinManifest) {
   });
 
   unsubSkinOpenTab = sdk.ui.onLocal("open_tab", ({ tabId }) => {
+    if (document.body.classList.contains("chat-first-mode")) {
+      document.body.classList.remove("chat-first-mode");
+      document.body.classList.add("brain-telemetry-open");
+      const brainBtn = $("#btn-toggle-brain-telemetry");
+      if (brainBtn) {
+        brainBtn.setAttribute("aria-pressed", "true");
+        brainBtn.classList.add("btn-accent");
+        brainBtn.textContent = "🧠 Brain: On";
+      }
+    }
     if (tabs.some((t) => t.id === tabId)) selectTab(tabId);
   });
 
@@ -2645,9 +2658,21 @@ function renderShell(st) {
   }
 
   const rp = st.runtimeParams || {};
+  const dpoWrap = $("#dpo-control-wrap");
   const dpoSlider = $("#dpo-scale-slider");
   const dpoVal = $("#dpo-scale-val");
   const dpoBadge = $("#dpo-mode-badge");
+  const hasActiveDpoAdapter = Boolean(
+    isBackendLive && (
+      rp.dpo_adapter_active ||
+      rp.lora_active ||
+      rp.dpo_scale_mode === "baked_dpo_v4" ||
+      (rp.supports_live_dpo_scale && st.adapter?.adapter && st.adapter.adapter !== "openai_fallback")
+    )
+  );
+  if (dpoWrap) {
+    dpoWrap.classList.toggle("hidden", !hasActiveDpoAdapter);
+  }
   if (dpoSlider && dpoVal) {
     const val = Number(rp.dpo_scale ?? 0.35);
     dpoSlider.value = val.toFixed(2);
