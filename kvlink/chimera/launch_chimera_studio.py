@@ -5,16 +5,20 @@ Connects all Chimera Direct Neural Audio organs into one validated voice stack:
              `max_tokens = 262,144`, `.kvcore/` `kvlink_brick_ids`, 30-layer GDN CoW snapshots)
   - EAR    : `PlatoEar` shape-agnostic cartridge registry (`v3`, `v4`, `v5` dynamic-zoom,
              or any custom `config.json`)
-  - REFLEX : Pluggable `Duplex-JEPA` (`v3b`, `v4`, `v4b` 80 ms, `v5` 20 ms) + 5-state floor control
-             + `RetconShear` B10 30-layer GDN rollback manager
+  - REFLEX : Pluggable `Duplex-JEPA` (`v5` 20 ms / 50 Hz / 63.8 ms barge-in / 387 KB default,
+             `MATLOWAI/chimera-duplex-jepa-80ms-reflex`; plus `v4b`, `v4`, `v3b`) + 5-state floor
+             control + `RetconShear` B10 30-layer GDN rollback manager
+  - GATE   : Optional strictly detached `SAD x Novelty` music-proof input gate (`Table 193`,
+             crushes music intros to ~3.4-3.5 Hz without touching or co-training the prosody head)
   - MOUTH  : Dual-Mouth (`moss_realtime` + `OnsetBreathChimeGuard` | `h3_32x32` cinema mouth)
              + `SteerSpeech` 8-dial safe clamp (`angry <= 0.75`, `alpha=0.0` exact identity bypass)
   - WS BUS : `20 ms` atomic PCM16 WebSocket server + `FrameTickAccumulator` + 4-channel async
              `Chimera-Skydive` bus (`listen` / `think` / `tool_exec` / `speak`)
+  - SAFETY : Table 191 Fail-Closed Invalid-Brick Unmount Guard (`seq_len = 0`, zero QSA zero-fill)
   - SHM    : Boot & shutdown `reap_stale_shm_spans(prefix="kvdeck_platoear_")` guaranteeing 0 leaks.
 
 Standing Rules:
-  - Hard Rule #8: ZERO Whisper / ASR imports or calls.
+  - Hard Rule #8: Direct Neural Audio only (`PlatoEar` continuous BF16 audio embeddings; no speech-to-text cascade).
   - Standing Output Allowance: `max_tokens = 262,144` default (`>= 65,536` floor).
   - Loopback / private-LAN URL enforcement on all endpoints.
 """
@@ -42,6 +46,8 @@ from kvlink.chimera.direct_audio_ws_server import (
     normalize_mouth_mode,
 )
 from kvlink.chimera.flare_audio_bridge import (
+    DEFAULT_DETACHED_SAD_GATE_ENABLED,
+    DEFAULT_DUPLEX_JEPA_VERSION,
     DEFAULT_EAR_BRIDGE_VERSION,
     DEFAULT_FLARE_AUDIO_URL,
     DEFAULT_FLARE_BRAIN_MODEL,
@@ -77,7 +83,8 @@ class ChimeraStudioLaunchConfig:
     brain_model: str = DEFAULT_FLARE_BRAIN_MODEL
     ear_bridge_version: str = DEFAULT_EAR_BRIDGE_VERSION
     ear_bridge_checkpoint: Optional[str] = None
-    duplex_version: str = "v4b"
+    duplex_version: str = DEFAULT_DUPLEX_JEPA_VERSION
+    detached_sad_gate: bool = DEFAULT_DETACHED_SAD_GATE_ENABLED
     mouth_mode: str = "moss_realtime"
     max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS
     kvcore_brick_ids: tuple[str, ...] = ("soul_default_v1",)
@@ -136,6 +143,7 @@ async def _run_dry_run_async(cfg: ChimeraStudioLaunchConfig) -> dict[str, Any]:
             version=cfg.ear_bridge_version,
             checkpoint_path=cfg.ear_bridge_checkpoint,
             registry=registry,
+            detached_sad_gate=cfg.detached_sad_gate,
         )
         ledger = RetconShearB10Ledger(kvcore_dir=kvcore_dir)
         reflex = DuplexJepaReflexHook(version=cfg.duplex_version, retconshear=ledger)
@@ -154,6 +162,7 @@ async def _run_dry_run_async(cfg: ChimeraStudioLaunchConfig) -> dict[str, Any]:
             shm_writer=writer,
             rollback_manager=rollback,
             mouth_adapter=mouth,
+            detached_sad_gate=cfg.detached_sad_gate,
             audit_dir=audit_dir,
             max_tokens=cfg.max_tokens,
             chunk_delay_s=0.001,
@@ -221,7 +230,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--studio-url", default=DEFAULT_STUDIO_URL, help="KVDeck Studio base URL (default :8770)")
     ap.add_argument("--ear-bridge-version", default=DEFAULT_EAR_BRIDGE_VERSION, help="PlatoEar cartridge version (v3, v4, v5)")
     ap.add_argument("--ear-bridge-checkpoint", default=None, help="Optional PlatoEar safetensors checkpoint path")
-    ap.add_argument("--duplex-version", choices=["v3b", "v4", "v4b", "v5"], default="v4b", help="Duplex-JEPA Reflex version")
+    ap.add_argument(
+        "--duplex-version",
+        choices=["v3b", "v4", "v4b", "v5"],
+        default=DEFAULT_DUPLEX_JEPA_VERSION,
+        help="Duplex-JEPA Reflex version (default v5: 20 ms / 50 Hz, 63.8 ms barge-in, 387 KB)",
+    )
+    ap.add_argument(
+        "--detached-sad-gate",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_DETACHED_SAD_GATE_ENABLED,
+        help="Enable Table 193 strictly detached SAD x Novelty music-proof input gate (default enabled)",
+    )
     ap.add_argument("--mouth-mode", choices=["moss_realtime", "h3_32x32"], default="moss_realtime", help="Dual-Mouth mode")
     ap.add_argument("--max-tokens", type=int, default=DEFAULT_BRAIN_MAX_TOKENS, help="Standing output allowance (default 262144)")
     ap.add_argument("--audit-dir", default=".qwen-audit/chimera_direct_audio", help="Durable local .qwen-audit directory")
@@ -239,6 +259,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ear_bridge_version=args.ear_bridge_version,
         ear_bridge_checkpoint=args.ear_bridge_checkpoint,
         duplex_version=args.duplex_version,
+        detached_sad_gate=bool(args.detached_sad_gate),
         mouth_mode=args.mouth_mode,
         max_tokens=args.max_tokens,
         audit_dir=args.audit_dir,

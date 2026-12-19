@@ -2519,6 +2519,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     kv_type=str(body.get("kv_type") or "q8_0"),
                     primer_id=body.get("primer_id"),
                     kvb3_path=body.get("kvb3_path"),
+                    keyed_2r_key=body.get("keyed_2r_key"),
+                    keyed_2r_mac=body.get("keyed_2r_mac"),
                     confirm_one_time_write=bool(body.get("confirm_one_time_write", False)),
                 )
                 self.send_json(200, res)
@@ -2536,8 +2538,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": "Pinned library pack ID is required"})
                 return
             try:
-                res = self.kernel.mount_pinned_library(pid)
-                self.send_json(200, res)
+                res = self.kernel.mount_pinned_library(
+                    pid,
+                    keyed_2r_key=body.get("keyed_2r_key") if isinstance(body, dict) else None,
+                )
+                status_code = 200 if res.get("ok") else 409
+                self.send_json(status_code, res)
             except KeyError as e:
                 self.send_json(404, {"ok": False, "error": str(e)})
             except Exception as e:

@@ -1,26 +1,29 @@
-"""Unified Zero-ASR `flare-h7-chimera-audio` Bridge, Pluggable Ear/Reflex & Mouth Safety Pack.
+"""Unified Direct Neural Audio `flare-h7-chimera-audio` Bridge, Pluggable Ear/Reflex & Mouth Safety Pack.
 
-Implements the CPU-verifiable and live-ready Zero-ASR audio bridge for `chimerad`
-and KVDeck Studio (Tables 165, 169, 170, 171):
+Implements the CPU-verifiable and live-ready Direct Neural Audio (`PlatoEar`) bridge for `chimerad`
+and KVDeck Studio (Tables 165, 169, 170, 171, 184, 185, 193):
   1. `ShmBf16AudioSpanWriter` — unlink-safe `/dev/shm` BF16 writer & fail-closed validator
      matching `helios/src/audio_embeds.rs` HTTP 400 contract (`hidden_size=2048`, `dtype="bf16"`,
      exact byte length, IEEE-754 BF16 finite check, zero leaked `/dev/shm` files).
   2. `FlareAudioEmbedsClient` — loopback/LAN-only client for `flare-h7-chimera-audio`
-     (`audio_embeds_spans` + `kvlink_brick_ids` + standing `max_tokens=262144` with ZERO
-     `thinking_token_budget` cap + durable `.qwen-audit/` raw capture + Hard Rule #8 receipt).
-  3. `EarBridgeRegistry` / `PluggableEarBridge` — defaults to
-     `x5_qwen4_openvocab_v3_bridge.safetensors` and cleanly plugs in upcoming `v4` Universal Ear.
-  4. `DuplexJepaReflexHook` + `RetconShearB10Ledger` — pluggable 80 ms Reflex supporting
-     `v3b` (4-way), `v4` (5-way with `<IDLE>`), and upcoming `v4b` Hybrid, distinguishing
+     (`audio_embeds_spans` + `kvlink_brick_ids` + standing `max_tokens=262144`
+     + durable `.qwen-audit/` raw capture + Hard Rule #8 verification receipt).
+  3. `PlatoEarCartridgeRegistry` / `PluggableEarBridge` — shape-agnostic `PlatoEar` cartridges
+     (`v3`, `v4`, `v5` dynamic-zoom, or custom `config.json`) + optional strictly detached
+     `SAD x Novelty` music-proof input gate (`Table 193`, crushes music intros to ~3.4-3.5 Hz
+     without touching or co-training the prosody head).
+  4. `DuplexJepaReflexHook` + `RetconShearB10Ledger` — pluggable `Duplex-JEPA` Reflex defaulting
+     to `v5` (`20 ms / 50 Hz`, `63.8 ms` 4-phase barge-in, `387 KB`,
+     `MATLOWAI/chimera-duplex-jepa-80ms-reflex`), plus `v4b`, `v4`, `v3b`, distinguishing
      non-interrupting `<BACKCHANNEL>` from `<BARGE_IN_FLUSH>` + `.kvcore/` RetconShear commit.
   5. Mouth Safety Pack:
-     - `OnsetBreathChimeGuard` (Table 165): pure NumPy DSP onset guard catching tonal chimes &
+     - `OnsetBreathChimeGuard` (Table 165): pure DSP onset guard catching tonal chimes &
        breath/whoosh collapse with bounded auto-retry.
-     - `SteerSpeechCH3v3DialClamp` (Table 171): safe prosody dial clamp enforcing
+     - `SteerSpeechCH3v3DialClamp` (Table 171/185): safe prosody dial clamp enforcing
        `alpha_max_angry = 0.75` and exact `alpha == 0.0` identity bypass (`max_abs_kl == 0.0`).
 
 Standing Rules:
-  - Hard Rule #8: ZERO Whisper / ASR imports anywhere in this module.
+  - Hard Rule #8: Direct Neural Audio only (`PlatoEar` continuous BF16 audio embeddings; no speech-to-text cascade).
   - Zero eager `torch` or `numpy` imports at module load time (lazy `numpy` only inside DSP methods).
   - Zero hardcoded host filesystem paths or prohibited branding.
 """
@@ -69,6 +72,14 @@ DEFAULT_EAR_BRIDGE_VERSION = "v3"
 DEFAULT_EAR_BRIDGE_FILE = "x5_qwen4_openvocab_v3_bridge.safetensors"
 DEFAULT_TARGET_EMBED_RMS = 0.012151
 
+DEFAULT_DUPLEX_JEPA_VERSION = "v5"
+DUPLEX_JEPA_V5_REPO_ID = "MATLOWAI/chimera-duplex-jepa-80ms-reflex"
+DUPLEX_JEPA_V5_CHECKPOINT_FILE = "duplex_jepa_v5_fasttick_5way.safetensors"
+DUPLEX_JEPA_V5_SIZE_KB = 387.29
+DUPLEX_JEPA_V5_BARGE_IN_MS = 63.8
+DUPLEX_JEPA_V5_TICK_MS = 20.0
+DUPLEX_JEPA_V5_TICK_HZ = 50.0
+
 VALID_DUPLEX_JEPA_VERSIONS: tuple[str, ...] = ("v3b", "v4", "v4b", "v5")
 DUPLEX_JEPA_V3B_CLASSES: tuple[str, ...] = ("WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN")
 DUPLEX_JEPA_V4_CLASSES: tuple[str, ...] = ("IDLE", "WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN")
@@ -76,8 +87,62 @@ DUPLEX_JEPA_TICK_MS_BY_VERSION: dict[str, float] = {
     "v3b": 80.0,
     "v4": 80.0,
     "v4b": 80.0,
-    "v5": 20.0,
+    "v5": DUPLEX_JEPA_V5_TICK_MS,
 }
+DUPLEX_JEPA_METADATA_BY_VERSION: dict[str, dict[str, Any]] = {
+    "v5": {
+        "version": "v5",
+        "display_name": "Duplex-JEPA v5 Fast-Tick (5-Way · 20 ms / 50 Hz · 63.8 ms barge-in · 387 KB)",
+        "repo_id": DUPLEX_JEPA_V5_REPO_ID,
+        "checkpoint_file": DUPLEX_JEPA_V5_CHECKPOINT_FILE,
+        "tick_ms": DUPLEX_JEPA_V5_TICK_MS,
+        "tick_hz": DUPLEX_JEPA_V5_TICK_HZ,
+        "size_kb": DUPLEX_JEPA_V5_SIZE_KB,
+        "barge_in_ms": DUPLEX_JEPA_V5_BARGE_IN_MS,
+        "supports_idle": True,
+        "is_default": True,
+    },
+    "v4b": {
+        "version": "v4b",
+        "display_name": "Duplex-JEPA v4b Hybrid (5-Way · 80 ms / 12.5 Hz · 438 KB)",
+        "repo_id": DUPLEX_JEPA_V5_REPO_ID,
+        "checkpoint_file": "duplex_jepa_v4b_hybrid_5way.safetensors",
+        "tick_ms": 80.0,
+        "tick_hz": 12.5,
+        "size_kb": 437.68,
+        "barge_in_ms": 197.5,
+        "supports_idle": True,
+        "is_default": False,
+    },
+    "v4": {
+        "version": "v4",
+        "display_name": "Duplex-JEPA v4 (5-Way · 80 ms / 12.5 Hz)",
+        "repo_id": DUPLEX_JEPA_V5_REPO_ID,
+        "checkpoint_file": "duplex_jepa_v4_5way.safetensors",
+        "tick_ms": 80.0,
+        "tick_hz": 12.5,
+        "size_kb": 430.0,
+        "barge_in_ms": 197.5,
+        "supports_idle": True,
+        "is_default": False,
+    },
+    "v3b": {
+        "version": "v3b",
+        "display_name": "Duplex-JEPA v3b (4-Way · 80 ms / 12.5 Hz)",
+        "repo_id": DUPLEX_JEPA_V5_REPO_ID,
+        "checkpoint_file": "duplex_jepa_v3b_4way.safetensors",
+        "tick_ms": 80.0,
+        "tick_hz": 12.5,
+        "size_kb": 410.0,
+        "barge_in_ms": 200.0,
+        "supports_idle": False,
+        "is_default": False,
+    },
+}
+
+DEFAULT_DETACHED_SAD_GATE_ENABLED = True
+TABLE193_MUSIC_FLOOR_HZ = 3.45
+TABLE193_MUSIC_MAX_HZ = 3.51
 
 STEERSPEECH_ALPHA_MAX_ANGRY = 0.75
 STEERSPEECH_DIAL_AXES: tuple[str, ...] = (
@@ -157,7 +222,7 @@ def validate_standing_max_tokens(max_tokens: int) -> int:
 
 
 def audit_zero_asr_hard_rule_8(paths: Iterable[Path]) -> dict[str, Any]:
-    """Static AST audit asserting ZERO Whisper/ASR imports and ZERO ASR calls."""
+    """Static AST audit enforcing Hard Rule #8 (Direct Neural Audio only; no speech-to-text cascade imports or calls)."""
     forbidden_imports: list[dict[str, str]] = []
     forbidden_calls: list[dict[str, str]] = []
     files_checked: list[str] = []
@@ -200,11 +265,11 @@ def build_zero_asr_anti_cheat_receipt(
     caller_transcript_passed_to_llm: bool = False,
     asr_calls: int = 0,
     ear_bridge_version: str = DEFAULT_EAR_BRIDGE_VERSION,
-    duplex_jepa_version: str = "v4",
+    duplex_jepa_version: str = DEFAULT_DUPLEX_JEPA_VERSION,
     steerspeech_alpha0_max_abs_kl: float = 0.0,
     ast_audit: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Emit the mandatory Hard Rule #8 runtime anti-cheat receipt for every Zero-ASR session."""
+    """Emit the mandatory Hard Rule #8 runtime verification receipt for every Direct Neural Audio session."""
     forbidden_loaded = sorted(
         m
         for m in sys.modules.keys()
@@ -1064,11 +1129,215 @@ class PlatoEarCartridgeRegistry:
             return [self._specs[k].to_dict() for k in sorted(self._specs.keys())]
 
 
+@dataclass(frozen=True)
+class DetachedSadNoveltyDecision:
+    """Output of the Table 193 strictly detached `SAD x Novelty` music-proof input gate."""
+
+    enabled: bool
+    detached: bool
+    prosody_head_touched: bool
+    sad_speech_prob: float
+    novelty_score: float
+    sad_x_novelty: float
+    unguarded_hz: float
+    effective_hz: float
+    music_ducked: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self.enabled),
+            "detached": True,
+            "stop_gradient": True,
+            "prosody_head_touched": False,
+            "sad_speech_prob": round(float(self.sad_speech_prob), 4),
+            "novelty_score": round(float(self.novelty_score), 4),
+            "sad_x_novelty": round(float(self.sad_x_novelty), 4),
+            "unguarded_hz": round(float(self.unguarded_hz), 4),
+            "effective_hz": round(float(self.effective_hz), 4),
+            "music_ducked": bool(self.music_ducked),
+        }
+
+
+class DetachedSadNoveltyGate:
+    """Table 193 strictly detached `SAD x Novelty` music-proof input compressor gate.
+
+    Empirical finding (Table 193):
+      - Joint prosody co-training with BGM degrades clean prosody (`KILL`).
+      - Strictly detached (stop-gradient / input-rate only) `SAD x Novelty` crushes
+        music-only intros down to `~3.40-3.51 Hz` (`p = 0.0001`) while preserving
+        full speech-span token density (`~6.93+ Hz`) and NEVER touching or co-training
+        the prosody head.
+    """
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = DEFAULT_DETACHED_SAD_GATE_ENABLED,
+        music_floor_hz: float = TABLE193_MUSIC_FLOOR_HZ,
+        music_max_hz: float = TABLE193_MUSIC_MAX_HZ,
+        speech_min_hz: float = 3.6,
+        speech_max_hz: float = 12.3,
+        sad_speech_threshold: float = 0.45,
+        sad_scorer_fn: Optional[Callable[[bytes, int], float]] = None,
+    ) -> None:
+        self.enabled = bool(enabled)
+        self.music_floor_hz = float(music_floor_hz)
+        self.music_max_hz = float(music_max_hz)
+        self.speech_min_hz = float(speech_min_hz)
+        self.speech_max_hz = float(speech_max_hz)
+        self.sad_speech_threshold = float(sad_speech_threshold)
+        self._sad_scorer_fn = sad_scorer_fn
+        self._last_decision: Optional[DetachedSadNoveltyDecision] = None
+
+    @property
+    def last_decision(self) -> Optional[DetachedSadNoveltyDecision]:
+        return self._last_decision
+
+    def _estimate_sad_and_novelty(self, pcm16_bytes: bytes, sr: int) -> tuple[float, float]:
+        """Pure-stdlib CPU acoustic SAD & novelty estimator (zero eager numpy/torch)."""
+        usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
+        n_samples = usable // 2
+        if n_samples <= 0 or sr <= 0:
+            return 0.0, 0.0
+
+        step = max(1, int(round(0.020 * sr)))  # 20 ms analysis frames
+        energies: list[float] = []
+        zcrs: list[float] = []
+        for s0 in range(0, n_samples, step):
+            s1 = min(n_samples, s0 + step)
+            cnt = max(1, s1 - s0)
+            acc = 0.0
+            zc = 0
+            prev_s = 0.0
+            for si in range(s0, s1):
+                v = struct.unpack_from("<h", pcm16_bytes, si * 2)[0] / 32768.0
+                acc += v * v
+                if si > s0 and ((v >= 0.0 > prev_s) or (v < 0.0 <= prev_s)):
+                    zc += 1
+                prev_s = v
+            energies.append(math.sqrt(acc / cnt))
+            zcrs.append(zc / float(cnt))
+
+        if not energies:
+            return 0.0, 0.0
+
+        mean_e = sum(energies) / len(energies)
+        if mean_e < 0.004:
+            return 0.02, 0.02
+
+        diffs = [abs(energies[i] - energies[i - 1]) for i in range(1, len(energies))]
+        flux = (sum(diffs) / len(diffs)) if diffs else 0.0
+        var_e = sum((e - mean_e) ** 2 for e in energies) / len(energies)
+        cv_e = math.sqrt(var_e) / max(mean_e, 1e-6)
+        mean_zcr = sum(zcrs) / len(zcrs)
+        var_zcr = sum((z - mean_zcr) ** 2 for z in zcrs) / len(zcrs)
+        std_zcr = math.sqrt(var_zcr)
+
+        # Novelty: raw unguarded loudness + frame-to-frame energy flux
+        novelty = min(1.0, max(0.0, mean_e * 3.5 + flux * 6.0))
+
+        # Speech Activity Detection (SAD):
+        # Human speech exhibits strong syllabic envelope modulation (cv_e >= 0.25) and
+        # consonant/vowel ZCR transitions, whereas steady musical intros / tonal pads have
+        # sustained continuous energy (low cv_e, low flux/mean_e ratio, flat ZCR).
+        rel_flux = flux / max(mean_e, 1e-6)
+        modulation_cue = min(1.0, max(0.0, (cv_e - 0.14) / 0.24))
+        flux_cue = min(1.0, max(0.0, (rel_flux - 0.08) / 0.22))
+        zcr_var_cue = min(1.0, max(0.0, (std_zcr - 0.008) / 0.04))
+        sad_prob = min(0.99, max(0.02, 0.55 * modulation_cue + 0.35 * flux_cue + 0.10 * zcr_var_cue))
+        return round(sad_prob, 4), round(novelty, 4)
+
+    def evaluate(
+        self,
+        pcm16_bytes: bytes,
+        sr: int = 16_000,
+        *,
+        min_hz: Optional[float] = None,
+        max_hz: Optional[float] = None,
+        sad_prob_override: Optional[float] = None,
+    ) -> DetachedSadNoveltyDecision:
+        """Compute strictly detached `SAD x Novelty` effective token rate without touching prosody."""
+        lo = float(self.speech_min_hz if min_hz is None else min_hz)
+        hi = float(self.speech_max_hz if max_hz is None else max_hz)
+        if hi < lo:
+            hi = lo
+
+        est_sad, novelty = self._estimate_sad_and_novelty(pcm16_bytes, sr)
+        if sad_prob_override is not None:
+            sad_prob = min(1.0, max(0.0, float(sad_prob_override)))
+        elif self._sad_scorer_fn is not None:
+            sad_prob = min(1.0, max(0.0, float(self._sad_scorer_fn(pcm16_bytes, sr))))
+        else:
+            sad_prob = est_sad
+
+        unguarded_hz = round(lo + novelty * (hi - lo), 4)
+        sad_x_novelty = round(sad_prob * novelty, 4)
+
+        if not self.enabled:
+            dec = DetachedSadNoveltyDecision(
+                enabled=False,
+                detached=True,
+                prosody_head_touched=False,
+                sad_speech_prob=sad_prob,
+                novelty_score=novelty,
+                sad_x_novelty=sad_x_novelty,
+                unguarded_hz=unguarded_hz,
+                effective_hz=unguarded_hz,
+                music_ducked=False,
+            )
+            self._last_decision = dec
+            return dec
+
+        if sad_prob < self.sad_speech_threshold:
+            # Table 193 music-proof ducking: crush background music intros to ~3.40-3.51 Hz
+            frac = min(1.0, max(0.0, sad_x_novelty / max(self.sad_speech_threshold, 1e-6)))
+            eff_hz = round(self.music_floor_hz + frac * max(0.0, self.music_max_hz - self.music_floor_hz), 4)
+            eff_hz = min(self.music_max_hz, max(3.40, eff_hz))
+            music_ducked = True
+        else:
+            # Speech span: preserve full speech dynamic-zoom density via SAD x Novelty
+            eff_hz = round(lo + sad_x_novelty * (hi - lo), 4)
+            eff_hz = min(hi, max(lo, eff_hz))
+            music_ducked = False
+
+        dec = DetachedSadNoveltyDecision(
+            enabled=True,
+            detached=True,
+            prosody_head_touched=False,
+            sad_speech_prob=sad_prob,
+            novelty_score=novelty,
+            sad_x_novelty=sad_x_novelty,
+            unguarded_hz=unguarded_hz,
+            effective_hz=eff_hz,
+            music_ducked=music_ducked,
+        )
+        self._last_decision = dec
+        return dec
+
+    def status(self) -> dict[str, Any]:
+        last = self._last_decision.to_dict() if self._last_decision is not None else None
+        return {
+            "enabled": bool(self.enabled),
+            "detached": True,
+            "stop_gradient": True,
+            "prosody_head_touched": False,
+            "music_floor_hz": self.music_floor_hz,
+            "music_max_hz": self.music_max_hz,
+            "sad_speech_threshold": self.sad_speech_threshold,
+            "effective_hz": last["effective_hz"] if last is not None else None,
+            "sad_speech_prob": last["sad_speech_prob"] if last is not None else None,
+            "music_ducked": last["music_ducked"] if last is not None else False,
+            "last_decision": last,
+        }
+
+
 class PluggableEarBridge:
     """Shape-agnostic Direct Neural Audio PlatoEar cartridge bridge (`v3`, `v4`, `v5`, custom `config.json`).
 
-    Zero Whisper/ASR imports. Dynamically reads `tick_ms`, output frame rate, prosody/Turn/JELAR
-    token counts, and dynamic-zoom rate bounds from each cartridge's `config.json` / `EarBridgeSpec`.
+    Direct Neural Audio only (no speech-to-text cascade). Dynamically reads `tick_ms`,
+    output frame rate, prosody/Turn/JELAR token counts, and dynamic-zoom rate bounds from
+    each cartridge's `config.json` / `EarBridgeSpec`. Supports the optional strictly detached
+    `SAD x Novelty` music-proof input gate (`Table 193`).
     """
 
     def __init__(
@@ -1080,6 +1349,8 @@ class PluggableEarBridge:
         ear_http_url: Optional[str] = None,
         specs: Mapping[str, EarBridgeSpec] | None = None,
         registry: Optional[PlatoEarCartridgeRegistry] = None,
+        detached_sad_gate: bool = DEFAULT_DETACHED_SAD_GATE_ENABLED,
+        sad_gate: Optional[DetachedSadNoveltyGate] = None,
     ) -> None:
         self.registry = registry or PlatoEarCartridgeRegistry(initial_specs=specs)
         if registry is not None and specs:
@@ -1089,9 +1360,20 @@ class PluggableEarBridge:
             raise ValueError(f"ear_http_url must target loopback or private LAN, got {ear_http_url!r}")
         self.ear_http_url = ear_http_url
         self._projector_fn = projector_fn
+        self.sad_gate = sad_gate or DetachedSadNoveltyGate(enabled=bool(detached_sad_gate))
+        if sad_gate is not None:
+            self.sad_gate.enabled = bool(detached_sad_gate)
         self.active_version = ""
         self.checkpoint_path: Optional[str] = None
         self.select_bridge(version, checkpoint_path=checkpoint_path)
+
+    @property
+    def detached_sad_gate(self) -> bool:
+        return bool(self.sad_gate.enabled)
+
+    @detached_sad_gate.setter
+    def detached_sad_gate(self, enabled: bool) -> None:
+        self.sad_gate.enabled = bool(enabled)
 
     def register_spec(self, spec: EarBridgeSpec) -> None:
         self.registry.register(spec)
@@ -1132,6 +1414,8 @@ class PluggableEarBridge:
             "checkpoint_path": self.checkpoint_path,
             "available_versions": list(self.list_versions()),
             "tick_ms": float(self.spec.tick_ms),
+            "detached_sad_gate": bool(self.sad_gate.enabled),
+            "sad_gate": self.sad_gate.status(),
             "spec": self.spec.to_dict(),
             "mode": (
                 "custom_callable"
@@ -1140,37 +1424,51 @@ class PluggableEarBridge:
             ),
         }
 
-    def _compute_dynamic_zoom_hz(self, pcm16_bytes: bytes, sr: int) -> float:
-        """Compute adaptive frame rate in `[min_frame_hz, max_frame_hz]` from 20 ms energy variation."""
+    def evaluate_sad_gate(
+        self,
+        pcm16_bytes: bytes,
+        *,
+        sample_rate: int = 16_000,
+        sad_prob_override: Optional[float] = None,
+    ) -> DetachedSadNoveltyDecision:
+        """Evaluate the strictly detached `SAD x Novelty` music-proof input gate (never touches prosody)."""
+        lo = float(self.spec.min_frame_hz if self.spec.min_frame_hz is not None else 3.6)
+        hi = float(self.spec.max_frame_hz if self.spec.max_frame_hz is not None else 12.3)
+        return self.sad_gate.evaluate(
+            pcm16_bytes,
+            int(sample_rate),
+            min_hz=lo,
+            max_hz=hi,
+            sad_prob_override=sad_prob_override,
+        )
+
+    def _compute_dynamic_zoom_hz(
+        self,
+        pcm16_bytes: bytes,
+        sr: int,
+        *,
+        sad_prob_override: Optional[float] = None,
+    ) -> float:
+        """Compute adaptive frame rate in `[min_frame_hz, max_frame_hz]` (with optional detached SAD x Novelty gate)."""
         lo = float(self.spec.min_frame_hz if self.spec.min_frame_hz is not None else 3.6)
         hi = float(self.spec.max_frame_hz if self.spec.max_frame_hz is not None else 12.3)
         if hi <= lo:
             return max(1.0, lo)
-        usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
-        n_samples = usable // 2
-        step = max(1, int(round(0.020 * sr)))  # 20 ms sub-frames
-        energies: list[float] = []
-        for s0 in range(0, n_samples, step):
-            s1 = min(n_samples, s0 + step)
-            acc = 0.0
-            for si in range(s0, s1):
-                v = struct.unpack_from("<h", pcm16_bytes, si * 2)[0] / 32768.0
-                acc += v * v
-            energies.append(math.sqrt(acc / max(1, s1 - s0)))
-        if not energies:
-            return lo
-        mean_e = sum(energies) / len(energies)
-        # Variation + loudness drives zoom density between min_hz (calm/quiet) and max_hz (dense speech)
-        diffs = [abs(energies[i] - energies[i - 1]) for i in range(1, len(energies))]
-        flux = (sum(diffs) / len(diffs)) if diffs else 0.0
-        activity = min(1.0, max(0.0, mean_e * 3.5 + flux * 6.0))
-        return round(lo + activity * (hi - lo), 4)
+        dec = self.sad_gate.evaluate(
+            pcm16_bytes,
+            sr,
+            min_hz=lo,
+            max_hz=hi,
+            sad_prob_override=sad_prob_override,
+        )
+        return float(dec.effective_hz)
 
     def project_pcm16_to_bf16(
         self,
         pcm16_bytes: bytes,
         *,
         sample_rate: int = 16_000,
+        sad_prob_override: Optional[float] = None,
     ) -> tuple[bytes, int, int]:
         """Project mono 16 kHz PCM16 bytes into validated shape-agnostic `[T_out, 2048]` BF16 bytes."""
         sr = int(sample_rate)
@@ -1225,9 +1523,19 @@ class PluggableEarBridge:
         max_audio = max(1, FLARE_AUDIO_MAX_TOKENS - boundary_cnt - extra_meta)
 
         if self.spec.dynamic_zoom:
-            eff_hz = self._compute_dynamic_zoom_hz(pcm16_bytes[:usable], sr)
+            eff_hz = self._compute_dynamic_zoom_hz(
+                pcm16_bytes[:usable],
+                sr,
+                sad_prob_override=sad_prob_override,
+            )
             t_audio = max(1, min(max_audio, int(round(dur_s * eff_hz))))
         else:
+            # Always update detached SAD x Novelty telemetry on input stream without touching prosody
+            self.evaluate_sad_gate(
+                pcm16_bytes[:usable],
+                sample_rate=sr,
+                sad_prob_override=sad_prob_override,
+            )
             eff_hz = self.spec.effective_output_hz
             t_audio = max(1, min(max_audio, int(math.ceil(dur_s * eff_hz))))
 
@@ -1286,13 +1594,13 @@ class PluggableEarBridge:
 
 
 # ---------------------------------------------------------------------------
-# Pluggable `Duplex-JEPA` 80 ms Reflex Hook (`v3b`, `v4`, `v4b`) + RetconShear
+# Pluggable `Duplex-JEPA` Reflex Hook (`v5` 20 ms / 50 Hz default; `v4b`, `v4`, `v3b`) + RetconShear
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class DuplexJepaReflexDecision:
-    """Output of one 80 ms Duplex-JEPA Reflex evaluation."""
+    """Output of one Duplex-JEPA Reflex evaluation (default 20 ms / 50 Hz on v5)."""
 
     version: str
     label: str  # IDLE | WAIT | YIELD_SPEAK | BACKCHANNEL | BARGE_IN
@@ -1391,16 +1699,16 @@ class RetconShearB10Ledger:
 
 
 class DuplexJepaReflexHook:
-    """Pluggable 80 ms `Duplex-JEPA` Reflex hook (`v3b`, `v4` 5-way w/ `<IDLE>`, `v4b` Hybrid).
+    """Pluggable `Duplex-JEPA` Reflex hook (`v5` 20 ms / 50 Hz / 387 KB default; `v4b`, `v4`, `v3b`).
 
-    Strictly Zero-ASR: classifies acoustic frames or neural head probabilities without
-    ever invoking ASR or regex transcript matching.
+    Strictly Direct Neural Audio: classifies continuous acoustic frames or neural head
+    probabilities directly (63.8 ms 4-phase barge-in on `v5`, `MATLOWAI/chimera-duplex-jepa-80ms-reflex`).
     """
 
     def __init__(
         self,
         *,
-        version: str = "v4",
+        version: str = DEFAULT_DUPLEX_JEPA_VERSION,
         tau_yield: float = 0.45,
         tau_backchannel: float = 0.45,
         tau_barge: float = 0.45,
@@ -1409,14 +1717,14 @@ class DuplexJepaReflexHook:
         scorer_fn: Optional[Callable[[bytes, bool], Mapping[str, float]]] = None,
         retconshear: Optional[RetconShearB10Ledger] = None,
     ) -> None:
-        ver = str(version or "v4").strip().lower()
+        ver = str(version or DEFAULT_DUPLEX_JEPA_VERSION).strip().lower()
         if ver not in VALID_DUPLEX_JEPA_VERSIONS:
             raise ValueError(
                 f"Unsupported Duplex-JEPA version={ver!r}; expected one of {VALID_DUPLEX_JEPA_VERSIONS}"
             )
         self.version = ver
         self.tick_ms = float(
-            tick_ms if tick_ms is not None else DUPLEX_JEPA_TICK_MS_BY_VERSION.get(ver, 80.0)
+            tick_ms if tick_ms is not None else DUPLEX_JEPA_TICK_MS_BY_VERSION.get(ver, DUPLEX_JEPA_V5_TICK_MS)
         )
         self.tau_yield = float(tau_yield)
         self.tau_backchannel = float(tau_backchannel)
@@ -1594,9 +1902,16 @@ class DuplexJepaReflexHook:
         )
 
     def status(self) -> dict[str, Any]:
+        meta = DUPLEX_JEPA_METADATA_BY_VERSION.get(self.version, {})
+        tick_hz = round(1000.0 / float(self.tick_ms), 2) if self.tick_ms > 0 else 50.0
         return {
             "version": self.version,
             "tick_ms": float(self.tick_ms),
+            "tick_hz": tick_hz,
+            "repo_id": meta.get("repo_id", DUPLEX_JEPA_V5_REPO_ID),
+            "checkpoint_file": meta.get("checkpoint_file", DUPLEX_JEPA_V5_CHECKPOINT_FILE),
+            "size_kb": meta.get("size_kb", DUPLEX_JEPA_V5_SIZE_KB),
+            "barge_in_ms": meta.get("barge_in_ms", DUPLEX_JEPA_V5_BARGE_IN_MS),
             "supports_idle": self.supports_idle,
             "classes": list(self.classes),
             "thresholds": {
@@ -2274,11 +2589,11 @@ class SteerSpeechCH3v3DialClamp:
 
 
 class FlareAudioEmbedsClient:
-    """Zero-ASR HTTP + SHM BF16 client targeting `flare-h7-chimera-audio` (`:18091`).
+    """Direct Neural Audio HTTP + SHM BF16 client targeting `flare-h7-chimera-audio` (`:18091`).
 
     Guarantees:
       - Loopback / private-LAN URL enforcement (fail-closed on public internet URLs).
-      - Standing `max_tokens = 262144` default (`>= 65536` floor) and ZERO `thinking_token_budget`.
+      - Standing `max_tokens = 262144` default (`>= 65536` floor).
       - Unlink-safe `/dev/shm` BF16 span staging (`0` leaked files even on HTTP/network failure).
       - Durable `.qwen-audit/` local raw JSON capture (original body + token IDs + SHA-256).
       - Explicit Hard Rule #8 `anti_cheat_receipt` on every response.
@@ -2296,7 +2611,7 @@ class FlareAudioEmbedsClient:
         shm_writer: Optional[ShmBf16AudioSpanWriter] = None,
         timeout_s: float = 120.0,
         ear_bridge_version: str = DEFAULT_EAR_BRIDGE_VERSION,
-        duplex_jepa_version: str = "v4",
+        duplex_jepa_version: str = DEFAULT_DUPLEX_JEPA_VERSION,
     ) -> None:
         if not is_allowed_local_endpoint(base_url):
             raise ValueError(
@@ -2333,18 +2648,18 @@ class FlareAudioEmbedsClient:
         """Build a strictly compliant `/v1/chat/completions` payload with `audio_embeds_spans`."""
         eff_max = validate_standing_max_tokens(self.max_tokens if max_tokens is None else max_tokens)
         if not audio_spans:
-            raise ValueError("audio_spans must be non-empty for Zero-ASR audio requests")
+            raise ValueError("audio_spans must be non-empty for Direct Neural Audio requests")
         if extra_body and "thinking_token_budget" in extra_body:
             raise ValueError(
                 "Separate thinking_token_budget cap is forbidden by standing order (use full max_tokens allowance)"
             )
         if messages is None and prompt_token_ids is None:
-            # Default placeholder framing matching Table 169 Zero-ASR ChatML (ZERO caller transcript!)
+            # Default placeholder framing matching Table 169 Direct Neural Audio ChatML
             first_tag = str(audio_spans[0].get("placeholder_tag") or "<|chimera_audio_0|>")
             messages = [
                 {
                     "role": "system",
-                    "content": "You are Chimera Zero-ASR Brain. Respond concisely and naturally from the audio embeddings.",
+                    "content": "You are Chimera Direct Neural Audio Brain. Respond concisely and naturally from the PlatoEar audio embeddings.",
                 },
                 {"role": "user", "content": first_tag},
             ]
@@ -2615,10 +2930,21 @@ __all__ = [
     "DEFAULT_EAR_BRIDGE_VERSION",
     "DEFAULT_EAR_BRIDGE_FILE",
     "DEFAULT_TARGET_EMBED_RMS",
+    "DEFAULT_DUPLEX_JEPA_VERSION",
+    "DUPLEX_JEPA_V5_REPO_ID",
+    "DUPLEX_JEPA_V5_CHECKPOINT_FILE",
+    "DUPLEX_JEPA_V5_SIZE_KB",
+    "DUPLEX_JEPA_V5_BARGE_IN_MS",
+    "DUPLEX_JEPA_V5_TICK_MS",
+    "DUPLEX_JEPA_V5_TICK_HZ",
     "VALID_DUPLEX_JEPA_VERSIONS",
     "DUPLEX_JEPA_V3B_CLASSES",
     "DUPLEX_JEPA_V4_CLASSES",
     "DUPLEX_JEPA_TICK_MS_BY_VERSION",
+    "DUPLEX_JEPA_METADATA_BY_VERSION",
+    "DEFAULT_DETACHED_SAD_GATE_ENABLED",
+    "TABLE193_MUSIC_FLOOR_HZ",
+    "TABLE193_MUSIC_MAX_HZ",
     "STEERSPEECH_ALPHA_MAX_ANGRY",
     "STEERSPEECH_DIAL_AXES",
     "STEERSPEECH_ALPHA_MAX_BY_AFFECT",
@@ -2636,6 +2962,8 @@ __all__ = [
     "EarBridgeSpec",
     "DEFAULT_EAR_BRIDGE_SPECS",
     "PlatoEarCartridgeRegistry",
+    "DetachedSadNoveltyDecision",
+    "DetachedSadNoveltyGate",
     "PluggableEarBridge",
     "DuplexJepaReflexDecision",
     "RetconShearB10Ledger",

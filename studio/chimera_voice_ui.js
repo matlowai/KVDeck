@@ -183,13 +183,15 @@ export function renderSteerSpeechDialsHtml(scales = []) {
 }
 
 /**
- * Pure helper: render GDN-30 RetconShear epoch, `/dev/shm` span count, and LCARS Watchdog badge.
+ * Pure helper: render GDN-30 RetconShear epoch, detached SAD x Novelty gate readout,
+ * `/dev/shm` span count, and LCARS Watchdog badge.
  */
 export function renderCockpitTelemetryHtml(telemetry = {}) {
   const gdn = telemetry?.retconshear_gdn30 || {};
   const shm = telemetry?.shm_spans || {};
   const lcars = telemetry?.lcars_watchdog || {};
-  const tickMs = Number(telemetry?.duplex_jepa_5state?.tick_ms ?? 80);
+  const sad = telemetry?.sad_gate || telemetry?.ear_bridge?.sad_gate || null;
+  const tickMs = Number(telemetry?.duplex_jepa_5state?.tick_ms ?? 20);
   const epoch = Number(gdn.active_gdn_epoch ?? 0);
   const rollbacks = Number(gdn.rollbacks_executed ?? 0);
   const shmCount = Number(shm.active_tracked ?? 0);
@@ -197,8 +199,22 @@ export function renderCockpitTelemetryHtml(telemetry = {}) {
   const memAvail = lcars.mem_available_gib != null ? ` · ${Number(lcars.mem_available_gib).toFixed(1)} GiB RAM` : "";
   const lcarsCls = alertLevel === "GREEN" ? "badge-emerald" : alertLevel === "YELLOW" ? "badge-warn" : "badge-danger";
   const shmCls = shmCount === 0 ? "badge-emerald" : "badge-warn";
+  let sadBadgeHtml = "";
+  if (sad && typeof sad === "object") {
+    const enabled = Boolean(sad.enabled);
+    const effHz = Number(sad.effective_hz);
+    const sadProb = Number(sad.sad_speech_prob);
+    const hzTxt = Number.isFinite(effHz) ? `${effHz.toFixed(2)} Hz` : "armed";
+    const probTxt = Number.isFinite(sadProb) ? `SAD ${sadProb.toFixed(2)}` : "SAD —";
+    const duckTag = sad.music_ducked ? " · Music Gate" : "";
+    const sadCls = !enabled ? "" : sad.music_ducked ? "badge-warn" : "badge-emerald";
+    sadBadgeHtml = `<span class="badge ${sadCls}" title="Table 193 strictly detached SAD x Novelty input gate (prosody head untouched)">${
+      enabled ? `${esc(probTxt)} · ${esc(hzTxt)}${esc(duckTag)}` : "SAD Gate Off"
+    }</span>`;
+  }
   return `
     <span class="badge">Tick ${esc(tickMs)}ms</span>
+    ${sadBadgeHtml}
     <span class="badge" title="30-layer GDN pre-turn snapshot epoch (${esc(rollbacks)} rollbacks)">GDN-30 Ep ${esc(epoch)}</span>
     <span class="badge ${shmCls}" title="Active /dev/shm/kvdeck_platoear_* segments">/dev/shm: ${esc(shmCount)}</span>
     <span class="badge ${lcarsCls}">LCARS ${esc(alertLevel)}${esc(memAvail)}</span>
@@ -419,6 +435,7 @@ export function initChimeraVoiceUI({
   const applyRoutesBtn = document.querySelector("#btn-chimera-apply-routes");
   const earCartridgeSelect = document.querySelector("#select-chimera-ear-cartridge");
   const duplexVersionSelect = document.querySelector("#select-chimera-duplex-version");
+  const detachedSadGateChk = document.querySelector("#chk-chimera-detached-sad-gate");
   const cockpitTelemetryEl = document.querySelector("#chimera-cockpit-telemetry");
   const refreshOrgansBtn = document.querySelector("#btn-chimera-refresh-organs");
   const resetDialsBtn = document.querySelector("#btn-chimera-reset-dials");
@@ -431,7 +448,8 @@ export function initChimeraVoiceUI({
   let transportMode = "zero_asr_ws"; // "zero_asr_ws" | "http_loopback"
   let mouthEngine = "moss_tts_realtime"; // "moss_tts_realtime" | "minimax_h3_cinema"
   let activeEarVersion = "v3";
-  let activeDuplexVersion = "v4b";
+  let activeDuplexVersion = "v5";
+  let detachedSadGateEnabled = true;
   let steeringScales8 = [0, 0, 0, 0, 0, 0, 0, 0];
   let selectedMicDeviceId = "";
   let aecLoopbackEnabled = true;
@@ -569,6 +587,7 @@ export function initChimeraVoiceUI({
               sample_rate: 16000,
               atomic_frame_ms: DIRECT_AUDIO_ATOMIC_FRAME_MS,
               mouth_mode: mouthEngine === "minimax_h3_cinema" ? "h3_32x32" : "moss_realtime",
+              detached_sad_gate: detachedSadGateEnabled,
               aec_loopback_enabled: aecLoopbackEnabled,
               duplex_thresholds: duplexThresholds,
             })
@@ -608,7 +627,12 @@ export function initChimeraVoiceUI({
         if (msg.controller && statusStripEl) {
           statusStripEl.innerHTML = renderChimeraStatePillHtml(msg.controller);
         }
-        if (msg.type === "snapshot_status" || msg.type === "organ_swap_ack") {
+        if (msg.type === "brick_unmount_fail_closed") {
+          setStatusMessage(
+            `Table 191 fail-closed unmount: invalid brick '${msg.brick_id || ""}' unmounted cleanly (seq_len=0, zero QSA fill).`
+          );
+        }
+        if (msg.type === "snapshot_status" || msg.type === "organ_swap_ack" || msg.type === "config_ack") {
           refreshTelemetry().catch(() => {});
         }
         if (msg.audio_wav_b64) {
@@ -758,6 +782,10 @@ export function initChimeraVoiceUI({
       if (data?.active) {
         activeEarVersion = String(data.active.ear_version || activeEarVersion);
         activeDuplexVersion = String(data.active.duplex_version || activeDuplexVersion);
+        if (data.active.detached_sad_gate !== undefined) {
+          detachedSadGateEnabled = Boolean(data.active.detached_sad_gate);
+          if (detachedSadGateChk) detachedSadGateChk.checked = detachedSadGateEnabled;
+        }
         if (earCartridgeSelect) earCartridgeSelect.value = activeEarVersion;
         if (duplexVersionSelect) duplexVersionSelect.value = activeDuplexVersion;
         if (Array.isArray(data.active.steering?.effective_scales)) {
@@ -808,6 +836,10 @@ export function initChimeraVoiceUI({
       if (res?.duplex_jepa?.version) {
         activeDuplexVersion = String(res.duplex_jepa.version);
         if (duplexVersionSelect) duplexVersionSelect.value = activeDuplexVersion;
+      }
+      if (res?.detached_sad_gate !== undefined) {
+        detachedSadGateEnabled = Boolean(res.detached_sad_gate);
+        if (detachedSadGateChk) detachedSadGateChk.checked = detachedSadGateEnabled;
       }
       if (Array.isArray(res?.steering?.effective_scales)) {
         steeringScales8 = [...res.steering.effective_scales];
@@ -1296,6 +1328,11 @@ export function initChimeraVoiceUI({
   refreshOrgansBtn?.addEventListener("click", () => {
     refreshOrgans().catch(() => {});
     refreshTelemetry().catch(() => {});
+  });
+
+  detachedSadGateChk?.addEventListener("change", () => {
+    detachedSadGateEnabled = Boolean(detachedSadGateChk.checked);
+    applyOrganSelection({ detached_sad_gate: detachedSadGateEnabled }).catch(() => {});
   });
 
   resetDialsBtn?.addEventListener("click", () => {

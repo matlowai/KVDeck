@@ -25,8 +25,10 @@ KVDeck Studio and `chimerad`:
     standalone `asyncio` `DirectAudioWsServer`.
 
 Standing Rules:
-  - Hard Rule #8: ZERO Whisper / ASR / STT imports or calls.
+  - Hard Rule #8: Direct Neural Audio only (`PlatoEar` continuous BF16 audio embeddings; no speech-to-text cascade).
   - Standing output allowance: `max_tokens = 262,144` (`>= 65,536` floor).
+  - Table 191: Invalid/wrong-key `.kvb` bricks fail closed and unmount cleanly (`seq_len = 0`, zero QSA zero-fill).
+  - Table 193: Optional strictly detached `SAD x Novelty` music-proof input gate (never touches prosody head).
   - Zero eager `torch` or `numpy` imports at module load time.
 """
 from __future__ import annotations
@@ -51,9 +53,12 @@ import uuid
 
 from kvlink.chimera.abi import DEFAULT_BRAIN_MAX_TOKENS
 from kvlink.chimera.flare_audio_bridge import (
+    DEFAULT_DETACHED_SAD_GATE_ENABLED,
+    DEFAULT_DUPLEX_JEPA_VERSION,
     DEFAULT_EAR_BRIDGE_VERSION,
     DEFAULT_FLARE_AUDIO_URL,
     DEFAULT_FLARE_BRAIN_MODEL,
+    DUPLEX_JEPA_V5_TICK_MS,
     FLARE_AUDIO_HIDDEN_SIZE,
     FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
     FLARE_AUDIO_SHM_DIR,
@@ -76,6 +81,7 @@ from kvlink.chimera.flare_audio_bridge import (
     validate_standing_max_tokens,
 )
 from kvlink.chimera.spoken_normalizer import normalize_for_speech, split_think_and_say
+from kvlink.studio.brick_mount_guard import FailClosedBrickMountGuard
 
 # ---------------------------------------------------------------------------
 # 20 ms Atomic WS PCM Framing Constants & Dynamic Tick Accumulator
@@ -109,7 +115,7 @@ def normalize_mouth_mode(raw: str | None) -> str:
     return _MOUTH_MODE_ALIASES[key]
 
 
-def extract_tick_ms_from_config(cfg: Mapping[str, Any], *, default_tick_ms: float = 80.0) -> float:
+def extract_tick_ms_from_config(cfg: Mapping[str, Any], *, default_tick_ms: float = DUPLEX_JEPA_V5_TICK_MS) -> float:
     """Dynamically resolve organ cadence `tick_ms` from any organ's `config.json`."""
     if not isinstance(cfg, Mapping):
         return float(default_tick_ms)
@@ -146,7 +152,7 @@ class FrameTickAccumulator:
     def __init__(
         self,
         *,
-        tick_ms: float = 80.0,
+        tick_ms: float = DUPLEX_JEPA_V5_TICK_MS,
         atomic_frame_ms: int = ATOMIC_WS_FRAME_MS,
         sample_rate: int = ATOMIC_WS_SAMPLE_RATE,
         strict_atomic_input: bool = False,
@@ -172,7 +178,7 @@ class FrameTickAccumulator:
         cls,
         cfg: Mapping[str, Any],
         *,
-        default_tick_ms: float = 80.0,
+        default_tick_ms: float = DUPLEX_JEPA_V5_TICK_MS,
         atomic_frame_ms: int = ATOMIC_WS_FRAME_MS,
         sample_rate: int = ATOMIC_WS_SAMPLE_RATE,
         strict_atomic_input: bool = False,
@@ -448,7 +454,7 @@ class RetconRollbackManager:
         cut_time_s: float = 0.0,
         total_audio_s: float = 0.0,
         barge_probs: Optional[Mapping[str, float]] = None,
-        duplex_version: str = "v4b",
+        duplex_version: str = DEFAULT_DUPLEX_JEPA_VERSION,
         preserved_background_tool_ids: Sequence[str] = (),
         invalidated_tool_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
@@ -695,6 +701,8 @@ class DirectAudioSkydiveSession:
         shm_writer: Optional[ShmBf16AudioSpanWriter] = None,
         rollback_manager: Optional[RetconRollbackManager] = None,
         mouth_adapter: Optional[DualMouthAdapter] = None,
+        brick_guard: Optional[FailClosedBrickMountGuard] = None,
+        detached_sad_gate: bool = DEFAULT_DETACHED_SAD_GATE_ENABLED,
         send_json_fn: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
         send_bytes_fn: Optional[Callable[[bytes], Awaitable[None]]] = None,
         brain_turn_fn: Optional[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = None,
@@ -709,8 +717,14 @@ class DirectAudioSkydiveSession:
         self.max_tokens = int(max_tokens)
         self.chunk_delay_s = float(chunk_delay_s)
 
-        self.ear_bridge = ear_bridge or PluggableEarBridge(version=DEFAULT_EAR_BRIDGE_VERSION)
-        self.reflex_hook = reflex_hook or DuplexJepaReflexHook(version="v4b")
+        self.ear_bridge = ear_bridge or PluggableEarBridge(
+            version=DEFAULT_EAR_BRIDGE_VERSION,
+            detached_sad_gate=bool(detached_sad_gate),
+        )
+        if ear_bridge is not None and detached_sad_gate is not None:
+            self.ear_bridge.detached_sad_gate = bool(detached_sad_gate)
+        self.reflex_hook = reflex_hook or DuplexJepaReflexHook(version=DEFAULT_DUPLEX_JEPA_VERSION)
+        self.brick_guard = brick_guard or FailClosedBrickMountGuard()
         self.shm_writer = shm_writer or ShmBf16AudioSpanWriter(
             prefix=FLARE_AUDIO_SHM_PREFIX,
             session_id=self.session_id,
@@ -892,6 +906,10 @@ class DirectAudioSkydiveSession:
         decisions_out: list[dict[str, Any]] = []
         for tick_pcm in ticks:
             self._utterance_pcm.extend(tick_pcm)
+            sad_dec = self.ear_bridge.evaluate_sad_gate(
+                tick_pcm,
+                sample_rate=ATOMIC_WS_SAMPLE_RATE,
+            )
             decision = self.reflex_hook.evaluate_frame(
                 tick_pcm,
                 is_chimera_speaking=self._is_speaking,
@@ -911,6 +929,9 @@ class DirectAudioSkydiveSession:
                     "state": decision.label,
                     "action": decision.action,
                     "duplex_probs": dict(decision.probs),
+                    "sad_gate": sad_dec.to_dict(),
+                    "effective_hz": sad_dec.effective_hz,
+                    "sad_speech_prob": sad_dec.sad_speech_prob,
                     "is_speaking": self._is_speaking,
                     "active_shm_spans": self.shm_writer.active_count(),
                     "snapshot_epoch": self.rollback_manager.active_gdn_epoch,
@@ -1179,6 +1200,8 @@ class DirectAudioSkydiveSession:
         if mtype in ("hello", "config"):
             if msg.get("mouth_mode") or msg.get("mouth_engine"):
                 self.mouth.select_mode(str(msg.get("mouth_mode") or msg.get("mouth_engine")))
+            if "detached_sad_gate" in msg and msg.get("detached_sad_gate") is not None:
+                self.ear_bridge.detached_sad_gate = bool(msg["detached_sad_gate"])
             if isinstance(msg.get("duplex_thresholds"), Mapping):
                 dt = msg["duplex_thresholds"]
                 if dt.get("tau_yield") is not None:
@@ -1196,8 +1219,10 @@ class DirectAudioSkydiveSession:
                 "session_id": self.session_id,
                 "accumulator": self.accumulator.status(),
                 "ear": self.ear_bridge.status(),
+                "sad_gate": self.ear_bridge.sad_gate.status(),
                 "reflex": self.reflex_hook.status(),
                 "mouth": self.mouth.status(),
+                "brick_mount_guard": self.brick_guard.status(),
                 "max_tokens": self.max_tokens,
             }
             await self._emit_json(resp)
@@ -1215,6 +1240,8 @@ class DirectAudioSkydiveSession:
                     str(msg["ear_version"]),
                     checkpoint_path=msg.get("ear_checkpoint"),
                 )
+            if "detached_sad_gate" in msg and msg.get("detached_sad_gate") is not None:
+                self.ear_bridge.detached_sad_gate = bool(msg["detached_sad_gate"])
             if msg.get("duplex_version"):
                 self.reflex_hook = DuplexJepaReflexHook(
                     version=str(msg["duplex_version"]),
@@ -1238,10 +1265,35 @@ class DirectAudioSkydiveSession:
                 "type": "organ_swap_ack",
                 "session_id": self.session_id,
                 "ear": self.ear_bridge.status(),
+                "sad_gate": self.ear_bridge.sad_gate.status(),
                 "reflex": self.reflex_hook.status(),
                 "mouth": self.mouth.status(),
                 "accumulator": self.accumulator.status(),
             }
+            await self._emit_json(resp)
+            return resp
+
+        if mtype == "mount_kvb_brick":
+            res = self.mount_kvb_brick(
+                str(msg.get("brick_id") or ""),
+                kvb_path=msg.get("kvb_path"),
+                qsa_payload=msg.get("qsa_payload"),
+                seq_len=int(msg["seq_len"]) if msg.get("seq_len") is not None else None,
+                keyed_2r_expected_mac=msg.get("keyed_2r_expected_mac"),
+                keyed_2r_key=msg.get("keyed_2r_key"),
+                require_keyed_2r=bool(msg.get("require_keyed_2r", False)),
+            )
+            ev_type = "brick_mount_ack" if res["ok"] else "brick_unmount_fail_closed"
+            resp = {"type": ev_type, "session_id": self.session_id, **res}
+            await self._emit_json(resp)
+            return resp
+
+        if mtype == "unmount_kvb_brick":
+            res = self.unmount_kvb_brick(
+                str(msg.get("brick_id") or ""),
+                reason=str(msg.get("reason") or "ws_unmount"),
+            )
+            resp = {"type": "brick_unmount_ack", "session_id": self.session_id, **res}
             await self._emit_json(resp)
             return resp
 
@@ -1321,6 +1373,39 @@ class DirectAudioSkydiveSession:
         await self._emit_json(resp)
         return resp
 
+    def mount_kvb_brick(
+        self,
+        brick_id: str,
+        *,
+        kvb_path: str | Path | None = None,
+        qsa_payload: Any = None,
+        seq_len: Optional[int] = None,
+        keyed_2r_expected_mac: Optional[str] = None,
+        keyed_2r_key: bytes | str | None = None,
+        require_keyed_2r: bool = False,
+        staged_kv_handle: Any = None,
+        staged_gdn_handle: Any = None,
+        decode_fn: Optional[Callable[[dict[str, Any]], Any]] = None,
+    ) -> dict[str, Any]:
+        """Table 191 fail-closed `.kvb` mount: invalid/wrong-key bricks ALWAYS unmount cleanly (`seq_len=0`)."""
+        res = self.brick_guard.verify_and_mount(
+            brick_id,
+            kvb_path=kvb_path,
+            qsa_payload=qsa_payload,
+            seq_len=seq_len,
+            keyed_2r_expected_mac=keyed_2r_expected_mac,
+            keyed_2r_key=keyed_2r_key,
+            require_keyed_2r=require_keyed_2r,
+            staged_kv_handle=staged_kv_handle,
+            staged_gdn_handle=staged_gdn_handle,
+            decode_fn=decode_fn,
+        )
+        return res.to_dict()
+
+    def unmount_kvb_brick(self, brick_id: str, *, reason: str = "explicit_unmount") -> dict[str, Any]:
+        """Explicitly unmount a `.kvb` brick cleanly (`seq_len=0`) and clear staged KV/GDN handles."""
+        return self.brick_guard.unmount(brick_id, reason=reason)
+
     def get_telemetry(self) -> dict[str, Any]:
         last_dec = self._last_duplex_decision.to_dict() if self._last_duplex_decision else None
         return {
@@ -1329,10 +1414,12 @@ class DirectAudioSkydiveSession:
             "turn_counter": self._turn_counter,
             "accumulator": self.accumulator.status(),
             "ear": self.ear_bridge.status(),
+            "sad_gate": self.ear_bridge.sad_gate.status(),
             "reflex": self.reflex_hook.status(),
             "last_duplex": last_dec,
             "mouth": self.mouth.status(),
             "rollback_manager": self.rollback_manager.status(),
+            "brick_mount_guard": self.brick_guard.status(),
             "active_shm_spans": self.shm_writer.active_count(),
             "in_flight_tools": sorted(self._in_flight_tools.keys()),
             "pending_tool_results": len(self._completed_tool_results),
@@ -1476,8 +1563,10 @@ def serve_rfc6455_direct_audio_connection(
                     "atomic_frame_bytes": ATOMIC_WS_FRAME_BYTES,
                     "tick_ms": session.accumulator.tick_ms,
                     "ear": session.ear_bridge.status(),
+                    "sad_gate": session.ear_bridge.sad_gate.status(),
                     "reflex": session.reflex_hook.status(),
                     "mouth": session.mouth.status(),
+                    "brick_mount_guard": session.brick_guard.status(),
                 }
             )
         )
@@ -1573,8 +1662,10 @@ class DirectAudioWsServer:
                     "atomic_frame_bytes": ATOMIC_WS_FRAME_BYTES,
                     "tick_ms": session.accumulator.tick_ms,
                     "ear": session.ear_bridge.status(),
+                    "sad_gate": session.ear_bridge.sad_gate.status(),
                     "reflex": session.reflex_hook.status(),
                     "mouth": session.mouth.status(),
+                    "brick_mount_guard": session.brick_guard.status(),
                 }
             )
             async for message in websocket:

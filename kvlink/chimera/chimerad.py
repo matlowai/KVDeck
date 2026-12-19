@@ -74,8 +74,11 @@ from kvlink.chimera.direct_audio_ws_server import (
     normalize_mouth_mode,
 )
 from kvlink.chimera.flare_audio_bridge import (
+    DEFAULT_DETACHED_SAD_GATE_ENABLED,
+    DEFAULT_DUPLEX_JEPA_VERSION,
     DEFAULT_EAR_BRIDGE_VERSION,
     DEFAULT_FLARE_AUDIO_URL,
+    DUPLEX_JEPA_METADATA_BY_VERSION,
     DUPLEX_JEPA_TICK_MS_BY_VERSION,
     FLARE_AUDIO_HIDDEN_SIZE,
     FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
@@ -93,6 +96,7 @@ from kvlink.chimera.flare_audio_bridge import (
     count_shm_spans,
     reap_stale_shm_spans,
 )
+from kvlink.studio.brick_mount_guard import FailClosedBrickMountGuard
 
 DEFAULT_MOUTH_SAMPLE_RATE = 24_000
 _B10_FACT_RE = re.compile(
@@ -248,7 +252,8 @@ class ChimeraDaemon:
         flare_audio_url: Optional[str] = DEFAULT_FLARE_AUDIO_URL,
         flare_audio_enabled: bool = False,
         ear_bridge_version: str = DEFAULT_EAR_BRIDGE_VERSION,
-        duplex_jepa_version: str = "v4",
+        duplex_jepa_version: str = DEFAULT_DUPLEX_JEPA_VERSION,
+        detached_sad_gate: bool = DEFAULT_DETACHED_SAD_GATE_ENABLED,
         onset_guard_enabled: bool = True,
         steerspeech_affect: str = "calm",
         steerspeech_alpha: float = 0.0,
@@ -282,6 +287,12 @@ class ChimeraDaemon:
             version=ear_bridge_version,
             ear_http_url=self.endpoints.ear_url,
             registry=self.organ_registry,
+            detached_sad_gate=bool(detached_sad_gate),
+        )
+        self.brick_guard = (
+            kernel.brick_mount_guard
+            if (kernel is not None and hasattr(kernel, "brick_mount_guard"))
+            else FailClosedBrickMountGuard()
         )
         self.retconshear = RetconShearB10Ledger(kvcore_dir=kvcore_dir)
         self.rollback_manager = RetconRollbackManager(
@@ -337,6 +348,8 @@ class ChimeraDaemon:
             "ws_atomic_frame_ms": ATOMIC_WS_FRAME_MS,
             "frame_ms": 80,
             "organ_tick_ms": float(self.duplex_reflex.tick_ms),
+            "duplex_version": self.duplex_reflex.version,
+            "detached_sad_gate": bool(self.ear_bridge.detached_sad_gate),
             "mouth_engine": "moss_tts_realtime",
             "mouth_mode": self._mouth_mode,
             "aec_loopback_enabled": True,
@@ -755,6 +768,7 @@ class ChimeraDaemon:
                 checkpoint_path=self.ear_bridge.checkpoint_path,
                 ear_http_url=self.endpoints.ear_url,
                 registry=self.organ_registry,
+                detached_sad_gate=self.ear_bridge.detached_sad_gate,
             )
             reflex = DuplexJepaReflexHook(
                 version=self.duplex_reflex.version,
@@ -778,6 +792,8 @@ class ChimeraDaemon:
                 shm_writer=self.flare_client.shm_writer,
                 rollback_manager=self.rollback_manager,
                 mouth_adapter=mouth,
+                brick_guard=self.brick_guard,
+                detached_sad_gate=self.ear_bridge.detached_sad_gate,
                 audit_dir=self._flare_audit_dir,
                 max_tokens=self.endpoints.max_tokens,
             )
@@ -804,16 +820,26 @@ class ChimeraDaemon:
 
         duplex_catalog = [
             {
+                **DUPLEX_JEPA_METADATA_BY_VERSION.get(ver, {}),
                 "version": ver,
-                "tick_ms": float(DUPLEX_JEPA_TICK_MS_BY_VERSION.get(ver, 80.0)),
+                "tick_ms": float(DUPLEX_JEPA_TICK_MS_BY_VERSION.get(ver, 20.0)),
                 "supports_idle": ver in ("v4", "v4b", "v5"),
                 "classes": ["IDLE", "WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN"]
                 if ver in ("v4", "v4b", "v5")
                 else ["WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN"],
             }
-            for ver in VALID_DUPLEX_JEPA_VERSIONS
+            for ver in ("v5", "v4b", "v4", "v3b")
+            if ver in VALID_DUPLEX_JEPA_VERSIONS
         ]
         platokey_catalog = [
+            {
+                "id": "platokey_vl_v4",
+                "display_name": "PlatoKey-VL v4 (Nonlinear Riemannian Pullback · 84.59 MB)",
+                "repo_id": "MATLOWAI/platokey-qwen4-35b-to-h3",
+                "size_mb": 84.59,
+                "out_dim": 5120,
+                "pure_text_delta": 0.0,
+            },
             {
                 "id": "platokey_v2",
                 "display_name": "PlatoKey v2 (Qwen4-35B -> H3 · 50.3 MB)",
@@ -851,8 +877,11 @@ class ChimeraDaemon:
             "active": {
                 "ear_version": active_ear["active_version"],
                 "ear_tick_ms": active_ear["tick_ms"],
+                "detached_sad_gate": active_ear["detached_sad_gate"],
+                "sad_gate": active_ear["sad_gate"],
                 "duplex_version": active_reflex["version"],
                 "duplex_tick_ms": active_reflex["tick_ms"],
+                "duplex_tick_hz": active_reflex.get("tick_hz", 50.0),
                 "mouth_mode": mouth_mode,
                 "steering": steering,
             },
@@ -934,6 +963,14 @@ class ChimeraDaemon:
             if "onset_guard_enabled" in data and data["onset_guard_enabled"] is not None:
                 self._onset_guard_enabled = bool(data["onset_guard_enabled"])
 
+            if "detached_sad_gate" in data and data["detached_sad_gate"] is not None:
+                self.ear_bridge.detached_sad_gate = bool(data["detached_sad_gate"])
+                self._zero_asr_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
+                for ws_sess in self._active_ws_sessions.values():
+                    ws_sess.ear_bridge.detached_sad_gate = bool(self.ear_bridge.detached_sad_gate)
+
+            self._zero_asr_config["duplex_version"] = self.duplex_reflex.version
+
             self.flare_client = FlareAudioEmbedsClient(
                 base_url=self._flare_audio_url,
                 model=self.endpoints.brain_model,
@@ -947,6 +984,8 @@ class ChimeraDaemon:
             return {
                 "ok": True,
                 "ear_bridge": self.ear_bridge.status(),
+                "sad_gate": self.ear_bridge.sad_gate.status(),
+                "detached_sad_gate": bool(self.ear_bridge.detached_sad_gate),
                 "duplex_jepa": self.duplex_reflex.status(),
                 "mouth_mode": self._mouth_mode,
                 "mouth_engine": self._zero_asr_config["mouth_engine"],
@@ -1012,10 +1051,15 @@ class ChimeraDaemon:
             "duplex_jepa_5state": {
                 "version": reflex_status["version"],
                 "tick_ms": reflex_status["tick_ms"],
+                "tick_hz": reflex_status.get("tick_hz", 50.0),
+                "size_kb": reflex_status.get("size_kb"),
+                "barge_in_ms": reflex_status.get("barge_in_ms"),
                 "supports_idle": reflex_status["supports_idle"],
                 "probs": five_state,
                 "thresholds": reflex_status["thresholds"],
             },
+            "sad_gate": ear_status["sad_gate"],
+            "brick_mount_guard": self.brick_guard.status(),
             "retconshear_gdn30": rollback_status,
             "shm_spans": {
                 "prefix": shm_prefix,
@@ -1078,7 +1122,7 @@ class ChimeraDaemon:
         }
 
     def get_config(self) -> dict[str, Any]:
-        """Return active Chimera Zero-ASR, streaming, Duplex-JEPA, AEC, Safety Pack & organ endpoint settings."""
+        """Return active Chimera Direct Neural Audio, streaming, Duplex-JEPA, AEC, Safety Pack & organ endpoint settings."""
         flare_health = self.get_flare_audio_health(probe_live=False)
         with self._lock:
             return {
@@ -1111,7 +1155,7 @@ class ChimeraDaemon:
             }
 
     def update_streaming_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Update `StreamingTTSConfig`, Zero-ASR WS transport, Dual-Mouth, AEC, Duplex-JEPA thresholds & organ routes."""
+        """Update `StreamingTTSConfig`, Direct Neural Audio WS transport, Dual-Mouth, AEC, Duplex-JEPA thresholds & organ routes."""
         data = dict(payload or {})
         with self._lock:
             self.streaming_config = self.streaming_config.with_updates(data)
@@ -1144,6 +1188,10 @@ class ChimeraDaemon:
 
             if "aec_loopback_enabled" in data and data["aec_loopback_enabled"] is not None:
                 self._zero_asr_config["aec_loopback_enabled"] = bool(data["aec_loopback_enabled"])
+
+            if "detached_sad_gate" in data and data["detached_sad_gate"] is not None:
+                self.ear_bridge.detached_sad_gate = bool(data["detached_sad_gate"])
+                self._zero_asr_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
 
             if "aec_erle_db" in data:
                 raw_erle = data["aec_erle_db"]
