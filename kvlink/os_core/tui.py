@@ -35,6 +35,14 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TextIO
 
+from .session_filters import (
+    FILTER_MODES,
+    PicoTaskBoard,
+    SessionBookmarkStore,
+    cycle_filter_mode,
+    render_filtered_tree,
+)
+
 # Pure-stdlib ANSI color codes (zero external dependencies; strictly inline — NEVER alt-screen!)
 ANSI_RESET = "\033[0m"
 ANSI_BOLD = "\033[1m"
@@ -240,9 +248,10 @@ def format_status_strip(
     *,
     alert_level: str = "GREEN",
     ansi: bool = True,
+    task_status: Optional[str] = None,
 ) -> str:
     """Render the live top status strip:
-    `[KVDeck | Tier | Soul | ctx% | LCARS GREEN/YELLOW/RED | MCP Experts: N (saved Xk tok) | chk:PASS]`
+    `[KVDeck | Tier | Soul | ctx% | LCARS GREEN/YELLOW/RED | MCP Experts: N (saved Xk tok) | chk:PASS | tasks[...]]`
     """
     tier = str(status.get("tier") or "text_api").upper()
     soul = str(status.get("soul_id") or status.get("soul") or "default")
@@ -254,6 +263,7 @@ def format_status_strip(
     mcp_saved = int(status.get("mcp_saved_tokens") or 0)
     chk_raw = status.get("last_check_verdict")
     chk = str(chk_raw).strip().upper() if chk_raw else "IDLE"
+    eff_task_status = task_status if task_status is not None else status.get("task_status")
 
     lcars_color = ANSI_GREEN if lcars == "GREEN" else (ANSI_YELLOW if lcars == "YELLOW" else ANSI_RED)
     chk_color = ANSI_GREEN if chk == "PASS" else (ANSI_YELLOW if chk == "WARN" else (ANSI_RED if chk == "FAIL" else ANSI_GRAY))
@@ -268,6 +278,8 @@ def format_status_strip(
         _style(f"MCP Experts: {mcp_experts} (saved {_format_saved_tokens(mcp_saved)} tok)", ANSI_CYAN, enabled=ansi),
         _style(f"chk:{chk}", ANSI_BOLD, chk_color, enabled=ansi),
     ]
+    if eff_task_status:
+        parts.append(_style(str(eff_task_status), ANSI_DIM, ANSI_CYAN, enabled=ansi))
     sep = _style(" | ", ANSI_DIM, enabled=ansi)
     return f"[{sep.join(parts)}]"
 
@@ -447,6 +459,9 @@ class KVDeckTUI:
         show_think: bool = False,
         force_stdlib: bool = False,
         watchdog: Optional[Any] = None,
+        tree_filter_mode: str = "default",
+        bookmarks: Optional[SessionBookmarkStore] = None,
+        task_board: Optional[PicoTaskBoard] = None,
     ) -> None:
         self.runtime = runtime
         self.stdin: TextIO = stdin if stdin is not None else sys.stdin
@@ -455,6 +470,15 @@ class KVDeckTUI:
         self.max_tokens: int = int(max_tokens)
         self.show_think: bool = bool(show_think)
         self.watchdog = watchdog
+        self.tree_filter_mode: str = (
+            tree_filter_mode if tree_filter_mode in FILTER_MODES else FILTER_MODES[0]
+        )
+        self.bookmarks: SessionBookmarkStore = (
+            bookmarks if bookmarks is not None else SessionBookmarkStore()
+        )
+        self.task_board: PicoTaskBoard = (
+            task_board if task_board is not None else PicoTaskBoard()
+        )
 
         # Respect NO_COLOR and non-TTY streams unless explicitly overridden
         if ansi is None:
@@ -499,9 +523,19 @@ class KVDeckTUI:
             try:
                 from prompt_toolkit import PromptSession  # type: ignore[import-not-found]
                 from prompt_toolkit.completion import WordCompleter  # type: ignore[import-not-found]
+                from prompt_toolkit.key_binding import KeyBindings  # type: ignore[import-not-found]
+
+                kb = KeyBindings()
+
+                @kb.add("c-o")
+                def _on_ctrl_o(_event: Any) -> None:
+                    res = self.cycle_tree_filter()
+                    if res.get("output"):
+                        self._write(f"\n{res['output']}\n")
 
                 self._pt_session = PromptSession(
-                    completer=WordCompleter(list(self.SLASH_COMMANDS), ignore_case=True)
+                    completer=WordCompleter(list(self.SLASH_COMMANDS), ignore_case=True),
+                    key_bindings=kb,
                 )
             except Exception:
                 self._pt_session = None
@@ -610,8 +644,52 @@ class KVDeckTUI:
             "input_buffer": self.input_buffer,
         }
 
+    def cycle_tree_filter(self) -> dict[str, Any]:
+        """`Ctrl+O`: cycle `/tree` filter mode (`default|no_tools|user_only|labeled_only|all`) and render."""
+        self.tree_filter_mode = cycle_filter_mode(self.tree_filter_mode)
+        raw_tree = render_filtered_tree(
+            self.runtime.session_tree,
+            mode=self.tree_filter_mode,
+            bookmarks=self.bookmarks,
+        )
+        rendered = format_ascii_session_tree(raw_tree, color=self.ansi)
+        return {
+            "ok": True,
+            "action": "ctrl_o",
+            "filter_mode": self.tree_filter_mode,
+            "output": rendered,
+        }
+
+    def label_session_node(
+        self,
+        label: str,
+        *,
+        node_id: Optional[str] = None,
+        persist_to_tree: bool = True,
+    ) -> dict[str, Any]:
+        """`Shift+L`: attach a bookmark label to the active (or specified) `SessionTree` node."""
+        tree = self.runtime.session_tree
+        target_id = str(node_id or getattr(tree, "head_id", "") or "").strip()
+        if not target_id:
+            return {"ok": False, "action": "shift_l", "error": "No active session node to label"}
+        try:
+            saved = self.bookmarks.set_label(
+                target_id,
+                str(label or ""),
+                tree=tree if persist_to_tree else None,
+            )
+        except ValueError as exc:
+            return {"ok": False, "action": "shift_l", "error": str(exc)}
+        return {
+            "ok": True,
+            "action": "shift_l",
+            "node_id": target_id,
+            "label": saved,
+            "output": _style(f"[label] {target_id[:8]} -> [{saved}]", ANSI_CYAN, enabled=self.ansi),
+        }
+
     def handle_key_action(self, action: str, text: str = "") -> dict[str, Any]:
-        """Dispatch dual-queue keyboard action: `'enter'` (steer), `'alt_enter'` (follow-up), `'escape'` (abort+restore)."""
+        """Dispatch keyboard actions: `enter` (steer), `alt_enter` (follow-up), `escape` (abort+restore), `ctrl_o` (tree filter), `shift_l` (bookmark label)."""
         act = str(action or "").strip().lower()
         if act in ("enter", "steer"):
             return self.queue_steer(text)
@@ -619,6 +697,10 @@ class KVDeckTUI:
             return self.queue_follow_up(text)
         if act in ("escape", "esc", "abort"):
             return self.handle_escape_abort()
+        if act in ("ctrl_o", "ctrl+o", "c-o", "cycle_tree_filter", "tree_filter"):
+            return self.cycle_tree_filter()
+        if act in ("shift_l", "shift+l", "s-l", "bookmark", "set_label"):
+            return self.label_session_node(text)
         return {"ok": False, "error": f"Unknown key action: {action!r}"}
 
     def _alert_level(self) -> str:
@@ -630,9 +712,14 @@ class KVDeckTUI:
         return "GREEN"
 
     def render_status_strip(self) -> str:
-        """Return the formatted live top status strip string."""
+        """Return the formatted live top status strip string (including `PicoTaskBoard` status)."""
         st = self.runtime.status_summary()
-        return format_status_strip(st, alert_level=self._alert_level(), ansi=self.ansi)
+        return format_status_strip(
+            st,
+            alert_level=self._alert_level(),
+            ansi=self.ansi,
+            task_status=self.task_board.render_status_line(),
+        )
 
     def render_help(self) -> str:
         lines = [
@@ -644,11 +731,11 @@ class KVDeckTUI:
             "  /check [path]                   Blind clean-room Ritual #4 diff/config red-team check",
             "  /canary                         Run Sensor #1 3-second Anti-Sandbagging Boot Canary",
             "  /mcp [list|experts|discover <q>|reload|savings]  Progressive-disclosure MCP Tool Experts",
-            "  /tree [id | fork [id] [label]]  Visual ASCII session DAG + jump/fork branch",
+            "  /tree [id | fork [id] [label] | filter [mode] | label <name>]  Visual ASCII session DAG",
             "  /think                          Toggle collapsible <think> reasoning display",
             "  /reload                         Hot-reload .kv_os/extensions/*.py, rules, skills & MCP",
             "  /quit                           Exit interactive session cleanly",
-            _style("Tip: Press Ctrl-C mid-turn to pause and inject a non-destructive steering correction.", ANSI_DIM, enabled=self.ansi),
+            _style("Tip: Ctrl-O cycles /tree filter, Shift-L labels active node, Ctrl-C pauses mid-turn to steer.", ANSI_DIM, enabled=self.ansi),
         ]
         return "\n".join(lines)
 
@@ -705,6 +792,39 @@ class KVDeckTUI:
             return {**res, "mcp": mcp_res, "output": combined}
 
         if cmd == "tree":
+            if not arg:
+                raw_tree = render_filtered_tree(
+                    self.runtime.session_tree,
+                    mode=self.tree_filter_mode,
+                    bookmarks=self.bookmarks,
+                )
+                return {
+                    "ok": True,
+                    "command": "tree",
+                    "filter_mode": self.tree_filter_mode,
+                    "output": format_ascii_session_tree(raw_tree, color=self.ansi),
+                }
+            sub_parts = arg.split(None, 1)
+            sub_cmd = sub_parts[0].lower()
+            sub_rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+            if sub_cmd == "filter":
+                if sub_rest and sub_rest in FILTER_MODES:
+                    self.tree_filter_mode = sub_rest
+                else:
+                    self.tree_filter_mode = cycle_filter_mode(self.tree_filter_mode)
+                raw_tree = render_filtered_tree(
+                    self.runtime.session_tree,
+                    mode=self.tree_filter_mode,
+                    bookmarks=self.bookmarks,
+                )
+                return {
+                    "ok": True,
+                    "command": "tree",
+                    "filter_mode": self.tree_filter_mode,
+                    "output": format_ascii_session_tree(raw_tree, color=self.ansi),
+                }
+            if sub_cmd == "label":
+                return self.label_session_node(sub_rest)
             res = self.runtime.handle_slash_command(raw)
             if res.get("ok") and res.get("output"):
                 res["output"] = format_ascii_session_tree(str(res["output"]), color=self.ansi)
@@ -965,7 +1085,7 @@ class KVDeckTUI:
             f"{self.render_status_strip()}\n{rule}\n"
             + _style(
                 "Commands: /help /soul /core /wrap /check /canary /mcp /tree /think /reload /quit  "
-                "(Enter=steer, Alt+Enter=follow-up, Esc/Ctrl-C=abort)\n",
+                "(Enter=steer, Alt+Enter=follow-up, Ctrl+O=tree-filter, Shift+L=label, Esc/Ctrl-C=abort)\n",
                 ANSI_DIM,
                 enabled=self.ansi,
             )

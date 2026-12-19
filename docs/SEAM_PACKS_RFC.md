@@ -31,7 +31,7 @@ Each interface in `kvlink/os_core/seam_packs.py` is `< 30 LOC`, pure stdlib, and
 1. **`BackendSeam`** — `probe()`, `chat_endpoint()` (Tier-0 OpenAI-compat, Tier-1 `flare` `.kvb`, or custom routers).
 2. **`EditFormatSeam`** — `select_format(model_name)`, `format_text_for_model(text, model_name)` (wraps `PerModelEditFormatRouter` + `tools.py` `hashline` / `str_replace` / `apply_patch`).
 3. **`ToolProviderSeam`** — `tool_specs()`, `invoke(tool_name, arguments)` (auto-bridges `mcp.json`, `SKILL.md` directories, OpenAI tool JSONs, and local Python tools into `MCPToolExpertRegistry`).
-4. **`SidecarSeam`** — `sidecar_url()`, `run_task(task_kind, payload)` (unifies Table 187 loop rescue, Ritual #4 blind `/check`, `tool_repair.py` schema repair, and batched Studio trackers).
+4. **`SidecarSeam`** — `sidecar_url()`, `run_task(task_kind, payload)` (unifies live `<think>` loop rescue, blind `/check` red-teaming, `tool_repair.py` schema repair, and batched Studio trackers).
 5. **`MemorySeam`** — `snapshot_state()`, `mount_core(core_path)` (`.kvcore/` Souls, `RetconShear (B10)`, swipe-anchored state snapshots, `.kvb` bricks).
 6. **`OrganSeam`** — `health()`, `attach_config()` (`PlatoEar`, `Duplex-JEPA v5`, `SteerSpeech`, `PlatoKey-VL`).
 

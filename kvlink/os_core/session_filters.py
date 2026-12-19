@@ -176,10 +176,16 @@ def render_filtered_tree(
     by_id = {n.node_id: n for n in all_nodes}
     visible = {n.node_id for n in all_nodes if _node_matches_filter(n, mode, bookmarks)}
 
-    try:
-        head_id = tree.head().node_id
-    except Exception:
-        head_id = None
+    head_id = getattr(tree, "head_id", None)
+    if head_id is None:
+        head_attr = getattr(tree, "head", None)
+        if callable(head_attr):
+            try:
+                head_id = getattr(head_attr(), "node_id", None)
+            except Exception:
+                head_id = None
+        elif head_attr is not None:
+            head_id = getattr(head_attr, "node_id", None)
 
     children: dict[Optional[str], list[SessionNode]] = {}
     for node in all_nodes:
@@ -375,6 +381,8 @@ def make_session_affinity_headers(
     headers: dict[str, str] = {}
     if extra:
         for k in sorted(extra.keys()):
+            if str(k).lower() == "x-session-id":
+                continue
             headers[k] = str(extra[k])
     headers["x-session-id"] = clean_id
     return headers

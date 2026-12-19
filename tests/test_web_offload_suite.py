@@ -438,6 +438,8 @@ def test_docs_hygiene_and_flag_accuracy() -> None:
         for banned in BANNED_TERMS:
             assert banned.lower() not in low, f"Banned term {banned!r} found in {p.name}"
         assert FORBIDDEN_BUDGET_KEY not in low, f"Forbidden budget key found in {p.name}"
+        import re as _re
+        assert not _re.search(r"\btable\s+\d+\b", low), f"Banned internal Table XXX reference found in {p.name}"
 
     qs = (REPO_ROOT / "docs" / "QUICKSTART_PI_AND_CHIMERA.md").read_text(encoding="utf-8")
     for expected in (

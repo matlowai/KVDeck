@@ -24,6 +24,9 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Optional, Protocol, Sequence, runtime_checkable
+
 try:
     import tomllib  # Python 3.11+ stdlib
 except ImportError:  # pragma: no cover - Python 3.10 fallback
@@ -60,8 +63,6 @@ def _parse_toml_fallback(text: str) -> dict[str, Any]:
         else:
             current[key] = val_s
     return root
-from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 DEFAULT_THINKING_MAX_TOKENS = 262_144
 MIN_THINKING_MAX_TOKENS = 65_536
@@ -479,11 +480,16 @@ class SeamPackManager:
             return {"pack": pack.name, "registered_servers": registered_servers}
 
         sp = pathlib.Path(pack.source_path)
-        pack_root = sp.parent if sp.is_file() else sp
+        pack_root = (sp.parent if sp.is_file() else sp).resolve()
+
+        def _within_pack_root(candidate: pathlib.Path) -> bool:
+            return candidate == pack_root or pack_root in candidate.parents
 
         skills: list[AgentSkillCard] = []
         for rel_dir in pack.skills_dirs:
             sdir = (pack_root / rel_dir).resolve()
+            if not _within_pack_root(sdir):
+                continue
             if (sdir / "SKILL.md").is_file():
                 skills.append(parse_skill_md(sdir / "SKILL.md"))
             elif sdir.is_dir():
@@ -504,9 +510,27 @@ class SeamPackManager:
             )
             registered_servers.append(server_id)
 
+        if pack.mcp_config:
+            mpath = (pack_root / pack.mcp_config).resolve()
+            if _within_pack_root(mpath) and mpath.is_file():
+                load_fn = getattr(registry, "_load_config_file_unlocked", None)
+                lock = getattr(registry, "_lock", None)
+                if callable(load_fn):
+                    if lock is not None:
+                        with lock:
+                            before = set(getattr(registry, "_servers", {}).keys())
+                            load_fn(mpath)
+                            after = set(getattr(registry, "_servers", {}).keys())
+                    else:
+                        before = set(getattr(registry, "_servers", {}).keys())
+                        load_fn(mpath)
+                        after = set(getattr(registry, "_servers", {}).keys())
+                    for sid in sorted(after - before):
+                        registered_servers.append(sid)
+
         if pack.openai_tools_json:
             tpath = (pack_root / pack.openai_tools_json).resolve()
-            if tpath.is_file():
+            if _within_pack_root(tpath) and tpath.is_file():
                 raw = json.loads(tpath.read_text(encoding="utf-8"))
                 items = raw if isinstance(raw, list) else raw.get("tools", [])
                 normalized_specs: list[dict[str, Any]] = []

@@ -207,7 +207,9 @@ class MCPCodeModeSandbox:
         payload = {
             "tool": "mcp_call",
             "server": server,
+            "mcp_server": server,
             "mcp_tool": tool,
+            "qualified_name": f"mcp.{server}.{tool}" if server else tool,
             "arguments": dict(arguments),
             "source": "mcp_batch_py",
         }
@@ -373,7 +375,16 @@ class MCPCodeModeSandbox:
                 line = host_r.readline()
                 if not line:
                     break
-                msg = json.loads(line)
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    final_msg = {
+                        "op": "done",
+                        "ok": False,
+                        "error": f"Malformed worker RPC frame: {exc}",
+                        "stdout": "",
+                    }
+                    break
                 op = msg.get("op")
 
                 if op == "done":
@@ -468,6 +479,15 @@ class MCPCodeModeSandbox:
                 try:
                     proc.stderr.close()
                 except OSError:
+                    pass
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
                     pass
 
 

@@ -60,6 +60,7 @@ from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.os_core.pattern_buffer import TransporterPatternBuffer
 from kvlink.os_core.red_teamer import run_blind_red_team_check
 from kvlink.os_core.runtime import KVOSRuntime
+from kvlink.os_core.session_filters import make_session_affinity_headers
 from kvlink.os_core.think_loop_guard import (
     StreamingThinkLoopMonitor,
     evaluate_think_loop_gate,
@@ -230,6 +231,11 @@ class KVDeckDaemon:
         sidecar_model: Optional[str] = None,
         backend_discovery: Optional[DiscoveredBackend] = None,
         enable_loop_guard: bool = True,
+        session_id: Optional[str] = None,
+        enable_mcp_codemode: Optional[bool] = None,
+        mcp_codemode_sandbox: Optional[Any] = None,
+        enable_seam_packs: bool = True,
+        seam_pack_user_dir: Optional[str | Path] = None,
     ) -> None:
         clean_host = str(host or DEFAULT_KVDECKD_HOST).strip()
         if clean_host not in _LOOPBACK_HOSTS:
@@ -290,12 +296,108 @@ class KVDeckDaemon:
             backend_discovery.max_model_len if backend_discovery is not None else None
         )
         self.enable_loop_guard: bool = bool(enable_loop_guard)
+        raw_sid = str(session_id or "").strip()
+        self.session_id: str = (
+            raw_sid
+            if raw_sid
+            else f"kvdeckd-{_sha12(f'{self.runtime.workspace_root}:{self.runtime.session_tree.head_id}')}"
+        )
+        env_codemode = os.environ.get("KVDECK_ENABLE_MCP_CODEMODE", "").strip().lower() in ("1", "true", "yes")
+        self.enable_mcp_codemode: bool = (
+            bool(enable_mcp_codemode)
+            if enable_mcp_codemode is not None
+            else (mcp_codemode_sandbox is not None or env_codemode)
+        )
+        self._mcp_codemode_sandbox: Optional[Any] = mcp_codemode_sandbox
+        if self.enable_mcp_codemode:
+            self._register_mcp_batch_py_tool()
+
+        self._seam_pack_user_dir: Path = (
+            Path(seam_pack_user_dir)
+            if seam_pack_user_dir is not None
+            else (Path.home() / ".kv_os" / "packs")
+        )
+        self._bridged_seam_packs: list[dict[str, Any]] = []
+        if enable_seam_packs:
+            self._bridge_enabled_seam_packs_lazy()
+
         self._last_loop_rescue: Optional[dict[str, Any]] = None
         self._last_check_report: Optional[dict[str, Any]] = None
         self._last_canary_report: Optional[dict[str, Any]] = None
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._started_at: float = time.time()
+
+    def _get_mcp_codemode_sandbox(self) -> Any:
+        if self._mcp_codemode_sandbox is None:
+            from kvlink.os_core.mcp_codemode_sandbox import MCPCodeModeSandbox
+
+            self._mcp_codemode_sandbox = MCPCodeModeSandbox(
+                mcp_registry=self.runtime.mcp_experts,
+                extension_manager=self.runtime.extensions,
+                doom_loop_threshold=3,
+            )
+        return self._mcp_codemode_sandbox
+
+    def _register_mcp_batch_py_tool(self) -> None:
+        from kvlink.os_core.extensions import RegisteredTool
+
+        if "mcp_batch_py" in self.runtime.extensions.tools:
+            return
+        self.runtime.extensions.tools["mcp_batch_py"] = RegisteredTool(
+            name="mcp_batch_py",
+            description="Run an AST-validated contained Python batch over MCP tools (opt-in, host-gated).",
+            handler=lambda code, context=None, timeout_s=None, max_output_chars=None: (
+                self._get_mcp_codemode_sandbox()
+                .run(
+                    str(code),
+                    context=context if isinstance(context, Mapping) else None,
+                    timeout_s=float(timeout_s) if timeout_s is not None else None,
+                    max_output_chars=int(max_output_chars) if max_output_chars is not None else None,
+                )
+                .to_dict()
+            ),
+            schema={
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string"},
+                    "context": {"type": "object"},
+                    "timeout_s": {"type": "number"},
+                    "max_output_chars": {"type": "integer"},
+                },
+                "required": ["code"],
+            },
+            source="kvdeckd:mcp_codemode_sandbox",
+        )
+
+    def _bridge_enabled_seam_packs_lazy(self) -> list[dict[str, Any]]:
+        """Lazily bridge enabled Seam Packs into `MCPToolExpertRegistry` (strict no-op when 0 pack dirs exist)."""
+        ws_packs_dir = self.runtime.workspace_root / ".kv_os" / "packs"
+        if not ws_packs_dir.is_dir() and not self._seam_pack_user_dir.is_dir():
+            return []
+        try:
+            from kvlink.os_core.seam_packs import SeamPackManager
+
+            mgr = SeamPackManager(
+                self.runtime.workspace_root,
+                user_packs_dir=self._seam_pack_user_dir,
+                include_entry_points=False,
+            )
+            packs = mgr.discover_packs()
+            if not packs:
+                return []
+            state = mgr._load_state()
+            bridged: list[dict[str, Any]] = []
+            for pack in packs:
+                if not state.get(pack.name, True):
+                    continue
+                res = mgr.bridge_pack_tools_to_registry(pack, self.runtime.mcp_experts)
+                if res.get("registered_servers"):
+                    bridged.append(res)
+            self._bridged_seam_packs = bridged
+            return bridged
+        except Exception:
+            return []
 
     @property
     def port(self) -> int:
@@ -420,6 +522,9 @@ class KVDeckDaemon:
                 "mcp_tools_count": int(summary.get("mcp_tools_count", 0)),
                 "mcp_experts_count": int(summary.get("mcp_experts_count", 0)),
                 "mcp_saved_tokens": int(summary.get("mcp_saved_tokens", 0)),
+                "mcp_codemode_enabled": self.enable_mcp_codemode,
+                "session_id": self.session_id,
+                "seam_packs_bridged": list(self._bridged_seam_packs),
                 "uptime_s": round(max(0.0, time.time() - self._started_at), 2),
             }
 
@@ -1625,6 +1730,42 @@ class KVDeckDaemon:
                 "status": self.get_status(),
             }
 
+    def handle_mcp_batch_py(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Execute an opt-in contained `mcp_batch_py` snippet through `MCPCodeModeSandbox`."""
+        if not self.enable_mcp_codemode:
+            return {
+                "ok": False,
+                "enabled": False,
+                "error": (
+                    "mcp_batch_py is strictly opt-in and disabled on this kvdeckd instance "
+                    "(pass enable_mcp_codemode=True or --enable-mcp-codemode)"
+                ),
+                "status": self.get_status(),
+            }
+        code = str(body.get("code") or "")
+        if not code.strip():
+            return {
+                "ok": False,
+                "enabled": True,
+                "error": "code must be a non-empty Python string",
+                "status": self.get_status(),
+            }
+        context = body.get("context") if isinstance(body.get("context"), Mapping) else None
+        timeout_s = float(body["timeout_s"]) if body.get("timeout_s") is not None else None
+        max_out = int(body["max_output_chars"]) if body.get("max_output_chars") is not None else None
+        sb = self._get_mcp_codemode_sandbox()
+        res = sb.run(
+            code,
+            context=context,
+            timeout_s=timeout_s,
+            max_output_chars=max_out,
+        )
+        return {
+            **res.to_dict(),
+            "enabled": True,
+            "status": self.get_status(),
+        }
+
     # ------------------------------------------------------------------
     # Transparent OpenAI-Compatible Flare / Tier-0 Universal Proxy (SSE + JSON)
     # ------------------------------------------------------------------
@@ -1701,14 +1842,24 @@ class KVDeckDaemon:
         payload = self._prepare_flare_proxy_payload(body)
         encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
-        req_headers: dict[str, str] = {
+        base_headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Content-Length": str(len(encoded)),
             "Accept": handler.headers.get("Accept") or ("text/event-stream" if payload.get("stream") else "application/json"),
         }
         auth = handler.headers.get("Authorization")
         if auth:
-            req_headers["Authorization"] = auth
+            base_headers["Authorization"] = auth
+        eff_session_id = (
+            str(
+                handler.headers.get("x-session-id")
+                or handler.headers.get("X-Session-Id")
+                or body.get("session_id")
+                or self.session_id
+            ).strip()
+            or self.session_id
+        )
+        req_headers = make_session_affinity_headers(eff_session_id, extra=base_headers)
 
         conn: Optional[http.client.HTTPConnection] = None
         try:
@@ -1826,7 +1977,19 @@ class KVDeckDaemon:
         try:
             conn, base_path = self._open_upstream_connection()
             target_path = f"{base_path}/v1/models" if not base_path.endswith("/v1") else f"{base_path}/models"
-            conn.request("GET", target_path, headers={"Accept": "application/json"})
+            eff_session_id = (
+                str(
+                    handler.headers.get("x-session-id")
+                    or handler.headers.get("X-Session-Id")
+                    or self.session_id
+                ).strip()
+                or self.session_id
+            )
+            conn.request(
+                "GET",
+                target_path,
+                headers=make_session_affinity_headers(eff_session_id, extra={"Accept": "application/json"}),
+            )
             resp = conn.getresponse()
             raw = resp.read()
             if 200 <= resp.status < 300 and raw:
@@ -2015,6 +2178,11 @@ class KVDeckDaemon:
                     if path == "/v1/kvdeck/mcp/discover":
                         self._send_json(200, daemon.handle_mcp_discover(body))
                         return
+                    if path in ("/v1/kvdeck/mcp/batch_py", "/v1/kvdeck/mcp_batch_py"):
+                        res = daemon.handle_mcp_batch_py(body)
+                        code = 403 if res.get("enabled") is False else (200 if res.get("ok") else 400)
+                        self._send_json(code, res)
+                        return
                     if path in ("/v1/kvdeck/flare/v1/chat/completions", "/v1/chat/completions"):
                         daemon.proxy_flare_chat_completions(self, body)
                         return
@@ -2107,7 +2275,12 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
         help="Optional sidecar URL for loop-rescue & blind /check red-teaming (e.g. Igor :18820)",
     )
     parser.add_argument("--sidecar-model", default=None, help="Optional sidecar model ID override")
-    parser.add_argument("--no-loop-guard", action="store_true", help="Disable live `<think>` Table 187 loop inspection on proxied streams")
+    parser.add_argument("--no-loop-guard", action="store_true", help="Disable live `<think>` loop inspection on proxied streams")
+    parser.add_argument(
+        "--enable-mcp-codemode",
+        action="store_true",
+        help="Opt-in: expose AST-validated contained mcp_batch_py endpoint/tool via MCPCodeModeSandbox",
+    )
     parser.add_argument("--model", default=DEFAULT_FLARE_MODEL_ID, help="Default model ID")
     parser.add_argument(
         "--tier",
@@ -2235,6 +2408,7 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
         sidecar_model=eff_sidecar_model,
         backend_discovery=discovered,
         enable_loop_guard=not bool(getattr(args, "no_loop_guard", False)),
+        enable_mcp_codemode=bool(getattr(args, "enable_mcp_codemode", False)),
     )
     return runtime, daemon
 

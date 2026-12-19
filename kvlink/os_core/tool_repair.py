@@ -60,7 +60,7 @@ _PARAM_BLOCK_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _DOUBLE_UNICODE_RE = re.compile(r"\\\\u([0-9a-fA-F]{4})")
-_BROKEN_UNICODE_RE = re.compile(r"\\u([0-9a-fA-F]{0,3})(?![0-9a-fA-F])")
+_BROKEN_UNICODE_RE = re.compile(r"(?<!\\)\\u([0-9a-fA-F]{1,3})(?![0-9a-fA-F])")
 
 SIDECAR_REPAIR_JSON_SCHEMA: dict[str, Any] = {
     "type": "json_schema",
@@ -173,18 +173,22 @@ def repair_unicode_escapes(text: str) -> tuple[str, bool]:
 
     def _decode_double(match: re.Match[str]) -> str:
         nonlocal changed
+        cp = int(match.group(1), 16)
+        if 0xD800 <= cp <= 0xDFFF:
+            return match.group(0)
         changed = True
-        return chr(int(match.group(1), 16))
+        return chr(cp)
 
     fixed = _DOUBLE_UNICODE_RE.sub(_decode_double, text)
 
     def _fix_truncated(match: re.Match[str]) -> str:
         nonlocal changed
         digits = match.group(1)
+        cp = int(digits.rjust(4, "0"), 16)
+        if 0xD800 <= cp <= 0xDFFF:
+            return match.group(0)
         changed = True
-        if not digits:
-            return "\\\\u"
-        return chr(int(digits.rjust(4, "0"), 16))
+        return chr(cp)
 
     fixed = _BROKEN_UNICODE_RE.sub(_fix_truncated, fixed)
     return fixed, changed
@@ -556,7 +560,7 @@ def _apply_patch_to_hunk_pair(patch_text: str) -> tuple[str, str]:
     old_lines: list[str] = []
     new_lines: list[str] = []
     for line in patch_text.splitlines():
-        if line.startswith(("---", "+++", "@@", "***")):
+        if line.startswith(("---", "+++", "@@", "***")) or line == r"\ No newline at end of file":
             continue
         if line.startswith("-"):
             old_lines.append(line[1:])
