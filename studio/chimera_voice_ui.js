@@ -86,6 +86,202 @@ const STEERSPEECH_AXIS_MAX = Object.freeze({
 });
 
 /**
+ * Pure helper: convert little-endian Int16 PCM bytes (`ArrayBuffer` or typed array view) to Float32Array in [-1, 1].
+ */
+export function pcm16BytesToFloat32(rawBuffer) {
+  if (!rawBuffer) return new Float32Array(0);
+  let bytes;
+  if (rawBuffer instanceof ArrayBuffer) {
+    bytes = new Uint8Array(rawBuffer);
+  } else if (ArrayBuffer.isView(rawBuffer)) {
+    bytes = new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
+  } else {
+    return new Float32Array(0);
+  }
+  const usable = bytes.byteLength - (bytes.byteLength % 2);
+  if (usable <= 0) return new Float32Array(0);
+  const sampleCount = usable / 2;
+  const out = new Float32Array(sampleCount);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, usable);
+  for (let i = 0; i < sampleCount; i += 1) {
+    const s = view.getInt16(i * 2, true);
+    out[i] = s < 0 ? s / 32768.0 : s / 32767.0;
+  }
+  return out;
+}
+
+/**
+ * Pure stateful controller for P0.11: binary PCM16 reception & monotonic epoch-safe interruption.
+ *
+ * Guarantees:
+ *   - Consumes binary 24 kHz PCM16 mouth frames into `onPlayPcm(float32, meta)`.
+ *   - Tracks the exact active WS `session_id` and monotonic `epoch`.
+ *   - Drops any binary audio frame belonging to a foreign `session_id`, a stale/cancelled
+ *     `epoch < minAcceptedEpoch`, or trailing chunks after local interruption prior to a new turn.
+ *   - Produces targeted `{ type: "barge_in", session_id, epoch, reason }` frames for active WS sessions.
+ */
+export function createEpochSafeAudioReceiver({
+  defaultSampleRate = 24000,
+  onPlayPcm = () => {},
+  onStopPlayback = () => {},
+  onDropStale = () => {},
+} = {}) {
+  let activeSessionId = null;
+  let activeEpoch = 0;
+  let minAcceptedEpoch = 0;
+  let interrupted = false;
+  let pendingChunkMeta = null;
+  let playedChunks = 0;
+  let droppedStaleChunks = 0;
+  let droppedForeignChunks = 0;
+
+  function reset() {
+    activeSessionId = null;
+    activeEpoch = 0;
+    minAcceptedEpoch = 0;
+    interrupted = false;
+    pendingChunkMeta = null;
+  }
+
+  function handleJsonMessage(msg) {
+    if (!msg || typeof msg !== "object") return { handled: false };
+    const mtype = String(msg.type || "");
+    if (mtype === "session_ready" || mtype === "config_ack") {
+      if (msg.session_id) activeSessionId = String(msg.session_id);
+      if (typeof msg.epoch === "number" && Number.isFinite(msg.epoch)) {
+        activeEpoch = Math.max(activeEpoch, Math.trunc(msg.epoch));
+      }
+      interrupted = false;
+      return { handled: true, sessionId: activeSessionId, epoch: activeEpoch };
+    }
+    if (mtype === "snapshot_status") {
+      if (msg.session_id && (!activeSessionId || msg.session_id === activeSessionId)) {
+        activeSessionId = String(msg.session_id);
+        const evEpoch = typeof msg.epoch === "number" && Number.isFinite(msg.epoch) ? Math.trunc(msg.epoch) : null;
+        if (evEpoch !== null && evEpoch >= minAcceptedEpoch) {
+          activeEpoch = Math.max(activeEpoch, evEpoch);
+          interrupted = false;
+        }
+      }
+      return { handled: true, sessionId: activeSessionId, epoch: activeEpoch };
+    }
+    if (mtype === "speak_chunk") {
+      const evSid = msg.session_id ? String(msg.session_id) : activeSessionId;
+      const evEpoch = typeof msg.epoch === "number" && Number.isFinite(msg.epoch) ? Math.trunc(msg.epoch) : activeEpoch;
+      const sr = typeof msg.sample_rate === "number" && Number.isFinite(msg.sample_rate) && msg.sample_rate > 0
+        ? Math.trunc(msg.sample_rate)
+        : defaultSampleRate;
+      if (evEpoch >= minAcceptedEpoch && (!activeSessionId || !evSid || evSid === activeSessionId)) {
+        activeEpoch = Math.max(activeEpoch, evEpoch);
+        interrupted = false;
+      }
+      pendingChunkMeta = {
+        sessionId: evSid,
+        epoch: evEpoch,
+        turnId: msg.turn_id ?? null,
+        sampleRate: sr,
+        chunkIdx: msg.chunk_idx ?? null,
+      };
+      return { handled: true, pendingChunkMeta };
+    }
+    if (mtype === "barge_in_flush" || msg.yield_decision === "<BARGE_IN_FLUSH>") {
+      const evEpoch = typeof msg.epoch === "number" && Number.isFinite(msg.epoch) ? Math.trunc(msg.epoch) : activeEpoch + 1;
+      activeEpoch = Math.max(activeEpoch + 1, evEpoch);
+      minAcceptedEpoch = Math.max(minAcceptedEpoch, activeEpoch + 1);
+      interrupted = true;
+      pendingChunkMeta = null;
+      onStopPlayback({ fadeMs: 20, epoch: activeEpoch, sessionId: activeSessionId });
+      return { handled: true, interrupted: true, epoch: activeEpoch };
+    }
+    return { handled: false };
+  }
+
+  function handleBinaryFrame(rawBuffer, explicitMeta = null) {
+    const meta = explicitMeta || pendingChunkMeta || {
+      sessionId: activeSessionId,
+      epoch: activeEpoch,
+      sampleRate: defaultSampleRate,
+    };
+    if (!explicitMeta) {
+      pendingChunkMeta = null;
+    }
+    const frameSid = meta?.sessionId ? String(meta.sessionId) : activeSessionId;
+    const frameEpoch =
+      typeof meta?.epoch === "number" && Number.isFinite(meta.epoch)
+        ? Math.trunc(meta.epoch)
+        : activeEpoch;
+    const sampleRate =
+      typeof meta?.sampleRate === "number" && Number.isFinite(meta.sampleRate) && meta.sampleRate > 0
+        ? Math.trunc(meta.sampleRate)
+        : defaultSampleRate;
+
+    if (activeSessionId && frameSid && frameSid !== activeSessionId) {
+      droppedForeignChunks += 1;
+      onDropStale({ reason: "foreign_session", frameSessionId: frameSid, activeSessionId, frameEpoch });
+      return { accepted: false, reason: "foreign_session" };
+    }
+    if (frameEpoch < minAcceptedEpoch || (interrupted && frameEpoch <= activeEpoch)) {
+      droppedStaleChunks += 1;
+      onDropStale({
+        reason: "stale_epoch",
+        frameEpoch,
+        activeEpoch,
+        minAcceptedEpoch,
+        sessionId: activeSessionId,
+      });
+      return { accepted: false, reason: "stale_epoch" };
+    }
+    const samples = pcm16BytesToFloat32(rawBuffer);
+    if (!samples.length) {
+      return { accepted: false, reason: "empty_pcm" };
+    }
+    playedChunks += 1;
+    onPlayPcm(samples, {
+      sampleRate,
+      sessionId: activeSessionId,
+      epoch: frameEpoch,
+      turnId: meta?.turnId ?? null,
+      byteLength: samples.length * 2,
+    });
+    return { accepted: true, samplesCount: samples.length, epoch: frameEpoch, sessionId: activeSessionId };
+  }
+
+  function buildInterruptPayload(reason = "studio_barge_in_button") {
+    activeEpoch += 1;
+    minAcceptedEpoch = Math.max(minAcceptedEpoch, activeEpoch + 1);
+    interrupted = true;
+    pendingChunkMeta = null;
+    onStopPlayback({ fadeMs: 20, epoch: activeEpoch, sessionId: activeSessionId });
+    return {
+      type: "barge_in",
+      session_id: activeSessionId || undefined,
+      epoch: activeEpoch,
+      reason: String(reason || "studio_barge_in_button"),
+    };
+  }
+
+  function getState() {
+    return {
+      activeSessionId,
+      activeEpoch,
+      minAcceptedEpoch,
+      interrupted,
+      playedChunks,
+      droppedStaleChunks,
+      droppedForeignChunks,
+    };
+  }
+
+  return {
+    reset,
+    handleJsonMessage,
+    handleBinaryFrame,
+    buildInterruptPayload,
+    getState,
+  };
+}
+
+/**
  * Pure helper: downsample Float32 PCM buffer to 16 kHz mono Int16 little-endian bytes.
  */
 export function float32ToPcm16Bytes(float32, inputRate = 48000, targetRate = 16000) {
@@ -449,7 +645,7 @@ export function initChimeraVoiceUI({
   let isOpen = false;
   let releaseFocusTrap = null;
   let voiceMode = "ptt"; // "ptt" | "full_duplex_vad"
-  let transportMode = "zero_asr_ws"; // "zero_asr_ws" | "http_loopback"
+  let transportMode = "direct_audio_ws"; // "direct_audio_ws" | "http_loopback"
   let mouthEngine = "moss_tts_realtime"; // "moss_tts_realtime" | "minimax_h3_cinema"
   let activeEarVersion = "v3";
   let activeDuplexVersion = "v5";
@@ -482,7 +678,19 @@ export function initChimeraVoiceUI({
   let playbackCtx = null;
   let activeAudioSource = null;
   let activeGainNode = null;
+  const activeQueuedSources = new Set();
+  let nextPcmPlayTime = 0;
   let lastStatus = null;
+
+  const wsAudioReceiver = createEpochSafeAudioReceiver({
+    defaultSampleRate: 24000,
+    onPlayPcm: (float32, meta) => {
+      playPcmFloat32Chunk(float32, meta?.sampleRate || 24000).catch(() => {});
+    },
+    onStopPlayback: ({ fadeMs = 20 } = {}) => {
+      stopPlayback({ fadeMs });
+    },
+  });
 
   function setStatusMessage(msg) {
     if (statusMsgEl) statusMsgEl.textContent = String(msg || "");
@@ -560,12 +768,13 @@ export function initChimeraVoiceUI({
     }
     wsByteAccum = [];
     wsByteAccumLen = 0;
+    wsAudioReceiver.reset();
     updateWsBadge(reason, "");
   }
 
   function connectWs() {
     disconnectWs("Connecting…");
-    if (transportMode !== "zero_asr_ws" || typeof WebSocket === "undefined") {
+    if (transportMode !== "direct_audio_ws" || typeof WebSocket === "undefined") {
       updateWsBadge("HTTP Loopback", "");
       return;
     }
@@ -601,6 +810,21 @@ export function initChimeraVoiceUI({
         }
       };
       sock.onmessage = (ev) => {
+        if (wsConn !== sock) return;
+        // Codex Astra P0.11: consume binary 24 kHz PCM16 frames through epoch-safe audio receiver
+        if (ev.data instanceof ArrayBuffer || ArrayBuffer.isView(ev.data)) {
+          wsAudioReceiver.handleBinaryFrame(ev.data);
+          return;
+        }
+        if (typeof Blob !== "undefined" && ev.data instanceof Blob) {
+          ev.data
+            .arrayBuffer()
+            .then((buf) => {
+              if (wsConn === sock) wsAudioReceiver.handleBinaryFrame(buf);
+            })
+            .catch(() => {});
+          return;
+        }
         if (typeof ev.data !== "string") return;
         let msg = null;
         try {
@@ -609,6 +833,7 @@ export function initChimeraVoiceUI({
           return;
         }
         if (!msg || typeof msg !== "object") return;
+        wsAudioReceiver.handleJsonMessage(msg);
         if (msg.duplex_probs && typeof msg.duplex_probs === "object") {
           duplexProbs = { ...duplexProbs, ...msg.duplex_probs };
           renderDuplexBars();
@@ -617,11 +842,14 @@ export function initChimeraVoiceUI({
           updateAecErleDisplay(Number(msg.aec_erle_db));
         }
         if (msg.yield_decision === "<BARGE_IN_FLUSH>" || msg.type === "barge_in_flush") {
-          // Instant 20ms cosine/linear fade on barge-in + GDN-30 snapshot restore notice
+          // Instant 20ms cosine/linear fade on barge-in + honest rollback provenance notice
           stopPlayback({ fadeMs: 20 });
           if (msg.rollback?.restored_to_epoch !== undefined) {
+            const rbLabel = msg.rollback.verified
+              ? "Native restore verified"
+              : String(msg.rollback.badge_label || "Local simulation");
             setStatusMessage(
-              `Barge-In restored 30-layer GDN + KV snapshot (epoch ${msg.rollback.restored_to_epoch}, 0 /dev/shm leaks).`
+              `Barge-In (${rbLabel}, epoch ${msg.rollback.restored_to_epoch}, 0 owned /dev/shm leaks).`
             );
           }
         } else if (msg.yield_decision === "<BACKCHANNEL>") {
@@ -704,17 +932,17 @@ export function initChimeraVoiceUI({
       if (tauBargeValEl) tauBargeValEl.textContent = Number(duplexThresholds.tau_barge ?? 0.45).toFixed(2);
     }
     renderDuplexBars();
-    if (data.zero_asr_config && typeof data.zero_asr_config === "object") {
-      transportMode = String(data.zero_asr_config.transport_mode || transportMode);
-      mouthEngine = String(data.zero_asr_config.mouth_engine || mouthEngine);
-      aecLoopbackEnabled = Boolean(data.zero_asr_config.aec_loopback_enabled ?? aecLoopbackEnabled);
+    if (data.direct_audio_config && typeof data.direct_audio_config === "object") {
+      transportMode = String(data.direct_audio_config.transport_mode || transportMode);
+      mouthEngine = String(data.direct_audio_config.mouth_engine || mouthEngine);
+      aecLoopbackEnabled = Boolean(data.direct_audio_config.aec_loopback_enabled ?? aecLoopbackEnabled);
       if (transportSelect && transportSelect.value !== transportMode) transportSelect.value = transportMode;
       if (mouthEngineSelect && mouthEngineSelect.value !== mouthEngine) mouthEngineSelect.value = mouthEngine;
-      if (wsUrlInput && data.zero_asr_config.ws_url && document.activeElement !== wsUrlInput) {
-        wsUrlInput.value = String(data.zero_asr_config.ws_url);
+      if (wsUrlInput && data.direct_audio_config.ws_url && document.activeElement !== wsUrlInput) {
+        wsUrlInput.value = String(data.direct_audio_config.ws_url);
       }
       if (aecLoopbackChk) aecLoopbackChk.checked = aecLoopbackEnabled;
-      updateAecErleDisplay(data.zero_asr_config.aec_erle_db);
+      updateAecErleDisplay(data.direct_audio_config.aec_erle_db);
     }
     if (data.endpoints && typeof data.endpoints === "object") {
       if (earUrlInput && document.activeElement !== earUrlInput) earUrlInput.value = String(data.endpoints.ear_url || "");
@@ -877,11 +1105,8 @@ export function initChimeraVoiceUI({
   }
 
   function stopPlayback({ fadeMs = 0 } = {}) {
-    if (activeAudioSource) {
-      const src = activeAudioSource;
-      const gain = activeGainNode;
-      activeAudioSource = null;
-      activeGainNode = null;
+    nextPcmPlayTime = 0;
+    const stopOne = (src, gain) => {
       try {
         if (fadeMs > 0 && gain && playbackCtx && playbackCtx.state === "running") {
           const now = playbackCtx.currentTime;
@@ -895,6 +1120,56 @@ export function initChimeraVoiceUI({
       } catch {
         // already stopped
       }
+    };
+    if (activeAudioSource) {
+      const src = activeAudioSource;
+      const gain = activeGainNode;
+      activeAudioSource = null;
+      activeGainNode = null;
+      stopOne(src, gain);
+    }
+    for (const pair of Array.from(activeQueuedSources)) {
+      activeQueuedSources.delete(pair);
+      stopOne(pair.src, pair.gain);
+    }
+  }
+
+  async function playPcmFloat32Chunk(float32, sampleRate = 24000) {
+    if (!float32 || !float32.length || typeof window === "undefined") return;
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    try {
+      if (!playbackCtx || playbackCtx.state === "closed") {
+        playbackCtx = new AudioCtor({ sampleRate });
+      }
+      if (playbackCtx.state === "suspended") {
+        await playbackCtx.resume();
+      }
+      const buf = playbackCtx.createBuffer(1, float32.length, sampleRate);
+      buf.copyToChannel(float32, 0);
+      const src = playbackCtx.createBufferSource();
+      const gain = playbackCtx.createGain();
+      gain.gain.value = 1.0;
+      src.buffer = buf;
+      src.connect(gain);
+      gain.connect(playbackCtx.destination);
+      const pair = { src, gain };
+      activeQueuedSources.add(pair);
+      activeAudioSource = src;
+      activeGainNode = gain;
+      const now = playbackCtx.currentTime;
+      const startAt = Math.max(now, nextPcmPlayTime || now);
+      nextPcmPlayTime = startAt + buf.duration;
+      src.onended = () => {
+        activeQueuedSources.delete(pair);
+        if (activeAudioSource === src) {
+          activeAudioSource = null;
+          activeGainNode = null;
+        }
+      };
+      src.start(startAt);
+    } catch {
+      // ignore autoplay / audio device errors in headless mode
     }
   }
 
@@ -1029,10 +1304,28 @@ export function initChimeraVoiceUI({
   }
 
   async function triggerBargeIn(reason = "studio_barge_in_button") {
-    stopPlayback();
+    const interruptFrame = wsAudioReceiver.buildInterruptPayload(reason);
+    stopPlayback({ fadeMs: 20 });
+    // Codex Astra P0.11: target the exact active WS session_id + monotonic epoch when WS is live!
+    if (wsConn && wsConn.readyState === WebSocket.OPEN) {
+      try {
+        wsConn.send(JSON.stringify(interruptFrame));
+        setStatusMessage(
+          `WS Barge-In sent for session ${interruptFrame.session_id || "active"} (epoch ${interruptFrame.epoch}).`
+        );
+        announceLive("Chimera speech interrupted and flushed.");
+        return { ok: true, via: "websocket", ...interruptFrame };
+      } catch {
+        // fall through to HTTP fallback if WS send fails
+      }
+    }
     if (!sdk?.chimera) return null;
     try {
-      const res = await sdk.chimera.bargeIn({ reason });
+      const res = await sdk.chimera.bargeIn({
+        reason,
+        session_id: interruptFrame.session_id,
+        epoch: interruptFrame.epoch,
+      });
       setStatusMessage(`Barge-In flushed (${(res.cancelled_keys || []).length} tokens cancelled).`);
       announceLive("Chimera speech interrupted and flushed.");
       await refreshStatus();
@@ -1132,7 +1425,7 @@ export function initChimeraVoiceUI({
       const handlePcmFrame = (floatFrame) => {
         if (!micActive) return;
         const wsSent =
-          transportMode === "zero_asr_ws" && wsConn && wsConn.readyState === WebSocket.OPEN
+          transportMode === "direct_audio_ws" && wsConn && wsConn.readyState === WebSocket.OPEN
             ? pushDirectAudioWsFrame(floatFrame, audioCtx?.sampleRate || 48000)
             : false;
         if (wsSent) {
@@ -1294,8 +1587,8 @@ export function initChimeraVoiceUI({
   });
 
   transportSelect?.addEventListener("change", () => {
-    transportMode = String(transportSelect.value || "zero_asr_ws");
-    if (transportMode !== "zero_asr_ws") {
+    transportMode = String(transportSelect.value || "direct_audio_ws");
+    if (transportMode !== "direct_audio_ws") {
       disconnectWs("HTTP Loopback");
     } else {
       updateWsBadge("HTTP Fallback", "");
@@ -1309,9 +1602,9 @@ export function initChimeraVoiceUI({
       setStatusMessage("Direct Neural Audio WebSocket disconnected (HTTP loopback fallback active).");
     } else {
       const urlVal = String(wsUrlInput?.value || "").trim();
-      syncStreamingConfig({ transport_mode: "zero_asr_ws", ws_url: urlVal }).catch(() => {});
-      transportMode = "zero_asr_ws";
-      if (transportSelect) transportSelect.value = "zero_asr_ws";
+      syncStreamingConfig({ transport_mode: "direct_audio_ws", ws_url: urlVal }).catch(() => {});
+      transportMode = "direct_audio_ws";
+      if (transportSelect) transportSelect.value = "direct_audio_ws";
       connectWs();
     }
   });

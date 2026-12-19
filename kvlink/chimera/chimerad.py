@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 from array import array
+import asyncio
 import base64
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -92,7 +93,7 @@ from kvlink.chimera.flare_audio_bridge import (
     PluggableEarBridge,
     RetconShearB10Ledger,
     SteerSpeechCH3v3DialClamp,
-    build_zero_asr_anti_cheat_receipt,
+    build_direct_audio_anti_cheat_receipt,
     count_shm_spans,
     reap_stale_shm_spans,
 )
@@ -126,7 +127,7 @@ def _is_allowed_local_endpoint(url: str, *, allow_ws: bool = False) -> bool:
 
 
 VALID_MOUTH_ENGINES: tuple[str, ...] = ("moss_tts_realtime", "minimax_h3_cinema")
-VALID_TRANSPORT_MODES: tuple[str, ...] = ("zero_asr_ws", "http_loopback")
+VALID_TRANSPORT_MODES: tuple[str, ...] = ("direct_audio_ws", "http_loopback")
 
 
 @dataclass(frozen=True)
@@ -341,8 +342,8 @@ class ChimeraDaemon:
             "duration_s": 0.0,
             "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
         }
-        self._zero_asr_config: dict[str, Any] = {
-            "transport_mode": "zero_asr_ws",
+        self._direct_audio_config: dict[str, Any] = {
+            "transport_mode": "direct_audio_ws",
             "ws_url": "ws://127.0.0.1:8780/ws/chimera",
             "ws_direct_audio_path": "/ws/studio/chimera/direct_audio",
             "ws_atomic_frame_ms": ATOMIC_WS_FRAME_MS,
@@ -354,7 +355,7 @@ class ChimeraDaemon:
             "mouth_mode": self._mouth_mode,
             "aec_loopback_enabled": True,
             "aec_erle_db": None,
-            "zero_asr_enforced": True,
+            "direct_audio_enforced": True,
         }
         self._descriptors = self._build_descriptors()
 
@@ -760,9 +761,66 @@ class ChimeraDaemon:
             shm_dir=self.flare_client.shm_writer.shm_dir,
         )
 
-    def create_direct_audio_session(self) -> DirectAudioSkydiveSession:
-        """Create a live `DirectAudioSkydiveSession` bound to this daemon's active organs."""
+    def execution_mode_summary(self) -> dict[str, Any]:
+        """Compute honest per-organ and overall Direct Neural Audio execution mode (fail-closed)."""
         with self._lock:
+            ear_live = bool(
+                self.mode == "live"
+                and (self.endpoints.ear_url or getattr(self.ear_bridge, "checkpoint_path", None))
+            )
+            reflex_live = bool(self.mode == "live" and self.endpoints.reflex_url)
+            brain_neural_live = bool(self._flare_audio_enabled and self._flare_audio_url)
+            brain_http_live = bool(self.mode == "live" and self.endpoints.brain_url)
+            mouth_live = bool(self.mode == "live" and self.endpoints.mouth_url)
+            tools_live = self.kernel is not None
+
+            ear_mode = "live_neural" if ear_live else "simulated"
+            reflex_mode = "live_neural" if reflex_live else "simulated"
+            if brain_neural_live:
+                brain_mode = "live_neural"
+            elif brain_http_live:
+                brain_mode = "live_http"
+            else:
+                brain_mode = "stub"
+            mouth_mode = "live_neural" if mouth_live else "simulated"
+            tool_mode = "live" if tools_live else "stub"
+
+            all_live = (ear_mode == "live_neural" and brain_mode == "live_neural" and mouth_mode == "live_neural")
+            if all_live:
+                exec_mode = "live_neural"
+            elif brain_mode == "stub":
+                exec_mode = "stub"
+            else:
+                exec_mode = "simulated"
+
+            return {
+                "execution_mode": exec_mode,
+                "live_neural_verified": bool(all_live),
+                "per_organ_modes": {
+                    "ear": ear_mode,
+                    "reflex": reflex_mode,
+                    "brain": brain_mode,
+                    "memory": self.rollback_manager.status()["rollback_mode"],
+                    "mouth": mouth_mode,
+                    "tools": tool_mode,
+                },
+                "descriptors": {role.value: desc.to_dict() for role, desc in self._descriptors.items()},
+            }
+
+    def create_direct_audio_session(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        brain_turn_fn: Optional[Any] = None,
+        tool_runner_fn: Optional[Any] = None,
+        live_mouth_synth_fn: Optional[Any] = None,
+        execution_mode_override: Optional[str] = None,
+    ) -> DirectAudioSkydiveSession:
+        """Create a `DirectAudioSkydiveSession` wired with real provider descriptors & honest execution modes."""
+        with self._lock:
+            mode_info = self.execution_mode_summary()
+            per_organ = dict(mode_info["per_organ_modes"])
+            descriptors = dict(mode_info["descriptors"])
             ear = PluggableEarBridge(
                 version=self.ear_bridge.active_version,
                 checkpoint_path=self.ear_bridge.checkpoint_path,
@@ -779,13 +837,150 @@ class ChimeraDaemon:
                 tick_ms=self.duplex_reflex.tick_ms,
                 retconshear=self.retconshear,
             )
+
+            eff_mouth_fn = live_mouth_synth_fn
+            if eff_mouth_fn is None and self.mode == "live" and self.endpoints.mouth_url:
+                mouth_url = str(self.endpoints.mouth_url)
+                timeout_s = float(self.endpoints.request_timeout_s)
+
+                def _live_http_mouth_synth(spoken_text: str, meta: dict[str, Any]) -> list[bytes]:
+                    resp = _http_post_json(
+                        mouth_url,
+                        {
+                            "text": spoken_text,
+                            "mouth_mode": meta.get("mouth_mode"),
+                            "steering_scales": meta.get("steering_scales"),
+                            "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+                        },
+                        timeout_s=timeout_s,
+                    )
+                    if resp.get("pcm16_b64"):
+                        return [base64.b64decode(str(resp["pcm16_b64"]))]
+                    if resp.get("audio_wav_b64"):
+                        raw_wav = base64.b64decode(str(resp["audio_wav_b64"]))
+                        return [raw_wav[44:] if len(raw_wav) > 44 else raw_wav]
+                    return []
+
+                eff_mouth_fn = _live_http_mouth_synth
+
+            mouth_pid = self._descriptors[OrganRole.MOUTH].provider_id
             mouth = DualMouthAdapter(
                 mode=self._mouth_mode,
                 onset_guard_enabled=self._onset_guard_enabled,
                 steerspeech_clamp=self.steerspeech_clamp,
+                live_mouth_synth_fn=eff_mouth_fn,
+                provider_id=mouth_pid if eff_mouth_fn is not None else f"simulated-{self._mouth_mode}",
             )
             mouth.update_dials(self._steering_scales_8["requested_scales"])
+
+            eff_brain_fn = brain_turn_fn
+            eff_brain_mode = per_organ["brain"]
+            if eff_brain_fn is not None:
+                # Caller injected a custom brain provider; only trust `live_neural` if explicitly tagged
+                eff_brain_mode = (
+                    "live_neural"
+                    if getattr(eff_brain_fn, "is_live_neural", False)
+                    else ("live_http" if getattr(eff_brain_fn, "is_live_http", False) else "simulated")
+                )
+            elif self._flare_audio_enabled and self._flare_audio_url:
+                flare_ref = self.flare_client
+                brain_pid = self._descriptors[OrganRole.BRAIN].provider_id
+
+                async def _flare_brain_turn(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                    resp = await asyncio.to_thread(
+                        flare_ref.send_audio_span_dict,
+                        turn_ctx["audio_span"],
+                        prompt="<|chimera_audio_0|>",
+                        max_tokens=int(turn_ctx["max_tokens"]),
+                    ) if hasattr(flare_ref, "send_audio_span_dict") else await asyncio.to_thread(
+                        _http_post_json,
+                        f"{self._flare_audio_url}/v1/chat/completions",
+                        {
+                            "model": self.endpoints.brain_model,
+                            "max_tokens": int(turn_ctx["max_tokens"]),
+                            "messages": [{"role": "user", "content": "<|chimera_audio_0|>"}],
+                            "audio_embeds_spans": [turn_ctx["audio_span"]],
+                            "stream": False,
+                        },
+                        timeout_s=self.endpoints.request_timeout_s,
+                    )
+                    choices = resp.get("choices") or []
+                    content = ""
+                    if choices and isinstance(choices[0], Mapping):
+                        msg = choices[0].get("message") or {}
+                        content = str(msg.get("content") or choices[0].get("text") or "")
+                    return {
+                        "ok": True,
+                        "scripted_fallback": False,
+                        "brain_mode": "live_neural",
+                        "provider_id": brain_pid,
+                        "max_tokens": int(turn_ctx["max_tokens"]),
+                        "content": content,
+                        "token_ids": list(resp.get("token_ids") or ()),
+                        "tool_calls": [],
+                    }
+
+                eff_brain_fn = _flare_brain_turn
+                eff_brain_mode = "live_neural"
+            elif self.mode == "live" and self.endpoints.brain_url:
+                async def _http_brain_turn(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                    b10 = self._collect_b10_facts()
+                    res = await asyncio.to_thread(
+                        self._run_brain,
+                        f"[DirectAudio turn {turn_ctx['turn_id']}: {turn_ctx['num_tokens']}x{turn_ctx['hidden_size']} BF16]",
+                        prosody_label="calm",
+                        b10_facts=b10,
+                        premount_topics=(),
+                    )
+                    return {
+                        "ok": not bool(res.get("degraded_reason")),
+                        "scripted_fallback": bool(res.get("degraded_reason")),
+                        "brain_mode": "stub" if res.get("degraded_reason") else "live_http",
+                        "provider_id": res.get("provider_id", self._descriptors[OrganRole.BRAIN].provider_id),
+                        "max_tokens": int(res.get("max_tokens", turn_ctx["max_tokens"])),
+                        "content": res.get("raw", ""),
+                        "token_ids": [],
+                        "tool_calls": [],
+                    }
+
+                eff_brain_fn = _http_brain_turn
+                eff_brain_mode = "live_http"
+
+            eff_tool_fn = tool_runner_fn
+            eff_tool_mode = "live" if eff_tool_fn is not None else per_organ["tools"]
+            if eff_tool_fn is None and self.kernel is not None:
+                kernel_ref = self.kernel
+
+                async def _kernel_tool_runner(req: Any) -> dict[str, Any]:
+                    reg = getattr(kernel_ref, "tool_registry", None)
+                    known = set()
+                    if reg is not None and hasattr(reg, "all_tool_entries"):
+                        known = {
+                            str(e.get("name") or "")
+                            for e in (reg.all_tool_entries() or ())
+                            if isinstance(e, Mapping)
+                        }
+                    if req.tool_name in known:
+                        return {
+                            "ok": True,
+                            "tool_name": req.tool_name,
+                            "provider": "studio_kernel_registry",
+                            "registered": True,
+                            "arguments": dict(req.arguments),
+                        }
+                    return {
+                        "ok": False,
+                        "tool_name": req.tool_name,
+                        "provider": "studio_kernel_registry",
+                        "registered": False,
+                        "error": f"Tool {req.tool_name!r} is not registered",
+                    }
+
+                eff_tool_fn = _kernel_tool_runner
+                eff_tool_mode = "live"
+
             return DirectAudioSkydiveSession(
+                session_id=session_id,
                 ear_bridge=ear,
                 reflex_hook=reflex,
                 flare_client=self.flare_client,
@@ -794,6 +989,14 @@ class ChimeraDaemon:
                 mouth_adapter=mouth,
                 brick_guard=self.brick_guard,
                 detached_sad_gate=self.ear_bridge.detached_sad_gate,
+                brain_turn_fn=eff_brain_fn,
+                tool_runner_fn=eff_tool_fn,
+                provider_descriptors=descriptors,
+                execution_mode=execution_mode_override,
+                ear_mode=per_organ["ear"],
+                reflex_mode=per_organ["reflex"],
+                brain_mode=eff_brain_mode,
+                tool_mode=eff_tool_mode,
                 audit_dir=self._flare_audit_dir,
                 max_tokens=self.endpoints.max_tokens,
             )
@@ -834,7 +1037,7 @@ class ChimeraDaemon:
         platokey_catalog = [
             {
                 "id": "platokey_vl_v4",
-                "display_name": "PlatoKey-VL v4 (Nonlinear Riemannian Pullback · 84.59 MB)",
+                "display_name": "PlatoKey-VL v4 (Qwen4-35B → MiniMax-H3 · Nonlinear Riemannian Pullback · 84.59 MB)",
                 "repo_id": "MATLOWAI/platokey-qwen4-35b-to-h3",
                 "size_mb": 84.59,
                 "out_dim": 5120,
@@ -842,14 +1045,16 @@ class ChimeraDaemon:
             },
             {
                 "id": "platokey_v2",
-                "display_name": "PlatoKey v2 (Qwen4-35B -> H3 · 50.3 MB)",
+                "display_name": "PlatoKey v2 (Qwen4-35B → MiniMax-H3 · 50.3 MB)",
+                "repo_id": "MATLOWAI/platokey-qwen4-35b-to-h3",
                 "size_mb": 50.28,
                 "out_dim": 5120,
                 "layers": [10, 19, 27, 34, 38, 39],
             },
             {
                 "id": "platokey_vl_v2",
-                "display_name": "PlatoKey-VL v2 (Multimodal Ref2VA · 78.8 MB)",
+                "display_name": "PlatoKey-VL v2 (Qwen4-35B → MiniMax-H3 · Multimodal Ref2VA · 78.8 MB)",
+                "repo_id": "MATLOWAI/platokey-qwen4-35b-to-h3",
                 "size_mb": 78.84,
                 "out_dim": 5120,
                 "pure_text_delta": 0.0,
@@ -925,16 +1130,16 @@ class ChimeraDaemon:
                     tick_ms=tick_override,
                     retconshear=self.retconshear,
                 )
-                self._zero_asr_config["organ_tick_ms"] = float(self.duplex_reflex.tick_ms)
+                self._direct_audio_config["organ_tick_ms"] = float(self.duplex_reflex.tick_ms)
             elif data.get("tick_ms") is not None:
                 self.duplex_reflex.tick_ms = float(data["tick_ms"])
-                self._zero_asr_config["organ_tick_ms"] = float(self.duplex_reflex.tick_ms)
+                self._direct_audio_config["organ_tick_ms"] = float(self.duplex_reflex.tick_ms)
 
             if data.get("mouth_mode") or data.get("mouth_engine"):
                 canonical = normalize_mouth_mode(str(data.get("mouth_mode") or data.get("mouth_engine")))
                 self._mouth_mode = canonical
-                self._zero_asr_config["mouth_mode"] = canonical
-                self._zero_asr_config["mouth_engine"] = (
+                self._direct_audio_config["mouth_mode"] = canonical
+                self._direct_audio_config["mouth_engine"] = (
                     "moss_tts_realtime" if canonical == "moss_realtime" else "minimax_h3_cinema"
                 )
 
@@ -965,11 +1170,11 @@ class ChimeraDaemon:
 
             if "detached_sad_gate" in data and data["detached_sad_gate"] is not None:
                 self.ear_bridge.detached_sad_gate = bool(data["detached_sad_gate"])
-                self._zero_asr_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
+                self._direct_audio_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
                 for ws_sess in self._active_ws_sessions.values():
                     ws_sess.ear_bridge.detached_sad_gate = bool(self.ear_bridge.detached_sad_gate)
 
-            self._zero_asr_config["duplex_version"] = self.duplex_reflex.version
+            self._direct_audio_config["duplex_version"] = self.duplex_reflex.version
 
             self.flare_client = FlareAudioEmbedsClient(
                 base_url=self._flare_audio_url,
@@ -988,7 +1193,7 @@ class ChimeraDaemon:
                 "detached_sad_gate": bool(self.ear_bridge.detached_sad_gate),
                 "duplex_jepa": self.duplex_reflex.status(),
                 "mouth_mode": self._mouth_mode,
-                "mouth_engine": self._zero_asr_config["mouth_engine"],
+                "mouth_engine": self._direct_audio_config["mouth_engine"],
                 "steering": dict(self._steering_scales_8),
                 "active_dial": self._steerspeech_verdict.to_dict(),
                 "onset_guard_enabled": self._onset_guard_enabled,
@@ -1169,7 +1374,7 @@ class ChimeraDaemon:
             client_ref = self.flare_client
 
         live_probe = client_ref.probe_health() if probe_live else None
-        receipt = build_zero_asr_anti_cheat_receipt(
+        receipt = build_direct_audio_anti_cheat_receipt(
             audio_embeds_via_flare_arena=True,
             caller_transcript_passed_to_llm=False,
             asr_calls=0,
@@ -1207,7 +1412,7 @@ class ChimeraDaemon:
                 "mode": self.mode,
                 "streaming_config": self.streaming_config.to_dict(),
                 "voice_pack": dict(self._voice_pack),
-                "zero_asr_config": dict(self._zero_asr_config),
+                "direct_audio_config": dict(self._direct_audio_config),
                 "duplex_thresholds": {
                     "tau_yield": float(self.controller.config.duplex_tau_yield),
                     "tau_barge": float(self.controller.config.duplex_tau_barge),
@@ -1241,11 +1446,13 @@ class ChimeraDaemon:
 
             if "transport_mode" in data and data["transport_mode"] is not None:
                 tm = str(data["transport_mode"]).strip().lower()
+                if tm == "platoear_ws":
+                    tm = "direct_audio_ws"
                 if tm not in VALID_TRANSPORT_MODES:
                     raise ValueError(
                         f"Unsupported transport_mode={tm!r}; expected one of {VALID_TRANSPORT_MODES}"
                     )
-                self._zero_asr_config["transport_mode"] = tm
+                self._direct_audio_config["transport_mode"] = tm
 
             if "ws_url" in data and data["ws_url"] is not None:
                 ws_url = str(data["ws_url"]).strip()
@@ -1253,7 +1460,7 @@ class ChimeraDaemon:
                     raise ValueError(
                         f"ws_url must target loopback or private LAN (ws/wss/http/https), got {ws_url!r}"
                     )
-                self._zero_asr_config["ws_url"] = ws_url
+                self._direct_audio_config["ws_url"] = ws_url
 
             if "mouth_engine" in data and data["mouth_engine"] is not None:
                 me = str(data["mouth_engine"]).strip().lower()
@@ -1261,24 +1468,24 @@ class ChimeraDaemon:
                     raise ValueError(
                         f"Unsupported mouth_engine={me!r}; expected one of {VALID_MOUTH_ENGINES}"
                     )
-                self._zero_asr_config["mouth_engine"] = me
+                self._direct_audio_config["mouth_engine"] = me
 
             if "aec_loopback_enabled" in data and data["aec_loopback_enabled"] is not None:
-                self._zero_asr_config["aec_loopback_enabled"] = bool(data["aec_loopback_enabled"])
+                self._direct_audio_config["aec_loopback_enabled"] = bool(data["aec_loopback_enabled"])
 
             if "detached_sad_gate" in data and data["detached_sad_gate"] is not None:
                 self.ear_bridge.detached_sad_gate = bool(data["detached_sad_gate"])
-                self._zero_asr_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
+                self._direct_audio_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
 
             if "aec_erle_db" in data:
                 raw_erle = data["aec_erle_db"]
                 if raw_erle is None or raw_erle == "":
-                    self._zero_asr_config["aec_erle_db"] = None
+                    self._direct_audio_config["aec_erle_db"] = None
                 else:
                     erle = float(raw_erle)
                     if not math.isfinite(erle):
                         raise ValueError("aec_erle_db must be finite")
-                    self._zero_asr_config["aec_erle_db"] = round(erle, 2)
+                    self._direct_audio_config["aec_erle_db"] = round(erle, 2)
 
             # Duplex-JEPA v3b/v4/v4b sensitivity thresholds
             tau_y = data.get("duplex_tau_yield")
@@ -1375,7 +1582,7 @@ class ChimeraDaemon:
 
             cfg_dict = self.streaming_config.to_dict()
             vp_dict = dict(self._voice_pack)
-            za_dict = dict(self._zero_asr_config)
+            da_dict = dict(self._direct_audio_config)
             ep_dict = {
                 "ear_url": self.endpoints.ear_url or "",
                 "reflex_url": self.endpoints.reflex_url or "",
@@ -1394,7 +1601,7 @@ class ChimeraDaemon:
             "ok": True,
             "streaming_config": cfg_dict,
             "voice_pack": vp_dict,
-            "zero_asr_config": za_dict,
+            "direct_audio_config": da_dict,
             "duplex_thresholds": dt_dict,
             "endpoints": ep_dict,
             "flare_audio_embeds": flare_health["flare_audio_embeds"],
@@ -1563,7 +1770,7 @@ class ChimeraDaemon:
             streaming_cfg = self.streaming_config.to_dict()
             voice_pack = dict(self._voice_pack)
             last_latency = dict(self._last_latency)
-            zero_asr_cfg = dict(self._zero_asr_config)
+            direct_audio_cfg = dict(self._direct_audio_config)
             endpoints_dict = {
                 "ear_url": self.endpoints.ear_url or "",
                 "reflex_url": self.endpoints.reflex_url or "",
@@ -1575,16 +1782,20 @@ class ChimeraDaemon:
         snap = self.controller.snapshot()
         reduced = reduce_chimera_events(snap["recent_transitions"])
         flare_health = self.get_flare_audio_health(probe_live=False)
+        mode_info = self.execution_mode_summary()
         return {
             "ok": True,
             "mode": self.mode,
+            "execution_mode": mode_info["execution_mode"],
+            "live_neural_verified": mode_info["live_neural_verified"],
+            "per_organ_modes": mode_info["per_organ_modes"],
             "session_id": self.clock.session_id,
             "clock_ms": self.clock.now_ms(),
             "max_tokens": self.endpoints.max_tokens,
             "sample_rate_in": 16000,
             "sample_rate_out": DEFAULT_MOUTH_SAMPLE_RATE,
             "streaming_config": streaming_cfg,
-            "zero_asr_config": zero_asr_cfg,
+            "direct_audio_config": direct_audio_cfg,
             "flare_audio_embeds": flare_health["flare_audio_embeds"],
             "ear_bridge": flare_health["ear_bridge"],
             "duplex_jepa": flare_health["duplex_jepa"],
@@ -1758,9 +1969,33 @@ class ChimeraDaemon:
                     "profile_id": turn_streaming_cfg.profile_id,
                     "adaptive_max_frames": adaptive_mf,
                 }
+        mode_info = self.execution_mode_summary()
         return {
             "ok": True,
             "mode": self.mode,
+            "execution_mode": mode_info["execution_mode"],
+            "live_neural_verified": mode_info["live_neural_verified"],
+            "provider_receipt": {
+                "schema": "kvdeck.chimera.provider_receipt.v1",
+                "session_id": self.clock.session_id,
+                "turn_id": transition.turn_id,
+                "execution_mode": mode_info["execution_mode"],
+                "live_neural_verified": mode_info["live_neural_verified"],
+                "per_organ_modes": mode_info["per_organ_modes"],
+                "providers": {
+                    "ear": {"provider_id": ear.get("provider_id"), "mode": mode_info["per_organ_modes"]["ear"]},
+                    "brain": {
+                        "provider_id": brain_telemetry.get("provider_id", self._descriptors[OrganRole.BRAIN].provider_id),
+                        "mode": mode_info["per_organ_modes"]["brain"],
+                        "max_tokens": brain_telemetry.get("max_tokens", self.endpoints.max_tokens),
+                    },
+                    "mouth": {
+                        "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
+                        "mode": mode_info["per_organ_modes"]["mouth"],
+                        "synthetic_audio": mode_info["per_organ_modes"]["mouth"] != "live_neural",
+                    },
+                },
+            },
             "turn_id": transition.turn_id,
             "turn_state": self.controller.state.value,
             "transition": transition.to_dict(),
@@ -1793,14 +2028,24 @@ class ChimeraDaemon:
         }
 
     def barge_in(self, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """Propagate barge-in across CancellationRegistry and flush Mouth output."""
+        """Propagate barge-in across CancellationRegistry, flush Mouth output, and track WS session targeting."""
         data = dict(payload or {})
         reason = str(data.get("reason") or "studio_user_barge_in")
+        target_sid = str(data.get("session_id") or "").strip() or None
+        raw_epoch = data.get("epoch")
+        req_epoch = int(raw_epoch) if raw_epoch is not None else None
         raw_excl = data.get("exclude_scopes")
         exclude_scopes = tuple(str(s) for s in raw_excl) if isinstance(raw_excl, list) else ()
         tr = self.controller.trigger_barge_in(reason=reason, exclude_scopes=exclude_scopes)
+        with self._lock:
+            ws_matched = bool(target_sid and target_sid in self._active_ws_sessions)
+            active_ws_ids = sorted(self._active_ws_sessions.keys())
         return {
             "ok": True,
+            "session_id": target_sid or self.clock.session_id,
+            "epoch": req_epoch,
+            "ws_session_matched": ws_matched,
+            "active_ws_session_ids": active_ws_ids,
             "turn_id": tr.turn_id,
             "turn_state": tr.next_state.value,
             "transition": tr.to_dict(),

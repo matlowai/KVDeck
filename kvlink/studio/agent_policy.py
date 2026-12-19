@@ -2684,6 +2684,21 @@ class CodingAgentRunner:
             bid for rr in round_timings for bid in (rr.get("bricks_mounted") or ())
         ))
         final_tombstones_applied = int(last_rr.get("tombstones_applied") or 0)
+        cfg_receipt = None
+        if callable(getattr(self.kernel, "get_effective_config", None)):
+            try:
+                cfg_receipt = self.kernel.get_effective_config(
+                    request_overrides={
+                        "max_tokens": self.max_tokens,
+                        "context_mode": self.mode,
+                        "dpo_scale": self.dpo_scale,
+                        "loop_detector_profile": self.loop_detector_profile,
+                        "loop_breaker_mode": self.loop_breaker_mode,
+                    },
+                    prompt_tokens_est=int(last_rr.get("prompt_tokens") or 0),
+                )
+            except Exception:
+                cfg_receipt = None
         receipt = {
             "ok": completed_reply and not timed_out and not self._aborted and not incomplete_cutoff,
             "timed_out": timed_out,
@@ -2696,6 +2711,7 @@ class CodingAgentRunner:
             "rounds": rounds_executed,
             "round_timings": round_timings,
             "round_receipts": list(round_timings),
+            "config_receipt": cfg_receipt,
             "prompt_tokens": int(last_rr.get("prompt_tokens") or self.policy.cumulative_prompt_tokens),
             "cached_tokens": total_cached_tokens,
             "completion_tokens": sum(round_gen_tokens),

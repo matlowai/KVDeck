@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive CPU Unit & Integration Tests for Unified Zero-ASR `flare-h7-chimera-audio` Bridge.
+"""Comprehensive CPU Unit & Integration Tests for Unified Direct Neural Audio — PlatoEar (MOSS-0.6B → Qwen4-35B) `flare-h7-chimera-audio` Bridge.
 
 Verifies:
   1. Unlink-safe BF16 `/dev/shm` payload packing, validation, and zero leaked SHM files
@@ -53,9 +53,9 @@ from kvlink.chimera import (
     RetconShearB10Ledger,
     ShmBf16AudioSpanWriter,
     SteerSpeechCH3v3DialClamp,
-    ZeroAsrLaunchConfig,
-    audit_zero_asr_hard_rule_8,
-    build_zero_asr_anti_cheat_receipt,
+    PlatoEarLaunchConfig,
+    audit_direct_audio_hard_rule_8,
+    build_direct_audio_anti_cheat_receipt,
     pack_bf16_audio_embeds,
     run_dry_run_pipeline,
     validate_bf16_bytes,
@@ -205,7 +205,7 @@ class TestFlareAudioClientAndStandingOrders(unittest.TestCase):
                                 "index": 0,
                                 "finish_reason": "stop",
                                 "token_ids": [10, 20, 30],
-                                "message": {"role": "assistant", "content": "<say>Verified zero ASR.</say>"},
+                                "message": {"role": "assistant", "content": "<say>Verified Direct Neural Audio via PlatoEar.</say>"},
                             }
                         ],
                         "usage": {"prompt_tokens": 32, "completion_tokens": 3},
@@ -478,7 +478,7 @@ class TestMouthSafetyPackT165AndT171(unittest.TestCase):
 
 class TestLauncherDryRunStudioEndpointsAndHardRule8(unittest.TestCase):
     def test_launcher_dry_run_api_and_cli_smoke(self) -> None:
-        cfg = ZeroAsrLaunchConfig(
+        cfg = PlatoEarLaunchConfig(
             dry_run=True,
             ear_bridge_version="v3",
             duplex_version="v4",
@@ -498,9 +498,9 @@ class TestLauncherDryRunStudioEndpointsAndHardRule8(unittest.TestCase):
         self.assertFalse(rep["anti_cheat_receipt"]["whisper_imported"])
         self.assertEqual(rep["anti_cheat_receipt"]["asr_calls"], 0)
 
-        # Real CLI subprocess invocation (`python -m kvlink.chimera.launch_zero_asr --dry-run`)
+        # Real CLI subprocess invocation (`python -m kvlink.chimera.launch_platoear --dry-run`)
         proc = subprocess.run(
-            [sys.executable, "-m", "kvlink.chimera.launch_zero_asr", "--dry-run", "--ear-bridge-version", "v4"],
+            [sys.executable, "-m", "kvlink.chimera.launch_platoear", "--dry-run", "--ear-bridge-version", "v4"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
@@ -596,10 +596,10 @@ class TestLauncherDryRunStudioEndpointsAndHardRule8(unittest.TestCase):
     def test_hard_rule_8_ast_runtime_zero_eager_torch_numpy_and_hygiene(self) -> None:
         chimera_py_files = sorted((REPO_ROOT / "kvlink" / "chimera").glob("*.py"))
         self.assertGreaterEqual(len(chimera_py_files), 8)
-        ast_res = audit_zero_asr_hard_rule_8(chimera_py_files)
+        ast_res = audit_direct_audio_hard_rule_8(chimera_py_files)
         self.assertTrue(ast_res["ast_audit_pass"], f"Hard Rule #8 AST failure: {ast_res}")
 
-        rcpt = build_zero_asr_anti_cheat_receipt(ast_audit=ast_res)
+        rcpt = build_direct_audio_anti_cheat_receipt(ast_audit=ast_res)
         self.assertTrue(rcpt["hard_rule_8_verified"])
         self.assertFalse(rcpt["whisper_imported"])
         self.assertEqual(rcpt["asr_calls"], 0)
@@ -625,7 +625,7 @@ class TestLauncherDryRunStudioEndpointsAndHardRule8(unittest.TestCase):
         forbidden_brand = "ban" + "tam"
         for p in (
             REPO_ROOT / "kvlink" / "chimera" / "flare_audio_bridge.py",
-            REPO_ROOT / "kvlink" / "chimera" / "launch_zero_asr.py",
+            REPO_ROOT / "kvlink" / "chimera" / "launch_platoear.py",
         ):
             src = p.read_text(encoding="utf-8")
             self.assertNotIn("/mnt/work", src)

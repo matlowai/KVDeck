@@ -76,7 +76,7 @@ from kvlink.chimera.flare_audio_bridge import (
     RetconShearB10Ledger,
     ShmBf16AudioSpanWriter,
     SteerSpeechCH3v3DialClamp,
-    build_zero_asr_anti_cheat_receipt,
+    build_direct_audio_anti_cheat_receipt,
     count_shm_spans,
     is_allowed_local_endpoint,
     reap_stale_shm_spans,
@@ -276,6 +276,8 @@ class PreTurnSnapshotHandle:
     recurrent_layers: int = QWEN4_GDN_RECURRENT_LAYERS
     gdn_state_digest: str = ""
     kv_cow_backend: str = "flare_cow_gdn30"
+    capture_mode: str = "metadata_fallback"  # "native_device" | "metadata_fallback"
+    device_acknowledged: bool = False
     created_at_s: float = field(default_factory=time.time)
     restored: bool = False
     restored_at_s: Optional[float] = None
@@ -291,11 +293,24 @@ class PreTurnSnapshotHandle:
             "recurrent_layers": int(self.recurrent_layers),
             "gdn_state_digest": self.gdn_state_digest,
             "kv_cow_backend": self.kv_cow_backend,
+            "capture_mode": self.capture_mode,
+            "device_acknowledged": bool(self.device_acknowledged),
             "created_at_s": round(float(self.created_at_s), 4),
             "restored": bool(self.restored),
             "restored_at_s": round(float(self.restored_at_s), 4) if self.restored_at_s is not None else None,
             "committed": bool(self.committed),
         }
+
+
+_LOCAL_FALLBACK_BACKENDS: frozenset[str] = frozenset(
+    {
+        "in_memory_cow_gdn30",
+        "local_cow_fallback",
+        "metadata_fallback",
+        "simulated",
+        "stub",
+    }
+)
 
 
 class RetconRollbackManager:
@@ -305,6 +320,17 @@ class RetconRollbackManager:
       30 of 40 layers are Gated DeltaNet (GDN) recurrent layers. A mid-sentence `<BARGE_IN>`
       CANNOT roll back by naive KV length truncation alone; it MUST restore the pre-turn
       CoW snapshot covering BOTH the KV cache AND all 30 GDN recurrent states!
+
+    Codex Astra P0.9 Honesty Boundary:
+      - `rollback_mode="native_verified"` (`verified=True`) requires BOTH actual native device
+        acknowledgment (`device_acknowledged=True`, `acknowledged_recurrent_layers >= recurrent_layers`)
+        AND independent device state validation (`state_validated=True` with matching KV position
+        and GDN state digest when returned).
+      - `rollback_mode="native_acknowledged"` (`verified=False`) records device ack without
+        independent state validation.
+      - `rollback_mode="metadata_fallback"` (`verified=False`, `device_acknowledged=False`) is
+        always emitted for local/in-memory/offline fallback so no UI can display a verified badge
+        without genuine hardware validation.
     """
 
     def __init__(
@@ -348,11 +374,22 @@ class RetconRollbackManager:
         with self._lock:
             return self._active_snapshot_id
 
+    @property
+    def native_endpoint_configured(self) -> bool:
+        return bool(self.flare_base_url or self._transport_fn is not None)
+
     def _call_flare_snapshot_api(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         if self._transport_fn is not None:
             return self._transport_fn(path, dict(body))
         if not self.flare_base_url:
-            return 200, {"ok": True, "backend": "in_memory_cow_gdn30", "recurrent_layers": self.recurrent_layers}
+            return 200, {
+                "ok": True,
+                "backend": "in_memory_cow_gdn30",
+                "recurrent_layers": self.recurrent_layers,
+                "device_acknowledged": False,
+                "state_validated": False,
+                "fallback_reason": "no_flare_snapshot_url",
+            }
         url = f"{self.flare_base_url}{path}"
         req = urllib.request.Request(
             url,
@@ -369,8 +406,91 @@ class RetconRollbackManager:
             raw = exc.read().decode("utf-8", errors="replace")
             return int(exc.code), {"ok": False, "error": raw}
         except Exception as exc:
-            # Graceful fallback to local CoW handle when Flare snapshot server is offline in CPU mode
-            return 200, {"ok": True, "backend": "local_cow_fallback", "note": str(exc)}
+            # Graceful fallback to local metadata handle when Flare snapshot server is offline
+            return 200, {
+                "ok": True,
+                "backend": "local_cow_fallback",
+                "device_acknowledged": False,
+                "state_validated": False,
+                "fallback_reason": str(exc),
+                "note": str(exc),
+            }
+
+    @staticmethod
+    def _classify_restore_provenance(
+        resp: Mapping[str, Any],
+        *,
+        handle: PreTurnSnapshotHandle,
+        native_configured: bool,
+    ) -> dict[str, Any]:
+        backend = str(resp.get("backend") or ("flare_cow_gdn30" if native_configured else "in_memory_cow_gdn30")).strip()
+        is_local = (not native_configured) or (backend.lower() in _LOCAL_FALLBACK_BACKENDS)
+        explicit_ack = bool(
+            resp.get("device_acknowledged") is True
+            or resp.get("native_restored") is True
+        )
+        raw_acked_layers = resp.get(
+            "acknowledged_recurrent_layers",
+            resp.get("recurrent_layers") if explicit_ack else 0,
+        )
+        try:
+            acked_layers = int(raw_acked_layers or 0)
+        except (TypeError, ValueError):
+            acked_layers = 0
+
+        device_ack = bool((not is_local) and explicit_ack and acked_layers >= handle.recurrent_layers)
+        raw_validated = bool(
+            resp.get("state_validated") is True
+            or resp.get("device_state_verified") is True
+        )
+
+        # Independently check returned KV position and GDN digest when provided by device
+        state_match = True
+        mismatch_reason: Optional[str] = None
+        if resp.get("restored_kv_token_pos") is not None:
+            try:
+                if int(resp["restored_kv_token_pos"]) != int(handle.kv_token_pos):
+                    state_match = False
+                    mismatch_reason = (
+                        f"device_kv_pos_mismatch:{resp['restored_kv_token_pos']}!={handle.kv_token_pos}"
+                    )
+            except (TypeError, ValueError):
+                state_match = False
+                mismatch_reason = "device_kv_pos_invalid"
+        if state_match and resp.get("restored_gdn_state_digest"):
+            if str(resp["restored_gdn_state_digest"]) != str(handle.gdn_state_digest):
+                state_match = False
+                mismatch_reason = "device_gdn_digest_mismatch"
+
+        state_validated = bool(device_ack and raw_validated and state_match)
+        if state_validated:
+            rollback_mode = "native_verified"
+            badge_label = "Native restore verified"
+            fallback_reason = None
+        elif device_ack:
+            rollback_mode = "native_acknowledged"
+            badge_label = "Native restore acknowledged"
+            fallback_reason = mismatch_reason or "device_state_validation_not_reported"
+        else:
+            rollback_mode = "metadata_fallback"
+            badge_label = "Local simulation"
+            acked_layers = 0
+            fallback_reason = (
+                str(resp.get("fallback_reason") or resp.get("note") or "").strip()
+                or mismatch_reason
+                or ("no_flare_snapshot_url" if not native_configured else "missing_device_acknowledgment")
+            )
+
+        return {
+            "rollback_mode": rollback_mode,
+            "verified": rollback_mode == "native_verified",
+            "device_acknowledged": device_ack,
+            "state_validated": state_validated,
+            "snapshot_backend": backend,
+            "acknowledged_recurrent_layers": int(acked_layers),
+            "badge_label": badge_label,
+            "fallback_reason": fallback_reason,
+        }
 
     def capture_pre_turn_snapshot(
         self,
@@ -402,6 +522,11 @@ class RetconRollbackManager:
                 raise RuntimeError(f"POST /v1/kv/snapshot failed (HTTP {status_code}): {resp}")
             eff_id = str(resp.get("snapshot_id") or snap_id)
             backend = str(resp.get("backend") or "flare_cow_gdn30")
+            native_cap = (
+                self.native_endpoint_configured
+                and backend.lower() not in _LOCAL_FALLBACK_BACKENDS
+                and bool(resp.get("device_acknowledged", False))
+            )
             handle = PreTurnSnapshotHandle(
                 snapshot_id=eff_id,
                 session_id=str(session_id),
@@ -411,6 +536,8 @@ class RetconRollbackManager:
                 recurrent_layers=int(resp.get("recurrent_layers") or self.recurrent_layers),
                 gdn_state_digest=digest,
                 kv_cow_backend=backend,
+                capture_mode="native_device" if native_cap else "metadata_fallback",
+                device_acknowledged=native_cap,
             )
             self._snapshots[eff_id] = handle
             self._snapshot_order.append(eff_id)
@@ -443,6 +570,8 @@ class RetconRollbackManager:
                 "epoch": handle.epoch,
                 "kv_token_pos": self._kv_token_pos,
                 "gdn_state_digest": self._gdn_state_digest,
+                "capture_mode": handle.capture_mode,
+                "device_acknowledged": handle.device_acknowledged,
                 "committed": True,
             }
 
@@ -481,7 +610,13 @@ class RetconRollbackManager:
             if not (200 <= status_code < 300):
                 raise RuntimeError(f"POST /v1/kv/snapshot/restore failed (HTTP {status_code}): {resp}")
 
-            # Exact state restoration: KV token position AND 30-layer GDN digest revert atomically!
+            prov = self._classify_restore_provenance(
+                resp,
+                handle=handle,
+                native_configured=self.native_endpoint_configured,
+            )
+
+            # Local bookkeeping state restoration (honestly tagged via `rollback_mode` / `verified`)
             stale_kv_delta = max(0, self._kv_token_pos - handle.kv_token_pos)
             self._kv_token_pos = handle.kv_token_pos
             self._gdn_state_digest = handle.gdn_state_digest
@@ -512,6 +647,14 @@ class RetconRollbackManager:
                 "active_gdn_epoch": self._active_gdn_epoch,
                 "gdn_epoch_drift": self._active_gdn_epoch - handle.epoch,
                 "restore_mode": "cow_kv_and_30layer_gdn_recurrent_state",
+                "rollback_mode": prov["rollback_mode"],
+                "verified": prov["verified"],
+                "device_acknowledged": prov["device_acknowledged"],
+                "state_validated": prov["state_validated"],
+                "snapshot_backend": prov["snapshot_backend"],
+                "acknowledged_recurrent_layers": prov["acknowledged_recurrent_layers"],
+                "badge_label": prov["badge_label"],
+                "fallback_reason": prov["fallback_reason"],
                 "naive_kv_truncate_only": False,
                 "gdn_recurrent_layers_restored": handle.recurrent_layers,
                 "restored_kv_token_pos": handle.kv_token_pos,
@@ -529,6 +672,12 @@ class RetconRollbackManager:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            last = dict(self._restore_history[-1]) if self._restore_history else None
+            last_mode = (
+                str(last.get("rollback_mode"))
+                if last is not None
+                else ("native_pending" if self.native_endpoint_configured else "metadata_fallback")
+            )
             return {
                 "recurrent_layers": self.recurrent_layers,
                 "current_epoch": self._epoch,
@@ -538,7 +687,11 @@ class RetconRollbackManager:
                 "active_snapshot_id": self._active_snapshot_id,
                 "snapshots_captured": len(self._snapshot_order),
                 "rollbacks_executed": len(self._restore_history),
-                "last_rollback": dict(self._restore_history[-1]) if self._restore_history else None,
+                "native_endpoint_configured": self.native_endpoint_configured,
+                "rollback_mode": last_mode,
+                "verified": bool(last.get("verified", False)) if last is not None else False,
+                "device_acknowledged": bool(last.get("device_acknowledged", False)) if last is not None else False,
+                "last_rollback": last,
             }
 
 
@@ -586,6 +739,8 @@ class DualMouthAdapter:
         steerspeech_clamp: Optional[SteerSpeechCH3v3DialClamp] = None,
         mute_gate: Optional[NonDestructiveMuteGate] = None,
         h3_cinema_synth_fn: Optional[Callable[[str, dict[str, Any]], Sequence[bytes]]] = None,
+        live_mouth_synth_fn: Optional[Callable[[str, dict[str, Any]], Sequence[bytes]]] = None,
+        provider_id: Optional[str] = None,
     ) -> None:
         self.mode = normalize_mouth_mode(mode)
         self.onset_guard_enabled = bool(onset_guard_enabled)
@@ -597,6 +752,22 @@ class DualMouthAdapter:
             sample_rate=24_000,
         )
         self._h3_cinema_synth_fn = h3_cinema_synth_fn
+        self._live_mouth_synth_fn = live_mouth_synth_fn
+        self.provider_id = str(
+            provider_id
+            or ("chimera-live-mouth" if live_mouth_synth_fn is not None else f"simulated-{self.mode}")
+        )
+
+    @property
+    def execution_mode(self) -> str:
+        """Honest mouth execution mode: `'live_neural'` ONLY when backed by a real live neural synthesizer."""
+        if self._live_mouth_synth_fn is not None:
+            return "live_neural"
+        return "simulated"
+
+    @property
+    def is_synthetic(self) -> bool:
+        return self.execution_mode != "live_neural"
 
     def select_mode(self, mode: str) -> str:
         self.mode = normalize_mouth_mode(mode)
@@ -618,6 +789,29 @@ class DualMouthAdapter:
     ):
         """Async generator yielding `(pcm16_24k_bytes, meta)` chunks; cleanly cancellable on barge-in."""
         spoken = normalize_for_speech(text) or "Ready."
+        if self._live_mouth_synth_fn is not None:
+            raw_chunks = self._live_mouth_synth_fn(
+                spoken,
+                {
+                    "mouth_mode": self.mode,
+                    "steering_scales": list(self.steering_state["effective_scales"]),
+                },
+            )
+            for idx, ch in enumerate(raw_chunks):
+                if chunk_delay_s > 0:
+                    await asyncio.sleep(chunk_delay_s)
+                gated_pcm, gate_meta = self.mute_gate.process_pcm16(bytes(ch))
+                yield gated_pcm, {
+                    "mouth_mode": self.mode,
+                    "mouth_execution_mode": "live_neural",
+                    "synthetic_audio": False,
+                    "provider_id": self.provider_id,
+                    "chunk_idx": idx,
+                    "sample_rate": 24_000,
+                    "mute_gate": gate_meta,
+                }
+            return
+
         if self.mode == "h3_32x32":
             if self._h3_cinema_synth_fn is not None:
                 raw_chunks = self._h3_cinema_synth_fn(
@@ -632,6 +826,9 @@ class DualMouthAdapter:
                     gated_pcm, gate_meta = self.mute_gate.process_pcm16(bytes(ch))
                     yield gated_pcm, {
                         "mouth_mode": "h3_32x32",
+                        "mouth_execution_mode": "simulated",
+                        "synthetic_audio": True,
+                        "provider_id": self.provider_id,
                         "chunk_idx": idx,
                         "sample_rate": 24_000,
                         "mute_gate": gate_meta,
@@ -644,6 +841,9 @@ class DualMouthAdapter:
                 gated_pcm, gate_meta = self.mute_gate.process_pcm16(_float_samples_to_pcm16_bytes(floats))
                 yield gated_pcm, {
                     "mouth_mode": "h3_32x32",
+                    "mouth_execution_mode": "simulated",
+                    "synthetic_audio": True,
+                    "provider_id": self.provider_id,
                     "chunk_idx": idx,
                     "sample_rate": 24_000,
                     "cinema_audio_kv": True,
@@ -667,6 +867,9 @@ class DualMouthAdapter:
             gated_pcm, gate_meta = self.mute_gate.process_pcm16(pcm)
             yield gated_pcm, {
                 "mouth_mode": "moss_realtime",
+                "mouth_execution_mode": "simulated",
+                "synthetic_audio": True,
+                "provider_id": self.provider_id,
                 "chunk_idx": idx,
                 "sample_rate": 24_000,
                 "onset_guard_unlocked": self.onset_guard.unlocked,
@@ -677,6 +880,9 @@ class DualMouthAdapter:
     def status(self) -> dict[str, Any]:
         return {
             "mouth_mode": self.mode,
+            "execution_mode": self.execution_mode,
+            "synthetic_audio": self.is_synthetic,
+            "provider_id": self.provider_id,
             "onset_guard_enabled": self.onset_guard_enabled,
             "steering": dict(self.steering_state),
             "mute_gate": self.mute_gate.status(),
@@ -729,6 +935,12 @@ class DirectAudioSkydiveSession:
         send_bytes_fn: Optional[Callable[[bytes], Awaitable[None]]] = None,
         brain_turn_fn: Optional[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = None,
         tool_runner_fn: Optional[Callable[[AsyncToolRequest], Awaitable[dict[str, Any]]]] = None,
+        provider_descriptors: Optional[Mapping[str, Any]] = None,
+        execution_mode: Optional[str] = None,
+        ear_mode: Optional[str] = None,
+        reflex_mode: Optional[str] = None,
+        brain_mode: Optional[str] = None,
+        tool_mode: Optional[str] = None,
         audit_dir: Optional[str | Path] = None,
         max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS,
         chunk_delay_s: float = 0.005,
@@ -777,9 +989,60 @@ class DirectAudioSkydiveSession:
         self._brain_turn_fn = brain_turn_fn
         self._tool_runner_fn = tool_runner_fn
 
+        # Codex Astra P0.8: explicit per-organ execution modes & fail-closed live_neural verification
+        self.provider_descriptors: dict[str, dict[str, Any]] = {
+            str(k): (v.to_dict() if hasattr(v, "to_dict") else dict(v))
+            for k, v in (provider_descriptors or {}).items()
+            if isinstance(v, Mapping) or hasattr(v, "to_dict")
+        }
+        eff_ear_mode = (
+            str(ear_mode).strip().lower()
+            if ear_mode
+            else ("live_neural" if bool(getattr(self.ear_bridge, "ear_http_url", None)) else "simulated")
+        )
+        eff_reflex_mode = str(reflex_mode).strip().lower() if reflex_mode else "simulated"
+        if self._brain_turn_fn is None:
+            eff_brain_mode = "stub"
+        elif brain_mode:
+            eff_brain_mode = str(brain_mode).strip().lower()
+        else:
+            eff_brain_mode = "simulated"
+        eff_mouth_mode = self.mouth.execution_mode
+        eff_tool_mode = (
+            str(tool_mode).strip().lower()
+            if tool_mode
+            else ("live" if self._tool_runner_fn is not None else "stub")
+        )
+        self.per_organ_modes: dict[str, str] = {
+            "ear": eff_ear_mode,
+            "reflex": eff_reflex_mode,
+            "brain": eff_brain_mode,
+            "memory": "native_verified" if self.rollback_manager.native_endpoint_configured else "simulated",
+            "mouth": eff_mouth_mode,
+            "tools": eff_tool_mode,
+        }
+        # NEVER allow an override or stub/synthetic organ to claim `live_neural`!
+        all_neural_live = (
+            eff_ear_mode == "live_neural"
+            and eff_brain_mode == "live_neural"
+            and eff_mouth_mode == "live_neural"
+        )
+        if all_neural_live:
+            computed_exec_mode = "live_neural"
+        elif eff_brain_mode == "stub":
+            computed_exec_mode = "stub"
+        else:
+            computed_exec_mode = "simulated"
+        if execution_mode in ("simulated", "stub") and computed_exec_mode == "live_neural":
+            # Caller may narrow down to simulated/stub, NEVER escalate up to live_neural!
+            computed_exec_mode = str(execution_mode)
+        self.execution_mode: str = computed_exec_mode
+        self.live_neural_verified: bool = self.execution_mode == "live_neural"
+
         # 4-channel state
         self._utterance_pcm = bytearray()
         self._turn_counter: int = 0
+        self._epoch: int = 0
         self._is_speaking: bool = False
         self._closed: bool = False
         self._active_turn_task: Optional[asyncio.Task[Any]] = None
@@ -800,6 +1063,127 @@ class DirectAudioSkydiveSession:
         self.emitted_json_events: list[dict[str, Any]] = []
         self.emitted_audio_chunks: list[bytes] = []
         self.turn_history: list[dict[str, Any]] = []
+
+    def build_provider_receipt(
+        self,
+        *,
+        turn_id: Optional[int] = None,
+        audio_num_tokens: Optional[int] = None,
+        audio_hidden_size: Optional[int] = None,
+        snapshot_id: Optional[str] = None,
+        mouth_chunks_emitted: int = 0,
+        tools_delivered: int = 0,
+        tools_dispatched: int = 0,
+        brain_meta: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Build a structured, honest end-to-end provider receipt for this session or turn."""
+        bmeta = dict(brain_meta or {})
+        scripted_brain = bool(self._brain_turn_fn is None or bmeta.get("scripted_fallback", False))
+        brain_mode = "stub" if scripted_brain else str(bmeta.get("brain_mode") or self.per_organ_modes["brain"])
+        mouth_mode = self.mouth.execution_mode
+        ear_mode = self.per_organ_modes["ear"]
+        all_live = (
+            ear_mode == "live_neural"
+            and brain_mode == "live_neural"
+            and mouth_mode == "live_neural"
+            and not scripted_brain
+            and not self.mouth.is_synthetic
+        )
+        eff_exec_mode = "live_neural" if all_live else ("stub" if scripted_brain else "simulated")
+
+        def _pid(role: str, fallback: str) -> str:
+            desc = self.provider_descriptors.get(role)
+            if isinstance(desc, Mapping) and desc.get("provider_id"):
+                return str(desc["provider_id"])
+            return fallback
+
+        return {
+            "schema": "kvdeck.chimera.provider_receipt.v1",
+            "session_id": self.session_id,
+            "turn_id": turn_id,
+            "epoch": self._epoch,
+            "execution_mode": eff_exec_mode,
+            "live_neural_verified": bool(all_live),
+            "per_organ_modes": {
+                **self.per_organ_modes,
+                "brain": brain_mode,
+                "mouth": mouth_mode,
+            },
+            "providers": {
+                "ear": {
+                    "provider_id": _pid("ear", f"platoear-{self.ear_bridge.active_version}"),
+                    "mode": ear_mode,
+                    "ear_version": self.ear_bridge.active_version,
+                    "num_tokens": audio_num_tokens,
+                    "hidden_size": audio_hidden_size,
+                    "descriptor": self.provider_descriptors.get("ear"),
+                },
+                "reflex": {
+                    "provider_id": _pid("reflex", f"duplex-jepa-{self.reflex_hook.version}"),
+                    "mode": self.per_organ_modes["reflex"],
+                    "duplex_version": self.reflex_hook.version,
+                    "tick_ms": self.accumulator.tick_ms,
+                    "descriptor": self.provider_descriptors.get("reflex"),
+                },
+                "brain": {
+                    "provider_id": str(bmeta.get("provider_id") or _pid("brain", "chimera-brain-stub")),
+                    "mode": brain_mode,
+                    "max_tokens": self.max_tokens,
+                    "scripted_fallback": scripted_brain,
+                    "descriptor": self.provider_descriptors.get("brain"),
+                },
+                "mouth": {
+                    "provider_id": _pid("mouth", self.mouth.provider_id),
+                    "mode": mouth_mode,
+                    "mouth_mode": self.mouth.mode,
+                    "synthetic_audio": self.mouth.is_synthetic,
+                    "chunks_emitted": int(mouth_chunks_emitted),
+                    "descriptor": self.provider_descriptors.get("mouth"),
+                },
+                "memory": {
+                    "provider_id": _pid("memory", "kvcore-retconshear-b10"),
+                    "mode": self.rollback_manager.status()["rollback_mode"],
+                    "native_rollback_configured": self.rollback_manager.native_endpoint_configured,
+                    "snapshot_id": snapshot_id,
+                    "descriptor": self.provider_descriptors.get("memory"),
+                },
+                "tools": {
+                    "provider_id": "studio-kernel-tools" if self._tool_runner_fn is not None else "echo-tool-stub",
+                    "mode": self.per_organ_modes["tools"],
+                    "tools_delivered": int(tools_delivered),
+                    "tools_dispatched": int(tools_dispatched),
+                },
+            },
+            "anti_cheat_receipt": build_direct_audio_anti_cheat_receipt(
+                audio_embeds_via_flare_arena=True,
+                caller_transcript_passed_to_llm=False,
+                asr_calls=0,
+                ear_bridge_version=self.ear_bridge.active_version,
+                duplex_jepa_version=self.reflex_hook.version,
+            ),
+        }
+
+    def build_session_ready_payload(self) -> dict[str, Any]:
+        """Build the initial `session_ready` control payload including honest execution mode & descriptors."""
+        return {
+            "type": "session_ready",
+            "session_id": self.session_id,
+            "epoch": self._epoch,
+            "execution_mode": self.execution_mode,
+            "live_neural_verified": self.live_neural_verified,
+            "per_organ_modes": dict(self.per_organ_modes),
+            "provider_descriptors": dict(self.provider_descriptors),
+            "provider_receipt": self.build_provider_receipt(),
+            "atomic_frame_ms": ATOMIC_WS_FRAME_MS,
+            "atomic_frame_bytes": ATOMIC_WS_FRAME_BYTES,
+            "tick_ms": self.accumulator.tick_ms,
+            "ear": self.ear_bridge.status(),
+            "sad_gate": self.ear_bridge.sad_gate.status(),
+            "reflex": self.reflex_hook.status(),
+            "mouth": self.mouth.status(),
+            "rollback_manager": self.rollback_manager.status(),
+            "brick_mount_guard": self.brick_guard.status(),
+        }
 
     async def start(self) -> None:
         """Start the independent `tool_exec` async background worker."""
@@ -958,7 +1342,8 @@ class DirectAudioSkydiveSession:
                     "effective_hz": sad_dec.effective_hz,
                     "sad_speech_prob": sad_dec.sad_speech_prob,
                     "is_speaking": self._is_speaking,
-                    "active_shm_spans": self.shm_writer.active_count(),
+                    "epoch": self._epoch,
+                    "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
                     "snapshot_epoch": self.rollback_manager.active_gdn_epoch,
                     "pending_tool_results": len(self._completed_tool_results),
                     "in_flight_tools": len(self._in_flight_tools),
@@ -1015,6 +1400,8 @@ class DirectAudioSkydiveSession:
         self._in_flight_reply_text = ""
         self._in_flight_gen_tokens = []
         self._in_flight_audio_emitted_s = 0.0
+        self._epoch += 1
+        turn_epoch = self._epoch
 
         # Deliver any completed background tool results at this clean turn boundary
         boundary_tools = self.drain_completed_tool_results()
@@ -1035,6 +1422,9 @@ class DirectAudioSkydiveSession:
             {
                 "type": "snapshot_status",
                 "event": "pre_turn_snapshot_captured",
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+                "epoch": turn_epoch,
                 "snapshot": snap_handle.to_dict(),
                 "tool_results_delivered": boundary_tools,
             }
@@ -1047,6 +1437,7 @@ class DirectAudioSkydiveSession:
             num_tokens=num_tokens,
             tag=f"t{turn_id}",
             session_id=self.session_id,
+            turn_id=turn_id,
         ) as lease:
             span_dict = lease.to_span_dict(
                 placeholder_tag="<|chimera_audio_0|>",
@@ -1055,6 +1446,7 @@ class DirectAudioSkydiveSession:
             turn_ctx = {
                 "session_id": self.session_id,
                 "turn_id": turn_id,
+                "epoch": turn_epoch,
                 "snapshot": snap_handle.to_dict(),
                 "audio_span": span_dict,
                 "shm_path": lease.shm_path,
@@ -1071,6 +1463,9 @@ class DirectAudioSkydiveSession:
                 tool_note = f" Integrated {len(boundary_tools)} tool result(s)." if boundary_tools else ""
                 brain_reply = {
                     "ok": True,
+                    "scripted_fallback": True,
+                    "brain_mode": "stub",
+                    "provider_id": "chimera-brain-scripted-stub",
                     "max_tokens": self.max_tokens,
                     "content": (
                         f"<think>Direct Neural Audio turn {turn_id} via PlatoEar {self.ear_bridge.active_version} "
@@ -1083,8 +1478,10 @@ class DirectAudioSkydiveSession:
         # Exiting `async with` guarantees `lease.unlink()` has ALREADY executed before TTS starts!
 
         # 4. Dispatch any requested tool calls onto non-blocking `tool_exec` queue
+        dispatched_tools = 0
         for tc in brain_reply.get("tool_calls") or ():
             if isinstance(tc, Mapping) and tc.get("name"):
+                dispatched_tools += 1
                 await self.enqueue_tool_call(
                     str(tc["name"]),
                     tc.get("arguments") if isinstance(tc.get("arguments"), Mapping) else {},
@@ -1100,31 +1497,51 @@ class DirectAudioSkydiveSession:
         self.rollback_manager.advance_in_flight_generation(generated_tokens=max(1, len(gen_tokens)))
 
         self._is_speaking = True
+        chunks_emitted = 0
         try:
             async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
                 say_text,
                 chunk_delay_s=self.chunk_delay_s,
             ):
+                if turn_epoch != self._epoch:
+                    break
+                chunks_emitted += 1
                 self._in_flight_audio_emitted_s += (len(pcm_chunk) / 2.0) / 24_000.0
-                await self._emit_audio_bytes(pcm_chunk)
                 await self._emit_json(
                     {
                         "type": "speak_chunk",
+                        "session_id": self.session_id,
                         "turn_id": turn_id,
+                        "epoch": turn_epoch,
                         "bytes": len(pcm_chunk),
                         **meta,
                     }
                 )
+                await self._emit_audio_bytes(pcm_chunk)
         finally:
             self._is_speaking = False
 
         # Clean completion without barge-in -> commit snapshot
         commit_info = self.rollback_manager.commit_turn_snapshot(snap_handle.snapshot_id)
         self._active_snapshot = None
+        provider_receipt = self.build_provider_receipt(
+            turn_id=turn_id,
+            audio_num_tokens=num_tokens,
+            audio_hidden_size=hidden_size,
+            snapshot_id=snap_handle.snapshot_id,
+            mouth_chunks_emitted=chunks_emitted,
+            tools_delivered=len(boundary_tools),
+            tools_dispatched=dispatched_tools,
+            brain_meta=brain_reply,
+        )
         summary = {
             "type": "turn_complete",
             "session_id": self.session_id,
             "turn_id": turn_id,
+            "epoch": turn_epoch,
+            "execution_mode": provider_receipt["execution_mode"],
+            "live_neural_verified": provider_receipt["live_neural_verified"],
+            "provider_receipt": provider_receipt,
             "ear_version": self.ear_bridge.active_version,
             "audio_num_tokens": num_tokens,
             "audio_hidden_size": hidden_size,
@@ -1133,7 +1550,8 @@ class DirectAudioSkydiveSession:
             "max_tokens": self.max_tokens,
             "tool_results_delivered": boundary_tools,
             "snapshot_commit": commit_info,
-            "active_shm_spans": self.shm_writer.active_count(),
+            "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
+            "shm_ownership": self.shm_writer.session_telemetry(self.session_id),
         }
         self.turn_history.append(summary)
         await self._emit_json(summary)
@@ -1149,12 +1567,17 @@ class DirectAudioSkydiveSession:
         reason: str = "duplex_jepa_barge_in",
         barge_probs: Optional[Mapping[str, float]] = None,
         invalidate_tool_ids: Sequence[str] = (),
+        requested_epoch: Optional[int] = None,
     ) -> dict[str, Any]:
         """Cancel in-flight `think` + `speak` cleanly and restore pre-turn 30-layer GDN + KV snapshot."""
         snap = self._active_snapshot
         reply_text = self._in_flight_reply_text
         gen_tokens = list(self._in_flight_gen_tokens)
         cut_s = self._in_flight_audio_emitted_s
+
+        # Advance monotonic epoch immediately so any trailing audio chunks are dropped cleanly
+        self._epoch = max(self._epoch + 1, int(requested_epoch or 0))
+        barge_epoch = self._epoch
 
         # 1. Cancel in-flight think/speak task and await clean unwinding (unlinks active /dev/shm!)
         task = self._active_turn_task
@@ -1169,8 +1592,11 @@ class DirectAudioSkydiveSession:
                 pass
         self._is_speaking = False
 
-        # Guarantee zero lingering SHM leases after task cancellation
-        self.shm_writer.cleanup_all()
+        # Codex Astra P0.10: scope SHM cleanup STRICTLY to this session_id (never free foreign sessions!)
+        shm_cleanup = self.shm_writer.cleanup_session(
+            self.session_id,
+            reason=f"barge_in:{reason}",
+        )
 
         # 2. Preserve safe background async tools unless explicitly invalidated
         invalidated = set(str(tid) for tid in invalidate_tool_ids)
@@ -1206,10 +1632,13 @@ class DirectAudioSkydiveSession:
             "type": "barge_in_flush",
             "yield_decision": "<BARGE_IN_FLUSH>",
             "session_id": self.session_id,
+            "epoch": barge_epoch,
             "reason": str(reason),
             "rollback": rollback_event,
             "preserved_background_tool_ids": preserved_tools,
-            "active_shm_spans": self.shm_writer.active_count(),
+            "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
+            "total_writer_shm_spans": self.shm_writer.active_count(),
+            "shm_cleanup": shm_cleanup,
             "fresh_turn_ready": True,
         }
         await self._emit_json(payload)
@@ -1344,10 +1773,28 @@ class DirectAudioSkydiveSession:
             return resp
 
         if mtype == "barge_in":
+            target_sid = str(msg.get("session_id") or "").strip()
+            if target_sid and target_sid != self.session_id:
+                ignored = {
+                    "type": "barge_in_ignored",
+                    "session_id": self.session_id,
+                    "requested_session_id": target_sid,
+                    "reason": "session_id_mismatch",
+                }
+                await self._emit_json(ignored)
+                return ignored
+            raw_ep = msg.get("epoch")
+            req_ep: Optional[int] = None
+            if raw_ep is not None:
+                try:
+                    req_ep = int(raw_ep)
+                except (TypeError, ValueError):
+                    req_ep = None
             return await self.handle_barge_in(
                 reason=str(msg.get("reason") or "ws_client_barge_in"),
                 barge_probs=msg.get("duplex_probs") if isinstance(msg.get("duplex_probs"), Mapping) else None,
                 invalidate_tool_ids=msg.get("invalidate_tool_ids") or (),
+                requested_epoch=req_ep,
             )
 
         if mtype == "tool_event":
@@ -1382,8 +1829,10 @@ class DirectAudioSkydiveSession:
             resp = {
                 "type": "snapshot_status",
                 "session_id": self.session_id,
+                "epoch": self._epoch,
                 "rollback_manager": self.rollback_manager.status(),
-                "active_shm_spans": self.shm_writer.active_count(),
+                "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
+                "shm_ownership": self.shm_writer.session_telemetry(self.session_id),
                 "host_shm_spans": count_shm_spans(prefix=self.shm_writer.prefix, shm_dir=self.shm_writer.shm_dir),
             }
             await self._emit_json(resp)
@@ -1435,6 +1884,12 @@ class DirectAudioSkydiveSession:
         last_dec = self._last_duplex_decision.to_dict() if self._last_duplex_decision else None
         return {
             "session_id": self.session_id,
+            "epoch": self._epoch,
+            "execution_mode": self.execution_mode,
+            "live_neural_verified": self.live_neural_verified,
+            "per_organ_modes": dict(self.per_organ_modes),
+            "provider_descriptors": dict(self.provider_descriptors),
+            "provider_receipt": self.build_provider_receipt(),
             "is_speaking": self._is_speaking,
             "turn_counter": self._turn_counter,
             "accumulator": self.accumulator.status(),
@@ -1445,10 +1900,11 @@ class DirectAudioSkydiveSession:
             "mouth": self.mouth.status(),
             "rollback_manager": self.rollback_manager.status(),
             "brick_mount_guard": self.brick_guard.status(),
-            "active_shm_spans": self.shm_writer.active_count(),
+            "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
+            "shm_ownership": self.shm_writer.session_telemetry(self.session_id),
             "in_flight_tools": sorted(self._in_flight_tools.keys()),
             "pending_tool_results": len(self._completed_tool_results),
-            "anti_cheat_receipt": build_zero_asr_anti_cheat_receipt(
+            "anti_cheat_receipt": build_direct_audio_anti_cheat_receipt(
                 audio_embeds_via_flare_arena=True,
                 caller_transcript_passed_to_llm=False,
                 asr_calls=0,
@@ -1458,7 +1914,7 @@ class DirectAudioSkydiveSession:
         }
 
     async def close(self) -> None:
-        """Abrupt-disconnect & `CancelledError`-safe teardown guaranteeing 0 leaked `/dev/shm` segments."""
+        """Abrupt-disconnect & `CancelledError`-safe teardown guaranteeing 0 leaked `/dev/shm` segments for THIS session."""
         self._closed = True
         try:
             if self._active_turn_task is not None and not self._active_turn_task.done():
@@ -1478,7 +1934,7 @@ class DirectAudioSkydiveSession:
                 self._tool_worker_task = None
         finally:
             self._is_speaking = False
-            self.shm_writer.cleanup_all()
+            self.shm_writer.cleanup_session(self.session_id, reason="session_close")
 
 
 # ---------------------------------------------------------------------------
@@ -1579,22 +2035,7 @@ def serve_rfc6455_direct_audio_connection(
 
     try:
         loop.run_until_complete(session.start())
-        loop.run_until_complete(
-            _send_json(
-                {
-                    "type": "session_ready",
-                    "session_id": session.session_id,
-                    "atomic_frame_ms": ATOMIC_WS_FRAME_MS,
-                    "atomic_frame_bytes": ATOMIC_WS_FRAME_BYTES,
-                    "tick_ms": session.accumulator.tick_ms,
-                    "ear": session.ear_bridge.status(),
-                    "sad_gate": session.ear_bridge.sad_gate.status(),
-                    "reflex": session.reflex_hook.status(),
-                    "mouth": session.mouth.status(),
-                    "brick_mount_guard": session.brick_guard.status(),
-                }
-            )
-        )
+        loop.run_until_complete(_send_json(session.build_session_ready_payload()))
         while True:
             opcode, payload = rfc6455_recv_frame(sock)
             if opcode == 0x8:  # Close
@@ -1679,20 +2120,7 @@ class DirectAudioWsServer:
         self.active_sessions[session.session_id] = session
         try:
             await session.start()
-            await _send_json(
-                {
-                    "type": "session_ready",
-                    "session_id": session.session_id,
-                    "atomic_frame_ms": ATOMIC_WS_FRAME_MS,
-                    "atomic_frame_bytes": ATOMIC_WS_FRAME_BYTES,
-                    "tick_ms": session.accumulator.tick_ms,
-                    "ear": session.ear_bridge.status(),
-                    "sad_gate": session.ear_bridge.sad_gate.status(),
-                    "reflex": session.reflex_hook.status(),
-                    "mouth": session.mouth.status(),
-                    "brick_mount_guard": session.brick_guard.status(),
-                }
-            )
+            await _send_json(session.build_session_ready_payload())
             async for message in websocket:
                 if isinstance(message, (bytes, bytearray)):
                     await session.ingest_pcm_frame(bytes(message))
@@ -1798,20 +2226,7 @@ class DirectAudioWsServer:
         self.active_sessions[session.session_id] = session
         try:
             await session.start()
-            await _send_json(
-                {
-                    "type": "session_ready",
-                    "session_id": session.session_id,
-                    "atomic_frame_ms": ATOMIC_WS_FRAME_MS,
-                    "atomic_frame_bytes": ATOMIC_WS_FRAME_BYTES,
-                    "tick_ms": session.accumulator.tick_ms,
-                    "ear": session.ear_bridge.status(),
-                    "sad_gate": session.ear_bridge.sad_gate.status(),
-                    "reflex": session.reflex_hook.status(),
-                    "mouth": session.mouth.status(),
-                    "brick_mount_guard": session.brick_guard.status(),
-                }
-            )
+            await _send_json(session.build_session_ready_payload())
             while True:
                 opcode, payload = await _ws_recv_frame()
                 if opcode == 0x8:

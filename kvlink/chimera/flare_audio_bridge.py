@@ -1,6 +1,6 @@
-"""Unified Direct Neural Audio `flare-h7-chimera-audio` Bridge, Pluggable Ear/Reflex & Mouth Safety Pack.
+"""Unified Direct Neural Audio — PlatoEar (MOSS-0.6B → Qwen4-35B) `flare-h7-chimera-audio` Bridge, Pluggable Ear/Reflex & Mouth Safety Pack.
 
-Implements the CPU-verifiable and live-ready Direct Neural Audio (`PlatoEar`) bridge for `chimerad`
+Implements the CPU-verifiable and live-ready Direct Neural Audio (`PlatoEar (MOSS-0.6B → Qwen4-35B)`) bridge for `chimerad`
 and KVDeck Studio (Tables 165, 169, 170, 171, 184, 185, 193):
   1. `ShmBf16AudioSpanWriter` — unlink-safe `/dev/shm` BF16 writer & fail-closed validator
      matching `helios/src/audio_embeds.rs` HTTP 400 contract (`hidden_size=2048`, `dtype="bf16"`,
@@ -231,7 +231,7 @@ def validate_standing_max_tokens(max_tokens: int) -> int:
     return val
 
 
-def audit_zero_asr_hard_rule_8(paths: Iterable[Path]) -> dict[str, Any]:
+def audit_direct_audio_hard_rule_8(paths: Iterable[Path]) -> dict[str, Any]:
     """Static AST audit enforcing Hard Rule #8 (Direct Neural Audio only; no speech-to-text cascade imports or calls)."""
     forbidden_imports: list[dict[str, str]] = []
     forbidden_calls: list[dict[str, str]] = []
@@ -269,7 +269,7 @@ def audit_zero_asr_hard_rule_8(paths: Iterable[Path]) -> dict[str, Any]:
     }
 
 
-def build_zero_asr_anti_cheat_receipt(
+def build_direct_audio_anti_cheat_receipt(
     *,
     audio_embeds_via_flare_arena: bool = True,
     caller_transcript_passed_to_llm: bool = False,
@@ -531,7 +531,7 @@ def _validate_clean_shm_path(shm_path: str, *, shm_dir: str = FLARE_AUDIO_SHM_DI
 
 @dataclass
 class ShmBf16SpanLease:
-    """Active `/dev/shm` BF16 span lease with deterministic `unlink` cleanup."""
+    """Active `/dev/shm` BF16 span lease with deterministic `unlink` cleanup and session/turn ownership."""
 
     shm_path: str
     num_tokens: int
@@ -539,6 +539,9 @@ class ShmBf16SpanLease:
     nbytes: int
     sha256: str
     dtype: str = FLARE_AUDIO_DTYPE
+    session_id: str = "default"
+    turn_id: Optional[str] = None
+    created_at_s: float = field(default_factory=time.time)
     _on_release: Optional[Callable[[str], None]] = field(default=None, repr=False)
     _released: bool = field(default=False, init=False, repr=False)
 
@@ -752,18 +755,76 @@ class ShmBf16AudioSpanWriter:
         self.max_tokens = int(max_tokens)
         self._lock = threading.Lock()
         self._active: dict[str, ShmBf16SpanLease] = {}
+        self._session_allocated: dict[str, int] = {}
+        self._session_released: dict[str, int] = {}
+        self._session_bytes_staged: dict[str, int] = {}
+
+    @staticmethod
+    def _sanitize_session_id(session_id: Optional[str], default: str = "default") -> str:
+        raw = str(session_id if session_id is not None else default)
+        return re.sub(r"[^a-zA-Z0-9_-]+", "_", raw)[:48] or default
+
+    @staticmethod
+    def _normalize_turn_id(turn_id: Optional[int | str]) -> Optional[str]:
+        if turn_id is None:
+            return None
+        cleaned = str(turn_id).strip()
+        return cleaned if cleaned else None
 
     def _forget(self, path: str) -> None:
         with self._lock:
-            self._active.pop(path, None)
+            lease = self._active.pop(path, None)
+            if lease is not None:
+                sid = lease.session_id
+                self._session_released[sid] = self._session_released.get(sid, 0) + 1
 
-    def active_paths(self) -> tuple[str, ...]:
+    def active_paths(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        turn_id: Optional[int | str] = None,
+    ) -> tuple[str, ...]:
+        safe_sid = self._sanitize_session_id(session_id, default="") if session_id is not None else None
+        norm_tid = self._normalize_turn_id(turn_id)
         with self._lock:
-            return tuple(sorted(self._active.keys()))
+            out = [
+                path
+                for path, lease in self._active.items()
+                if (safe_sid is None or lease.session_id == safe_sid)
+                and (norm_tid is None or lease.turn_id == norm_tid)
+            ]
+            return tuple(sorted(out))
 
-    def active_count(self) -> int:
+    def active_count(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        turn_id: Optional[int | str] = None,
+    ) -> int:
+        return len(self.active_paths(session_id=session_id, turn_id=turn_id))
+
+    def session_telemetry(self, session_id: str) -> dict[str, Any]:
+        """Return non-mutating ownership & leak telemetry scoped to `session_id`."""
+        safe_sid = self._sanitize_session_id(session_id, default=self.session_id)
+        now = time.time()
         with self._lock:
-            return len(self._active)
+            owned = [lease for lease in self._active.values() if lease.session_id == safe_sid]
+            foreign = len(self._active) - len(owned)
+            oldest_ms = (
+                round(max(0.0, (now - min(l.created_at_s for l in owned)) * 1000.0), 2)
+                if owned
+                else 0.0
+            )
+            return {
+                "session_id": safe_sid,
+                "allocated_spans": int(self._session_allocated.get(safe_sid, 0)),
+                "released_spans": int(self._session_released.get(safe_sid, 0)),
+                "bytes_staged": int(self._session_bytes_staged.get(safe_sid, 0)),
+                "owned_active_spans": len(owned),
+                "oldest_owned_span_ms": oldest_ms,
+                "foreign_spans_untouched": foreign,
+                "cleanup_verified": len(owned) == 0,
+            }
 
     def stage_span(
         self,
@@ -773,6 +834,7 @@ class ShmBf16AudioSpanWriter:
         num_tokens: int | None = None,
         tag: str = "turn",
         session_id: Optional[str] = None,
+        turn_id: Optional[int | str] = None,
     ) -> ShmBf16SpanLease:
         """Validate, pack, and atomically write BF16 embeddings into `/dev/shm` (`CancelledError`-safe)."""
         raw, t_len, h_dim = pack_bf16_audio_embeds(
@@ -782,9 +844,10 @@ class ShmBf16AudioSpanWriter:
             max_tokens=self.max_tokens,
             num_tokens=num_tokens,
         )
-        safe_session = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(session_id or self.session_id))[:24] or "default"
+        safe_session = self._sanitize_session_id(session_id, default=self.session_id)
+        norm_turn = self._normalize_turn_id(turn_id)
         safe_tag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(tag or "turn"))[:24] or "turn"
-        fname = f"{self.prefix}{os.getpid()}_{safe_session}_{safe_tag}_{uuid.uuid4().hex[:12]}.bf16"
+        fname = f"{self.prefix}{os.getpid()}_{safe_session[:24]}_{safe_tag}_{uuid.uuid4().hex[:12]}.bf16"
         shm_path = _validate_clean_shm_path(f"{self.shm_dir}/{fname}", shm_dir=self.shm_dir)
         os.makedirs(self.shm_dir, exist_ok=True)
         fd = -1
@@ -818,14 +881,48 @@ class ShmBf16AudioSpanWriter:
             hidden_size=h_dim,
             nbytes=len(raw),
             sha256=digest,
+            session_id=safe_session,
+            turn_id=norm_turn,
             _on_release=self._forget,
         )
         with self._lock:
             self._active[shm_path] = lease
+            self._session_allocated[safe_session] = self._session_allocated.get(safe_session, 0) + 1
+            self._session_bytes_staged[safe_session] = self._session_bytes_staged.get(safe_session, 0) + len(raw)
         return lease
 
+    def cleanup_session(
+        self,
+        session_id: str,
+        *,
+        turn_id: Optional[int | str] = None,
+        reason: str = "session_cleanup",
+    ) -> dict[str, Any]:
+        """Unlink ONLY SHM leases owned by `(session_id, turn_id)` — NEVER touches foreign sessions!"""
+        safe_sid = self._sanitize_session_id(session_id, default=self.session_id)
+        norm_tid = self._normalize_turn_id(turn_id)
+        with self._lock:
+            matching = [
+                lease
+                for lease in self._active.values()
+                if lease.session_id == safe_sid and (norm_tid is None or lease.turn_id == norm_tid)
+            ]
+        released_here = 0
+        for lease in matching:
+            if lease.unlink():
+                released_here += 1
+        telem = self.session_telemetry(safe_sid)
+        telem["turn_id"] = norm_tid
+        telem["released_in_cleanup"] = released_here
+        telem["cleanup_reason"] = str(reason or "session_cleanup")
+        if norm_tid is not None:
+            remaining_for_turn = self.active_count(session_id=safe_sid, turn_id=norm_tid)
+            telem["turn_active_spans"] = remaining_for_turn
+            telem["cleanup_verified"] = remaining_for_turn == 0
+        return telem
+
     def cleanup_all(self) -> int:
-        """Unlink all tracked SHM leases owned by this writer."""
+        """Unlink all tracked SHM leases owned by this writer (daemon-wide teardown ONLY)."""
         with self._lock:
             leases = list(self._active.values())
         removed = 0
@@ -1882,7 +1979,7 @@ class RetconShearB10Ledger:
                 "spoken_prefix_approx": (" ".join(words[:n_words_spoken]) + "—") if words else "",
                 "tombstoned_tail_approx": " ".join(words[n_words_spoken:]) if words else "",
                 "kv_branch_action": "B10_TOMBSTONE_UNSPOKEN_TAIL_AND_GRAFT_NEXT_AUDIO_KV",
-                "zero_asr_verified": True,
+                "direct_audio_verified": True,
             }
             raw = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
             sha = hashlib.sha256(raw).hexdigest()
@@ -2938,7 +3035,7 @@ class FlareAudioEmbedsClient:
         if self.audit_dir is None:
             return None
         self.audit_dir.mkdir(parents=True, exist_ok=True)
-        audit_file = self.audit_dir / "chimera_zero_asr_raw_audit.jsonl"
+        audit_file = self.audit_dir / "chimera_platoear_raw_audit.jsonl"
         body_sha = hashlib.sha256(raw_body.encode("utf-8")).hexdigest()
         entry = {
             "ts_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -3004,13 +3101,13 @@ class FlareAudioEmbedsClient:
         top_k: int = 20,
         seed: Optional[int] = None,
         cache_salt: Optional[str] = None,
-        audit_tag: str = "zero_asr_turn",
+        audit_tag: str = "platoear_turn",
         transport_fn: Optional[Callable[[str, dict[str, Any]], tuple[int, str]]] = None,
     ) -> dict[str, Any]:
         """Stage BF16 embeddings (unlink-safe SHM or base64), POST to Flare, and capture durable audit."""
         t0 = time.perf_counter()
         eff_placeholder = self.placeholder_token_id if placeholder_token_id is None else placeholder_token_id
-        receipt = build_zero_asr_anti_cheat_receipt(
+        receipt = build_direct_audio_anti_cheat_receipt(
             audio_embeds_via_flare_arena=True,
             caller_transcript_passed_to_llm=False,
             asr_calls=0,
@@ -3154,8 +3251,8 @@ __all__ = [
     "FORBIDDEN_ASR_MODULES",
     "is_allowed_local_endpoint",
     "validate_standing_max_tokens",
-    "audit_zero_asr_hard_rule_8",
-    "build_zero_asr_anti_cheat_receipt",
+    "audit_direct_audio_hard_rule_8",
+    "build_direct_audio_anti_cheat_receipt",
     "validate_bf16_bytes",
     "pack_bf16_audio_embeds",
     "count_shm_spans",

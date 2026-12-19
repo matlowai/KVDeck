@@ -59,7 +59,7 @@ from kvlink.chimera import (
     DirectAudioSkydiveSession,
     DualMouthAdapter,
     NonDestructiveMuteGate,
-    audit_zero_asr_hard_rule_8,
+    audit_direct_audio_hard_rule_8,
 )
 from kvlink.studio.adapters import HeliosAdapter
 from kvlink.studio.guardrails import GuardrailsEngine
@@ -800,7 +800,7 @@ class TestStudioUXHygieneAndHardRule8(unittest.TestCase):
             REPO_ROOT / "kvlink" / "chimera" / "direct_audio_ws_server.py",
             REPO_ROOT / "kvlink" / "chimera" / "chimerad.py",
         ]
-        ast_audit = audit_zero_asr_hard_rule_8(py_files)
+        ast_audit = audit_direct_audio_hard_rule_8(py_files)
         self.assertTrue(ast_audit["ast_audit_pass"], f"Hard Rule #8 AST audit failed: {ast_audit}")
 
         # Zero-banned-terms hygiene check across ALL modified/added studio/ & kvlink/ files

@@ -431,7 +431,7 @@ class GuardrailsEngine:
             if audit_path is not None
             else (Path.home() / ".local" / "state" / "kvlink" / "studio_audit.jsonl")
         )
-        self.human_token = human_token or secrets.token_urlsafe(32)
+        self.human_token = secrets.token_urlsafe(32) if human_token is None else str(human_token).strip()
         self._lock = threading.RLock()
         self._floor: dict[str, Any] = self._load_floor()
         self._policy: dict[str, Any] = self._normalize_workspace_policy(
@@ -605,6 +605,8 @@ class GuardrailsEngine:
         return DEFAULT_RANK_KEYS
 
     def verify_human_token(self, token: Optional[str]) -> bool:
+        if not self.human_token:
+            return False
         tok = (token or "").strip()
         return bool(tok) and hmac.compare_digest(tok, self.human_token)
 
@@ -756,6 +758,12 @@ class GuardrailsEngine:
                 return False, f"Disallowed Referer host: {rhost}"
 
         token = (low.get("x-studio-human-token") or "").strip()
+        if not token:
+            auth_hdr = (low.get("authorization") or "").strip()
+            if auth_hdr.lower().startswith("bearer "):
+                token = auth_hdr[7:].strip()
+        if not self.human_token:
+            return False, "No human_token configured on GuardrailsEngine"
         if not token or not hmac.compare_digest(token, self.human_token):
             return False, "Missing or invalid X-Studio-Human-Token"
 

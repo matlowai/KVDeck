@@ -1626,19 +1626,29 @@ export function createStudioSDK() {
         }),
       resolveWsUrl: (rawUrl = "") => {
         const cleaned = String(rawUrl || "").trim();
+        const appendToken = (urlStr) => {
+          if (!_humanToken || /[?&]token=/.test(urlStr)) return urlStr;
+          const sep = urlStr.includes("?") ? "&" : "?";
+          return `${urlStr}${sep}token=${encodeURIComponent(_humanToken)}`;
+        };
         if (cleaned.startsWith("/")) {
-          if (typeof window !== "undefined" && window.location?.host) {
-            const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-            return `${proto}//${window.location.host}${cleaned}`;
-          }
-          return `ws://127.0.0.1:8770${cleaned}`;
+          const base =
+            typeof window !== "undefined" && window.location?.host
+              ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${cleaned}`
+              : `ws://127.0.0.1:8770${cleaned}`;
+          return appendToken(base);
         }
-        if (cleaned) return cleaned;
+        if (cleaned) {
+          if (typeof window !== "undefined" && window.location?.host && cleaned.includes(`//${window.location.host}/`)) {
+            return appendToken(cleaned);
+          }
+          return cleaned;
+        }
         if (typeof window !== "undefined" && window.location?.host) {
           const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-          return `${proto}//${window.location.host}/ws/studio/chimera/direct_audio`;
+          return appendToken(`${proto}//${window.location.host}/ws/studio/chimera/direct_audio`);
         }
-        return "ws://127.0.0.1:8770/ws/studio/chimera/direct_audio";
+        return appendToken("ws://127.0.0.1:8770/ws/studio/chimera/direct_audio");
       },
     },
   };

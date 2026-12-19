@@ -663,7 +663,7 @@ class TestStudioEndpointsLiveWsCockpitAndHygiene(unittest.TestCase):
             import websockets
 
             async with websockets.connect(
-                f"ws://127.0.0.1:{self.port}/ws/studio/chimera/direct_audio"
+                f"ws://127.0.0.1:{self.port}/ws/studio/chimera/direct_audio?token={self.token}"
             ) as ws:
                 ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
                 self.assertEqual(ready["type"], "session_ready")

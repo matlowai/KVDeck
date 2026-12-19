@@ -1,12 +1,12 @@
-"""1-Command Unified Zero-ASR Chimera Launcher (`python -m kvlink.chimera.launch_zero_asr`).
+"""1-Command Unified Direct Neural Audio — PlatoEar (MOSS-0.6B → Qwen4-35B) Chimera Launcher (`python -m kvlink.chimera.launch_platoear`).
 
-Connects all organs into a single validated Zero-ASR voice stack:
+Connects all organs into a single validated Direct Neural Audio (`PlatoEar (MOSS-0.6B → Qwen4-35B)`) voice stack:
   - BRAIN  : `flare-h7-chimera-audio` (`http://127.0.0.1:18091`, BF16 SHM `audio_embeds_spans`,
              `max_tokens=262144`, ZERO `thinking_token_budget`, `.kvcore/` `kvlink_brick_ids`)
-  - EAR    : `MOSS-0.6B` + pluggable Ear Bridge (`v3` default `x5_qwen4_openvocab_v3_bridge.safetensors`,
-             pluggable `v4` Universal Ear)
-  - REFLEX : Pluggable `Duplex-JEPA` 80 ms hook (`v3b` / `v4` 5-way w/ `<IDLE>` / `v4b` Hybrid)
-             + `.kvcore/` `RetconShear` B10 tombstone ledger
+  - EAR    : `PlatoEar (MOSS-0.6B → Qwen4-35B)` pluggable Ear Bridge (`v3` default `x5_qwen4_openvocab_v3_bridge.safetensors`,
+             pluggable `v4` / `v5 (MOSS-0.6B → Qwen4-35B · 76.25 MB)`)
+  - REFLEX : Pluggable `Duplex-JEPA` hook (`v5` 20 ms / `v4b` / `v4` 5-way w/ `<IDLE>` / `v3b`)
+             + `.kvcore/` `RetconShear (B10)` tombstone ledger
   - MOUTH  : `MOSS-TTS-Realtime` + Table 165 `OnsetBreathChimeGuard` + Table 171
              `SteerSpeech-CH3v3` safe dial clamp (`alpha_max_angry = 0.75`, `alpha=0.0` bypass)
   - STUDIO : `KVDeck Studio` (`http://127.0.0.1:8770`) config & health bridge
@@ -16,7 +16,7 @@ durable `.qwen-audit/` capture, `anti_cheat_receipt`, and `0` leaked `/dev/shm` 
 and live `chimerad` serving mode.
 
 Standing Rules:
-  - Hard Rule #8: ZERO Whisper / ASR imports anywhere.
+  - Hard Rule #8: Direct Neural Audio only (no Whisper / ASR cascade imports anywhere).
   - Standing Output Allowance: `max_tokens = 262144` default (`>= 65536` floor).
   - Loopback / private-LAN URL enforcement on all endpoints.
 """
@@ -50,16 +50,16 @@ from kvlink.chimera.flare_audio_bridge import (
     RetconShearB10Ledger,
     ShmBf16AudioSpanWriter,
     SteerSpeechCH3v3DialClamp,
-    audit_zero_asr_hard_rule_8,
-    build_zero_asr_anti_cheat_receipt,
+    audit_direct_audio_hard_rule_8,
+    build_direct_audio_anti_cheat_receipt,
     is_allowed_local_endpoint,
     validate_standing_max_tokens,
 )
 
 
 @dataclass(frozen=True)
-class ZeroAsrLaunchConfig:
-    """Validated configuration for the 1-command Zero-ASR Chimera launcher."""
+class PlatoEarLaunchConfig:
+    """Validated configuration for the 1-command Direct Neural Audio (PlatoEar) Chimera launcher."""
 
     host: str = "127.0.0.1"
     port: int = 8780
@@ -78,7 +78,7 @@ class ZeroAsrLaunchConfig:
     onset_guard_enabled: bool = True
     onset_max_locked_ms: int = 1280
     onset_max_retries: int = 2
-    audit_dir: str = ".qwen-audit/chimera_zero_asr"
+    audit_dir: str = ".qwen-audit/chimera_platoear"
     kvcore_dir: Optional[str] = None
     dry_run: bool = False
     push_studio_config: bool = False
@@ -93,7 +93,7 @@ class ZeroAsrLaunchConfig:
         ):
             if url is not None and not is_allowed_local_endpoint(url):
                 raise ValueError(
-                    f"ZeroAsrLaunchConfig.{name} must target loopback or private LAN, got {url!r}"
+                    f"PlatoEarLaunchConfig.{name} must target loopback or private LAN, got {url!r}"
                 )
 
 
@@ -136,21 +136,21 @@ def _synth_mouth_24k_voiced(duration_s: float = 0.48, sr: int = 24_000, f0_hz: f
 
 
 def run_dry_run_pipeline(
-    cfg: ZeroAsrLaunchConfig,
+    cfg: PlatoEarLaunchConfig,
     *,
     audit_dir_override: str | Path | None = None,
     kvcore_dir_override: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Execute a 100% CPU-verifiable end-to-end Zero-ASR pipeline smoke test."""
+    """Execute a 100% CPU-verifiable end-to-end Direct Neural Audio (PlatoEar) pipeline smoke test."""
     tmp_ctx: Optional[tempfile.TemporaryDirectory[str]] = None
     try:
         if audit_dir_override is not None:
             audit_dir = Path(audit_dir_override)
         elif cfg.audit_dir:
-            tmp_ctx = tempfile.TemporaryDirectory(prefix="chimera_zero_asr_dryrun_")
+            tmp_ctx = tempfile.TemporaryDirectory(prefix="chimera_platoear_dryrun_")
             audit_dir = Path(tmp_ctx.name) / ".qwen-audit"
         else:
-            tmp_ctx = tempfile.TemporaryDirectory(prefix="chimera_zero_asr_dryrun_")
+            tmp_ctx = tempfile.TemporaryDirectory(prefix="chimera_platoear_dryrun_")
             audit_dir = Path(tmp_ctx.name) / ".qwen-audit"
         kvcore_dir = (
             Path(kvcore_dir_override)
@@ -158,7 +158,7 @@ def run_dry_run_pipeline(
             else (Path(cfg.kvcore_dir) if cfg.kvcore_dir else (audit_dir.parent / ".kvcore"))
         )
 
-        # 1. Ear Bridge (Zero-ASR PCM16 -> BF16 [T+2, 2048])
+        # 1. Ear Bridge (Direct Neural Audio PlatoEar PCM16 -> BF16 [T+2, 2048])
         ear = PluggableEarBridge(
             version=cfg.ear_bridge_version,
             checkpoint_path=cfg.ear_bridge_checkpoint,
@@ -209,7 +209,7 @@ def run_dry_run_pipeline(
             observed_wire["placeholder_token_id"] = span0.get("placeholder_token_id")
             observed_wire["kvlink_brick_ids"] = list(payload.get("kvlink_brick_ids") or [])
             resp = {
-                "id": "chatcmpl-dryrun-zero-asr",
+                "id": "chatcmpl-dryrun-platoear",
                 "object": "chat.completion",
                 "model": payload["model"],
                 "choices": [
@@ -219,8 +219,8 @@ def run_dry_run_pipeline(
                         "token_ids": [151667, 1001, 151668, 2001, 2002, 2003, 2004, 248046],
                         "message": {
                             "role": "assistant",
-                            "content": "<think>Zero-ASR audio embeddings received via Flare arena.</think>"
-                            "<say>Audio stream verified cleanly through Flare arena with zero ASR.</say>",
+                            "content": "<think>Direct Neural Audio (PlatoEar) embeddings received via Flare arena.</think>"
+                            "<say>Audio stream verified cleanly through Flare arena via PlatoEar Direct Neural Audio.</say>",
                         },
                     }
                 ],
@@ -253,7 +253,7 @@ def run_dry_run_pipeline(
         shear_rec = ledger.commit_shear(
             session_id="dry-run-session",
             turn_id=1,
-            reply_text="Audio stream verified cleanly through Flare arena with zero ASR.",
+            reply_text="Audio stream verified cleanly through Flare arena via PlatoEar Direct Neural Audio.",
             gen_token_ids=[2001, 2002, 2003, 2004],
             cut_time_s=0.22,
             total_audio_s=0.48,
@@ -277,8 +277,8 @@ def run_dry_run_pipeline(
 
         # 5. Hard Rule #8 AST + runtime anti-cheat receipt
         chimera_dir = Path(__file__).resolve().parent
-        ast_audit = audit_zero_asr_hard_rule_8(sorted(chimera_dir.glob("*.py")))
-        receipt = build_zero_asr_anti_cheat_receipt(
+        ast_audit = audit_direct_audio_hard_rule_8(sorted(chimera_dir.glob("*.py")))
+        receipt = build_direct_audio_anti_cheat_receipt(
             audio_embeds_via_flare_arena=True,
             caller_transcript_passed_to_llm=False,
             asr_calls=0,
@@ -350,13 +350,13 @@ def run_dry_run_pipeline(
             tmp_ctx.cleanup()
 
 
-def _push_config_to_studio(studio_url: str, cfg: ZeroAsrLaunchConfig) -> dict[str, Any]:
-    """Optionally push active Zero-ASR Flare/Safety config into a running KVDeck Studio server."""
+def _push_config_to_studio(studio_url: str, cfg: PlatoEarLaunchConfig) -> dict[str, Any]:
+    """Optionally push active Direct Neural Audio (PlatoEar) Flare/Safety config into a running KVDeck Studio server."""
     if not is_allowed_local_endpoint(studio_url):
         raise ValueError(f"studio_url must be loopback/LAN, got {studio_url!r}")
     url = f"{studio_url.rstrip('/')}/api/studio/chimera/config"
     body = {
-        "transport_mode": "zero_asr_ws",
+        "transport_mode": "direct_audio_ws",
         "flare_audio_enabled": True,
         "flare_audio_url": cfg.flare_url,
         "ear_bridge_version": cfg.ear_bridge_version,
@@ -384,8 +384,8 @@ def _push_config_to_studio(studio_url: str, cfg: ZeroAsrLaunchConfig) -> dict[st
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="python -m kvlink.chimera.launch_zero_asr",
-        description="1-Command Unified Zero-ASR Chimera Launcher (flare-h7-chimera-audio + Ear + Duplex-JEPA + Mouth Safety Pack)",
+        prog="python -m kvlink.chimera.launch_platoear",
+        description="1-Command Unified Direct Neural Audio (PlatoEar: MOSS-0.6B -> Qwen4-35B) Chimera Launcher",
     )
     ap.add_argument("--dry-run", action="store_true", help="Run 100% CPU end-to-end smoke test and print JSON receipt")
     ap.add_argument("--host", default="127.0.0.1", help="Bind host for chimerad HTTP bridge (default 127.0.0.1)")
@@ -403,15 +403,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--steerspeech-affect", default="calm", help="SteerSpeech-CH3v3 affect (calm/angry/sad/urgent/excited)")
     ap.add_argument("--steerspeech-alpha", type=float, default=0.0, help="SteerSpeech-CH3v3 alpha (angry clamped <= 0.75)")
     ap.add_argument("--disable-onset-guard", action="store_true", help="Disable Table 165 OnsetBreathChimeGuard")
-    ap.add_argument("--audit-dir", default=".qwen-audit/chimera_zero_asr", help="Durable local .qwen-audit directory")
+    ap.add_argument("--audit-dir", default=".qwen-audit/chimera_platoear", help="Durable local .qwen-audit directory")
     ap.add_argument("--kvcore-dir", default=None, help="Optional .kvcore/ directory for RetconShear B10 ledger")
-    ap.add_argument("--push-studio-config", action="store_true", help="Push active Zero-ASR config into running Studio :8770")
+    ap.add_argument("--push-studio-config", action="store_true", help="Push active Direct Neural Audio (PlatoEar) config into running Studio :8770")
     return ap
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
-    cfg = ZeroAsrLaunchConfig(
+    cfg = PlatoEarLaunchConfig(
         host=args.host,
         port=args.port,
         flare_url=args.flare_url,
@@ -462,7 +462,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             _push_config_to_studio(cfg.studio_url, cfg)
         except Exception as exc:
-            print(f"[launch_zero_asr] Studio config push skipped ({exc})", file=sys.stderr, flush=True)
+            print(f"[launch_platoear] Studio config push skipped ({exc})", file=sys.stderr, flush=True)
 
     srv = create_chimera_http_server(cfg.host, cfg.port, daemon=daemon)
     health = daemon.get_flare_audio_health(probe_live=True)
@@ -489,7 +489,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 __all__ = [
-    "ZeroAsrLaunchConfig",
+    "PlatoEarLaunchConfig",
     "run_dry_run_pipeline",
     "build_arg_parser",
     "main",

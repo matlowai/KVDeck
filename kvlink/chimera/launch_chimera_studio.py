@@ -61,8 +61,8 @@ from kvlink.chimera.flare_audio_bridge import (
     RetconShearB10Ledger,
     ShmBf16AudioSpanWriter,
     SteerSpeechCH3v3DialClamp,
-    audit_zero_asr_hard_rule_8,
-    build_zero_asr_anti_cheat_receipt,
+    audit_direct_audio_hard_rule_8,
+    build_direct_audio_anti_cheat_receipt,
     count_shm_spans,
     is_allowed_local_endpoint,
     reap_stale_shm_spans,
@@ -182,8 +182,8 @@ async def _run_dry_run_async(cfg: ChimeraStudioLaunchConfig) -> dict[str, Any]:
         clamp = SteerSpeechCH3v3DialClamp()
         angry_check = clamp.clamp("angry", 1.0)
         chimera_dir = Path(__file__).resolve().parent
-        ast_audit = audit_zero_asr_hard_rule_8(sorted(chimera_dir.glob("*.py")))
-        receipt = build_zero_asr_anti_cheat_receipt(
+        ast_audit = audit_direct_audio_hard_rule_8(sorted(chimera_dir.glob("*.py")))
+        receipt = build_direct_audio_anti_cheat_receipt(
             audio_embeds_via_flare_arena=True,
             caller_transcript_passed_to_llm=False,
             asr_calls=0,

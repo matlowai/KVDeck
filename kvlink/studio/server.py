@@ -44,6 +44,10 @@ from kvlink.studio.memory_core import (
     diff_cores as _diff_memory_core_objects,
     load_checkpoint as _load_memory_core_checkpoint,
 )
+from kvlink.studio.portable_api import (
+    CANONICAL_KVCORE_LAYERS,
+    export_canonical_kvcore_layers,
+)
 from kvlink.studio.sidecar_pipeline import (
     SidecarOrchestrator,
     SidecarTaskSpec,
@@ -87,6 +91,14 @@ VALID_KVCORE_LAYERS: tuple[str, ...] = (
     "03_lexicon",
     "04_procedural",
 )
+ALL_ACCEPTED_KVCORE_LAYERS: tuple[str, ...] = (
+    "00_core",
+    "01_soul",
+    "02_episodic",
+    "03_indexed",
+    "03_lexicon",
+    "04_procedural",
+)
 _FORBIDDEN_CORE_PATH_PREFIXES: tuple[str, ...] = (
     "/etc",
     "/proc",
@@ -105,10 +117,10 @@ def _validate_core_layer_name(raw_layer: str) -> str:
         or "/" in layer
         or "\\" in layer
         or ".." in layer
-        or layer not in VALID_KVCORE_LAYERS
+        or layer not in ALL_ACCEPTED_KVCORE_LAYERS
     ):
         raise ValueError(
-            f"Invalid .kvcore/ layer {raw_layer!r}; expected one of {list(VALID_KVCORE_LAYERS)}"
+            f"Invalid .kvcore/ layer {raw_layer!r}; expected one of {list(ALL_ACCEPTED_KVCORE_LAYERS)}"
         )
     return layer
 
@@ -153,9 +165,15 @@ class StudioHTTPServer(ThreadingHTTPServer):
         chimera_mode: str = "auto",
         chimera_ear_url: Optional[str] = None,
         chimera_mouth_url: Optional[str] = None,
+        require_auth: Optional[bool] = None,
     ) -> None:
         self.kernel = kernel
         self.chimera_mode = chimera_mode
+        self.require_auth = (
+            bool(getattr(kernel.guardrails, "human_token", ""))
+            if require_auth is None
+            else bool(require_auth)
+        )
         self.lcars_watchdog = LCARSWatchdog()
         self.sidecar_orchestrator = SidecarOrchestrator()
         self.state_snapshots = SwipeStateSnapshotStore()
@@ -268,7 +286,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     })
 
         manifest = core.build_manifest()
-        return {
+        base_payload = {
             "ok": True,
             "core_id": core.core_id,
             "soul_id": core.soul.soul_id,
@@ -315,6 +333,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             },
             "manifest": manifest,
         }
+        canonical = export_canonical_kvcore_layers(
+            core,
+            legacy_layers_payload=base_payload,
+            core_status=status,
+            chimera_status=chimera_status,
+        )
+        base_payload["canonical_schema"] = canonical["schema"]
+        base_payload["layer_mapping"] = canonical["layer_mapping"]
+        base_payload["canonical_layers"] = canonical["canonical_layers"]
+        return base_payload
 
     def _apply_kvcore_layer_edit(self, body: dict[str, Any]) -> dict[str, Any]:
         """Fail-closed edit to one of the 4 `.kvcore/` layers with live SHA-256 recomputation."""
@@ -326,7 +354,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         action = str(body.get("action") or "update").strip().lower()
         data = body.get("data") if isinstance(body.get("data"), dict) else body
 
-        if layer == "01_soul":
+        if layer == "00_core":
+            if "default_max_tokens" in data and data["default_max_tokens"] is not None:
+                mt = int(data["default_max_tokens"])
+                if mt < HARD_FLOOR_CORE_MAX_TOKENS:
+                    raise ValueError(
+                        f"default_max_tokens ({mt}) violates hard floor (>= {HARD_FLOOR_CORE_MAX_TOKENS})"
+                    )
+                core.soul.growth_policy.default_max_tokens = mt
+            if "lora_anchor" in data and data["lora_anchor"] is not None:
+                core.soul.growth_policy.lora_anchor = str(data["lora_anchor"]).strip()
+
+        elif layer == "01_soul":
             if "name" in data and data["name"] is not None:
                 nm = str(data["name"]).strip()
                 if not nm:
@@ -534,6 +573,56 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             else:
                 raise ValueError(f"Unsupported 04_procedural action={action!r}")
 
+        elif layer == "03_indexed":
+            ov = core.soul.growth_policy.router_overrides
+            if "lexicon_terms" in data or "terms" in data or action in ("upsert_term", "delete_term", "set_terms"):
+                raw_terms = data.get("lexicon_terms", data.get("terms"))
+                if raw_terms is not None:
+                    if not isinstance(raw_terms, list):
+                        raise ValueError("'terms' must be a list")
+                    cleaned_t: list[dict[str, str]] = []
+                    for e in raw_terms:
+                        if isinstance(e, dict) and str(e.get("term") or "").strip() and str(e.get("pronunciation") or "").strip():
+                            cleaned_t.append({
+                                "term": str(e["term"]).strip(),
+                                "pronunciation": str(e["pronunciation"]).strip(),
+                                "notes": str(e.get("notes") or "").strip(),
+                            })
+                    cleaned_t.sort(key=lambda x: x["term"].lower())
+                    ov["lexicon"] = cleaned_t
+                elif action == "upsert_term":
+                    term = str(data.get("term") or "").strip()
+                    pron = str(data.get("pronunciation") or "").strip()
+                    if not term or not pron:
+                        raise ValueError("Both 'term' and 'pronunciation' are required for 03_indexed lexicon upsert")
+                    existing = [dict(x) for x in (ov.get("lexicon") or []) if isinstance(x, dict)]
+                    existing = [e for e in existing if str(e.get("term") or "").strip().lower() != term.lower()]
+                    existing.append({"term": term, "pronunciation": pron, "notes": str(data.get("notes") or "").strip()})
+                    existing.sort(key=lambda x: str(x.get("term") or "").lower())
+                    ov["lexicon"] = existing
+            if "procedural_items" in data or "items" in data:
+                raw_items = data.get("procedural_items", data.get("items"))
+                if not isinstance(raw_items, list):
+                    raise ValueError("'items' must be a list")
+                valid_kinds = ("skill", "tool", "voice_pack", "goodie")
+                cleaned_p: list[dict[str, Any]] = []
+                for e in raw_items:
+                    if not isinstance(e, dict):
+                        continue
+                    nm = str(e.get("name") or "").strip()
+                    iid = str(e.get("id") or nm).strip().lower().replace(" ", "_")
+                    knd = str(e.get("kind") or "goodie").strip().lower()
+                    if nm and iid and knd in valid_kinds:
+                        cleaned_p.append({
+                            "id": iid,
+                            "name": nm,
+                            "kind": knd,
+                            "enabled": bool(e.get("enabled", True)),
+                            "description": str(e.get("description") or "").strip(),
+                        })
+                cleaned_p.sort(key=lambda x: x["id"].lower())
+                ov["procedural_goodies"] = cleaned_p
+
         core.updated_at = round(time.time(), 6)
         saved_bundle_dir: Optional[str] = None
         if bool(body.get("persist", False)):
@@ -550,7 +639,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         payload = self._build_kvcore_layers_payload()
         payload["layer"] = layer
-        payload["data"] = payload["layers"][layer]
+        payload["data"] = (
+            payload["layers"][layer]
+            if layer in payload["layers"]
+            else payload["canonical_layers"][layer]
+        )
         if saved_bundle_dir:
             payload["saved_bundle_dir"] = saved_bundle_dir
         self.kernel.emit("state_sync", {"reason": "kvcore_layer_updated", "layer": layer, "core_sha256": payload["core_sha256"]})
@@ -564,9 +657,111 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _is_loopback_client(self) -> bool:
+        try:
+            addr = str((self.client_address or ("", 0))[0] or "").strip().lower()
+        except Exception:
+            return False
+        return addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost")
+
+    def _require_scoped_auth(
+        self,
+        qs: dict[str, list[str]],
+        *,
+        scope: str,
+        allow_query_token: bool = False,
+    ) -> Optional[CallerView]:
+        """Codex Astra P0.6: enforce scoped human authorization consistently across protected GET & WS paths.
+
+        - Preserves frictionless local loopback dev mode ONLY when auth is explicitly disabled
+          (`server.require_auth == False` or `guardrails.human_token == ""`) AND client is loopback.
+        - Fails closed with HTTP 403 (`HUMAN_PRINCIPAL_REQUIRED`) whenever auth is enabled and
+          the caller lacks a valid human token (`X-Studio-Human-Token`, `Authorization: Bearer ...`,
+          or `?token=...` when `allow_query_token=True`) or narrowed down to `actor=agent`.
+        """
+        origin = str(self.headers.get("Origin") or "").strip()
+        if origin:
+            if origin.lower() == "null":
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "Origin: null is rejected on protected routes",
+                        "code": "HUMAN_AUTH_OR_CSRF_FAILED",
+                        "scope": scope,
+                    },
+                )
+                return None
+            parsed_o = urllib.parse.urlparse(origin)
+            ohost = (parsed_o.hostname or "").lower()
+            if not self.kernel.guardrails._is_host_allowed(ohost, ("127.0.0.1", "localhost", "[::1]", "::1")):
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": f"Disallowed Origin host: {ohost}",
+                        "code": "HUMAN_AUTH_OR_CSRF_FAILED",
+                        "scope": scope,
+                    },
+                )
+                return None
+
+        auth_enabled = bool(getattr(self.server, "require_auth", True)) and bool(
+            getattr(self.kernel.guardrails, "human_token", "")
+        )
+        if not auth_enabled:
+            if not self._is_loopback_client():
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": f"Loopback required when auth token is unconfigured ({scope})",
+                        "code": "HUMAN_PRINCIPAL_REQUIRED",
+                        "scope": scope,
+                    },
+                )
+                return None
+            req_actor = str((qs.get("actor") or [""])[0] or "").strip().lower()
+            if req_actor == "agent":
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": f"Human principal required for {scope}",
+                        "code": "HUMAN_PRINCIPAL_REQUIRED",
+                        "scope": scope,
+                    },
+                )
+                return None
+            return self.kernel.resolve_view(CallerView(principal="human", view_id="human:loopback_dev"))
+
+        view = self._resolve_caller_view(qs, allow_query_token=allow_query_token)
+        if view.principal != "human":
+            self.send_json(
+                403,
+                {
+                    "ok": False,
+                    "error": f"Human principal required for {scope}",
+                    "code": "HUMAN_PRINCIPAL_REQUIRED",
+                    "scope": scope,
+                },
+            )
+            return None
+        return view
+
     def _require_human_request(self, require_json: bool = False) -> bool:
         if not self._require_valid_host():
             return False
+        auth_enabled = bool(getattr(self.server, "require_auth", True)) and bool(
+            getattr(self.kernel.guardrails, "human_token", "")
+        )
+        if not auth_enabled and self._is_loopback_client():
+            if require_json:
+                ct = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if ct != "application/json":
+                    self.send_json(415, {"error": f"Content-Type must be application/json (got '{ct or 'none'}')", "code": "HUMAN_AUTH_OR_CSRF_FAILED"})
+                    return False
+            return True
         ok, reason = self.kernel.guardrails.verify_human_request(
             dict(self.headers.items()),
             require_json_content_type=require_json,
@@ -649,8 +844,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             )
         )
 
-    def _send_sse(self, event_name: str, data: dict[str, Any]) -> None:
-        msg = f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
+    def _send_sse(self, event_name: str, data: dict[str, Any], *, event_id: Optional[int | str] = None) -> None:
+        eid = event_id if event_id is not None else data.get("cursor")
+        prefix = f"id: {eid}\n" if eid is not None else ""
+        msg = f"{prefix}event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
         self.wfile.write(msg)
         self.wfile.flush()
 
@@ -699,14 +896,92 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, vmap if isinstance(vmap, dict) else {"ok": True, "zero_gpu_mode": True})
             return
 
+        if path == "/api/studio/capabilities" or path == "/api/studio/v1/capabilities":
+            view = self._resolve_caller_view(qs)
+            self.send_json(
+                200,
+                self.kernel.get_capabilities(
+                    view=view,
+                    chimera=self.server.chimera,
+                    sidecar_orchestrator=self.server.sidecar_orchestrator,
+                ),
+            )
+            return
+
+        if path == "/api/studio/config/effective" or path == "/api/studio/v1/config/effective":
+            if self._require_scoped_auth(qs, scope="config.effective") is None:
+                return
+            sid = (qs.get("session_id") or [None])[0]
+            overrides: dict[str, Any] = {}
+            raw_mt = (qs.get("max_tokens") or [None])[0]
+            if raw_mt is not None and str(raw_mt).strip() != "":
+                try:
+                    overrides["max_tokens"] = int(raw_mt)
+                except ValueError:
+                    self.send_json(400, {"ok": False, "error": "max_tokens must be an integer"})
+                    return
+            raw_cm = (qs.get("context_mode") or [None])[0]
+            if raw_cm:
+                overrides["context_mode"] = str(raw_cm).strip()
+            raw_pt = (qs.get("prompt_tokens") or ["0"])[0]
+            try:
+                pt_est = max(0, int(raw_pt or 0))
+            except ValueError:
+                pt_est = 0
+            self.send_json(
+                200,
+                self.kernel.get_effective_config(
+                    session_id=sid,
+                    request_overrides=overrides or None,
+                    prompt_tokens_est=pt_est,
+                ),
+            )
+            return
+
+        if path == "/api/studio/events/replay" or path == "/api/studio/v1/events/replay":
+            view = self._resolve_caller_view(qs, allow_query_token=True)
+            raw_after = (qs.get("after_cursor") or [None])[0]
+            if raw_after is None:
+                raw_after = self.headers.get("Last-Event-ID") or "0"
+            try:
+                after_cur = max(0, int(str(raw_after).strip() or "0"))
+            except ValueError:
+                self.send_json(400, {"ok": False, "error": "after_cursor must be a non-negative integer"})
+                return
+            sid = (qs.get("session_id") or [None])[0]
+            try:
+                lim = max(1, min(2048, int((qs.get("limit") or ["512"])[0] or "512")))
+            except ValueError:
+                lim = 512
+            self.send_json(
+                200,
+                self.kernel.event_journal.replay_after(
+                    after_cur,
+                    session_id=sid,
+                    principal=view.principal,
+                    limit=lim,
+                ),
+            )
+            return
+
         if path == "/api/studio/state":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_state(actor=view.principal, view=view))
             return
 
-        if path == "/api/studio/events":
+        if path == "/api/studio/events" or path == "/api/studio/v1/events":
             view = self._resolve_caller_view(qs, allow_query_token=True)
-            self._handle_sse_events(view=view)
+            raw_after = (qs.get("after_cursor") or [None])[0]
+            if raw_after is None:
+                raw_after = self.headers.get("Last-Event-ID")
+            after_cursor: Optional[int] = None
+            if raw_after is not None and str(raw_after).strip() != "":
+                try:
+                    after_cursor = max(0, int(str(raw_after).strip()))
+                except ValueError:
+                    after_cursor = None
+            sid = (qs.get("session_id") or [None])[0]
+            self._handle_sse_events(view=view, after_cursor=after_cursor, session_id=sid)
             return
 
         if path == "/api/studio/files":
@@ -752,6 +1027,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 or scope in ("state", "swipe", "swipes")
                 or (tid is not None and scope != "session")
             ):
+                if self._require_scoped_auth(qs, scope="snapshots.swipe") is None:
+                    return
                 try:
                     if mid and raw_swipe is not None:
                         snap = self.server.state_snapshots.get_snapshot(mid, int(raw_swipe))
@@ -897,6 +1174,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/config":
+            if self._require_scoped_auth(qs, scope="config.private") is None:
+                return
             self.send_json(200, self.kernel.get_studio_config())
             return
 
@@ -938,23 +1217,35 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.list_memory_core_presets())
             return
 
-        if path == "/api/studio/core/layers":
+        if path == "/api/studio/core/layers" or path == "/api/studio/v1/core/layers":
+            if self._require_scoped_auth(qs, scope="core.layers") is None:
+                return
             raw_layer = (qs.get("layer", [""])[0] or "").strip()
             raw_sub = (qs.get("subpath", [""])[0] or "").strip()
+            raw_fmt = (qs.get("format", [""])[0] or "").strip().lower()
             try:
                 if raw_sub:
                     _reject_subpath_traversal({"subpath": raw_sub})
                 selected_layer = _validate_core_layer_name(raw_layer) if raw_layer else None
                 payload = self._build_kvcore_layers_payload()
+                if raw_fmt == "canonical" or path == "/api/studio/v1/core/layers":
+                    payload["format"] = "canonical"
+                    payload["layers"] = payload["canonical_layers"]
                 if selected_layer is not None:
                     payload["layer"] = selected_layer
-                    payload["data"] = payload["layers"][selected_layer]
+                    payload["data"] = (
+                        payload["layers"][selected_layer]
+                        if selected_layer in payload["layers"]
+                        else payload["canonical_layers"][selected_layer]
+                    )
                 self.send_json(200, payload)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_LAYER"})
             return
 
         if path == "/api/studio/core/diff":
+            if self._require_scoped_auth(qs, scope="core.diff") is None:
+                return
             dir_a = (qs.get("bundle_dir_a", [""])[0] or "").strip()
             dir_b = (qs.get("bundle_dir_b", [""])[0] or "").strip()
             if not dir_a or not dir_b:
@@ -1098,6 +1389,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path in ("/ws/studio/chimera/direct_audio", "/ws/chimera"):
+            if self._require_scoped_auth(qs, scope="chimera.direct_audio_ws", allow_query_token=True) is None:
+                return
             upgrade = str(self.headers.get("Upgrade") or "").strip().lower()
             ws_key = str(self.headers.get("Sec-WebSocket-Key") or "").strip()
             if upgrade != "websocket" or not ws_key:
@@ -1122,14 +1415,20 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/chimera/status":
+            if self._require_scoped_auth(qs, scope="chimera.status") is None:
+                return
             self.send_json(200, self.server.chimera.get_status())
             return
 
         if path == "/api/studio/chimera/config":
+            if self._require_scoped_auth(qs, scope="chimera.config") is None:
+                return
             self.send_json(200, self.server.chimera.get_config())
             return
 
         if path == "/api/studio/chimera/organs":
+            if self._require_scoped_auth(qs, scope="chimera.organs") is None:
+                return
             raw_dirs = qs.get("dir") or []
             clean_dirs: list[str] = []
             try:
@@ -1142,15 +1441,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/chimera/telemetry":
+            if self._require_scoped_auth(qs, scope="chimera.telemetry") is None:
+                return
             self.send_json(200, self.server.chimera.get_live_telemetry(watchdog=self.server.lcars_watchdog))
             return
 
         if path == "/api/studio/chimera/flare_audio/health":
+            if self._require_scoped_auth(qs, scope="chimera.health") is None:
+                return
             probe_live = str((qs.get("probe") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
             self.send_json(200, self.server.chimera.get_flare_audio_health(probe_live=probe_live))
             return
 
         if path == "/api/studio/chimera/lora":
+            if self._require_scoped_auth(qs, scope="chimera.lora") is None:
+                return
             self.send_json(200, self.server.chimera.get_steerspeech_lora())
             return
 
@@ -1167,6 +1472,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/sidecars/config":
+            if self._require_scoped_auth(qs, scope="sidecars.config") is None:
+                return
             self.send_json(200, self.server.sidecar_orchestrator.get_config())
             return
 
@@ -1269,7 +1576,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         self._serve_static(path)
 
-    def _handle_sse_events(self, view: Optional[CallerView] = None) -> None:
+    def _handle_sse_events(
+        self,
+        view: Optional[CallerView] = None,
+        *,
+        after_cursor: Optional[int] = None,
+        session_id: Optional[str] = None,
+    ) -> None:
         eff_view = view or CallerView(principal="agent", view_id="agent")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1277,26 +1590,69 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.end_headers()
 
-        q = self.kernel.subscribe_events()
+        # Subscribe BEFORE replay so zero live events are dropped across the replay boundary!
+        q = self.kernel.subscribe_events(session_id=session_id)
+        last_sent_cursor = int(after_cursor) if after_cursor is not None else 0
         try:
             self._send_sse("connected", {
                 "skinId": self.kernel.active_skin_id,
                 "activeLensId": self.kernel.active_lens_id,
                 "principal": eff_view.principal,
+                "latest_cursor": self.kernel.event_journal.latest_cursor,
+                "after_cursor": after_cursor,
+                "session_id": session_id or "global",
             })
+            if after_cursor is not None:
+                rep = self.kernel.event_journal.replay_after(
+                    after_cursor,
+                    session_id=session_id,
+                    principal=eff_view.principal,
+                )
+                if rep.get("resync_required"):
+                    self._send_sse("state.resync_required", {
+                        "schema": "kvdeck.event.v1",
+                        "kind": "state.resync_required",
+                        "after_cursor": after_cursor,
+                        "oldest_cursor": rep["oldest_cursor"],
+                        "latest_cursor": rep["latest_cursor"],
+                    })
+                for env in rep.get("events") or ():
+                    cur = int(env["cursor"])
+                    if cur <= last_sent_cursor:
+                        continue
+                    out_data = {
+                        **dict(env.get("payload") or {}),
+                        "schema": env["schema"],
+                        "event_id": env["event_id"],
+                        "cursor": cur,
+                        "seq": cur,
+                        "session_id": env["session_id"],
+                        "turn_id": env["turn_id"],
+                        "workspace_revision": env["workspace_revision"],
+                        "kind": env["kind"],
+                        "replayed": True,
+                    }
+                    self._send_sse(str(env.get("legacy_type") or env["kind"]), out_data, event_id=cur)
+                    last_sent_cursor = cur
+
             while True:
                 try:
                     ev_name, payload = q.get(timeout=15.0)
                     if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event", "sigkv_hotswap", "swarm_lane_tick"):
                         continue
-                    self._send_sse(ev_name, payload)
+                    cur = payload.get("cursor")
+                    if cur is not None and int(cur) <= last_sent_cursor:
+                        continue
+                    self._send_sse(ev_name, payload, event_id=cur)
+                    if cur is not None:
+                        last_sent_cursor = max(last_sent_cursor, int(cur))
                 except queue.Empty:
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
-            self.kernel.unsubscribe_events(q)
+            self.kernel.unsubscribe_events(q, session_id=session_id)
 
     def _is_iframe_skin_rel_path(self, rel: str, target: Path) -> bool:
         """Return True if a `/skins/<skin_id>/...` path is an HTML entry or belongs to an `iframe` trust-mode skin."""
@@ -2283,6 +2639,61 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SUBAGENT_HARVEST"})
+            return
+
+        if path == "/api/studio/workspace/soul" or path == "/api/studio/v1/workspace/soul":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            soul_spec: Any = body.get("soul") if isinstance(body.get("soul"), dict) else None
+            if soul_spec is None:
+                if body.get("soul_preset") or body.get("preset_id") or body.get("soul_id") or body.get("name"):
+                    if (
+                        (body.get("soul_preset") or body.get("preset_id"))
+                        and not any(k in body for k in ("name", "description", "principles", "default_max_tokens"))
+                    ):
+                        soul_spec = str(body.get("soul_preset") or body.get("preset_id")).strip()
+                    else:
+                        soul_spec = dict(body)
+                else:
+                    self.send_json(
+                        400,
+                        {"ok": False, "error": "Provide 'soul_preset', 'soul_id', 'name', or 'soul' object", "code": "MISSING_SOUL_SPEC"},
+                    )
+                    return
+            try:
+                res = self.kernel.swap_workspace_soul(
+                    soul_spec,
+                    session_id=str(body["session_id"]).strip() if body.get("session_id") else None,
+                    save_checkpoint=bool(body.get("save_checkpoint", False)),
+                    tag=str(body["tag"]) if body.get("tag") else None,
+                )
+                self.send_json(200, res)
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SOUL_SWAP"})
+            return
+
+        if path == "/api/studio/compare/run" or path == "/api/studio/v1/comparisons":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            msg = str(body.get("message") or body.get("prompt") or "").strip()
+            if not msg:
+                self.send_json(400, {"ok": False, "error": "'message' or 'prompt' is required", "code": "MISSING_COMPARE_PROMPT"})
+                return
+            try:
+                res = self.kernel.arena.run_matched_comparison(
+                    msg,
+                    mount_files=body.get("mount_files"),
+                    max_tokens=int(body.get("max_tokens") or 262144),
+                    view=view,
+                    session_id=str(body["session_id"]).strip() if body.get("session_id") else None,
+                    execution_mode=str(body.get("execution_mode") or "sequential"),
+                    counterbalance=bool(body.get("counterbalance", False)),
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_COMPARE_REQUEST"})
             return
 
         if path == "/api/studio/core/switch":
@@ -3513,6 +3924,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 autonomous_kv_os=body.get("autonomous_kv_os"),
                 max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
+                session_id=str(body["session_id"]).strip() if body.get("session_id") else None,
+                execution_mode=str(body.get("execution_mode") or "sequential"),
+                counterbalance=bool(body.get("counterbalance", False)),
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

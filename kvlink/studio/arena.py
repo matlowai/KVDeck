@@ -30,6 +30,10 @@ import uuid
 from kvlink.join_table import estimate_tokens
 from kvlink.studio.adapters import enforce_thinking_max_tokens
 from kvlink.studio.guardrails import CallerView
+from kvlink.studio.portable_api import (
+    build_comparison_isolation_receipt,
+    build_immutable_workspace_manifest,
+)
 from kvlink.studio.working_memory import parse_kv_commit_block
 
 DEFAULT_ARENA_TRACES_DIR = Path(
@@ -606,9 +610,12 @@ class ArenaEngine:
         max_tokens: int = 262144,
         view: Optional[CallerView] = None,
         session_id: Optional[str] = None,
+        execution_mode: str = "sequential",
+        counterbalance: bool = False,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Run both lanes (Left: Standard Append-Only Chat, Right: KV-GraphRAG OS) concurrently with real SSE."""
+        """Run both lanes (Left: Classic Flat Chat, Right: KVDeck KV-as-RAM) with isolated sessions & honest execution order."""
         eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
+        eff_exec = "parallel" if str(execution_mode or "sequential").strip().lower() == "parallel" else "sequential"
         msg = str(message or "").strip()
         if not msg:
             yield ("error", {"error": "Arena message is required"})
@@ -729,6 +736,31 @@ class ArenaEngine:
         sprawl_scope = self.kernel.create_session(sprawl_sid, context_mode="legacy", auto_page_turns=False)
         kvos_scope = self.kernel.create_session(kvos_sid, context_mode="kv_os", auto_page_turns=True, thread_id="thr_arena_kvos")
 
+        # Codex Astra P1.16: pin independent immutable workspace manifests & cache namespaces BEFORE execution!
+        base_manifest = build_immutable_workspace_manifest(
+            self.kernel,
+            view=view,
+            files=mount_files or (),
+        )
+        sprawl_manifest = copy.deepcopy(base_manifest)
+        kvos_manifest = copy.deepcopy(base_manifest)
+        lane_order = (
+            ["kvos", "sprawl"]
+            if (eff_exec == "sequential" and counterbalance and (turn_idx % 2 == 0))
+            else ["sprawl", "kvos"]
+        )
+        isolation_receipt = build_comparison_isolation_receipt(
+            comparison_id=f"{self.run_id}_t{turn_idx}",
+            execution_mode=eff_exec,
+            lane_order=lane_order,
+            sprawl_session_id=sprawl_sid,
+            kvos_session_id=kvos_sid,
+            sprawl_manifest=sprawl_manifest,
+            kvos_manifest=kvos_manifest,
+            adapter_supports_cache_isolation=True,
+        )
+        lane_execution_timestamps: dict[str, dict[str, float]] = {}
+
         def _lane_cancelled(lane_scope: Any) -> bool:
             return bool(
                 lane_scope.is_cancelled
@@ -736,6 +768,7 @@ class ArenaEngine:
             )
 
         def _run_sprawl() -> None:
+            t_s0 = time.perf_counter()
             try:
                 est_ptok = sum(estimate_tokens(m.get("content", "")) for m in sprawl_msgs_snap)
                 sent_ttft = False
@@ -806,9 +839,11 @@ class ArenaEngine:
             except Exception as exc:
                 out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="sprawl")))
             finally:
+                lane_execution_timestamps["sprawl"] = {"start_s": t_s0, "end_s": time.perf_counter()}
                 out_q.put(None)
 
         def _run_kvos() -> None:
+            t_k0 = time.perf_counter()
             try:
                 for ev_name, payload in self.kernel.stream_chat(
                     message=msg,
@@ -899,26 +934,52 @@ class ArenaEngine:
             except Exception as exc:
                 out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="kvos")))
             finally:
+                lane_execution_timestamps["kvos"] = {"start_s": t_k0, "end_s": time.perf_counter()}
                 out_q.put(None)
 
-        t_left = threading.Thread(target=_run_sprawl, daemon=True)
-        t_right = threading.Thread(target=_run_kvos, daemon=True)
-        t_left.start()
-        t_right.start()
-
         try:
-            finished = 0
-            while finished < 2:
-                item = out_q.get()
-                if item is None:
-                    finished += 1
-                    continue
-                yield item
+            if eff_exec == "sequential":
+                # Single-GPU fairness: execute one lane completely before starting the second!
+                runners = {"sprawl": _run_sprawl, "kvos": _run_kvos}
+                for lane_name in lane_order:
+                    t_lane = threading.Thread(target=runners[lane_name], daemon=True)
+                    t_lane.start()
+                    while True:
+                        item = out_q.get()
+                        if item is None:
+                            break
+                        yield item
+                    t_lane.join(timeout=2.0)
+            else:
+                t_left = threading.Thread(target=_run_sprawl, daemon=True)
+                t_right = threading.Thread(target=_run_kvos, daemon=True)
+                t_left.start()
+                t_right.start()
+                try:
+                    finished = 0
+                    while finished < 2:
+                        item = out_q.get()
+                        if item is None:
+                            finished += 1
+                            continue
+                        yield item
+                finally:
+                    t_left.join(timeout=2.0)
+                    t_right.join(timeout=2.0)
         finally:
-            t_left.join(timeout=2.0)
-            t_right.join(timeout=2.0)
             self.kernel.close_session(sprawl_sid)
             self.kernel.close_session(kvos_sid)
+
+        # Verify actual non-overlap when sequential
+        if eff_exec == "sequential" and "sprawl" in lane_execution_timestamps and "kvos" in lane_execution_timestamps:
+            first_l, second_l = lane_order[0], lane_order[1]
+            non_overlapping = (
+                lane_execution_timestamps[first_l]["end_s"]
+                <= lane_execution_timestamps[second_l]["start_s"] + 1e-3
+            )
+            isolation_receipt["verified_non_overlapping"] = bool(non_overlapping)
+        else:
+            isolation_receipt["verified_non_overlapping"] = False
 
         try:
             trace_path = self.save_trace()
@@ -929,9 +990,72 @@ class ArenaEngine:
             "ok": True,
             "run_id": self.run_id,
             "turn_index": turn_idx,
+            "execution_mode": eff_exec,
+            "execution_order": isolation_receipt["execution_order"],
+            "lane_order": list(lane_order),
+            "single_gpu_fairness": isolation_receipt["single_gpu_fairness"],
+            "isolation": isolation_receipt,
             "trace_saved": trace_path is not None,
             "markers": extract_trace_markers(self.events),
         })
+
+    def run_matched_comparison(
+        self,
+        message: str,
+        *,
+        mount_files: Optional[Sequence[str]] = None,
+        max_tokens: int = 262144,
+        view: Optional[CallerView] = None,
+        session_id: Optional[str] = None,
+        execution_mode: str = "sequential",
+        counterbalance: bool = False,
+    ) -> dict[str, Any]:
+        """Execute a complete matched comparison (Classic Flat Chat vs KVDeck KV-as-RAM) and return structured receipts."""
+        lane_done: dict[str, dict[str, Any]] = {}
+        lane_text: dict[str, list[str]] = {"sprawl": [], "kvos": []}
+        complete_meta: dict[str, Any] = {}
+        errors: list[dict[str, Any]] = []
+        for ev_name, payload in self.stream_turn(
+            message,
+            mount_files=mount_files,
+            max_tokens=max_tokens,
+            view=view,
+            session_id=session_id,
+            execution_mode=execution_mode,
+            counterbalance=counterbalance,
+        ):
+            lane = str(payload.get("lane") or "")
+            if ev_name == "content" and lane in lane_text:
+                lane_text[lane].append(str(payload.get("delta") or ""))
+            elif ev_name == "done" and lane in ("sprawl", "kvos"):
+                lane_done[lane] = dict(payload)
+            elif ev_name == "error":
+                errors.append(dict(payload))
+            elif ev_name == "arena_turn_complete":
+                complete_meta = dict(payload)
+
+        return {
+            "ok": len(errors) == 0 and bool(complete_meta.get("ok", False)),
+            "schema": "kvdeck.compare.result.v1",
+            "run_id": complete_meta.get("run_id", self.run_id),
+            "turn_index": complete_meta.get("turn_index", self.turn_counter),
+            "execution_mode": complete_meta.get("execution_mode", execution_mode),
+            "execution_order": complete_meta.get("execution_order", "sequential_no_contention"),
+            "lane_order": complete_meta.get("lane_order", ["sprawl", "kvos"]),
+            "single_gpu_fairness": bool(complete_meta.get("single_gpu_fairness", True)),
+            "isolation": complete_meta.get("isolation"),
+            "lanes": {
+                "legacy_flat": {
+                    "answer": "".join(lane_text["sprawl"]),
+                    "receipt": lane_done.get("sprawl") or {},
+                },
+                "kv_os": {
+                    "answer": "".join(lane_text["kvos"]),
+                    "receipt": lane_done.get("kvos") or {},
+                },
+            },
+            "errors": errors,
+        }
 
     def stream_race(
         self,

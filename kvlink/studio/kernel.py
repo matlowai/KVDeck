@@ -119,7 +119,19 @@ from kvlink.studio.memory_core import (
 )
 from kvlink.studio.mcp_client import StudioMCPClientManager
 from kvlink.studio.mem_search import StudioMemSearchIndex
-from kvlink.studio.perf import PerfMonitor, load_committed_waterfall_baselines, load_exp_f3_gate_summary
+from kvlink.studio.perf import (
+    PerfMonitor,
+    load_committed_waterfall_baselines,
+    load_exp_f3_gate_summary,
+)
+from kvlink.studio.portable_api import (
+    UnifiedEventJournal,
+    compose_soul_only_swap,
+    compute_effective_config,
+    compute_studio_capabilities,
+    export_canonical_kvcore_layers,
+    normalize_event_kind,
+)
 from kvlink.studio.primers import (
     get_canonical_primer,
     list_canonical_primers,
@@ -461,6 +473,7 @@ class StudioKernel:
         # Live SSE event subscribers (initialized before PerfMonitor so callbacks can emit)
         self._sse_lock = threading.Lock()
         self._sse_subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+        self.event_journal = UnifiedEventJournal(capacity=2048)
 
         # Short-TTL cache for engine /metrics and arena polling inside PerfMonitor & Timeline
         self._metrics_cache_lock = threading.Lock()
@@ -2551,6 +2564,98 @@ class StudioKernel:
         snap["kvcore"] = self.get_memory_core_status()
         return {"ok": True, **snap, "bus_revision": self.bus_revision}
 
+    def get_capabilities(
+        self,
+        *,
+        view: Optional[CallerView] = None,
+        chimera: Any = None,
+        sidecar_orchestrator: Any = None,
+    ) -> dict[str, Any]:
+        """Return honest Codex Astra v1 operational capability discovery payload."""
+        return compute_studio_capabilities(
+            self,
+            view=view,
+            chimera=chimera,
+            sidecar_orchestrator=sidecar_orchestrator,
+        )
+
+    def get_effective_config(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        request_overrides: Optional[Mapping[str, Any]] = None,
+        prompt_tokens_est: int = 0,
+    ) -> dict[str, Any]:
+        """Return request-level vs effective/acknowledged config values (Codex Astra P1.13)."""
+        return compute_effective_config(
+            self,
+            session_id=session_id,
+            request_overrides=request_overrides,
+            prompt_tokens_est=prompt_tokens_est,
+        )
+
+    def swap_workspace_soul(
+        self,
+        soul_spec: str | Mapping[str, Any],
+        *,
+        session_id: Optional[str] = None,
+        save_checkpoint: bool = False,
+        tag: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Soul-only swap using OS `compose_cores()` semantics (mutates `01_soul`, preserves `02_episodic`, zero generation)."""
+        core = self.active_memory_core
+        if core is None:
+            core = self.sync_active_memory_core()
+        composed, receipt = compose_soul_only_swap(core, soul_spec)
+        with self._lock:
+            self.active_memory_core = composed
+            self.active_core_id = composed.core_id
+            self.bus_revision += 1
+            ws_rev = self.bus_revision
+        ckpt_path: Optional[str] = None
+        if save_checkpoint:
+            save_res = self.save_memory_core(tag=tag or f"soul_{composed.soul.soul_id}")
+            ckpt_path = save_res.get("bundle_dir")
+        canonical = export_canonical_kvcore_layers(
+            composed,
+            core_status=self.get_memory_core_status(),
+        )
+        result = {
+            **receipt,
+            "workspace_revision": ws_rev,
+            "checkpoint_path": ckpt_path,
+            "canonical_layers": canonical["canonical_layers"],
+            "status": self.get_memory_core_status(),
+        }
+        self.emit(
+            "soul.swapped",
+            {
+                "core_id": composed.core_id,
+                "old_soul_id": receipt["old_soul_id"],
+                "new_soul_id": receipt["new_soul_id"],
+                "old_core_sha256": receipt["old_core_sha256"],
+                "new_core_sha256": receipt["new_core_sha256"],
+                "history_preserved": receipt["history_preserved"],
+                "episodic_preserved": receipt["episodic_preserved"],
+                "world_preserved": receipt["world_preserved"],
+                "reflexes_preserved": receipt["reflexes_preserved"],
+                "workspace_revision": ws_rev,
+            },
+            session_id=session_id,
+        )
+        self.emit(
+            "state_sync",
+            {
+                "reason": "workspace_soul_swapped",
+                "old_soul_id": receipt["old_soul_id"],
+                "new_soul_id": receipt["new_soul_id"],
+                "core_sha256": receipt["new_core_sha256"],
+                "workspace_revision": ws_rev,
+            },
+            session_id=session_id,
+        )
+        return result
+
     def update_studio_config(self, patch: Mapping[str, Any]) -> dict[str, Any]:
         """Validate, persist, and live-apply centralized runtime configuration."""
         res = self.config_store.update(patch)
@@ -3630,12 +3735,29 @@ class StudioKernel:
         data: dict[str, Any],
         *,
         session_id: Optional[str] = None,
-    ) -> None:
+        turn_id: Optional[str] = None,
+    ) -> dict[str, Any]:
         now_ts = round(time.time(), 3)
         payload = {"ts": now_ts, **data}
         eff_sid = str(session_id).strip() if session_id is not None and str(session_id).strip() else None
         if eff_sid is not None:
             payload.setdefault("session_id", eff_sid)
+        eff_tid = turn_id or (str(data.get("turn_id")) if data.get("turn_id") is not None else None)
+        envelope = self.event_journal.append(
+            event_type,
+            payload,
+            session_id=eff_sid,
+            turn_id=eff_tid,
+            workspace_revision=int(getattr(self, "bus_revision", 0)),
+            ts=now_ts,
+        )
+        # Stamp unified envelope metadata onto emitted SSE payload while preserving all legacy fields
+        payload["schema"] = envelope["schema"]
+        payload["event_id"] = envelope["event_id"]
+        payload["cursor"] = envelope["cursor"]
+        payload["seq"] = envelope["seq"]
+        payload["kind"] = envelope["kind"]
+        payload["workspace_revision"] = envelope["workspace_revision"]
         if event_type == "timeline_span_start":
             sid = str(data.get("span_id") or "").strip()
             if sid:
@@ -3679,7 +3801,7 @@ class StudioKernel:
                     for q in dead_s:
                         if q in scope.subscribers:
                             scope.subscribers.remove(q)
-            return
+            return envelope
         with self._sse_lock:
             dead: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
             for q in self._sse_subscribers:
@@ -3690,6 +3812,7 @@ class StudioKernel:
             for q in dead:
                 if q in self._sse_subscribers:
                     self._sse_subscribers.remove(q)
+        return envelope
 
     # ------------------------------------------------------------------
     # Performance Telemetry Helpers
@@ -11283,6 +11406,18 @@ class StudioKernel:
             else []
         )
         eff_tombstones_applied = int(last_rr.get("tombstones_applied") or 0)
+        turn_cfg_overrides: dict[str, Any] = {}
+        if max_tokens is not None:
+            turn_cfg_overrides["max_tokens"] = int(max_tokens)
+        if context_mode is not None:
+            turn_cfg_overrides["context_mode"] = str(context_mode)
+        config_receipt = self.get_effective_config(
+            session_id=scope.session_id if scope is not None else None,
+            request_overrides=turn_cfg_overrides,
+            prompt_tokens_est=int(
+                last_rr.get("prompt_tokens", last_stats.get("prompt_tokens", last_round_mount_info.get("total_tokens", 0))) or 0
+            ),
+        )
         receipt = {
             "turn_id": turn_id,
             "session_id": scope.session_id if scope is not None else self._default_session_id,
@@ -11318,6 +11453,7 @@ class StudioKernel:
             "round_receipts": list(chat_round_timings),
             "tool_calls": tool_calls_log,
             "ttl_evicted": expired_t3,
+            "config_receipt": config_receipt,
         }
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)

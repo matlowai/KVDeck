@@ -774,11 +774,23 @@ class CodingABCoordinator:
             dir_b = str(self._session.get("dir_b") or "")
             right_engine = str(self._session.get("right_engine") or "legacy_builtin")
 
+        exec_order = "sequential_no_contention" if eff_exec == "sequential" else "concurrent_shared_resource"
+        cache_isolation_meta = {
+            "isolated": bool(dir_a and dir_b and str(dir_a) != str(dir_b)),
+            "condition": "isolated_per_lane_directories" if (dir_a and dir_b and str(dir_a) != str(dir_b)) else "uncontrolled_cache",
+            "namespaces": {
+                "left": f"ab:{self._session['session_id']}:left:t{turn_idx}",
+                "right": f"ab:{self._session['session_id']}:right:t{turn_idx}",
+            },
+        }
         yield ("ab_start", {
             "session_id": self._session["session_id"],
             "turn_idx": turn_idx,
             "target": tgt,
             "execution_mode": eff_exec,
+            "execution_order": exec_order,
+            "single_gpu_fairness": eff_exec == "sequential",
+            "cache_isolation": cache_isolation_meta,
             "prompt": clean_prompt,
             "dir_a": dir_a,
             "dir_b": dir_b,
@@ -861,6 +873,9 @@ class CodingABCoordinator:
             "timestamp": time.time(),
             "target": tgt,
             "execution_mode": eff_exec,
+            "execution_order": exec_order,
+            "single_gpu_fairness": eff_exec == "sequential",
+            "cache_isolation": cache_isolation_meta,
             "prompt": clean_prompt,
             "left": left_receipt,
             "right": right_receipt,

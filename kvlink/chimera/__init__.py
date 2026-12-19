@@ -160,8 +160,8 @@ from kvlink.chimera.flare_audio_bridge import (
     ShmBf16SpanLease,
     SteerDialVerdict,
     SteerSpeechCH3v3DialClamp,
-    audit_zero_asr_hard_rule_8,
-    build_zero_asr_anti_cheat_receipt,
+    audit_direct_audio_hard_rule_8,
+    build_direct_audio_anti_cheat_receipt,
     count_shm_spans,
     is_allowed_local_endpoint,
     pack_bf16_audio_embeds,
@@ -320,8 +320,8 @@ __all__ = [
     "FORBIDDEN_ASR_MODULES",
     "is_allowed_local_endpoint",
     "validate_standing_max_tokens",
-    "audit_zero_asr_hard_rule_8",
-    "build_zero_asr_anti_cheat_receipt",
+    "audit_direct_audio_hard_rule_8",
+    "build_direct_audio_anti_cheat_receipt",
     "validate_bf16_bytes",
     "pack_bf16_audio_embeds",
     "count_shm_spans",
@@ -364,7 +364,7 @@ __all__ = [
     "DirectAudioWsServer",
     "ChimeraStudioLaunchConfig",
     "run_chimera_studio_dry_run",
-    "ZeroAsrLaunchConfig",
+    "PlatoEarLaunchConfig",
     "run_dry_run_pipeline",
     "TABLE191_POLICY_ID",
     "BrickMountVerificationResult",
@@ -377,8 +377,8 @@ __all__ = [
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ChimeraStudioLaunchConfig": ("kvlink.chimera.launch_chimera_studio", "ChimeraStudioLaunchConfig"),
     "run_chimera_studio_dry_run": ("kvlink.chimera.launch_chimera_studio", "run_chimera_studio_dry_run"),
-    "ZeroAsrLaunchConfig": ("kvlink.chimera.launch_zero_asr", "ZeroAsrLaunchConfig"),
-    "run_dry_run_pipeline": ("kvlink.chimera.launch_zero_asr", "run_dry_run_pipeline"),
+    "PlatoEarLaunchConfig": ("kvlink.chimera.launch_platoear", "PlatoEarLaunchConfig"),
+    "run_dry_run_pipeline": ("kvlink.chimera.launch_platoear", "run_dry_run_pipeline"),
 }
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit & Integration Tests for 4-Layer `.kvcore/` Editor & Zero-ASR Chimera Voice UI.
+"""Unit & Integration Tests for 4-Layer `.kvcore/` Editor & Direct Neural Audio (PlatoEar) Chimera Voice UI.
 
 Verifies:
   1. `/api/studio/core/layers` (GET/POST/PUT) across all 4 layers (`01_soul`,
@@ -8,7 +8,7 @@ Verifies:
   2. Fail-closed path-traversal and principal-authority checks on `.kvcore/` endpoints.
   3. Non-interrupting `<BACKCHANNEL>` state in `SpeculativeListeningController` and
      `ChimeraDaemon` (never cancels active Mouth/Brain tokens, distinct from `<BARGE_IN_FLUSH>`).
-  4. Zero-ASR 80ms WebSocket config, Dual-Mouth engine, Duplex-JEPA v3b thresholds,
+  4. Direct Neural Audio (PlatoEar) WebSocket config, Dual-Mouth engine, Duplex-JEPA thresholds,
      AEC telemetry, and loopback/LAN-only organ endpoint routing (`GET/POST /api/studio/chimera/config`).
   5. Hard Rule #8 (zero Whisper/ASR controls), zero hardcoded colors, zero prohibited
      branding, zero host paths, and Node pure-helper + XSS verification.
@@ -114,7 +114,7 @@ class TestBackchannelAndDuplexJepaFSM(unittest.TestCase):
         self.assertEqual(reduced["barge_in_count"], 1)
 
 
-class TestStudioKvCoreLayersAndZeroAsrEndpoints(unittest.TestCase):
+class TestStudioKvCoreLayersAndPlatoEarEndpoints(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -194,7 +194,7 @@ class TestStudioKvCoreLayersAndZeroAsrEndpoints(unittest.TestCase):
                 "layer": "01_soul",
                 "data": {
                     "name": "Chimera Systems Architect",
-                    "description": "Zero-ASR full-duplex voice & systems engineer.",
+                    "description": "Direct Neural Audio (PlatoEar) full-duplex voice & systems engineer.",
                     "principles": "Never fabricate measurements.\nEnforce 256k thinking allowance.",
                     "voe_tau_deadzone": 0.20,
                     "voe_tau_escalate": 0.75,
@@ -334,19 +334,19 @@ class TestStudioKvCoreLayersAndZeroAsrEndpoints(unittest.TestCase):
         c_save, _ = self._api("POST", "/api/studio/core/save", {"save_dir": "../escape_dir"})
         self.assertEqual(c_save, 400)
 
-    def test_zero_asr_chimera_config_dual_mouth_and_organ_routes(self) -> None:
+    def test_platoear_chimera_config_dual_mouth_and_organ_routes(self) -> None:
         code, cfg0 = self._api("GET", "/api/studio/chimera/config")
         self.assertEqual(code, 200)
         self.assertTrue(cfg0["ok"])
-        self.assertEqual(cfg0["zero_asr_config"]["frame_ms"], 80)
-        self.assertTrue(cfg0["zero_asr_config"]["zero_asr_enforced"])
+        self.assertEqual(cfg0["direct_audio_config"]["frame_ms"], 80)
+        self.assertTrue(cfg0["direct_audio_config"]["direct_audio_enforced"])
 
         # Update Dual-Mouth, WS URL (box0 LAN), AEC, Duplex-JEPA thresholds & organ endpoints
         code, upd = self._api(
             "POST",
             "/api/studio/chimera/config",
             {
-                "transport_mode": "zero_asr_ws",
+                "transport_mode": "direct_audio_ws",
                 "ws_url": "ws://box0:8780/ws/chimera",
                 "mouth_engine": "minimax_h3_cinema",
                 "aec_loopback_enabled": True,
@@ -365,9 +365,9 @@ class TestStudioKvCoreLayersAndZeroAsrEndpoints(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertTrue(upd["ok"])
-        self.assertEqual(upd["zero_asr_config"]["mouth_engine"], "minimax_h3_cinema")
-        self.assertEqual(upd["zero_asr_config"]["ws_url"], "ws://box0:8780/ws/chimera")
-        self.assertAlmostEqual(upd["zero_asr_config"]["aec_erle_db"], 19.4)
+        self.assertEqual(upd["direct_audio_config"]["mouth_engine"], "minimax_h3_cinema")
+        self.assertEqual(upd["direct_audio_config"]["ws_url"], "ws://box0:8780/ws/chimera")
+        self.assertAlmostEqual(upd["direct_audio_config"]["aec_erle_db"], 19.4)
         self.assertAlmostEqual(upd["duplex_thresholds"]["tau_barge"], 0.55)
         self.assertEqual(upd["endpoints"]["ear_url"], "http://box0:8781/ear")
 
@@ -409,7 +409,7 @@ class TestStudioKvCoreLayersAndZeroAsrEndpoints(unittest.TestCase):
         self.assertEqual(t2["turn_state"], "YIELD_SPEAK")
 
 
-class TestZeroAsrHardRule8AndNodePureHelpers(unittest.TestCase):
+class TestDirectAudioHardRule8AndNodePureHelpers(unittest.TestCase):
     def test_hard_rule_8_no_whisper_controls_and_node_pure_renderers(self) -> None:
         index_html = (REPO_ROOT / "studio" / "index.html").read_text(encoding="utf-8")
         chimera_js = (REPO_ROOT / "studio" / "chimera_voice_ui.js").read_text(encoding="utf-8")
@@ -420,7 +420,7 @@ class TestZeroAsrHardRule8AndNodePureHelpers(unittest.TestCase):
         self.assertNotIn("whisper", chimera_html_section.lower())
         self.assertNotIn("whisper", chimera_js.lower())
 
-        # Verify all required Zero-ASR UI controls exist in index.html
+        # Verify all required Direct Neural Audio (PlatoEar) UI controls exist in index.html
         for dom_id in (
             'id="select-chimera-transport"',
             'id="input-chimera-ws-url"',
@@ -438,7 +438,7 @@ class TestZeroAsrHardRule8AndNodePureHelpers(unittest.TestCase):
             'id="input-chimera-mouth-url"',
             'id="btn-chimera-apply-routes"',
         ):
-            self.assertIn(dom_id, chimera_html_section, f"Missing Chimera Zero-ASR DOM hook {dom_id}")
+            self.assertIn(dom_id, chimera_html_section, f"Missing Chimera Direct Neural Audio DOM hook {dom_id}")
 
         # Verify zero prohibited branding across all edited files
         forbidden = "ban" + "tam"
@@ -488,11 +488,11 @@ class TestZeroAsrHardRule8AndNodePureHelpers(unittest.TestCase):
         // 80ms @ 48kHz = 3840 float samples -> 1280 16kHz Int16 samples = 2560 bytes
         const pcmBytes = float32ToPcm16Bytes(new Float32Array(3840), 48000, 16000);
         if (pcmBytes.length !== 2560) throw new Error("Expected 2560 bytes for 80ms frame, got " + pcmBytes.length);
-        console.log("KVCORE_AND_ZERO_ASR_NODE_OK");
+        console.log("KVCORE_AND_PLATOEAR_NODE_OK");
         """
         proc = subprocess.run([node_bin, "--input-type=module", "-e", js_code], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("KVCORE_AND_ZERO_ASR_NODE_OK", proc.stdout)
+        self.assertIn("KVCORE_AND_PLATOEAR_NODE_OK", proc.stdout)
 
 
 if __name__ == "__main__":
