@@ -64,6 +64,7 @@ kvlink = "kvlink.cli:main"
 kvlink-server = "kvlink.server:main"
 kvlink-studio = "kvlink.studio.server:main"
 kvlink-os = "kvlink.os_core.cli:main"
+kvdeck = "kvlink.os_core.cli:main"
 kvdeckd = "kvlink.os_core.kvdeckd:main"
 
 [tool.setuptools]

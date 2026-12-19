@@ -20,6 +20,7 @@ import http.client
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -42,10 +43,28 @@ from kvlink.os_core.backend_bridge import (
     ORACLE_PROMPT_TEMPLATES,
     TwoPlanePromptBuilder,
 )
+from kvlink.os_core.backend_discovery import (
+    DiscoveredBackend,
+    _extract_models_from_v1_models,
+    compute_effective_max_tokens,
+    discover_backend,
+    discover_sidecar,
+    probe_backend,
+)
+from kvlink.os_core.boot_canary import (
+    DEFAULT_BUILTIN_TOOL_SCHEMAS,
+    run_boot_canary,
+)
 from kvlink.os_core.footprint_memoizer import parse_memoizable_pytest_command
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.os_core.pattern_buffer import TransporterPatternBuffer
+from kvlink.os_core.red_teamer import run_blind_red_team_check
 from kvlink.os_core.runtime import KVOSRuntime
+from kvlink.os_core.think_loop_guard import (
+    StreamingThinkLoopMonitor,
+    evaluate_think_loop_gate,
+    plan_think_loop_rescue,
+)
 from kvlink.os_core.tools import WorkspaceSecurityError
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
@@ -207,6 +226,10 @@ class KVDeckDaemon:
         keystone_balance: float = DEFAULT_KEYSTONE_BALANCE,
         keystone_anchor_brick: Optional[str] = None,
         gdn_damping_gamma: float = DEFAULT_GDN_DAMPING_GAMMA,
+        sidecar_url: Optional[str] = None,
+        sidecar_model: Optional[str] = None,
+        backend_discovery: Optional[DiscoveredBackend] = None,
+        enable_loop_guard: bool = True,
     ) -> None:
         clean_host = str(host or DEFAULT_KVDECKD_HOST).strip()
         if clean_host not in _LOOPBACK_HOSTS:
@@ -250,6 +273,21 @@ class KVDeckDaemon:
             str(keystone_anchor_brick).strip() or None if keystone_anchor_brick is not None else None
         )
         self._gdn_damping_gamma: float = validate_gdn_damping_gamma(gdn_damping_gamma)
+        raw_sidecar = sidecar_url if sidecar_url is not None else os.environ.get("KVDECK_SIDECAR_URL")
+        self.sidecar_url: Optional[str] = (
+            str(raw_sidecar).strip().rstrip("/") if raw_sidecar and str(raw_sidecar).strip() else None
+        )
+        self.sidecar_model: Optional[str] = (
+            str(sidecar_model).strip() or None if sidecar_model is not None else None
+        )
+        self.backend_discovery: Optional[DiscoveredBackend] = backend_discovery
+        self._backend_max_model_len: Optional[int] = (
+            backend_discovery.max_model_len if backend_discovery is not None else None
+        )
+        self.enable_loop_guard: bool = bool(enable_loop_guard)
+        self._last_loop_rescue: Optional[dict[str, Any]] = None
+        self._last_check_report: Optional[dict[str, Any]] = None
+        self._last_canary_report: Optional[dict[str, Any]] = None
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._started_at: float = time.time()
@@ -346,6 +384,28 @@ class KVDeckDaemon:
                 "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
                 "min_max_tokens": MIN_THINKING_MAX_TOKENS,
                 "backend_url": self.backend_url,
+                "backend_max_model_len": self._backend_max_model_len,
+                "backend_kind": (
+                    self.backend_discovery.kind
+                    if self.backend_discovery is not None
+                    else ("flare_kvb" if summary["tier"] == "kv_native" else "openai_compat")
+                ),
+                "universal_tier0": (
+                    self.backend_discovery.universal_tier0
+                    if self.backend_discovery is not None
+                    else (summary["tier"] == "text_api")
+                ),
+                "sidecar_url": self.sidecar_url,
+                "enable_loop_guard": self.enable_loop_guard,
+                "last_loop_rescue": dict(self._last_loop_rescue) if self._last_loop_rescue is not None else None,
+                "last_check_verdict": (
+                    self._last_check_report.get("verdict") if self._last_check_report is not None else None
+                ),
+                "last_check_findings_count": (
+                    int(self._last_check_report.get("findings_count", 0))
+                    if self._last_check_report is not None
+                    else 0
+                ),
                 "workspace_root": str(rt.workspace_root),
                 "available_souls": sorted(SOUL_PRESETS.keys()),
                 "alert_level": wd_snap.alert_level,
@@ -1347,7 +1407,182 @@ class KVDeckDaemon:
             }
 
     # ------------------------------------------------------------------
-    # Transparent OpenAI-Compatible Flare Proxy (SSE + JSON)
+    # Sprint 1 Sensors: Boot Canary, Live `<think>` Loop Guard, Blind `/check`
+    # ------------------------------------------------------------------
+
+    def handle_canary(self, body: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+        with self._lock:
+            req = body if isinstance(body, Mapping) else {}
+            target_backend = str(req.get("backend") or req.get("backend_url") or self.backend_url).strip()
+            target_sidecar = (
+                req.get("sidecar_url")
+                if "sidecar_url" in req
+                else (req.get("sidecar") if "sidecar" in req else self.sidecar_url)
+            )
+            req_max = req.get("max_tokens", DEFAULT_THINKING_MAX_TOKENS)
+            req_cfg = req.get("request_config") if isinstance(req.get("request_config"), Mapping) else None
+            raw_tools = req.get("tool_schemas")
+            if isinstance(raw_tools, list):
+                tool_schemas: Sequence[Mapping[str, Any]] = raw_tools
+            else:
+                agent_loop = getattr(self.runtime, "agent_loop", None)
+                if agent_loop is not None and hasattr(agent_loop, "openai_tool_schemas"):
+                    tool_schemas = agent_loop.openai_tool_schemas()
+                else:
+                    tool_schemas = DEFAULT_BUILTIN_TOOL_SCHEMAS
+
+            report = run_boot_canary(
+                target_backend,
+                sidecar_url=str(target_sidecar) if target_sidecar else None,
+                max_tokens=req_max,
+                request_config=req_cfg,
+                tool_schemas=tool_schemas,
+                allow_remote_url=bool(req.get("allow_remote_url", False)),
+                require_reachable=bool(req.get("require_reachable", True)),
+                require_sidecar=bool(req.get("require_sidecar", False)),
+                timeout_s=float(req.get("timeout_s") or 3.0),
+                prompt_est_tokens=int(req.get("prompt_est_tokens") or 0),
+                max_model_len=int(req["max_model_len"]) if req.get("max_model_len") is not None else None,
+            )
+            if report.max_model_len is not None and target_backend.rstrip("/") == self.backend_url.rstrip("/"):
+                self._backend_max_model_len = report.max_model_len
+            rep_dict = report.to_dict()
+            self._last_canary_report = rep_dict
+            return {
+                **rep_dict,
+                "status": self.get_status(),
+            }
+
+    def handle_loop_check(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        text = str(body.get("text") or body.get("thinking_text") or body.get("reasoning") or "")
+        gate = evaluate_think_loop_gate(text)
+        rescue_dict: Optional[dict[str, Any]] = None
+        if gate.loop_detected and bool(body.get("invoke_rescue", True)):
+            sc_url = body.get("sidecar_url") if "sidecar_url" in body else self.sidecar_url
+            sc_model = body.get("model") or self.sidecar_model
+            eff_max = _normalize_thinking_max_tokens(body.get("max_tokens"))
+            rescue = plan_think_loop_rescue(
+                text,
+                gate,
+                sidecar_url=str(sc_url) if sc_url else None,
+                sidecar_model=str(sc_model) if sc_model else None,
+                context_hint=str(body.get("context_hint") or ""),
+                max_tokens=eff_max,
+                timeout_s=float(body.get("timeout_s") or 15.0),
+            )
+            rescue_dict = rescue.to_dict()
+            with self._lock:
+                self._last_loop_rescue = rescue_dict
+                if bool(body.get("queue_notice", False)):
+                    self.runtime._pending_notices.append(rescue.format_notice())
+        return {
+            "ok": True,
+            "loop_detected": gate.loop_detected,
+            "gate": gate.to_dict(),
+            "rescue": rescue_dict,
+            "status": self.get_status(),
+        }
+
+    def _read_workspace_git_diff(self) -> tuple[str, str]:
+        """Collect current unstaged (or staged) git diff inside workspace_root safely."""
+        run_env = dict(os.environ)
+        run_env["OMP_NUM_THREADS"] = "8"
+        run_env["OPENBLAS_NUM_THREADS"] = "8"
+        run_env["MKL_NUM_THREADS"] = "8"
+        ws = str(self.runtime.workspace_root)
+        for git_args, label in ((["git", "diff"], "git_diff"), (["git", "diff", "--cached"], "git_diff_cached")):
+            try:
+                proc = subprocess.run(
+                    git_args,
+                    cwd=ws,
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    return proc.stdout[:65_536], label
+            except Exception:
+                continue
+        return "", "git_diff"
+
+    def handle_check(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        spec = str(body.get("spec") or "").strip()
+        target = str(body.get("target") or body.get("path") or "").strip()
+        artifact_label = str(body.get("artifact_label") or target or "diff_or_config").strip()
+        artifact: Any = None
+
+        for key in ("diff_or_config", "diff", "config", "content"):
+            if key in body and body[key] is not None:
+                artifact = body[key]
+                break
+
+        if artifact is None:
+            if target and target.lower() not in ("diff", "git", "git_diff"):
+                clean_target = _strip_leading_at(target)
+                try:
+                    rel_str, full = self.runtime.tools.resolve_safe_path(clean_target)
+                except WorkspaceSecurityError as exc:
+                    return {"ok": False, "error": str(exc), "status": self.get_status()}
+                if not full.is_file():
+                    return {"ok": False, "error": f"Target file not found: {rel_str}", "status": self.get_status()}
+                artifact = full.read_text(encoding="utf-8", errors="replace")[:65_536]
+                artifact_label = rel_str
+            else:
+                artifact, artifact_label = self._read_workspace_git_diff()
+
+        sc_url = body.get("sidecar_url") if "sidecar_url" in body else self.sidecar_url
+        sc_model = body.get("model") or self.sidecar_model
+        eff_max = _normalize_thinking_max_tokens(body.get("max_tokens"))
+        audit_dir = body.get("audit_dir")
+
+        report = run_blind_red_team_check(
+            spec,
+            artifact,
+            sidecar_url=str(sc_url) if sc_url else None,
+            model=str(sc_model) if sc_model else None,
+            artifact_label=artifact_label,
+            max_tokens=eff_max,
+            reasoning_effort=str(body.get("reasoning_effort") or "low"),
+            timeout_s=float(body.get("timeout_s") or 45.0),
+            audit_dir=str(audit_dir) if audit_dir else None,
+        )
+        rep_dict = report.to_dict()
+        with self._lock:
+            self._last_check_report = {
+                "verdict": report.verdict,
+                "findings_count": len(report.findings),
+                "artifact_label": report.artifact_label,
+                "source": report.source,
+            }
+        return {
+            **rep_dict,
+            "status": self.get_status(),
+        }
+
+    def _record_live_loop_rescue(self, thinking_tail: str, gate: Any) -> None:
+        """Non-destructively trigger Stage-2 rescue and queue next-turn pivot notice (NEVER truncates max_tokens)."""
+        def _run_rescue() -> None:
+            rescue = plan_think_loop_rescue(
+                thinking_tail,
+                gate,
+                sidecar_url=self.sidecar_url,
+                sidecar_model=self.sidecar_model,
+                max_tokens=DEFAULT_THINKING_MAX_TOKENS,
+                timeout_s=12.0,
+            )
+            with self._lock:
+                self._last_loop_rescue = rescue.to_dict()
+                self.runtime._pending_notices.append(rescue.format_notice())
+
+        if self.sidecar_url:
+            threading.Thread(target=_run_rescue, name="kvdeckd-loop-rescue", daemon=True).start()
+        else:
+            _run_rescue()
+
+    # ------------------------------------------------------------------
+    # Transparent OpenAI-Compatible Flare / Tier-0 Universal Proxy (SSE + JSON)
     # ------------------------------------------------------------------
 
     def _prepare_flare_proxy_payload(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -1355,11 +1590,23 @@ class KVDeckDaemon:
             flare = self._active_flare_state or self._compute_flare_state()
             payload = dict(body)
 
-            # Standing order: enforce 262,144 default output allowance (65,536 hard floor).
+            # Standing order: zero thinking_token_budget & enforce 262,144 default output allowance (65,536 floor),
+            # dynamically context-fitting to max_model_len - prompt_est - 1024 on 128k servers like Igor.
+            for banned_k in ("thinking_token_budget", "thinking_budget", "max_thinking_tokens"):
+                payload.pop(banned_k, None)
             raw_mt = payload.get("max_tokens")
             if raw_mt is None:
                 raw_mt = payload.get("max_completion_tokens")
             eff_mt = _normalize_thinking_max_tokens(raw_mt)
+            if self._backend_max_model_len is not None and self._backend_max_model_len > 0:
+                prompt_est = max(1, len(json.dumps(payload.get("messages", []), ensure_ascii=False)) // 4)
+                eff_mt = compute_effective_max_tokens(
+                    eff_mt,
+                    max_model_len=self._backend_max_model_len,
+                    prompt_est_tokens=prompt_est,
+                    safety_margin_tokens=1024,
+                    strict_floor=False,
+                )
             payload["max_tokens"] = eff_mt
             if "max_completion_tokens" in payload and int(payload["max_completion_tokens"] or 0) < MIN_THINKING_MAX_TOKENS:
                 payload["max_completion_tokens"] = eff_mt
@@ -1367,19 +1614,25 @@ class KVDeckDaemon:
             if not payload.get("model"):
                 payload["model"] = self.default_model
 
-            # Inject active Flare KV view metadata without clobbering explicit caller values.
-            if not payload.get("kvlink_view_id") and flare.get("kvlink_view_id"):
-                payload["kvlink_view_id"] = flare["kvlink_view_id"]
-            if not payload.get("compose_mode") and flare.get("compose_mode"):
-                payload["compose_mode"] = flare["compose_mode"]
-            if "brick_ids" not in payload and flare.get("brick_ids"):
-                payload["brick_ids"] = list(flare["brick_ids"])
-            if "keystone_balance" not in payload and float(flare.get("keystone_balance", DEFAULT_KEYSTONE_BALANCE)) != DEFAULT_KEYSTONE_BALANCE:
-                payload["keystone_balance"] = float(flare["keystone_balance"])
-            if "keystone_anchor_brick" not in payload and flare.get("keystone_anchor_brick") is not None:
-                payload["keystone_anchor_brick"] = flare["keystone_anchor_brick"]
-            if "gdn_damping_gamma" not in payload and float(flare.get("gdn_damping_gamma", DEFAULT_GDN_DAMPING_GAMMA)) != DEFAULT_GDN_DAMPING_GAMMA:
-                payload["gdn_damping_gamma"] = float(flare["gdn_damping_gamma"])
+            # Only inject Flare-specific KVB fields when backend supports KV-native Flare;
+            # keep Tier-0 Universal OpenAI-compatible payloads strictly clean!
+            is_kv_native = (
+                self.runtime.tier in (BackendTier.KV_NATIVE, BackendTier.HYBRID)
+                or bool(self.backend_discovery is not None and self.backend_discovery.has_kvb)
+            )
+            if is_kv_native:
+                if not payload.get("kvlink_view_id") and flare.get("kvlink_view_id"):
+                    payload["kvlink_view_id"] = flare["kvlink_view_id"]
+                if not payload.get("compose_mode") and flare.get("compose_mode"):
+                    payload["compose_mode"] = flare["compose_mode"]
+                if "brick_ids" not in payload and flare.get("brick_ids"):
+                    payload["brick_ids"] = list(flare["brick_ids"])
+                if "keystone_balance" not in payload and float(flare.get("keystone_balance", DEFAULT_KEYSTONE_BALANCE)) != DEFAULT_KEYSTONE_BALANCE:
+                    payload["keystone_balance"] = float(flare["keystone_balance"])
+                if "keystone_anchor_brick" not in payload and flare.get("keystone_anchor_brick") is not None:
+                    payload["keystone_anchor_brick"] = flare["keystone_anchor_brick"]
+                if "gdn_damping_gamma" not in payload and float(flare.get("gdn_damping_gamma", DEFAULT_GDN_DAMPING_GAMMA)) != DEFAULT_GDN_DAMPING_GAMMA:
+                    payload["gdn_damping_gamma"] = float(flare["gdn_damping_gamma"])
             return payload
 
     def _open_upstream_connection(self) -> tuple[http.client.HTTPConnection, str]:
@@ -1435,13 +1688,14 @@ class KVDeckDaemon:
                 handler.end_headers()
                 sse_tail_buf = ""
                 last_usage: Optional[dict[str, Any]] = None
+                loop_monitor = StreamingThinkLoopMonitor() if self.enable_loop_guard else None
                 while True:
                     chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(4096)
                     if not chunk:
                         break
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
-                    # Passively inspect SSE data frames for usage telemetry without delaying streaming
+                    # Passively inspect SSE data frames for usage telemetry & live `<think>` loop rescue
                     try:
                         sse_tail_buf += chunk.decode("utf-8", errors="ignore")
                         while "\n" in sse_tail_buf:
@@ -1449,11 +1703,25 @@ class KVDeckDaemon:
                             line = line.strip()
                             if line.startswith("data:") and line != "data: [DONE]":
                                 raw_json = line[5:].strip()
-                                if raw_json.startswith("{") and "usage" in raw_json:
+                                if raw_json.startswith("{"):
                                     parsed_ev = json.loads(raw_json)
-                                    u = _extract_usage_from_completion_obj(parsed_ev)
-                                    if u is not None:
-                                        last_usage = u
+                                    if "usage" in raw_json:
+                                        u = _extract_usage_from_completion_obj(parsed_ev)
+                                        if u is not None:
+                                            last_usage = u
+                                    if loop_monitor is not None and loop_monitor.tripped_gate is None:
+                                        choices = parsed_ev.get("choices")
+                                        if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+                                            delta = choices[0].get("delta")
+                                            if isinstance(delta, Mapping):
+                                                r_txt = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                                                c_txt = str(delta.get("content") or "")
+                                                tripped = loop_monitor.feed_delta(
+                                                    reasoning_delta=r_txt,
+                                                    content_delta=c_txt,
+                                                )
+                                                if tripped is not None:
+                                                    self._record_live_loop_rescue(loop_monitor.buffer_text, tripped)
                     except Exception:
                         pass
                 if last_usage is not None:
@@ -1471,6 +1739,19 @@ class KVDeckDaemon:
                             u = _extract_usage_from_completion_obj(parsed_resp)
                             if u is not None:
                                 self.watchdog.record_completion(**u)
+                            if self.enable_loop_guard:
+                                choices = parsed_resp.get("choices")
+                                if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+                                    msg = choices[0].get("message")
+                                    if isinstance(msg, Mapping):
+                                        r_txt = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
+                                        c_txt = str(msg.get("content") or "")
+                                        mon = StreamingThinkLoopMonitor(check_stride_chars=64)
+                                        mon.feed_delta(reasoning_delta=r_txt, content_delta=c_txt)
+                                        if mon.buffer_text:
+                                            gate = evaluate_think_loop_gate(mon.buffer_text)
+                                            if gate.loop_detected:
+                                                self._record_live_loop_rescue(mon.buffer_text, gate)
                     except Exception:
                         pass
         except Exception as exc:
@@ -1505,6 +1786,16 @@ class KVDeckDaemon:
             resp = conn.getresponse()
             raw = resp.read()
             if 200 <= resp.status < 300 and raw:
+                try:
+                    parsed_models = json.loads(raw.decode("utf-8", errors="ignore"))
+                    m_ids, _, m_lens = _extract_models_from_v1_models(parsed_models)
+                    if m_lens:
+                        eff_len = m_lens.get(self.default_model) or (m_lens.get(m_ids[0]) if m_ids else None) or next(iter(m_lens.values()))
+                        if eff_len and eff_len > 0:
+                            with self._lock:
+                                self._backend_max_model_len = int(eff_len)
+                except Exception:
+                    pass
                 handler.send_response(resp.status)
                 handler.send_header("Content-Type", resp.getheader("Content-Type") or "application/json")
                 handler.send_header("Content-Length", str(len(raw)))
@@ -1606,7 +1897,10 @@ class KVDeckDaemon:
                     if path == "/v1/kvdeck/handoff":
                         self._send_json(200, daemon.handle_handoff())
                         return
-                    if path == "/v1/kvdeck/flare/v1/models":
+                    if path == "/v1/kvdeck/canary":
+                        self._send_json(200, daemon.handle_canary())
+                        return
+                    if path in ("/v1/kvdeck/flare/v1/models", "/v1/models"):
                         daemon.proxy_flare_models(self)
                         return
                     self._send_json(404, {"ok": False, "error": f"Unknown GET endpoint: {path}"})
@@ -1661,7 +1955,17 @@ class KVDeckDaemon:
                         code = 200 if res.get("ok") or "No cloud oracle adapter" in str(res.get("error") or "") else 400
                         self._send_json(code, res)
                         return
-                    if path == "/v1/kvdeck/flare/v1/chat/completions":
+                    if path == "/v1/kvdeck/canary":
+                        self._send_json(200, daemon.handle_canary(body))
+                        return
+                    if path == "/v1/kvdeck/loop_check":
+                        self._send_json(200, daemon.handle_loop_check(body))
+                        return
+                    if path == "/v1/kvdeck/check":
+                        res = daemon.handle_check(body)
+                        self._send_json(200 if res.get("ok") or "verdict" in res else 400, res)
+                        return
+                    if path in ("/v1/kvdeck/flare/v1/chat/completions", "/v1/chat/completions"):
                         daemon.proxy_flare_chat_completions(self, body)
                         return
                     self._send_json(404, {"ok": False, "error": f"Unknown POST endpoint: {path}"})
@@ -1742,10 +2046,19 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
         "--backend",
         "--backend-url",
         dest="backend",
-        default=os.environ.get("KVDECK_BACKEND_URL", DEFAULT_FLARE_BACKEND_URL),
-        help="Upstream Flare / OpenAI-compatible backend URL (default: http://127.0.0.1:18091)",
+        default=os.environ.get("KVDECK_BACKEND_URL", "auto"),
+        help="Upstream Flare / OpenAI-compatible backend URL or 'auto' (default: env KVDECK_BACKEND_URL or auto)",
     )
-    parser.add_argument("--model", default=DEFAULT_FLARE_MODEL_ID, help="Default Flare model ID")
+    parser.add_argument(
+        "--sidecar",
+        "--sidecar-url",
+        dest="sidecar",
+        default=os.environ.get("KVDECK_SIDECAR_URL", None),
+        help="Optional sidecar URL for loop-rescue & blind /check red-teaming (e.g. Igor :18820)",
+    )
+    parser.add_argument("--sidecar-model", default=None, help="Optional sidecar model ID override")
+    parser.add_argument("--no-loop-guard", action="store_true", help="Disable live `<think>` Table 187 loop inspection on proxied streams")
+    parser.add_argument("--model", default=DEFAULT_FLARE_MODEL_ID, help="Default model ID")
     parser.add_argument(
         "--tier",
         default="auto",
@@ -1772,18 +2085,68 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
 
 def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDeckDaemon]:
     ws = Path(args.workspace).resolve()
-    backend_url = str(args.backend or DEFAULT_FLARE_BACKEND_URL).rstrip("/")
+    raw_backend = str(args.backend or "auto").strip()
+    discovered: Optional[DiscoveredBackend] = None
 
-    if args.tier == "text_api":
-        adapter: Any = OpenAIFallbackAdapter(
+    if raw_backend.lower() == "auto":
+        if args.tier == "text_api":
+            # Fast Tier-0 resolution without unnecessary multi-port waits when caller forced text_api
+            discovered = discover_backend("auto", timeout_s=0.45)
+        else:
+            discovered = discover_backend("auto", timeout_s=1.2)
+        backend_url = discovered.url
+    else:
+        backend_url = raw_backend.rstrip("/")
+        if args.tier == "auto":
+            discovered = probe_backend(backend_url, timeout_s=0.6, source="explicit")
+
+    eff_model = str(args.model or DEFAULT_FLARE_MODEL_ID).strip()
+    if discovered is not None and discovered.default_model and eff_model == DEFAULT_FLARE_MODEL_ID and not discovered.has_kvb:
+        eff_model = discovered.default_model
+
+    # Tier-0 Universal Mode for plain OpenAI-compatible servers; automatic upgrade to HeliosAdapter when Flare KVB detected
+    use_kv_native = False
+    if args.tier in ("kv_native", "hybrid"):
+        use_kv_native = True
+    elif args.tier == "text_api":
+        use_kv_native = False
+    else:
+        if discovered is not None and discovered.reachable:
+            use_kv_native = discovered.has_kvb
+        elif discovered is not None and not discovered.reachable and raw_backend.lower() == "auto":
+            use_kv_native = False
+        else:
+            use_kv_native = ":18091" in backend_url
+
+    if use_kv_native:
+        adapter: Any = HeliosAdapter(base_url=backend_url)
+        adapter._last_model_id = eff_model
+        adapter.default_model = eff_model
+    else:
+        adapter = OpenAIFallbackAdapter(
             base_url=backend_url,
-            default_model=args.model,
+            default_model=eff_model,
             is_thinking_model=True,
         )
+
+    eff_tier: Optional[BackendTier]
+    if args.tier != "auto":
+        eff_tier = BackendTier(args.tier)
     else:
-        adapter = HeliosAdapter(base_url=backend_url)
-        adapter._last_model_id = args.model
-        adapter.default_model = args.model
+        eff_tier = BackendTier.KV_NATIVE if use_kv_native else BackendTier.TEXT_API
+
+    raw_sidecar = getattr(args, "sidecar", None)
+    eff_sidecar_url: Optional[str] = None
+    eff_sidecar_model: Optional[str] = getattr(args, "sidecar_model", None)
+    if raw_sidecar:
+        if str(raw_sidecar).strip().lower() == "auto":
+            sc_disc = discover_sidecar("auto", probe_defaults=True, timeout_s=0.8)
+            if sc_disc is not None and sc_disc.reachable:
+                eff_sidecar_url = sc_disc.url
+                if not eff_sidecar_model and sc_disc.default_model:
+                    eff_sidecar_model = sc_disc.default_model
+        else:
+            eff_sidecar_url = str(raw_sidecar).strip().rstrip("/")
 
     oracle_adapter: Any = None
     if args.oracle_model:
@@ -1800,7 +2163,7 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
     runtime = KVOSRuntime(
         workspace_root=ws,
         adapter=adapter,
-        tier=None if args.tier == "auto" else BackendTier(args.tier),
+        tier=eff_tier,
         oracle_adapter=oracle_adapter,
         core_path=args.core,
         soul_preset=args.soul,
@@ -1816,8 +2179,12 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
         host=args.host,
         port=args.port,
         backend_url=backend_url,
-        default_model=args.model,
+        default_model=eff_model,
         ephemeral_dir=ephemeral_dir,
+        sidecar_url=eff_sidecar_url,
+        sidecar_model=eff_sidecar_model,
+        backend_discovery=discovered,
+        enable_loop_guard=not bool(getattr(args, "no_loop_guard", False)),
     )
     return runtime, daemon
 

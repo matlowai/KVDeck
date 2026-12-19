@@ -7,6 +7,7 @@ const DEFAULT_CONTEXT_WINDOW = 1_048_576;
 const DEFAULT_MAX_TOKENS = 262_144;
 const MIN_THINKING_MAX_TOKENS = 65_536;
 const STATUS_KEY = "kvdeck";
+const CHECK_WIDGET_KEY = "kvdeck-check";
 const ORACLE_TEMPLATES = ["prove_or_refute", "hypothesis_drop", "adversarial_cheater"] as const;
 const T0_SECTION_KEYS = ["preamble", "tools", "rules", "skills"] as const;
 const VOLATILE_SECTION_KEYS = ["project_context", "docs", "cwd"] as const;
@@ -15,6 +16,8 @@ type KVDeckStatus = {
   ok: boolean; tier: string; soul: string; model: string; core_sha256: string; core_sha256_short?: string;
   mounted_bricks: string[]; ast_skips: number; ast_refreshes: number; context_fill_pct: number;
   status_line: string; alert_level?: "GREEN" | "YELLOW" | "RED" | string; available_souls?: string[];
+  backend_kind?: string; universal_tier0?: boolean; last_check_verdict?: string | null;
+  last_check_findings_count?: number; last_loop_rescue?: Record<string, unknown> | null;
 };
 type HttpTagged<T> = T & { _httpStatus?: number; error?: string };
 type FlareExtraBody = { kvlink_view_id?: string; brick_ids?: string[]; compose_mode?: string; max_tokens?: number };
@@ -29,6 +32,13 @@ type BeamSaveResp = { ok: boolean; pattern?: { pattern_id: string; label: string
 type BeamRestoreResp = { ok: boolean; pattern_id?: string; label?: string; restored_files?: string[]; removed_files?: string[]; scar_recorded?: boolean; status?: KVDeckStatus; error?: string };
 type BridgeResp = { ok: boolean; alert_level?: string; hud_line?: string; status?: KVDeckStatus; error?: string };
 type HandoffResp = { ok: boolean; stardate?: string; markdown?: string; status?: KVDeckStatus; error?: string };
+type CheckFinding = { severity: string; line_or_key: string; issue: string; fix: string };
+type CheckResp = {
+  ok: boolean; verdict?: "PASS" | "WARN" | "FAIL" | string; findings?: CheckFinding[]; findings_count?: number;
+  source?: string; clean_room_verified?: boolean; writer_reasoning_stripped?: boolean; artifact_label?: string;
+  summary?: string; status?: KVDeckStatus; error?: string;
+};
+type CanaryResp = { ok: boolean; status?: string; badge?: string; backend_kind?: string; backend_tier?: string; failed_checks?: string[]; error?: string };
 
 function makeSignal(parent?: AbortSignal, timeoutMs = 4000): AbortSignal {
   const timer = AbortSignal.timeout(timeoutMs);
@@ -36,13 +46,7 @@ function makeSignal(parent?: AbortSignal, timeoutMs = 4000): AbortSignal {
   return typeof AbortSignal.any === "function" ? AbortSignal.any([parent, timer]) : parent;
 }
 
-async function kvRequest<T>(
-  method: "GET" | "POST",
-  path: string,
-  body?: Record<string, unknown>,
-  signal?: AbortSignal,
-  timeoutMs = 4000,
-): Promise<HttpTagged<T> | null> {
+async function kvRequest<T>(method: "GET" | "POST", path: string, body?: Record<string, unknown>, signal?: AbortSignal, timeoutMs = 4000): Promise<HttpTagged<T> | null> {
   try {
     const resp = await fetch(`${KVDECKD_URL}${path}`, {
       method,
@@ -50,54 +54,32 @@ async function kvRequest<T>(
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
       signal: makeSignal(signal, timeoutMs),
     });
-    if (resp.ok) {
-      const data = (await resp.json()) as Record<string, unknown>;
-      return { ...data, _httpStatus: resp.status } as HttpTagged<T>;
-    }
-    // Preserve structured 4xx client/validation errors instead of falsely marking daemon offline
+    if (resp.ok) return { ...((await resp.json()) as Record<string, unknown>), _httpStatus: resp.status } as HttpTagged<T>;
     if (resp.status >= 400 && resp.status < 500) {
       const raw = await resp.text();
-      try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        return { ok: false, ...parsed, _httpStatus: resp.status } as unknown as HttpTagged<T>;
-      } catch {
-        return { ok: false, error: raw || `HTTP ${resp.status}`, _httpStatus: resp.status } as unknown as HttpTagged<T>;
-      }
+      try { return { ok: false, ...(JSON.parse(raw) as Record<string, unknown>), _httpStatus: resp.status } as unknown as HttpTagged<T>; }
+      catch { return { ok: false, error: raw || `HTTP ${resp.status}`, _httpStatus: resp.status } as unknown as HttpTagged<T>; }
     }
     return null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function extractText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
-  return content
-    .map((item) => (typeof item === "string" ? item : item && typeof item === "object" && typeof (item as { text?: unknown }).text === "string" ? (item as { text: string }).text : ""))
-    .filter(Boolean)
-    .join("\n");
+  return content.map((item) => (typeof item === "string" ? item : item && typeof item === "object" && typeof (item as { text?: unknown }).text === "string" ? (item as { text: string }).text : "")).filter(Boolean).join("\n");
 }
 
-function extractSystemSections(sections: Record<string, unknown>): {
-  immutable_t0: Record<string, string>;
-  volatile_project: Record<string, string>;
-  t0_text: string;
-} {
+function extractSystemSections(sections: Record<string, unknown>): { immutable_t0: Record<string, string>; volatile_project: Record<string, string>; t0_text: string } {
   const immutable_t0: Record<string, string> = {};
   const volatile_project: Record<string, string> = {};
   const t0Parts: string[] = [];
   for (const key of T0_SECTION_KEYS) {
-    const val = sections[key];
-    const txt = typeof val === "string" ? val : extractText(val);
-    if (txt) {
-      immutable_t0[key] = txt;
-      t0Parts.push(txt);
-    }
+    const txt = typeof sections[key] === "string" ? (sections[key] as string) : extractText(sections[key]);
+    if (txt) { immutable_t0[key] = txt; t0Parts.push(txt); }
   }
   for (const key of VOLATILE_SECTION_KEYS) {
-    const val = sections[key];
-    const txt = typeof val === "string" ? val : extractText(val);
+    const txt = typeof sections[key] === "string" ? (sections[key] as string) : extractText(sections[key]);
     if (txt) volatile_project[key] = txt;
   }
   return { immutable_t0, volatile_project, t0_text: t0Parts.join("\n\n") };
@@ -106,14 +88,28 @@ function extractSystemSections(sections: Record<string, unknown>): {
 function setBadge(ctx: ExtensionContext, status: KVDeckStatus | null | undefined): void {
   if (!ctx.hasUI) return;
   const alert = (status?.alert_level || "GREEN").toUpperCase();
+  const checkTag = status?.last_check_verdict ? ` chk:${status.last_check_verdict}` : "";
+  const loopTag = status?.last_loop_rescue ? " loop:RESCUE" : "";
   const label = !status || !status.ok
     ? "[KVDeck offline]"
-    : `KVDeck[${alert} ${status.tier.toUpperCase()} ${status.soul}@${(status.core_sha256_short || status.core_sha256 || "").slice(0, 8)} b:${status.mounted_bricks?.length ?? 0} skip:${status.ast_skips} ctx:${Number(status.context_fill_pct ?? 0).toFixed(1)}%]`;
-  try {
-    ctx.ui.setStatus(STATUS_KEY, label);
-  } catch {
-    // Graceful degradation if UI footer is unavailable
-  }
+    : `KVDeck[${alert} ${status.tier.toUpperCase()} ${status.soul}@${(status.core_sha256_short || status.core_sha256 || "").slice(0, 8)} b:${status.mounted_bricks?.length ?? 0} skip:${status.ast_skips} ctx:${Number(status.context_fill_pct ?? 0).toFixed(1)}%${checkTag}${loopTag}]`;
+  try { ctx.ui.setStatus(STATUS_KEY, label); } catch {}
+}
+
+function setCheckWidget(ctx: ExtensionContext, resp: CheckResp): void {
+  if (!ctx.hasUI) return;
+  const verdict = String(resp.verdict || "FAIL").toUpperCase();
+  const findings = Array.isArray(resp.findings) ? resp.findings : [];
+  const lines = [
+    `KVDeck /check [${verdict}] ${resp.artifact_label || "diff"} (${findings.length} finding(s), clean_room=${Boolean(resp.clean_room_verified)})`,
+    ...findings.slice(0, 3).map((f) => `  [${f.severity}] ${f.line_or_key}: ${f.issue}`),
+  ];
+  try { (ctx.ui as unknown as { setWidget?: (k: string, v: string[] | undefined) => void }).setWidget?.(CHECK_WIDGET_KEY, lines); } catch {}
+}
+
+function notifyOffline(ctx: ExtensionContext): void {
+  ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+  setBadge(ctx, null);
 }
 
 export default function kvdeckExtension(pi: ExtensionAPI): void {
@@ -291,27 +287,39 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     if (r?.status) setBadge(ctx, r.status);
   });
 
-  // Slash commands: /soul, /core, /wrap, /ask, /beam-save, /beam-back, /bridge, /handoff
+  // Slash commands: /check, /canary, /soul, /core, /wrap, /ask, /beam-save, /beam-back, /bridge, /handoff
+  pi.registerCommand("check", {
+    description: "Run blind clean-room Ritual #4 red-team audit on a file or workspace git diff (/check [file_or_diff])",
+    handler: async (args, ctx) => {
+      const resp = await kvRequest<CheckResp>("POST", "/v1/kvdeck/check", { target: args.trim() || undefined }, undefined, 60_000);
+      if (!resp) return notifyOffline(ctx);
+      if (resp.status) setBadge(ctx, resp.status);
+      if (!resp.ok && !resp.verdict) return ctx.ui.notify(resp.error || "Blind /check audit failed", "error");
+      setCheckWidget(ctx, resp);
+      const verdict = String(resp.verdict || "FAIL").toUpperCase();
+      ctx.ui.notify(resp.summary || `[/check ${verdict}] ${resp.findings_count ?? 0} finding(s)`, verdict === "FAIL" ? "error" : verdict === "WARN" ? "warning" : "info");
+    },
+  });
+
+  pi.registerCommand("canary", {
+    description: "Run Sensor #1 3-second anti-sandbagging Boot Canary against the active backend",
+    handler: async (_args, ctx) => {
+      const resp = await kvRequest<CanaryResp>("GET", "/v1/kvdeck/canary", undefined, undefined, 4500);
+      if (!resp) return notifyOffline(ctx);
+      ctx.ui.notify(resp.badge || `Canary: ${resp.ok ? "PASS" : "FAIL"}`, resp.ok ? "info" : "error");
+    },
+  });
+
   pi.registerCommand("soul", {
     description: "Hot-swap KVDeck .kvcore 01_soul/ preset while preserving 02_episodic/",
     handler: async (args, ctx) => {
       const target = args.trim();
       const resp = await kvRequest<SoulResp>("POST", "/v1/kvdeck/soul", { soul: target });
-      if (!resp) {
-        ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
-        setBadge(ctx, null);
-        return;
-      }
+      if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       const avail = resp.available || resp.available_souls || [];
-      if (!resp.ok) {
-        ctx.ui.notify(`${resp.error || "Soul swap failed"}${avail.length ? ` | Available: ${avail.join(", ")}` : ""}`, "error");
-        return;
-      }
-      if (!target || target === "list") {
-        ctx.ui.notify(`Active soul: ${resp.soul} | Available: ${avail.join(", ")}`, "info");
-        return;
-      }
+      if (!resp.ok) return ctx.ui.notify(`${resp.error || "Soul swap failed"}${avail.length ? ` | Available: ${avail.join(", ")}` : ""}`, "error");
+      if (!target || target === "list") return ctx.ui.notify(`Active soul: ${resp.soul} | Available: ${avail.join(", ")}`, "info");
       ctx.ui.notify(`Soul swapped: ${resp.old_soul_id} -> ${resp.new_soul_id} (SHA ${(resp.core_sha256 || "").slice(0, 12)}, episodic=${resp.history_preserved})`, "info");
     },
   });
@@ -330,7 +338,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     description: "Execute KVDeck deliberate 75% Δ_goodies wrap + .kvcore/ SHA-256 checkpoint",
     handler: async (args, ctx) => {
       const resp = await kvRequest<CompactResp>("POST", "/v1/kvdeck/compact", { reason: "manual_wrap", delta_goodies: args.trim() || undefined }, undefined, 15_000);
-      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok) return ctx.ui.notify(resp.error || "KVDeck wrap failed", "error");
       ctx.ui.notify(`KVDeck wrapped & checkpointed .kvcore @ ${resp.core_sha256.slice(0, 12)}`, "info");
@@ -341,7 +349,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     description: "Save an atomic Transporter Pattern Buffer snapshot (files + mounted bricks + .kvcore SHA)",
     handler: async (args, ctx) => {
       const resp = await kvRequest<BeamSaveResp>("POST", "/v1/kvdeck/beam_save", { label: args.trim() || undefined });
-      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok || !resp.pattern) return ctx.ui.notify(resp.error || "Pattern save failed", "error");
       ctx.ui.notify(`Pattern saved: ${resp.pattern.pattern_id} (${resp.pattern.label}, ${resp.pattern.file_count} files, ${resp.pattern.elapsed_ms}ms)`, "info");
@@ -351,9 +359,8 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
   pi.registerCommand("beam-back", {
     description: "Restore workspace + .kvcore from Pattern Buffer while preserving an Obstruction->Pivot scar",
     handler: async (args, ctx) => {
-      const reason = args.trim();
-      const resp = await kvRequest<BeamRestoreResp>("POST", "/v1/kvdeck/beam_restore", { pattern_id: "latest", reason: reason || undefined });
-      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      const resp = await kvRequest<BeamRestoreResp>("POST", "/v1/kvdeck/beam_restore", { pattern_id: "latest", reason: args.trim() || undefined });
+      if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok) return ctx.ui.notify(resp.error || "Pattern restore failed", "error");
       ctx.ui.notify(`Beamed back to ${resp.pattern_id} (${resp.label}): restored=${resp.restored_files?.length ?? 0}, removed=${resp.removed_files?.length ?? 0}, scar=${resp.scar_recorded}`, "info");
@@ -364,7 +371,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     description: "Display the LCARS Tactical Bridge HUD strip and Defcon alert status",
     handler: async (_args, ctx) => {
       const resp = await kvRequest<BridgeResp>("GET", "/v1/kvdeck/bridge");
-      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       ctx.ui.notify(resp.hud_line || `Alert=${resp.alert_level || "GREEN"}`, resp.alert_level === "RED" ? "error" : resp.alert_level === "YELLOW" ? "warning" : "info");
     },
@@ -374,10 +381,8 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     description: "Generate Captain's Log Stardate Shift Handoff markdown report",
     handler: async (args, ctx) => {
       const note = args.trim();
-      const resp = note
-        ? await kvRequest<HandoffResp>("POST", "/v1/kvdeck/handoff", { note })
-        : await kvRequest<HandoffResp>("GET", "/v1/kvdeck/handoff");
-      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      const resp = note ? await kvRequest<HandoffResp>("POST", "/v1/kvdeck/handoff", { note }) : await kvRequest<HandoffResp>("GET", "/v1/kvdeck/handoff");
+      if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok) return ctx.ui.notify(resp.error || "Shift handoff failed", "error");
       ctx.ui.notify(resp.markdown || `Stardate ${resp.stardate} handoff ready`, "info");
@@ -392,14 +397,10 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
       let template: string | undefined;
       let question = raw;
       for (const tpl of ORACLE_TEMPLATES) {
-        if (raw.startsWith(`${tpl}:`)) {
-          template = tpl;
-          question = raw.slice(tpl.length + 1).trim();
-          break;
-        }
+        if (raw.startsWith(`${tpl}:`)) { template = tpl; question = raw.slice(tpl.length + 1).trim(); break; }
       }
       const resp = await kvRequest<OracleResp>("POST", "/v1/kvdeck/oracle", { question, template }, undefined, 60_000);
-      if (!resp) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
+      if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok) return ctx.ui.notify(resp.error || "Oracle escalation unavailable", "warning");
       ctx.ui.notify(`Oracle (${resp.dossier?.est_tokens ?? "?"} tok): ${resp.answer || "(empty)"}`, "info");

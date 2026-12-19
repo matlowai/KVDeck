@@ -2,14 +2,21 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import os
+import shutil
+import subprocess
 import sys
 import threading
+import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence, TextIO
 
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
+    MIN_THINKING_MAX_TOKENS,
     AnthropicAdapter,
     GeminiAdapter,
     HeliosAdapter,
@@ -19,6 +26,8 @@ from kvlink.studio.adapters import (
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 
+from .backend_discovery import discover_backend, discover_sidecar
+from .boot_canary import run_boot_canary
 from .runtime import KVOSRuntime
 
 _MAX_INLINE_ATTACH_CHARS = 32_768
@@ -33,7 +42,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="helios",
     )
     ap.add_argument("--tier", choices=["auto", "text_api", "kv_native", "hybrid"], default="auto")
-    ap.add_argument("--backend", default="http://127.0.0.1:8010")
+    ap.add_argument("--backend", default="http://127.0.0.1:8010", help="Backend URL or 'auto' for universal local discovery")
+    ap.add_argument("--sidecar", default=None, help="Optional sidecar URL (e.g. Igor :18820) for loop-rescue & /check")
     ap.add_argument("--model", default=None, help="Model ID or provider/model spec (e.g. anthropic/claude-sonnet-4-5)")
     ap.add_argument("--arch", default="auto", help="KVArchAdapter ID when --adapter transformers")
     ap.add_argument("--device", default="auto")
@@ -229,6 +239,15 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
         adapter = create_adapter_from_spec(model_str, base_url=base)
     elif args.adapter == "llama_cpp":
         adapter = LlamaCppAdapter(base_url=args.backend)
+    elif str(args.backend or "").strip().lower() == "auto":
+        disc = discover_backend("auto", timeout_s=1.2)
+        if disc.reachable and disc.has_kvb and args.tier != "text_api":
+            adapter = HeliosAdapter(base_url=disc.url)
+        else:
+            adapter = OpenAIFallbackAdapter(
+                base_url=disc.url,
+                default_model=args.model or disc.default_model or "qwen4-thinking",
+            )
     elif args.adapter == "openai" or args.tier == "text_api":
         adapter = OpenAIFallbackAdapter(
             base_url=args.backend,
@@ -590,7 +609,392 @@ def run_rpc_loop(
     return 0
 
 
+def _probe_loopback_json(url: str, path: str, *, timeout_s: float = 0.8) -> Optional[dict[str, Any]]:
+    parsed = urllib.parse.urlparse(url.rstrip("/"))
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 80
+    conn: Optional[http.client.HTTPConnection] = None
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=max(0.1, float(timeout_s)))
+        conn.request("GET", path, headers={"Accept": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        if 200 <= resp.status < 300 and raw:
+            obj = json.loads(raw.decode("utf-8", errors="replace"))
+            if isinstance(obj, dict):
+                return obj
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return None
+
+
+def _default_pi_extension_path() -> Path:
+    return Path(__file__).resolve().parents[2] / "pi_extension"
+
+
+def _find_pi_binary(explicit: Optional[str] = None) -> Optional[str]:
+    if explicit:
+        return explicit
+    found = shutil.which("pi")
+    if found:
+        return found
+    local_pi = Path.home() / ".local" / "bin" / "pi"
+    if local_pi.is_file():
+        return str(local_pi)
+    return None
+
+
+def run_canary_cli(
+    argv: Sequence[str],
+    *,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """Run Sensor #1 — 3-Second Anti-Sandbagging Boot Canary (`kvdeck canary`)."""
+    out_s = stdout if stdout is not None else sys.stdout
+    ap = argparse.ArgumentParser(
+        prog="kvdeck canary",
+        description="Sensor #1 — 3-Second Anti-Sandbagging Boot Canary",
+    )
+    ap.add_argument("--backend", "--backend-url", dest="backend", default="auto")
+    ap.add_argument("--sidecar", "--sidecar-url", dest="sidecar", default=None)
+    ap.add_argument("--max-tokens", type=int, default=DEFAULT_THINKING_MAX_TOKENS)
+    ap.add_argument("--allow-remote", action="store_true", help="Permit non-loopback/non-private backend URLs")
+    ap.add_argument("--allow-offline", action="store_true", help="Treat unreachable backend as WARN instead of FAIL")
+    ap.add_argument("--timeout", type=float, default=3.0, help="Canary timeout budget in seconds (<= 3.0)")
+    ap.add_argument("--json", action="store_true", help="Emit structured JSON BootCanaryReport")
+    args = ap.parse_args(list(argv))
+
+    report = run_boot_canary(
+        args.backend,
+        sidecar_url=args.sidecar,
+        max_tokens=args.max_tokens,
+        allow_remote_url=bool(args.allow_remote),
+        require_reachable=not bool(args.allow_offline),
+        timeout_s=float(args.timeout),
+    )
+    if args.json:
+        out_s.write(json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n")
+    else:
+        out_s.write(report.format_cli() + "\n")
+    out_s.flush()
+    return 0 if report.ok else 2
+
+
+def run_pi_launcher(
+    argv: Sequence[str],
+    *,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """1-command `kvdeck pi` launcher: auto-discover backend, ensure loopback `kvdeckd`, run canary, attach `pi`."""
+    out_s = stdout if stdout is not None else sys.stdout
+    ap = argparse.ArgumentParser(
+        prog="kvdeck pi",
+        description="1-Command KVDeck + pi Launcher (auto-discovers backend, spawns loopback kvdeckd, runs Boot Canary)",
+    )
+    ap.add_argument("--workspace", default=".")
+    ap.add_argument("--backend", "--backend-url", dest="backend", default="auto")
+    ap.add_argument("--sidecar", "--sidecar-url", dest="sidecar", default=None)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=18740)
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--soul", default="strict_systems_engineer")
+    ap.add_argument("--max-tokens", type=int, default=DEFAULT_THINKING_MAX_TOKENS)
+    ap.add_argument("--pi-bin", default=None, help="Explicit path to pi binary")
+    ap.add_argument("--extension", default=None, help="Explicit path to pi_extension directory")
+    ap.add_argument("--no-canary", action="store_true", help="Skip Sensor #1 boot canary")
+    ap.add_argument("--allow-remote", action="store_true", help="Allow remote backend URL in canary")
+    ap.add_argument("--allow-offline", action="store_true", help="Allow dry-run/launch even if upstream backend is offline")
+    ap.add_argument("--dry-run", action="store_true", help="Print resolved launch plan & canary report without spawning pi")
+    ap.add_argument("--json", action="store_true", help="Emit JSON summary on --dry-run")
+    args, extra_pi_args = ap.parse_known_args(list(argv))
+
+    if str(args.host).strip() not in ("127.0.0.1", "localhost", "::1"):
+        out_s.write(f"ERROR: kvdeckd must bind strictly to loopback, got {args.host!r}\n")
+        out_s.flush()
+        return 2
+
+    ws = Path(args.workspace).resolve()
+    ext_path = Path(args.extension).resolve() if args.extension else _default_pi_extension_path()
+    pi_bin = _find_pi_binary(args.pi_bin) or "pi"
+    daemon_url = f"http://{args.host}:{int(args.port)}"
+
+    disc = discover_backend(args.backend, timeout_s=1.2)
+    sc_disc = discover_sidecar(args.sidecar, probe_defaults=False, timeout_s=0.6) if args.sidecar else None
+    eff_sidecar = sc_disc.url if sc_disc is not None else (args.sidecar or os.environ.get("KVDECK_SIDECAR_URL") or None)
+
+    daemon_running = _probe_loopback_json(daemon_url, "/health", timeout_s=0.5) is not None
+    spawned_proc: Optional[subprocess.Popen[Any]] = None
+
+    daemon_cmd = [
+        sys.executable,
+        "-m",
+        "kvlink.os_core.kvdeckd",
+        "--workspace",
+        str(ws),
+        "--host",
+        str(args.host),
+        "--port",
+        str(int(args.port)),
+        "--backend",
+        disc.url if disc.reachable else str(args.backend),
+        "--soul",
+        str(args.soul),
+    ]
+    if args.model:
+        daemon_cmd.extend(["--model", str(args.model)])
+    elif disc.default_model:
+        daemon_cmd.extend(["--model", disc.default_model])
+    if eff_sidecar:
+        daemon_cmd.extend(["--sidecar", str(eff_sidecar)])
+
+    pi_cmd = [pi_bin, "-e", str(ext_path), *extra_pi_args]
+
+    try:
+        canary_dict: Optional[dict[str, Any]] = None
+        canary_ok = True
+
+        if not args.dry_run and not daemon_running:
+            spawn_env = dict(os.environ)
+            spawn_env.setdefault("OMP_NUM_THREADS", "8")
+            spawn_env.setdefault("OPENBLAS_NUM_THREADS", "8")
+            spawn_env.setdefault("MKL_NUM_THREADS", "8")
+            spawned_proc = subprocess.Popen(
+                daemon_cmd,
+                env=spawn_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if _probe_loopback_json(daemon_url, "/health", timeout_s=0.35) is not None:
+                    daemon_running = True
+                    break
+                if spawned_proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+
+        if not args.no_canary:
+            if daemon_running and not args.dry_run:
+                live_c = _probe_loopback_json(daemon_url, "/v1/kvdeck/canary", timeout_s=3.5)
+                if live_c is not None:
+                    canary_dict = live_c
+                    canary_ok = bool(live_c.get("ok")) or (
+                        bool(args.allow_offline)
+                        and live_c.get("failed_checks") == ["backend_reachability"]
+                    )
+            if canary_dict is None:
+                rep = run_boot_canary(
+                    disc.url,
+                    sidecar_url=eff_sidecar,
+                    max_tokens=args.max_tokens,
+                    allow_remote_url=bool(args.allow_remote),
+                    require_reachable=not bool(args.allow_offline),
+                    discovered_backend=disc,
+                )
+                canary_dict = rep.to_dict()
+                canary_ok = rep.ok
+
+        plan = {
+            "ok": canary_ok,
+            "mode": "pi",
+            "dry_run": bool(args.dry_run),
+            "workspace": str(ws),
+            "daemon_url": daemon_url,
+            "daemon_running": daemon_running,
+            "will_spawn_daemon": not daemon_running,
+            "daemon_cmd": daemon_cmd,
+            "pi_cmd": pi_cmd,
+            "extension_path": str(ext_path),
+            "backend": disc.to_dict(),
+            "sidecar_url": eff_sidecar,
+            "max_tokens": int(args.max_tokens),
+            "canary": canary_dict,
+        }
+
+        if args.dry_run:
+            if args.json:
+                out_s.write(json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
+            else:
+                badge = (canary_dict or {}).get("badge") or "[CANARY SKIPPED]"
+                out_s.write(
+                    f"{badge}\n"
+                    f"KVDeck pi launch plan (dry-run):\n"
+                    f"  workspace : {ws}\n"
+                    f"  backend   : {disc.url} ({disc.kind}, tier={disc.tier}, reachable={disc.reachable})\n"
+                    f"  sidecar   : {eff_sidecar or '(none)'}\n"
+                    f"  kvdeckd   : {daemon_url} (running={daemon_running})\n"
+                    f"  pi cmd    : {' '.join(pi_cmd)}\n"
+                )
+            out_s.flush()
+            return 0 if canary_ok else 2
+
+        if not canary_ok:
+            badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
+            out_s.write(f"{badge}\nRefusing to launch pi: Boot Canary failed (pass --allow-offline or fix policy).\n")
+            out_s.flush()
+            return 2
+
+        if not daemon_running:
+            out_s.write(f"ERROR: Failed to start loopback kvdeckd at {daemon_url}\n")
+            out_s.flush()
+            return 2
+
+        pi_env = dict(os.environ)
+        pi_env["KVDECKD_URL"] = daemon_url
+        if eff_sidecar:
+            pi_env["KVDECK_SIDECAR_URL"] = str(eff_sidecar)
+        completed = subprocess.run(pi_cmd, cwd=str(ws), env=pi_env, check=False)
+        return int(completed.returncode)
+    finally:
+        if spawned_proc is not None and spawned_proc.poll() is None:
+            try:
+                spawned_proc.terminate()
+                spawned_proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    spawned_proc.kill()
+                except Exception:
+                    pass
+
+
+def run_chat_launcher(
+    argv: Sequence[str],
+    *,
+    adapter: Optional[Any] = None,
+    oracle_adapter: Optional[Any] = None,
+    stdin: Optional[TextIO] = None,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """1-command `kvdeck chat` launcher with universal `--backend auto` discovery and Boot Canary."""
+    out_s = stdout if stdout is not None else sys.stdout
+    ap = argparse.ArgumentParser(
+        prog="kvdeck chat",
+        description="1-Command KVDeck Interactive/One-Shot Chat Launcher with --backend auto",
+    )
+    ap.add_argument("--workspace", default=".")
+    ap.add_argument("--backend", "--backend-url", dest="backend", default="auto")
+    ap.add_argument("--sidecar", "--sidecar-url", dest="sidecar", default=None)
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--soul", default="strict_systems_engineer")
+    ap.add_argument("--max-tokens", type=int, default=DEFAULT_THINKING_MAX_TOKENS)
+    ap.add_argument("--no-canary", action="store_true")
+    ap.add_argument("--allow-remote", action="store_true")
+    ap.add_argument("--allow-offline", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    args, remainder = ap.parse_known_args(list(argv))
+
+    disc = discover_backend(args.backend, timeout_s=1.2)
+    eff_sidecar = args.sidecar or os.environ.get("KVDECK_SIDECAR_URL") or None
+    canary_dict: Optional[dict[str, Any]] = None
+    canary_ok = True
+    if not args.no_canary:
+        rep = run_boot_canary(
+            disc.url,
+            sidecar_url=eff_sidecar,
+            max_tokens=args.max_tokens,
+            allow_remote_url=bool(args.allow_remote),
+            require_reachable=not bool(args.allow_offline),
+            discovered_backend=disc,
+        )
+        canary_dict = rep.to_dict()
+        canary_ok = rep.ok
+
+    if args.dry_run:
+        payload = {
+            "ok": canary_ok,
+            "mode": "chat",
+            "dry_run": True,
+            "workspace": str(Path(args.workspace).resolve()),
+            "backend": disc.to_dict(),
+            "sidecar_url": eff_sidecar,
+            "model": args.model or disc.default_model or "qwen4-35b-a3b",
+            "soul": args.soul,
+            "max_tokens": int(args.max_tokens),
+            "canary": canary_dict,
+        }
+        if args.json:
+            out_s.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        else:
+            badge = (canary_dict or {}).get("badge") or "[CANARY SKIPPED]"
+            out_s.write(
+                f"{badge}\n"
+                f"KVDeck chat launch plan (dry-run): backend={disc.url} ({disc.kind}, tier={disc.tier})\n"
+            )
+        out_s.flush()
+        return 0 if canary_ok else 2
+
+    if not canary_ok:
+        badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
+        out_s.write(f"{badge}\nRefusing to start chat: Boot Canary failed.\n")
+        out_s.flush()
+        return 2
+
+    forwarded: list[str] = [
+        "--workspace",
+        str(args.workspace),
+        "--backend",
+        disc.url,
+        "--tier",
+        "kv_native" if (disc.reachable and disc.has_kvb) else "text_api",
+        "--soul",
+        str(args.soul),
+        "--max-tokens",
+        str(int(args.max_tokens)),
+    ]
+    if args.model or disc.default_model:
+        forwarded.extend(["--model", str(args.model or disc.default_model)])
+    if eff_sidecar:
+        forwarded.extend(["--sidecar", str(eff_sidecar)])
+    forwarded.extend(remainder)
+    return _main_legacy(
+        forwarded,
+        adapter=adapter,
+        oracle_adapter=oracle_adapter,
+        stdin=stdin,
+        stdout=stdout,
+    )
+
+
 def main(
+    argv: Optional[Sequence[str]] = None,
+    *,
+    adapter: Optional[Any] = None,
+    oracle_adapter: Optional[Any] = None,
+    stdin: Optional[TextIO] = None,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    if argv_list:
+        head = str(argv_list[0]).strip().lower()
+        if head == "pi":
+            return run_pi_launcher(argv_list[1:], stdout=stdout)
+        if head == "chat":
+            return run_chat_launcher(
+                argv_list[1:],
+                adapter=adapter,
+                oracle_adapter=oracle_adapter,
+                stdin=stdin,
+                stdout=stdout,
+            )
+        if head == "canary":
+            return run_canary_cli(argv_list[1:], stdout=stdout)
+    return _main_legacy(
+        argv_list,
+        adapter=adapter,
+        oracle_adapter=oracle_adapter,
+        stdin=stdin,
+        stdout=stdout,
+    )
+
+
+def _main_legacy(
     argv: Optional[Sequence[str]] = None,
     *,
     adapter: Optional[Any] = None,
