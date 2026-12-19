@@ -3,182 +3,268 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>KVDeck Studio v2</title>
+  <title>KVDeck</title>
   <!--__STUDIO_TOKEN__-->
   <link rel="stylesheet" href="/v2/styles.css" />
 </head>
 <body>
-  <div id="app" class="app-shell">
-    <!-- Top Capability Bar -->
-    <header class="topbar" role="banner">
-      <div class="topbar-left">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true"></span>
+  <div id="app" class="app-layout">
+    <!-- Slim Collapsible Left Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Workspace Navigation">
+      <div class="sidebar-head">
+        <div class="sidebar-brand">
           <span class="brand-name">KVDeck</span>
-          <span class="brand-tag">v2</span>
+          <span class="brand-ver">v2</span>
         </div>
-
-        <div id="tier-pill" class="pill pill-tier" title="Operational capability tier verified from /api/studio/capabilities">
-          <span id="conn-dot" class="status-dot dot-idle" aria-hidden="true"></span>
-          <span id="tier-label">Detecting…</span>
-        </div>
-
-        <div id="model-pill" class="pill pill-muted" title="Active model and verified context window">
-          <span id="model-label">—</span>
-          <span class="pill-sep">·</span>
-          <span id="ctx-label">—</span>
-        </div>
+        <button type="button" id="btn-sidebar-collapse" class="icon-btn" title="Collapse sidebar" aria-label="Collapse sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+        </button>
       </div>
 
-      <nav class="door-switcher" role="tablist" aria-label="Studio Doors">
-        <button id="tab-door-chat" class="door-tab is-active" role="tab" aria-selected="true" data-door="chat">
-          <span class="door-num">1</span>
-          <span>Calm Chat</span>
+      <nav class="sidebar-nav" aria-label="Primary Doors">
+        <button type="button" id="nav-new-chat" class="nav-item is-active" data-door="chat">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>New chat</span>
         </button>
-        <button id="tab-door-memory" class="door-tab" role="tab" aria-selected="false" data-door="memory">
-          <span class="door-num">2</span>
+        <button type="button" id="nav-memory" class="nav-item" data-door="memory">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           <span>Memory Lab</span>
         </button>
-        <button id="tab-door-compare" class="door-tab" role="tab" aria-selected="false" data-door="compare">
-          <span class="door-num">3</span>
+        <button type="button" id="nav-compare" class="nav-item" data-door="compare">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/></svg>
           <span>Live Compare</span>
+        </button>
+        <button type="button" id="nav-inspector" class="nav-item" aria-expanded="false" aria-controls="config-drawer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Inspector</span>
+          <span id="cursor-badge" class="nav-meta mono">c0</span>
         </button>
       </nav>
 
-      <div class="topbar-right">
-        <button id="btn-drawer-toggle" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="config-drawer">
-          <span>Config &amp; Events</span>
-          <span id="cursor-badge" class="mono-badge">c0</span>
+      <div class="sidebar-scroll">
+        <div class="sidebar-section">
+          <div class="section-label">Souls (01_soul)</div>
+          <div id="sidebar-souls" class="sidebar-list"></div>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="section-label">Sessions</div>
+          <div id="sidebar-sessions" class="sidebar-list"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="footer-status" id="tier-pill" title="Verified operational tier from /api/studio/capabilities">
+          <span id="conn-dot" class="status-dot dot-idle" aria-hidden="true"></span>
+          <div class="footer-status-text">
+            <div id="tier-label" class="footer-tier">Detecting…</div>
+            <div id="model-sub" class="footer-model">—</div>
+          </div>
+        </div>
+        <button type="button" id="btn-sidebar-settings" class="icon-btn" title="Audio & Workspace Settings" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
         </button>
       </div>
-    </header>
+    </aside>
 
-    <!-- Main Multi-Door Workspace -->
-    <main class="main-stage">
-      <!-- DOOR 1: CALM CHAT -->
-      <section id="door-chat" class="door-view is-active" role="tabpanel" aria-labelledby="tab-door-chat">
-        <div class="chat-shell">
-          <!-- Soul & Policy Strip -->
-          <div class="chat-toolbar">
-            <div class="toolbar-group">
-              <span class="field-kicker">01_soul</span>
-              <select id="soul-select" class="select select-sm" aria-label="Select Soul preset"></select>
-              <button id="btn-soul-swap" class="btn btn-secondary btn-sm">Swap Soul</button>
-              <span id="soul-receipt-pill" class="receipt-chip is-hidden"></span>
-            </div>
+    <!-- Main Canvas -->
+    <main class="canvas">
+      <button type="button" id="btn-sidebar-expand" class="floating-rail-btn is-hidden" title="Expand sidebar" aria-label="Expand sidebar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+      </button>
 
-            <div class="toolbar-group">
-              <label class="inline-label" for="chat-policy-select">Policy</label>
-              <select id="chat-policy-select" class="select select-sm" aria-label="Context policy">
-                <option value="kv_os" selected>KV-OS</option>
-                <option value="legacy">Classic Flat</option>
-              </select>
-              <span id="chat-budget-pill" class="pill pill-mono" title="Requested / Effective max_tokens allowance">262,144 max</span>
-              <button id="btn-audio-dock-toggle" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="audio-dock">
-                <span>Direct Neural Audio</span>
-                <span id="audio-dock-state" class="mini-tag">Standby</span>
-              </button>
+      <!-- DOOR 1: CALM CHAT & IMMERSIVE VOICE STAGE -->
+      <section id="door-chat" class="door-view is-active" aria-label="Calm Chat">
+        <!-- Text Chat Stage -->
+        <div id="chat-stage" class="chat-stage is-empty">
+          <div class="ambient-glow" aria-hidden="true"></div>
+
+          <!-- Centered Empty Hero -->
+          <div id="chat-hero" class="chat-hero">
+            <div class="hero-emblem" aria-hidden="true">
+              <svg width="38" height="38" viewBox="0 0 40 40" fill="none">
+                <defs>
+                  <linearGradient id="kvSpark" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#34d399"/>
+                    <stop offset="52%" stop-color="#60a5fa"/>
+                    <stop offset="100%" stop-color="#818cf8"/>
+                  </linearGradient>
+                </defs>
+                <path d="M20 2C21.6 12.2 27.8 18.4 38 20C27.8 21.6 21.6 27.8 20 38C18.4 27.8 12.2 21.6 2 20C12.2 18.4 18.4 12.2 20 2Z" fill="url(#kvSpark)"/>
+              </svg>
             </div>
+            <h1 class="hero-title">KVDeck</h1>
+            <p id="hero-subtitle" class="hero-subtitle">Versioned context workspace</p>
           </div>
 
-          <!-- Collapsible Direct Neural Audio Dock -->
-          <div id="audio-dock" class="audio-dock is-collapsed" aria-hidden="true">
-            <div class="audio-dock-head">
-              <div>
-                <div id="audio-dock-title" class="audio-dock-title">PlatoEar v5 (MOSS-0.6B → Qwen4-35B) · Direct Neural Audio</div>
-                <div id="audio-dock-subtitle" class="muted-text">Checking live capability claims…</div>
+          <!-- Active Conversation Stream -->
+          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+          <!-- Floating Pill Composer + Mode Toggle -->
+          <div class="composer-dock">
+            <!-- Quick Context Popover (triggered by +) -->
+            <div id="plus-popover" class="floating-popover is-hidden" role="dialog" aria-label="Quick Context Actions">
+              <div class="popover-section">
+                <div class="popover-label">Context Policy</div>
+                <div class="popover-row">
+                  <button type="button" class="chip-btn is-active" data-policy="kv_os">KV-OS</button>
+                  <button type="button" class="chip-btn" data-policy="legacy">Classic Flat</button>
+                </div>
               </div>
-              <div class="audio-dock-actions">
-                <button type="button" id="btn-audio-connect" class="btn btn-secondary btn-sm" disabled>Connect WS</button>
-                <button type="button" id="btn-audio-mic" class="btn btn-primary btn-sm" disabled>Start Mic</button>
-                <button type="button" id="btn-audio-bargein" class="btn btn-danger-ghost btn-sm" disabled>Barge-In</button>
+              <div class="popover-section">
+                <div class="popover-label">Mount Workspace File</div>
+                <div class="popover-row">
+                  <select id="quick-mount-select" class="select select-sm" aria-label="Quick mount file"></select>
+                  <button type="button" id="btn-quick-mount" class="btn btn-primary btn-sm">Mount</button>
+                </div>
+              </div>
+              <div class="popover-section">
+                <div class="popover-label">Active Soul (01_soul)</div>
+                <div class="popover-row">
+                  <select id="soul-select" class="select select-sm" aria-label="Select Soul preset"></select>
+                  <button type="button" id="btn-soul-swap" class="btn btn-secondary btn-sm">Swap</button>
+                </div>
               </div>
             </div>
-            <div class="audio-mic-bar">
-              <div class="audio-mic-controls">
-                <label class="inline-label" for="audio-echo-mode">Echo Guard</label>
-                <select id="audio-echo-mode" class="select select-sm" aria-label="Echo and duplex mode">
-                  <option value="full_duplex_aec" selected>Full-Duplex AEC3</option>
-                  <option value="half_duplex_mute">Half-Duplex Mute</option>
-                  <option value="push_to_talk">Push-to-Talk</option>
-                </select>
-                <button type="button" id="btn-audio-ptt" class="btn btn-secondary btn-sm is-hidden" disabled>Hold to Talk (Space)</button>
-                <label class="checkbox-label" title="Opt-in local browser mic capture and loopback verification on Tier 0">
-                  <input id="chk-audio-loopback" type="checkbox" />
-                  <span>Test local mic loopback</span>
-                </label>
+
+            <form id="chat-form" class="pill-composer" autocomplete="off">
+              <button type="button" id="btn-composer-plus" class="pill-icon-btn" title="Mount context or swap soul" aria-label="Add context" aria-expanded="false">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+
+              <textarea
+                id="chat-input"
+                class="pill-textarea"
+                rows="1"
+                placeholder="Ask KVDeck"
+                aria-label="Ask KVDeck"
+              ></textarea>
+
+              <div class="pill-right">
+                <button type="button" id="btn-policy-chip" class="model-chip" title="Toggle KV-OS / Classic Flat policy">
+                  <span id="composer-model-label">KVDeck</span>
+                  <span id="composer-policy-tag" class="model-chip-sub">KV-OS</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+
+                <button type="button" id="btn-launch-voice" class="pill-icon-btn pill-mic-btn" title="Start Direct Neural Voice" aria-label="Start Voice Mode">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                </button>
+
+                <button type="submit" id="btn-chat-send" class="pill-send-btn is-hidden" title="Send message" aria-label="Send message">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                </button>
               </div>
-              <div class="mic-meter-wrap" title="Logarithmic dBFS RMS meter (-54 dB to 0 dB) with decaying peak-hold">
-                <span id="echo-guard-pill" class="mini-tag">AEC3 Ready</span>
+            </form>
+
+            <!-- Minimal Mode Toggle Directly Below Pill -->
+            <div class="mode-toggle" role="tablist" aria-label="Interaction Mode">
+              <button type="button" id="mode-btn-chat" class="mode-pill is-active" role="tab" aria-selected="true">Chat</button>
+              <button type="button" id="mode-btn-voice" class="mode-pill" role="tab" aria-selected="false">Voice</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Immersive One-Click Voice Stage -->
+        <div id="voice-stage" class="voice-stage is-hidden" aria-hidden="true">
+          <div class="voice-ambient" aria-hidden="true"></div>
+
+          <div class="voice-center">
+            <div id="voice-orb" class="voice-orb state-listening">
+              <div class="orb-halo"></div>
+              <div class="orb-ring"></div>
+              <div class="orb-core"></div>
+            </div>
+
+            <div id="voice-state-title" class="voice-state-title">Listening</div>
+            <div id="voice-caption" class="voice-caption">Speak naturally — AEC3 and top-end limiting active.</div>
+            <div id="voice-honest-note" class="voice-honest-note"></div>
+            <button type="button" id="btn-voice-ptt" class="btn btn-secondary btn-sm is-hidden">Hold Space to Talk</button>
+          </div>
+
+          <div class="voice-dock-wrap">
+            <!-- Clean Audio Settings Popover (Gear) -->
+            <div id="voice-settings-popover" class="floating-popover voice-popover is-hidden" role="dialog" aria-label="Audio Settings">
+              <div class="popover-section">
+                <div class="popover-label">Echo Guard Mode</div>
+                <select id="audio-echo-mode" class="select select-sm" aria-label="Echo Guard mode">
+                  <option value="full_duplex_aec" selected>Full-Duplex AEC3</option>
+                  <option value="half_duplex_mute">Half-Duplex Auto-Mute</option>
+                  <option value="push_to_talk">Push-to-Talk (Space)</option>
+                </select>
+              </div>
+              <div class="popover-section">
+                <div class="popover-label-row">
+                  <span class="popover-label">Mic Level (dBFS)</span>
+                  <span id="mic-dbfs-label" class="mono muted-xs">-54 dB</span>
+                </div>
                 <div class="mic-meter-track">
                   <div id="mic-rms-fill" class="mic-meter-fill"></div>
                   <div id="mic-peak-hold" class="mic-peak-hold"></div>
                 </div>
-                <span id="mic-dbfs-label" class="muted-text mono">-54 dB</span>
-                <span id="mic-frames-label" class="muted-text mono">0 fr</span>
+              </div>
+              <div class="popover-section">
+                <div id="voice-pairing-meta" class="muted-xs mono">PlatoEar v5 (MOSS-0.6B → Qwen4-35B)</div>
+                <div id="voice-guard-meta" class="muted-xs">AEC3 Ready · 16 kHz / 20 ms</div>
               </div>
             </div>
-            <div id="audio-dock-body" class="audio-dock-body"></div>
+
+            <!-- 3-Button Voice Control Dock -->
+            <div class="voice-dock" role="toolbar" aria-label="Voice Controls">
+              <button type="button" id="btn-voice-mute" class="voice-circle-btn" title="Mute or unmute microphone" aria-label="Mute microphone">
+                <svg id="icon-mic-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                <svg id="icon-mic-off" class="is-hidden" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+              </button>
+
+              <button type="button" id="btn-voice-settings" class="voice-circle-btn" title="Audio settings" aria-label="Audio settings" aria-expanded="false">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+              </button>
+
+              <button type="button" id="btn-voice-end" class="voice-circle-btn voice-end-btn" title="End voice mode" aria-label="End voice mode">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
           </div>
-
-          <!-- Conversation Stream -->
-          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
-
-          <!-- Composer -->
-          <form id="chat-form" class="composer" autocomplete="off">
-            <textarea
-              id="chat-input"
-              class="composer-input"
-              rows="2"
-              placeholder="Ask, code, or inspect workspace memory… (Enter to send, Shift+Enter for newline)"
-            ></textarea>
-            <div class="composer-bar">
-              <div class="composer-meta">
-                <span id="chat-thread-meta" class="muted-text mono">Workspace ready</span>
-              </div>
-              <div class="composer-actions">
-                <button type="button" id="btn-new-chat" class="btn btn-ghost btn-sm">Clear View</button>
-                <button type="submit" id="btn-chat-send" class="btn btn-primary btn-sm">Send</button>
-              </div>
-            </div>
-          </form>
         </div>
       </section>
 
       <!-- DOOR 2: KV-AS-RAM MEMORY LAB -->
-      <section id="door-memory" class="door-view" role="tabpanel" aria-labelledby="tab-door-memory">
-        <div class="lab-shell">
-          <!-- Context-as-RAM Slot Ribbon -->
+      <section id="door-memory" class="door-view" aria-label="Memory Lab">
+        <div class="page-shell">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title">Memory Lab</h1>
+              <p class="page-sub">Addressable Context-as-RAM slots and canonical 4-layer <code>.kvcore/</code> cartridge.</p>
+            </div>
+            <div class="page-actions">
+              <span id="rev-pill" class="pill pill-mono">rev 0</span>
+              <span id="residency-mode-pill" class="pill">Logical · TEXT_ONLY</span>
+              <button type="button" id="btn-kv-sync" class="btn btn-secondary btn-sm">Sync Bus</button>
+            </div>
+          </header>
+
           <article class="card">
             <div class="card-head">
               <div>
                 <h2 class="card-title">Context-as-RAM Slot Ribbon</h2>
-                <p id="ribbon-subtitle" class="card-sub">Ordered logical workspace slots and verified physical residency.</p>
+                <p id="ribbon-stats" class="card-sub mono">0 mounted · 0 tok</p>
               </div>
               <div class="card-actions">
-                <span id="rev-pill" class="pill pill-mono">rev 0</span>
-                <span id="residency-mode-pill" class="pill pill-muted">Logical · TEXT_ONLY</span>
-                <button id="btn-kv-sync" class="btn btn-secondary btn-sm">Sync Bus</button>
+                <select id="mount-file-select" class="select select-sm" aria-label="Workspace file to mount"></select>
+                <select id="mount-tier-select" class="select select-sm" aria-label="Logical role tier">
+                  <option value="T1" selected>T1 · Context</option>
+                  <option value="T0">T0 · Anchor</option>
+                  <option value="T2">T2 · Hot Dock</option>
+                  <option value="T3">T3 · Ephemeral</option>
+                </select>
+                <button type="button" id="btn-mount-file" class="btn btn-primary btn-sm">Mount File</button>
               </div>
-            </div>
-
-            <div class="ribbon-mount-row">
-              <select id="mount-file-select" class="select select-sm" aria-label="Workspace file to mount"></select>
-              <select id="mount-tier-select" class="select select-sm" aria-label="Logical role tier">
-                <option value="T1" selected>T1 · Mounted Context</option>
-                <option value="T0">T0 · Anchor</option>
-                <option value="T2">T2 · Hot Dock</option>
-                <option value="T3">T3 · Ephemeral</option>
-              </select>
-              <button id="btn-mount-file" class="btn btn-primary btn-sm">Mount File</button>
-              <div id="ribbon-stats" class="ribbon-stats mono"></div>
             </div>
 
             <div id="slot-ribbon-bar" class="slot-ribbon-bar" aria-label="Proportional memory slot ribbon"></div>
             <div id="slot-brick-list" class="slot-brick-list"></div>
           </article>
 
-          <!-- 4-Layer .kvcore/ Cartridge Inspector -->
           <article class="card">
             <div class="card-head">
               <div>
@@ -187,16 +273,16 @@
               </div>
               <div class="card-actions">
                 <span id="core-sha-pill" class="pill pill-mono">sha256: —</span>
-                <button id="btn-core-save" class="btn btn-secondary btn-sm">Save Checkpoint</button>
-                <button id="btn-core-export" class="btn btn-primary btn-sm">Export Canonical Bundle</button>
+                <button type="button" id="btn-core-save" class="btn btn-secondary btn-sm">Save Checkpoint</button>
+                <button type="button" id="btn-core-export" class="btn btn-primary btn-sm">Export Bundle</button>
               </div>
             </div>
 
             <div class="layer-tabs" role="tablist" aria-label="Canonical kvcore layers">
-              <button class="layer-tab is-active" data-layer="00_core" role="tab" aria-selected="true">00_core</button>
-              <button class="layer-tab" data-layer="01_soul" role="tab" aria-selected="false">01_soul</button>
-              <button class="layer-tab" data-layer="02_episodic" role="tab" aria-selected="false">02_episodic</button>
-              <button class="layer-tab" data-layer="03_indexed" role="tab" aria-selected="false">03_indexed</button>
+              <button type="button" class="layer-tab is-active" data-layer="00_core" role="tab" aria-selected="true">00_core</button>
+              <button type="button" class="layer-tab" data-layer="01_soul" role="tab" aria-selected="false">01_soul</button>
+              <button type="button" class="layer-tab" data-layer="02_episodic" role="tab" aria-selected="false">02_episodic</button>
+              <button type="button" class="layer-tab" data-layer="03_indexed" role="tab" aria-selected="false">03_indexed</button>
             </div>
 
             <div id="core-layer-panel" class="layer-panel"></div>
@@ -205,30 +291,30 @@
       </section>
 
       <!-- DOOR 3: LIVE COMPARE -->
-      <section id="door-compare" class="door-view" role="tabpanel" aria-labelledby="tab-door-compare">
-        <div class="compare-shell">
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">Live Compare · Classic Flat Chat vs. KVDeck KV-as-RAM</h2>
-                <p class="card-sub">Matched immutable workspace manifest with isolated per-lane cache namespaces.</p>
-              </div>
-              <div class="card-actions">
-                <span class="pill pill-emerald" title="Single-GPU fairness: Lane A and Lane B execute sequentially with zero contention">sequential_no_contention</span>
-                <button id="btn-compare-export" class="btn btn-secondary btn-sm" disabled>Export Receipt JSON</button>
-              </div>
+      <section id="door-compare" class="door-view" aria-label="Live Compare">
+        <div class="page-shell">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title">Live Compare</h1>
+              <p class="page-sub">Matched immutable workspace manifest comparing Classic Linear Flat vs. KVDeck KV-as-RAM.</p>
             </div>
+            <div class="page-actions">
+              <span class="pill pill-emerald" title="Single-GPU fairness: sequential lane execution">sequential_no_contention</span>
+              <button type="button" id="btn-compare-export" class="btn btn-secondary btn-sm" disabled>Export Receipt JSON</button>
+            </div>
+          </header>
 
+          <article class="card">
             <form id="compare-form" class="compare-controls">
               <div class="compare-input-row">
                 <input
                   id="compare-prompt"
                   type="text"
                   class="input"
-                  placeholder="Enter a matched evaluation prompt for Lane A (Classic Linear Flat) vs. Lane B (KVDeck KV-as-RAM)…"
+                  placeholder="Enter a matched evaluation prompt…"
                   value="Summarize the active workspace files and key architectural invariants."
                 />
-                <label class="checkbox-label" title="Swap lane execution order to test order invariance">
+                <label class="checkbox-label">
                   <input id="compare-counterbalance" type="checkbox" />
                   <span>Counterbalance</span>
                 </label>
@@ -250,7 +336,7 @@
                   <div class="lane-kicker">Lane A</div>
                   <h3 class="lane-title">Classic Linear Flat</h3>
                 </div>
-                <span id="lane-a-badge" class="pill pill-mono">legacy_native_bricks_disabled=true</span>
+                <span class="pill pill-mono">legacy_native_bricks_disabled=true</span>
               </div>
               <div id="lane-a-metrics" class="metric-grid"></div>
               <div id="lane-a-output" class="lane-output">Run a matched comparison to inspect Lane A output and cache telemetry.</div>
@@ -262,7 +348,7 @@
                   <div class="lane-kicker lane-kicker-emerald">Lane B</div>
                   <h3 class="lane-title">KVDeck KV-as-RAM</h3>
                 </div>
-                <span id="lane-b-badge" class="pill pill-emerald">kv_os</span>
+                <span class="pill pill-emerald">kv_os</span>
               </div>
               <div id="lane-b-metrics" class="metric-grid"></div>
               <div id="lane-b-facts" class="lane-facts-bar"></div>
@@ -273,35 +359,44 @@
       </section>
     </main>
 
-    <!-- Collapsible Advanced / Effective Config & Unified Event Replay Drawer -->
-    <aside id="config-drawer" class="drawer" aria-hidden="true" aria-label="Effective Config and Unified Event Stream">
+    <!-- Right-Hand Inspector Drawer (All Raw Developer Config, Event Replay & Audio Receipts) -->
+    <aside id="config-drawer" class="drawer" aria-hidden="true" aria-label="Inspector Drawer">
       <div class="drawer-head">
         <div>
-          <h2 class="drawer-title">Effective Config &amp; Events</h2>
-          <p class="muted-text mono">kvdeck.config.effective.v1 · kvdeck.event.v1</p>
+          <h2 class="drawer-title">Inspector</h2>
+          <p class="muted-xs mono">config · events · audio receipts</p>
         </div>
-        <button id="btn-drawer-close" class="btn btn-ghost btn-sm" aria-label="Close drawer">Close</button>
+        <button type="button" id="btn-drawer-close" class="btn btn-ghost btn-sm">Close</button>
       </div>
 
       <div class="drawer-tabs">
-        <button class="drawer-tab is-active" data-dtab="config">Effective Config</button>
-        <button class="drawer-tab" data-dtab="events">Event Replay Log</button>
+        <button type="button" class="drawer-tab is-active" data-dtab="config">Config</button>
+        <button type="button" class="drawer-tab" data-dtab="events">Events</button>
+        <button type="button" class="drawer-tab" data-dtab="audio">Audio &amp; Caps</button>
       </div>
 
       <div id="drawer-pane-config" class="drawer-pane is-active">
         <div class="drawer-toolbar">
-          <span id="cfg-adapter-meta" class="muted-text mono">adapter: —</span>
-          <button id="btn-cfg-refresh" class="btn btn-ghost btn-sm">Refresh</button>
+          <span id="cfg-adapter-meta" class="muted-xs mono">adapter: —</span>
+          <button type="button" id="btn-cfg-refresh" class="btn btn-ghost btn-sm">Refresh</button>
         </div>
-        <div id="effective-config-table" class="config-list"></div>
+        <div id="effective-config-table" class="drawer-list"></div>
       </div>
 
       <div id="drawer-pane-events" class="drawer-pane">
         <div class="drawer-toolbar">
-          <span id="events-cursor-meta" class="muted-text mono">cursor: 0</span>
-          <button id="btn-events-replay" class="btn btn-ghost btn-sm">Replay Since 0</button>
+          <span id="events-cursor-meta" class="muted-xs mono">cursor: 0</span>
+          <button type="button" id="btn-events-replay" class="btn btn-ghost btn-sm">Replay</button>
         </div>
-        <div id="events-log-list" class="events-list"></div>
+        <div id="events-log-list" class="drawer-list"></div>
+      </div>
+
+      <div id="drawer-pane-audio" class="drawer-pane">
+        <div class="drawer-toolbar">
+          <span id="audio-diag-meta" class="muted-xs mono">kvdeck.chimera.provider_receipt.v1</span>
+          <button type="button" id="btn-diag-bargein" class="btn btn-danger-ghost btn-sm">Barge-In</button>
+        </div>
+        <div id="audio-diag-list" class="drawer-list"></div>
       </div>
     </aside>
 

@@ -1,6 +1,6 @@
 /**
- * KVDeck Studio v2 — Multi-Door Web UI Controller
- * Doors: 1. Calm Chat | 2. Memory Lab | 3. Live Compare
+ * KVDeck Studio v2 — Ultra-Calm Matte Obsidian Multi-Door UI Controller
+ * Doors: 1. Calm Chat & One-Click Voice | 2. Memory Lab | 3. Live Compare
  */
 import {
   DBFS_FLOOR,
@@ -26,12 +26,12 @@ export function escapeHtml(val) {
 export function formatTierDisplay(capabilities) {
   const tier = String(capabilities?.operational_tier || "tier_0_http");
   if (tier === "tier_2_direct_neural_audio") {
-    return { label: "Tier 2 · Direct Neural Audio", cls: "tier-2", level: 2 };
+    return { label: "Tier 2 · Direct Neural Audio", short: "Tier 2 · Neural Audio", level: 2 };
   }
   if (tier === "tier_1_native_kv") {
-    return { label: "Tier 1 · Native KV", cls: "tier-1", level: 1 };
+    return { label: "Tier 1 · Native KV", short: "Tier 1 · Native KV", level: 1 };
   }
-  return { label: "Tier 0 · HTTP Mode", cls: "tier-0", level: 0 };
+  return { label: "Tier 0 · HTTP Mode", short: "Tier 0 · HTTP", level: 0 };
 }
 
 export function resolvePlatoEarPairing(capabilities, chimeraStatus, providerReceipt) {
@@ -49,7 +49,7 @@ export function resolvePlatoEarPairing(capabilities, chimeraStatus, providerRece
     providerReceipt?.providers?.ear?.version ||
     "v5",
   );
-  const earLabel = earVer.startsWith("v") ? `PlatoEar ${earVer}` : `PlatoEar ${earVer}`;
+  const earLabel = `PlatoEar ${earVer}`;
   const combined = candidates.join(" ").toLowerCase();
   if (combined.includes("muse") || combined.includes("glimmer")) {
     return `${earLabel} (MOSS-0.6B → Muse-Glimmer-1.5-30B)`;
@@ -57,16 +57,16 @@ export function resolvePlatoEarPairing(capabilities, chimeraStatus, providerRece
   if (combined.includes("qwen4") || combined.includes("qwen-4")) {
     return `${earLabel} (MOSS-0.6B → Qwen4-35B)`;
   }
-  const primary = candidates[0] || "Qwen4-35B";
-  return `${earLabel} (MOSS-0.6B → ${primary})`;
+  return `${earLabel} (MOSS-0.6B → ${candidates[0] || "Qwen4-35B"})`;
 }
+
 function fmtNum(n) {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return "n/a";
   return Number(n).toLocaleString("en-US");
 }
 
 function fmtCtx(n) {
-  if (!n || Number.isNaN(Number(n))) return "ctx unknown";
+  if (!n || Number.isNaN(Number(n))) return "";
   const v = Number(n);
   if (v >= 1024 && v % 1024 === 0) return `${v / 1024}k ctx`;
   if (v >= 1000) return `${Math.round(v / 1000)}k ctx`;
@@ -76,7 +76,7 @@ function fmtCtx(n) {
 function fmtMs(ms) {
   if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return "n/a";
   const v = Number(ms);
-  return v >= 1000 ? `${(v / 1000).toFixed(2)}s` : `${v.toFixed(1)} ms`;
+  return v >= 1000 ? `${(v / 1000).toFixed(2)}s` : `${v.toFixed(0)} ms`;
 }
 
 function shortHash(sha) {
@@ -98,10 +98,12 @@ function downloadJson(filename, obj) {
 
 const state = {
   activeDoor: "chat",
+  voiceModeActive: false,
+  sidebarCollapsed: false,
   activeLayer: "00_core",
   drawerOpen: false,
   drawerTab: "config",
-  audioDockOpen: false,
+  policyMode: "kv_os",
   capabilities: null,
   studioState: null,
   effectiveConfig: null,
@@ -118,12 +120,10 @@ const state = {
   sse: null,
   audioWs: null,
   audioWsStatus: "disconnected",
-  audioCtx: null,
-  audioNextPlayTime: 0,
   audioReceiver: null,
   micStreamer: null,
   micActive: false,
-  micLoopbackOptIn: false,
+  micMuted: false,
   micFramesSent: 0,
   micFramesSuppressed: 0,
   micRms: 0,
@@ -133,8 +133,9 @@ const state = {
   micPeakHoldTs: 0,
   echoMode: "full_duplex_aec",
   pttPressed: false,
-  lastEchoGuardReason: "full_duplex_open",
   lastAutoBargeInMs: 0,
+  voiceCaption: "Speak naturally — AEC3 and top-end limiting active.",
+  voiceOrbState: "listening",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -146,52 +147,120 @@ function showToast(message, isError = false) {
   el.className = `toast${isError ? " is-error" : ""}`;
   el.textContent = String(message || "");
   host.appendChild(el);
-  setTimeout(() => el.remove(), 3800);
+  setTimeout(() => el.remove(), 3200);
 }
 
 /* ------------------------------------------------------------------
- * Top Capability Bar & Drawer
+ * Sidebar & Quiet Capability Status
  * ------------------------------------------------------------------ */
 
-function renderTopbar() {
+function renderChrome() {
   const caps = state.capabilities;
   const tierInfo = formatTierDisplay(caps);
-  const tierPill = $("tier-pill");
-  tierPill.className = `pill pill-tier ${tierInfo.cls}`;
-  $("tier-label").textContent = tierInfo.label;
-
   const live = Boolean(caps?.deployment?.live);
-  const dot = $("conn-dot");
-  dot.className = `status-dot ${live ? "dot-live" : "dot-warn"}`;
+  const modelId = caps?.deployment?.model_id || "KVDeck";
+  const ctxStr = fmtCtx(caps?.limits?.context_tokens);
+  const soulName = state.canonicalCore?.canonical_layers?.["01_soul"]?.name || state.canonicalCore?.soul_id || "Default";
 
-  const modelId = caps?.deployment?.model_id || "unconnected";
-  const ctxToks = caps?.limits?.context_tokens;
-  $("model-label").textContent = modelId;
-  $("ctx-label").textContent = fmtCtx(ctxToks);
+  $("tier-label").textContent = tierInfo.short;
+  $("model-sub").textContent = ctxStr ? `${modelId} · ${ctxStr}` : modelId;
+  $("conn-dot").className = `status-dot ${live ? "dot-live" : "dot-warn"}`;
   $("cursor-badge").textContent = `c${state.latestCursor}`;
 
-  const effMt = state.effectiveConfig?.effective?.default_max_tokens ?? caps?.limits?.default_max_tokens ?? DEFAULT_MAX_TOKENS;
-  const reqMt = state.effectiveConfig?.requested?.default_max_tokens ?? DEFAULT_MAX_TOKENS;
-  const budgetPill = $("chat-budget-pill");
-  if (budgetPill) {
-    budgetPill.textContent = reqMt !== effMt
-      ? `${fmtNum(effMt)} eff (req ${fmtNum(reqMt)})`
-      : `${fmtNum(effMt)} max`;
+  const shortModel = modelId.length > 20 ? `${modelId.slice(0, 18)}…` : modelId;
+  $("composer-model-label").textContent = shortModel;
+  $("composer-policy-tag").textContent = state.policyMode === "legacy" ? "Flat" : "KV-OS";
+  $("hero-subtitle").textContent = `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
+
+  document.querySelectorAll(".chip-btn[data-policy]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.policy === state.policyMode);
+  });
+}
+
+function renderSidebarLists() {
+  const soulsHost = $("sidebar-souls");
+  const activeSoulId = state.canonicalCore?.soul_id || state.canonicalCore?.canonical_layers?.["01_soul"]?.soul_id || "";
+  const presets = state.presets || [];
+
+  if (soulsHost) {
+    soulsHost.innerHTML = presets.length
+      ? presets.map((p) => {
+          const id = p.soul_id || p.id || String(p);
+          const name = p.name || id;
+          const active = id === activeSoulId ? " is-active" : "";
+          return `
+            <button type="button" class="rail-row${active}" data-swap-soul="${escapeHtml(id)}" title="Swap 01_soul to ${escapeHtml(name)} (preserves 02_episodic)">
+              <span class="rail-dot"></span>
+              <span class="rail-row-label">${escapeHtml(name)}</span>
+            </button>
+          `;
+        }).join("")
+      : `<div class="muted-xs" style="padding:4px 10px;">No soul presets</div>`;
+  }
+
+  // Also keep popover soul select in sync
+  const sel = $("soul-select");
+  if (sel) {
+    sel.innerHTML = presets.map((p) => {
+      const id = p.soul_id || p.id || String(p);
+      const name = p.name || id;
+      return `<option value="${escapeHtml(id)}"${id === activeSoulId ? " selected" : ""}>${escapeHtml(name)}</option>`;
+    }).join("");
+  }
+
+  // Sessions / real threads from StudioKernel state
+  const sessHost = $("sidebar-sessions");
+  const threads = state.studioState?.threads || [];
+  const activeTid = state.studioState?.activeThreadId || null;
+  if (sessHost) {
+    if (threads.length) {
+      sessHost.innerHTML = threads.slice(0, 16).map((t) => {
+        const title = t.title || t.name || t.id || "Session";
+        const active = t.id === activeTid ? " is-active" : "";
+        return `
+          <button type="button" class="rail-row${active}" data-thread-id="${escapeHtml(t.id)}">
+            <span class="rail-row-label">${escapeHtml(title)}</span>
+          </button>
+        `;
+      }).join("");
+    } else {
+      const files = (state.files || []).slice(0, 6);
+      sessHost.innerHTML = files.length
+        ? files.map((f) => {
+            const p = typeof f === "string" ? f : f.path;
+            return `<div class="rail-row" title="Workspace file"><span class="rail-row-label">${escapeHtml(p)}</span></div>`;
+          }).join("")
+        : `<div class="muted-xs" style="padding:4px 10px;">Active workspace ready</div>`;
+    }
+  }
+
+  const quickSel = $("quick-mount-select");
+  if (quickSel) {
+    const files = state.files || [];
+    quickSel.innerHTML = files.length
+      ? files.map((f) => {
+          const p = typeof f === "string" ? f : f.path;
+          return `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`;
+        }).join("")
+      : `<option value="">No workspace files</option>`;
   }
 }
+
+/* ------------------------------------------------------------------
+ * Right-Hand Inspector Drawer (Config, Events & Audio Diagnostics)
+ * ------------------------------------------------------------------ */
 
 function renderEffectiveConfig() {
   const cfg = state.effectiveConfig;
   const host = $("effective-config-table");
   if (!cfg || !cfg.fields) {
-    host.innerHTML = `<div class="muted-text">No effective config loaded.</div>`;
+    host.innerHTML = `<div class="muted-xs">No effective config loaded.</div>`;
     return;
   }
-  $("cfg-adapter-meta").textContent = `adapter: ${cfg.adapter || "—"} (${cfg.adapter_tier || "—"}) · n_ctx: ${cfg.server_n_ctx ? fmtNum(cfg.server_n_ctx) : "unknown"}`;
-
-  const rows = Object.values(cfg.fields).map((f) => {
+  $("cfg-adapter-meta").textContent = `${cfg.adapter || "—"} (${cfg.adapter_tier || "—"}) · n_ctx ${cfg.server_n_ctx ? fmtNum(cfg.server_n_ctx) : "—"}`;
+  host.innerHTML = Object.values(cfg.fields).map((f) => {
     const st = String(f.status || "pending");
-    const reason = f.override_reason ? `<div class="muted-text mono">${escapeHtml(f.override_reason)}</div>` : "";
+    const reason = f.override_reason ? `<div class="muted-xs mono">${escapeHtml(f.override_reason)}</div>` : "";
     return `
       <div class="cfg-row">
         <div class="cfg-row-head">
@@ -205,228 +274,119 @@ function renderEffectiveConfig() {
         ${reason}
       </div>
     `;
-  });
-  host.innerHTML = rows.join("");
+  }).join("");
 }
 
 function renderEventsLog() {
   const host = $("events-log-list");
-  $("events-cursor-meta").textContent = `latest_cursor: ${state.latestCursor} · buffered: ${state.events.length}`;
+  $("events-cursor-meta").textContent = `cursor ${state.latestCursor} · ${state.events.length} events`;
   if (!state.events.length) {
-    host.innerHTML = `<div class="muted-text">No unified events captured yet.</div>`;
+    host.innerHTML = `<div class="muted-xs">No unified events captured yet.</div>`;
     return;
   }
-  const items = [...state.events].reverse().slice(0, 80).map((ev) => {
+  host.innerHTML = [...state.events].reverse().slice(0, 80).map((ev) => {
     const summary = JSON.stringify(ev.payload || {}).slice(0, 180);
     return `
       <div class="ev-row">
         <div class="ev-row-head">
           <span class="mono"><strong>#${escapeHtml(ev.cursor)}</strong> ${escapeHtml(ev.kind || ev.legacy_type || "event")}</span>
-          <span class="muted-text mono">rev ${escapeHtml(ev.workspace_revision ?? 0)}</span>
+          <span class="muted-xs mono">rev ${escapeHtml(ev.workspace_revision ?? 0)}</span>
         </div>
         <div class="ev-payload">${escapeHtml(summary)}</div>
       </div>
     `;
-  });
-  host.innerHTML = items.join("");
+  }).join("");
+}
+
+function renderAudioDiagnostics() {
+  const host = $("audio-diag-list");
+  if (!host) return;
+  const caps = state.capabilities;
+  const audioDirect = caps?.features?.["audio.direct"] || { state: "unsupported", verified: false };
+  const audioRollback = caps?.features?.["audio.gdn_restore"] || { state: "unsupported", verified: false };
+  const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
+  const receipt = snap.latestProviderReceipt || state.chimeraStatus?.provider_receipt || null;
+  const pairing = resolvePlatoEarPairing(caps, state.chimeraStatus, receipt);
+  const brainMode = receipt?.providers?.brain?.mode || audioDirect.execution_mode || audioDirect.state || "standby";
+  const aecRef = snap.aec3ReferenceRouted ? "WebRTC AEC3 MediaStream ref" : "AudioContext.destination";
+
+  const cards = [
+    ["Operational Tier", `${formatTierDisplay(caps).label} (${caps?.operational_tier || "tier_0_http"})`],
+    ["PlatoEar Pairing", pairing],
+    ["audio.direct", `${audioDirect.state} (verified=${String(Boolean(audioDirect.verified))})`],
+    ["Provider Receipt", `${receipt?.schema || "kvdeck.chimera.provider_receipt.v1"} · ${brainMode}`],
+    ["GDN Rollback", `${audioRollback.rollback_mode || audioRollback.state} (verified=${String(Boolean(audioRollback.verified))})`],
+    ["AEC3 Output Route", aecRef],
+    ["Echo Guard Mode", `${state.echoMode} (tail ${DEFAULT_ECHO_TAIL_MS} ms · suppressed ${state.micFramesSuppressed} fr)`],
+    ["WS Audio Epoch", `${state.audioWsStatus} · ep=${snap.activeEpoch ?? 0} · tx=${state.micFramesSent} · rx=${snap.playedChunks ?? 0}`],
+  ];
+  host.innerHTML = cards.map(([k, v]) => `
+    <div class="kv-mini">
+      <div class="kv-mini-label">${escapeHtml(k)}</div>
+      <div class="kv-mini-val">${escapeHtml(v)}</div>
+    </div>
+  `).join("");
 }
 
 /* ------------------------------------------------------------------
- * Door 1: Calm Chat + Soul Switcher + Direct Neural Audio Dock
+ * Door 1: Ultra-Calm Chat & One-Click Voice Stage
  * ------------------------------------------------------------------ */
 
-function renderSoulSelector() {
-  const sel = $("soul-select");
-  if (!sel) return;
-  const activeSoulId = state.canonicalCore?.soul_id || state.canonicalCore?.canonical_layers?.["01_soul"]?.soul_id || "";
-  const presets = state.presets || [];
-  const options = presets.map((p) => {
-    const id = p.soul_id || p.id || p;
-    const label = p.name ? `${p.name} (${id})` : String(id);
-    const selected = id === activeSoulId ? " selected" : "";
-    return `<option value="${escapeHtml(id)}"${selected}>${escapeHtml(label)}</option>`;
-  });
-  if (activeSoulId && !presets.some((p) => (p.soul_id || p.id || p) === activeSoulId)) {
-    options.unshift(`<option value="${escapeHtml(activeSoulId)}" selected>${escapeHtml(activeSoulId)}</option>`);
-  }
-  sel.innerHTML = options.join("");
-}
-
-function renderAudioDock() {
-  const caps = state.capabilities;
-  const audioDirect = caps?.features?.["audio.direct"] || { state: "unsupported", verified: false };
-  const audioDuplex = caps?.features?.["audio.duplex"] || { state: "unsupported", verified: false };
-  const audioRollback = caps?.features?.["audio.gdn_restore"] || { state: "unsupported", verified: false };
-  const isTier2Live = Boolean(audioDirect.verified && audioDuplex.verified && audioRollback.verified);
-  const canUseAudio = isTier2Live || state.micLoopbackOptIn;
-
-  const titleEl = $("audio-dock-title");
-  const badge = $("audio-dock-state");
-  const sub = $("audio-dock-subtitle");
-  const btnConnect = $("btn-audio-connect");
-  const btnMic = $("btn-audio-mic");
-  const btnBargeIn = $("btn-audio-bargein");
-  const body = $("audio-dock-body");
-
-  const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
-  const receipt = snap.latestProviderReceipt || state.chimeraStatus?.provider_receipt || null;
-  const execMode = audioDirect.execution_mode || state.chimeraStatus?.execution_mode || audioDirect.state || "standby";
-  const pairing = resolvePlatoEarPairing(caps, state.chimeraStatus, receipt);
-  if (titleEl) titleEl.textContent = `${pairing} · Direct Neural Audio`;
-
-  if (isTier2Live) {
-    badge.textContent = state.micActive ? "Mic Live" : (state.audioWsStatus === "open" ? "Live WS" : "Ready");
-    badge.className = "mini-tag is-live";
-    sub.textContent = "Tier 2 verified: Direct Neural Audio + Duplex-JEPA + device-verified GDN rollback online.";
-    btnConnect.disabled = false;
-    btnConnect.textContent = state.audioWsStatus === "open" ? "Disconnect WS" : "Connect WS";
-    btnMic.disabled = false;
-    btnMic.textContent = state.micActive ? "Stop Mic" : "Start Mic";
-    btnBargeIn.disabled = state.audioWsStatus !== "open";
-  } else if (state.micLoopbackOptIn) {
-    badge.textContent = state.micActive ? "Loopback Mic" : "Loopback Test";
-    badge.className = "mini-tag";
-    sub.textContent = `Local mic loopback opt-in active (${formatTierDisplay(caps).label}, unverified audio.direct=${audioDirect.state}). Streams 16 kHz / 20 ms PCM16 frames for local testing.`;
-    btnConnect.disabled = false;
-    btnConnect.textContent = state.audioWsStatus === "open" ? "Disconnect WS" : "Connect WS (Loopback)";
-    btnMic.disabled = false;
-    btnMic.textContent = state.micActive ? "Stop Mic" : "Start Mic";
-    btnBargeIn.disabled = state.audioWsStatus !== "open";
-  } else {
-    badge.textContent = "Standby";
-    badge.className = "mini-tag";
-    sub.textContent = `Honest standby (${formatTierDisplay(caps).label}): audio.direct=${audioDirect.state}, rollback=${audioRollback.rollback_mode || audioRollback.state}. Unlocks live WS when Tier 2 verifies or opt-in loopback is checked.`;
-    btnConnect.disabled = !canUseAudio;
-    btnConnect.textContent = "Connect WS (Tier 2)";
-    btnMic.disabled = true;
-    btnMic.textContent = "Start Mic (Tier 2)";
-    btnBargeIn.disabled = true;
-  }
-
-  const rmsFill = $("mic-rms-fill");
-  const peakHold = $("mic-peak-hold");
-  const dbfsLabel = $("mic-dbfs-label");
-  const framesLabel = $("mic-frames-label");
-  const pttBtn = $("btn-audio-ptt");
-  const guardPill = $("echo-guard-pill");
-
-  if (rmsFill) rmsFill.style.width = `${Math.round(state.micNormLevel * 100)}%`;
-  if (peakHold) {
-    peakHold.style.left = `${Math.min(98, Math.round(state.micPeakNorm * 100))}%`;
-    peakHold.style.opacity = state.micPeakNorm > 0.02 ? "0.95" : "0";
-  }
-  if (dbfsLabel) dbfsLabel.textContent = `${Math.round(state.micDbfs)} dB`;
-  if (framesLabel) framesLabel.textContent = `${state.micFramesSent} fr`;
-  if (pttBtn) {
-    const isPtt = state.echoMode === "push_to_talk";
-    pttBtn.classList.toggle("is-hidden", !isPtt);
-    pttBtn.classList.toggle("btn-ptt-active", isPtt && state.pttPressed);
-    pttBtn.disabled = !isPtt || !state.micActive;
-    pttBtn.textContent = state.pttPressed ? "Talking… (Release)" : "Hold to Talk (Space)";
-  }
-  if (guardPill) {
-    const spk = snap;
-    const modeTag =
-      state.echoMode === "push_to_talk"
-        ? (state.pttPressed ? "PTT Live" : "PTT Idle")
-        : state.echoMode === "half_duplex_mute"
-          ? (spk.speakerActive || spk.inEchoTail ? "Half-Duplex Muted" : "Half-Duplex Open")
-          : spk.speakerActive
-            ? "AEC3 + Double-Talk"
-            : spk.inEchoTail
-              ? `Echo Tail ${DEFAULT_ECHO_TAIL_MS}ms`
-              : "AEC3 Ready";
-    guardPill.textContent = modeTag;
-  }
-
-  const receiptSchema = receipt?.schema || "kvdeck.chimera.provider_receipt.v1";
-  const brainMode = receipt?.providers?.brain?.mode || execMode;
-  const rollbackMode = audioRollback.rollback_mode || audioRollback.state || "unverified";
-  const aecRef = snap.aec3ReferenceRouted ? "AEC3 ref" : "std out";
-
-  body.innerHTML = `
-    <div class="kv-mini">
-      <div class="kv-mini-label">audio.direct</div>
-      <div class="kv-mini-val">${escapeHtml(audioDirect.state)} (verified=${String(Boolean(audioDirect.verified))})</div>
-    </div>
-    <div class="kv-mini">
-      <div class="kv-mini-label">Provider Receipt</div>
-      <div class="kv-mini-val">${escapeHtml(receiptSchema)} · ${escapeHtml(brainMode)}</div>
-    </div>
-    <div class="kv-mini">
-      <div class="kv-mini-label">GDN Rollback · Output</div>
-      <div class="kv-mini-val">${escapeHtml(rollbackMode)} · ${escapeHtml(aecRef)}</div>
-    </div>
-    <div class="kv-mini">
-      <div class="kv-mini-label">WS Audio Epoch</div>
-      <div class="kv-mini-val">${escapeHtml(state.audioWsStatus)} · ep=${escapeHtml(snap.activeEpoch ?? 0)} · tx=${escapeHtml(state.micFramesSent)} · rx=${escapeHtml(snap.playedChunks ?? 0)}</div>
-    </div>
-  `;
+function syncComposerButtons() {
+  const hasText = String($("chat-input").value || "").trim().length > 0;
+  $("btn-chat-send").classList.toggle("is-hidden", !hasText);
 }
 
 function renderChatMessages() {
+  const stage = $("chat-stage");
   const host = $("chat-messages");
-  if (!state.chatTurns.length) {
-    const tier = formatTierDisplay(state.capabilities).label;
-    const soul = state.canonicalCore?.canonical_layers?.["01_soul"]?.name || state.canonicalCore?.soul_id || "default";
-    const rev = state.studioState?.busRevision ?? 0;
-    host.innerHTML = `
-      <div class="chat-empty">
-        <h1>Calm Chat · Versioned Context Workspace</h1>
-        <p>
-          Connected cleanly to the Unified Portable Headless API. Every turn emits verified
-          token, cache, and effective-config receipts without mutating your episodic history on soul swaps.
-        </p>
-        <div class="empty-caps">
-          <span class="pill pill-mono">${escapeHtml(tier)}</span>
-          <span class="pill pill-mono">01_soul: ${escapeHtml(soul)}</span>
-          <span class="pill pill-mono">workspace rev ${escapeHtml(rev)}</span>
-        </div>
-      </div>
-    `;
+  const hasMsgs = state.chatTurns.length > 0;
+  stage.classList.toggle("is-empty", !hasMsgs);
+  stage.classList.toggle("has-messages", hasMsgs);
+  if (!hasMsgs) {
+    host.innerHTML = "";
     return;
   }
 
   host.innerHTML = state.chatTurns.map((t) => {
     if (t.role === "user") {
       return `
-        <div class="msg-card msg-user">
-          <div class="msg-role">You</div>
-          <div class="msg-body">${escapeHtml(t.content)}</div>
+        <div class="msg-row is-user">
+          <div class="msg-user-bubble">${escapeHtml(t.content)}</div>
         </div>
       `;
     }
     const thinkBlock = t.think
-      ? `<details class="msg-think"><summary>Reasoning trace (${t.think.length} chars)</summary><pre>${escapeHtml(t.think)}</pre></details>`
+      ? `<details class="msg-think"><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
       : "";
-    const rcpt = t.receipt;
-    let rcptHtml = "";
-    if (rcpt) {
-      const cachedDisplay = rcpt.cached_tokens !== null && rcpt.cached_tokens !== undefined
-        ? fmtNum(rcpt.cached_tokens)
-        : "n/a";
-      const effMax = rcpt.config_receipt?.effective?.default_max_tokens ?? rcpt.max_tokens ?? DEFAULT_MAX_TOKENS;
-      const elapsed = rcpt.total_ms ?? (rcpt.wall_s ? rcpt.wall_s * 1000 : null);
-      rcptHtml = `
-        <div class="msg-receipt">
-          <span class="rcpt-tag">policy <strong>${escapeHtml(rcpt.context_mode || "kv_os")}</strong></span>
-          <span class="rcpt-tag">prompt <strong>${escapeHtml(fmtNum(rcpt.prompt_tokens))}</strong></span>
-          <span class="rcpt-tag">cached <strong>${escapeHtml(cachedDisplay)}</strong></span>
-          <span class="rcpt-tag">gen <strong>${escapeHtml(fmtNum(rcpt.completion_tokens))}</strong></span>
-          <span class="rcpt-tag">eff max_tokens <strong>${escapeHtml(fmtNum(effMax))}</strong></span>
-          <span class="rcpt-tag">elapsed <strong>${escapeHtml(fmtMs(elapsed))}</strong></span>
-          ${rcpt.ttft_ms ? `<span class="rcpt-tag">ttft <strong>${escapeHtml(fmtMs(rcpt.ttft_ms))}</strong></span>` : ""}
-        </div>
-      `;
+    let metaLine = "";
+    if (t.receipt) {
+      const r = t.receipt;
+      const parts = [];
+      if (r.cached_tokens !== null && r.cached_tokens !== undefined) parts.push(`${fmtNum(r.cached_tokens)} cached`);
+      const elapsed = r.total_ms ?? (r.wall_s != null ? r.wall_s * 1000 : null);
+      if (elapsed != null) parts.push(fmtMs(elapsed));
+      if (r.context_mode) parts.push(r.context_mode);
+      const effMax = r.config_receipt?.effective?.default_max_tokens ?? r.max_tokens;
+      if (effMax) parts.push(`${fmtNum(effMax)} max`);
+      metaLine = `<div class="msg-meta-line">${escapeHtml(parts.join(" · "))}</div>`;
     } else if (t.streaming) {
-      rcptHtml = `<div class="msg-receipt"><span class="rcpt-tag">Streaming…</span></div>`;
+      metaLine = `<div class="msg-meta-line">Generating…</div>`;
     }
     return `
-      <div class="msg-card msg-assistant">
-        <div class="msg-role">KVDeck Assistant</div>
-        ${thinkBlock}
-        <div class="msg-body">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div>
-        ${rcptHtml}
+      <div class="msg-row is-assistant">
+        <div class="msg-assistant-block">
+          <div class="msg-assistant-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 40 40" fill="none">
+              <path d="M20 2C21.6 12.2 27.8 18.4 38 20C27.8 21.6 21.6 27.8 20 38C18.4 27.8 12.2 21.6 2 20C12.2 18.4 18.4 12.2 20 2Z" fill="#34d399"/>
+            </svg>
+          </div>
+          <div class="msg-assistant-content">
+            ${thinkBlock}
+            <div class="msg-body">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div>
+            ${metaLine}
+          </div>
+        </div>
       </div>
     `;
   }).join("");
@@ -441,9 +401,10 @@ async function handleSendChat(evt) {
   if (!msg) return;
 
   input.value = "";
-  const policy = $("chat-policy-select").value || "kv_os";
-  const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
+  input.style.height = "auto";
+  syncComposerButtons();
 
+  const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
   state.chatTurns.push({ role: "user", content: msg });
   const assistantTurn = { role: "assistant", content: "", think: "", streaming: true, receipt: null };
   state.chatTurns.push(assistantTurn);
@@ -455,7 +416,7 @@ async function handleSendChat(evt) {
     await api.streamChat(
       {
         message: msg,
-        contextMode: policy,
+        contextMode: state.policyMode,
         maxTokens: DEFAULT_MAX_TOKENS,
         enableTools: false,
         allowNativeBricks: allowNative,
@@ -477,7 +438,6 @@ async function handleSendChat(evt) {
             if (assistantTurn.receipt?.config_receipt) {
               state.effectiveConfig = assistantTurn.receipt.config_receipt;
               renderEffectiveConfig();
-              renderTopbar();
             }
             renderChatMessages();
           } else if (evName === "error") {
@@ -501,26 +461,276 @@ async function handleSendChat(evt) {
   }
 }
 
-async function handleSoulSwap() {
-  const preset = $("soul-select").value;
-  if (!preset) return;
-  $("btn-soul-swap").disabled = true;
+async function swapSoulByPreset(presetId) {
+  if (!presetId) return;
   try {
-    const res = await api.swapWorkspaceSoul({ soul_preset: preset });
-    const pill = $("soul-receipt-pill");
-    pill.textContent = `Swapped → ${res.new_soul_id} · episodic_preserved=${String(res.episodic_preserved)} · gen=${String(res.generation_triggered)}`;
-    pill.classList.remove("is-hidden");
-    showToast(`01_soul swapped to ${res.new_soul_id} (02_episodic preserved, 0 generation)`);
+    const res = await api.swapWorkspaceSoul({ soul_preset: presetId });
+    showToast(`Soul → ${res.new_soul_id} (02_episodic preserved, 0 gen)`);
     await refreshCoreAndEvents();
   } catch (err) {
     showToast(`Soul swap failed: ${err.message}`, true);
-  } finally {
-    $("btn-soul-swap").disabled = false;
   }
 }
 
 /* ------------------------------------------------------------------
- * Door 2: KV-as-RAM Memory Lab (Slot Ribbon + 4-Layer .kvcore/)
+ * One-Click Immersive Voice Stage (3-Layer AEC3 + Compression)
+ * ------------------------------------------------------------------ */
+
+function ensureAudioReceiver() {
+  if (state.audioReceiver) return state.audioReceiver;
+  state.audioReceiver = createEpochSafeAudioReceiver({
+    defaultSampleRate: 24000,
+    echoTailMs: DEFAULT_ECHO_TAIL_MS,
+    enableSpeakerOutput: true,
+    onPlayPcm() {
+      state.voiceOrbState = "speaking";
+      renderVoiceStage();
+    },
+    onStopPlayback() {
+      state.voiceOrbState = state.micMuted ? "muted" : "listening";
+      renderVoiceStage();
+    },
+  });
+  return state.audioReceiver;
+}
+
+function updateMicMeterUi(rms, dbfsInfo = null) {
+  const info = dbfsInfo || linearRmsToDbfs(rms, DBFS_FLOOR);
+  const now = Date.now();
+  state.micRms = rms;
+  state.micDbfs = info.dbfs;
+  state.micNormLevel = info.normalized;
+  if (info.normalized >= state.micPeakNorm) {
+    state.micPeakNorm = info.normalized;
+    state.micPeakHoldTs = now;
+  } else if (now - state.micPeakHoldTs > 420) {
+    state.micPeakNorm = Math.max(info.normalized, state.micPeakNorm - 0.035);
+  }
+
+  const orb = $("voice-orb");
+  if (orb) {
+    orb.style.setProperty("--orb-level", state.micMuted ? "0" : info.normalized.toFixed(3));
+  }
+  const fill = $("mic-rms-fill");
+  const peak = $("mic-peak-hold");
+  const dbfsLabel = $("mic-dbfs-label");
+  if (fill) fill.style.width = `${Math.round(state.micNormLevel * 100)}%`;
+  if (peak) {
+    peak.style.left = `${Math.min(98, Math.round(state.micPeakNorm * 100))}%`;
+    peak.style.opacity = state.micPeakNorm > 0.02 ? "0.95" : "0";
+  }
+  if (dbfsLabel) dbfsLabel.textContent = `${Math.round(state.micDbfs)} dB`;
+}
+
+function renderVoiceStage() {
+  const caps = state.capabilities;
+  const audioDirect = caps?.features?.["audio.direct"] || { state: "unsupported", verified: false };
+  const audioDuplex = caps?.features?.["audio.duplex"] || { state: "unsupported", verified: false };
+  const audioRollback = caps?.features?.["audio.gdn_restore"] || { state: "unsupported", verified: false };
+  const isTier2Live = Boolean(audioDirect.verified && audioDuplex.verified && audioRollback.verified);
+  const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
+  const receipt = snap.latestProviderReceipt || state.chimeraStatus?.provider_receipt || null;
+  const pairing = resolvePlatoEarPairing(caps, state.chimeraStatus, receipt);
+
+  const orb = $("voice-orb");
+  const orbState = state.micMuted
+    ? "muted"
+    : snap.speakerActive
+      ? "speaking"
+      : state.voiceOrbState || "listening";
+  if (orb) orb.className = `voice-orb state-${orbState}`;
+
+  const titleMap = {
+    listening: state.echoMode === "push_to_talk" ? (state.pttPressed ? "Listening (PTT)" : "Hold Space to Talk") : "Listening",
+    thinking: "Thinking",
+    speaking: "Speaking",
+    muted: "Muted",
+  };
+  $("voice-state-title").textContent = titleMap[orbState] || "Listening";
+  $("voice-caption").textContent = state.voiceCaption;
+  $("voice-honest-note").textContent = isTier2Live
+    ? `${pairing} · Live Direct Neural Audio`
+    : "Tier 0 Preview · Local Mic + AEC3 active (attach GPU PlatoEar for live neural replies)";
+
+  const muteBtn = $("btn-voice-mute");
+  muteBtn.classList.toggle("is-muted", state.micMuted);
+  $("icon-mic-on").classList.toggle("is-hidden", state.micMuted);
+  $("icon-mic-off").classList.toggle("is-hidden", !state.micMuted);
+
+  const pttBtn = $("btn-voice-ptt");
+  const isPtt = state.echoMode === "push_to_talk";
+  pttBtn.classList.toggle("is-hidden", !isPtt);
+  pttBtn.classList.toggle("btn-ptt-active", isPtt && state.pttPressed);
+  pttBtn.textContent = state.pttPressed ? "Talking… (Release)" : "Hold Space to Talk";
+
+  $("voice-pairing-meta").textContent = pairing;
+  $("voice-guard-meta").textContent = `${state.echoMode} · ${snap.aec3ReferenceRouted ? "AEC3 ref" : "std out"} · ${state.micFramesSent} fr`;
+  renderAudioDiagnostics();
+}
+
+async function enterVoiceMode() {
+  state.voiceModeActive = true;
+  state.micMuted = false;
+  state.voiceOrbState = "listening";
+  state.voiceCaption = "Speak naturally — AEC3 and top-end limiting active.";
+  $("chat-stage").classList.add("is-hidden");
+  $("voice-stage").classList.remove("is-hidden");
+  $("voice-stage").setAttribute("aria-hidden", "false");
+  $("mode-btn-chat").classList.remove("is-active");
+  $("mode-btn-voice").classList.add("is-active");
+  renderVoiceStage();
+
+  // One-click: automatically connect WS + start mic capture
+  if (!state.audioWs || state.audioWs.readyState > 1) {
+    const rx = ensureAudioReceiver();
+    state.audioWsStatus = "connecting";
+    state.audioWs = connectDirectAudioWs({
+      onStatus(st) {
+        state.audioWsStatus = st;
+        if (st === "closed" || st === "error") {
+          rx.flushSpeakerOutput();
+        }
+        renderVoiceStage();
+      },
+      onJson(msg) {
+        rx.handleJson(msg);
+        if (msg.type === "transcript" || msg.type === "say" || msg.text) {
+          state.voiceCaption = String(msg.text || msg.content || state.voiceCaption);
+        }
+        if (msg.type === "thinking") state.voiceOrbState = "thinking";
+        renderVoiceStage();
+      },
+      onBinary(buf) {
+        rx.handleBinary(buf);
+      },
+    });
+  }
+
+  if (!state.micStreamer) {
+    state.micStreamer = createMicPcm16Streamer({
+      targetSampleRate: 16000,
+      frameMs: 20,
+      onFrame(frameBytes, meta) {
+        if (state.micMuted) return;
+        const rx = ensureAudioReceiver();
+        const nowMs = Date.now();
+        const spk = rx.getSpeakerState(nowMs);
+        const guard = evaluateEchoGuard({
+          mode: state.echoMode,
+          micRms: meta.rms,
+          speakerActive: spk.speakerActive,
+          speakerRms: spk.speakerRms,
+          nowMs,
+          lastSpeakerActiveMs: spk.lastSpeakerActiveMs,
+          echoTailMs: DEFAULT_ECHO_TAIL_MS,
+          pttPressed: state.pttPressed,
+        });
+        if (guard.triggerBargeIn && nowMs - state.lastAutoBargeInMs > 350) {
+          state.lastAutoBargeInMs = nowMs;
+          triggerBargeIn(`studio_v2_${guard.reason}`).catch(() => {});
+        }
+        if (!guard.transmit) {
+          state.micFramesSuppressed += 1;
+          return;
+        }
+        state.micFramesSent += 1;
+        if (state.audioWs && state.audioWs.readyState === 1) {
+          try {
+            state.audioWs.send(frameBytes.buffer);
+          } catch {
+            // handled on ws close
+          }
+        }
+      },
+      onLevel(rms, dbfsInfo) {
+        updateMicMeterUi(rms, dbfsInfo);
+      },
+      onError() {
+        // Handled quietly via calm voice stage caption (zero alarming error spam)
+      },
+    });
+  }
+
+  try {
+    await state.micStreamer.start();
+    state.micActive = true;
+    renderVoiceStage();
+  } catch {
+    state.micActive = false;
+    state.voiceCaption = "Microphone unavailable or permission denied — grant mic access to stream live.";
+    renderVoiceStage();
+  }
+}
+
+function exitVoiceMode() {
+  state.voiceModeActive = false;
+  state.micActive = false;
+  state.micMuted = false;
+  state.pttPressed = false;
+  if (state.micStreamer) {
+    state.micStreamer.stop();
+  }
+  if (state.audioReceiver) {
+    state.audioReceiver.flushSpeakerOutput();
+  }
+  if (state.audioWs) {
+    try {
+      state.audioWs.close();
+    } catch {
+      // ignore close error
+    }
+    state.audioWs = null;
+    state.audioWsStatus = "disconnected";
+  }
+  state.micPeakNorm = 0;
+  updateMicMeterUi(0, linearRmsToDbfs(0, DBFS_FLOOR));
+  $("voice-settings-popover").classList.add("is-hidden");
+  $("voice-stage").classList.add("is-hidden");
+  $("voice-stage").setAttribute("aria-hidden", "true");
+  $("chat-stage").classList.remove("is-hidden");
+  $("mode-btn-chat").classList.add("is-active");
+  $("mode-btn-voice").classList.remove("is-active");
+  renderAudioDiagnostics();
+}
+
+function setPttPressed(pressed) {
+  const next = Boolean(pressed);
+  if (state.pttPressed === next) return;
+  state.pttPressed = next;
+  if (next && state.voiceModeActive && state.echoMode === "push_to_talk") {
+    const rx = ensureAudioReceiver();
+    const spk = rx.getSpeakerState();
+    if (spk.speakerActive || spk.inEchoTail) {
+      triggerBargeIn("studio_v2_ptt_barge_in").catch(() => {});
+    }
+  } else if (!next && state.voiceModeActive && state.echoMode === "push_to_talk") {
+    if (state.audioWs && state.audioWs.readyState === 1) {
+      try {
+        state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
+      } catch {
+        // ignore ws error
+      }
+    }
+  }
+  renderVoiceStage();
+}
+
+async function triggerBargeIn(reason = "studio_v2_barge_in") {
+  const rx = ensureAudioReceiver();
+  const frame = rx.buildBargeIn(reason);
+  if (state.audioWs && state.audioWs.readyState === 1) {
+    state.audioWs.send(JSON.stringify(frame));
+  }
+  try {
+    await api.bargeInChimera(reason);
+  } catch {
+    // non-fatal
+  }
+  renderVoiceStage();
+}
+
+/* ------------------------------------------------------------------
+ * Door 2: KV-as-RAM Memory Lab
  * ------------------------------------------------------------------ */
 
 function renderSlotRibbon() {
@@ -538,7 +748,7 @@ function renderSlotRibbon() {
     resPill.className = "pill pill-emerald";
   } else {
     resPill.textContent = "Logical · TEXT_ONLY (Tier 0)";
-    resPill.className = "pill pill-muted";
+    resPill.className = "pill";
   }
 
   $("ribbon-stats").textContent = `${slots.length} mounted · ${fmtNum(ribbon.total_tokens || 0)} tok · ${fmtNum(ribbon.total_pages || 0)} pages (${pageToks} tok/page)`;
@@ -557,7 +767,7 @@ function renderSlotRibbon() {
 
   const list = $("slot-brick-list");
   if (!bricks.length) {
-    list.innerHTML = `<div class="muted-text">Mounted bricks will appear here with logical role, residency badge, pin state, and evict controls.</div>`;
+    list.innerHTML = `<div class="muted-xs">Mounted bricks appear here with logical role, residency badge, pin state, and evict controls.</div>`;
   } else {
     list.innerHTML = bricks.map((b) => {
       const pinned = Boolean(b.pinned);
@@ -569,22 +779,21 @@ function renderSlotRibbon() {
             <span class="status-pill ${pinned ? "st-applied" : "st-unsupported"}">${escapeHtml(b.tier || "T1")}${pinned ? " · PIN" : ""}</span>
           </div>
           <div class="brick-meta">
-            <span>residency: ${escapeHtml(residency)}</span>
+            <span>${escapeHtml(residency)}</span>
             <span>·</span>
             <span>${escapeHtml(fmtNum(b.tokens || 0))} tok</span>
             <span>·</span>
             <span>${escapeHtml(fmtNum(b.pages || 1))} pg</span>
           </div>
           <div class="brick-actions">
-            <button class="btn btn-ghost btn-sm" data-brick-pin="${escapeHtml(b.id)}" data-pinned="${pinned ? "0" : "1"}">${pinned ? "Unpin" : "Pin"}</button>
-            <button class="btn btn-danger-ghost btn-sm" data-brick-evict="${escapeHtml(b.id)}">Evict</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-brick-pin="${escapeHtml(b.id)}" data-pinned="${pinned ? "0" : "1"}">${pinned ? "Unpin" : "Pin"}</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-brick-evict="${escapeHtml(b.id)}">Evict</button>
           </div>
         </div>
       `;
     }).join("");
   }
 
-  // Populate mount file picker
   const mountSel = $("mount-file-select");
   if (mountSel) {
     const prev = mountSel.value;
@@ -594,7 +803,7 @@ function renderSlotRibbon() {
           const p = typeof f === "string" ? f : f.path;
           return `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`;
         }).join("")
-      : `<option value="">No workspace files found</option>`;
+      : `<option value="">No workspace files</option>`;
     if (prev && files.some((f) => (typeof f === "string" ? f : f.path) === prev)) {
       mountSel.value = prev;
     }
@@ -605,13 +814,12 @@ function renderCoreInspector() {
   const payload = state.canonicalCore;
   const host = $("core-layer-panel");
   if (!payload || !payload.canonical_layers) {
-    host.innerHTML = `<div class="muted-text">Loading canonical 4-layer .kvcore/ cartridge…</div>`;
+    host.innerHTML = `<div class="muted-xs">Loading canonical 4-layer .kvcore/ cartridge…</div>`;
     return;
   }
 
   $("core-sha-pill").textContent = `sha256: ${shortHash(payload.core_sha256)}`;
   $("core-meta-sub").textContent = `schema: ${payload.canonical_schema || "kvdeck.kvcore.4layer.v1"} · core_id: ${payload.core_id || "—"}`;
-
   const layers = payload.canonical_layers;
   const active = state.activeLayer;
 
@@ -625,7 +833,7 @@ function renderCoreInspector() {
           <h3 class="subcard-title">Cartridge Identity &amp; Growth Policy</h3>
           <div class="kv-mini"><div class="kv-mini-label">core_id</div><div class="kv-mini-val">${escapeHtml(l0.core_id || "—")}</div></div>
           <div class="kv-mini"><div class="kv-mini-label">core_sha256</div><div class="kv-mini-val">${escapeHtml(l0.core_sha256 || "—")}</div></div>
-          <div class="kv-mini"><div class="kv-mini-label">default_max_tokens (hard floor ${fmtNum(gp.hard_floor_max_tokens || 65536)})</div><div class="kv-mini-val">${escapeHtml(fmtNum(gp.default_max_tokens || DEFAULT_MAX_TOKENS))}</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">default_max_tokens (floor ${fmtNum(gp.hard_floor_max_tokens || 65536)})</div><div class="kv-mini-val">${escapeHtml(fmtNum(gp.default_max_tokens || DEFAULT_MAX_TOKENS))}</div></div>
         </div>
         <div class="subcard">
           <h3 class="subcard-title">Per-Layer Integrity Hashes</h3>
@@ -646,11 +854,11 @@ function renderCoreInspector() {
         <div class="subcard">
           <h3 class="subcard-title">Persona &amp; Principles (01_soul)</h3>
           <div class="form-stack">
-            <label class="inline-label">Name</label>
+            <label class="muted-xs">Name</label>
             <input id="edit-soul-name" class="input" value="${escapeHtml(l1.name || "")}" />
-            <label class="inline-label">Description</label>
+            <label class="muted-xs">Description</label>
             <input id="edit-soul-desc" class="input" value="${escapeHtml(l1.description || "")}" />
-            <label class="inline-label">Principles (one per line)</label>
+            <label class="muted-xs">Principles (one per line)</label>
             <textarea id="edit-soul-principles" class="textarea">${escapeHtml(principles)}</textarea>
           </div>
         </div>
@@ -692,9 +900,9 @@ function renderCoreInspector() {
                 <div><span class="fact-key">${escapeHtml(f.key)}</span> = ${escapeHtml(f.value)}</div>
                 <button type="button" class="btn btn-danger-ghost btn-sm" data-tombstone-key="${escapeHtml(f.key)}">RetconShear</button>
               </div>
-            `).join("") : `<div class="muted-text">No active B10 facts recorded yet. Add one above to test RetconShear (B10) tombstoning.</div>`}
+            `).join("") : `<div class="muted-xs">No active B10 facts recorded yet.</div>`}
           </div>
-          <label class="inline-label">Episodic Lessons (<code>l3_lessons.md</code>)</label>
+          <label class="muted-xs">Episodic Lessons (<code>l3_lessons.md</code>)</label>
           <textarea id="edit-lessons-md" class="textarea">${escapeHtml(l2.lessons_md || "")}</textarea>
           <div><button type="button" id="btn-save-lessons" class="btn btn-secondary btn-sm">Save Lessons</button></div>
         </div>
@@ -704,17 +912,17 @@ function renderCoreInspector() {
             <span>RetconShear (B10) Superseded Audit History</span>
             <span class="pill pill-amber">${tombstones.length} tombstones · bleed: ${escapeHtml(bleedVal)}</span>
           </h3>
-          <p class="muted-text">Strictly isolated from active facts. Superseded entries remain auditable without contaminating active context.</p>
+          <p class="muted-xs">Strictly isolated from active facts. Superseded entries remain auditable without contaminating active context.</p>
           <div class="item-list">
             ${tombstones.length ? tombstones.map((tb) => `
               <div class="fact-row is-tombstone">
                 <div>
                   <span class="fact-key">${escapeHtml(tb.key)}</span>
-                  <span class="muted-text"> → ${escapeHtml(tb.replaced_by || "[EXCISED]")}</span>
-                  <div class="muted-text mono">${escapeHtml(tb.superseded_value || "")} (${escapeHtml(tb.reason || "retcon_shear")})</div>
+                  <span class="muted-xs"> → ${escapeHtml(tb.replaced_by || "[EXCISED]")}</span>
+                  <div class="muted-xs mono">${escapeHtml(tb.superseded_value || "")} (${escapeHtml(tb.reason || "retcon_shear")})</div>
                 </div>
               </div>
-            `).join("") : `<div class="muted-text">No superseded tombstones recorded yet.</div>`}
+            `).join("") : `<div class="muted-xs">No superseded tombstones recorded yet.</div>`}
           </div>
         </div>
       </div>
@@ -722,7 +930,6 @@ function renderCoreInspector() {
     return;
   }
 
-  // 03_indexed
   const l3 = layers["03_indexed"] || {};
   const lexTerms = l3.lexicon?.terms || [];
   const procItems = l3.procedural?.items || [];
@@ -743,24 +950,23 @@ function renderCoreInspector() {
           ${lexTerms.length ? lexTerms.map((t) => `
             <div class="fact-row">
               <div><span class="fact-key">${escapeHtml(t.term)}</span> · <span class="mono">${escapeHtml(t.pronunciation)}</span></div>
-              <span class="muted-text">${escapeHtml(t.notes || "")}</span>
+              <span class="muted-xs">${escapeHtml(t.notes || "")}</span>
             </div>
-          `).join("") : `<div class="muted-text">No lexicon entries indexed yet.</div>`}
+          `).join("") : `<div class="muted-xs">No lexicon entries indexed yet.</div>`}
         </div>
       </div>
-
       <div class="subcard">
         <h3 class="subcard-title">World Mounts, Reflexes &amp; Procedural</h3>
         <div class="kv-mini"><div class="kv-mini-label">Mounted Bricks</div><div class="kv-mini-val">${escapeHtml(mounted.length ? mounted.join(", ") : "none")}</div></div>
         <div class="kv-mini"><div class="kv-mini-label">Hebbian Reflex Edges</div><div class="kv-mini-val">${escapeHtml(fmtNum(l3.reflexes?.hebbian_edge_count ?? 0))} (step_t=${escapeHtml(l3.reflexes?.step_t ?? 0)})</div></div>
-        <div class="kv-mini"><div class="kv-mini-label">Procedural Skills / Tools</div><div class="kv-mini-val">${escapeHtml(procItems.length ? procItems.map((i) => i.name).join(", ") : "none")}</div></div>
+        <div class="kv-mini"><div class="kv-mini-label">Procedural Items</div><div class="kv-mini-val">${escapeHtml(procItems.length ? procItems.map((i) => i.name).join(", ") : "none")}</div></div>
       </div>
     </div>
   `;
 }
 
 /* ------------------------------------------------------------------
- * Door 3: Live Compare (Classic Linear Flat vs. KVDeck KV-as-RAM)
+ * Door 3: Live Compare
  * ------------------------------------------------------------------ */
 
 function renderCompareFiles() {
@@ -768,7 +974,7 @@ function renderCompareFiles() {
   if (!host) return;
   const files = (state.files || []).slice(0, 12);
   if (!files.length) {
-    host.innerHTML = `<span class="muted-text">No workspace files detected</span>`;
+    host.innerHTML = `<span class="muted-xs">No workspace files detected</span>`;
     return;
   }
   host.innerHTML = files.map((f) => {
@@ -781,6 +987,17 @@ function renderCompareFiles() {
       </label>
     `;
   }).join("");
+}
+
+function renderLaneMetrics(rcpt) {
+  const cached = rcpt && rcpt.cached_tokens !== null && rcpt.cached_tokens !== undefined ? fmtNum(rcpt.cached_tokens) : "n/a";
+  const ttft = rcpt ? fmtMs(rcpt.ttft_ms) : "—";
+  const elapsed = rcpt ? fmtMs(rcpt.total_ms ?? (rcpt.wall_s != null ? rcpt.wall_s * 1000 : null)) : "—";
+  return `
+    <div class="kv-mini"><div class="kv-mini-label">cached_tokens</div><div class="kv-mini-val">${escapeHtml(cached)}</div></div>
+    <div class="kv-mini"><div class="kv-mini-label">TTFT</div><div class="kv-mini-val">${escapeHtml(ttft)}</div></div>
+    <div class="kv-mini"><div class="kv-mini-label">Elapsed</div><div class="kv-mini-val">${escapeHtml(elapsed)}</div></div>
+  `;
 }
 
 function renderCompareResult() {
@@ -831,17 +1048,6 @@ function renderCompareResult() {
   $("lane-b-output").textContent = laneB.answer || (res.errors?.length ? JSON.stringify(res.errors, null, 2) : "(empty response)");
 }
 
-function renderLaneMetrics(rcpt) {
-  const cached = rcpt && rcpt.cached_tokens !== null && rcpt.cached_tokens !== undefined ? fmtNum(rcpt.cached_tokens) : "n/a";
-  const ttft = rcpt ? fmtMs(rcpt.ttft_ms) : "—";
-  const elapsed = rcpt ? fmtMs(rcpt.total_ms ?? (rcpt.wall_s != null ? rcpt.wall_s * 1000 : null)) : "—";
-  return `
-    <div class="kv-mini"><div class="kv-mini-label">cached_tokens</div><div class="kv-mini-val">${escapeHtml(cached)}</div></div>
-    <div class="kv-mini"><div class="kv-mini-label">TTFT</div><div class="kv-mini-val">${escapeHtml(ttft)}</div></div>
-    <div class="kv-mini"><div class="kv-mini-label">Elapsed</div><div class="kv-mini-val">${escapeHtml(elapsed)}</div></div>
-  `;
-}
-
 async function handleRunCompare(evt) {
   evt.preventDefault();
   const prompt = String($("compare-prompt").value || "").trim();
@@ -873,203 +1079,40 @@ async function handleRunCompare(evt) {
 }
 
 /* ------------------------------------------------------------------
- * Direct Neural Audio WS Playback (Tier 2)
+ * Navigation, Refresh & SSE
  * ------------------------------------------------------------------ */
 
-function ensureAudioReceiver() {
-  if (state.audioReceiver) return state.audioReceiver;
-  state.audioReceiver = createEpochSafeAudioReceiver({
-    defaultSampleRate: 24000,
-    echoTailMs: DEFAULT_ECHO_TAIL_MS,
-    enableSpeakerOutput: true,
-    onPlayPcm() {
-      renderAudioDock();
-    },
-    onStopPlayback() {
-      renderAudioDock();
-    },
+function switchDoor(door) {
+  if (door !== "chat" && state.voiceModeActive) {
+    exitVoiceMode();
+  }
+  state.activeDoor = door;
+  $("plus-popover").classList.add("is-hidden");
+  document.querySelectorAll(".nav-item[data-door]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.door === door);
   });
-  return state.audioReceiver;
-}
-
-function updateMicMeterUi(rms, dbfsInfo = null) {
-  const info = dbfsInfo || linearRmsToDbfs(rms, DBFS_FLOOR);
-  const now = Date.now();
-  state.micRms = rms;
-  state.micDbfs = info.dbfs;
-  state.micNormLevel = info.normalized;
-  if (info.normalized >= state.micPeakNorm) {
-    state.micPeakNorm = info.normalized;
-    state.micPeakHoldTs = now;
-  } else if (now - state.micPeakHoldTs > 420) {
-    state.micPeakNorm = Math.max(info.normalized, state.micPeakNorm - 0.035);
-  }
-  const fill = $("mic-rms-fill");
-  const peak = $("mic-peak-hold");
-  const dbfsLabel = $("mic-dbfs-label");
-  if (fill) fill.style.width = `${Math.round(state.micNormLevel * 100)}%`;
-  if (peak) {
-    peak.style.left = `${Math.min(98, Math.round(state.micPeakNorm * 100))}%`;
-    peak.style.opacity = state.micPeakNorm > 0.02 ? "0.95" : "0";
-  }
-  if (dbfsLabel) dbfsLabel.textContent = `${Math.round(state.micDbfs)} dB`;
-}
-
-function setPttPressed(pressed) {
-  const next = Boolean(pressed);
-  if (state.pttPressed === next) return;
-  state.pttPressed = next;
-  if (next && state.micActive && state.echoMode === "push_to_talk") {
-    const rx = ensureAudioReceiver();
-    const spk = rx.getSpeakerState();
-    if (spk.speakerActive || spk.inEchoTail) {
-      triggerDirectAudioBargeIn("studio_v2_ptt_barge_in").catch(() => {});
-    }
-  } else if (!next && state.micActive && state.echoMode === "push_to_talk") {
-    if (state.audioWs && state.audioWs.readyState === 1) {
-      try {
-        state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
-      } catch {
-        // ignore ws error
-      }
-    }
-  }
-  renderAudioDock();
-}
-
-function stopMicCapture({ sendCommit = false } = {}) {
-  if (state.micStreamer) {
-    state.micStreamer.stop();
-  }
-  state.micActive = false;
-  state.pttPressed = false;
-  state.micPeakNorm = 0;
-  updateMicMeterUi(0, linearRmsToDbfs(0, DBFS_FLOOR));
-  if (sendCommit && state.audioWs && state.audioWs.readyState === 1) {
-    try {
-      state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
-    } catch {
-      // ignore ws send failure during teardown
-    }
-  }
-  renderAudioDock();
-}
-
-async function toggleMicCapture() {
-  if (state.micActive) {
-    stopMicCapture({ sendCommit: true });
-    showToast("Microphone stopped");
-    return;
-  }
-  if (!state.audioWs || state.audioWs.readyState > 1) {
-    toggleDirectAudioWs();
-  }
-  if (!state.micStreamer) {
-    state.micStreamer = createMicPcm16Streamer({
-      targetSampleRate: 16000,
-      frameMs: 20,
-      onFrame(frameBytes, meta) {
-        const rx = ensureAudioReceiver();
-        const nowMs = Date.now();
-        const spk = rx.getSpeakerState(nowMs);
-        const guard = evaluateEchoGuard({
-          mode: state.echoMode,
-          micRms: meta.rms,
-          speakerActive: spk.speakerActive,
-          speakerRms: spk.speakerRms,
-          nowMs,
-          lastSpeakerActiveMs: spk.lastSpeakerActiveMs,
-          echoTailMs: DEFAULT_ECHO_TAIL_MS,
-          pttPressed: state.pttPressed,
-        });
-        state.lastEchoGuardReason = guard.reason;
-        if (guard.triggerBargeIn && nowMs - state.lastAutoBargeInMs > 350) {
-          state.lastAutoBargeInMs = nowMs;
-          triggerDirectAudioBargeIn(`studio_v2_${guard.reason}`).catch(() => {});
-        }
-        if (!guard.transmit) {
-          state.micFramesSuppressed += 1;
-          return;
-        }
-        state.micFramesSent += 1;
-        if (state.audioWs && state.audioWs.readyState === 1) {
-          try {
-            state.audioWs.send(frameBytes.buffer);
-          } catch {
-            stopMicCapture();
-          }
-        }
-        const framesLabel = $("mic-frames-label");
-        if (framesLabel) framesLabel.textContent = `${state.micFramesSent} fr`;
-      },
-      onLevel(rms, dbfsInfo) {
-        updateMicMeterUi(rms, dbfsInfo);
-      },
-      onError(err) {
-        showToast(`Mic error: ${err?.message || err}`, true);
-      },
-    });
-  }
-  try {
-    await state.micStreamer.start();
-    state.micActive = true;
-    renderAudioDock();
-    showToast(`Microphone streaming (${state.echoMode} · 16 kHz / 20 ms PCM16)`);
-  } catch {
-    state.micActive = false;
-    renderAudioDock();
-  }
-}
-
-function toggleDirectAudioWs() {
-  if (state.audioWs && state.audioWs.readyState <= 1) {
-    stopMicCapture();
-    if (state.audioReceiver) state.audioReceiver.flushSpeakerOutput();
-    state.audioWs.close();
-    state.audioWs = null;
-    state.audioWsStatus = "disconnected";
-    renderAudioDock();
-    return;
-  }
-  const rx = ensureAudioReceiver();
-  state.audioWsStatus = "connecting";
-  renderAudioDock();
-  state.audioWs = connectDirectAudioWs({
-    onStatus(st) {
-      state.audioWsStatus = st;
-      if (st === "closed" || st === "error") {
-        stopMicCapture();
-        rx.flushSpeakerOutput();
-      }
-      renderAudioDock();
-    },
-    onJson(msg) {
-      rx.handleJson(msg);
-      renderAudioDock();
-    },
-    onBinary(buf) {
-      rx.handleBinary(buf);
-    },
+  document.querySelectorAll(".door-view").forEach((view) => {
+    view.classList.toggle("is-active", view.id === `door-${door}`);
   });
 }
 
-async function triggerDirectAudioBargeIn(reason = "studio_v2_barge_in") {
-  const rx = ensureAudioReceiver();
-  const frame = rx.buildBargeIn(reason);
-  if (state.audioWs && state.audioWs.readyState === 1) {
-    state.audioWs.send(JSON.stringify(frame));
+function toggleDrawer(force, tab = null) {
+  state.drawerOpen = typeof force === "boolean" ? force : !state.drawerOpen;
+  if (tab) state.drawerTab = tab;
+  const drawer = $("config-drawer");
+  drawer.classList.toggle("is-open", state.drawerOpen);
+  drawer.setAttribute("aria-hidden", String(!state.drawerOpen));
+  $("nav-inspector").setAttribute("aria-expanded", String(state.drawerOpen));
+  document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("is-active", b.dataset.dtab === state.drawerTab));
+  $("drawer-pane-config").classList.toggle("is-active", state.drawerTab === "config");
+  $("drawer-pane-events").classList.toggle("is-active", state.drawerTab === "events");
+  $("drawer-pane-audio").classList.toggle("is-active", state.drawerTab === "audio");
+  if (state.drawerOpen) {
+    renderEffectiveConfig();
+    renderEventsLog();
+    renderAudioDiagnostics();
   }
-  try {
-    await api.bargeInChimera(reason);
-  } catch {
-    // non-fatal if WS already flushed
-  }
-  renderAudioDock();
 }
-
-/* ------------------------------------------------------------------
- * Data Refresh & SSE Subscription
- * ------------------------------------------------------------------ */
 
 async function refreshLightState() {
   const [caps, st, eff] = await Promise.all([
@@ -1080,10 +1123,11 @@ async function refreshLightState() {
   state.capabilities = caps;
   state.studioState = st;
   if (eff) state.effectiveConfig = eff;
-  renderTopbar();
-  renderAudioDock();
+  renderChrome();
+  renderSidebarLists();
   renderSlotRibbon();
   renderEffectiveConfig();
+  renderAudioDiagnostics();
 }
 
 async function refreshCoreAndEvents() {
@@ -1096,53 +1140,11 @@ async function refreshCoreAndEvents() {
     state.events = replay.events;
     state.latestCursor = Number(replay.latest_cursor || state.latestCursor);
   }
-  renderTopbar();
-  renderSoulSelector();
+  renderChrome();
+  renderSidebarLists();
   renderCoreInspector();
   renderCompareResult();
   renderEventsLog();
-}
-
-async function bootstrap() {
-  try {
-    const [caps, st, eff, core, presetsRes, filesRes, replay, chimera] = await Promise.all([
-      api.getCapabilities(),
-      api.getState(),
-      api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
-      api.getCanonicalCoreLayers().catch(() => null),
-      api.listCorePresets().catch(() => ({ presets: [] })),
-      api.listFiles().catch(() => ({ files: [] })),
-      api.replayEvents({ afterCursor: 0, limit: 128 }).catch(() => ({ events: [], latest_cursor: 0 })),
-      api.getChimeraStatus().catch(() => null),
-    ]);
-    state.capabilities = caps;
-    state.studioState = st;
-    state.effectiveConfig = eff;
-    state.canonicalCore = core;
-    state.presets = presetsRes?.presets || [];
-    state.files = filesRes?.files || [];
-    state.events = replay?.events || [];
-    state.latestCursor = Number(replay?.latest_cursor || 0);
-    state.chimeraStatus = chimera;
-    if (state.files.length) {
-      const firstPath = typeof state.files[0] === "string" ? state.files[0] : state.files[0].path;
-      if (firstPath) state.compareSelectedFiles.add(firstPath);
-    }
-
-    renderTopbar();
-    renderSoulSelector();
-    renderAudioDock();
-    renderChatMessages();
-    renderSlotRibbon();
-    renderCoreInspector();
-    renderCompareFiles();
-    renderCompareResult();
-    renderEffectiveConfig();
-    renderEventsLog();
-    startSse();
-  } catch (err) {
-    showToast(`Failed to connect Studio v2: ${err.message}`, true);
-  }
 }
 
 function startSse() {
@@ -1183,108 +1185,193 @@ function startSse() {
   });
 }
 
+async function bootstrap() {
+  try {
+    const [caps, st, eff, core, presetsRes, filesRes, replay, chimera] = await Promise.all([
+      api.getCapabilities(),
+      api.getState(),
+      api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
+      api.getCanonicalCoreLayers().catch(() => null),
+      api.listCorePresets().catch(() => ({ presets: [] })),
+      api.listFiles().catch(() => ({ files: [] })),
+      api.replayEvents({ afterCursor: 0, limit: 128 }).catch(() => ({ events: [], latest_cursor: 0 })),
+      api.getChimeraStatus().catch(() => null),
+    ]);
+    state.capabilities = caps;
+    state.studioState = st;
+    state.effectiveConfig = eff;
+    state.canonicalCore = core;
+    state.presets = presetsRes?.presets || [];
+    state.files = filesRes?.files || [];
+    state.events = replay?.events || [];
+    state.latestCursor = Number(replay?.latest_cursor || 0);
+    state.chimeraStatus = chimera;
+    if (state.files.length) {
+      const firstPath = typeof state.files[0] === "string" ? state.files[0] : state.files[0].path;
+      if (firstPath) state.compareSelectedFiles.add(firstPath);
+    }
+
+    renderChrome();
+    renderSidebarLists();
+    renderChatMessages();
+    renderSlotRibbon();
+    renderCoreInspector();
+    renderCompareFiles();
+    renderCompareResult();
+    renderEffectiveConfig();
+    renderEventsLog();
+    renderAudioDiagnostics();
+    startSse();
+  } catch (err) {
+    showToast(`Failed to connect KVDeck: ${err.message}`, true);
+  }
+}
+
 /* ------------------------------------------------------------------
  * Event Wiring
  * ------------------------------------------------------------------ */
 
-function switchDoor(door) {
-  state.activeDoor = door;
-  const toasts = $("toast-region");
-  if (toasts) toasts.innerHTML = "";
-  document.querySelectorAll(".door-tab").forEach((btn) => {
-    const active = btn.dataset.door === door;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-selected", String(active));
-  });
-  document.querySelectorAll(".door-view").forEach((view) => {
-    view.classList.toggle("is-active", view.id === `door-${door}`);
-  });
-}
-
-function toggleDrawer(force) {
-  state.drawerOpen = typeof force === "boolean" ? force : !state.drawerOpen;
-  const drawer = $("config-drawer");
-  drawer.classList.toggle("is-open", state.drawerOpen);
-  drawer.setAttribute("aria-hidden", String(!state.drawerOpen));
-  $("btn-drawer-toggle").setAttribute("aria-expanded", String(state.drawerOpen));
-  if (state.drawerOpen) {
-    renderEffectiveConfig();
-    renderEventsLog();
-  }
-}
-
 function wireEvents() {
-  document.querySelectorAll(".door-tab").forEach((btn) => {
-    btn.addEventListener("click", () => switchDoor(btn.dataset.door));
+  // Sidebar collapse & navigation
+  $("btn-sidebar-collapse").addEventListener("click", () => {
+    state.sidebarCollapsed = true;
+    $("sidebar").classList.add("is-collapsed");
+    $("btn-sidebar-expand").classList.remove("is-hidden");
+  });
+  $("btn-sidebar-expand").addEventListener("click", () => {
+    state.sidebarCollapsed = false;
+    $("sidebar").classList.remove("is-collapsed");
+    $("btn-sidebar-expand").classList.add("is-hidden");
   });
 
-  $("btn-drawer-toggle").addEventListener("click", () => toggleDrawer());
+  $("nav-new-chat").addEventListener("click", () => {
+    if (state.voiceModeActive) exitVoiceMode();
+    state.chatTurns = [];
+    switchDoor("chat");
+    renderChatMessages();
+    $("chat-input").focus();
+  });
+  $("nav-memory").addEventListener("click", () => switchDoor("memory"));
+  $("nav-compare").addEventListener("click", () => switchDoor("compare"));
+  $("nav-inspector").addEventListener("click", () => toggleDrawer());
+  $("btn-sidebar-settings").addEventListener("click", () => toggleDrawer(true, "audio"));
   $("btn-drawer-close").addEventListener("click", () => toggleDrawer(false));
 
-  document.querySelectorAll(".drawer-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.drawerTab = btn.dataset.dtab;
-      document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("is-active", b === btn));
-      $("drawer-pane-config").classList.toggle("is-active", state.drawerTab === "config");
-      $("drawer-pane-events").classList.toggle("is-active", state.drawerTab === "events");
-    });
+  $("sidebar-souls").addEventListener("click", (evt) => {
+    const btn = evt.target.closest("[data-swap-soul]");
+    if (btn) swapSoulByPreset(btn.dataset.swapSoul);
   });
 
+  // Inspector drawer tabs
+  document.querySelectorAll(".drawer-tab").forEach((btn) => {
+    btn.addEventListener("click", () => toggleDrawer(true, btn.dataset.dtab));
+  });
   $("btn-cfg-refresh").addEventListener("click", async () => {
     try {
       state.effectiveConfig = await api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS });
       renderEffectiveConfig();
-      renderTopbar();
       showToast("Effective config refreshed");
     } catch (err) {
       showToast(err.message, true);
     }
   });
-
   $("btn-events-replay").addEventListener("click", async () => {
     try {
       const rep = await api.replayEvents({ afterCursor: 0, limit: 128 });
       state.events = rep.events || [];
       state.latestCursor = Number(rep.latest_cursor || 0);
-      renderTopbar();
+      renderChrome();
       renderEventsLog();
-      showToast(`Replayed ${state.events.length} events (cursor ${state.latestCursor})`);
     } catch (err) {
       showToast(err.message, true);
     }
   });
+  $("btn-diag-bargein").addEventListener("click", () => triggerBargeIn("studio_v2_inspector_barge_in"));
 
-  // Door 1 controls
+  // Door 1 composer & popovers
   $("chat-form").addEventListener("submit", handleSendChat);
+  $("chat-input").addEventListener("input", (e) => {
+    e.target.style.height = "auto";
+    e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
+    syncComposerButtons();
+  });
   $("chat-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       $("chat-form").requestSubmit();
     }
   });
-  $("btn-new-chat").addEventListener("click", () => {
-    state.chatTurns = [];
-    renderChatMessages();
-  });
-  $("btn-soul-swap").addEventListener("click", handleSoulSwap);
 
-  $("btn-audio-dock-toggle").addEventListener("click", () => {
-    state.audioDockOpen = !state.audioDockOpen;
-    const dock = $("audio-dock");
-    dock.classList.toggle("is-collapsed", !state.audioDockOpen);
-    dock.setAttribute("aria-hidden", String(!state.audioDockOpen));
-    $("btn-audio-dock-toggle").setAttribute("aria-expanded", String(state.audioDockOpen));
-    renderAudioDock();
+  $("btn-composer-plus").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("plus-popover");
+    const open = pop.classList.toggle("is-hidden");
+    $("btn-composer-plus").setAttribute("aria-expanded", String(!open));
   });
-  $("btn-audio-connect").addEventListener("click", toggleDirectAudioWs);
-  $("btn-audio-mic").addEventListener("click", toggleMicCapture);
-  $("btn-audio-bargein").addEventListener("click", () => triggerDirectAudioBargeIn("studio_v2_barge_in"));
+
+  $("btn-policy-chip").addEventListener("click", () => {
+    state.policyMode = state.policyMode === "kv_os" ? "legacy" : "kv_os";
+    renderChrome();
+    showToast(`Policy → ${state.policyMode === "kv_os" ? "KV-OS" : "Classic Flat"}`);
+  });
+
+  $("plus-popover").addEventListener("click", (e) => {
+    const pol = e.target.closest("[data-policy]");
+    if (pol) {
+      state.policyMode = pol.dataset.policy;
+      renderChrome();
+    }
+  });
+
+  $("btn-quick-mount").addEventListener("click", async () => {
+    const file = $("quick-mount-select").value;
+    if (!file) return;
+    try {
+      await api.mountFile(file, "T1");
+      $("plus-popover").classList.add("is-hidden");
+      showToast(`Mounted ${file} into T1`);
+      await refreshLightState();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("btn-soul-swap").addEventListener("click", async () => {
+    const preset = $("soul-select").value;
+    if (!preset) return;
+    $("plus-popover").classList.add("is-hidden");
+    await swapSoulByPreset(preset);
+  });
+
+  // One-click Voice launch & Voice Stage controls
+  $("btn-launch-voice").addEventListener("click", () => enterVoiceMode());
+  $("mode-btn-voice").addEventListener("click", () => enterVoiceMode());
+  $("mode-btn-chat").addEventListener("click", () => {
+    if (state.voiceModeActive) exitVoiceMode();
+  });
+
+  $("btn-voice-mute").addEventListener("click", () => {
+    state.micMuted = !state.micMuted;
+    if (state.micMuted) updateMicMeterUi(0, linearRmsToDbfs(0, DBFS_FLOOR));
+    renderVoiceStage();
+  });
+
+  $("btn-voice-settings").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("voice-settings-popover");
+    const closed = pop.classList.toggle("is-hidden");
+    $("btn-voice-settings").setAttribute("aria-expanded", String(!closed));
+  });
+
+  $("btn-voice-end").addEventListener("click", () => exitVoiceMode());
+
   $("audio-echo-mode").addEventListener("change", (evt) => {
     state.echoMode = evt.target.value || "full_duplex_aec";
     state.pttPressed = false;
-    renderAudioDock();
+    renderVoiceStage();
   });
-  const pttBtn = $("btn-audio-ptt");
+
+  const pttBtn = $("btn-voice-ptt");
   pttBtn.addEventListener("pointerdown", () => setPttPressed(true));
   pttBtn.addEventListener("pointerup", () => setPttPressed(false));
   pttBtn.addEventListener("pointerleave", () => setPttPressed(false));
@@ -1292,27 +1379,27 @@ function wireEvents() {
 
   window.addEventListener("keydown", (evt) => {
     if (evt.code !== "Space" || evt.repeat) return;
-    if (state.echoMode !== "push_to_talk" || !state.micActive) return;
+    if (!state.voiceModeActive || state.echoMode !== "push_to_talk") return;
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     evt.preventDefault();
     setPttPressed(true);
   });
   window.addEventListener("keyup", (evt) => {
-    if (evt.code !== "Space") return;
-    if (state.echoMode !== "push_to_talk") return;
+    if (evt.code !== "Space" || !state.voiceModeActive || state.echoMode !== "push_to_talk") return;
     setPttPressed(false);
   });
 
-  $("chk-audio-loopback").addEventListener("change", (evt) => {
-    state.micLoopbackOptIn = Boolean(evt.target.checked);
-    if (!state.micLoopbackOptIn && state.micActive) {
-      stopMicCapture();
+  document.addEventListener("click", (evt) => {
+    if (!evt.target.closest("#plus-popover") && !evt.target.closest("#btn-composer-plus")) {
+      $("plus-popover").classList.add("is-hidden");
     }
-    renderAudioDock();
+    if (!evt.target.closest("#voice-settings-popover") && !evt.target.closest("#btn-voice-settings")) {
+      $("voice-settings-popover").classList.add("is-hidden");
+    }
   });
 
-  // Door 2 controls
+  // Door 2: Memory Lab
   $("btn-mount-file").addEventListener("click", async () => {
     const file = $("mount-file-select").value;
     const tier = $("mount-tier-select").value || "T1";
@@ -1384,7 +1471,7 @@ function wireEvents() {
 
   $("btn-core-export").addEventListener("click", () => {
     if (!state.canonicalCore) return;
-    const bundle = {
+    downloadJson(`kvcore_${state.canonicalCore.core_id || "canonical"}_v1.json`, {
       schema: "kvdeck.kvcore.4layer.v1",
       exported_at_utc: new Date().toISOString(),
       core_id: state.canonicalCore.core_id,
@@ -1392,12 +1479,10 @@ function wireEvents() {
       core_sha256: state.canonicalCore.core_sha256,
       layer_hashes: state.canonicalCore.layer_hashes,
       canonical_layers: state.canonicalCore.canonical_layers,
-    };
-    downloadJson(`kvcore_${state.canonicalCore.core_id || "canonical"}_v1.json`, bundle);
-    showToast("Exported canonical 4-layer .kvcore/ bundle JSON");
+    });
+    showToast("Exported canonical 4-layer .kvcore/ bundle");
   });
 
-  // Delegated layer form handlers inside #core-layer-panel
   $("core-layer-panel").addEventListener("submit", async (evt) => {
     evt.preventDefault();
     if (evt.target.id === "form-soul-edit") {
@@ -1420,10 +1505,7 @@ function wireEvents() {
         await api.editCoreLayer({
           layer: "02_episodic",
           action: "upsert_fact",
-          data: {
-            key: $("fact-key-input").value,
-            value: $("fact-val-input").value,
-          },
+          data: { key: $("fact-key-input").value, value: $("fact-val-input").value },
         });
         showToast("Upserted active episodic fact");
         await refreshCoreAndEvents();
@@ -1435,10 +1517,7 @@ function wireEvents() {
         await api.editCoreLayer({
           layer: "03_indexed",
           action: "upsert_term",
-          data: {
-            term: $("lex-term-input").value,
-            pronunciation: $("lex-pron-input").value,
-          },
+          data: { term: $("lex-term-input").value, pronunciation: $("lex-pron-input").value },
         });
         showToast("Added term to 03_indexed lexicon");
         await refreshCoreAndEvents();
@@ -1479,7 +1558,7 @@ function wireEvents() {
     }
   });
 
-  // Door 3 controls
+  // Door 3: Live Compare
   $("compare-form").addEventListener("submit", handleRunCompare);
   $("compare-file-chips").addEventListener("change", (evt) => {
     const cb = evt.target.closest("[data-compare-file]");
