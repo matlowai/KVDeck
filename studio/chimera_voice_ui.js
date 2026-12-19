@@ -60,11 +60,13 @@ export function computeMeterReading(samples) {
   return { rms, peak, dbfs, level };
 }
 
+const ZERO_ASR_FRAME_SAMPLES_16K = 1280; // 80 ms @ 16 kHz = 2,560 bytes PCM16 LE
+
 /**
- * Pure helper: downsample Float32 PCM buffer to 16 kHz mono Int16 base64.
+ * Pure helper: downsample Float32 PCM buffer to 16 kHz mono Int16 little-endian bytes.
  */
-export function float32ToPcm16Base64(float32, inputRate = 48000, targetRate = 16000) {
-  if (!float32 || !float32.length) return "";
+export function float32ToPcm16Bytes(float32, inputRate = 48000, targetRate = 16000) {
+  if (!float32 || !float32.length) return new Uint8Array(0);
   const ratio = Math.max(1, Number(inputRate || targetRate) / Number(targetRate || 16000));
   const outLen = Math.max(1, Math.floor(float32.length / ratio));
   const bytes = new Uint8Array(outLen * 2);
@@ -75,6 +77,15 @@ export function float32ToPcm16Base64(float32, inputRate = 48000, targetRate = 16
     const int16 = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
     view.setInt16(i * 2, int16, true);
   }
+  return bytes;
+}
+
+/**
+ * Pure helper: downsample Float32 PCM buffer to 16 kHz mono Int16 base64.
+ */
+export function float32ToPcm16Base64(float32, inputRate = 48000, targetRate = 16000) {
+  const bytes = float32ToPcm16Bytes(float32, inputRate, targetRate);
+  if (!bytes.length) return "";
   if (typeof btoa === "function") {
     let bin = "";
     for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
@@ -87,6 +98,48 @@ export function float32ToPcm16Base64(float32, inputRate = 48000, targetRate = 16
 }
 
 /**
+ * Pure helper: render live 4-Way Duplex-JEPA v3b probability bars
+ * (`WAIT / YIELD / BACKCHANNEL / BARGE-IN`).
+ */
+export function renderDuplexJepaBarsHtml(duplexProbs = {}, thresholds = {}) {
+  const clamp01 = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+  };
+  const pWait = clamp01(duplexProbs?.wait ?? 1.0);
+  const pYield = clamp01(duplexProbs?.yield_speak ?? duplexProbs?.yield ?? 0.0);
+  const pBack = clamp01(duplexProbs?.backchannel ?? 0.0);
+  const pBarge = clamp01(duplexProbs?.barge_in ?? duplexProbs?.barge ?? 0.0);
+
+  const tauYield = clamp01(thresholds?.tau_yield ?? 0.45);
+  const tauBack = clamp01(thresholds?.tau_backchannel ?? 0.45);
+  const tauBarge = clamp01(thresholds?.tau_barge ?? 0.45);
+
+  const rows = [
+    { id: "wait", label: "WAIT", prob: pWait, tau: null, cls: "chimera-jepa-wait", active: pWait >= 0.5 },
+    { id: "yield", label: "YIELD", prob: pYield, tau: tauYield, cls: "chimera-jepa-yield", active: pYield >= tauYield },
+    { id: "backchannel", label: "BACKCHANNEL", prob: pBack, tau: tauBack, cls: "chimera-jepa-backchannel", active: pBack >= tauBack },
+    { id: "barge_in", label: "BARGE-IN", prob: pBarge, tau: tauBarge, cls: "chimera-jepa-bargein", active: pBarge >= tauBarge },
+  ];
+
+  return rows
+    .map((r) => {
+      const pct = Math.round(r.prob * 100);
+      const tauPct = r.tau !== null ? Math.round(r.tau * 100) : null;
+      return `
+        <div class="chimera-jepa-row ${r.active ? "is-hot" : ""}" data-jepa-class="${esc(r.id)}">
+          <span class="chimera-jepa-lbl">${esc(r.label)}</span>
+          <div class="chimera-jepa-track" role="progressbar" aria-label="${esc(r.label)} probability" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(pct)}">
+            <div class="chimera-jepa-fill ${esc(r.cls)}" style="width: ${esc(pct)}%"></div>
+            ${tauPct !== null ? `<span class="chimera-jepa-thresh" style="left: ${esc(tauPct)}%" title="Threshold τ=${esc(r.tau.toFixed(2))}"></span>` : ""}
+          </div>
+          <span class="chimera-jepa-val">${esc(pct)}%</span>
+        </div>`;
+    })
+    .join("");
+}
+
+/**
  * Pure helper: render `SpeculativeTurnState` pill + SIGKV & VoE badges.
  */
 export function renderChimeraStatePillHtml(controller = {}) {
@@ -95,6 +148,7 @@ export function renderChimeraStatePillHtml(controller = {}) {
   const cls = STATE_CLASS_MAP[st] || "chimera-state-listening";
   const regime = String(controller?.sigkv_regime || "NONE");
   const yieldDec = String(controller?.yield_decision || "<WAIT>");
+  const isBackchannel = yieldDec === "<BACKCHANNEL>";
   const voeAlpha = Number(controller?.voe_alpha ?? 0);
   const voeLabel = voeAlpha === 0 ? "VoE α=0.00 (CALM)" : `VoE α=${voeAlpha.toFixed(2)}`;
   const topics = Array.isArray(controller?.premount_topics) ? controller.premount_topics : [];
@@ -103,7 +157,8 @@ export function renderChimeraStatePillHtml(controller = {}) {
     : "";
   return `
     <span class="chimera-state-pill ${esc(cls)}" data-state="${esc(st)}">${esc(label)}</span>
-    <span class="chimera-meta-chip">Gate: ${esc(yieldDec)}</span>
+    <span class="chimera-meta-chip ${isBackchannel ? "chimera-meta-backchannel" : ""}">Gate: ${esc(yieldDec)}</span>
+    ${isBackchannel ? `<span class="chimera-meta-chip chimera-meta-backchannel">Non-Interrupting Cue</span>` : ""}
     ${regime !== "NONE" ? `<span class="chimera-meta-chip chimera-meta-sigkv">SIGKV: ${esc(regime)}</span>` : ""}
     <span class="chimera-meta-chip">${esc(voeLabel)}</span>
     ${topicHtml}
@@ -274,10 +329,42 @@ export function initChimeraVoiceUI({
   const personaSelect = document.querySelector("#select-chimera-persona");
   const voiceWavInput = document.querySelector("#input-chimera-voice-wav");
   const mintPersonaBtn = document.querySelector("#btn-chimera-mint-persona");
+  const transportSelect = document.querySelector("#select-chimera-transport");
+  const wsUrlInput = document.querySelector("#input-chimera-ws-url");
+  const wsConnectBtn = document.querySelector("#btn-chimera-ws-connect");
+  const wsStatusPill = document.querySelector("#chimera-ws-status-pill");
+  const mouthEngineSelect = document.querySelector("#select-chimera-mouth-engine");
+  const micDeviceSelect = document.querySelector("#select-chimera-mic-device");
+  const refreshMicsBtn = document.querySelector("#btn-chimera-refresh-mics");
+  const aecLoopbackChk = document.querySelector("#chk-chimera-aec-loopback");
+  const aecErleBadge = document.querySelector("#chimera-aec-erle-badge");
+  const duplexBarsEl = document.querySelector("#chimera-duplex-bars");
+  const tauYieldRange = document.querySelector("#range-chimera-tau-yield");
+  const tauYieldValEl = document.querySelector("#chimera-tau-yield-val");
+  const tauBackRange = document.querySelector("#range-chimera-tau-backchannel");
+  const tauBackValEl = document.querySelector("#chimera-tau-backchannel-val");
+  const tauBargeRange = document.querySelector("#range-chimera-tau-barge");
+  const tauBargeValEl = document.querySelector("#chimera-tau-barge-val");
+  const earUrlInput = document.querySelector("#input-chimera-ear-url");
+  const reflexUrlInput = document.querySelector("#input-chimera-reflex-url");
+  const brainUrlInput = document.querySelector("#input-chimera-brain-url");
+  const mouthUrlInput = document.querySelector("#input-chimera-mouth-url");
+  const worldUrlInput = document.querySelector("#input-chimera-world-url");
+  const applyRoutesBtn = document.querySelector("#btn-chimera-apply-routes");
 
   let isOpen = false;
   let releaseFocusTrap = null;
   let voiceMode = "ptt"; // "ptt" | "full_duplex_vad"
+  let transportMode = "zero_asr_ws"; // "zero_asr_ws" | "http_loopback"
+  let mouthEngine = "moss_tts_realtime"; // "moss_tts_realtime" | "minimax_h3_cinema"
+  let selectedMicDeviceId = "";
+  let aecLoopbackEnabled = true;
+  let aecErleDb = null;
+  let duplexThresholds = { tau_yield: 0.45, tau_backchannel: 0.45, tau_barge: 0.45 };
+  let duplexProbs = { wait: 1.0, yield_speak: 0.0, backchannel: 0.0, barge_in: 0.0 };
+  let wsConn = null;
+  let wsByteAccum = [];
+  let wsByteAccumLen = 0;
   let micActive = false;
   let p6c1LowLatency = true;
   let wsolaDial = 0.0;
@@ -296,16 +383,234 @@ export function initChimeraVoiceUI({
   let vadSilenceFrames = 0;
   let playbackCtx = null;
   let activeAudioSource = null;
+  let activeGainNode = null;
   let lastStatus = null;
 
   function setStatusMessage(msg) {
     if (statusMsgEl) statusMsgEl.textContent = String(msg || "");
   }
 
+  function updateWsBadge(text, tone = "") {
+    if (!wsStatusPill) return;
+    wsStatusPill.textContent = text;
+    wsStatusPill.className = tone ? `badge ${tone}` : "badge";
+    if (wsConnectBtn) {
+      const open = wsConn && wsConn.readyState === WebSocket.OPEN;
+      wsConnectBtn.textContent = open ? "Disconnect WS" : "Connect WS";
+    }
+  }
+
+  function updateAecErleDisplay(erleVal) {
+    aecErleDb = typeof erleVal === "number" && Number.isFinite(erleVal) ? erleVal : null;
+    if (!aecErleBadge) return;
+    if (!aecLoopbackEnabled) {
+      aecErleBadge.textContent = "AEC Bypass";
+      aecErleBadge.className = "badge";
+      return;
+    }
+    if (aecErleDb === null) {
+      aecErleBadge.textContent = "ERLE — dB · Armed";
+      aecErleBadge.className = "badge badge-emerald";
+    } else {
+      aecErleBadge.textContent = `ERLE ${aecErleDb >= 0 ? "+" : ""}${aecErleDb.toFixed(1)} dB`;
+      aecErleBadge.className = aecErleDb >= 12 ? "badge badge-emerald" : "badge badge-warn";
+    }
+  }
+
+  function renderDuplexBars() {
+    if (duplexBarsEl) {
+      duplexBarsEl.innerHTML = renderDuplexJepaBarsHtml(duplexProbs, duplexThresholds);
+    }
+  }
+
+  async function refreshMicDevices() {
+    if (!micDeviceSelect || !navigator?.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter((d) => d.kind === "audioinput");
+      const prev = selectedMicDeviceId || micDeviceSelect.value || "";
+      const opts = [
+        `<option value="">Default Microphone</option>`,
+        ...inputs.map(
+          (d, idx) =>
+            `<option value="${esc(d.deviceId)}" ${prev === d.deviceId ? "selected" : ""}>${esc(
+              d.label || `Microphone ${idx + 1}`
+            )}</option>`
+        ),
+      ];
+      micDeviceSelect.innerHTML = opts.join("");
+      if (prev && inputs.some((d) => d.deviceId === prev)) {
+        micDeviceSelect.value = prev;
+      }
+    } catch {
+      // Browser may hide device labels prior to mic grant
+    }
+  }
+
+  function disconnectWs(reason = "HTTP Fallback") {
+    if (wsConn) {
+      try {
+        wsConn.onopen = null;
+        wsConn.onmessage = null;
+        wsConn.onerror = null;
+        wsConn.onclose = null;
+        wsConn.close();
+      } catch {
+        // ignore close errors
+      }
+      wsConn = null;
+    }
+    wsByteAccum = [];
+    wsByteAccumLen = 0;
+    updateWsBadge(reason, "");
+  }
+
+  function connectWs() {
+    disconnectWs("Connecting…");
+    if (transportMode !== "zero_asr_ws" || typeof WebSocket === "undefined") {
+      updateWsBadge("HTTP Loopback", "");
+      return;
+    }
+    const rawUrl = String(wsUrlInput?.value || "").trim();
+    const targetUrl = sdk?.chimera?.resolveWsUrl ? sdk.chimera.resolveWsUrl(rawUrl) : rawUrl;
+    if (!targetUrl) {
+      updateWsBadge("HTTP Fallback", "");
+      return;
+    }
+    updateWsBadge("WS Connecting…", "badge-warn");
+    try {
+      const sock = new WebSocket(targetUrl);
+      sock.binaryType = "arraybuffer";
+      wsConn = sock;
+      sock.onopen = () => {
+        if (wsConn !== sock) return;
+        updateWsBadge("WS Live · 80ms PCM16", "badge-emerald");
+        setStatusMessage(`Zero-ASR 80ms WebSocket connected (${targetUrl}).`);
+        try {
+          sock.send(
+            JSON.stringify({
+              type: "hello",
+              sample_rate: 16000,
+              frame_ms: 80,
+              mouth_engine: mouthEngine,
+              aec_loopback_enabled: aecLoopbackEnabled,
+              duplex_thresholds: duplexThresholds,
+            })
+          );
+        } catch {
+          // ignore initial control frame failure
+        }
+      };
+      sock.onmessage = (ev) => {
+        if (typeof ev.data !== "string") return;
+        let msg = null;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.duplex_probs && typeof msg.duplex_probs === "object") {
+          duplexProbs = { ...duplexProbs, ...msg.duplex_probs };
+          renderDuplexBars();
+        }
+        if (msg.aec_erle_db !== undefined) {
+          updateAecErleDisplay(Number(msg.aec_erle_db));
+        }
+        if (msg.yield_decision === "<BARGE_IN_FLUSH>") {
+          // Instant 20ms cosine/linear fade on barge-in
+          stopPlayback({ fadeMs: 20 });
+        } else if (msg.yield_decision === "<BACKCHANNEL>") {
+          // Non-interrupting cue: deliberately keep activeAudioSource playing!
+          setStatusMessage("Backchannel cue acknowledged (non-interrupting, playback preserved).");
+        }
+        if (msg.controller && statusStripEl) {
+          statusStripEl.innerHTML = renderChimeraStatePillHtml(msg.controller);
+        }
+        if (msg.audio_wav_b64) {
+          playWavBase64(msg.audio_wav_b64).catch(() => {});
+        }
+      };
+      sock.onerror = () => {
+        if (wsConn !== sock) return;
+        disconnectWs("WS Offline · HTTP Fallback");
+        setStatusMessage("Zero-ASR WebSocket offline — gracefully using HTTP loopback fallback.");
+      };
+      sock.onclose = () => {
+        if (wsConn !== sock) return;
+        wsConn = null;
+        updateWsBadge("HTTP Fallback", "");
+      };
+    } catch {
+      disconnectWs("WS Blocked · HTTP Fallback");
+      setStatusMessage("Zero-ASR WebSocket unavailable — gracefully using HTTP loopback fallback.");
+    }
+  }
+
+  function pushZeroAsrWsFrame(floatFrame, inputRate) {
+    if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
+    const pcmBytes = float32ToPcm16Bytes(floatFrame, inputRate, 16000);
+    if (!pcmBytes.length) return false;
+    wsByteAccum.push(pcmBytes);
+    wsByteAccumLen += pcmBytes.length;
+    const frameBytes = ZERO_ASR_FRAME_SAMPLES_16K * 2; // 2,560 B = 80 ms @ 16 kHz
+    while (wsByteAccumLen >= frameBytes) {
+      const merged = new Uint8Array(wsByteAccumLen);
+      let off = 0;
+      for (const b of wsByteAccum) {
+        merged.set(b, off);
+        off += b.length;
+      }
+      const chunk = merged.slice(0, frameBytes);
+      const rem = merged.slice(frameBytes);
+      wsByteAccum = rem.length ? [rem] : [];
+      wsByteAccumLen = rem.length;
+      try {
+        wsConn.send(chunk.buffer);
+      } catch {
+        disconnectWs("WS Dropped · HTTP Fallback");
+        return false;
+      }
+    }
+    return true;
+  }
+
   function renderStatus(data) {
     if (!data || typeof data !== "object") return;
     lastStatus = data;
     if (statusStripEl) statusStripEl.innerHTML = renderChimeraStatePillHtml(data.controller || {});
+    if (data.controller?.duplex_probs) {
+      duplexProbs = { ...duplexProbs, ...data.controller.duplex_probs };
+    }
+    if (data.controller?.duplex_thresholds) {
+      duplexThresholds = { ...duplexThresholds, ...data.controller.duplex_thresholds };
+      if (tauYieldRange) tauYieldRange.value = String(duplexThresholds.tau_yield ?? 0.45);
+      if (tauYieldValEl) tauYieldValEl.textContent = Number(duplexThresholds.tau_yield ?? 0.45).toFixed(2);
+      if (tauBackRange) tauBackRange.value = String(duplexThresholds.tau_backchannel ?? 0.45);
+      if (tauBackValEl) tauBackValEl.textContent = Number(duplexThresholds.tau_backchannel ?? 0.45).toFixed(2);
+      if (tauBargeRange) tauBargeRange.value = String(duplexThresholds.tau_barge ?? 0.45);
+      if (tauBargeValEl) tauBargeValEl.textContent = Number(duplexThresholds.tau_barge ?? 0.45).toFixed(2);
+    }
+    renderDuplexBars();
+    if (data.zero_asr_config && typeof data.zero_asr_config === "object") {
+      transportMode = String(data.zero_asr_config.transport_mode || transportMode);
+      mouthEngine = String(data.zero_asr_config.mouth_engine || mouthEngine);
+      aecLoopbackEnabled = Boolean(data.zero_asr_config.aec_loopback_enabled ?? aecLoopbackEnabled);
+      if (transportSelect && transportSelect.value !== transportMode) transportSelect.value = transportMode;
+      if (mouthEngineSelect && mouthEngineSelect.value !== mouthEngine) mouthEngineSelect.value = mouthEngine;
+      if (wsUrlInput && data.zero_asr_config.ws_url && document.activeElement !== wsUrlInput) {
+        wsUrlInput.value = String(data.zero_asr_config.ws_url);
+      }
+      if (aecLoopbackChk) aecLoopbackChk.checked = aecLoopbackEnabled;
+      updateAecErleDisplay(data.zero_asr_config.aec_erle_db);
+    }
+    if (data.endpoints && typeof data.endpoints === "object") {
+      if (earUrlInput && document.activeElement !== earUrlInput) earUrlInput.value = String(data.endpoints.ear_url || "");
+      if (reflexUrlInput && document.activeElement !== reflexUrlInput) reflexUrlInput.value = String(data.endpoints.reflex_url || "");
+      if (brainUrlInput && document.activeElement !== brainUrlInput) brainUrlInput.value = String(data.endpoints.brain_url || "");
+      if (mouthUrlInput && document.activeElement !== mouthUrlInput) mouthUrlInput.value = String(data.endpoints.mouth_url || "");
+      if (worldUrlInput && document.activeElement !== worldUrlInput) worldUrlInput.value = String(data.endpoints.world_url || "");
+    }
     if (latencyPillEl) {
       latencyPillEl.innerHTML = renderChimeraLatencyPillHtml(
         data.last_latency || {},
@@ -345,15 +650,25 @@ export function initChimeraVoiceUI({
     }
   }
 
-  function stopPlayback() {
+  function stopPlayback({ fadeMs = 0 } = {}) {
     if (activeAudioSource) {
+      const src = activeAudioSource;
+      const gain = activeGainNode;
+      activeAudioSource = null;
+      activeGainNode = null;
       try {
-        activeAudioSource.stop();
-        activeAudioSource.disconnect();
+        if (fadeMs > 0 && gain && playbackCtx && playbackCtx.state === "running") {
+          const now = playbackCtx.currentTime;
+          gain.gain.setValueAtTime(gain.gain.value, now);
+          gain.gain.linearRampToValueAtTime(0.0, now + fadeMs / 1000);
+          src.stop(now + fadeMs / 1000 + 0.005);
+        } else {
+          src.stop();
+          src.disconnect();
+        }
       } catch {
         // already stopped
       }
-      activeAudioSource = null;
     }
   }
 
@@ -374,11 +689,18 @@ export function initChimeraVoiceUI({
       for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
       const decoded = await playbackCtx.decodeAudioData(bytes.buffer.slice(0));
       const src = playbackCtx.createBufferSource();
+      const gain = playbackCtx.createGain();
+      gain.gain.value = 1.0;
       src.buffer = decoded;
-      src.connect(playbackCtx.destination);
+      src.connect(gain);
+      gain.connect(playbackCtx.destination);
       activeAudioSource = src;
+      activeGainNode = gain;
       src.onended = () => {
-        if (activeAudioSource === src) activeAudioSource = null;
+        if (activeAudioSource === src) {
+          activeAudioSource = null;
+          activeGainNode = null;
+        }
       };
       src.start(0);
     } catch (err) {
@@ -557,24 +879,38 @@ export function initChimeraVoiceUI({
       return;
     }
     try {
+      const audioConstraints = {
+        echoCancellation: Boolean(aecLoopbackEnabled),
+        noiseSuppression: true,
+        autoGainControl: false,
+        channelCount: 1,
+      };
+      if (selectedMicDeviceId) {
+        audioConstraints.deviceId = { exact: selectedMicDeviceId };
+      }
       micStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: false,
-          channelCount: 1,
-        },
+        audio: audioConstraints,
       });
+      refreshMicDevices().catch(() => {});
       audioCtx = new AudioCtor();
       micSource = audioCtx.createMediaStreamSource(micStream);
       micAnalyser = audioCtx.createAnalyser();
       micAnalyser.fftSize = 1024;
       pcmChunks = [];
+      wsByteAccum = [];
+      wsByteAccumLen = 0;
       vadSpeaking = false;
       vadSilenceFrames = 0;
 
       const handlePcmFrame = (floatFrame) => {
         if (!micActive) return;
+        const wsSent =
+          transportMode === "zero_asr_ws" && wsConn && wsConn.readyState === WebSocket.OPEN
+            ? pushZeroAsrWsFrame(floatFrame, audioCtx?.sampleRate || 48000)
+            : false;
+        if (wsSent) {
+          return;
+        }
         pcmChunks.push(new Float32Array(floatFrame));
         if (voiceMode === "full_duplex_vad") {
           const reading = computeMeterReading(floatFrame);
@@ -668,15 +1004,19 @@ export function initChimeraVoiceUI({
     overlay.classList.remove("hidden");
     syncOverlayInert(overlay, true);
     releaseFocusTrap = trapFocusInModal(overlay);
+    renderDuplexBars();
+    updateAecErleDisplay(aecErleDb);
+    refreshMicDevices().catch(() => {});
     refreshStatus().catch(() => {});
     showBreadcrumb("Chimera Voice panel opened");
-    announceLive("Chimera Voice live microphone panel opened.");
+    announceLive("Chimera Voice Zero-ASR full-duplex microphone panel opened.");
   }
 
   function closeDrawer() {
     if (!overlay || !isOpen) return;
     isOpen = false;
     stopMicrophone({ flushTurn: false }).catch(() => {});
+    disconnectWs("HTTP Fallback");
     stopPlayback();
     overlay.classList.add("hidden");
     syncOverlayInert(overlay, false);
@@ -716,7 +1056,83 @@ export function initChimeraVoiceUI({
   });
 
   bargeInBtn?.addEventListener("click", () => {
+    stopPlayback({ fadeMs: 20 });
     triggerBargeIn("studio_barge_in_button").catch(() => {});
+  });
+
+  transportSelect?.addEventListener("change", () => {
+    transportMode = String(transportSelect.value || "zero_asr_ws");
+    if (transportMode !== "zero_asr_ws") {
+      disconnectWs("HTTP Loopback");
+    } else {
+      updateWsBadge("HTTP Fallback", "");
+    }
+    syncStreamingConfig({ transport_mode: transportMode }).catch(() => {});
+  });
+
+  wsConnectBtn?.addEventListener("click", () => {
+    if (wsConn && wsConn.readyState === WebSocket.OPEN) {
+      disconnectWs("Disconnected · HTTP Fallback");
+      setStatusMessage("Zero-ASR WebSocket disconnected (HTTP loopback fallback active).");
+    } else {
+      const urlVal = String(wsUrlInput?.value || "").trim();
+      syncStreamingConfig({ transport_mode: "zero_asr_ws", ws_url: urlVal }).catch(() => {});
+      transportMode = "zero_asr_ws";
+      if (transportSelect) transportSelect.value = "zero_asr_ws";
+      connectWs();
+    }
+  });
+
+  mouthEngineSelect?.addEventListener("change", () => {
+    mouthEngine = String(mouthEngineSelect.value || "moss_tts_realtime");
+    syncStreamingConfig({ mouth_engine: mouthEngine }).catch(() => {});
+  });
+
+  micDeviceSelect?.addEventListener("change", () => {
+    selectedMicDeviceId = String(micDeviceSelect.value || "");
+    setStatusMessage(
+      selectedMicDeviceId ? "Selected custom microphone device." : "Selected default system microphone."
+    );
+  });
+
+  refreshMicsBtn?.addEventListener("click", () => {
+    refreshMicDevices().catch(() => {});
+  });
+
+  aecLoopbackChk?.addEventListener("change", () => {
+    aecLoopbackEnabled = Boolean(aecLoopbackChk.checked);
+    updateAecErleDisplay(aecErleDb);
+    syncStreamingConfig({ aec_loopback_enabled: aecLoopbackEnabled }).catch(() => {});
+  });
+
+  const wireTauSlider = (rangeEl, valEl, key, cfgKey) => {
+    rangeEl?.addEventListener("input", () => {
+      const v = Math.max(0.1, Math.min(0.95, Number(rangeEl.value || 0.45)));
+      duplexThresholds[key] = v;
+      if (valEl) valEl.textContent = v.toFixed(2);
+      renderDuplexBars();
+    });
+    rangeEl?.addEventListener("change", () => {
+      const v = Math.max(0.1, Math.min(0.95, Number(rangeEl.value || 0.45)));
+      duplexThresholds[key] = v;
+      syncStreamingConfig({ [cfgKey]: v }).catch(() => {});
+    });
+  };
+  wireTauSlider(tauYieldRange, tauYieldValEl, "tau_yield", "duplex_tau_yield");
+  wireTauSlider(tauBackRange, tauBackValEl, "tau_backchannel", "duplex_tau_backchannel");
+  wireTauSlider(tauBargeRange, tauBargeValEl, "tau_barge", "duplex_tau_barge");
+
+  applyRoutesBtn?.addEventListener("click", async () => {
+    const endpoints = {
+      ear_url: String(earUrlInput?.value || "").trim(),
+      reflex_url: String(reflexUrlInput?.value || "").trim(),
+      brain_url: String(brainUrlInput?.value || "").trim(),
+      mouth_url: String(mouthUrlInput?.value || "").trim(),
+      world_url: String(worldUrlInput?.value || "").trim(),
+    };
+    const wsUrl = String(wsUrlInput?.value || "").trim();
+    await syncStreamingConfig({ endpoints, ws_url: wsUrl });
+    await refreshStatus();
   });
 
   async function syncStreamingConfig(updates = {}) {

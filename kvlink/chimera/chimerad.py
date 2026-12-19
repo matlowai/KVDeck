@@ -74,13 +74,14 @@ _B10_FACT_RE = re.compile(
 )
 
 
-def _is_allowed_local_endpoint(url: str) -> bool:
-    """Restrict outbound organ HTTP hooks to loopback or private LAN addresses."""
+def _is_allowed_local_endpoint(url: str, *, allow_ws: bool = False) -> bool:
+    """Restrict outbound organ HTTP/WS hooks to loopback or private LAN addresses."""
     raw = str(url or "").strip()
     if not raw:
         return True
     parsed = urllib.parse.urlsplit(raw)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    allowed_schemes = ("http", "https", "ws", "wss") if allow_ws else ("http", "https")
+    if parsed.scheme not in allowed_schemes or not parsed.hostname:
         return False
     host = parsed.hostname.lower()
     if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
@@ -91,6 +92,10 @@ def _is_allowed_local_endpoint(url: str) -> bool:
     except ValueError:
         # Allow bare single-label LAN hostnames (e.g. `box0`, `blackforge`)
         return "." not in host and bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", host))
+
+
+VALID_MOUTH_ENGINES: tuple[str, ...] = ("moss_tts_realtime", "minimax_h3_cinema")
+VALID_TRANSPORT_MODES: tuple[str, ...] = ("zero_asr_ws", "http_loopback")
 
 
 @dataclass(frozen=True)
@@ -246,6 +251,15 @@ class ChimeraDaemon:
             "duration_s": 0.0,
             "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
         }
+        self._zero_asr_config: dict[str, Any] = {
+            "transport_mode": "zero_asr_ws",
+            "ws_url": "ws://127.0.0.1:8780/ws/chimera",
+            "frame_ms": 80,
+            "mouth_engine": "moss_tts_realtime",
+            "aec_loopback_enabled": True,
+            "aec_erle_db": None,
+            "zero_asr_enforced": True,
+        }
         self._descriptors = self._build_descriptors()
 
         # Seed default starter B10 facts so Studio displays live grounding immediately
@@ -396,6 +410,28 @@ class ChimeraDaemon:
             }
             self._b10_facts[k] = rec
             return {"updated": True, "fact": rec}
+
+    def tombstone_b10_fact(self, key: str, *, reason: str = "retcon_shear_tombstone") -> dict[str, Any]:
+        """RetconShear tombstone an active B10 fact (removes from active truth, logs audit trail)."""
+        k = str(key or "").strip().lower()
+        if not k:
+            raise ValueError("B10 fact key must be non-empty")
+        with self._lock:
+            prev = self._b10_facts.pop(k, None)
+            if prev is None:
+                return {"tombstoned": False, "key": k}
+            tomb = {
+                "key": k,
+                "superseded_value": prev["value"],
+                "replaced_by": "[TOMBSTONED]",
+                "superseded_rev": prev["revision"],
+                "reason": str(reason or "retcon_shear_tombstone"),
+                "ts_ms": self.clock.now_ms(),
+            }
+            self._b10_tombstones.append(tomb)
+            if len(self._b10_tombstones) > 64:
+                del self._b10_tombstones[:-64]
+            return {"tombstoned": True, "tombstone": tomb}
 
     def _collect_b10_facts(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -616,15 +652,134 @@ class ChimeraDaemon:
             "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
         }
 
-    def update_streaming_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Update `StreamingTTSConfig` (`p6_c1`, WSOLA-v2 dial, persona preset, TCP_NODELAY)."""
+    def get_config(self) -> dict[str, Any]:
+        """Return active Chimera Zero-ASR, streaming, Duplex-JEPA, AEC, and organ endpoint settings."""
         with self._lock:
-            self.streaming_config = self.streaming_config.with_updates(payload)
+            return {
+                "ok": True,
+                "mode": self.mode,
+                "streaming_config": self.streaming_config.to_dict(),
+                "voice_pack": dict(self._voice_pack),
+                "zero_asr_config": dict(self._zero_asr_config),
+                "duplex_thresholds": {
+                    "tau_yield": float(self.controller.config.duplex_tau_yield),
+                    "tau_barge": float(self.controller.config.duplex_tau_barge),
+                    "tau_backchannel": float(self.controller.config.duplex_tau_backchannel),
+                },
+                "endpoints": {
+                    "ear_url": self.endpoints.ear_url or "",
+                    "reflex_url": self.endpoints.reflex_url or "",
+                    "brain_url": self.endpoints.brain_url or "",
+                    "memory_url": self.endpoints.memory_url or "",
+                    "mouth_url": self.endpoints.mouth_url or "",
+                    "world_url": self.endpoints.world_url or "",
+                    "brain_model": self.endpoints.brain_model,
+                    "max_tokens": int(self.endpoints.max_tokens),
+                },
+            }
+
+    def update_streaming_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Update `StreamingTTSConfig`, Zero-ASR WS transport, Dual-Mouth, AEC, Duplex-JEPA thresholds & organ routes."""
+        data = dict(payload or {})
+        with self._lock:
+            self.streaming_config = self.streaming_config.with_updates(data)
             self._voice_pack["active_persona"] = self.streaming_config.persona_preset
             self._last_latency["profile_id"] = self.streaming_config.profile_id
+
+            if "transport_mode" in data and data["transport_mode"] is not None:
+                tm = str(data["transport_mode"]).strip().lower()
+                if tm not in VALID_TRANSPORT_MODES:
+                    raise ValueError(
+                        f"Unsupported transport_mode={tm!r}; expected one of {VALID_TRANSPORT_MODES}"
+                    )
+                self._zero_asr_config["transport_mode"] = tm
+
+            if "ws_url" in data and data["ws_url"] is not None:
+                ws_url = str(data["ws_url"]).strip()
+                if ws_url and not _is_allowed_local_endpoint(ws_url, allow_ws=True):
+                    raise ValueError(
+                        f"ws_url must target loopback or private LAN (ws/wss/http/https), got {ws_url!r}"
+                    )
+                self._zero_asr_config["ws_url"] = ws_url
+
+            if "mouth_engine" in data and data["mouth_engine"] is not None:
+                me = str(data["mouth_engine"]).strip().lower()
+                if me not in VALID_MOUTH_ENGINES:
+                    raise ValueError(
+                        f"Unsupported mouth_engine={me!r}; expected one of {VALID_MOUTH_ENGINES}"
+                    )
+                self._zero_asr_config["mouth_engine"] = me
+
+            if "aec_loopback_enabled" in data and data["aec_loopback_enabled"] is not None:
+                self._zero_asr_config["aec_loopback_enabled"] = bool(data["aec_loopback_enabled"])
+
+            if "aec_erle_db" in data:
+                raw_erle = data["aec_erle_db"]
+                if raw_erle is None or raw_erle == "":
+                    self._zero_asr_config["aec_erle_db"] = None
+                else:
+                    erle = float(raw_erle)
+                    if not math.isfinite(erle):
+                        raise ValueError("aec_erle_db must be finite")
+                    self._zero_asr_config["aec_erle_db"] = round(erle, 2)
+
+            # Duplex-JEPA v3b 4-way sensitivity thresholds
+            tau_y = data.get("duplex_tau_yield")
+            tau_b = data.get("duplex_tau_barge")
+            tau_bc = data.get("duplex_tau_backchannel")
+            if tau_y is not None or tau_b is not None or tau_bc is not None:
+                self.controller.update_duplex_thresholds(
+                    tau_yield=float(tau_y) if tau_y is not None else None,
+                    tau_barge=float(tau_b) if tau_b is not None else None,
+                    tau_backchannel=float(tau_bc) if tau_bc is not None else None,
+                )
+
+            # Optional organ endpoint routing updates (validated loopback/private-LAN!)
+            ep_in = data.get("endpoints") if isinstance(data.get("endpoints"), Mapping) else {}
+            merged_ep: dict[str, Any] = {}
+            for k in ("ear_url", "reflex_url", "brain_url", "memory_url", "mouth_url", "world_url"):
+                if k in ep_in:
+                    merged_ep[k] = str(ep_in[k]).strip() or None
+                elif k in data:
+                    merged_ep[k] = str(data[k]).strip() or None
+            if merged_ep:
+                self.endpoints = OrganEndpointConfig(
+                    ear_url=merged_ep.get("ear_url", self.endpoints.ear_url),
+                    reflex_url=merged_ep.get("reflex_url", self.endpoints.reflex_url),
+                    brain_url=merged_ep.get("brain_url", self.endpoints.brain_url),
+                    memory_url=merged_ep.get("memory_url", self.endpoints.memory_url),
+                    mouth_url=merged_ep.get("mouth_url", self.endpoints.mouth_url),
+                    world_url=merged_ep.get("world_url", self.endpoints.world_url),
+                    brain_model=str(ep_in.get("brain_model") or self.endpoints.brain_model),
+                    max_tokens=int(self.endpoints.max_tokens),
+                    request_timeout_s=self.endpoints.request_timeout_s,
+                )
+                self._descriptors = self._build_descriptors()
+
             cfg_dict = self.streaming_config.to_dict()
             vp_dict = dict(self._voice_pack)
-        return {"ok": True, "streaming_config": cfg_dict, "voice_pack": vp_dict}
+            za_dict = dict(self._zero_asr_config)
+            ep_dict = {
+                "ear_url": self.endpoints.ear_url or "",
+                "reflex_url": self.endpoints.reflex_url or "",
+                "brain_url": self.endpoints.brain_url or "",
+                "memory_url": self.endpoints.memory_url or "",
+                "mouth_url": self.endpoints.mouth_url or "",
+                "world_url": self.endpoints.world_url or "",
+            }
+            dt_dict = {
+                "tau_yield": float(self.controller.config.duplex_tau_yield),
+                "tau_barge": float(self.controller.config.duplex_tau_barge),
+                "tau_backchannel": float(self.controller.config.duplex_tau_backchannel),
+            }
+        return {
+            "ok": True,
+            "streaming_config": cfg_dict,
+            "voice_pack": vp_dict,
+            "zero_asr_config": za_dict,
+            "duplex_thresholds": dt_dict,
+            "endpoints": ep_dict,
+        }
 
     def mint_voice_persona(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Select a persona preset or mint natural personas from a 10s studio clean-mic WAV."""
@@ -784,6 +939,15 @@ class ChimeraDaemon:
             streaming_cfg = self.streaming_config.to_dict()
             voice_pack = dict(self._voice_pack)
             last_latency = dict(self._last_latency)
+            zero_asr_cfg = dict(self._zero_asr_config)
+            endpoints_dict = {
+                "ear_url": self.endpoints.ear_url or "",
+                "reflex_url": self.endpoints.reflex_url or "",
+                "brain_url": self.endpoints.brain_url or "",
+                "memory_url": self.endpoints.memory_url or "",
+                "mouth_url": self.endpoints.mouth_url or "",
+                "world_url": self.endpoints.world_url or "",
+            }
         snap = self.controller.snapshot()
         reduced = reduce_chimera_events(snap["recent_transitions"])
         return {
@@ -795,6 +959,8 @@ class ChimeraDaemon:
             "sample_rate_in": 16000,
             "sample_rate_out": DEFAULT_MOUTH_SAMPLE_RATE,
             "streaming_config": streaming_cfg,
+            "zero_asr_config": zero_asr_cfg,
+            "endpoints": endpoints_dict,
             "voice_pack": voice_pack,
             "last_latency": last_latency,
             "organs": organs,
@@ -831,6 +997,10 @@ class ChimeraDaemon:
         duration_ms = float(payload.get("duration_ms", 200.0))
         silence_ms = float(payload.get("silence_ms", 0.0))
 
+        raw_dp = payload.get("duplex_probs")
+        duplex_probs = dict(raw_dp) if isinstance(raw_dp, Mapping) else None
+        is_backchannel = bool(payload.get("is_backchannel", False))
+
         chunk = ListeningChunk(
             chunk_id=chunk_id,
             duration_ms=duration_ms,
@@ -844,6 +1014,8 @@ class ChimeraDaemon:
             surprise_score=surprise,
             is_final=is_final and not ear["digital_silence"],
             silence_ms=silence_ms,
+            is_backchannel=is_backchannel,
+            duplex_probs=duplex_probs,
         )
         transition = self.controller.ingest_chunk(chunk)
 

@@ -641,6 +641,70 @@ export function createStudioSDK() {
             apply_overrides: Boolean(applyOverrides),
           },
         }),
+      save: ({ coreId = null, tag = null, soulPreset = null, saveDir = null } = {}) =>
+        apiFetch("/api/studio/core/save", {
+          method: "POST",
+          body: {
+            core_id: coreId,
+            tag,
+            soul_preset: soulPreset,
+            save_dir: saveDir,
+          },
+        }),
+      load: ({ bundleDir, applyOverrides = true } = {}) =>
+        apiFetch("/api/studio/core/load", {
+          method: "POST",
+          body: {
+            bundle_dir: bundleDir,
+            apply_overrides: Boolean(applyOverrides),
+          },
+        }),
+      fork: ({
+        srcBundleDir = null,
+        newCoreId,
+        soulPresetOverride = null,
+        saveDir = null,
+        tag = null,
+        attach = false,
+      } = {}) =>
+        apiFetch("/api/studio/core/fork", {
+          method: "POST",
+          body: {
+            src_bundle_dir: srcBundleDir,
+            new_core_id: newCoreId,
+            soul_preset_override: soulPresetOverride,
+            save_dir: saveDir,
+            tag,
+            attach: Boolean(attach),
+          },
+        }),
+      diff: ({ bundleDirA = null, bundleDirB = null, compareActive = false } = {}) =>
+        apiFetch("/api/studio/core/diff", {
+          method: "POST",
+          body: {
+            bundle_dir_a: bundleDirA,
+            bundle_dir_b: bundleDirB,
+            compare_active: Boolean(compareActive),
+          },
+        }),
+      getLayers: (layer = null) =>
+        apiFetch(
+          layer
+            ? `/api/studio/core/layers?layer=${encodeURIComponent(String(layer))}`
+            : "/api/studio/core/layers"
+        ),
+      updateLayer: (layer, { action = "update", data = null, persist = false, tag = null, saveDir = null, ...rest } = {}) =>
+        apiFetch("/api/studio/core/layers", {
+          method: "POST",
+          body: {
+            layer,
+            action,
+            data: data && typeof data === "object" ? data : rest,
+            persist: Boolean(persist),
+            tag,
+            save_dir: saveDir,
+          },
+        }),
     },
 
     router: {
@@ -1527,6 +1591,7 @@ export function createStudioSDK() {
 
     chimera: {
       status: () => apiFetch("/api/studio/chimera/status"),
+      getConfig: () => apiFetch("/api/studio/chimera/config"),
       turn: (payload = {}) =>
         apiFetch("/api/studio/chimera/turn", {
           method: "POST",
@@ -1547,6 +1612,15 @@ export function createStudioSDK() {
           method: "POST",
           body: payload,
         }),
+      resolveWsUrl: (rawUrl = "") => {
+        const cleaned = String(rawUrl || "").trim();
+        if (cleaned) return cleaned;
+        if (typeof window !== "undefined" && window.location?.host) {
+          const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+          return `${proto}//${window.location.host}/ws/chimera`;
+        }
+        return "ws://127.0.0.1:8780/ws/chimera";
+      },
     },
   };
 

@@ -546,9 +546,233 @@ export function renderLightning5mPanelHtml(values = {}, savedValues = {}) {
 }
 
 /**
- * Pure helper: render Panel 4 (`.kvcore/` Portable Memory Core Switcher + B10 Tombstones + VoE alpha=0 Dead-Zone).
+ * Pure helper: render one of the 4 editable `.kvcore/` layer tabs
+ * (`01_soul`, `02_episodic`, `03_lexicon`, `04_procedural`).
  */
-export function renderKvCorePanelHtml({ corePresets = null, values = {}, savedValues = {}, switching = false } = {}) {
+export function renderKvCoreLayerTabHtml(activeLayer = "01_soul", coreLayers = null, { busy = false } = {}) {
+  const layers = coreLayers?.layers || {};
+  const dis = busy ? "disabled" : "";
+
+  if (activeLayer === "02_episodic") {
+    const ep = layers["02_episodic"] || {};
+    const facts = Array.isArray(ep.facts) ? ep.facts : [];
+    const tombstones = Array.isArray(ep.tombstones) ? ep.tombstones : [];
+    const lessons = String(ep.lessons_md || "");
+
+    const factRows = facts.length
+      ? facts
+          .map(
+            (f) => `
+            <tr data-b10-key="${esc(f.key)}">
+              <td><code>${esc(f.key)}</code></td>
+              <td>${esc(f.value)}</td>
+              <td><span class="badge">r${esc(f.revision ?? 1)}</span></td>
+              <td class="kvcore-muted-cell">${esc(f.source || "kvcore")}</td>
+              <td class="kvcore-row-actions">
+                <button type="button" class="btn btn-xs kvcore-b10-edit-btn" data-b10-edit-key="${esc(f.key)}" data-b10-edit-val="${esc(f.value)}" ${dis}>Edit</button>
+                <button type="button" class="btn btn-xs btn-danger kvcore-b10-tomb-btn" data-b10-tombstone-key="${esc(f.key)}" title="RetconShear cascading tombstone (0% stale bleed)" ${dis}>✕ Tombstone</button>
+              </td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="a11y-hint">No active B10 facts yet. Add one below.</td></tr>`;
+
+    const tombHtml = tombstones.length
+      ? `<div class="kvcore-tomb-audit" aria-label="RetconShear tombstone audit trail">
+          <div class="kvcore-sub-hdr">RetconShear Tombstone Audit Trail (${esc(tombstones.length)})</div>
+          <div class="kvcore-tomb-list">
+            ${tombstones
+              .slice(-8)
+              .reverse()
+              .map(
+                (t) => `
+                <div class="kvcore-tomb-item">
+                  <span class="kvcore-tomb-strike">✕ ${esc(t.key)}=${esc(t.superseded_value)}</span>
+                  <span class="kvcore-tomb-arrow" aria-hidden="true">→</span>
+                  <code>${esc(t.replaced_by || "[TOMBSTONED]")}</code>
+                  ${t.reason ? `<span class="badge">${esc(t.reason)}</span>` : ""}
+                </div>`
+              )
+              .join("")}
+          </div>
+        </div>`
+      : `<div class="a11y-hint">No cascading tombstones recorded yet (0% stale-bleed active).</div>`;
+
+    return `
+      <div class="kvcore-layer-pane" data-layer-pane="02_episodic" role="tabpanel" aria-label="02_episodic B10 facts and RetconShear tombstones">
+        <div class="kvcore-table-wrap">
+          <table class="kvcore-table" aria-label="Live B10 episodic facts">
+            <thead>
+              <tr><th>Key</th><th>Value</th><th>Rev</th><th>Source</th><th>Actions</th></tr>
+            </thead>
+            <tbody>${factRows}</tbody>
+          </table>
+        </div>
+        <div class="kvcore-inline-editor">
+          <input id="kvcore-b10-key" type="text" class="input-compact" placeholder="Fact key (e.g. active_promo)" aria-label="B10 fact key" />
+          <input id="kvcore-b10-val" type="text" class="input-compact" placeholder="Fact value (e.g. TURBO99)" aria-label="B10 fact value" />
+          <input id="kvcore-b10-why" type="text" class="input-compact" placeholder="Reason / why (optional)" aria-label="B10 update reason" />
+          <button id="btn-kvcore-b10-upsert" type="button" class="btn btn-xs btn-accent" ${dis}>Add / Update Fact</button>
+        </div>
+        ${tombHtml}
+        <div class="kvcore-lessons-box">
+          <label for="kvcore-episodic-lessons" class="kvcore-sub-hdr">Consolidated Lessons (<code>l3_lessons.md</code>)</label>
+          <textarea id="kvcore-episodic-lessons" class="composer-input kvcore-textarea-sm" rows="3" placeholder="Consolidated episodic invariants and lessons…" aria-label="Episodic lessons markdown">${esc(lessons)}</textarea>
+          <div class="kvcore-layer-footer">
+            <button id="btn-kvcore-save-lessons" type="button" class="btn btn-xs" ${dis}>Save Lessons &amp; Rehash</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  if (activeLayer === "03_lexicon") {
+    const lex = layers["03_lexicon"] || {};
+    const terms = Array.isArray(lex.terms) ? lex.terms : [];
+    const rows = terms.length
+      ? terms
+          .map(
+            (t) => `
+            <tr data-lex-term="${esc(t.term)}">
+              <td><code>${esc(t.term)}</code></td>
+              <td>${esc(t.pronunciation)}</td>
+              <td class="kvcore-muted-cell">${esc(t.notes || "")}</td>
+              <td class="kvcore-row-actions">
+                <button type="button" class="btn btn-xs btn-danger kvcore-lex-del-btn" data-lex-delete-term="${esc(t.term)}" ${dis}>Remove</button>
+              </td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="a11y-hint">No custom lexicon terms yet. Add jargon or pronunciation overrides below.</td></tr>`;
+
+    return `
+      <div class="kvcore-layer-pane" data-layer-pane="03_lexicon" role="tabpanel" aria-label="03_lexicon jargon and pronunciation dictionary">
+        <div class="kvcore-table-wrap">
+          <table class="kvcore-table" aria-label="Custom lexicon and pronunciation dictionary">
+            <thead>
+              <tr><th>Term / Identifier</th><th>Spoken Pronunciation</th><th>Notes</th><th>Actions</th></tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <div class="kvcore-inline-editor">
+          <input id="kvcore-lex-term" type="text" class="input-compact" placeholder="Term (e.g. KVDeck)" aria-label="Lexicon term" />
+          <input id="kvcore-lex-pron" type="text" class="input-compact" placeholder="Pronunciation (e.g. K V Deck)" aria-label="Spoken pronunciation" />
+          <input id="kvcore-lex-notes" type="text" class="input-compact" placeholder="Notes (optional)" aria-label="Lexicon notes" />
+          <button id="btn-kvcore-lex-add" type="button" class="btn btn-xs btn-accent" ${dis}>Add / Update Term</button>
+        </div>
+      </div>`;
+  }
+
+  if (activeLayer === "04_procedural") {
+    const proc = layers["04_procedural"] || {};
+    const items = Array.isArray(proc.items) ? proc.items : [];
+    const bricks = Array.isArray(proc.mounted_bricks) ? proc.mounted_bricks : [];
+    const rows = items.length
+      ? items
+          .map(
+            (it) => `
+            <div class="kvcore-proc-row" data-proc-id="${esc(it.id)}">
+              <label class="toggle-inline">
+                <input type="checkbox" class="kvcore-proc-toggle" data-proc-toggle-id="${esc(it.id)}" ${it.enabled ? "checked" : ""} ${dis} />
+                <strong>${esc(it.name)}</strong>
+              </label>
+              <span class="badge">${esc(it.kind || "goodie")}</span>
+              <span class="a11y-hint kvcore-proc-desc">${esc(it.description || "")}</span>
+              <button type="button" class="btn btn-xs btn-danger kvcore-proc-del-btn" data-proc-delete-id="${esc(it.id)}" ${dis}>Remove</button>
+            </div>`
+          )
+          .join("")
+      : `<div class="a11y-hint">No custom skills, tools, or goodies registered in this core yet.</div>`;
+
+    return `
+      <div class="kvcore-layer-pane" data-layer-pane="04_procedural" role="tabpanel" aria-label="04_procedural skills, tools, and goodies">
+        <div class="kvcore-proc-list">${rows}</div>
+        <div class="kvcore-inline-editor">
+          <input id="kvcore-proc-name" type="text" class="input-compact" placeholder="Skill / Goodie name" aria-label="Procedural skill or goodie name" />
+          <select id="kvcore-proc-kind" class="select-compact" aria-label="Procedural item kind">
+            <option value="skill">skill</option>
+            <option value="tool">tool</option>
+            <option value="voice_pack">voice_pack</option>
+            <option value="goodie">goodie</option>
+          </select>
+          <input id="kvcore-proc-desc" type="text" class="input-compact" placeholder="Description" aria-label="Procedural item description" />
+          <button id="btn-kvcore-proc-add" type="button" class="btn btn-xs btn-accent" ${dis}>Add Goodie</button>
+        </div>
+        <div class="kvcore-world-strip">
+          <span class="badge">World Bricks: ${esc(bricks.length)}</span>
+          <span class="badge">Hebbian Edges: ${esc(proc.hebbian_edge_count ?? 0)}</span>
+          <span class="badge">Step t=${esc(proc.step_t ?? 0)}</span>
+        </div>
+      </div>`;
+  }
+
+  // Default: 01_soul
+  const soul = layers["01_soul"] || {};
+  const soulName = String(soul.name || "");
+  const soulDesc = String(soul.description || "");
+  const principlesTxt = Array.isArray(soul.principles) ? soul.principles.join("\n") : "";
+  const voeDz = Number.isFinite(Number(soul.voe_tau_deadzone)) ? Number(soul.voe_tau_deadzone) : 0.25;
+  const voeEsc = Number.isFinite(Number(soul.voe_tau_escalate)) ? Number(soul.voe_tau_escalate) : 0.70;
+  const voicePack = String(soul.voice_pack || "hero");
+  const packs = Array.isArray(soul.available_voice_packs) && soul.available_voice_packs.length
+    ? soul.available_voice_packs
+    : ["hero", "grumpy", "sage", "scout", "chronicler"];
+
+  return `
+    <div class="kvcore-layer-pane" data-layer-pane="01_soul" role="tabpanel" aria-label="01_soul persona, posture, rules, VoE, and voice pack">
+      <div class="kvcore-soul-grid">
+        <label class="kvcore-field" for="kvcore-soul-name">
+          <span class="kvcore-sub-hdr">Persona Name</span>
+          <input id="kvcore-soul-name" type="text" class="input-compact" value="${esc(soulName)}" placeholder="Strict Systems Engineer" aria-label="Soul persona name" />
+        </label>
+        <label class="kvcore-field" for="kvcore-soul-voice-pack">
+          <span class="kvcore-sub-hdr">Voice Pack Preset</span>
+          <select id="kvcore-soul-voice-pack" class="select-compact" aria-label="Soul voice pack selector">
+            ${packs.map((p) => `<option value="${esc(p)}" ${voicePack === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+      <label class="kvcore-field" for="kvcore-soul-desc">
+        <span class="kvcore-sub-hdr">System Posture / Description</span>
+        <textarea id="kvcore-soul-desc" class="composer-input kvcore-textarea-sm" rows="2" placeholder="System posture and identity summary…" aria-label="Soul system posture">${esc(soulDesc)}</textarea>
+      </label>
+      <label class="kvcore-field" for="kvcore-soul-principles">
+        <span class="kvcore-sub-hdr">Core Rules &amp; Principles (one per line)</span>
+        <textarea id="kvcore-soul-principles" class="composer-input kvcore-textarea-sm" rows="4" placeholder="Enter one principle or invariant per line…" aria-label="Soul rules and principles">${esc(principlesTxt)}</textarea>
+      </label>
+      <div class="kvcore-voe-sliders">
+        <label class="kvcore-slider-row" for="kvcore-soul-voe-deadzone">
+          <span class="kvcore-sub-hdr">VoE Calm Dead-Zone (<code>τ_deadzone</code>)</span>
+          <input id="kvcore-soul-voe-deadzone" type="range" min="0.00" max="0.90" step="0.05" value="${esc(voeDz.toFixed(2))}" aria-label="VoE calm dead-zone threshold" />
+          <span id="kvcore-soul-voe-deadzone-val" class="badge config-mono-badge">${esc(voeDz.toFixed(2))}</span>
+        </label>
+        <label class="kvcore-slider-row" for="kvcore-soul-voe-escalate">
+          <span class="kvcore-sub-hdr">VoE Affect Sensitivity (<code>τ_escalate</code>)</span>
+          <input id="kvcore-soul-voe-escalate" type="range" min="0.10" max="1.00" step="0.05" value="${esc(voeEsc.toFixed(2))}" aria-label="VoE affect escalation sensitivity" />
+          <span id="kvcore-soul-voe-escalate-val" class="badge config-mono-badge">${esc(voeEsc.toFixed(2))}</span>
+        </label>
+      </div>
+      <div class="kvcore-layer-footer">
+        <span class="a11y-hint">Edits recompute <code>basis.json</code> &amp; bundle SHA-256 live.</span>
+        <button id="btn-apply-kvcore-soul" type="button" class="btn btn-xs btn-accent" ${dis}>Apply 01_soul &amp; Rehash</button>
+      </div>
+    </div>`;
+}
+
+/**
+ * Pure helper: render Panel 4 (`.kvcore/` 4-Layer Portable Memory Core & Soul Editor + B10 Tombstones + VoE alpha=0 Dead-Zone).
+ */
+export function renderKvCorePanelHtml({
+  corePresets = null,
+  coreLayers = null,
+  activeLayerTab = "01_soul",
+  coreDiff = null,
+  lastSavedBundleDir = "",
+  values = {},
+  savedValues = {},
+  switching = false,
+  actionBusy = false,
+} = {}) {
   const status = corePresets?.active_core_status || {};
   const activePreset = String(values.kvcore_active_preset || status.active_preset || "strict_systems_engineer_starter");
   const isDirty = savedValues.kvcore_active_preset !== undefined && savedValues.kvcore_active_preset !== values.kvcore_active_preset;
@@ -584,14 +808,48 @@ export function renderKvCorePanelHtml({ corePresets = null, values = {}, savedVa
     )
     .join("");
 
-  const shaFull = String(status.core_sha256 || "");
+  const shaFull = String(coreLayers?.core_sha256 || status.core_sha256 || "");
   const shaShort = shaFull ? `${shaFull.slice(0, 12)}…` : "pending";
-  const shaVerified = Boolean(status.sha256_verified);
-  const tombCount = Number(corePresets?.b10_tombstones?.count ?? status.b10_tombstone_count ?? 0);
+  const shaVerified = Boolean(coreLayers?.sha256_verified ?? status.sha256_verified);
+  const tombCount = Number(
+    coreLayers?.layers?.["02_episodic"]?.tombstone_count ??
+      corePresets?.b10_tombstones?.count ??
+      status.b10_tombstone_count ??
+      0
+  );
   const staleBleed = Number(corePresets?.b10_tombstones?.stale_bleed_pct ?? status.stale_bleed_pct ?? 0);
   const voeAlpha = Number(corePresets?.voe_deadzone?.alpha ?? status.voe_alpha ?? 0);
   const voeState = String(corePresets?.voe_deadzone?.state ?? status.voe_state ?? "CALM_ZERO");
   const voeCalm = Boolean(corePresets?.voe_deadzone?.calm ?? (voeAlpha === 0 && voeState === "CALM_ZERO"));
+  const busy = Boolean(switching || actionBusy);
+
+  const tabSpecs = [
+    { id: "01_soul", label: "01_soul" },
+    { id: "02_episodic", label: "02_episodic" },
+    { id: "03_lexicon", label: "03_lexicon" },
+    { id: "04_procedural", label: "04_procedural" },
+  ];
+  const tabsHtml = tabSpecs
+    .map((t) => {
+      const sel = activeLayerTab === t.id;
+      return `<button type="button" class="kvcore-layer-tab ${sel ? "active" : ""}" role="tab" aria-selected="${sel ? "true" : "false"}" data-kvcore-layer="${esc(t.id)}">${esc(t.label)}</button>`;
+    })
+    .join("");
+
+  const diffBoxHtml = coreDiff
+    ? `<div id="cfg-kvcore-diff-box" class="kvcore-diff-box" role="region" aria-label="Memory Core Diff vs Saved">
+        <div class="kvcore-diff-hdr">
+          <strong>Diff vs Saved</strong>
+          <span class="badge ${coreDiff.identical ? "badge-emerald" : "badge-warn"}">${coreDiff.identical ? "Identical SHA-256" : "Modified"}</span>
+          <span class="badge">Same Soul: ${coreDiff.same_soul ? "yes" : "no"}</span>
+          <span class="badge">Convergence: ${Number(coreDiff.convergence_score ?? 0).toFixed(3)}</span>
+          <button type="button" id="btn-close-kvcore-diff" class="btn btn-xs" aria-label="Dismiss diff summary">✕</button>
+        </div>
+        <div class="a11y-hint">
+          Saved <code>${esc(String(coreDiff.core_sha_a || "").slice(0, 12))}</code> vs Active <code>${esc(String(coreDiff.core_sha_b || "").slice(0, 12))}</code> · ΔEvents: ${esc(coreDiff.event_count_delta ?? 0)}
+        </div>
+      </div>`
+    : "";
 
   return `
     <div id="cfg-kvcore-panel" class="config-feature-card ${isDirty ? "is-dirty" : ""}" data-panel="kvcore" data-field-key="kvcore_active_preset">
@@ -623,9 +881,22 @@ export function renderKvCorePanelHtml({ corePresets = null, values = {}, savedVa
           type="button"
           class="btn btn-xs btn-accent"
           data-target="studio.core.switch"
-          ${switching ? "disabled" : ""}
+          ${busy ? "disabled" : ""}
         >${switching ? "Switching…" : "Switch Core"}</button>
       </div>
+
+      <!-- Action Bar: Save Core / Fork Core / Diff vs Saved / Load Path -->
+      <div class="kvcore-action-bar" role="toolbar" aria-label=".kvcore/ lifecycle actions">
+        <button id="btn-save-kvcore" type="button" class="btn btn-xs btn-accent" data-target="studio.core.save" ${busy ? "disabled" : ""}>Save Core</button>
+        <input id="input-kvcore-fork-id" type="text" class="input-compact kvcore-compact-input" placeholder="Fork core_id (e.g. lab_v2)" aria-label="New forked core ID" />
+        <button id="btn-fork-kvcore" type="button" class="btn btn-xs" data-target="studio.core.fork" ${busy ? "disabled" : ""}>Fork Core</button>
+        <button id="btn-diff-kvcore" type="button" class="btn btn-xs" data-target="studio.core.diff" ${busy ? "disabled" : ""}>Diff vs Saved</button>
+      </div>
+      <div class="kvcore-load-row">
+        <input id="input-kvcore-load-path" type="text" class="input-compact kvcore-path-input" value="${esc(lastSavedBundleDir || coreLayers?.last_saved_bundle_dir || "")}" placeholder="Path to saved .kvcore/ bundle directory…" aria-label=".kvcore/ bundle path to load" />
+        <button id="btn-load-kvcore" type="button" class="btn btn-xs" data-target="studio.core.load" ${busy ? "disabled" : ""}>Load Path</button>
+      </div>
+      ${diffBoxHtml}
 
       <div class="config-kvcore-telemetry-grid">
         <div id="cfg-kvcore-tombstone-badge" class="config-telemetry-tile">
@@ -642,6 +913,14 @@ export function renderKvCorePanelHtml({ corePresets = null, values = {}, savedVa
           </div>
           <div class="config-telemetry-val"><strong>${esc(voeState)}</strong> · ${voeCalm ? "calm zero-perturbation dead-zone" : "active escalation"}</div>
         </div>
+      </div>
+
+      <!-- 4-Layer Core & Soul Editor Tabs -->
+      <div class="kvcore-editor-shell">
+        <div class="kvcore-layer-tabs" role="tablist" aria-label=".kvcore/ 4-Layer Editor Tabs">
+          ${tabsHtml}
+        </div>
+        ${renderKvCoreLayerTabHtml(activeLayerTab, coreLayers, { busy })}
       </div>
     </div>
   `;
@@ -660,11 +939,16 @@ export function initConfigAndReflectionUI({
   // --- Runtime Config Drawer State ---
   let configSnapshot = null; // { values, groups, schema, presets }
   let corePresetsSnapshot = null; // /api/studio/core/list_presets response
+  let coreLayersSnapshot = null; // /api/studio/core/layers response
+  let activeKvCoreLayerTab = "01_soul";
+  let lastKvCoreDiff = null;
+  let lastSavedBundleDir = "";
   let draftValues = {};
   let activeConfigGroup = "all";
   let configPrevFocus = null;
   let configBusy = false;
   let coreSwitching = false;
+  let coreActionBusy = false;
 
   // --- Wrap & Reflect Checkpoint State ---
   let lastCheckpoint = null;
@@ -858,9 +1142,14 @@ export function initConfigAndReflectionUI({
               <h3 class="config-group-title">${esc(grp.label)}</h3>
               ${renderKvCorePanelHtml({
                 corePresets: corePresetsSnapshot,
+                coreLayers: coreLayersSnapshot,
+                activeLayerTab: activeKvCoreLayerTab,
+                coreDiff: lastKvCoreDiff,
+                lastSavedBundleDir,
                 values: draftValues,
                 savedValues: configSnapshot.values || {},
                 switching: coreSwitching,
+                actionBusy: coreActionBusy,
               })}
             </section>`;
         }
@@ -899,12 +1188,19 @@ export function initConfigAndReflectionUI({
   async function refreshConfig({ announce = false } = {}) {
     try {
       setConfigStatus("Loading configuration…", "muted");
-      const [snap, coreRes] = await Promise.all([
+      const [snap, coreRes, layersRes] = await Promise.all([
         sdk.config.get(),
         sdk.core?.listPresets ? sdk.core.listPresets().catch(() => null) : Promise.resolve(null),
+        sdk.core?.getLayers ? sdk.core.getLayers().catch(() => null) : Promise.resolve(null),
       ]);
       configSnapshot = snap;
       if (coreRes) corePresetsSnapshot = coreRes;
+      if (layersRes) {
+        coreLayersSnapshot = layersRes;
+        if (layersRes.last_saved_bundle_dir && !lastSavedBundleDir) {
+          lastSavedBundleDir = layersRes.last_saved_bundle_dir;
+        }
+      }
       draftValues = { ...(snap?.values || {}) };
       renderPresetBar();
       renderConfigGroupTabs();
@@ -918,6 +1214,37 @@ export function initConfigAndReflectionUI({
     }
   }
 
+  async function refreshCoreSnapshots() {
+    const [coreRes, layersRes] = await Promise.all([
+      sdk.core?.listPresets ? sdk.core.listPresets().catch(() => corePresetsSnapshot) : Promise.resolve(corePresetsSnapshot),
+      sdk.core?.getLayers ? sdk.core.getLayers().catch(() => coreLayersSnapshot) : Promise.resolve(coreLayersSnapshot),
+    ]);
+    if (coreRes) corePresetsSnapshot = coreRes;
+    if (layersRes) {
+      coreLayersSnapshot = layersRes;
+      if (layersRes.last_saved_bundle_dir) lastSavedBundleDir = layersRes.last_saved_bundle_dir;
+    }
+  }
+
+  async function runKvCoreAction(label, fn) {
+    if (coreActionBusy || coreSwitching) return null;
+    coreActionBusy = true;
+    renderConfigGroups();
+    setConfigStatus(`${label}…`, "muted");
+    try {
+      const res = await fn();
+      await refreshCoreSnapshots();
+      renderConfigGroups();
+      return res;
+    } catch (err) {
+      setConfigStatus(`${label} failed: ${err?.message || err}`, "error");
+      return null;
+    } finally {
+      coreActionBusy = false;
+      renderConfigGroups();
+    }
+  }
+
   async function switchSelectedKvCore() {
     if (coreSwitching || !sdk.core?.switchPreset) return;
     const sel = $("#cfg-field-kvcore_active_preset");
@@ -928,15 +1255,16 @@ export function initConfigAndReflectionUI({
     setConfigStatus(`Switching .kvcore/ to ${presetId}…`, "muted");
     try {
       const res = await sdk.core.switchPreset(presetId, { applyOverrides: true });
-      const [snap, coreRes] = await Promise.all([
+      if (res?.bundle_dir) lastSavedBundleDir = String(res.bundle_dir);
+      lastKvCoreDiff = null;
+      const [snap] = await Promise.all([
         sdk.config.get().catch(() => configSnapshot),
-        sdk.core.listPresets().catch(() => corePresetsSnapshot),
+        refreshCoreSnapshots(),
       ]);
       if (snap) {
         configSnapshot = snap;
         draftValues = { ...(snap.values || {}) };
       }
-      if (coreRes) corePresetsSnapshot = coreRes;
       const shortSha = res?.core_sha256 ? String(res.core_sha256).slice(0, 12) : "verified";
       const msg = `Active .kvcore/ switched to ${presetId} (SHA-256 ${shortSha}).`;
       setConfigStatus(msg, "ok");
@@ -1411,9 +1739,242 @@ export function initConfigAndReflectionUI({
       }
       if (ev.target.closest("#btn-switch-kvcore")) {
         switchSelectedKvCore();
+        return;
+      }
+      const layerTabBtn = ev.target.closest("[data-kvcore-layer]");
+      if (layerTabBtn) {
+        activeKvCoreLayerTab = String(layerTabBtn.dataset.kvcoreLayer || "01_soul");
+        renderConfigGroups();
+        return;
+      }
+      if (ev.target.closest("#btn-close-kvcore-diff")) {
+        lastKvCoreDiff = null;
+        renderConfigGroups();
+        return;
+      }
+      if (ev.target.closest("#btn-save-kvcore") && sdk.core?.save) {
+        runKvCoreAction("Saving .kvcore/ bundle", async () => {
+          const res = await sdk.core.save({});
+          if (res?.bundle_dir) lastSavedBundleDir = String(res.bundle_dir);
+          lastKvCoreDiff = null;
+          const msg = `Saved .kvcore/ (${String(res?.core_sha256 || "").slice(0, 12)}) to ${res?.bundle_dir || "state/cores"}.`;
+          setConfigStatus(msg, "ok");
+          showBreadcrumb(msg);
+          announceLive(msg);
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-fork-kvcore") && sdk.core?.fork) {
+        const forkInput = $("#input-kvcore-fork-id");
+        const newId = String(forkInput?.value || "").trim() || `fork_${Date.now().toString(36)}`;
+        runKvCoreAction(`Forking .kvcore/ as ${newId}`, async () => {
+          const res = await sdk.core.fork({ newCoreId: newId, attach: true });
+          if (res?.bundle_dir) lastSavedBundleDir = String(res.bundle_dir);
+          lastKvCoreDiff = null;
+          const msg = `Forked & attached '${res?.core_id || newId}' (SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}).`;
+          setConfigStatus(msg, "ok");
+          showBreadcrumb(msg);
+          announceLive(msg);
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-diff-kvcore") && sdk.core?.diff) {
+        const loadInput = $("#input-kvcore-load-path");
+        const baseDir = String(loadInput?.value || lastSavedBundleDir || "").trim() || null;
+        runKvCoreAction("Diffing active .kvcore/ vs saved", async () => {
+          const res = await sdk.core.diff({ bundleDirA: baseDir, compareActive: true });
+          lastKvCoreDiff = res;
+          setConfigStatus(
+            res?.identical ? "Active .kvcore/ matches saved SHA-256." : "Active .kvcore/ has unsaved layer edits.",
+            res?.identical ? "ok" : "warn"
+          );
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-load-kvcore") && sdk.core?.load) {
+        const loadInput = $("#input-kvcore-load-path");
+        const bdir = String(loadInput?.value || "").trim();
+        if (!bdir) {
+          setConfigStatus("Enter a .kvcore/ bundle directory path to load.", "error");
+          loadInput?.focus();
+          return;
+        }
+        runKvCoreAction("Loading .kvcore/ bundle", async () => {
+          const res = await sdk.core.load({ bundleDir: bdir, applyOverrides: true });
+          if (res?.bundle_dir) lastSavedBundleDir = String(res.bundle_dir);
+          lastKvCoreDiff = null;
+          const msg = `Loaded .kvcore/ '${res?.core_id || ""}' (SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}).`;
+          setConfigStatus(msg, "ok");
+          showBreadcrumb(msg);
+          announceLive(msg);
+          await refreshShell().catch(() => {});
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-apply-kvcore-soul") && sdk.core?.updateLayer) {
+        const name = String($("#kvcore-soul-name")?.value || "").trim();
+        const description = String($("#kvcore-soul-desc")?.value || "").trim();
+        const principles = String($("#kvcore-soul-principles")?.value || "");
+        const voeDz = Number.parseFloat($("#kvcore-soul-voe-deadzone")?.value || "0.25");
+        const voeEsc = Number.parseFloat($("#kvcore-soul-voe-escalate")?.value || "0.70");
+        const voicePack = String($("#kvcore-soul-voice-pack")?.value || "hero");
+        runKvCoreAction("Updating 01_soul", async () => {
+          const res = await sdk.core.updateLayer("01_soul", {
+            action: "update",
+            data: {
+              name,
+              description,
+              principles,
+              voe_tau_deadzone: voeDz,
+              voe_tau_escalate: voeEsc,
+              voice_pack: voicePack,
+            },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`Updated 01_soul · SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}.`, "ok");
+          return res;
+        });
+        return;
+      }
+      const editB10Btn = ev.target.closest("[data-b10-edit-key]");
+      if (editB10Btn) {
+        const kEl = $("#kvcore-b10-key");
+        const vEl = $("#kvcore-b10-val");
+        if (kEl) kEl.value = editB10Btn.dataset.b10EditKey || "";
+        if (vEl) {
+          vEl.value = editB10Btn.dataset.b10EditVal || "";
+          vEl.focus();
+        }
+        return;
+      }
+      const tombB10Btn = ev.target.closest("[data-b10-tombstone-key]");
+      if (tombB10Btn && sdk.core?.updateLayer) {
+        const key = String(tombB10Btn.dataset.b10TombstoneKey || "").trim();
+        if (!key) return;
+        runKvCoreAction(`Tombstoning B10 fact '${key}'`, async () => {
+          const res = await sdk.core.updateLayer("02_episodic", {
+            action: "tombstone_fact",
+            data: { key, reason: "retcon_shear_studio_editor" },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`RetconShear tombstoned '${key}' (0% stale bleed) · SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}.`, "ok");
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-kvcore-b10-upsert") && sdk.core?.updateLayer) {
+        const key = String($("#kvcore-b10-key")?.value || "").trim();
+        const value = String($("#kvcore-b10-val")?.value || "").trim();
+        const why = String($("#kvcore-b10-why")?.value || "").trim();
+        if (!key || !value) {
+          setConfigStatus("Enter both B10 key and value.", "error");
+          return;
+        }
+        runKvCoreAction(`Upserting B10 fact '${key}'`, async () => {
+          const res = await sdk.core.updateLayer("02_episodic", {
+            action: "upsert_fact",
+            data: { key, value, why },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`B10 '${key}=${value}' updated · SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}.`, "ok");
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-kvcore-save-lessons") && sdk.core?.updateLayer) {
+        const lessonsMd = String($("#kvcore-episodic-lessons")?.value || "");
+        runKvCoreAction("Saving l3_lessons.md", async () => {
+          const res = await sdk.core.updateLayer("02_episodic", {
+            action: "update_lessons",
+            data: { lessons_md: lessonsMd },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`Saved l3_lessons.md · SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}.`, "ok");
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-kvcore-lex-add") && sdk.core?.updateLayer) {
+        const term = String($("#kvcore-lex-term")?.value || "").trim();
+        const pronunciation = String($("#kvcore-lex-pron")?.value || "").trim();
+        const notes = String($("#kvcore-lex-notes")?.value || "").trim();
+        if (!term || !pronunciation) {
+          setConfigStatus("Enter both lexicon term and spoken pronunciation.", "error");
+          return;
+        }
+        runKvCoreAction(`Adding lexicon term '${term}'`, async () => {
+          const res = await sdk.core.updateLayer("03_lexicon", {
+            action: "upsert_term",
+            data: { term, pronunciation, notes },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`Saved lexicon term '${term}' · SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}.`, "ok");
+          return res;
+        });
+        return;
+      }
+      const lexDelBtn = ev.target.closest("[data-lex-delete-term]");
+      if (lexDelBtn && sdk.core?.updateLayer) {
+        const term = String(lexDelBtn.dataset.lexDeleteTerm || "").trim();
+        runKvCoreAction(`Removing lexicon term '${term}'`, async () => {
+          const res = await sdk.core.updateLayer("03_lexicon", {
+            action: "delete_term",
+            data: { term },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`Removed lexicon term '${term}'.`, "ok");
+          return res;
+        });
+        return;
+      }
+      if (ev.target.closest("#btn-kvcore-proc-add") && sdk.core?.updateLayer) {
+        const name = String($("#kvcore-proc-name")?.value || "").trim();
+        const kind = String($("#kvcore-proc-kind")?.value || "goodie").trim();
+        const description = String($("#kvcore-proc-desc")?.value || "").trim();
+        if (!name) {
+          setConfigStatus("Enter a skill, tool, or goodie name.", "error");
+          return;
+        }
+        runKvCoreAction(`Adding ${kind} '${name}'`, async () => {
+          const res = await sdk.core.updateLayer("04_procedural", {
+            action: "upsert_item",
+            data: { name, kind, description, enabled: true },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`Saved 04_procedural item '${name}' · SHA-256 ${String(res?.core_sha256 || "").slice(0, 12)}.`, "ok");
+          return res;
+        });
+        return;
+      }
+      const procDelBtn = ev.target.closest("[data-proc-delete-id]");
+      if (procDelBtn && sdk.core?.updateLayer) {
+        const id = String(procDelBtn.dataset.procDeleteId || "").trim();
+        runKvCoreAction(`Removing item '${id}'`, async () => {
+          const res = await sdk.core.updateLayer("04_procedural", {
+            action: "delete_item",
+            data: { id },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`Removed procedural item '${id}'.`, "ok");
+          return res;
+        });
       }
     });
     $("#config-groups-host")?.addEventListener("input", (ev) => {
+      if (ev.target?.id === "kvcore-soul-voe-deadzone") {
+        const out = $("#kvcore-soul-voe-deadzone-val");
+        if (out) out.textContent = Number.parseFloat(ev.target.value || "0").toFixed(2);
+        return;
+      }
+      if (ev.target?.id === "kvcore-soul-voe-escalate") {
+        const out = $("#kvcore-soul-voe-escalate-val");
+        if (out) out.textContent = Number.parseFloat(ev.target.value || "0").toFixed(2);
+        return;
+      }
       const ctrl = ev.target.closest("[data-config-key]");
       if (!ctrl || !configSnapshot?.schema) return;
       const key = ctrl.dataset.configKey;
@@ -1461,6 +2022,21 @@ export function initConfigAndReflectionUI({
       updateConfigSaveButtonState();
     });
     $("#config-groups-host")?.addEventListener("change", (ev) => {
+      const procToggle = ev.target.closest("[data-proc-toggle-id]");
+      if (procToggle && sdk.core?.updateLayer) {
+        const id = String(procToggle.dataset.procToggleId || "").trim();
+        const enabled = Boolean(procToggle.checked);
+        runKvCoreAction(`Toggling '${id}'`, async () => {
+          const res = await sdk.core.updateLayer("04_procedural", {
+            action: "toggle_item",
+            data: { id, enabled },
+          });
+          coreLayersSnapshot = res;
+          setConfigStatus(`${enabled ? "Enabled" : "Disabled"} '${id}'.`, "ok");
+          return res;
+        });
+        return;
+      }
       const ctrl = ev.target.closest("[data-config-key]");
       if (!ctrl || !configSnapshot?.schema) return;
       const key = ctrl.dataset.configKey;

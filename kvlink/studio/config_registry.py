@@ -264,20 +264,30 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         label="Scheduler Policy",
         kind="select",
         default="throughput",
-        choices=("throughput", "latency"),
+        choices=("throughput", "balanced", "interactive", "latency"),
         requires_restart=True,
         description="Flare continuous batching scheduler policy.",
     ),
     ConfigField(
         key="scheduler_checkpoint_extra_work_fraction",
         group="engine",
-        label="Checkpoint Extra Work Fraction",
+        label="Checkpoint Extra Work Fraction (Legacy v0.7.5)",
         kind="float",
         default=0.0,
         min_value=0.0,
         max_value=1.0,
         requires_restart=True,
-        description="Fraction of scheduler work reserved for speculative checkpoints (0.0 for max decode).",
+        description="Legacy v0.7.5 CLI flag; retired on v0.7.6+ unified Flare CLI (configured via config.toml).",
+    ),
+    ConfigField(
+        key="kv_cache_extend",
+        group="engine",
+        label="KV Cache Host Extension",
+        kind="select",
+        default="off",
+        choices=("off", "auto", "ram"),
+        requires_restart=True,
+        description="Online KV cache extension beyond VRAM via host-backed CUDA VMM (off recommended alongside RAM-PLE).",
     ),
     ConfigField(
         key="prefix_cache_memory_gb",
@@ -769,6 +779,11 @@ def default_config_values() -> dict[str, Any]:
     return {f.key: f.default for f in CONFIG_FIELDS}
 
 
+def _is_legacy_v075_flare_bin(bin_path: str) -> bool:
+    p = str(bin_path)
+    return "/relink-tools/" in p or p.endswith("flare-h7-ee114101")
+
+
 def build_flare_cli_args(
     values: Mapping[str, Any],
     *,
@@ -780,10 +795,12 @@ def build_flare_cli_args(
     port: int = 18091,
     gpus: str = "0",
     lora_peft: Optional[str] = None,
+    include_legacy_v075_flags: Optional[bool] = None,
 ) -> list[str]:
     """Build exact Flare CLI argv directly from centralized runtime config values."""
     cfg = default_config_values()
     cfg.update(values)
+    legacy = _is_legacy_v075_flare_bin(bin_path) if include_legacy_v075_flags is None else bool(include_legacy_v075_flags)
     args = [
         str(bin_path),
         "run",
@@ -805,16 +822,25 @@ def build_flare_cli_args(
         str(int(cfg["mtp_draft_tokens"])),
         "--scheduler-policy",
         str(cfg["scheduler_policy"]),
-        "--scheduler-checkpoint-extra-work-fraction",
-        str(cfg["scheduler_checkpoint_extra_work_fraction"]),
+    ]
+    if legacy:
+        args.extend([
+            "--scheduler-checkpoint-extra-work-fraction",
+            str(cfg["scheduler_checkpoint_extra_work_fraction"]),
+        ])
+    args.extend([
         "--embedding-table-storage",
         str(cfg["embedding_table_storage"]),
         "--prefix-cache-memory",
         str(int(cfg["prefix_cache_memory_gb"])),
         "--prefix-cache-disk-max-write-gb-per-day",
         str(int(cfg["prefix_cache_disk_max_write_gb_per_day"])),
-        f"--memory-limit={cfg['memory_limit']}",
-    ]
+    ])
+    if not legacy:
+        kv_ext = str(cfg.get("kv_cache_extend", "off"))
+        if kv_ext:
+            args.extend(["--kv-cache-extend", kv_ext])
+    args.append(f"--memory-limit={cfg['memory_limit']}")
     if lora_peft and float(cfg["dpo_scale"]) > 0.0:
         args.extend(["--lora-peft", str(lora_peft), "--lora-scale", f"{float(cfg['dpo_scale']):g}"])
     return args

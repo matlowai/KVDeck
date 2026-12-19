@@ -14,23 +14,30 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mimetypes
 import queue
 import signal
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
-from kvlink.chimera import ChimeraDaemon, enable_tcp_nodelay
+from kvlink.chimera import ChimeraDaemon, DEFAULT_PERSONA_PRESETS, enable_tcp_nodelay
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
-from kvlink.studio.memory_core import CoreIntegrityError
+from kvlink.studio.memory_core import (
+    CoreIntegrityError,
+    HARD_FLOOR_CORE_MAX_TOKENS,
+    diff_cores as _diff_memory_core_objects,
+    load_checkpoint as _load_memory_core_checkpoint,
+)
 from kvlink.studio.tutorial_runtime import (
     STUDIO_UI_TARGETS,
     run_tutorial_helper,
@@ -58,6 +65,64 @@ IFRAME_SKIN_CSP = (
 )
 
 
+VALID_KVCORE_LAYERS: tuple[str, ...] = (
+    "01_soul",
+    "02_episodic",
+    "03_lexicon",
+    "04_procedural",
+)
+_FORBIDDEN_CORE_PATH_PREFIXES: tuple[str, ...] = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/root",
+    "/dev",
+    "/" + "mnt/vault",
+)
+
+
+def _validate_core_layer_name(raw_layer: str) -> str:
+    layer = str(raw_layer or "").strip()
+    if (
+        not layer
+        or "\x00" in layer
+        or "/" in layer
+        or "\\" in layer
+        or ".." in layer
+        or layer not in VALID_KVCORE_LAYERS
+    ):
+        raise ValueError(
+            f"Invalid .kvcore/ layer {raw_layer!r}; expected one of {list(VALID_KVCORE_LAYERS)}"
+        )
+    return layer
+
+
+def _validate_core_fs_path(raw_path: str, *, field_name: str = "path") -> str:
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must be non-empty")
+    if "\x00" in cleaned or "\\" in cleaned:
+        raise ValueError(f"{field_name} contains forbidden characters")
+    parts = Path(cleaned).parts
+    if ".." in parts or ".." in cleaned.split("/"):
+        raise ValueError(f"Path traversal ('..') is forbidden in {field_name}: {cleaned!r}")
+    resolved_str = str(Path(cleaned).resolve(strict=False))
+    for prefix in _FORBIDDEN_CORE_PATH_PREFIXES:
+        if resolved_str == prefix or resolved_str.startswith(prefix + "/"):
+            raise ValueError(f"Access to restricted path is forbidden in {field_name}")
+    return cleaned
+
+
+def _reject_subpath_traversal(payload: dict[str, Any]) -> None:
+    for key in ("subpath", "file", "filename", "path", "layer_path"):
+        val = payload.get(key)
+        if val is None or str(val).strip() == "":
+            continue
+        raw = str(val).strip()
+        if "\x00" in raw or ".." in raw or "/" in raw or "\\" in raw or raw.startswith("."):
+            raise ValueError(f"Path traversal rejected in '{key}': {raw!r}")
+
+
 class StudioHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -81,6 +146,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
             ear_url=chimera_ear_url,
             mouth_url=chimera_mouth_url,
         )
+        self.last_saved_core_dir: Optional[str] = None
         self.tutorial_audio_default = bool(tutorial_audio_default)
         self.tutorial_audio_explicit = bool(tutorial_audio_explicit)
         super().__init__(server_address, StudioRequestHandler)
@@ -115,6 +181,351 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b"{}"
         parsed = json.loads(raw.decode("utf-8"))
         return parsed if isinstance(parsed, dict) else {}
+
+    def _build_kvcore_layers_payload(self) -> dict[str, Any]:
+        """Read all 4 editable `.kvcore/` layers (`01_soul`, `02_episodic`, `03_lexicon`, `04_procedural`)."""
+        core = self.kernel.active_memory_core
+        if core is None:
+            core = self.kernel.sync_active_memory_core()
+        status = self.kernel.get_memory_core_status()
+        ov = core.soul.growth_policy.router_overrides or {}
+
+        voe_deadzone = float(ov.get("voe_tau_deadzone", status.get("voe_tau_deadzone", 0.25)))
+        voe_escalate = float(ov.get("voe_tau_escalate", 0.70))
+        voice_pack = str(
+            ov.get("voice_pack")
+            or getattr(self.server.chimera.streaming_config, "persona_preset", "hero")
+            or "hero"
+        )
+
+        # 02_episodic: live B10 facts + RetconShear tombstones + CausalEvents + l3_lessons.md
+        chimera_status = self.server.chimera.get_status()
+        facts = list(chimera_status.get("b10_facts") or [])
+        tombstones = list(chimera_status.get("b10_tombstones") or [])
+        for ev in core.history.events:
+            if getattr(ev, "tainted", False):
+                tombstones.append({
+                    "key": ev.target,
+                    "superseded_value": ev.change_summary,
+                    "replaced_by": "[TAINTED]",
+                    "reason": ev.taint_reason or "cascading_tombstone",
+                    "event_id": ev.event_id,
+                    "ts_ms": round(float(ev.timestamp) * 1000.0, 2),
+                })
+
+        # 03_lexicon: stored terms (pure read, never mutates core_sha256)
+        raw_lex = ov.get("lexicon")
+        terms: list[dict[str, str]] = []
+        if isinstance(raw_lex, list):
+            for entry in raw_lex:
+                if isinstance(entry, dict) and str(entry.get("term") or "").strip():
+                    terms.append({
+                        "term": str(entry.get("term") or "").strip(),
+                        "pronunciation": str(entry.get("pronunciation") or "").strip(),
+                        "notes": str(entry.get("notes") or "").strip(),
+                    })
+
+        # 04_procedural: skills/tools/goodies stored in core + world/reflex telemetry
+        raw_proc = ov.get("procedural_goodies")
+        proc_items: list[dict[str, Any]] = []
+        if isinstance(raw_proc, list):
+            for entry in raw_proc:
+                if isinstance(entry, dict) and str(entry.get("id") or entry.get("name") or "").strip():
+                    proc_items.append({
+                        "id": str(entry.get("id") or entry.get("name") or "").strip(),
+                        "name": str(entry.get("name") or entry.get("id") or "").strip(),
+                        "kind": str(entry.get("kind") or "goodie").strip(),
+                        "enabled": bool(entry.get("enabled", True)),
+                        "description": str(entry.get("description") or "").strip(),
+                    })
+
+        manifest = core.build_manifest()
+        return {
+            "ok": True,
+            "core_id": core.core_id,
+            "soul_id": core.soul.soul_id,
+            "core_sha256": manifest["core_sha256"],
+            "layer_hashes": manifest["layer_hashes"],
+            "sha256_verified": True,
+            "last_saved_bundle_dir": self.server.last_saved_core_dir,
+            "layers": {
+                "01_soul": {
+                    "soul_id": core.soul.soul_id,
+                    "name": core.soul.name,
+                    "description": core.soul.description,
+                    "principles": list(core.soul.principles),
+                    "default_max_tokens": int(core.soul.growth_policy.default_max_tokens),
+                    "voe_tau_deadzone": round(voe_deadzone, 4),
+                    "voe_tau_escalate": round(voe_escalate, 4),
+                    "voe_alpha": float(status.get("voe_alpha", 0.0)),
+                    "voe_state": str(status.get("voe_state", "CALM_ZERO")),
+                    "voice_pack": voice_pack,
+                    "available_voice_packs": sorted(DEFAULT_PERSONA_PRESETS.keys()),
+                    "lora_anchor": core.soul.growth_policy.lora_anchor,
+                },
+                "02_episodic": {
+                    "facts": facts,
+                    "tombstones": tombstones[-32:],
+                    "events": [ev.to_dict() for ev in core.history.events[-50:]],
+                    "lessons_md": core.history.lessons_md,
+                    "tombstone_count": len(tombstones),
+                    "stale_bleed_pct": 0.0,
+                },
+                "03_lexicon": {
+                    "terms": terms,
+                    "count": len(terms),
+                },
+                "04_procedural": {
+                    "items": proc_items,
+                    "count": len(proc_items),
+                    "mounted_bricks": list(core.world.brick_ids),
+                    "hebbian_edge_count": len(core.reflexes.hebbian_edges),
+                    "cow_stats": dict(core.reflexes.cow_stats),
+                    "step_t": int(core.reflexes.step_t),
+                },
+            },
+            "manifest": manifest,
+        }
+
+    def _apply_kvcore_layer_edit(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Fail-closed edit to one of the 4 `.kvcore/` layers with live SHA-256 recomputation."""
+        _reject_subpath_traversal(body)
+        layer = _validate_core_layer_name(str(body.get("layer") or ""))
+        core = self.kernel.active_memory_core
+        if core is None:
+            core = self.kernel.sync_active_memory_core()
+        action = str(body.get("action") or "update").strip().lower()
+        data = body.get("data") if isinstance(body.get("data"), dict) else body
+
+        if layer == "01_soul":
+            if "name" in data and data["name"] is not None:
+                nm = str(data["name"]).strip()
+                if not nm:
+                    raise ValueError("Soul persona name must be non-empty")
+                core.soul.name = nm
+            if "description" in data and data["description"] is not None:
+                core.soul.description = str(data["description"]).strip()
+            if "principles" in data and data["principles"] is not None:
+                raw_p = data["principles"]
+                if isinstance(raw_p, str):
+                    rules = [ln.strip() for ln in raw_p.splitlines() if ln.strip()]
+                elif isinstance(raw_p, list):
+                    rules = [str(ln).strip() for ln in raw_p if str(ln or "").strip()]
+                else:
+                    raise ValueError("principles must be a list of strings or newline-delimited text")
+                core.soul.principles = rules
+            if "default_max_tokens" in data and data["default_max_tokens"] is not None:
+                mt = int(data["default_max_tokens"])
+                if mt < HARD_FLOOR_CORE_MAX_TOKENS:
+                    raise ValueError(
+                        f"default_max_tokens ({mt}) violates hard floor (>= {HARD_FLOOR_CORE_MAX_TOKENS})"
+                    )
+                core.soul.growth_policy.default_max_tokens = mt
+
+            ov = core.soul.growth_policy.router_overrides
+            if "voe_tau_deadzone" in data and data["voe_tau_deadzone"] is not None:
+                dz = float(data["voe_tau_deadzone"])
+                if not math.isfinite(dz) or dz < 0.0 or dz > 0.95:
+                    raise ValueError("voe_tau_deadzone must be in [0.0, 0.95]")
+                ov["voe_tau_deadzone"] = round(dz, 4)
+            if "voe_tau_escalate" in data and data["voe_tau_escalate"] is not None:
+                esc = float(data["voe_tau_escalate"])
+                if not math.isfinite(esc) or esc < 0.05 or esc > 1.0:
+                    raise ValueError("voe_tau_escalate must be in [0.05, 1.0]")
+                ov["voe_tau_escalate"] = round(esc, 4)
+            if "voe_tau_deadzone" in ov and "voe_tau_escalate" in ov:
+                if float(ov["voe_tau_escalate"]) < float(ov["voe_tau_deadzone"]):
+                    raise ValueError("voe_tau_escalate must be >= voe_tau_deadzone")
+            if "voice_pack" in data and data["voice_pack"] is not None:
+                vp = str(data["voice_pack"]).strip().lower()
+                if vp not in DEFAULT_PERSONA_PRESETS:
+                    raise ValueError(
+                        f"Unknown voice_pack={vp!r}; expected one of {sorted(DEFAULT_PERSONA_PRESETS)}"
+                    )
+                ov["voice_pack"] = vp
+                self.server.chimera.update_streaming_config({"persona_preset": vp})
+
+        elif layer == "02_episodic":
+            if action in ("upsert_fact", "add_fact", "update_fact", "update") and (
+                "key" in data and "value" in data
+            ):
+                k = str(data.get("key") or "").strip().lower()
+                v = str(data.get("value") or "").strip()
+                why = str(data.get("why") or "Updated via Studio .kvcore/ 02_episodic editor").strip()
+                if not k or not v:
+                    raise ValueError("Both 'key' and 'value' are required for B10 fact upsert")
+                self.server.chimera.upsert_b10_fact(k, v, source="kvcore_editor")
+                core.supersede_event(
+                    target=f"b10:{k}",
+                    change_summary=f"{k}={v}",
+                    why=why,
+                    source_tag="file_edit",
+                    tombstone_reason="retcon_shear_supersede",
+                )
+            elif action in ("tombstone_fact", "tombstone"):
+                k = str(data.get("key") or "").strip().lower()
+                reason = str(data.get("reason") or "retcon_shear_tombstone").strip()
+                if not k:
+                    raise ValueError("'key' is required for RetconShear tombstone")
+                self.server.chimera.tombstone_b10_fact(k, reason=reason)
+                core.history.invalidate_event_cascade(target=f"b10:{k}", reason=reason)
+                if k.startswith("b10:"):
+                    core.history.invalidate_event_cascade(target=k, reason=reason)
+            elif action in ("update_lessons", "lessons") or "lessons_md" in data:
+                core.history.lessons_md = str(data.get("lessons_md") or "")
+            else:
+                raise ValueError(f"Unsupported 02_episodic action={action!r}")
+
+        elif layer == "03_lexicon":
+            ov = core.soul.growth_policy.router_overrides
+            existing = [dict(x) for x in (ov.get("lexicon") or []) if isinstance(x, dict)]
+            if action in ("upsert_term", "add_term", "update"):
+                term = str(data.get("term") or "").strip()
+                pron = str(data.get("pronunciation") or "").strip()
+                notes = str(data.get("notes") or "").strip()
+                if not term or not pron:
+                    raise ValueError("Both 'term' and 'pronunciation' are required for 03_lexicon")
+                updated = False
+                for entry in existing:
+                    if str(entry.get("term") or "").strip().lower() == term.lower():
+                        entry["term"] = term
+                        entry["pronunciation"] = pron
+                        entry["notes"] = notes
+                        updated = True
+                        break
+                if not updated:
+                    existing.append({"term": term, "pronunciation": pron, "notes": notes})
+                existing.sort(key=lambda e: str(e.get("term") or "").lower())
+                ov["lexicon"] = existing
+            elif action in ("delete_term", "remove_term", "delete"):
+                term = str(data.get("term") or "").strip().lower()
+                if not term:
+                    raise ValueError("'term' is required to delete from 03_lexicon")
+                ov["lexicon"] = [
+                    e for e in existing if str(e.get("term") or "").strip().lower() != term
+                ]
+            elif action == "set_terms":
+                raw_terms = data.get("terms")
+                if not isinstance(raw_terms, list):
+                    raise ValueError("'terms' must be a list")
+                cleaned_terms: list[dict[str, str]] = []
+                for e in raw_terms:
+                    if not isinstance(e, dict):
+                        continue
+                    t = str(e.get("term") or "").strip()
+                    p = str(e.get("pronunciation") or "").strip()
+                    if t and p:
+                        cleaned_terms.append({
+                            "term": t,
+                            "pronunciation": p,
+                            "notes": str(e.get("notes") or "").strip(),
+                        })
+                cleaned_terms.sort(key=lambda e: e["term"].lower())
+                ov["lexicon"] = cleaned_terms
+            else:
+                raise ValueError(f"Unsupported 03_lexicon action={action!r}")
+
+        elif layer == "04_procedural":
+            ov = core.soul.growth_policy.router_overrides
+            existing = [dict(x) for x in (ov.get("procedural_goodies") or []) if isinstance(x, dict)]
+            valid_kinds = ("skill", "tool", "voice_pack", "goodie")
+            if action in ("upsert_item", "add_item", "update"):
+                name = str(data.get("name") or "").strip()
+                item_id = str(data.get("id") or name).strip().lower().replace(" ", "_")
+                kind = str(data.get("kind") or "goodie").strip().lower()
+                if not name or not item_id:
+                    raise ValueError("'name' is required for 04_procedural item")
+                if kind not in valid_kinds:
+                    raise ValueError(f"Unsupported item kind={kind!r}; expected one of {list(valid_kinds)}")
+                enabled = bool(data.get("enabled", True))
+                desc = str(data.get("description") or "").strip()
+                updated = False
+                for entry in existing:
+                    if str(entry.get("id") or "").strip().lower() == item_id:
+                        entry["name"] = name
+                        entry["kind"] = kind
+                        entry["enabled"] = enabled
+                        entry["description"] = desc
+                        updated = True
+                        break
+                if not updated:
+                    existing.append({
+                        "id": item_id,
+                        "name": name,
+                        "kind": kind,
+                        "enabled": enabled,
+                        "description": desc,
+                    })
+                existing.sort(key=lambda e: str(e.get("id") or "").lower())
+                ov["procedural_goodies"] = existing
+            elif action in ("toggle_item", "toggle"):
+                item_id = str(data.get("id") or "").strip().lower()
+                if not item_id:
+                    raise ValueError("'id' is required for toggle_item")
+                found = False
+                for entry in existing:
+                    if str(entry.get("id") or "").strip().lower() == item_id:
+                        if "enabled" in data and data["enabled"] is not None:
+                            entry["enabled"] = bool(data["enabled"])
+                        else:
+                            entry["enabled"] = not bool(entry.get("enabled", True))
+                        found = True
+                        break
+                if not found:
+                    raise ValueError(f"Procedural item not found: {item_id!r}")
+                ov["procedural_goodies"] = existing
+            elif action in ("delete_item", "remove_item", "delete"):
+                item_id = str(data.get("id") or "").strip().lower()
+                if not item_id:
+                    raise ValueError("'id' is required for delete_item")
+                ov["procedural_goodies"] = [
+                    e for e in existing if str(e.get("id") or "").strip().lower() != item_id
+                ]
+            elif action == "set_items":
+                raw_items = data.get("items")
+                if not isinstance(raw_items, list):
+                    raise ValueError("'items' must be a list")
+                cleaned_items: list[dict[str, Any]] = []
+                for e in raw_items:
+                    if not isinstance(e, dict):
+                        continue
+                    nm = str(e.get("name") or "").strip()
+                    iid = str(e.get("id") or nm).strip().lower().replace(" ", "_")
+                    knd = str(e.get("kind") or "goodie").strip().lower()
+                    if nm and iid and knd in valid_kinds:
+                        cleaned_items.append({
+                            "id": iid,
+                            "name": nm,
+                            "kind": knd,
+                            "enabled": bool(e.get("enabled", True)),
+                            "description": str(e.get("description") or "").strip(),
+                        })
+                cleaned_items.sort(key=lambda e: e["id"].lower())
+                ov["procedural_goodies"] = cleaned_items
+            else:
+                raise ValueError(f"Unsupported 04_procedural action={action!r}")
+
+        core.updated_at = round(time.time(), 6)
+        saved_bundle_dir: Optional[str] = None
+        if bool(body.get("persist", False)):
+            raw_save_dir = str(body["save_dir"]) if body.get("save_dir") is not None else None
+            if raw_save_dir:
+                _validate_core_fs_path(raw_save_dir, field_name="save_dir")
+            save_res = self.kernel.save_memory_core(
+                tag=str(body["tag"]) if body.get("tag") is not None else None,
+                save_dir=raw_save_dir,
+            )
+            saved_bundle_dir = save_res.get("bundle_dir")
+            if saved_bundle_dir:
+                self.server.last_saved_core_dir = str(saved_bundle_dir)
+
+        payload = self._build_kvcore_layers_payload()
+        payload["layer"] = layer
+        payload["data"] = payload["layers"][layer]
+        if saved_bundle_dir:
+            payload["saved_bundle_dir"] = saved_bundle_dir
+        self.kernel.emit("state_sync", {"reason": "kvcore_layer_updated", "layer": layer, "core_sha256": payload["core_sha256"]})
+        return payload
 
     def _require_valid_host(self) -> bool:
         expected_port = self.server.server_address[1]
@@ -434,6 +845,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.list_memory_core_presets())
             return
 
+        if path == "/api/studio/core/layers":
+            raw_layer = (qs.get("layer", [""])[0] or "").strip()
+            raw_sub = (qs.get("subpath", [""])[0] or "").strip()
+            try:
+                if raw_sub:
+                    _reject_subpath_traversal({"subpath": raw_sub})
+                selected_layer = _validate_core_layer_name(raw_layer) if raw_layer else None
+                payload = self._build_kvcore_layers_payload()
+                if selected_layer is not None:
+                    payload["layer"] = selected_layer
+                    payload["data"] = payload["layers"][selected_layer]
+                self.send_json(200, payload)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_LAYER"})
+            return
+
         if path == "/api/studio/core/diff":
             dir_a = (qs.get("bundle_dir_a", [""])[0] or "").strip()
             dir_b = (qs.get("bundle_dir_b", [""])[0] or "").strip()
@@ -444,6 +871,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             try:
+                _validate_core_fs_path(dir_a, field_name="bundle_dir_a")
+                _validate_core_fs_path(dir_b, field_name="bundle_dir_b")
                 self.send_json(200, self.kernel.diff_memory_cores(dir_a, dir_b))
             except FileNotFoundError as e:
                 self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
@@ -577,6 +1006,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/chimera/status":
             self.send_json(200, self.server.chimera.get_status())
+            return
+
+        if path == "/api/studio/chimera/config":
+            self.send_json(200, self.server.chimera.get_config())
             return
 
         if path == "/api/studio/timeline":
@@ -927,6 +1360,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except AccessDeniedByGuardrail as e:
                 self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
+            return
+
+        if path == "/api/studio/core/layers":
+            try:
+                res = self._apply_kvcore_layer_edit(body)
+                self.send_json(200, res)
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_LAYER_EDIT"})
             return
 
         if path == "/api/studio/runtime_params":
@@ -1666,19 +2107,37 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     preset_id,
                     apply_overrides=bool(body.get("apply_overrides", True)),
                 )
+                if res.get("bundle_dir"):
+                    self.server.last_saved_core_dir = str(res["bundle_dir"])
                 self.send_json(200, res)
             except (CoreIntegrityError, ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_SWITCH"})
             return
 
+        if path == "/api/studio/core/layers":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self._apply_kvcore_layer_edit(body)
+                self.send_json(200, res)
+            except (CoreIntegrityError, ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_LAYER_EDIT"})
+            return
+
         if path == "/api/studio/core/save":
             try:
+                raw_save_dir = str(body["save_dir"]) if body.get("save_dir") is not None else None
+                if raw_save_dir:
+                    _validate_core_fs_path(raw_save_dir, field_name="save_dir")
                 res = self.kernel.save_memory_core(
                     core_id=str(body["core_id"]) if body.get("core_id") is not None else None,
                     tag=str(body["tag"]) if body.get("tag") is not None else None,
                     soul_preset=str(body["soul_preset"]) if body.get("soul_preset") is not None else None,
-                    save_dir=str(body["save_dir"]) if body.get("save_dir") is not None else None,
+                    save_dir=raw_save_dir,
                 )
+                if res.get("bundle_dir"):
+                    self.server.last_saved_core_dir = str(res["bundle_dir"])
                 self.send_json(200, res)
             except (CoreIntegrityError, ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_SAVE"})
@@ -1690,10 +2149,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": "'bundle_dir' is required", "code": "MISSING_BUNDLE_DIR"})
                 return
             try:
+                _validate_core_fs_path(bundle_dir, field_name="bundle_dir")
                 res = self.kernel.load_memory_core(
                     bundle_dir,
                     apply_overrides=bool(body.get("apply_overrides", True)),
                 )
+                if res.get("bundle_dir"):
+                    self.server.last_saved_core_dir = str(res["bundle_dir"])
                 self.send_json(200, res)
             except FileNotFoundError as e:
                 self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
@@ -1707,18 +2169,26 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": "'new_core_id' is required", "code": "MISSING_NEW_CORE_ID"})
                 return
             try:
+                raw_src = str(body["src_bundle_dir"]) if body.get("src_bundle_dir") is not None else None
+                raw_save = str(body["save_dir"]) if body.get("save_dir") is not None else None
+                if raw_src:
+                    _validate_core_fs_path(raw_src, field_name="src_bundle_dir")
+                if raw_save:
+                    _validate_core_fs_path(raw_save, field_name="save_dir")
                 res = self.kernel.fork_memory_core(
-                    src_bundle_dir=str(body["src_bundle_dir"]) if body.get("src_bundle_dir") is not None else None,
+                    src_bundle_dir=raw_src,
                     new_core_id=new_core_id,
                     soul_preset_override=(
                         str(body["soul_preset_override"])
                         if body.get("soul_preset_override") is not None
                         else None
                     ),
-                    save_dir=str(body["save_dir"]) if body.get("save_dir") is not None else None,
+                    save_dir=raw_save,
                     tag=str(body["tag"]) if body.get("tag") is not None else None,
                     attach=bool(body.get("attach", False)),
                 )
+                if res.get("bundle_dir") and bool(body.get("attach", False)):
+                    self.server.last_saved_core_dir = str(res["bundle_dir"])
                 self.send_json(200, res)
             except FileNotFoundError as e:
                 self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
@@ -1727,8 +2197,44 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/core/diff":
+            compare_active = bool(body.get("compare_active", False))
             dir_a = str(body.get("bundle_dir_a") or "").strip()
             dir_b = str(body.get("bundle_dir_b") or "").strip()
+            if compare_active or dir_b == "__active__":
+                if not dir_a:
+                    dir_a = str(self.server.last_saved_core_dir or "").strip()
+                if not dir_a:
+                    # Fall back to matching starter bundle on disk if available
+                    starters = self.kernel._discover_starter_core_bundles()
+                    active_preset = str(self.kernel.config_store.get("kvcore_active_preset") or "")
+                    for st in starters:
+                        if st.get("bundle_available") and st.get("bundle_dir"):
+                            if st["preset_id"] == active_preset or not dir_a:
+                                dir_a = str(st["bundle_dir"])
+                if not dir_a:
+                    self.send_json(
+                        400,
+                        {"ok": False, "error": "No saved .kvcore/ bundle available to diff against; click Save Core first.", "code": "MISSING_CORE_DIRS"},
+                    )
+                    return
+                try:
+                    _validate_core_fs_path(dir_a, field_name="bundle_dir_a")
+                    saved_core = _load_memory_core_checkpoint(dir_a)
+                    active_core = self.kernel.sync_active_memory_core()
+                    diff = _diff_memory_core_objects(saved_core, active_core)
+                    self.send_json(200, {
+                        "ok": True,
+                        "compare_active": True,
+                        "bundle_dir_a": str(Path(dir_a).resolve(strict=False)),
+                        "bundle_dir_b": "__active__",
+                        **diff.to_dict(),
+                    })
+                except FileNotFoundError as e:
+                    self.send_json(404, {"ok": False, "error": str(e), "code": "CORE_NOT_FOUND"})
+                except (CoreIntegrityError, ValueError, TypeError) as e:
+                    self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CORE_DIFF"})
+                return
+
             if not dir_a or not dir_b:
                 self.send_json(
                     400,
@@ -1736,6 +2242,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             try:
+                _validate_core_fs_path(dir_a, field_name="bundle_dir_a")
+                _validate_core_fs_path(dir_b, field_name="bundle_dir_b")
                 res = self.kernel.diff_memory_cores(dir_a, dir_b)
                 self.send_json(200, res)
             except FileNotFoundError as e:

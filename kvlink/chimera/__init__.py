@@ -85,6 +85,7 @@ from kvlink.chimera.speculative_controller import (
     estimate_semantic_novelty,
     extract_premount_topics,
     has_plot_twist_cue,
+    is_backchannel_cue,
     is_semantically_incomplete,
     reduce_chimera_events,
 )
@@ -147,6 +148,7 @@ __all__ = [
     "SpeculativeTransition",
     "extract_premount_topics",
     "is_semantically_incomplete",
+    "is_backchannel_cue",
     "has_plot_twist_cue",
     "estimate_semantic_novelty",
     "SpeculativeListeningController",

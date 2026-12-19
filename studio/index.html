@@ -925,11 +925,14 @@
     </div>
   </div>
 
-  <!-- Chimera Voice Live Mic & 6-Organ Operating Model Drawer -->
+  <!-- Chimera Voice Live Mic & 6-Organ Zero-ASR Full-Duplex Operating Model Drawer -->
   <div id="chimera-voice-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chimera-voice-title">
     <div class="chimera-drawer-panel">
       <div class="a11y-drawer-hdr">
-        <h2 id="chimera-voice-title">🎙 Chimera Voice · 6-Organ Full-Duplex Mic Panel</h2>
+        <div class="chimera-title-wrap">
+          <h2 id="chimera-voice-title">🎙 Chimera Voice · Zero-ASR Full-Duplex (80 ms)</h2>
+          <span id="chimera-zero-asr-badge" class="badge badge-emerald" title="Direct continuous audio-embedding seam (MOSS-Audio 12.5 Hz -> Qwen4 BF16, zero speech-to-text transcription pipeline)">Zero-ASR Direct Seam</span>
+        </div>
         <button id="btn-close-chimera-voice" type="button" class="btn btn-xs" aria-label="Close Chimera Voice panel">✕</button>
       </div>
       <div class="chimera-drawer-body">
@@ -937,6 +940,73 @@
           <div id="chimera-state-strip" class="chimera-state-strip" aria-live="polite"></div>
           <div id="chimera-latency-pill" class="chimera-latency-pill" aria-live="polite">p6_c1 · TTFA — · EOS→PCM16 —</div>
         </div>
+
+        <!-- Zero-ASR 80ms WebSocket Transport & Dual-Mouth Bar -->
+        <section class="chimera-transport-card" aria-label="Zero-ASR 80ms WebSocket transport, Dual-Mouth engine, Mic Device Picker, and AEC loopback">
+          <div class="chimera-transport-grid">
+            <label class="chimera-field-group" for="select-chimera-transport">
+              <span class="chimera-dsp-label">Transport</span>
+              <select id="select-chimera-transport" class="select-compact" aria-label="Chimera audio transport mode">
+                <option value="zero_asr_ws">Zero-ASR 80ms WebSocket</option>
+                <option value="http_loopback">HTTP Loopback (CPU)</option>
+              </select>
+            </label>
+            <label class="chimera-field-group chimera-ws-url-group" for="input-chimera-ws-url">
+              <span class="chimera-dsp-label">80ms WS Endpoint</span>
+              <div class="chimera-inline-join">
+                <input id="input-chimera-ws-url" type="text" class="input-compact" value="ws://127.0.0.1:8780/ws/chimera" placeholder="ws://box0:8780/ws/chimera" aria-label="Zero-ASR 80ms WebSocket endpoint URL" />
+                <button id="btn-chimera-ws-connect" type="button" class="btn btn-xs" aria-label="Connect or disconnect Zero-ASR WebSocket">Connect WS</button>
+                <span id="chimera-ws-status-pill" class="badge" role="status" aria-live="polite">HTTP Fallback</span>
+              </div>
+            </label>
+            <label class="chimera-field-group" for="select-chimera-mouth-engine">
+              <span class="chimera-dsp-label">Dual-Mouth Engine</span>
+              <select id="select-chimera-mouth-engine" class="select-compact" aria-label="Dual-Mouth synthesis engine selector">
+                <option value="moss_tts_realtime">MOSS-TTS-Realtime (&lt;70 ms Reflex)</option>
+                <option value="minimax_h3_cinema">MiniMax-H3 (32×32 Audio-KV Cinema)</option>
+              </select>
+            </label>
+            <label class="chimera-field-group" for="select-chimera-mic-device">
+              <span class="chimera-dsp-label">Mic Device</span>
+              <div class="chimera-inline-join">
+                <select id="select-chimera-mic-device" class="select-compact" aria-label="Select microphone input device">
+                  <option value="">Default Microphone</option>
+                </select>
+                <button id="btn-chimera-refresh-mics" type="button" class="btn btn-xs" title="Refresh audio input devices" aria-label="Refresh microphone device list">↻</button>
+              </div>
+            </label>
+          </div>
+          <div class="chimera-aec-row" aria-label="Acoustic Echo Cancellation loopback and ERLE telemetry">
+            <label class="toggle-inline" for="chk-chimera-aec-loopback" title="Route speaker playback reference to external PBFDAF AEC for clean full-duplex barge-in">
+              <input id="chk-chimera-aec-loopback" type="checkbox" checked />
+              <span>AEC Reference Loopback (Clean-Mic)</span>
+            </label>
+            <span id="chimera-aec-erle-badge" class="badge badge-emerald" role="status" aria-label="AEC Echo Return Loss Enhancement readout">ERLE — dB</span>
+          </div>
+        </section>
+
+        <!-- Live 4-Way Duplex-JEPA v3b Probability Bars & Sensitivity Sliders -->
+        <section class="chimera-duplex-card" aria-label="Duplex-JEPA v3b 4-way floor control probabilities and sensitivity thresholds">
+          <div class="chimera-section-hdr">4-Way <code>Duplex-JEPA v3b</code> Gate (<code>WAIT / YIELD / BACKCHANNEL / BARGE-IN</code>)</div>
+          <div id="chimera-duplex-bars" class="chimera-duplex-bars" aria-live="polite"></div>
+          <div class="chimera-sliders-grid">
+            <label class="chimera-slider-item" for="range-chimera-tau-yield">
+              <span class="chimera-dsp-label">τ_yield</span>
+              <input id="range-chimera-tau-yield" type="range" min="0.10" max="0.95" step="0.05" value="0.45" aria-label="Duplex-JEPA yield speak threshold" />
+              <span id="chimera-tau-yield-val" class="chimera-dsp-val">0.45</span>
+            </label>
+            <label class="chimera-slider-item" for="range-chimera-tau-backchannel">
+              <span class="chimera-dsp-label">τ_backchannel</span>
+              <input id="range-chimera-tau-backchannel" type="range" min="0.10" max="0.95" step="0.05" value="0.45" aria-label="Duplex-JEPA non-interrupting backchannel threshold" />
+              <span id="chimera-tau-backchannel-val" class="chimera-dsp-val">0.45</span>
+            </label>
+            <label class="chimera-slider-item" for="range-chimera-tau-barge">
+              <span class="chimera-dsp-label">τ_barge</span>
+              <input id="range-chimera-tau-barge" type="range" min="0.10" max="0.95" step="0.05" value="0.45" aria-label="Duplex-JEPA barge-in flush threshold" />
+              <span id="chimera-tau-barge-val" class="chimera-dsp-val">0.45</span>
+            </label>
+          </div>
+        </section>
 
         <section class="chimera-controls-card" aria-label="Microphone capture and barge-in controls">
           <div class="chimera-controls-row">
@@ -983,6 +1053,37 @@
           </form>
           <div id="chimera-status-msg" class="a11y-hint" role="status" aria-live="polite"></div>
         </section>
+
+        <!-- Organ Endpoint Routing (localhost or box0 LAN) -->
+        <details id="chimera-routing-details" class="chimera-routing-card">
+          <summary class="chimera-section-hdr">Organ Endpoint Routing (localhost / <code>box0</code> LAN)</summary>
+          <div class="chimera-routing-grid">
+            <label class="chimera-field-group" for="input-chimera-ear-url">
+              <span class="chimera-dsp-label">EAR URL</span>
+              <input id="input-chimera-ear-url" type="text" class="input-compact" placeholder="http://box0:8781/ear" aria-label="Ear organ endpoint URL" />
+            </label>
+            <label class="chimera-field-group" for="input-chimera-reflex-url">
+              <span class="chimera-dsp-label">REFLEX URL</span>
+              <input id="input-chimera-reflex-url" type="text" class="input-compact" placeholder="http://box0:8782/reflex" aria-label="Reflex organ endpoint URL" />
+            </label>
+            <label class="chimera-field-group" for="input-chimera-brain-url">
+              <span class="chimera-dsp-label">BRAIN URL</span>
+              <input id="input-chimera-brain-url" type="text" class="input-compact" placeholder="http://127.0.0.1:8010/v1/chat/completions" aria-label="Brain organ endpoint URL" />
+            </label>
+            <label class="chimera-field-group" for="input-chimera-mouth-url">
+              <span class="chimera-dsp-label">MOUTH URL</span>
+              <input id="input-chimera-mouth-url" type="text" class="input-compact" placeholder="http://box0:8784/mouth" aria-label="Mouth organ endpoint URL" />
+            </label>
+            <label class="chimera-field-group" for="input-chimera-world-url">
+              <span class="chimera-dsp-label">WORLD URL</span>
+              <input id="input-chimera-world-url" type="text" class="input-compact" placeholder="http://127.0.0.1:8785/world" aria-label="World organ endpoint URL" />
+            </label>
+          </div>
+          <div class="chimera-routing-actions">
+            <span class="a11y-hint">Loopback &amp; private-LAN/single-label hosts only (fail-closed).</span>
+            <button id="btn-chimera-apply-routes" type="button" class="btn btn-xs btn-accent">Apply Organ Routes</button>
+          </div>
+        </details>
 
         <section class="chimera-section" aria-label="Active .kvcore B10 fact badges">
           <div class="chimera-section-hdr">Active <code>.kvcore/</code> B10 Facts &amp; Cascading Tombstones</div>

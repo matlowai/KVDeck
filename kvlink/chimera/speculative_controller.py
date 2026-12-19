@@ -14,11 +14,11 @@ Pure-Python stdlib controller (zero eager `torch` / `numpy`) implementing:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import re
 import threading
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from kvlink.chimera.abi import (
     CancellationRegistry,
@@ -40,11 +40,25 @@ class SigkvRegime(Enum):
 
 
 class TurnYieldDecision(Enum):
-    """Joint acoustic + semantic floor-control gate verdict."""
+    """Joint acoustic + semantic 4-way Duplex-JEPA floor-control gate verdict."""
 
     WAIT = "<WAIT>"
     YIELD_SPEAK = "<YIELD_SPEAK>"
+    BACKCHANNEL = "<BACKCHANNEL>"
     BARGE_IN_FLUSH = "<BARGE_IN_FLUSH>"
+
+
+_BACKCHANNEL_PHRASES = frozenset({
+    "uh-huh", "uh huh", "mm-hmm", "mm hmm", "mhm", "yeah", "yep",
+    "right", "got it", "okay", "ok", "sure", "aha", "i see", "mhmm",
+})
+
+
+def is_backchannel_cue(text: str) -> bool:
+    """Return True for short non-interrupting conversational backchannels."""
+    cleaned = re.sub(r"[^\w\s'-]+", "", str(text or "").strip().lower())
+    cleaned = " ".join(cleaned.split())
+    return bool(cleaned and cleaned in _BACKCHANNEL_PHRASES)
 
 
 _PLOT_TWIST_PATTERNS = (
@@ -89,12 +103,16 @@ class ListeningChunk:
     is_final: bool = False
     explicit_novelty: float | None = None
     silence_ms: float = 0.0
+    is_backchannel: bool = False
+    duplex_probs: Mapping[str, float] | None = None
 
     def is_digital_silence(self, eps: float = 1e-6) -> bool:
         return (
             abs(float(self.rms)) <= eps
             and abs(float(self.peak)) <= eps
             and not str(self.transcript_delta or "").strip()
+            and not self.is_backchannel
+            and self.duplex_probs is None
         )
 
 
@@ -116,11 +134,19 @@ class SpeculativeTurnConfig:
     digital_silence_eps: float = 1e-6
     voe_tau_deadzone: float = 0.25
     voe_tau_escalate: float = 0.70
+    duplex_tau_yield: float = 0.45
+    duplex_tau_barge: float = 0.45
+    duplex_tau_backchannel: float = 0.45
+    backchannel_max_rms: float = 0.08
     max_output_tokens: int = DEFAULT_BRAIN_MAX_TOKENS
 
     def __post_init__(self) -> None:
         if self.chunk_min_ms < 40 or self.chunk_max_ms < self.chunk_min_ms:
             raise ValueError("Invalid T2 chunk window bounds")
+        for attr in ("duplex_tau_yield", "duplex_tau_barge", "duplex_tau_backchannel"):
+            val = float(getattr(self, attr))
+            if not (0.0 <= val <= 1.0):
+                raise ValueError(f"{attr} ({val}) must be within [0.0, 1.0]")
         if int(self.max_output_tokens) < HARD_MIN_BRAIN_MAX_TOKENS:
             raise ValueError(
                 f"max_output_tokens ({self.max_output_tokens}) violates hard floor {HARD_MIN_BRAIN_MAX_TOKENS}"
@@ -279,7 +305,64 @@ class SpeculativeListeningController:
         self._last_yield: TurnYieldDecision = TurnYieldDecision.WAIT
         self._last_voe_alpha: float = 0.0
         self._last_voe_state: str = "CALM_ZERO"
+        self._last_duplex_probs: dict[str, float] = {
+            "wait": 1.0,
+            "yield_speak": 0.0,
+            "backchannel": 0.0,
+            "barge_in": 0.0,
+        }
+        self._backchannel_count: int = 0
         self._transitions: list[SpeculativeTransition] = []
+
+    def update_duplex_thresholds(
+        self,
+        *,
+        tau_yield: float | None = None,
+        tau_barge: float | None = None,
+        tau_backchannel: float | None = None,
+    ) -> dict[str, float]:
+        """Update 4-way Duplex-JEPA v3b decision thresholds dynamically."""
+        with self._lock:
+            kwargs: dict[str, Any] = {}
+            if tau_yield is not None:
+                kwargs["duplex_tau_yield"] = float(tau_yield)
+            if tau_barge is not None:
+                kwargs["duplex_tau_barge"] = float(tau_barge)
+            if tau_backchannel is not None:
+                kwargs["duplex_tau_backchannel"] = float(tau_backchannel)
+            if kwargs:
+                self.config = replace(self.config, **kwargs)
+            return {
+                "tau_yield": float(self.config.duplex_tau_yield),
+                "tau_barge": float(self.config.duplex_tau_barge),
+                "tau_backchannel": float(self.config.duplex_tau_backchannel),
+            }
+
+    @staticmethod
+    def _normalize_duplex_probs(
+        raw: Mapping[str, float] | None,
+        *,
+        fallback_decision: TurnYieldDecision,
+        eou_prob: float = 0.0,
+    ) -> dict[str, float]:
+        if raw is not None:
+            vals = {
+                "wait": max(0.0, float(raw.get("wait", 0.0))),
+                "yield_speak": max(0.0, float(raw.get("yield_speak", raw.get("yield", 0.0)))),
+                "backchannel": max(0.0, float(raw.get("backchannel", 0.0))),
+                "barge_in": max(0.0, float(raw.get("barge_in", raw.get("barge", 0.0)))),
+            }
+            tot = sum(vals.values())
+            if tot > 1e-9:
+                return {k: round(v / tot, 4) for k, v in vals.items()}
+        eou = max(0.0, min(1.0, float(eou_prob)))
+        if fallback_decision is TurnYieldDecision.YIELD_SPEAK:
+            return {"wait": round(max(0.02, 1.0 - max(0.75, eou)), 4), "yield_speak": round(max(0.75, eou), 4), "backchannel": 0.02, "barge_in": 0.01}
+        if fallback_decision is TurnYieldDecision.BACKCHANNEL:
+            return {"wait": 0.14, "yield_speak": 0.04, "backchannel": 0.78, "barge_in": 0.04}
+        if fallback_decision is TurnYieldDecision.BARGE_IN_FLUSH:
+            return {"wait": 0.04, "yield_speak": 0.02, "backchannel": 0.04, "barge_in": 0.90}
+        return {"wait": round(max(0.10, 1.0 - eou * 0.6), 4), "yield_speak": round(eou * 0.55, 4), "backchannel": 0.03, "barge_in": 0.02}
 
     def _next_turn_id_unlocked(self) -> str:
         self._turn_counter += 1
@@ -385,11 +468,49 @@ class SpeculativeListeningController:
                     rejected_silence=True,
                 )
 
-            # 2. Full-duplex Barge-In check while speaking
+            # 2. Full-duplex 4-Way Gate while speaking: <BACKCHANNEL> (non-interrupting) vs <BARGE_IN_FLUSH>
             if prev_state is SpeculativeTurnState.YIELD_SPEAK:
+                dp = chunk.duplex_probs
+                p_barge = max(0.0, float(dp.get("barge_in", dp.get("barge", 0.0)))) if dp is not None else 0.0
+                p_bc = max(0.0, float(dp.get("backchannel", 0.0))) if dp is not None else 0.0
+
+                is_bc = (
+                    (bool(chunk.is_backchannel) and p_barge < self.config.duplex_tau_barge and voe_dec.state != "ESCALATE")
+                    or (
+                        dp is not None
+                        and p_bc >= self.config.duplex_tau_backchannel
+                        and p_barge < self.config.duplex_tau_barge
+                        and voe_dec.state != "ESCALATE"
+                    )
+                    or (
+                        is_backchannel_cue(chunk.transcript_delta)
+                        and voe_dec.state != "ESCALATE"
+                        and float(chunk.rms) < self.config.backchannel_max_rms
+                        and p_barge < self.config.duplex_tau_barge
+                    )
+                )
+                if is_bc:
+                    self._backchannel_count += 1
+                    self._last_duplex_probs = self._normalize_duplex_probs(
+                        dp, fallback_decision=TurnYieldDecision.BACKCHANNEL, eou_prob=chunk.eou_prob
+                    )
+                    return self._emit_unlocked(
+                        prev_state=prev_state,
+                        next_state=SpeculativeTurnState.YIELD_SPEAK,
+                        event="backchannel_acknowledged",
+                        sigkv_regime=SigkvRegime.NONE,
+                        yield_decision=TurnYieldDecision.BACKCHANNEL,
+                        novelty_score=0.0,
+                        voe_alpha=voe_dec.alpha,
+                        voe_state=voe_dec.state,
+                        cancelled_keys=(),
+                        reason="non_interrupting_backchannel_cue",
+                    )
+
                 vad_ok = bool(chunk.vad_speech) if self.config.barge_in_vad_required else True
                 energy_ok = float(chunk.rms) >= self.config.barge_in_rms_threshold
-                if (vad_ok and energy_ok) or voe_dec.state == "ESCALATE":
+                jepa_barge = dp is not None and p_barge >= self.config.duplex_tau_barge
+                if (vad_ok and energy_ok) or voe_dec.state == "ESCALATE" or jepa_barge:
                     cancelled = self.cancellation.cancel_turn(self._turn_id, reason="user_barge_in")
                     self._t2_chunks.clear()
                     self._transcript_parts.clear()
@@ -397,6 +518,9 @@ class SpeculativeListeningController:
                     self._premount_topics = ()
                     if chunk.transcript_delta.strip():
                         self._transcript_parts.append(chunk.transcript_delta.strip())
+                    self._last_duplex_probs = self._normalize_duplex_probs(
+                        dp, fallback_decision=TurnYieldDecision.BARGE_IN_FLUSH, eou_prob=chunk.eou_prob
+                    )
                     return self._emit_unlocked(
                         prev_state=prev_state,
                         next_state=SpeculativeTurnState.BARGE_IN_FLUSH,
@@ -522,6 +646,9 @@ class SpeculativeListeningController:
             else:
                 yield_decision = TurnYieldDecision.WAIT
 
+            self._last_duplex_probs = self._normalize_duplex_probs(
+                chunk.duplex_probs, fallback_decision=yield_decision, eou_prob=chunk.eou_prob
+            )
             return self._emit_unlocked(
                 prev_state=prev_state,
                 next_state=next_state,
@@ -552,6 +679,9 @@ class SpeculativeListeningController:
             self._t2_chunks.clear()
             self._transcript_parts.clear()
             self._speculative_baseline = ""
+            self._last_duplex_probs = self._normalize_duplex_probs(
+                None, fallback_decision=TurnYieldDecision.BARGE_IN_FLUSH
+            )
             return self._emit_unlocked(
                 prev_state=prev_state,
                 next_state=SpeculativeTurnState.BARGE_IN_FLUSH,
@@ -598,6 +728,13 @@ class SpeculativeListeningController:
                 "yield_decision": self._last_yield.value,
                 "voe_alpha": float(self._last_voe_alpha),
                 "voe_state": self._last_voe_state,
+                "duplex_probs": dict(self._last_duplex_probs),
+                "duplex_thresholds": {
+                    "tau_yield": float(self.config.duplex_tau_yield),
+                    "tau_barge": float(self.config.duplex_tau_barge),
+                    "tau_backchannel": float(self.config.duplex_tau_backchannel),
+                },
+                "backchannel_count": int(self._backchannel_count),
                 "speculative_revision": self._speculative_revision,
                 "t2_chunk_count": len(self._t2_chunks),
                 "transcript": " ".join(self._transcript_parts).strip(),
@@ -615,6 +752,7 @@ def reduce_chimera_events(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
     yield_decision = TurnYieldDecision.WAIT.value
     turn_id = ""
     barge_in_count = 0
+    backchannel_count = 0
     sigkv_course_corrections = 0
     silence_rejections = 0
     premount_topics: list[str] = []
@@ -636,6 +774,8 @@ def reduce_chimera_events(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
             yield_decision = str(ev["yield_decision"])
         if ev.get("event") in ("barge_in_detected", "barge_in_flush"):
             barge_in_count += 1
+        if ev.get("event") == "backchannel_acknowledged" or ev.get("yield_decision") == TurnYieldDecision.BACKCHANNEL.value:
+            backchannel_count += 1
         if ev.get("rejected_silence"):
             silence_rejections += 1
         if isinstance(ev.get("premount_topics"), list):
@@ -649,6 +789,7 @@ def reduce_chimera_events(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "last_seq": last_seq,
         "total_events": total_events,
         "barge_in_count": barge_in_count,
+        "backchannel_count": backchannel_count,
         "sigkv_course_corrections": sigkv_course_corrections,
         "silence_rejections": silence_rejections,
         "premount_topics": premount_topics,
@@ -658,6 +799,7 @@ def reduce_chimera_events(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
 __all__ = [
     "SigkvRegime",
     "TurnYieldDecision",
+    "is_backchannel_cue",
     "ListeningChunk",
     "SpeculativeTurnConfig",
     "SpeculativeTransition",
