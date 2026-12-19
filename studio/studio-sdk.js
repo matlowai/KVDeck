@@ -1592,6 +1592,13 @@ export function createStudioSDK() {
     chimera: {
       status: () => apiFetch("/api/studio/chimera/status"),
       getConfig: () => apiFetch("/api/studio/chimera/config"),
+      organs: () => apiFetch("/api/studio/chimera/organs"),
+      selectOrgan: (payload = {}) =>
+        apiFetch("/api/studio/chimera/organs/select", {
+          method: "POST",
+          body: payload,
+        }),
+      telemetry: () => apiFetch("/api/studio/chimera/telemetry"),
       turn: (payload = {}) =>
         apiFetch("/api/studio/chimera/turn", {
           method: "POST",
@@ -1614,12 +1621,19 @@ export function createStudioSDK() {
         }),
       resolveWsUrl: (rawUrl = "") => {
         const cleaned = String(rawUrl || "").trim();
+        if (cleaned.startsWith("/")) {
+          if (typeof window !== "undefined" && window.location?.host) {
+            const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+            return `${proto}//${window.location.host}${cleaned}`;
+          }
+          return `ws://127.0.0.1:8770${cleaned}`;
+        }
         if (cleaned) return cleaned;
         if (typeof window !== "undefined" && window.location?.host) {
           const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-          return `${proto}//${window.location.host}/ws/chimera`;
+          return `${proto}//${window.location.host}/ws/studio/chimera/direct_audio`;
         }
-        return "ws://127.0.0.1:8780/ws/chimera";
+        return "ws://127.0.0.1:8770/ws/studio/chimera/direct_audio";
       },
     },
   };

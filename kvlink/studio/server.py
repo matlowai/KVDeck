@@ -25,7 +25,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
-from kvlink.chimera import ChimeraDaemon, DEFAULT_PERSONA_PRESETS, enable_tcp_nodelay
+from kvlink.chimera import (
+    ChimeraDaemon,
+    DEFAULT_PERSONA_PRESETS,
+    enable_tcp_nodelay,
+    serve_rfc6455_direct_audio_connection,
+)
+from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -140,16 +146,26 @@ class StudioHTTPServer(ThreadingHTTPServer):
     ) -> None:
         self.kernel = kernel
         self.chimera_mode = chimera_mode
+        self.lcars_watchdog = LCARSWatchdog()
         self.chimera = ChimeraDaemon.from_kernel(
             kernel,
             mode=chimera_mode,
             ear_url=chimera_ear_url,
             mouth_url=chimera_mouth_url,
         )
+        self.chimera_boot_reap = self.chimera.reap_stale_shm()
         self.last_saved_core_dir: Optional[str] = None
         self.tutorial_audio_default = bool(tutorial_audio_default)
         self.tutorial_audio_explicit = bool(tutorial_audio_explicit)
         super().__init__(server_address, StudioRequestHandler)
+
+    def server_close(self) -> None:
+        try:
+            self.chimera.cleanup_shm()
+            self.chimera.reap_stale_shm()
+        except Exception:
+            pass
+        super().server_close()
 
 
 class StudioRequestHandler(BaseHTTPRequestHandler):
@@ -1004,12 +1020,52 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "traces": self.kernel.arena.list_traces()})
             return
 
+        if path in ("/ws/studio/chimera/direct_audio", "/ws/chimera"):
+            upgrade = str(self.headers.get("Upgrade") or "").strip().lower()
+            ws_key = str(self.headers.get("Sec-WebSocket-Key") or "").strip()
+            if upgrade != "websocket" or not ws_key:
+                self.send_json(
+                    426,
+                    {
+                        "ok": False,
+                        "error": "WebSocket Upgrade required for Direct Neural Audio stream",
+                        "ws_endpoint": "/ws/studio/chimera/direct_audio",
+                    },
+                )
+                return
+            enable_tcp_nodelay(self.connection)
+            self.close_connection = True
+            serve_rfc6455_direct_audio_connection(
+                self.connection,
+                ws_key,
+                session_factory=self.server.chimera.create_direct_audio_session,
+                on_session_open=self.server.chimera.register_ws_session,
+                on_session_close=self.server.chimera.unregister_ws_session,
+            )
+            return
+
         if path == "/api/studio/chimera/status":
             self.send_json(200, self.server.chimera.get_status())
             return
 
         if path == "/api/studio/chimera/config":
             self.send_json(200, self.server.chimera.get_config())
+            return
+
+        if path == "/api/studio/chimera/organs":
+            raw_dirs = qs.get("dir") or []
+            clean_dirs: list[str] = []
+            try:
+                for d in raw_dirs:
+                    clean_dirs.append(_validate_core_fs_path(d, field_name="dir"))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ORGAN_DIR"})
+                return
+            self.send_json(200, self.server.chimera.list_organs(search_dirs=clean_dirs or None))
+            return
+
+        if path == "/api/studio/chimera/telemetry":
+            self.send_json(200, self.server.chimera.get_live_telemetry(watchdog=self.server.lcars_watchdog))
             return
 
         if path == "/api/studio/chimera/flare_audio/health":
@@ -2282,6 +2338,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_CONFIG"})
+            return
+
+        if path == "/api/studio/chimera/organs/select":
+            enable_tcp_nodelay(self.request)
+            try:
+                if body.get("ear_config_path"):
+                    _validate_core_fs_path(str(body["ear_config_path"]), field_name="ear_config_path")
+                res = self.server.chimera.select_organ(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError, FileNotFoundError, KeyError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_ORGAN_SELECT"})
             return
 
         if path == "/api/studio/chimera/voice_pack":

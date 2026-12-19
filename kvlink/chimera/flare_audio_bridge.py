@@ -60,7 +60,7 @@ FLARE_AUDIO_MAX_TOKENS = 16_384
 FLARE_AUDIO_PLACEHOLDER_TOKEN_ID = 248_044
 FLARE_AUDIO_DTYPE = "bf16"
 FLARE_AUDIO_SHM_DIR = "/dev/shm"
-FLARE_AUDIO_SHM_PREFIX = "kvlink_chimera_audio_"
+FLARE_AUDIO_SHM_PREFIX = "kvdeck_platoear_"
 
 DEFAULT_FLARE_AUDIO_URL = "http://127.0.0.1:18091"
 DEFAULT_STUDIO_URL = "http://127.0.0.1:8770"
@@ -69,11 +69,27 @@ DEFAULT_EAR_BRIDGE_VERSION = "v3"
 DEFAULT_EAR_BRIDGE_FILE = "x5_qwen4_openvocab_v3_bridge.safetensors"
 DEFAULT_TARGET_EMBED_RMS = 0.012151
 
-VALID_DUPLEX_JEPA_VERSIONS: tuple[str, ...] = ("v3b", "v4", "v4b")
+VALID_DUPLEX_JEPA_VERSIONS: tuple[str, ...] = ("v3b", "v4", "v4b", "v5")
 DUPLEX_JEPA_V3B_CLASSES: tuple[str, ...] = ("WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN")
 DUPLEX_JEPA_V4_CLASSES: tuple[str, ...] = ("IDLE", "WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN")
+DUPLEX_JEPA_TICK_MS_BY_VERSION: dict[str, float] = {
+    "v3b": 80.0,
+    "v4": 80.0,
+    "v4b": 80.0,
+    "v5": 20.0,
+}
 
 STEERSPEECH_ALPHA_MAX_ANGRY = 0.75
+STEERSPEECH_DIAL_AXES: tuple[str, ...] = (
+    "calm",
+    "angry",
+    "sad",
+    "urgent",
+    "excited",
+    "warm",
+    "hushed",
+    "authoritative",
+)
 STEERSPEECH_ALPHA_MAX_BY_AFFECT: dict[str, float] = {
     "calm": 0.0,
     "neutral": 0.0,
@@ -81,6 +97,9 @@ STEERSPEECH_ALPHA_MAX_BY_AFFECT: dict[str, float] = {
     "sad": 1.0,
     "urgent": 1.0,
     "excited": 1.0,
+    "warm": 1.0,
+    "hushed": 1.0,
+    "authoritative": 1.0,
 }
 
 # Hard Rule #8 forbidden ASR package names (checked via AST + sys.modules; never imported!)
@@ -505,23 +524,155 @@ class ShmBf16SpanLease:
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         self.unlink()
 
+    async def __aenter__(self) -> "ShmBf16SpanLease":
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        # Runs deterministically even on asyncio.CancelledError (BaseException)
+        self.unlink()
+
+
+def _default_pid_is_alive(pid: int) -> bool:
+    """Return True if process `pid` is currently alive on this host."""
+    if int(pid) <= 0:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def count_shm_spans(
+    *,
+    prefix: str = FLARE_AUDIO_SHM_PREFIX,
+    shm_dir: str = FLARE_AUDIO_SHM_DIR,
+) -> int:
+    """Count currently present `/dev/shm` PlatoEar span segments matching `prefix`."""
+    clean_dir = str(shm_dir or FLARE_AUDIO_SHM_DIR).rstrip("/")
+    if not clean_dir.startswith("/dev/shm") or ".." in clean_dir:
+        raise ValueError(f"shm_dir must reside under /dev/shm, got {shm_dir!r}")
+    pref = str(prefix or FLARE_AUDIO_SHM_PREFIX)
+    if not os.path.isdir(clean_dir):
+        return 0
+    cnt = 0
+    try:
+        for entry in os.scandir(clean_dir):
+            if entry.name.startswith(pref) and entry.is_file(follow_symlinks=False):
+                cnt += 1
+    except OSError:
+        return cnt
+    return cnt
+
+
+def reap_stale_shm_spans(
+    *,
+    prefix: str = FLARE_AUDIO_SHM_PREFIX,
+    max_age_sec: float = 300.0,
+    shm_dir: str = FLARE_AUDIO_SHM_DIR,
+    pid_alive_fn: Optional[Callable[[int], bool]] = None,
+) -> dict[str, Any]:
+    """Startup & shutdown reaper that unlinks orphaned `/dev/shm` PlatoEar spans from dead PIDs.
+
+    Safety invariants:
+      - Strictly scoped to `prefix` (default `kvdeck_platoear_`) under `/dev/shm`.
+      - NEVER touches segments belonging to a currently live PID.
+      - Removes orphaned segments whose owning PID is dead, or unparseable segments older
+        than `max_age_sec`.
+    """
+    clean_dir = str(shm_dir or FLARE_AUDIO_SHM_DIR).rstrip("/")
+    if not clean_dir.startswith("/dev/shm") or ".." in clean_dir:
+        raise ValueError(f"shm_dir must reside under /dev/shm, got {shm_dir!r}")
+    pref = str(prefix or FLARE_AUDIO_SHM_PREFIX)
+    if not pref or "/" in pref or "\\" in pref or ".." in pref or "\x00" in pref:
+        raise ValueError(f"Invalid SHM span prefix: {prefix!r}")
+    alive_check = pid_alive_fn or _default_pid_is_alive
+    max_age = max(0.0, float(max_age_sec))
+    now = time.time()
+
+    reaped: list[str] = []
+    skipped_live = 0
+    skipped_young = 0
+
+    if os.path.isdir(clean_dir):
+        for entry in os.scandir(clean_dir):
+            if not entry.name.startswith(pref):
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+
+            suffix = entry.name[len(pref) :]
+            m = re.match(r"^(\d+)_", suffix)
+            age_s = max(0.0, now - float(st.st_mtime))
+            should_reap = False
+            if m is not None:
+                owner_pid = int(m.group(1))
+                if alive_check(owner_pid):
+                    skipped_live += 1
+                    continue
+                # Owner PID is dead -> safe to reap orphaned segment immediately
+                should_reap = True
+            else:
+                if age_s >= max_age:
+                    should_reap = True
+                else:
+                    skipped_young += 1
+                    continue
+
+            if should_reap:
+                try:
+                    os.unlink(entry.path)
+                    reaped.append(entry.path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass
+
+    return {
+        "prefix": pref,
+        "shm_dir": clean_dir,
+        "max_age_sec": max_age,
+        "reaped_count": len(reaped),
+        "reaped_paths": sorted(reaped),
+        "skipped_live_count": skipped_live,
+        "skipped_young_count": skipped_young,
+        "active_remaining": count_shm_spans(prefix=pref, shm_dir=clean_dir),
+    }
+
 
 class ShmBf16AudioSpanWriter:
-    """Unlink-safe `/dev/shm` BF16 `audio_embeds_spans` writer with leak tracking."""
+    """Unlink-safe `/dev/shm` BF16 `audio_embeds_spans` writer with strict prefix & leak tracking."""
 
     def __init__(
         self,
         *,
         shm_dir: str = FLARE_AUDIO_SHM_DIR,
         prefix: str = FLARE_AUDIO_SHM_PREFIX,
+        session_id: str = "default",
         expected_hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE,
         max_tokens: int = FLARE_AUDIO_MAX_TOKENS,
     ) -> None:
         clean_dir = str(shm_dir or FLARE_AUDIO_SHM_DIR).rstrip("/")
         if not clean_dir.startswith("/dev/shm") or ".." in clean_dir:
             raise ValueError(f"shm_dir must reside under /dev/shm, got {shm_dir!r}")
+        pref = str(prefix or FLARE_AUDIO_SHM_PREFIX)
+        if not pref.startswith(FLARE_AUDIO_SHM_PREFIX) or "/" in pref or "\\" in pref or ".." in pref or "\x00" in pref:
+            raise ValueError(
+                f"prefix must start with {FLARE_AUDIO_SHM_PREFIX!r} and contain no path separators, got {prefix!r}"
+            )
         self.shm_dir = clean_dir
-        self.prefix = str(prefix or FLARE_AUDIO_SHM_PREFIX)
+        self.prefix = pref
+        self.session_id = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(session_id or "default"))[:24] or "default"
         self.expected_hidden_size = int(expected_hidden_size)
         self.max_tokens = int(max_tokens)
         self._lock = threading.Lock()
@@ -535,6 +686,10 @@ class ShmBf16AudioSpanWriter:
         with self._lock:
             return tuple(sorted(self._active.keys()))
 
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._active)
+
     def stage_span(
         self,
         embeds: Any,
@@ -542,8 +697,9 @@ class ShmBf16AudioSpanWriter:
         dtype: str = FLARE_AUDIO_DTYPE,
         num_tokens: int | None = None,
         tag: str = "turn",
+        session_id: Optional[str] = None,
     ) -> ShmBf16SpanLease:
-        """Validate, pack, and atomically write BF16 embeddings into `/dev/shm`."""
+        """Validate, pack, and atomically write BF16 embeddings into `/dev/shm` (`CancelledError`-safe)."""
         raw, t_len, h_dim = pack_bf16_audio_embeds(
             embeds,
             expected_hidden_size=self.expected_hidden_size,
@@ -551,8 +707,9 @@ class ShmBf16AudioSpanWriter:
             max_tokens=self.max_tokens,
             num_tokens=num_tokens,
         )
+        safe_session = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(session_id or self.session_id))[:24] or "default"
         safe_tag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(tag or "turn"))[:24] or "turn"
-        fname = f"{self.prefix}{os.getpid()}_{safe_tag}_{uuid.uuid4().hex[:12]}.bf16"
+        fname = f"{self.prefix}{os.getpid()}_{safe_session}_{safe_tag}_{uuid.uuid4().hex[:12]}.bf16"
         shm_path = _validate_clean_shm_path(f"{self.shm_dir}/{fname}", shm_dir=self.shm_dir)
         os.makedirs(self.shm_dir, exist_ok=True)
         fd = -1
@@ -567,7 +724,7 @@ class ShmBf16AudioSpanWriter:
                 written += n
             os.close(fd)
             fd = -1
-        except Exception:
+        except BaseException:
             if fd >= 0:
                 try:
                     os.close(fd)
@@ -602,6 +759,20 @@ class ShmBf16AudioSpanWriter:
                 removed += 1
         return removed
 
+    def reap_stale(
+        self,
+        *,
+        max_age_sec: float = 300.0,
+        pid_alive_fn: Optional[Callable[[int], bool]] = None,
+    ) -> dict[str, Any]:
+        """Reap orphaned `/dev/shm` segments for this writer's prefix & directory."""
+        return reap_stale_shm_spans(
+            prefix=self.prefix,
+            max_age_sec=max_age_sec,
+            shm_dir=self.shm_dir,
+            pid_alive_fn=pid_alive_fn,
+        )
+
 
 # ---------------------------------------------------------------------------
 # Pluggable Ear Bridge (`v3` default + clean `v4` Universal Ear registration)
@@ -610,16 +781,116 @@ class ShmBf16AudioSpanWriter:
 
 @dataclass(frozen=True)
 class EarBridgeSpec:
-    """Descriptor for a pluggable MOSS-0.6B -> Qwen4 continuous Ear Bridge."""
+    """Descriptor for a pluggable PlatoEar (MOSS-0.6B -> Qwen4) Direct Neural Audio cartridge."""
 
     version: str
     checkpoint_name: str
     hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE
     frame_hz: float = 12.5
+    output_frame_hz: Optional[float] = None
+    tick_ms: float = 80.0
     placeholder_token_id: int = FLARE_AUDIO_PLACEHOLDER_TOKEN_ID
     target_embed_rms: float = DEFAULT_TARGET_EMBED_RMS
     includes_boundary_tokens: bool = True
+    num_prosody_tokens: int = 0
+    num_turn_jelar_tokens: int = 0
+    dynamic_zoom: bool = False
+    min_frame_hz: Optional[float] = None
+    max_frame_hz: Optional[float] = None
+    depth_indices: tuple[int, ...] = ()
+    dsp_subframes: int = 0
+    size_mb: float = 0.0
+    display_name: str = ""
+    architecture: str = ""
+    config_path: Optional[str] = None
     notes: str = ""
+
+    @property
+    def extra_tokens(self) -> int:
+        boundary = 2 if self.includes_boundary_tokens else 0
+        return boundary + int(self.num_prosody_tokens) + int(self.num_turn_jelar_tokens)
+
+    @property
+    def effective_output_hz(self) -> float:
+        return float(self.output_frame_hz if self.output_frame_hz is not None else self.frame_hz)
+
+    @classmethod
+    def from_config_dict(
+        cls,
+        cfg: Mapping[str, Any],
+        *,
+        version: Optional[str] = None,
+        config_path: Optional[str | Path] = None,
+    ) -> "EarBridgeSpec":
+        """Dynamically construct an `EarBridgeSpec` from any PlatoEar `config.json`."""
+        arch = str(cfg.get("architecture") or "").strip()
+        rel_ver = str(cfg.get("release_version") or "").strip()
+        inferred_ver = version
+        if not inferred_ver:
+            if cfg.get("version"):
+                inferred_ver = str(cfg["version"]).strip()
+            elif "v5" in arch.lower() or "v5" in rel_ver.lower() or bool(cfg.get("dynamic_zoom")):
+                inferred_ver = "v5"
+            elif "v4" in arch.lower() or "v4" in rel_ver.lower() or cfg.get("depth_indices"):
+                inferred_ver = "v4"
+            elif "v3" in arch.lower() or "v3" in rel_ver.lower():
+                inferred_ver = "v3"
+            else:
+                inferred_ver = re.sub(r"[^a-zA-Z0-9_.-]+", "_", (arch or rel_ver or "custom").lower()).strip("_") or "custom"
+
+        in_hz = float(cfg.get("input_frame_rate_hz") or cfg.get("frame_hz") or 12.5)
+        out_hz_raw = cfg.get("output_frame_rate_hz")
+        out_hz = float(out_hz_raw) if out_hz_raw is not None else None
+
+        dyn_zoom = bool(cfg.get("dynamic_zoom", False))
+        min_hz = float(cfg["min_frame_rate_hz"]) if cfg.get("min_frame_rate_hz") is not None else (
+            float(cfg["min_frame_hz"]) if cfg.get("min_frame_hz") is not None else (3.6 if dyn_zoom else None)
+        )
+        max_hz = float(cfg["max_frame_rate_hz"]) if cfg.get("max_frame_rate_hz") is not None else (
+            float(cfg["max_frame_hz"]) if cfg.get("max_frame_hz") is not None else (12.3 if dyn_zoom else None)
+        )
+
+        if cfg.get("tick_ms") is not None:
+            tick_ms = float(cfg["tick_ms"])
+        elif cfg.get("frame_ms") is not None:
+            tick_ms = float(cfg["frame_ms"])
+        elif dyn_zoom and in_hz >= 40.0:
+            tick_ms = round(1000.0 / in_hz, 3)
+        elif in_hz > 0:
+            tick_ms = round(1000.0 / in_hz, 3)
+        else:
+            tick_ms = 80.0
+
+        depths_raw = cfg.get("depth_indices") or ()
+        depths = tuple(int(d) for d in depths_raw) if isinstance(depths_raw, Sequence) and not isinstance(depths_raw, (str, bytes)) else ()
+        num_prosody = int(cfg.get("num_prosody_tokens") or 0)
+        num_turn_jelar = int(cfg.get("num_turn_jelar_tokens") or cfg.get("num_jelar_tokens") or 0)
+        if dyn_zoom and num_turn_jelar == 0 and num_prosody == 0:
+            num_turn_jelar = 8
+
+        return cls(
+            version=str(inferred_ver),
+            checkpoint_name=str(cfg.get("weights_file") or cfg.get("checkpoint_name") or DEFAULT_EAR_BRIDGE_FILE),
+            hidden_size=int(cfg.get("qwen_dim") or cfg.get("hidden_size") or FLARE_AUDIO_HIDDEN_SIZE),
+            frame_hz=in_hz,
+            output_frame_hz=out_hz,
+            tick_ms=tick_ms,
+            placeholder_token_id=int(cfg.get("flare_placeholder_token_id") or cfg.get("placeholder_token_id") or FLARE_AUDIO_PLACEHOLDER_TOKEN_ID),
+            target_embed_rms=float(cfg.get("target_embed_rms") or DEFAULT_TARGET_EMBED_RMS),
+            includes_boundary_tokens=bool(cfg.get("includes_boundary_tokens", True)),
+            num_prosody_tokens=num_prosody,
+            num_turn_jelar_tokens=num_turn_jelar,
+            dynamic_zoom=dyn_zoom,
+            min_frame_hz=min_hz,
+            max_frame_hz=max_hz,
+            depth_indices=depths,
+            dsp_subframes=int(cfg.get("dsp_subframes") or 0),
+            size_mb=float(cfg.get("size_bf16_mb") or cfg.get("size_mb") or 0.0),
+            display_name=str(cfg.get("display_name") or f"PlatoEar {inferred_ver}"),
+            architecture=arch,
+            config_path=str(config_path) if config_path is not None else None,
+            notes=str(cfg.get("notes") or cfg.get("display_name") or ""),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -627,9 +898,23 @@ class EarBridgeSpec:
             "checkpoint_name": self.checkpoint_name,
             "hidden_size": int(self.hidden_size),
             "frame_hz": float(self.frame_hz),
+            "output_frame_hz": float(self.effective_output_hz),
+            "tick_ms": float(self.tick_ms),
             "placeholder_token_id": int(self.placeholder_token_id),
             "target_embed_rms": float(self.target_embed_rms),
             "includes_boundary_tokens": bool(self.includes_boundary_tokens),
+            "num_prosody_tokens": int(self.num_prosody_tokens),
+            "num_turn_jelar_tokens": int(self.num_turn_jelar_tokens),
+            "extra_tokens": int(self.extra_tokens),
+            "dynamic_zoom": bool(self.dynamic_zoom),
+            "min_frame_hz": self.min_frame_hz,
+            "max_frame_hz": self.max_frame_hz,
+            "depth_indices": list(self.depth_indices),
+            "dsp_subframes": int(self.dsp_subframes),
+            "size_mb": round(float(self.size_mb), 2),
+            "display_name": self.display_name or f"PlatoEar {self.version}",
+            "architecture": self.architecture,
+            "config_path": self.config_path,
             "notes": self.notes,
         }
 
@@ -640,30 +925,150 @@ DEFAULT_EAR_BRIDGE_SPECS: dict[str, EarBridgeSpec] = {
         checkpoint_name=DEFAULT_EAR_BRIDGE_FILE,
         hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
         frame_hz=6.25,
+        output_frame_hz=6.25,
+        tick_ms=80.0,
         placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
         target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
         includes_boundary_tokens=True,
-        notes="Table 168/169 Open-Vocab v3 native_ple_248044 bridge (0.094 WER compiled Zero-ASR).",
+        num_prosody_tokens=4,
+        size_mb=52.41,
+        display_name="PlatoEar v3 (6.25 Hz · 52.4 MB)",
+        architecture="TemporalAudioToQwen4ProjectorV3",
+        notes="Table 168/169 PlatoEar v3 native_ple_248044 bridge ([T/2+6, 2048]).",
     ),
     "v4": EarBridgeSpec(
         version="v4",
-        checkpoint_name="x5_qwen4_openvocab_v4_bridge.safetensors",
+        checkpoint_name="platoear_v4_moss_to_qwen4_bridge.safetensors",
         hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
         frame_hz=12.5,
+        output_frame_hz=None,
+        tick_ms=80.0,
         placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
         target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
         includes_boundary_tokens=True,
-        notes="Pluggable Universal Ear v4 bridge slot (12.5 Hz continuous BF16 -> Qwen4).",
+        num_prosody_tokens=4,
+        depth_indices=(8, 16, 24, 31),
+        dsp_subframes=8,
+        size_mb=51.89,
+        display_name="PlatoEar v4 (Multi-Depth [8,16,24,31] + 8x10ms DSP · 51.9 MB)",
+        architecture="TemporalAudioToQwen4ProjectorV4Universal",
+        notes="PlatoEar v4 multi-depth [8,16,24,31] + 8x10ms speaker-relative DSP bridge.",
+    ),
+    "v5": EarBridgeSpec(
+        version="v5",
+        checkpoint_name="platoear_v5_dynamic_zoom_bridge.safetensors",
+        hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
+        frame_hz=12.5,
+        output_frame_hz=6.25,
+        tick_ms=20.0,
+        placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
+        includes_boundary_tokens=True,
+        num_prosody_tokens=0,
+        num_turn_jelar_tokens=8,
+        dynamic_zoom=True,
+        min_frame_hz=3.6,
+        max_frame_hz=12.3,
+        depth_indices=(8, 16, 24, 31),
+        dsp_subframes=8,
+        size_mb=54.0,
+        display_name="PlatoEar v5 (3.6-12.3 Hz Dynamic-Zoom + 8 Turn/JELAR · [L+10, 2048])",
+        architecture="TemporalAudioToQwen4ProjectorV5DynamicZoom",
+        notes="PlatoEar v5 dynamic-zoom variable-shape [L+10, 2048] cartridge with 20 ms cadence.",
     ),
 }
 
 
-class PluggableEarBridge:
-    """Pluggable Zero-ASR Ear Bridge loader (defaults to `v3`, supports `v4` / custom hooks).
+class PlatoEarCartridgeRegistry:
+    """Shape-agnostic registry of PlatoEar / Direct Neural Audio cartridges driven by `config.json`."""
 
-    Zero Whisper/ASR imports. In live mode, delegates to a custom projector callable or
-    loopback/LAN Ear HTTP endpoint; in `--dry-run` / CPU loopback mode, deterministically
-    projects 16 kHz PCM16 energy/spectral envelopes into RMS-matched `[T+2, 2048]` BF16 bytes.
+    def __init__(
+        self,
+        *,
+        initial_specs: Mapping[str, EarBridgeSpec] | None = None,
+        search_dirs: Optional[Sequence[str | Path]] = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._specs: dict[str, EarBridgeSpec] = dict(DEFAULT_EAR_BRIDGE_SPECS)
+        if initial_specs:
+            self._specs.update(initial_specs)
+        self._search_dirs: list[Path] = [Path(d) for d in (search_dirs or ())]
+        if self._search_dirs:
+            self.discover()
+
+    def register(self, spec: EarBridgeSpec) -> EarBridgeSpec:
+        with self._lock:
+            self._specs[spec.version] = spec
+            return spec
+
+    def register_from_config_dict(
+        self,
+        cfg: Mapping[str, Any],
+        *,
+        version: Optional[str] = None,
+        config_path: Optional[str | Path] = None,
+    ) -> EarBridgeSpec:
+        spec = EarBridgeSpec.from_config_dict(cfg, version=version, config_path=config_path)
+        return self.register(spec)
+
+    def load_config_file(self, config_path: str | Path, *, version: Optional[str] = None) -> EarBridgeSpec:
+        p = Path(config_path)
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected JSON object in cartridge config {p}")
+        return self.register_from_config_dict(raw, version=version, config_path=p)
+
+    def discover(self, extra_dirs: Optional[Sequence[str | Path]] = None) -> list[EarBridgeSpec]:
+        """Scan configured directories for PlatoEar `*config*.json` cartridge descriptors."""
+        discovered: list[EarBridgeSpec] = []
+        dirs = list(self._search_dirs) + [Path(d) for d in (extra_dirs or ())]
+        for root in dirs:
+            if not root.is_dir():
+                continue
+            for cfg_path in sorted(root.rglob("*config*.json")):
+                try:
+                    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(raw, Mapping):
+                    continue
+                # Identify PlatoEar / Direct Neural Audio cartridge configs cleanly
+                is_ear_cfg = (
+                    "platoear" in str(raw.get("repo_id") or "").lower()
+                    or "platoear" in str(raw.get("display_name") or "").lower()
+                    or "platoear" in cfg_path.name.lower()
+                    or str(raw.get("category") or "").lower() == "direct neural audio"
+                    or "qwen_dim" in raw
+                )
+                if not is_ear_cfg:
+                    continue
+                spec = self.register_from_config_dict(raw, config_path=cfg_path)
+                discovered.append(spec)
+        return discovered
+
+    def get(self, version: str) -> EarBridgeSpec:
+        with self._lock:
+            ver = str(version or DEFAULT_EAR_BRIDGE_VERSION).strip()
+            if ver not in self._specs:
+                raise ValueError(
+                    f"Unknown PlatoEar cartridge version={ver!r}; registered={sorted(self._specs.keys())}"
+                )
+            return self._specs[ver]
+
+    def list_versions(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(sorted(self._specs.keys()))
+
+    def list_specs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [self._specs[k].to_dict() for k in sorted(self._specs.keys())]
+
+
+class PluggableEarBridge:
+    """Shape-agnostic Direct Neural Audio PlatoEar cartridge bridge (`v3`, `v4`, `v5`, custom `config.json`).
+
+    Zero Whisper/ASR imports. Dynamically reads `tick_ms`, output frame rate, prosody/Turn/JELAR
+    token counts, and dynamic-zoom rate bounds from each cartridge's `config.json` / `EarBridgeSpec`.
     """
 
     def __init__(
@@ -674,10 +1079,12 @@ class PluggableEarBridge:
         projector_fn: Optional[Callable[[bytes, int], Any]] = None,
         ear_http_url: Optional[str] = None,
         specs: Mapping[str, EarBridgeSpec] | None = None,
+        registry: Optional[PlatoEarCartridgeRegistry] = None,
     ) -> None:
-        self._specs: dict[str, EarBridgeSpec] = dict(DEFAULT_EAR_BRIDGE_SPECS)
-        if specs:
-            self._specs.update(specs)
+        self.registry = registry or PlatoEarCartridgeRegistry(initial_specs=specs)
+        if registry is not None and specs:
+            for sp in specs.values():
+                self.registry.register(sp)
         if ear_http_url is not None and not is_allowed_local_endpoint(ear_http_url):
             raise ValueError(f"ear_http_url must target loopback or private LAN, got {ear_http_url!r}")
         self.ear_http_url = ear_http_url
@@ -687,30 +1094,44 @@ class PluggableEarBridge:
         self.select_bridge(version, checkpoint_path=checkpoint_path)
 
     def register_spec(self, spec: EarBridgeSpec) -> None:
-        self._specs[spec.version] = spec
+        self.registry.register(spec)
+
+    def register_config_file(self, config_path: str | Path, *, version: Optional[str] = None) -> EarBridgeSpec:
+        return self.registry.load_config_file(config_path, version=version)
+
+    def register_config_dict(
+        self,
+        cfg: Mapping[str, Any],
+        *,
+        version: Optional[str] = None,
+        config_path: Optional[str | Path] = None,
+    ) -> EarBridgeSpec:
+        return self.registry.register_from_config_dict(cfg, version=version, config_path=config_path)
 
     def list_versions(self) -> tuple[str, ...]:
-        return tuple(sorted(self._specs.keys()))
+        return self.registry.list_versions()
 
     def select_bridge(self, version: str, *, checkpoint_path: str | Path | None = None) -> EarBridgeSpec:
         ver = str(version or DEFAULT_EAR_BRIDGE_VERSION).strip()
-        if ver not in self._specs:
-            raise ValueError(
-                f"Unknown Ear Bridge version={ver!r}; registered={sorted(self._specs.keys())}"
-            )
+        spec = self.registry.get(ver)
         self.active_version = ver
-        self.checkpoint_path = str(checkpoint_path) if checkpoint_path is not None else self._specs[ver].checkpoint_name
-        return self._specs[ver]
+        self.checkpoint_path = str(checkpoint_path) if checkpoint_path is not None else spec.checkpoint_name
+        return spec
 
     @property
     def spec(self) -> EarBridgeSpec:
-        return self._specs[self.active_version]
+        return self.registry.get(self.active_version)
+
+    @property
+    def tick_ms(self) -> float:
+        return float(self.spec.tick_ms)
 
     def status(self) -> dict[str, Any]:
         return {
             "active_version": self.active_version,
             "checkpoint_path": self.checkpoint_path,
             "available_versions": list(self.list_versions()),
+            "tick_ms": float(self.spec.tick_ms),
             "spec": self.spec.to_dict(),
             "mode": (
                 "custom_callable"
@@ -719,13 +1140,39 @@ class PluggableEarBridge:
             ),
         }
 
+    def _compute_dynamic_zoom_hz(self, pcm16_bytes: bytes, sr: int) -> float:
+        """Compute adaptive frame rate in `[min_frame_hz, max_frame_hz]` from 20 ms energy variation."""
+        lo = float(self.spec.min_frame_hz if self.spec.min_frame_hz is not None else 3.6)
+        hi = float(self.spec.max_frame_hz if self.spec.max_frame_hz is not None else 12.3)
+        if hi <= lo:
+            return max(1.0, lo)
+        usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
+        n_samples = usable // 2
+        step = max(1, int(round(0.020 * sr)))  # 20 ms sub-frames
+        energies: list[float] = []
+        for s0 in range(0, n_samples, step):
+            s1 = min(n_samples, s0 + step)
+            acc = 0.0
+            for si in range(s0, s1):
+                v = struct.unpack_from("<h", pcm16_bytes, si * 2)[0] / 32768.0
+                acc += v * v
+            energies.append(math.sqrt(acc / max(1, s1 - s0)))
+        if not energies:
+            return lo
+        mean_e = sum(energies) / len(energies)
+        # Variation + loudness drives zoom density between min_hz (calm/quiet) and max_hz (dense speech)
+        diffs = [abs(energies[i] - energies[i - 1]) for i in range(1, len(energies))]
+        flux = (sum(diffs) / len(diffs)) if diffs else 0.0
+        activity = min(1.0, max(0.0, mean_e * 3.5 + flux * 6.0))
+        return round(lo + activity * (hi - lo), 4)
+
     def project_pcm16_to_bf16(
         self,
         pcm16_bytes: bytes,
         *,
         sample_rate: int = 16_000,
     ) -> tuple[bytes, int, int]:
-        """Project mono 16 kHz PCM16 bytes into validated `[T, 2048]` BF16 bytes (ZERO ASR)."""
+        """Project mono 16 kHz PCM16 bytes into validated shape-agnostic `[T_out, 2048]` BF16 bytes."""
         sr = int(sample_rate)
         if sr <= 0:
             raise ValueError(f"sample_rate must be positive, got {sr}")
@@ -769,28 +1216,40 @@ class PluggableEarBridge:
                 )
             raise ValueError("Live Ear endpoint did not return audio_embeds_b64 or audio_embeds_shm_path")
 
-        # Pure-stdlib deterministic CPU acoustic-envelope -> BF16 projection (for --dry-run / unit tests)
+        # Pure-stdlib deterministic CPU acoustic-envelope -> BF16 projection
         usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
         n_samples = usable // 2
         dur_s = max(0.08, n_samples / float(sr))
-        t_audio = max(1, min(FLARE_AUDIO_MAX_TOKENS - 2, int(math.ceil(dur_s * self.spec.frame_hz))))
-        t_total = t_audio + (2 if self.spec.includes_boundary_tokens else 0)
+        extra_meta = int(self.spec.num_prosody_tokens) + int(self.spec.num_turn_jelar_tokens)
+        boundary_cnt = 2 if self.spec.includes_boundary_tokens else 0
+        max_audio = max(1, FLARE_AUDIO_MAX_TOKENS - boundary_cnt - extra_meta)
+
+        if self.spec.dynamic_zoom:
+            eff_hz = self._compute_dynamic_zoom_hz(pcm16_bytes[:usable], sr)
+            t_audio = max(1, min(max_audio, int(round(dur_s * eff_hz))))
+        else:
+            eff_hz = self.spec.effective_output_hz
+            t_audio = max(1, min(max_audio, int(math.ceil(dur_s * eff_hz))))
+
+        t_total = t_audio + boundary_cnt + extra_meta
         h_dim = self.spec.hidden_size
         rms_target = self.spec.target_embed_rms
 
         # Hash input PCM deterministically so aligned vs shuffled audio always produces distinct spans
         seed_digest = hashlib.sha256(pcm16_bytes[:usable] + self.active_version.encode("utf-8")).digest()
         samples_per_tok = max(1, n_samples // max(1, t_audio))
+        start_offset = 1 if self.spec.includes_boundary_tokens else 0
+        audio_end_idx = start_offset + t_audio
 
         out = bytearray(t_total * h_dim * 2)
         for ti in range(t_total):
-            # Compute frame acoustic energy for interior tokens, fixed markers for <audio_start>/<audio_end>
+            # Row 0: <audio_start>, Rows 1..t_audio: acoustic tokens, next rows: prosody/Turn/JELAR, last: <audio_end>
             if self.spec.includes_boundary_tokens and (ti == 0 or ti == t_total - 1):
                 marker = 1.0 if ti == 0 else -1.0
                 frame_energy = rms_target * marker
                 phase = 0.37 if ti == 0 else 1.91
-            else:
-                ai = ti - (1 if self.spec.includes_boundary_tokens else 0)
+            elif ti < audio_end_idx:
+                ai = ti - start_offset
                 s0 = min(n_samples, ai * samples_per_tok)
                 s1 = min(n_samples, s0 + samples_per_tok)
                 acc = 0.0
@@ -802,6 +1261,11 @@ class PluggableEarBridge:
                 frame_energy = rms_target * (0.5 + min(1.5, f_rms * 4.0))
                 b_byte = seed_digest[(ai + 3) % len(seed_digest)]
                 phase = (b_byte / 255.0) * math.pi + 0.13 * (ai + 1)
+            else:
+                mi = ti - audio_end_idx
+                frame_energy = rms_target * (0.75 + 0.05 * (mi % 4))
+                b_byte = seed_digest[(mi + 11) % len(seed_digest)]
+                phase = (b_byte / 255.0) * math.pi + 0.29 * (mi + 1)
 
             # Build 16-element periodic pattern tiled across hidden_size for fast pure-Python packing
             pat = bytearray(16 * 2)
@@ -941,6 +1405,7 @@ class DuplexJepaReflexHook:
         tau_backchannel: float = 0.45,
         tau_barge: float = 0.45,
         tau_idle: float = 0.50,
+        tick_ms: Optional[float] = None,
         scorer_fn: Optional[Callable[[bytes, bool], Mapping[str, float]]] = None,
         retconshear: Optional[RetconShearB10Ledger] = None,
     ) -> None:
@@ -950,6 +1415,9 @@ class DuplexJepaReflexHook:
                 f"Unsupported Duplex-JEPA version={ver!r}; expected one of {VALID_DUPLEX_JEPA_VERSIONS}"
             )
         self.version = ver
+        self.tick_ms = float(
+            tick_ms if tick_ms is not None else DUPLEX_JEPA_TICK_MS_BY_VERSION.get(ver, 80.0)
+        )
         self.tau_yield = float(tau_yield)
         self.tau_backchannel = float(tau_backchannel)
         self.tau_barge = float(tau_barge)
@@ -960,7 +1428,7 @@ class DuplexJepaReflexHook:
 
     @property
     def supports_idle(self) -> bool:
-        return self.version in ("v4", "v4b")
+        return self.version in ("v4", "v4b", "v5")
 
     @property
     def classes(self) -> tuple[str, ...]:
@@ -1111,9 +1579,24 @@ class DuplexJepaReflexHook:
             del self._history[:-64]
         return dec
 
+    def evaluate_frame(
+        self,
+        pcm16_frame: bytes = b"",
+        *,
+        is_chimera_speaking: bool = False,
+        probs: Mapping[str, float] | None = None,
+    ) -> DuplexJepaReflexDecision:
+        """Evaluate one organ-cadence audio frame (`tick_ms` from config: 20 ms / 40 ms / 80 ms)."""
+        return self.evaluate_frame_80ms(
+            pcm16_frame,
+            is_chimera_speaking=is_chimera_speaking,
+            probs=probs,
+        )
+
     def status(self) -> dict[str, Any]:
         return {
             "version": self.version,
+            "tick_ms": float(self.tick_ms),
             "supports_idle": self.supports_idle,
             "classes": list(self.classes),
             "thresholds": {
@@ -1745,9 +2228,40 @@ class SteerSpeechCH3v3DialClamp:
             return hidden, verdict
         return hidden + (verdict.effective_alpha * delta), verdict
 
+    def clamp_steering_scales_8(
+        self,
+        scales: Sequence[float] | Mapping[str, float],
+    ) -> dict[str, Any]:
+        """Clamp an 8-dial `steering_scales[8]` vector with exact `angry <= 0.75` and `alpha=0.0` bypass."""
+        if isinstance(scales, Mapping):
+            req_vals = [float(scales.get(axis, 0.0)) for axis in STEERSPEECH_DIAL_AXES]
+        elif isinstance(scales, Sequence) and not isinstance(scales, (str, bytes, bytearray)):
+            if len(scales) != len(STEERSPEECH_DIAL_AXES):
+                raise ValueError(
+                    f"steering_scales must have exactly {len(STEERSPEECH_DIAL_AXES)} elements, got {len(scales)}"
+                )
+            req_vals = [float(v) for v in scales]
+        else:
+            raise TypeError(f"Unsupported steering_scales type: {type(scales).__name__}")
+
+        verdicts: list[SteerDialVerdict] = []
+        for axis, val in zip(STEERSPEECH_DIAL_AXES, req_vals):
+            verdicts.append(self.clamp(axis, val))
+
+        effective = [round(v.effective_alpha, 4) for v in verdicts]
+        return {
+            "axes": list(STEERSPEECH_DIAL_AXES),
+            "requested_scales": [round(v.requested_alpha, 4) for v in verdicts],
+            "effective_scales": effective,
+            "verdicts": [v.to_dict() for v in verdicts],
+            "any_clamped": any(v.clamped for v in verdicts),
+            "all_identity_bypass": all(v.identity_bypass for v in verdicts),
+        }
+
     def status(self) -> dict[str, Any]:
         return {
             "enabled": True,
+            "axes": list(STEERSPEECH_DIAL_AXES),
             "alpha_max_angry": self.alpha_max_angry,
             "per_affect_max": dict(self._caps),
             "alpha0_exact_identity_bypass": True,
@@ -2104,7 +2618,9 @@ __all__ = [
     "VALID_DUPLEX_JEPA_VERSIONS",
     "DUPLEX_JEPA_V3B_CLASSES",
     "DUPLEX_JEPA_V4_CLASSES",
+    "DUPLEX_JEPA_TICK_MS_BY_VERSION",
     "STEERSPEECH_ALPHA_MAX_ANGRY",
+    "STEERSPEECH_DIAL_AXES",
     "STEERSPEECH_ALPHA_MAX_BY_AFFECT",
     "FORBIDDEN_ASR_MODULES",
     "is_allowed_local_endpoint",
@@ -2113,10 +2629,13 @@ __all__ = [
     "build_zero_asr_anti_cheat_receipt",
     "validate_bf16_bytes",
     "pack_bf16_audio_embeds",
+    "count_shm_spans",
+    "reap_stale_shm_spans",
     "ShmBf16SpanLease",
     "ShmBf16AudioSpanWriter",
     "EarBridgeSpec",
     "DEFAULT_EAR_BRIDGE_SPECS",
+    "PlatoEarCartridgeRegistry",
     "PluggableEarBridge",
     "DuplexJepaReflexDecision",
     "RetconShearB10Ledger",

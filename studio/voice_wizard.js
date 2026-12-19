@@ -56,26 +56,25 @@ export function getSpeechProviders() {
     },
     {
       id: "browser_webspeech",
-      tier: "Tier 0",
-      label: "Browser Speech API (Push-to-Talk Draft + SpeechSynthesis)",
+      tier: "Tier 0 (Accessibility Dictation Only)",
+      label: "Accessibility Text Dictation (Browser Speech API — Non-Chimera)",
       offline: "unknown",
       rawAudioDestination: "unknown",
       sttSupported: hasBrowserSTT(),
       ttsSupported: hasBrowserTTS(),
       silentCloudFallback: false,
-      note: "Uses OS/browser speech engine. Browser SpeechRecognition may route audio to your browser vendor — disclosed honestly.",
+      note: "Accessibility text-drafting helper only (isolated from Chimera Direct Neural Audio). Browser SpeechRecognition may route audio to your browser vendor — disclosed honestly.",
     },
     {
-      id: "local_onnx_webgpu",
-      tier: "Tier 1 (Opt-In)",
-      label: "Local In-Browser WebGPU (RNNoise + Silero VAD + Moonshine + Kokoro-82M)",
+      id: "platoear_direct_neural_audio",
+      tier: "Tier 1 (Chimera Direct Neural Audio)",
+      label: "Chimera PlatoEar Direct Neural Audio (20 ms WS · /ws/studio/chimera/direct_audio)",
       offline: true,
       rawAudioDestination: "local",
       sttSupported: false,
-      ttsSupported: false,
+      ttsSupported: true,
       silentCloudFallback: false,
-      requiresLocalWeights: true,
-      note: "100% local worker/WebGPU path (connect-src 'self' locked). Requires explicit human opt-in to stage local ONNX weights; never falls back to cloud.",
+      note: "100% local Direct Neural Audio via PlatoEar + Duplex-JEPA + Dual-Mouth over /ws/studio/chimera/direct_audio. Open the Chimera Voice cockpit to stream live 20 ms PCM16 frames.",
     },
   ];
 }
@@ -384,23 +383,23 @@ export function initVoiceAndWizard({
     // Half-duplex: stop any ongoing browser TTS before opening mic
     stopSpeaking();
 
+    if (voicePrefs.providerId === "platoear_direct_neural_audio") {
+      emitSemanticPacket({
+        kind: "ptt_use_chimera_direct_audio",
+        summary:
+          "PlatoEar Direct Neural Audio runs in the Chimera Voice cockpit (/ws/studio/chimera/direct_audio) with zero speech-to-text stage.",
+        priority: "polite",
+        earcon: "mount_ok",
+      });
+      return;
+    }
+
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       emitSemanticPacket({
         kind: "ptt_unavailable",
         summary:
-          "Browser SpeechRecognition is not available in this browser. Type in the composer or enable local WebGPU ONNX weights in Voice Settings (zero silent cloud fallback).",
-        priority: "assertive",
-        earcon: "error",
-      });
-      return;
-    }
-
-    if (voicePrefs.providerId === "local_onnx_webgpu") {
-      emitSemanticPacket({
-        kind: "ptt_local_weights_required",
-        summary:
-          "Local WebGPU ONNX speech (Moonshine/Kokoro) requires local weights to be staged first; KVDeck will never silently fall back to cloud speech.",
+          "Browser SpeechRecognition is not available in this browser. Type in the composer or open Chimera Voice (PlatoEar Direct Neural Audio) for 100% local voice.",
         priority: "assertive",
         earcon: "error",
       });

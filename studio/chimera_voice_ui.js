@@ -60,7 +60,28 @@ export function computeMeterReading(samples) {
   return { rms, peak, dbfs, level };
 }
 
-const ZERO_ASR_FRAME_SAMPLES_16K = 1280; // 80 ms @ 16 kHz = 2,560 bytes PCM16 LE
+const DIRECT_AUDIO_ATOMIC_FRAME_MS = 20;
+const DIRECT_AUDIO_ATOMIC_FRAME_SAMPLES_16K = 320; // 20 ms @ 16 kHz = 640 bytes PCM16 LE mono
+const STEERSPEECH_DIAL_AXES = Object.freeze([
+  "calm",
+  "angry",
+  "sad",
+  "urgent",
+  "excited",
+  "warm",
+  "hushed",
+  "authoritative",
+]);
+const STEERSPEECH_AXIS_MAX = Object.freeze({
+  calm: 0.0,
+  angry: 0.75,
+  sad: 1.0,
+  urgent: 1.0,
+  excited: 1.0,
+  warm: 1.0,
+  hushed: 1.0,
+  authoritative: 1.0,
+});
 
 /**
  * Pure helper: downsample Float32 PCM buffer to 16 kHz mono Int16 little-endian bytes.
@@ -98,24 +119,27 @@ export function float32ToPcm16Base64(float32, inputRate = 48000, targetRate = 16
 }
 
 /**
- * Pure helper: render live 4-Way Duplex-JEPA v3b probability bars
- * (`WAIT / YIELD / BACKCHANNEL / BARGE-IN`).
+ * Pure helper: render live 5-State Duplex-JEPA reflex probability bars
+ * (`IDLE / WAIT / YIELD / BACKCHANNEL / BARGE-IN`).
  */
 export function renderDuplexJepaBarsHtml(duplexProbs = {}, thresholds = {}) {
   const clamp01 = (v) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
   };
+  const pIdle = clamp01(duplexProbs?.idle ?? 0.0);
   const pWait = clamp01(duplexProbs?.wait ?? 1.0);
   const pYield = clamp01(duplexProbs?.yield_speak ?? duplexProbs?.yield ?? 0.0);
   const pBack = clamp01(duplexProbs?.backchannel ?? 0.0);
   const pBarge = clamp01(duplexProbs?.barge_in ?? duplexProbs?.barge ?? 0.0);
 
+  const tauIdle = clamp01(thresholds?.tau_idle ?? 0.5);
   const tauYield = clamp01(thresholds?.tau_yield ?? 0.45);
   const tauBack = clamp01(thresholds?.tau_backchannel ?? 0.45);
   const tauBarge = clamp01(thresholds?.tau_barge ?? 0.45);
 
   const rows = [
+    { id: "idle", label: "IDLE", prob: pIdle, tau: tauIdle, cls: "chimera-jepa-idle", active: pIdle >= tauIdle },
     { id: "wait", label: "WAIT", prob: pWait, tau: null, cls: "chimera-jepa-wait", active: pWait >= 0.5 },
     { id: "yield", label: "YIELD", prob: pYield, tau: tauYield, cls: "chimera-jepa-yield", active: pYield >= tauYield },
     { id: "backchannel", label: "BACKCHANNEL", prob: pBack, tau: tauBack, cls: "chimera-jepa-backchannel", active: pBack >= tauBack },
@@ -137,6 +161,48 @@ export function renderDuplexJepaBarsHtml(duplexProbs = {}, thresholds = {}) {
         </div>`;
     })
     .join("");
+}
+
+/**
+ * Pure helper: render the 8-dial SteerSpeech slider bank with exact angry <= 0.75 clamp labels.
+ */
+export function renderSteerSpeechDialsHtml(scales = []) {
+  return STEERSPEECH_DIAL_AXES.map((axis, idx) => {
+    const raw = Number(Array.isArray(scales) ? scales[idx] ?? 0 : scales?.[axis] ?? 0);
+    const val = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+    const cap = STEERSPEECH_AXIS_MAX[axis] ?? 1.0;
+    const clamped = val > cap;
+    const eff = Math.min(val, cap);
+    return `
+      <label class="chimera-slider-item" for="range-chimera-steer-${esc(axis)}" data-steer-axis="${esc(axis)}">
+        <span class="chimera-dsp-label">${esc(axis)}${axis === "angry" ? " (≤0.75)" : ""}</span>
+        <input id="range-chimera-steer-${esc(axis)}" class="chimera-steer-slider" data-steer-idx="${esc(idx)}" data-steer-axis="${esc(axis)}" type="range" min="0" max="1" step="0.05" value="${esc(eff.toFixed(2))}" aria-label="SteerSpeech ${esc(axis)} dial" />
+        <span id="chimera-steer-val-${esc(axis)}" class="chimera-dsp-val">${esc(eff.toFixed(2))}${clamped ? "*" : ""}</span>
+      </label>`;
+  }).join("");
+}
+
+/**
+ * Pure helper: render GDN-30 RetconShear epoch, `/dev/shm` span count, and LCARS Watchdog badge.
+ */
+export function renderCockpitTelemetryHtml(telemetry = {}) {
+  const gdn = telemetry?.retconshear_gdn30 || {};
+  const shm = telemetry?.shm_spans || {};
+  const lcars = telemetry?.lcars_watchdog || {};
+  const tickMs = Number(telemetry?.duplex_jepa_5state?.tick_ms ?? 80);
+  const epoch = Number(gdn.active_gdn_epoch ?? 0);
+  const rollbacks = Number(gdn.rollbacks_executed ?? 0);
+  const shmCount = Number(shm.active_tracked ?? 0);
+  const alertLevel = String(lcars.alert_level || "GREEN");
+  const memAvail = lcars.mem_available_gib != null ? ` · ${Number(lcars.mem_available_gib).toFixed(1)} GiB RAM` : "";
+  const lcarsCls = alertLevel === "GREEN" ? "badge-emerald" : alertLevel === "YELLOW" ? "badge-warn" : "badge-danger";
+  const shmCls = shmCount === 0 ? "badge-emerald" : "badge-warn";
+  return `
+    <span class="badge">Tick ${esc(tickMs)}ms</span>
+    <span class="badge" title="30-layer GDN pre-turn snapshot epoch (${esc(rollbacks)} rollbacks)">GDN-30 Ep ${esc(epoch)}</span>
+    <span class="badge ${shmCls}" title="Active /dev/shm/kvdeck_platoear_* segments">/dev/shm: ${esc(shmCount)}</span>
+    <span class="badge ${lcarsCls}">LCARS ${esc(alertLevel)}${esc(memAvail)}</span>
+  `;
 }
 
 /**
@@ -351,17 +417,27 @@ export function initChimeraVoiceUI({
   const mouthUrlInput = document.querySelector("#input-chimera-mouth-url");
   const worldUrlInput = document.querySelector("#input-chimera-world-url");
   const applyRoutesBtn = document.querySelector("#btn-chimera-apply-routes");
+  const earCartridgeSelect = document.querySelector("#select-chimera-ear-cartridge");
+  const duplexVersionSelect = document.querySelector("#select-chimera-duplex-version");
+  const cockpitTelemetryEl = document.querySelector("#chimera-cockpit-telemetry");
+  const refreshOrgansBtn = document.querySelector("#btn-chimera-refresh-organs");
+  const resetDialsBtn = document.querySelector("#btn-chimera-reset-dials");
+  const steerDialsEl = document.querySelector("#chimera-steerspeech-dials");
+  const steerClampMsgEl = document.querySelector("#chimera-steer-clamp-msg");
 
   let isOpen = false;
   let releaseFocusTrap = null;
   let voiceMode = "ptt"; // "ptt" | "full_duplex_vad"
   let transportMode = "zero_asr_ws"; // "zero_asr_ws" | "http_loopback"
   let mouthEngine = "moss_tts_realtime"; // "moss_tts_realtime" | "minimax_h3_cinema"
+  let activeEarVersion = "v3";
+  let activeDuplexVersion = "v4b";
+  let steeringScales8 = [0, 0, 0, 0, 0, 0, 0, 0];
   let selectedMicDeviceId = "";
   let aecLoopbackEnabled = true;
   let aecErleDb = null;
-  let duplexThresholds = { tau_yield: 0.45, tau_backchannel: 0.45, tau_barge: 0.45 };
-  let duplexProbs = { wait: 1.0, yield_speak: 0.0, backchannel: 0.0, barge_in: 0.0 };
+  let duplexThresholds = { tau_idle: 0.5, tau_yield: 0.45, tau_backchannel: 0.45, tau_barge: 0.45 };
+  let duplexProbs = { idle: 0.0, wait: 1.0, yield_speak: 0.0, backchannel: 0.0, barge_in: 0.0 };
   let wsConn = null;
   let wsByteAccum = [];
   let wsByteAccumLen = 0;
@@ -484,15 +560,15 @@ export function initChimeraVoiceUI({
       wsConn = sock;
       sock.onopen = () => {
         if (wsConn !== sock) return;
-        updateWsBadge("WS Live · 80ms PCM16", "badge-emerald");
-        setStatusMessage(`Direct Neural Audio 80ms WebSocket connected (${targetUrl}).`);
+        updateWsBadge("WS Live · 20ms PCM16", "badge-emerald");
+        setStatusMessage(`Direct Neural Audio 20ms atomic WebSocket connected (${targetUrl}).`);
         try {
           sock.send(
             JSON.stringify({
-              type: "hello",
+              type: "config",
               sample_rate: 16000,
-              frame_ms: 80,
-              mouth_engine: mouthEngine,
+              atomic_frame_ms: DIRECT_AUDIO_ATOMIC_FRAME_MS,
+              mouth_mode: mouthEngine === "minimax_h3_cinema" ? "h3_32x32" : "moss_realtime",
               aec_loopback_enabled: aecLoopbackEnabled,
               duplex_thresholds: duplexThresholds,
             })
@@ -517,15 +593,23 @@ export function initChimeraVoiceUI({
         if (msg.aec_erle_db !== undefined) {
           updateAecErleDisplay(Number(msg.aec_erle_db));
         }
-        if (msg.yield_decision === "<BARGE_IN_FLUSH>") {
-          // Instant 20ms cosine/linear fade on barge-in
+        if (msg.yield_decision === "<BARGE_IN_FLUSH>" || msg.type === "barge_in_flush") {
+          // Instant 20ms cosine/linear fade on barge-in + GDN-30 snapshot restore notice
           stopPlayback({ fadeMs: 20 });
+          if (msg.rollback?.restored_to_epoch !== undefined) {
+            setStatusMessage(
+              `Barge-In restored 30-layer GDN + KV snapshot (epoch ${msg.rollback.restored_to_epoch}, 0 /dev/shm leaks).`
+            );
+          }
         } else if (msg.yield_decision === "<BACKCHANNEL>") {
           // Non-interrupting cue: deliberately keep activeAudioSource playing!
           setStatusMessage("Backchannel cue acknowledged (non-interrupting, playback preserved).");
         }
         if (msg.controller && statusStripEl) {
           statusStripEl.innerHTML = renderChimeraStatePillHtml(msg.controller);
+        }
+        if (msg.type === "snapshot_status" || msg.type === "organ_swap_ack") {
+          refreshTelemetry().catch(() => {});
         }
         if (msg.audio_wav_b64) {
           playWavBase64(msg.audio_wav_b64).catch(() => {});
@@ -547,13 +631,13 @@ export function initChimeraVoiceUI({
     }
   }
 
-  function pushZeroAsrWsFrame(floatFrame, inputRate) {
+  function pushDirectAudioWsFrame(floatFrame, inputRate) {
     if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
     const pcmBytes = float32ToPcm16Bytes(floatFrame, inputRate, 16000);
     if (!pcmBytes.length) return false;
     wsByteAccum.push(pcmBytes);
     wsByteAccumLen += pcmBytes.length;
-    const frameBytes = ZERO_ASR_FRAME_SAMPLES_16K * 2; // 2,560 B = 80 ms @ 16 kHz
+    const frameBytes = DIRECT_AUDIO_ATOMIC_FRAME_SAMPLES_16K * 2; // 640 B = 20 ms @ 16 kHz mono
     while (wsByteAccumLen >= frameBytes) {
       const merged = new Uint8Array(wsByteAccumLen);
       let off = 0;
@@ -636,6 +720,112 @@ export function initChimeraVoiceUI({
     if (organsEl) organsEl.innerHTML = renderChimeraOrgansHtml(data.organs || {});
     if (b10El) b10El.innerHTML = renderChimeraB10BadgesHtml(data.b10_facts || [], data.b10_tombstones || []);
     if (transcriptEl) transcriptEl.innerHTML = renderChimeraTranscriptHtml(data.history || []);
+  }
+
+  function renderSteerDials() {
+    if (!steerDialsEl) return;
+    steerDialsEl.innerHTML = renderSteerSpeechDialsHtml(steeringScales8);
+    steerDialsEl.querySelectorAll(".chimera-steer-slider").forEach((slider) => {
+      slider.addEventListener("input", () => {
+        const idx = Number(slider.dataset.steerIdx || 0);
+        const axis = String(slider.dataset.steerAxis || "calm");
+        const val = Number(slider.value || 0);
+        steeringScales8[idx] = val;
+        const valEl = document.querySelector(`#chimera-steer-val-${axis}`);
+        if (valEl) valEl.textContent = val.toFixed(2);
+      });
+      slider.addEventListener("change", () => {
+        applyOrganSelection({ steering_scales: [...steeringScales8] }).catch(() => {});
+      });
+    });
+  }
+
+  async function refreshOrgans() {
+    if (!sdk?.chimera?.organs) return null;
+    try {
+      const data = await sdk.chimera.organs();
+      const ears = data?.organs?.platoear;
+      if (earCartridgeSelect && Array.isArray(ears) && ears.length) {
+        earCartridgeSelect.innerHTML = ears
+          .map(
+            (sp) =>
+              `<option value="${esc(sp.version)}">${esc(sp.display_name || `PlatoEar ${sp.version}`)} (${esc(
+                sp.tick_ms ?? 80
+              )} ms)</option>`
+          )
+          .join("");
+      }
+      if (data?.active) {
+        activeEarVersion = String(data.active.ear_version || activeEarVersion);
+        activeDuplexVersion = String(data.active.duplex_version || activeDuplexVersion);
+        if (earCartridgeSelect) earCartridgeSelect.value = activeEarVersion;
+        if (duplexVersionSelect) duplexVersionSelect.value = activeDuplexVersion;
+        if (Array.isArray(data.active.steering?.effective_scales)) {
+          steeringScales8 = [...data.active.steering.effective_scales];
+          renderSteerDials();
+        }
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  async function refreshTelemetry() {
+    if (!sdk?.chimera?.telemetry) return null;
+    try {
+      const t = await sdk.chimera.telemetry();
+      if (cockpitTelemetryEl) cockpitTelemetryEl.innerHTML = renderCockpitTelemetryHtml(t);
+      if (t?.duplex_jepa_5state?.probs) {
+        duplexProbs = { ...duplexProbs, ...t.duplex_jepa_5state.probs };
+        renderDuplexBars();
+      }
+      return t;
+    } catch {
+      return null;
+    }
+  }
+
+  async function applyOrganSelection(payload = {}) {
+    if (wsConn && wsConn.readyState === WebSocket.OPEN) {
+      try {
+        if (payload.steering_scales) {
+          wsConn.send(JSON.stringify({ type: "dial_update", steering_scales: payload.steering_scales }));
+        } else {
+          wsConn.send(JSON.stringify({ type: "organ_swap", ...payload }));
+        }
+      } catch {
+        // ignore WS push error; REST call still applies cleanly
+      }
+    }
+    if (!sdk?.chimera?.selectOrgan) return null;
+    try {
+      const res = await sdk.chimera.selectOrgan(payload);
+      if (res?.ear_bridge?.active_version) {
+        activeEarVersion = String(res.ear_bridge.active_version);
+        if (earCartridgeSelect) earCartridgeSelect.value = activeEarVersion;
+      }
+      if (res?.duplex_jepa?.version) {
+        activeDuplexVersion = String(res.duplex_jepa.version);
+        if (duplexVersionSelect) duplexVersionSelect.value = activeDuplexVersion;
+      }
+      if (Array.isArray(res?.steering?.effective_scales)) {
+        steeringScales8 = [...res.steering.effective_scales];
+        renderSteerDials();
+        if (steerClampMsgEl) {
+          steerClampMsgEl.textContent = res.steering.all_identity_bypass
+            ? "SteerSpeech 8-dial identity bypass active (α = 0.00, exact KL = 0.0)."
+            : res.steering.any_clamped
+              ? "SteerSpeech 8-dial active (safe clamp applied: angry ≤ 0.75)."
+              : "SteerSpeech 8-dial active within safe envelope.";
+        }
+      }
+      await refreshTelemetry();
+      return res;
+    } catch (err) {
+      setStatusMessage(`Organ selection error: ${err?.message || err}`);
+      return null;
+    }
   }
 
   async function refreshStatus() {
@@ -906,7 +1096,7 @@ export function initChimeraVoiceUI({
         if (!micActive) return;
         const wsSent =
           transportMode === "zero_asr_ws" && wsConn && wsConn.readyState === WebSocket.OPEN
-            ? pushZeroAsrWsFrame(floatFrame, audioCtx?.sampleRate || 48000)
+            ? pushDirectAudioWsFrame(floatFrame, audioCtx?.sampleRate || 48000)
             : false;
         if (wsSent) {
           return;
@@ -1005,8 +1195,11 @@ export function initChimeraVoiceUI({
     syncOverlayInert(overlay, true);
     releaseFocusTrap = trapFocusInModal(overlay);
     renderDuplexBars();
+    renderSteerDials();
     updateAecErleDisplay(aecErleDb);
     refreshMicDevices().catch(() => {});
+    refreshOrgans().catch(() => {});
+    refreshTelemetry().catch(() => {});
     refreshStatus().catch(() => {});
     showBreadcrumb("Chimera Voice panel opened");
     announceLive("Chimera Voice Direct Neural Audio full-duplex microphone panel opened.");
@@ -1085,7 +1278,30 @@ export function initChimeraVoiceUI({
 
   mouthEngineSelect?.addEventListener("change", () => {
     mouthEngine = String(mouthEngineSelect.value || "moss_tts_realtime");
+    const mode = mouthEngine === "minimax_h3_cinema" ? "h3_32x32" : "moss_realtime";
     syncStreamingConfig({ mouth_engine: mouthEngine }).catch(() => {});
+    applyOrganSelection({ mouth_mode: mode }).catch(() => {});
+  });
+
+  earCartridgeSelect?.addEventListener("change", () => {
+    activeEarVersion = String(earCartridgeSelect.value || "v3");
+    applyOrganSelection({ ear_version: activeEarVersion }).catch(() => {});
+  });
+
+  duplexVersionSelect?.addEventListener("change", () => {
+    activeDuplexVersion = String(duplexVersionSelect.value || "v4b");
+    applyOrganSelection({ duplex_version: activeDuplexVersion }).catch(() => {});
+  });
+
+  refreshOrgansBtn?.addEventListener("click", () => {
+    refreshOrgans().catch(() => {});
+    refreshTelemetry().catch(() => {});
+  });
+
+  resetDialsBtn?.addEventListener("click", () => {
+    steeringScales8 = [0, 0, 0, 0, 0, 0, 0, 0];
+    renderSteerDials();
+    applyOrganSelection({ steering_scales: [...steeringScales8] }).catch(() => {});
   });
 
   micDeviceSelect?.addEventListener("change", () => {

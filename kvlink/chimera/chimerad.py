@@ -66,18 +66,32 @@ from kvlink.chimera.streaming_tts import (
     StreamingTTSConfig,
     enable_tcp_nodelay,
 )
+from kvlink.chimera.direct_audio_ws_server import (
+    ATOMIC_WS_FRAME_MS,
+    DirectAudioSkydiveSession,
+    DualMouthAdapter,
+    RetconRollbackManager,
+    normalize_mouth_mode,
+)
 from kvlink.chimera.flare_audio_bridge import (
     DEFAULT_EAR_BRIDGE_VERSION,
     DEFAULT_FLARE_AUDIO_URL,
+    DUPLEX_JEPA_TICK_MS_BY_VERSION,
     FLARE_AUDIO_HIDDEN_SIZE,
     FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+    FLARE_AUDIO_SHM_PREFIX,
+    STEERSPEECH_DIAL_AXES,
+    VALID_DUPLEX_JEPA_VERSIONS,
     DuplexJepaReflexHook,
     FlareAudioEmbedsClient,
     OnsetBreathChimeGuard,
+    PlatoEarCartridgeRegistry,
     PluggableEarBridge,
     RetconShearB10Ledger,
     SteerSpeechCH3v3DialClamp,
     build_zero_asr_anti_cheat_receipt,
+    count_shm_spans,
+    reap_stale_shm_spans,
 )
 
 DEFAULT_MOUTH_SAMPLE_RATE = 24_000
@@ -263,11 +277,16 @@ class ChimeraDaemon:
         self._flare_audio_url = eff_flare_url
         self._flare_audio_enabled = bool(flare_audio_enabled)
         self._flare_audit_dir = audit_dir
+        self.organ_registry = PlatoEarCartridgeRegistry()
         self.ear_bridge = PluggableEarBridge(
             version=ear_bridge_version,
             ear_http_url=self.endpoints.ear_url,
+            registry=self.organ_registry,
         )
         self.retconshear = RetconShearB10Ledger(kvcore_dir=kvcore_dir)
+        self.rollback_manager = RetconRollbackManager(
+            retconshear_ledger=self.retconshear,
+        )
         self.duplex_reflex = DuplexJepaReflexHook(
             version=duplex_jepa_version,
             tau_yield=float(self.controller.config.duplex_tau_yield),
@@ -279,6 +298,12 @@ class ChimeraDaemon:
         self.onset_guard = OnsetBreathChimeGuard()
         self.steerspeech_clamp = SteerSpeechCH3v3DialClamp()
         self._steerspeech_verdict = self.steerspeech_clamp.clamp(steerspeech_affect, steerspeech_alpha)
+        init_scales = {axis: 0.0 for axis in STEERSPEECH_DIAL_AXES}
+        if self._steerspeech_verdict.affect in init_scales:
+            init_scales[self._steerspeech_verdict.affect] = self._steerspeech_verdict.requested_alpha
+        self._steering_scales_8: dict[str, Any] = self.steerspeech_clamp.clamp_steering_scales_8(init_scales)
+        self._mouth_mode: str = "moss_realtime"
+        self._active_ws_sessions: dict[str, DirectAudioSkydiveSession] = {}
         self.flare_client = FlareAudioEmbedsClient(
             base_url=self._flare_audio_url,
             model=self.endpoints.brain_model,
@@ -308,8 +333,12 @@ class ChimeraDaemon:
         self._zero_asr_config: dict[str, Any] = {
             "transport_mode": "zero_asr_ws",
             "ws_url": "ws://127.0.0.1:8780/ws/chimera",
+            "ws_direct_audio_path": "/ws/studio/chimera/direct_audio",
+            "ws_atomic_frame_ms": ATOMIC_WS_FRAME_MS,
             "frame_ms": 80,
+            "organ_tick_ms": float(self.duplex_reflex.tick_ms),
             "mouth_engine": "moss_tts_realtime",
+            "mouth_mode": self._mouth_mode,
             "aec_loopback_enabled": True,
             "aec_erle_db": None,
             "zero_asr_enforced": True,
@@ -709,6 +738,298 @@ class ChimeraDaemon:
     def cleanup_shm(self) -> int:
         """Unlink any active `/dev/shm` BF16 audio span leases owned by `flare_client`."""
         return self.flare_client.shm_writer.cleanup_all()
+
+    def reap_stale_shm(self, *, max_age_sec: float = 300.0) -> dict[str, Any]:
+        """Reap orphaned `/dev/shm/kvdeck_platoear_*` segments from dead PIDs."""
+        return reap_stale_shm_spans(
+            prefix=self.flare_client.shm_writer.prefix,
+            max_age_sec=max_age_sec,
+            shm_dir=self.flare_client.shm_writer.shm_dir,
+        )
+
+    def create_direct_audio_session(self) -> DirectAudioSkydiveSession:
+        """Create a live `DirectAudioSkydiveSession` bound to this daemon's active organs."""
+        with self._lock:
+            ear = PluggableEarBridge(
+                version=self.ear_bridge.active_version,
+                checkpoint_path=self.ear_bridge.checkpoint_path,
+                ear_http_url=self.endpoints.ear_url,
+                registry=self.organ_registry,
+            )
+            reflex = DuplexJepaReflexHook(
+                version=self.duplex_reflex.version,
+                tau_yield=self.duplex_reflex.tau_yield,
+                tau_backchannel=self.duplex_reflex.tau_backchannel,
+                tau_barge=self.duplex_reflex.tau_barge,
+                tau_idle=self.duplex_reflex.tau_idle,
+                tick_ms=self.duplex_reflex.tick_ms,
+                retconshear=self.retconshear,
+            )
+            mouth = DualMouthAdapter(
+                mode=self._mouth_mode,
+                onset_guard_enabled=self._onset_guard_enabled,
+                steerspeech_clamp=self.steerspeech_clamp,
+            )
+            mouth.update_dials(self._steering_scales_8["requested_scales"])
+            return DirectAudioSkydiveSession(
+                ear_bridge=ear,
+                reflex_hook=reflex,
+                flare_client=self.flare_client,
+                shm_writer=self.flare_client.shm_writer,
+                rollback_manager=self.rollback_manager,
+                mouth_adapter=mouth,
+                audit_dir=self._flare_audit_dir,
+                max_tokens=self.endpoints.max_tokens,
+            )
+
+    def register_ws_session(self, session: DirectAudioSkydiveSession) -> None:
+        with self._lock:
+            self._active_ws_sessions[session.session_id] = session
+
+    def unregister_ws_session(self, session: DirectAudioSkydiveSession) -> None:
+        with self._lock:
+            self._active_ws_sessions.pop(session.session_id, None)
+
+    def list_organs(self, *, search_dirs: Optional[list[str]] = None) -> dict[str, Any]:
+        """Auto-discover available PlatoEar, PlatoKey, Duplex-JEPA, Dual-Mouth & SteerSpeech organs."""
+        if search_dirs:
+            self.organ_registry.discover(search_dirs)
+        with self._lock:
+            ear_specs = self.organ_registry.list_specs()
+            active_ear = self.ear_bridge.status()
+            active_reflex = self.duplex_reflex.status()
+            steering = dict(self._steering_scales_8)
+            mouth_mode = self._mouth_mode
+            max_tokens = int(self.endpoints.max_tokens)
+
+        duplex_catalog = [
+            {
+                "version": ver,
+                "tick_ms": float(DUPLEX_JEPA_TICK_MS_BY_VERSION.get(ver, 80.0)),
+                "supports_idle": ver in ("v4", "v4b", "v5"),
+                "classes": ["IDLE", "WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN"]
+                if ver in ("v4", "v4b", "v5")
+                else ["WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN"],
+            }
+            for ver in VALID_DUPLEX_JEPA_VERSIONS
+        ]
+        platokey_catalog = [
+            {
+                "id": "platokey_v2",
+                "display_name": "PlatoKey v2 (Qwen4-35B -> H3 · 50.3 MB)",
+                "size_mb": 50.28,
+                "out_dim": 5120,
+                "layers": [10, 19, 27, 34, 38, 39],
+            },
+            {
+                "id": "platokey_vl_v2",
+                "display_name": "PlatoKey-VL v2 (Multimodal Ref2VA · 78.8 MB)",
+                "size_mb": 78.84,
+                "out_dim": 5120,
+                "pure_text_delta": 0.0,
+            },
+        ]
+        mouth_catalog = [
+            {
+                "mode": "moss_realtime",
+                "legacy_engine": "moss_tts_realtime",
+                "display_name": "MOSS-TTS-Realtime (<70 ms StatefulCausalStreamDecoder + OnsetGuard)",
+                "sample_rate": 24_000,
+            },
+            {
+                "mode": "h3_32x32",
+                "legacy_engine": "minimax_h3_cinema",
+                "display_name": "MiniMax-H3 32x32 Cinema Mouth (Audio-KV)",
+                "sample_rate": 24_000,
+            },
+        ]
+        return {
+            "ok": True,
+            "ws_endpoint": "/ws/studio/chimera/direct_audio",
+            "ws_atomic_frame_ms": ATOMIC_WS_FRAME_MS,
+            "max_tokens": max_tokens,
+            "active": {
+                "ear_version": active_ear["active_version"],
+                "ear_tick_ms": active_ear["tick_ms"],
+                "duplex_version": active_reflex["version"],
+                "duplex_tick_ms": active_reflex["tick_ms"],
+                "mouth_mode": mouth_mode,
+                "steering": steering,
+            },
+            "organs": {
+                "platoear": ear_specs,
+                "platokey": platokey_catalog,
+                "duplex_jepa": duplex_catalog,
+                "mouth": mouth_catalog,
+                "steerspeech": self.steerspeech_clamp.status(),
+            },
+        }
+
+    def select_organ(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Hot-swap Ear cartridge, Reflex version, Dual-Mouth mode, or SteerSpeech 8-dial scales."""
+        data = dict(payload or {})
+        with self._lock:
+            if isinstance(data.get("ear_config"), Mapping):
+                sp = self.ear_bridge.register_config_dict(
+                    data["ear_config"],
+                    version=data.get("ear_version"),
+                )
+                self.ear_bridge.select_bridge(sp.version)
+            elif data.get("ear_config_path"):
+                sp = self.ear_bridge.register_config_file(
+                    str(data["ear_config_path"]),
+                    version=data.get("ear_version"),
+                )
+                self.ear_bridge.select_bridge(sp.version)
+            elif data.get("ear_version") or data.get("ear_bridge_version"):
+                ver = str(data.get("ear_version") or data.get("ear_bridge_version"))
+                self.ear_bridge.select_bridge(ver, checkpoint_path=data.get("ear_bridge_checkpoint"))
+
+            if data.get("duplex_version") or data.get("duplex_jepa_version"):
+                dver = str(data.get("duplex_version") or data.get("duplex_jepa_version"))
+                tick_override = float(data["tick_ms"]) if data.get("tick_ms") is not None else None
+                self.duplex_reflex = DuplexJepaReflexHook(
+                    version=dver,
+                    tau_yield=float(self.controller.config.duplex_tau_yield),
+                    tau_backchannel=float(self.controller.config.duplex_tau_backchannel),
+                    tau_barge=float(self.controller.config.duplex_tau_barge),
+                    tick_ms=tick_override,
+                    retconshear=self.retconshear,
+                )
+                self._zero_asr_config["organ_tick_ms"] = float(self.duplex_reflex.tick_ms)
+            elif data.get("tick_ms") is not None:
+                self.duplex_reflex.tick_ms = float(data["tick_ms"])
+                self._zero_asr_config["organ_tick_ms"] = float(self.duplex_reflex.tick_ms)
+
+            if data.get("mouth_mode") or data.get("mouth_engine"):
+                canonical = normalize_mouth_mode(str(data.get("mouth_mode") or data.get("mouth_engine")))
+                self._mouth_mode = canonical
+                self._zero_asr_config["mouth_mode"] = canonical
+                self._zero_asr_config["mouth_engine"] = (
+                    "moss_tts_realtime" if canonical == "moss_realtime" else "minimax_h3_cinema"
+                )
+
+            if "steering_scales" in data and data["steering_scales"] is not None:
+                self._steering_scales_8 = self.steerspeech_clamp.clamp_steering_scales_8(data["steering_scales"])
+                # Keep single-affect verdict synced with highest active non-zero dial
+                eff = self._steering_scales_8["effective_scales"]
+                best_idx = max(range(len(eff)), key=lambda i: eff[i])
+                self._steerspeech_verdict = self.steerspeech_clamp.clamp(
+                    STEERSPEECH_DIAL_AXES[best_idx],
+                    self._steering_scales_8["requested_scales"][best_idx],
+                )
+            elif "steerspeech_affect" in data or "steerspeech_alpha" in data:
+                aff = str(data.get("steerspeech_affect") or self._steerspeech_verdict.affect)
+                alp = float(
+                    data.get("steerspeech_alpha")
+                    if data.get("steerspeech_alpha") is not None
+                    else self._steerspeech_verdict.requested_alpha
+                )
+                self._steerspeech_verdict = self.steerspeech_clamp.clamp(aff, alp)
+                scales_map = {axis: 0.0 for axis in STEERSPEECH_DIAL_AXES}
+                if self._steerspeech_verdict.affect in scales_map:
+                    scales_map[self._steerspeech_verdict.affect] = alp
+                self._steering_scales_8 = self.steerspeech_clamp.clamp_steering_scales_8(scales_map)
+
+            if "onset_guard_enabled" in data and data["onset_guard_enabled"] is not None:
+                self._onset_guard_enabled = bool(data["onset_guard_enabled"])
+
+            self.flare_client = FlareAudioEmbedsClient(
+                base_url=self._flare_audio_url,
+                model=self.endpoints.brain_model,
+                max_tokens=self.endpoints.max_tokens,
+                audit_dir=self._flare_audit_dir,
+                shm_writer=self.flare_client.shm_writer,
+                ear_bridge_version=self.ear_bridge.active_version,
+                duplex_jepa_version=self.duplex_reflex.version,
+            )
+
+            return {
+                "ok": True,
+                "ear_bridge": self.ear_bridge.status(),
+                "duplex_jepa": self.duplex_reflex.status(),
+                "mouth_mode": self._mouth_mode,
+                "mouth_engine": self._zero_asr_config["mouth_engine"],
+                "steering": dict(self._steering_scales_8),
+                "active_dial": self._steerspeech_verdict.to_dict(),
+                "onset_guard_enabled": self._onset_guard_enabled,
+            }
+
+    def get_live_telemetry(self, *, watchdog: Any = None) -> dict[str, Any]:
+        """Return live 5-state Duplex-JEPA probs, RetconShear GDN-30 epoch, `/dev/shm` count, & LCARS metrics."""
+        from kvlink.os_core.lcars_watchdog import read_host_mem_available_gib
+
+        with self._lock:
+            snap = self.controller.snapshot()
+            raw_probs = dict(snap.get("duplex_probs") or {})
+            if self.duplex_reflex._history:
+                raw_probs = dict(self.duplex_reflex._history[-1].get("probs") or raw_probs)
+            ws_sessions = list(self._active_ws_sessions.values())
+            for s in ws_sessions:
+                if s._last_duplex_decision is not None:
+                    raw_probs = dict(s._last_duplex_decision.probs)
+            five_state = {
+                "idle": round(float(raw_probs.get("idle", 0.0)), 4),
+                "wait": round(float(raw_probs.get("wait", 1.0 if not raw_probs else 0.0)), 4),
+                "yield_speak": round(float(raw_probs.get("yield_speak", raw_probs.get("yield", 0.0))), 4),
+                "backchannel": round(float(raw_probs.get("backchannel", 0.0)), 4),
+                "barge_in": round(float(raw_probs.get("barge_in", 0.0)), 4),
+            }
+            shm_tracked = self.flare_client.shm_writer.active_count()
+            shm_prefix = self.flare_client.shm_writer.prefix
+            shm_dir = self.flare_client.shm_writer.shm_dir
+            rollback_status = self.rollback_manager.status()
+            ear_status = self.ear_bridge.status()
+            reflex_status = self.duplex_reflex.status()
+            last_latency = dict(self._last_latency)
+            mouth_mode = self._mouth_mode
+            steering = dict(self._steering_scales_8)
+            active_ws_count = len(ws_sessions)
+
+        host_shm_count = count_shm_spans(prefix=shm_prefix, shm_dir=shm_dir)
+        mem_avail_gib = read_host_mem_available_gib()
+        lcars_snap: dict[str, Any]
+        if watchdog is not None and hasattr(watchdog, "snapshot"):
+            try:
+                lcars_snap = dict(watchdog.snapshot())
+            except Exception:
+                lcars_snap = {"alert_level": "GREEN", "mem_available_gib": mem_avail_gib}
+        else:
+            lcars_snap = {
+                "alert_level": "GREEN" if (mem_avail_gib is None or mem_avail_gib >= 18.0) else (
+                    "YELLOW" if mem_avail_gib >= 14.5 else "RED"
+                ),
+                "mem_available_gib": mem_avail_gib,
+                "vram_telemetry": "cpu_only_telemetry",
+                "latency_ms": last_latency,
+            }
+
+        return {
+            "ok": True,
+            "ws_endpoint": "/ws/studio/chimera/direct_audio",
+            "ws_atomic_frame_ms": ATOMIC_WS_FRAME_MS,
+            "active_ws_sessions": active_ws_count,
+            "duplex_jepa_5state": {
+                "version": reflex_status["version"],
+                "tick_ms": reflex_status["tick_ms"],
+                "supports_idle": reflex_status["supports_idle"],
+                "probs": five_state,
+                "thresholds": reflex_status["thresholds"],
+            },
+            "retconshear_gdn30": rollback_status,
+            "shm_spans": {
+                "prefix": shm_prefix,
+                "active_tracked": shm_tracked,
+                "active_on_disk": host_shm_count,
+            },
+            "ear_bridge": ear_status,
+            "mouth": {
+                "mouth_mode": mouth_mode,
+                "steering": steering,
+            },
+            "lcars_watchdog": lcars_snap,
+            "last_latency": last_latency,
+        }
 
     def get_flare_audio_health(self, *, probe_live: bool = False) -> dict[str, Any]:
         """Return live status of `flare-h7-chimera-audio`, Ear Bridge, Duplex-JEPA & Mouth Safety Pack."""

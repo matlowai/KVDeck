@@ -681,8 +681,8 @@
           <label for="voice-provider-select">Speech Provider &amp; Privacy Tier</label>
           <select id="voice-provider-select" class="select-compact">
             <option value="sr_passthrough">Tier 0 — Screen-Reader Pass-Through (100% Local ARIA)</option>
-            <option value="browser_webspeech">Tier 0 — Browser Speech API (OS/Browser Dependent)</option>
-            <option value="local_onnx_webgpu">Tier 1 — Local WebGPU ONNX (Moonshine + Kokoro, Opt-In)</option>
+            <option value="browser_webspeech">Tier 0 — Accessibility Text Dictation (Browser Speech API, Non-Chimera)</option>
+            <option value="platoear_direct_neural_audio">Tier 1 — Chimera PlatoEar Direct Neural Audio (20 ms WS)</option>
           </select>
           <div id="voice-provider-caps" class="voice-caps-box"></div>
         </div>
@@ -930,8 +930,8 @@
     <div class="chimera-drawer-panel">
       <div class="a11y-drawer-hdr">
         <div class="chimera-title-wrap">
-          <h2 id="chimera-voice-title">🎙 Chimera Voice · Direct Neural Audio Full-Duplex (80 ms)</h2>
-          <span id="chimera-zero-asr-badge" class="badge badge-emerald" title="PlatoEar (MOSS-0.6B -> Qwen4-35B · 52 MB): Direct continuous audio-embedding bridge (MOSS-Audio 12.5 Hz -> Qwen4 BF16, no speech-to-text stage)">PlatoEar · Direct Neural Audio</span>
+          <h2 id="chimera-voice-title">🎙 Chimera Voice · Direct Neural Audio Full-Duplex (20 ms WS)</h2>
+          <span id="chimera-zero-asr-badge" class="badge badge-emerald" title="PlatoEar (MOSS-0.6B -> Qwen4-35B · 52 MB): Direct continuous audio-embedding bridge (20 ms atomic WS -> dynamic organ tick_ms -> Qwen4 BF16)">PlatoEar · Direct Neural Audio</span>
         </div>
         <button id="btn-close-chimera-voice" type="button" class="btn btn-xs" aria-label="Close Chimera Voice panel">✕</button>
       </div>
@@ -941,20 +941,20 @@
           <div id="chimera-latency-pill" class="chimera-latency-pill" aria-live="polite">p6_c1 · TTFA — · EOS→PCM16 —</div>
         </div>
 
-        <!-- Direct Neural Audio 80ms WebSocket Transport & Dual-Mouth Bar -->
-        <section class="chimera-transport-card" aria-label="Direct Neural Audio 80ms WebSocket transport, Dual-Mouth engine, Mic Device Picker, and AEC loopback">
+        <!-- Direct Neural Audio 20ms Atomic WebSocket Transport & Dual-Mouth Bar -->
+        <section class="chimera-transport-card" aria-label="Direct Neural Audio 20ms atomic WebSocket transport, Dual-Mouth engine, Mic Device Picker, and AEC loopback">
           <div class="chimera-transport-grid">
             <label class="chimera-field-group" for="select-chimera-transport">
               <span class="chimera-dsp-label">Transport</span>
               <select id="select-chimera-transport" class="select-compact" aria-label="Chimera audio transport mode">
-                <option value="zero_asr_ws">Direct Neural Audio 80ms WebSocket</option>
+                <option value="zero_asr_ws">Direct Neural Audio 20ms Atomic WebSocket</option>
                 <option value="http_loopback">HTTP Loopback (CPU)</option>
               </select>
             </label>
             <label class="chimera-field-group chimera-ws-url-group" for="input-chimera-ws-url">
-              <span class="chimera-dsp-label">80ms WS Endpoint</span>
+              <span class="chimera-dsp-label">20ms WS Endpoint</span>
               <div class="chimera-inline-join">
-                <input id="input-chimera-ws-url" type="text" class="input-compact" value="ws://127.0.0.1:8780/ws/chimera" placeholder="ws://box0:8780/ws/chimera" aria-label="Direct Neural Audio 80ms WebSocket endpoint URL" />
+                <input id="input-chimera-ws-url" type="text" class="input-compact" value="/ws/studio/chimera/direct_audio" placeholder="/ws/studio/chimera/direct_audio" aria-label="Direct Neural Audio 20ms WebSocket endpoint URL" />
                 <button id="btn-chimera-ws-connect" type="button" class="btn btn-xs" aria-label="Connect or disconnect Direct Neural Audio WebSocket">Connect WS</button>
                 <span id="chimera-ws-status-pill" class="badge" role="status" aria-live="polite">HTTP Fallback</span>
               </div>
@@ -985,9 +985,50 @@
           </div>
         </section>
 
-        <!-- Live 4-Way Duplex-JEPA v3b Probability Bars & Sensitivity Sliders -->
-        <section class="chimera-duplex-card" aria-label="Duplex-JEPA v3b 4-way floor control probabilities and sensitivity thresholds">
-          <div class="chimera-section-hdr">4-Way <code>Duplex-JEPA v3b</code> Gate (<code>WAIT / YIELD / BACKCHANNEL / BARGE-IN</code>)</div>
+        <!-- Chimera Organ Cockpit: PlatoEar Cartridge, Duplex-JEPA Cadence, 8-Dial SteerSpeech & RetconShear Telemetry -->
+        <section id="chimera-organ-cockpit" class="chimera-transport-card" aria-label="Chimera Organ Cockpit: PlatoEar cartridge selector, 8-dial SteerSpeech clamp, and GDN-30 RetconShear telemetry">
+          <div class="chimera-section-hdr">Chimera Organ Cockpit · <code>PlatoEar</code> Cartridges, <code>SteerSpeech</code> 8-Dial Clamp &amp; GDN-30 <code>RetconShear</code></div>
+          <div class="chimera-transport-grid">
+            <label class="chimera-field-group" for="select-chimera-ear-cartridge">
+              <span class="chimera-dsp-label">PlatoEar Cartridge</span>
+              <select id="select-chimera-ear-cartridge" class="select-compact" aria-label="PlatoEar Direct Neural Audio cartridge selector">
+                <option value="v3">PlatoEar v3 (6.25 Hz · 52.4 MB · 80 ms)</option>
+                <option value="v4">PlatoEar v4 (Multi-Depth + 8×10ms DSP · 51.9 MB)</option>
+                <option value="v5">PlatoEar v5 (Dynamic-Zoom + 8 Turn/JELAR · 20 ms)</option>
+              </select>
+            </label>
+            <label class="chimera-field-group" for="select-chimera-duplex-version">
+              <span class="chimera-dsp-label">Duplex-JEPA Reflex</span>
+              <select id="select-chimera-duplex-version" class="select-compact" aria-label="Duplex-JEPA reflex version and dynamic tick cadence">
+                <option value="v4b">Duplex-JEPA v4b Hybrid (5-Way · 80 ms)</option>
+                <option value="v5">Duplex-JEPA v5 Fast-Tick (5-Way · 20 ms)</option>
+                <option value="v4">Duplex-JEPA v4 (5-Way · 80 ms)</option>
+                <option value="v3b">Duplex-JEPA v3b (4-Way · 80 ms)</option>
+              </select>
+            </label>
+            <div class="chimera-field-group">
+              <span class="chimera-dsp-label">GDN-30 / SHM / LCARS</span>
+              <div id="chimera-cockpit-telemetry" class="chimera-inline-join" aria-live="polite">
+                <span class="badge">GDN-30 Epoch 0</span>
+                <span class="badge badge-emerald">/dev/shm: 0</span>
+                <span class="badge badge-emerald">LCARS GREEN</span>
+              </div>
+            </div>
+            <div class="chimera-field-group">
+              <span class="chimera-dsp-label">SteerSpeech Controls</span>
+              <div class="chimera-inline-join">
+                <button id="btn-chimera-refresh-organs" type="button" class="btn btn-xs">↻ Organs</button>
+                <button id="btn-chimera-reset-dials" type="button" class="btn btn-xs">Reset 8 Dials (KL=0)</button>
+              </div>
+            </div>
+          </div>
+          <div id="chimera-steerspeech-dials" class="chimera-sliders-grid" aria-label="SteerSpeech 8-dial affective steering sliders"></div>
+          <div id="chimera-steer-clamp-msg" class="a11y-hint" role="status" aria-live="polite">SteerSpeech 8-dial identity bypass active (α = 0.00, angry clamped ≤ 0.75).</div>
+        </section>
+
+        <!-- Live 5-State Duplex-JEPA Probability Bars & Sensitivity Sliders -->
+        <section class="chimera-duplex-card" aria-label="Duplex-JEPA 5-state floor control probabilities and sensitivity thresholds">
+          <div class="chimera-section-hdr">5-State <code>Duplex-JEPA</code> Reflex Meter (<code>IDLE / WAIT / YIELD / BACKCHANNEL / BARGE-IN</code>)</div>
           <div id="chimera-duplex-bars" class="chimera-duplex-bars" aria-live="polite"></div>
           <div class="chimera-sliders-grid">
             <label class="chimera-slider-item" for="range-chimera-tau-yield">
