@@ -280,6 +280,11 @@ class KVDeckDaemon:
         self.sidecar_model: Optional[str] = (
             str(sidecar_model).strip() or None if sidecar_model is not None else None
         )
+        if self.sidecar_url and getattr(self.runtime, "mcp_experts", None) is not None:
+            if not self.runtime.mcp_experts.sidecar_url:
+                self.runtime.mcp_experts.sidecar_url = self.sidecar_url
+            if self.sidecar_model and not self.runtime.mcp_experts.sidecar_model:
+                self.runtime.mcp_experts.sidecar_model = self.sidecar_model
         self.backend_discovery: Optional[DiscoveredBackend] = backend_discovery
         self._backend_max_model_len: Optional[int] = (
             backend_discovery.max_model_len if backend_discovery is not None else None
@@ -411,6 +416,10 @@ class KVDeckDaemon:
                 "alert_level": wd_snap.alert_level,
                 "watchdog_alerts_count": len(wd_snap.alerts),
                 "pattern_buffer_count": pb_summary["count"],
+                "mcp_servers_count": int(summary.get("mcp_servers_count", 0)),
+                "mcp_tools_count": int(summary.get("mcp_tools_count", 0)),
+                "mcp_experts_count": int(summary.get("mcp_experts_count", 0)),
+                "mcp_saved_tokens": int(summary.get("mcp_saved_tokens", 0)),
                 "uptime_s": round(max(0.0, time.time() - self._started_at), 2),
             }
 
@@ -1582,6 +1591,41 @@ class KVDeckDaemon:
             _run_rescue()
 
     # ------------------------------------------------------------------
+    # Sprint 1B: Progressive-Disclosure MCP Tool Experts Endpoints
+    # ------------------------------------------------------------------
+
+    def handle_mcp_experts(self) -> dict[str, Any]:
+        with self._lock:
+            reg = self.runtime.mcp_experts
+            return {
+                "ok": True,
+                "servers": reg.list_servers(),
+                "experts": reg.list_experts(),
+                "tier0_meta_tools": reg.tier0_meta_tools(),
+                "token_savings": reg.token_savings_report(),
+                "telemetry": reg.telemetry(),
+                "status": self.get_status(),
+            }
+
+    def handle_mcp_discover(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        query = str(body.get("query") or "").strip()
+        domain = body.get("domain")
+        top_k = int(body.get("top_k") or 4)
+        use_sidecar = body.get("use_sidecar")
+        with self._lock:
+            res = self.runtime.mcp_experts.discover(
+                query,
+                domain=str(domain) if domain else None,
+                top_k=top_k,
+                use_sidecar=bool(use_sidecar) if use_sidecar is not None else None,
+            )
+            return {
+                **res,
+                "token_savings": self.runtime.mcp_experts.token_savings_report(),
+                "status": self.get_status(),
+            }
+
+    # ------------------------------------------------------------------
     # Transparent OpenAI-Compatible Flare / Tier-0 Universal Proxy (SSE + JSON)
     # ------------------------------------------------------------------
 
@@ -1900,6 +1944,9 @@ class KVDeckDaemon:
                     if path == "/v1/kvdeck/canary":
                         self._send_json(200, daemon.handle_canary())
                         return
+                    if path == "/v1/kvdeck/mcp/experts":
+                        self._send_json(200, daemon.handle_mcp_experts())
+                        return
                     if path in ("/v1/kvdeck/flare/v1/models", "/v1/models"):
                         daemon.proxy_flare_models(self)
                         return
@@ -1964,6 +2011,9 @@ class KVDeckDaemon:
                     if path == "/v1/kvdeck/check":
                         res = daemon.handle_check(body)
                         self._send_json(200 if res.get("ok") or "verdict" in res else 400, res)
+                        return
+                    if path == "/v1/kvdeck/mcp/discover":
+                        self._send_json(200, daemon.handle_mcp_discover(body))
                         return
                     if path in ("/v1/kvdeck/flare/v1/chat/completions", "/v1/chat/completions"):
                         daemon.proxy_flare_chat_completions(self, body)

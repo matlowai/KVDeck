@@ -1,0 +1,1003 @@
+"""Fast, Snappy Lightweight Interactive TUI (`KVDeckTUI`) for `kvdeck chat`.
+
+Design Goals:
+  - **Ultra-fast startup (`< 80 ms` import & boot):** Pure Python stdlib at import time;
+    NEVER imports `torch`, `numpy`, or heavy ML stacks. Optionally upgrades to `rich` +
+    `prompt_toolkit` lazily if installed in the active environment, AND falls back
+    seamlessly to a crisp pure-stdlib ANSI streaming renderer (`0` required third-party deps).
+  - **Live Top Status Strip:**
+      `[KVDeck | Tier | Soul | ctx% | LCARS GREEN/YELLOW/RED | MCP Experts: N (saved Xk tok) | chk:PASS]`
+  - **Collapsible `<think>` Live Stream:**
+      Streams compact dimmed live reasoning token counter / preview while thinking, cleanly
+      separating `<think>` from final markdown answer (with `/think` toggle to expand/collapse).
+  - **Compact Syntax/Color Diff Preview** on `edit`/`write` tool calls.
+  - **Non-Destructive Mid-Turn Steer Queue (`Ctrl-C` during generation):**
+      Pauses/interrupts the active turn cleanly without crashing the session, preserves
+      `SessionTree` + `.kvcore/`, and lets the user inject a steering correction into the next turn.
+  - **Interactive Slash Commands:**
+      `/help`, `/soul [preset]`, `/core`, `/wrap`, `/check [path]`, `/canary`,
+      `/mcp [list|experts|discover <q>|reload|savings]`, `/tree [id]` (ASCII branch tree + jump/fork),
+      `/think`, `/reload`, `/quit`.
+"""
+from __future__ import annotations
+
+import contextlib
+import difflib
+import hashlib
+import importlib.util
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TextIO
+
+# Pure-stdlib ANSI color codes (zero external dependencies; strictly inline — NEVER alt-screen!)
+ANSI_RESET = "\033[0m"
+ANSI_BOLD = "\033[1m"
+ANSI_DIM = "\033[2m"
+ANSI_RED = "\033[31m"
+ANSI_GREEN = "\033[32m"
+ANSI_YELLOW = "\033[33m"
+ANSI_BLUE = "\033[34m"
+ANSI_MAGENTA = "\033[35m"
+ANSI_CYAN = "\033[36m"
+ANSI_GRAY = "\033[90m"
+ANSI_BG_SLATE = "\033[48;5;235m"
+
+# DEC Mode 2026 Synchronized Output (prevents flicker on inline repaints; NEVER alt-screen \x1b[?1049h)
+DEC_SYNC_START = "\x1b[?2026h"
+DEC_SYNC_END = "\x1b[?2026l"
+
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[?0-9;]*[A-Za-z]")
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+
+
+def strip_ansi(text: str) -> str:
+    """Strip ANSI SGR and DEC private-mode escape sequences from `text`."""
+    return _ANSI_STRIP_RE.sub("", str(text or ""))
+
+
+@contextlib.contextmanager
+def synchronized_frame(stdout: TextIO, *, enabled: bool = True) -> Iterator[None]:
+    """Wrap an inline viewport repaint in DEC Mode 2026 (`\\x1b[?2026h` ... `\\x1b[?2026l`).
+
+    Guarantees `\\x1b[?2026l` is ALWAYS emitted in `finally:` (and on `SIGINT`) so the
+    terminal is never left frozen in synchronized output mode.
+    """
+    if not enabled:
+        yield
+        return
+
+    sync_open = False
+    prev_sigint: Any = None
+    installed_sigint = False
+
+    def _close_sync() -> None:
+        nonlocal sync_open
+        if sync_open:
+            sync_open = False
+            try:
+                stdout.write(DEC_SYNC_END)
+                stdout.flush()
+            except Exception:
+                pass
+
+    def _sigint_handler(signum: int, frame: Any) -> None:
+        _close_sync()
+        if callable(prev_sigint):
+            prev_sigint(signum, frame)
+        elif prev_sigint == signal.SIG_DFL:
+            raise KeyboardInterrupt
+
+    if threading.current_thread() is threading.main_thread():
+        try:
+            prev_sigint = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, _sigint_handler)
+            installed_sigint = True
+        except Exception:
+            installed_sigint = False
+
+    try:
+        stdout.write(DEC_SYNC_START)
+        stdout.flush()
+        sync_open = True
+        yield
+    finally:
+        _close_sync()
+        if installed_sigint:
+            try:
+                signal.signal(signal.SIGINT, prev_sigint)
+            except Exception:
+                pass
+
+
+class RenderedBlockCache:
+    """Caches rendered inline ANSI lines per finished message or `<think>` block."""
+
+    def __init__(self, *, max_entries: int = 256) -> None:
+        self._max_entries = max(16, int(max_entries))
+        self._cache: dict[tuple[str, str, bool, bool], tuple[str, ...]] = {}
+        self.hits: int = 0
+        self.misses: int = 0
+
+    def render(
+        self,
+        *,
+        kind: str,
+        raw_text: str,
+        ansi: bool,
+        show_think: bool,
+        renderer: Callable[[str], Sequence[str]],
+    ) -> tuple[str, ...]:
+        digest = hashlib.sha256(str(raw_text or "").encode("utf-8", errors="replace")).hexdigest()[:16]
+        key = (str(kind), digest, bool(ansi), bool(show_think) if kind == "think" else False)
+        cached = self._cache.get(key)
+        if cached is not None:
+            self.hits += 1
+            return cached
+        self.misses += 1
+        lines = tuple(renderer(raw_text))
+        if len(self._cache) >= self._max_entries:
+            oldest = next(iter(self._cache))
+            self._cache.pop(oldest, None)
+        self._cache[key] = lines
+        return lines
+
+    def invalidate_kind(self, kind: str) -> int:
+        keys = [k for k in self._cache if k[0] == kind]
+        for k in keys:
+            del self._cache[k]
+        return len(keys)
+
+    def stats(self) -> dict[str, int]:
+        return {"entries": len(self._cache), "hits": self.hits, "misses": self.misses}
+
+
+def _style(text: str, *codes: str, enabled: bool = True) -> str:
+    if not enabled or not codes:
+        return text
+    return f"{''.join(codes)}{text}{ANSI_RESET}"
+
+
+def _format_saved_tokens(tokens: int) -> str:
+    n = max(0, int(tokens))
+    if n >= 1000:
+        return f"{n / 1000.0:.1f}k"
+    return str(n)
+
+
+def detect_optional_tui_backends() -> dict[str, bool]:
+    """Check lazily whether optional `rich` and `prompt_toolkit` packages are importable."""
+    return {
+        "rich": importlib.util.find_spec("rich") is not None,
+        "prompt_toolkit": importlib.util.find_spec("prompt_toolkit") is not None,
+    }
+
+
+def _est_tokens_fast(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+class ThinkStreamSplitter:
+    """Incremental chunk-safe parser separating `<think>...</think>` from final answer content."""
+
+    def __init__(self) -> None:
+        self.in_think: bool = False
+        self._buf: str = ""
+
+    def feed(self, delta: str) -> list[tuple[str, str]]:
+        """Feed a content delta and return typed segments `[('think'|'answer', text), ...]`."""
+        if not delta:
+            return []
+        self._buf += str(delta)
+        out: list[tuple[str, str]] = []
+
+        while self._buf:
+            tag = _THINK_CLOSE if self.in_think else _THINK_OPEN
+            low = self._buf.lower()
+            idx = low.find(tag)
+            if idx != -1:
+                if idx > 0:
+                    out.append(("think" if self.in_think else "answer", self._buf[:idx]))
+                self._buf = self._buf[idx + len(tag) :]
+                self.in_think = not self.in_think
+                continue
+
+            # Hold back any suffix that could be a partial prefix of `<think>` or `</think>`
+            hold = 0
+            max_check = min(len(self._buf), len(tag) - 1)
+            for k in range(max_check, 0, -1):
+                if low.endswith(tag[:k]):
+                    hold = k
+                    break
+
+            emit_end = len(self._buf) - hold
+            if emit_end > 0:
+                out.append(("think" if self.in_think else "answer", self._buf[:emit_end]))
+                self._buf = self._buf[emit_end:]
+            break
+
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        """Flush any buffered partial tag characters at end-of-turn."""
+        if not self._buf:
+            return []
+        rem = self._buf
+        self._buf = ""
+        return [("think" if self.in_think else "answer", rem)]
+
+
+def format_status_strip(
+    status: Mapping[str, Any],
+    *,
+    alert_level: str = "GREEN",
+    ansi: bool = True,
+) -> str:
+    """Render the live top status strip:
+    `[KVDeck | Tier | Soul | ctx% | LCARS GREEN/YELLOW/RED | MCP Experts: N (saved Xk tok) | chk:PASS]`
+    """
+    tier = str(status.get("tier") or "text_api").upper()
+    soul = str(status.get("soul_id") or status.get("soul") or "default")
+    ctx_pct = float(status.get("context_fill_pct") or 0.0)
+    lcars = str(alert_level or status.get("alert_level") or "GREEN").strip().upper()
+    if lcars not in ("GREEN", "YELLOW", "RED"):
+        lcars = "GREEN"
+    mcp_experts = int(status.get("mcp_experts_count") or 0)
+    mcp_saved = int(status.get("mcp_saved_tokens") or 0)
+    chk_raw = status.get("last_check_verdict")
+    chk = str(chk_raw).strip().upper() if chk_raw else "IDLE"
+
+    lcars_color = ANSI_GREEN if lcars == "GREEN" else (ANSI_YELLOW if lcars == "YELLOW" else ANSI_RED)
+    chk_color = ANSI_GREEN if chk == "PASS" else (ANSI_YELLOW if chk == "WARN" else (ANSI_RED if chk == "FAIL" else ANSI_GRAY))
+    ctx_color = ANSI_GREEN if ctx_pct < 60.0 else (ANSI_YELLOW if ctx_pct < 75.0 else ANSI_RED)
+
+    parts = [
+        _style("KVDeck", ANSI_BOLD, ANSI_CYAN, enabled=ansi),
+        _style(tier, ANSI_BOLD, enabled=ansi),
+        _style(soul, ANSI_MAGENTA, enabled=ansi),
+        _style(f"ctx {ctx_pct:.1f}%", ctx_color, enabled=ansi),
+        _style(f"LCARS {lcars}", ANSI_BOLD, lcars_color, enabled=ansi),
+        _style(f"MCP Experts: {mcp_experts} (saved {_format_saved_tokens(mcp_saved)} tok)", ANSI_CYAN, enabled=ansi),
+        _style(f"chk:{chk}", ANSI_BOLD, chk_color, enabled=ansi),
+    ]
+    sep = _style(" | ", ANSI_DIM, enabled=ansi)
+    return f"[{sep.join(parts)}]"
+
+
+def format_ansi_diff_preview(
+    tool: str,
+    arguments: Mapping[str, Any],
+    result: Mapping[str, Any],
+    *,
+    color: bool = True,
+    max_lines: int = 16,
+) -> str:
+    """Format a compact ANSI-colored summary + unified diff preview for `edit`/`write` and tool results."""
+    tname = str(tool or "")
+    ok = bool(result.get("ok", True))
+
+    if result.get("vetoed"):
+        return _style(f"[vetoed] {tname}: {result.get('reasons')}", ANSI_BOLD, ANSI_RED, enabled=color)
+    if result.get("aborted"):
+        return _style(f"[aborted] {tname}", ANSI_YELLOW, enabled=color)
+    if not ok:
+        err_detail = result.get("error") or f"exit={result.get('exit_code')}"
+        return _style(f"[error] {tname}: {err_detail}", ANSI_RED, enabled=color)
+
+    if tname == "edit":
+        path = str(result.get("path") or arguments.get("path") or "")
+        old_lines = str(arguments.get("old_text") or "").splitlines()
+        new_lines = str(arguments.get("new_text") or "").splitlines()
+        header = _style(
+            f"[done] edit {path} (+{len(new_lines)} -{len(old_lines)} lines)",
+            ANSI_BOLD,
+            ANSI_GREEN,
+            enabled=color,
+        )
+        diff_lines = list(
+            difflib.unified_diff(
+                old_lines,
+                new_lines,
+                fromfile=f"a/{path}",
+                tofile=f"b/{path}",
+                lineterm="",
+                n=2,
+            )
+        )
+        if not diff_lines:
+            return header
+        rendered: list[str] = [header]
+        shown = diff_lines[: max(1, int(max_lines))]
+        for ln in shown:
+            if ln.startswith(("+++", "---")):
+                rendered.append("  " + _style(ln, ANSI_BOLD, ANSI_GRAY, enabled=color))
+            elif ln.startswith("@@"):
+                rendered.append("  " + _style(ln, ANSI_CYAN, enabled=color))
+            elif ln.startswith("+"):
+                rendered.append("  " + _style(ln, ANSI_GREEN, enabled=color))
+            elif ln.startswith("-"):
+                rendered.append("  " + _style(ln, ANSI_RED, enabled=color))
+            else:
+                rendered.append("  " + _style(ln, ANSI_DIM, enabled=color))
+        if len(diff_lines) > len(shown):
+            rendered.append(
+                "  " + _style(f"... (+{len(diff_lines) - len(shown)} more diff lines)", ANSI_DIM, enabled=color)
+            )
+        return "\n".join(rendered)
+
+    if tname == "write":
+        path = str(result.get("path") or arguments.get("path") or "")
+        content_lines = str(arguments.get("content") or "").splitlines()
+        n_bytes = int(result.get("bytes") or len(str(arguments.get("content") or "").encode("utf-8")))
+        header = _style(
+            f"[done] write {path} (+{len(content_lines)} lines, {n_bytes}B)",
+            ANSI_BOLD,
+            ANSI_GREEN,
+            enabled=color,
+        )
+        if not content_lines:
+            return header
+        cap = min(len(content_lines), max(1, min(int(max_lines), 8)))
+        rendered = [header]
+        for ln in content_lines[:cap]:
+            rendered.append("  " + _style(f"+{ln}", ANSI_GREEN, enabled=color))
+        if len(content_lines) > cap:
+            rendered.append(
+                "  " + _style(f"... (+{len(content_lines) - cap} more lines)", ANSI_DIM, enabled=color)
+            )
+        return "\n".join(rendered)
+
+    if tname == "read":
+        path = str(result.get("path") or arguments.get("path") or "")
+        return _style(f"[done] read {path} ({result.get('total_lines', 0)} lines)", ANSI_CYAN, enabled=color)
+
+    if tname == "bash":
+        return _style(f"[done] bash exit={result.get('exit_code', 0)}", ANSI_CYAN, enabled=color)
+
+    if tname == "mcp_discover":
+        matched = int(result.get("matched", len(result.get("cards") or ())))
+        lat = result.get("latency_ms", 0.0)
+        doms = ",".join(result.get("domains_matched") or ()) or "none"
+        return _style(
+            f"[done] mcp_discover matched={matched} domains=[{doms}] ({lat} ms, 0B T0 growth)",
+            ANSI_CYAN,
+            enabled=color,
+        )
+
+    if tname == "mcp_call":
+        qual = str(result.get("qualified_name") or f"{arguments.get('server', '')}.{arguments.get('tool', '')}")
+        lat = result.get("latency_ms", 0.0)
+        return _style(f"[done] mcp_call {qual} ({lat} ms)", ANSI_GREEN, enabled=color)
+
+    return _style(f"[done] {tname}", ANSI_GREEN, enabled=color)
+
+
+def format_ascii_session_tree(tree_text: str, *, color: bool = True) -> str:
+    """Colorize `SessionTree.render_tree()` ASCII branch output for interactive TUI display."""
+    if not color:
+        return tree_text
+    styled_lines: list[str] = []
+    for ln in str(tree_text or "").splitlines():
+        if ln.startswith("*"):
+            styled_lines.append(_style(ln, ANSI_BOLD, ANSI_GREEN, enabled=True))
+        elif "@" in ln:
+            styled_lines.append(_style(ln, ANSI_CYAN, enabled=True))
+        else:
+            styled_lines.append(ln)
+    return "\n".join(styled_lines)
+
+
+@dataclass
+class TurnRenderState:
+    """Per-turn streaming state for collapsible `<think>` separation & telemetry."""
+
+    thinking_chars: int = 0
+    thinking_tokens_est: int = 0
+    thinking_chunks: list[str] = None  # type: ignore[assignment]
+    answer_chunks: list[str] = None  # type: ignore[assignment]
+    saw_think: bool = False
+    think_banner_closed: bool = False
+    last_preview_ts: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.thinking_chunks is None:
+            self.thinking_chunks = []
+        if self.answer_chunks is None:
+            self.answer_chunks = []
+
+
+class KVDeckTUI:
+    """Lightweight keyboard-first interactive terminal UI for `kvdeck chat`.
+
+    Uses `rich` + `prompt_toolkit` lazily if installed and enabled, falling back cleanly
+    to pure-stdlib ANSI streaming when absent (or when `force_stdlib=True`).
+    """
+
+    SLASH_COMMANDS: tuple[str, ...] = (
+        "/help",
+        "/soul",
+        "/core",
+        "/wrap",
+        "/check",
+        "/canary",
+        "/mcp",
+        "/tree",
+        "/think",
+        "/reload",
+        "/quit",
+    )
+
+    def __init__(
+        self,
+        runtime: Any,
+        *,
+        stdin: Optional[TextIO] = None,
+        stdout: Optional[TextIO] = None,
+        agent_loop: bool = True,
+        max_tokens: int = 262_144,
+        ansi: Optional[bool] = None,
+        show_think: bool = False,
+        force_stdlib: bool = False,
+        watchdog: Optional[Any] = None,
+    ) -> None:
+        self.runtime = runtime
+        self.stdin: TextIO = stdin if stdin is not None else sys.stdin
+        self.stdout: TextIO = stdout if stdout is not None else sys.stdout
+        self.agent_loop: bool = bool(agent_loop)
+        self.max_tokens: int = int(max_tokens)
+        self.show_think: bool = bool(show_think)
+        self.watchdog = watchdog
+
+        # Respect NO_COLOR and non-TTY streams unless explicitly overridden
+        if ansi is None:
+            no_color = bool(os.environ.get("NO_COLOR"))
+            is_tty = bool(getattr(self.stdout, "isatty", lambda: False)())
+            self.ansi: bool = (not no_color) and is_tty
+        else:
+            self.ansi = bool(ansi)
+
+        self._rich_console: Any = None
+        self._pt_session: Any = None
+        self.backend_mode: str = "stdlib_ansi" if self.ansi else "stdlib_plain"
+
+        if not force_stdlib:
+            self._try_init_optional_backends()
+
+        self.last_thinking_text: str = ""
+        self.last_answer_text: str = ""
+        self._pending_steer_prompt: Optional[str] = None
+        self._queued_steer_texts: list[str] = []
+        self._queued_follow_up_texts: list[str] = []
+        self.input_buffer: str = ""
+        self._turn_active: bool = False
+        self._last_tool_args: dict[str, Mapping[str, Any]] = {}
+        self.block_cache: RenderedBlockCache = RenderedBlockCache()
+        self.inline_only: bool = True  # Strictly inline — NEVER alt-screen!
+
+    def _try_init_optional_backends(self) -> None:
+        """Lazily attach `rich` / `prompt_toolkit` ONLY if installed & stdout/stdin are real TTYs."""
+        avail = detect_optional_tui_backends()
+        out_is_tty = bool(getattr(self.stdout, "isatty", lambda: False)())
+        in_is_tty = bool(getattr(self.stdin, "isatty", lambda: False)())
+        if avail["rich"] and self.ansi and out_is_tty:
+            try:
+                from rich.console import Console  # type: ignore[import-not-found]
+
+                self._rich_console = Console(file=self.stdout, highlight=False, soft_wrap=True)
+                self.backend_mode = "rich"
+            except Exception:
+                self._rich_console = None
+        if avail["prompt_toolkit"] and in_is_tty and self.stdin is sys.stdin:
+            try:
+                from prompt_toolkit import PromptSession  # type: ignore[import-not-found]
+                from prompt_toolkit.completion import WordCompleter  # type: ignore[import-not-found]
+
+                self._pt_session = PromptSession(
+                    completer=WordCompleter(list(self.SLASH_COMMANDS), ignore_case=True)
+                )
+            except Exception:
+                self._pt_session = None
+
+    def _write(self, text: str) -> None:
+        self.stdout.write(text)
+        self.stdout.flush()
+
+    def _write_sync_frame(self, text: str) -> None:
+        """Emit an inline viewport repaint wrapped in DEC Mode 2026 when ANSI is enabled."""
+        with synchronized_frame(self.stdout, enabled=self.ansi):
+            self.stdout.write(text)
+            self.stdout.flush()
+
+    def render_finished_block(self, kind: str, raw_text: str) -> tuple[str, ...]:
+        """Render and cache inline ANSI lines for a finished `message` or `think` block."""
+        def _do_render(txt: str) -> list[str]:
+            if kind == "think":
+                toks = _est_tokens_fast(txt)
+                if not self.show_think:
+                    return [
+                        _style(
+                            f"[thought ~{toks} tok — /think to expand]",
+                            ANSI_DIM,
+                            ANSI_GRAY,
+                            enabled=self.ansi,
+                        )
+                    ]
+                out = [_style("[think]", ANSI_DIM, ANSI_CYAN, enabled=self.ansi)]
+                out.extend(
+                    _style(ln, ANSI_DIM, ANSI_GRAY, enabled=self.ansi)
+                    for ln in str(txt).splitlines()
+                )
+                out.append(_style("[/think]", ANSI_DIM, ANSI_CYAN, enabled=self.ansi))
+                return out
+            return str(txt).splitlines() or [""]
+
+        return self.block_cache.render(
+            kind=kind,
+            raw_text=raw_text,
+            ansi=self.ansi,
+            show_think=self.show_think,
+            renderer=_do_render,
+        )
+
+    # ------------------------------------------------------------------
+    # Dual-Queue Steering (Enter = Mid-Turn Steer, Alt+Enter = Follow-Up, Esc = Abort & Restore)
+    # ------------------------------------------------------------------
+
+    def queue_steer(self, message: str) -> dict[str, Any]:
+        """`Enter` during active generation: enqueue mid-turn steering (applied after active tool round)."""
+        msg = str(message or "").strip()
+        if not msg:
+            return {"ok": False, "queue": "steer", "error": "Steer message must be non-empty"}
+        res = self.runtime.steer(msg)
+        if res.get("ok"):
+            self._queued_steer_texts.append(msg)
+        return {"queue": "steer", **res}
+
+    def queue_follow_up(self, message: str) -> dict[str, Any]:
+        """`Alt+Enter`: enqueue a post-turn follow-up message (executed after active turn completes)."""
+        msg = str(message or "").strip()
+        if not msg:
+            return {"ok": False, "queue": "follow_up", "error": "Follow-up message must be non-empty"}
+        res = self.runtime.follow_up(msg)
+        if res.get("ok"):
+            self._queued_follow_up_texts.append(msg)
+        return {"queue": "follow_up", **res}
+
+    def handle_escape_abort(self) -> dict[str, Any]:
+        """`Escape`: cooperatively abort active turn and restore any queued steer/follow-up text to `input_buffer`."""
+        abort_res = self.runtime.abort()
+        restored: list[str] = []
+
+        # Drain runtime queues so aborted drafts aren't silently fired on the next turn
+        for q_attr in ("_steer_queue", "_follow_up_queue"):
+            q_obj = getattr(self.runtime, q_attr, None)
+            if q_obj is not None:
+                while True:
+                    try:
+                        item = q_obj.get_nowait()
+                        if str(item).strip():
+                            restored.append(str(item).strip())
+                    except Exception:
+                        break
+
+        for local_list in (self._queued_steer_texts, self._queued_follow_up_texts):
+            for item in local_list:
+                if item and item not in restored:
+                    restored.append(item)
+            local_list.clear()
+
+        if self._pending_steer_prompt:
+            if self._pending_steer_prompt not in restored:
+                restored.append(self._pending_steer_prompt)
+            self._pending_steer_prompt = None
+
+        if restored:
+            joined = "\n".join(restored)
+            self.input_buffer = f"{self.input_buffer}\n{joined}".strip() if self.input_buffer else joined
+
+        return {
+            "ok": True,
+            "aborted": bool(abort_res.get("aborted", True)),
+            "restored_count": len(restored),
+            "input_buffer": self.input_buffer,
+        }
+
+    def handle_key_action(self, action: str, text: str = "") -> dict[str, Any]:
+        """Dispatch dual-queue keyboard action: `'enter'` (steer), `'alt_enter'` (follow-up), `'escape'` (abort+restore)."""
+        act = str(action or "").strip().lower()
+        if act in ("enter", "steer"):
+            return self.queue_steer(text)
+        if act in ("alt_enter", "alt+enter", "meta_enter", "follow_up", "followup"):
+            return self.queue_follow_up(text)
+        if act in ("escape", "esc", "abort"):
+            return self.handle_escape_abort()
+        return {"ok": False, "error": f"Unknown key action: {action!r}"}
+
+    def _alert_level(self) -> str:
+        if self.watchdog is not None:
+            try:
+                return str(self.watchdog.evaluate().alert_level)
+            except Exception:
+                pass
+        return "GREEN"
+
+    def render_status_strip(self) -> str:
+        """Return the formatted live top status strip string."""
+        st = self.runtime.status_summary()
+        return format_status_strip(st, alert_level=self._alert_level(), ansi=self.ansi)
+
+    def render_help(self) -> str:
+        lines = [
+            _style("KVDeck Interactive Commands:", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi),
+            "  /help                           Show this command guide",
+            "  /soul [preset]                  Show or hot-swap .kvcore Soul preset",
+            "  /core [status|save|load <p>]    Inspect, checkpoint, or load .kvcore bundle",
+            "  /wrap [summary]                 Deliberate 75%-fill context wrap + .kvcore checkpoint",
+            "  /check [path]                   Blind clean-room Ritual #4 diff/config red-team check",
+            "  /canary                         Run Sensor #1 3-second Anti-Sandbagging Boot Canary",
+            "  /mcp [list|experts|discover <q>|reload|savings]  Progressive-disclosure MCP Tool Experts",
+            "  /tree [id | fork [id] [label]]  Visual ASCII session DAG + jump/fork branch",
+            "  /think                          Toggle collapsible <think> reasoning display",
+            "  /reload                         Hot-reload .kv_os/extensions/*.py, rules, skills & MCP",
+            "  /quit                           Exit interactive session cleanly",
+            _style("Tip: Press Ctrl-C mid-turn to pause and inject a non-destructive steering correction.", ANSI_DIM, enabled=self.ansi),
+        ]
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Slash Command Dispatch
+    # ------------------------------------------------------------------
+
+    def dispatch_slash_command(self, line: str) -> dict[str, Any]:
+        """Handle TUI-specific and runtime slash commands cleanly."""
+        raw = str(line or "").strip()
+        if not raw.startswith("/"):
+            return {"ok": False, "error": "Not a slash command"}
+
+        parts = raw[1:].split(None, 1)
+        cmd = parts[0].lower() if parts else ""
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd in ("quit", "exit"):
+            return {"ok": True, "action": "quit", "output": "Goodbye."}
+
+        if cmd == "help":
+            return {"ok": True, "command": "help", "output": self.render_help()}
+
+        if cmd == "think":
+            if arg.lower() in ("on", "expand", "show", "true", "1"):
+                self.show_think = True
+            elif arg.lower() in ("off", "collapse", "hide", "false", "0"):
+                self.show_think = False
+            else:
+                self.show_think = not self.show_think
+            state_lbl = "EXPANDED" if self.show_think else "COLLAPSED"
+            out_lines = [
+                _style(f"<think> display -> {state_lbl}", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi)
+            ]
+            if self.show_think and self.last_thinking_text:
+                cached_lines = self.render_finished_block("think", self.last_thinking_text)
+                out_lines.extend(cached_lines)
+            return {
+                "ok": True,
+                "command": "think",
+                "show_think": self.show_think,
+                "output": "\n".join(out_lines),
+            }
+
+        if cmd == "reload":
+            res = self.runtime.handle_slash_command("/reload")
+            mcp_res = self.runtime.mcp_experts.reload(connect_live=False)
+            sav = mcp_res["token_savings"]
+            base_out = str(res.get("output") or "Reloaded")
+            combined = (
+                f"{base_out}; mcp_servers={mcp_res['server_count']} "
+                f"mcp_tools={mcp_res['tool_count']} (saved {sav['saved_tokens']}t)"
+            )
+            return {**res, "mcp": mcp_res, "output": combined}
+
+        if cmd == "tree":
+            res = self.runtime.handle_slash_command(raw)
+            if res.get("ok") and res.get("output"):
+                res["output"] = format_ascii_session_tree(str(res["output"]), color=self.ansi)
+            return res
+
+        return self.runtime.handle_slash_command(raw)
+
+    # ------------------------------------------------------------------
+    # Streaming Event Renderer (Collapsible <think> + ANSI Diffs)
+    # ------------------------------------------------------------------
+
+    def render_stream_events(
+        self,
+        events: Sequence[Mapping[str, Any]] | Any,
+        *,
+        on_interrupt: Optional[Callable[[], Optional[str]]] = None,
+    ) -> dict[str, Any]:
+        """Consume a runtime/agent-loop event iterator with collapsible `<think>` & ANSI diffs.
+
+        Handles `KeyboardInterrupt` cleanly mid-turn: calls `runtime.abort()`, preserves
+        `SessionTree` & `.kvcore/`, and optionally collects a non-destructive steering correction.
+        """
+        splitter = ThinkStreamSplitter()
+        state = TurnRenderState()
+        interrupted = False
+        steered_text: Optional[str] = None
+        self._turn_active = True
+
+        def _emit_think_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            if not state.saw_think:
+                state.saw_think = True
+                if self.show_think:
+                    self._write(_style("\n[think]\n", ANSI_DIM, ANSI_CYAN, enabled=self.ansi))
+            state.thinking_chunks.append(chunk)
+            state.thinking_chars += len(chunk)
+            state.thinking_tokens_est = _est_tokens_fast("".join(state.thinking_chunks))
+
+            if self.show_think:
+                self._write(_style(chunk, ANSI_DIM, ANSI_GRAY, enabled=self.ansi))
+            else:
+                now = time.monotonic()
+                if state.thinking_chars == len(chunk) or (now - state.last_preview_ts) >= 0.15:
+                    state.last_preview_ts = now
+                    snippet = " ".join("".join(state.thinking_chunks)[-64:].split())
+                    if len(snippet) > 56:
+                        snippet = "..." + snippet[-53:]
+                    is_tty = bool(getattr(self.stdout, "isatty", lambda: False)())
+                    prefix = "\r" if is_tty else ""
+                    suffix = "" if is_tty else "\n"
+                    self._write(
+                        prefix
+                        + _style(
+                            f"[think: ~{state.thinking_tokens_est} tok · {snippet}]",
+                            ANSI_DIM,
+                            ANSI_GRAY,
+                            enabled=self.ansi,
+                        )
+                        + suffix
+                    )
+
+        def _close_think_banner_if_needed() -> None:
+            if state.saw_think and not state.think_banner_closed:
+                state.think_banner_closed = True
+                if self.show_think:
+                    self._write(_style("\n[/think]\n", ANSI_DIM, ANSI_CYAN, enabled=self.ansi))
+                else:
+                    is_tty = bool(getattr(self.stdout, "isatty", lambda: False)())
+                    lead = "\r" if is_tty else ""
+                    self._write(
+                        lead
+                        + _style(
+                            f"[thought ~{state.thinking_tokens_est} tok — /think to expand]\n",
+                            ANSI_DIM,
+                            ANSI_GRAY,
+                            enabled=self.ansi,
+                        )
+                    )
+
+        def _emit_answer_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            _close_think_banner_if_needed()
+            state.answer_chunks.append(chunk)
+            self._write(chunk)
+
+        try:
+            for ev in events:
+                et = str(ev.get("type") or "")
+                if et in ("thinking", "reasoning"):
+                    _emit_think_chunk(str(ev.get("delta") or ev.get("text") or ""))
+                elif et == "content":
+                    delta = str(ev.get("delta") or "")
+                    for seg_kind, seg_txt in splitter.feed(delta):
+                        if seg_kind == "think":
+                            _emit_think_chunk(seg_txt)
+                        else:
+                            _emit_answer_chunk(seg_txt)
+                elif et == "tool_call":
+                    _close_think_banner_if_needed()
+                    tname = str(ev.get("tool") or "")
+                    targs = ev.get("arguments") if isinstance(ev.get("arguments"), Mapping) else {}
+                    self._last_tool_args[tname] = targs
+                    preview = ""
+                    if tname == "bash":
+                        preview = f": {str(targs.get('command') or '')[:80]}"
+                    elif tname == "mcp_discover":
+                        preview = f": query={targs.get('query')!r}"
+                    elif tname == "mcp_call":
+                        preview = f": {targs.get('server', '')}.{targs.get('tool', '')}"
+                    elif targs.get("path"):
+                        preview = f": {targs['path']}"
+                    self._write(_style(f"\n[tool] {tname}{preview}\n", ANSI_BOLD, ANSI_BLUE, enabled=self.ansi))
+                elif et == "tool_output":
+                    delta = str(ev.get("delta") or "")
+                    if delta:
+                        self._write(_style(delta, ANSI_DIM, enabled=self.ansi))
+                elif et == "tool_result":
+                    tname = str(ev.get("tool") or "")
+                    res = ev.get("result") if isinstance(ev.get("result"), Mapping) else {}
+                    summary = format_ansi_diff_preview(
+                        tname,
+                        self._last_tool_args.get(tname, {}),
+                        res,
+                        color=self.ansi,
+                    )
+                    self._write_sync_frame(f"\n{summary}\n")
+                elif et == "steer_applied":
+                    self._write(
+                        _style(f"\n[steer] {ev.get('message', '')}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
+                    )
+                elif et == "follow_up_started":
+                    self._write(
+                        _style(f"\n[follow-up] {ev.get('message', '')}\n", ANSI_CYAN, enabled=self.ansi)
+                    )
+                elif et == "watch_veto":
+                    self._write(
+                        _style(
+                            f"\n[WATCH VETO] {ev.get('tool')}: {ev.get('reasons')}\n",
+                            ANSI_BOLD,
+                            ANSI_RED,
+                            enabled=self.ansi,
+                        )
+                    )
+                elif et == "context_wrap_triggered":
+                    sha = str((ev.get("wrap") or {}).get("core_sha256") or "")[:12]
+                    self._write(_style(f"\n[75% WRAP] core_sha={sha}\n", ANSI_YELLOW, enabled=self.ansi))
+                elif et == "aborted":
+                    self._write(_style(f"\n[paused/aborted] round={ev.get('round')}\n", ANSI_YELLOW, enabled=self.ansi))
+
+            for seg_kind, seg_txt in splitter.flush():
+                if seg_kind == "think":
+                    _emit_think_chunk(seg_txt)
+                else:
+                    _emit_answer_chunk(seg_txt)
+            _close_think_banner_if_needed()
+            if state.answer_chunks:
+                self._write("\n")
+        except KeyboardInterrupt:
+            interrupted = True
+            self.runtime.abort()
+            self._write(
+                _style(
+                    "\n[paused] Active turn interrupted cleanly (SessionTree & .kvcore preserved).\n",
+                    ANSI_BOLD,
+                    ANSI_YELLOW,
+                    enabled=self.ansi,
+                )
+            )
+            if on_interrupt is not None:
+                steered_text = on_interrupt()
+            else:
+                steered_text = self._prompt_steer_correction()
+            if steered_text:
+                self.runtime.steer(steered_text)
+                self._pending_steer_prompt = steered_text
+        finally:
+            self._turn_active = False
+
+        self.last_thinking_text = "".join(state.thinking_chunks)
+        self.last_answer_text = "".join(state.answer_chunks)
+        # Prime rendered ANSI block cache for finished message & <think> blocks
+        if self.last_thinking_text:
+            self.render_finished_block("think", self.last_thinking_text)
+        if self.last_answer_text:
+            self.render_finished_block("message", self.last_answer_text)
+        return {
+            "ok": not interrupted,
+            "interrupted": interrupted,
+            "steered_text": steered_text,
+            "thinking_tokens_est": state.thinking_tokens_est,
+            "thinking_text": self.last_thinking_text,
+            "answer_text": self.last_answer_text,
+        }
+
+    def _prompt_steer_correction(self) -> Optional[str]:
+        """Prompt user for a non-destructive steering correction after mid-turn `Ctrl-C`."""
+        try:
+            line = self._read_line("steer (blank to stay idle)> ")
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if line is None:
+            return None
+        clean = line.strip()
+        return clean or None
+
+    def _read_line(self, prompt_str: str) -> Optional[str]:
+        if self._pt_session is not None:
+            try:
+                return str(self._pt_session.prompt(prompt_str))
+            except EOFError:
+                return None
+        if self.stdin is sys.stdin:
+            try:
+                return input(prompt_str)
+            except EOFError:
+                return None
+        self._write(prompt_str)
+        raw = self.stdin.readline()
+        if not raw:
+            return None
+        return raw.rstrip("\r\n")
+
+    def run_turn(
+        self,
+        prompt_text: str,
+        *,
+        on_interrupt: Optional[Callable[[], Optional[str]]] = None,
+    ) -> dict[str, Any]:
+        """Run one interactive prompt turn (and execute any non-destructive steered retry cleanly)."""
+        current_prompt = str(prompt_text or "").strip()
+        last_res: dict[str, Any] = {"ok": True, "interrupted": False}
+        while current_prompt:
+            self.runtime.reset_abort()
+            stream = (
+                self.runtime.run_agent_loop(current_prompt, max_tokens=self.max_tokens)
+                if self.agent_loop
+                else self.runtime.run_turn(current_prompt, max_tokens=self.max_tokens)
+            )
+            last_res = self.render_stream_events(stream, on_interrupt=on_interrupt)
+            if last_res.get("interrupted") and self._pending_steer_prompt:
+                steer_msg = self._pending_steer_prompt
+                self._pending_steer_prompt = None
+                self._write(
+                    _style(f"[steer -> next turn] {steer_msg}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
+                )
+                current_prompt = f"[STEER CORRECTION]\n{steer_msg}"
+                continue
+            break
+        return last_res
+
+    def run_repl(self) -> int:
+        """Run the interactive keyboard-first TUI loop until `/quit` or EOF."""
+        width = shutil.get_terminal_size((100, 24)).columns
+        rule = _style("-" * min(max(width, 40), 110), ANSI_DIM, enabled=self.ansi)
+        self._write_sync_frame(
+            f"{self.render_status_strip()}\n{rule}\n"
+            + _style(
+                "Commands: /help /soul /core /wrap /check /canary /mcp /tree /think /reload /quit  "
+                "(Enter=steer, Alt+Enter=follow-up, Esc/Ctrl-C=abort)\n",
+                ANSI_DIM,
+                enabled=self.ansi,
+            )
+        )
+
+        while True:
+            try:
+                prompt_label = _style("kvdeck> ", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi)
+                raw_line = self._read_line(prompt_label)
+            except KeyboardInterrupt:
+                self._write("\n" + _style("(Use /quit or Ctrl-D to exit)\n", ANSI_DIM, enabled=self.ansi))
+                continue
+            if raw_line is None:
+                self._write("\n")
+                break
+            line = raw_line.strip()
+            if not line:
+                continue
+
+            prompt_to_run = line
+            if line.startswith("/"):
+                res = self.dispatch_slash_command(line)
+                if res.get("action") == "quit":
+                    self._write(f"{res.get('output', 'Goodbye.')}\n")
+                    break
+                if res.get("ok") and res.get("expanded_prompt"):
+                    prompt_to_run = str(res["expanded_prompt"])
+                else:
+                    out_txt = res.get("output") or res.get("error") or str(res)
+                    self._write_sync_frame(f"{out_txt}\n{self.render_status_strip()}\n")
+                    continue
+
+            self.run_turn(prompt_to_run)
+            self._write_sync_frame(f"{self.render_status_strip()}\n")
+        return 0

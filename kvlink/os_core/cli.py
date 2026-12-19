@@ -104,6 +104,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable upward AGENTS.md / CLAUDE.md discovery",
     )
     ap.add_argument("--offline", action="store_true", help="Mark runtime offline (no external cloud calls)")
+    ap.add_argument("--show-think", action="store_true", help="Expand <think> blocks by default in interactive TUI")
+    ap.add_argument("--no-tui", action="store_true", help="Disable ANSI TUI chrome in interactive mode")
     ap.add_argument(
         "prompt_args",
         nargs="*",
@@ -299,8 +301,16 @@ def format_compact_diff_summary(
     tool: str,
     arguments: Mapping[str, Any],
     result: Mapping[str, Any],
+    *,
+    color: bool = False,
+    show_diff: bool = False,
 ) -> str:
-    """Format a compact one-line summary (including `+add -del` line diffs for `edit`/`write`)."""
+    """Format a compact summary (including `+add -del` line diffs for `edit`/`write`, optional ANSI color preview)."""
+    if color or show_diff:
+        from .tui import format_ansi_diff_preview
+
+        return format_ansi_diff_preview(tool, arguments, result, color=color)
+
     tname = str(tool or "")
     ok = bool(result.get("ok", True))
     if result.get("vetoed"):
@@ -326,6 +336,11 @@ def format_compact_diff_summary(
         return f"[done] read {path} ({result.get('total_lines', 0)} lines)"
     if tname == "bash":
         return f"[done] bash exit={result.get('exit_code', 0)}"
+    if tname == "mcp_discover":
+        return f"[done] mcp_discover matched={result.get('matched', 0)} ({result.get('latency_ms', 0)}ms)"
+    if tname == "mcp_call":
+        qual = str(result.get("qualified_name") or f"{arguments.get('server', '')}.{arguments.get('tool', '')}")
+        return f"[done] mcp_call {qual} ({result.get('latency_ms', 0)}ms)"
     return f"[done] {tname}"
 
 
@@ -1039,6 +1054,7 @@ def _main_legacy(
         excluded_tools=parse_csv_list(args.exclude_tools),
         no_tools=args.no_tools,
         offline=args.offline,
+        sidecar_url=args.sidecar,
     )
     try:
         if args.mode == "rpc":
@@ -1054,7 +1070,10 @@ def _main_legacy(
         piped_stdin = ""
         is_tty = bool(getattr(in_s, "isatty", lambda: True)())
         if not is_tty and (args.print_mode or args.mode == "json" or file_refs or msg_text):
-            piped_stdin = in_s.read()
+            try:
+                piped_stdin = in_s.read()
+            except OSError:
+                piped_stdin = ""
 
         if args.print_mode or args.mode == "json" or file_refs or msg_text or piped_stdin.strip():
             prompt = prepare_prompt_with_attachments(
@@ -1074,53 +1093,19 @@ def _main_legacy(
                 stdout=out_s,
             )
 
-        # Interactive text REPL
-        out_s.write(
-            f"KVDeck CLI ready · {os_rt.format_status_line()}\n"
-            "Commands: /model /soul /wrap /tree /rewind /ask /status /help /quit "
-            "(+ /core /mount /ast-mount /yoink /reload-brick /bus /fork /switch /bookmark /diff-branch /gc /watch /reload)\n"
+        # Interactive lightweight TUI (`kvdeck chat` / interactive REPL)
+        from .tui import KVDeckTUI
+
+        tui = KVDeckTUI(
+            os_rt,
+            stdin=in_s,
+            stdout=out_s,
+            agent_loop=args.agent_loop,
+            max_tokens=args.max_tokens,
+            ansi=False if args.no_tui else None,
+            show_think=bool(args.show_think),
         )
-        out_s.flush()
-        last_tool_args: dict[str, Mapping[str, Any]] = {}
-        while True:
-            try:
-                if in_s is sys.stdin:
-                    line = input("kvdeck> ").strip()
-                else:
-                    out_s.write("kvdeck> ")
-                    out_s.flush()
-                    raw_ln = in_s.readline()
-                    if not raw_ln:
-                        break
-                    line = raw_ln.strip()
-            except (EOFError, KeyboardInterrupt):
-                out_s.write("\n")
-                out_s.flush()
-                break
-            if not line:
-                continue
-            if line in ("/quit", "/exit"):
-                break
-            prompt_to_run = line
-            if line.startswith("/"):
-                res = os_rt.handle_slash_command(line)
-                if res.get("ok") and res.get("expanded_prompt"):
-                    prompt_to_run = str(res["expanded_prompt"])
-                else:
-                    out_s.write(f"{res.get('output') or res.get('error') or res}\n")
-                    out_s.flush()
-                    continue
-            os_rt.reset_abort()
-            stream = (
-                os_rt.run_agent_loop(prompt_to_run, max_tokens=args.max_tokens)
-                if args.agent_loop
-                else os_rt.run_turn(prompt_to_run, max_tokens=args.max_tokens)
-            )
-            for ev in stream:
-                _render_text_event(ev, out_s, last_tool_args=last_tool_args)
-            out_s.write(f"\n{os_rt.format_status_line()}\n")
-            out_s.flush()
-        return 0
+        return tui.run_repl()
     finally:
         os_rt.close()
 

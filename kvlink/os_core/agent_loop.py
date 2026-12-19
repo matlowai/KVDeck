@@ -21,6 +21,9 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 
+from .mcp_experts import TIER0_MCP_META_TOOLS
+from .tools import normalize_cosmetic_aliases
+
 _TOOL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
 _TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
 _PATCH_TAG_RE = re.compile(r"<patch>\s*(.*?)\s*</patch>", re.S | re.I)
@@ -221,6 +224,7 @@ class AgentLoop:
         *,
         max_rounds: int = 16,
         expose_kv_tools: bool = False,
+        expose_mcp_tools: Optional[bool] = None,
         allowed_tools: Optional[Sequence[str]] = None,
         excluded_tools: Optional[Sequence[str]] = None,
         no_tools: bool = False,
@@ -228,6 +232,7 @@ class AgentLoop:
         self.runtime = runtime
         self.max_rounds = max(1, int(max_rounds))
         self.expose_kv_tools = bool(expose_kv_tools)
+        self.expose_mcp_tools = expose_mcp_tools
         self.allowed_tools: Optional[frozenset[str]] = (
             frozenset(str(t).strip() for t in allowed_tools if str(t).strip())
             if allowed_tools is not None
@@ -294,8 +299,13 @@ class AgentLoop:
             return False
         return True
 
-    def list_tools(self, *, expose_kv_tools: Optional[bool] = None) -> list[dict[str, Any]]:
-        """Return minimalist 4-tool foreground (`read`, `write`, `edit`, `bash`) + optional `consult_oracle` (+ opt-in KV tools)."""
+    def list_tools(
+        self,
+        *,
+        expose_kv_tools: Optional[bool] = None,
+        expose_mcp_tools: Optional[bool] = None,
+    ) -> list[dict[str, Any]]:
+        """Return minimalist 4-tool foreground (`read`, `write`, `edit`, `bash`) + optional `consult_oracle` & Tier-0 MCP meta-tools."""
         core_tools: list[dict[str, Any]] = [
             {
                 "name": "read",
@@ -368,6 +378,21 @@ class AgentLoop:
                     "required": ["question"],
                 },
             })
+
+        has_mcp_fn = getattr(self.runtime, "has_mcp_experts", None)
+        if expose_mcp_tools is not None:
+            show_mcp = bool(expose_mcp_tools)
+        elif self.expose_mcp_tools is not None:
+            show_mcp = bool(self.expose_mcp_tools)
+        else:
+            show_mcp = bool(callable(has_mcp_fn) and has_mcp_fn())
+        if show_mcp:
+            for meta_tool in TIER0_MCP_META_TOOLS:
+                core_tools.append({
+                    "name": meta_tool["name"],
+                    "description": meta_tool["description"],
+                    "parameters": dict(meta_tool["parameters"]),
+                })
 
         show_kv = self.expose_kv_tools if expose_kv_tools is None else bool(expose_kv_tools)
         if show_kv:
@@ -486,14 +511,25 @@ class AgentLoop:
     ) -> dict[str, Any]:
         """Dispatch one core, KV-native, or extension tool with `on_before_tool` gate enforcement."""
         tname = str(name or "").strip()
-        args = dict(arguments or {})
+        args = normalize_cosmetic_aliases(tname, arguments, style="kvdeck")
 
         if not self._tool_permitted(tname):
             return {"ok": False, "tool": tname, "error": f"Tool disabled by CLI/runtime policy: {tname!r}"}
 
+        gate_payload: dict[str, Any] = {"tool": tname, "arguments": args, "round": round_idx}
+        if tname == "mcp_call":
+            _mcp_srv = str(args.get("server") or "").strip().lower()
+            _mcp_tool = str(args.get("tool") or "").strip()
+            _inner_args = args.get("arguments")
+            gate_payload["mcp_server"] = _mcp_srv
+            gate_payload["mcp_tool"] = _mcp_tool
+            gate_payload["qualified_name"] = f"mcp.{_mcp_srv}.{_mcp_tool}" if _mcp_srv else _mcp_tool
+            gate_payload["arguments"] = dict(_inner_args) if isinstance(_inner_args, Mapping) else {}
+            gate_payload["raw_arguments"] = args
+
         gate = self.runtime.extensions.emit_gate(
             "on_before_tool",
-            {"tool": tname, "arguments": args, "round": round_idx},
+            gate_payload,
         )
         if not gate.allowed:
             return {
@@ -513,6 +549,7 @@ class AgentLoop:
                     mount_to_kv=bool(args.get("mount_to_kv", True)),
                     start_line=args.get("start_line"),
                     end_line=args.get("end_line"),
+                    hashline=bool(args.get("hashline", False)),
                 )
             elif tname == "write":
                 res = self.runtime.tools.write(
@@ -521,12 +558,19 @@ class AgentLoop:
                     sync_kv=bool(args.get("sync_kv", True)),
                 )
             elif tname == "edit":
-                res = self.runtime.tools.edit(
-                    str(args["path"]),
-                    str(args["old_text"]),
-                    str(args["new_text"]),
-                    sync_kv=bool(args.get("sync_kv", True)),
-                )
+                if args.get("hashline_edits") is not None:
+                    res = self.runtime.tools.edit_hashline(
+                        str(args["path"]),
+                        args["hashline_edits"],
+                        sync_kv=bool(args.get("sync_kv", True)),
+                    )
+                else:
+                    res = self.runtime.tools.edit(
+                        str(args["path"]),
+                        str(args["old_text"]),
+                        str(args["new_text"]),
+                        sync_kv=bool(args.get("sync_kv", True)),
+                    )
             elif tname == "bash":
                 res = self.runtime.tools.bash(
                     str(args["command"]),
@@ -540,6 +584,19 @@ class AgentLoop:
                     failing_traceback=str(args.get("failing_traceback") or ""),
                     budget_tokens=int(args.get("budget_tokens", 10_000)),
                     template=args.get("template"),
+                )
+            elif tname == "mcp_discover":
+                res = self.runtime.tools.mcp_discover(
+                    str(args.get("query") or ""),
+                    domain=args.get("domain"),
+                    top_k=int(args.get("top_k", 4)),
+                )
+            elif tname == "mcp_call":
+                res = self.runtime.tools.mcp_call(
+                    str(args.get("server") or ""),
+                    str(args.get("tool") or ""),
+                    arguments=args.get("arguments"),
+                    check_gate=False,
                 )
             elif tname == "mem.search":
                 self.runtime.ast_index.sync()
