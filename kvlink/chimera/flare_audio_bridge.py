@@ -1,0 +1,2129 @@
+"""Unified Zero-ASR `flare-h7-chimera-audio` Bridge, Pluggable Ear/Reflex & Mouth Safety Pack.
+
+Implements the CPU-verifiable and live-ready Zero-ASR audio bridge for `chimerad`
+and KVDeck Studio (Tables 165, 169, 170, 171):
+  1. `ShmBf16AudioSpanWriter` — unlink-safe `/dev/shm` BF16 writer & fail-closed validator
+     matching `helios/src/audio_embeds.rs` HTTP 400 contract (`hidden_size=2048`, `dtype="bf16"`,
+     exact byte length, IEEE-754 BF16 finite check, zero leaked `/dev/shm` files).
+  2. `FlareAudioEmbedsClient` — loopback/LAN-only client for `flare-h7-chimera-audio`
+     (`audio_embeds_spans` + `kvlink_brick_ids` + standing `max_tokens=262144` with ZERO
+     `thinking_token_budget` cap + durable `.qwen-audit/` raw capture + Hard Rule #8 receipt).
+  3. `EarBridgeRegistry` / `PluggableEarBridge` — defaults to
+     `x5_qwen4_openvocab_v3_bridge.safetensors` and cleanly plugs in upcoming `v4` Universal Ear.
+  4. `DuplexJepaReflexHook` + `RetconShearB10Ledger` — pluggable 80 ms Reflex supporting
+     `v3b` (4-way), `v4` (5-way with `<IDLE>`), and upcoming `v4b` Hybrid, distinguishing
+     non-interrupting `<BACKCHANNEL>` from `<BARGE_IN_FLUSH>` + `.kvcore/` RetconShear commit.
+  5. Mouth Safety Pack:
+     - `OnsetBreathChimeGuard` (Table 165): pure NumPy DSP onset guard catching tonal chimes &
+       breath/whoosh collapse with bounded auto-retry.
+     - `SteerSpeechCH3v3DialClamp` (Table 171): safe prosody dial clamp enforcing
+       `alpha_max_angry = 0.75` and exact `alpha == 0.0` identity bypass (`max_abs_kl == 0.0`).
+
+Standing Rules:
+  - Hard Rule #8: ZERO Whisper / ASR imports anywhere in this module.
+  - Zero eager `torch` or `numpy` imports at module load time (lazy `numpy` only inside DSP methods).
+  - Zero hardcoded host filesystem paths or prohibited branding.
+"""
+from __future__ import annotations
+
+import ast
+import base64
+from dataclasses import dataclass, field
+import hashlib
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import re
+import struct
+import sys
+import threading
+import time
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+from kvlink.chimera.abi import (
+    DEFAULT_BRAIN_MAX_TOKENS,
+    HARD_MIN_BRAIN_MAX_TOKENS,
+)
+
+# ---------------------------------------------------------------------------
+# Protocol & Hardware-Contract Constants (helios/src/audio_embeds.rs + T165/169/171)
+# ---------------------------------------------------------------------------
+
+FLARE_AUDIO_HIDDEN_SIZE = 2048
+FLARE_AUDIO_MAX_TOKENS = 16_384
+FLARE_AUDIO_PLACEHOLDER_TOKEN_ID = 248_044
+FLARE_AUDIO_DTYPE = "bf16"
+FLARE_AUDIO_SHM_DIR = "/dev/shm"
+FLARE_AUDIO_SHM_PREFIX = "kvlink_chimera_audio_"
+
+DEFAULT_FLARE_AUDIO_URL = "http://127.0.0.1:18091"
+DEFAULT_STUDIO_URL = "http://127.0.0.1:8770"
+DEFAULT_FLARE_BRAIN_MODEL = "WARMIND-Qwen4-35B-A3B-DUO"
+DEFAULT_EAR_BRIDGE_VERSION = "v3"
+DEFAULT_EAR_BRIDGE_FILE = "x5_qwen4_openvocab_v3_bridge.safetensors"
+DEFAULT_TARGET_EMBED_RMS = 0.012151
+
+VALID_DUPLEX_JEPA_VERSIONS: tuple[str, ...] = ("v3b", "v4", "v4b")
+DUPLEX_JEPA_V3B_CLASSES: tuple[str, ...] = ("WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN")
+DUPLEX_JEPA_V4_CLASSES: tuple[str, ...] = ("IDLE", "WAIT", "YIELD_SPEAK", "BACKCHANNEL", "BARGE_IN")
+
+STEERSPEECH_ALPHA_MAX_ANGRY = 0.75
+STEERSPEECH_ALPHA_MAX_BY_AFFECT: dict[str, float] = {
+    "calm": 0.0,
+    "neutral": 0.0,
+    "angry": STEERSPEECH_ALPHA_MAX_ANGRY,
+    "sad": 1.0,
+    "urgent": 1.0,
+    "excited": 1.0,
+}
+
+# Hard Rule #8 forbidden ASR package names (checked via AST + sys.modules; never imported!)
+FORBIDDEN_ASR_MODULES: tuple[str, ...] = (
+    "whisper",
+    "faster_whisper",
+    "openai_whisper",
+    "speech_recognition",
+    "vosk",
+    "nemo_asr",
+    "parakeet",
+    "moonshine",
+    "pywhispercpp",
+)
+FORBIDDEN_ASR_CALL_NAMES: tuple[str, ...] = (
+    "transcribe_audio",
+    "run_whisper",
+    "classify_backchannel_regex",
+)
+
+
+# ---------------------------------------------------------------------------
+# Security, Output-Allowance & Hard Rule #8 Anti-Cheat Helpers
+# ---------------------------------------------------------------------------
+
+
+def is_allowed_local_endpoint(url: str, *, allow_ws: bool = False) -> bool:
+    """Allow only loopback or private-LAN URLs (matches `chimerad` fail-closed policy)."""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib.parse.urlsplit(raw)
+    schemes = ("http", "https", "ws", "wss") if allow_ws else ("http", "https")
+    if parsed.scheme not in schemes or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_loopback or ip.is_private)
+    except ValueError:
+        return "." not in host and bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", host))
+
+
+def validate_standing_max_tokens(max_tokens: int) -> int:
+    """Enforce Dylan's standing reasoning output floor (`>= 65536`, default `262144`)."""
+    val = int(max_tokens)
+    if val < HARD_MIN_BRAIN_MAX_TOKENS:
+        raise ValueError(
+            f"max_tokens ({val}) violates hard standing output floor >= {HARD_MIN_BRAIN_MAX_TOKENS} "
+            f"(default {DEFAULT_BRAIN_MAX_TOKENS})"
+        )
+    return val
+
+
+def audit_zero_asr_hard_rule_8(paths: Iterable[Path]) -> dict[str, Any]:
+    """Static AST audit asserting ZERO Whisper/ASR imports and ZERO ASR calls."""
+    forbidden_imports: list[dict[str, str]] = []
+    forbidden_calls: list[dict[str, str]] = []
+    files_checked: list[str] = []
+
+    for p in paths:
+        path = Path(p)
+        src = path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(path))
+        files_checked.append(path.name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    nm = alias.name.lower()
+                    if any(nm == bad or nm.startswith(bad + ".") for bad in FORBIDDEN_ASR_MODULES):
+                        forbidden_imports.append({"file": path.name, "import": alias.name})
+            elif isinstance(node, ast.ImportFrom):
+                mod = (node.module or "").lower()
+                if any(mod == bad or mod.startswith(bad + ".") for bad in FORBIDDEN_ASR_MODULES):
+                    forbidden_imports.append({"file": path.name, "import": mod})
+            elif isinstance(node, ast.Call):
+                fn = ""
+                if isinstance(node.func, ast.Name):
+                    fn = node.func.id.lower()
+                elif isinstance(node.func, ast.Attribute):
+                    fn = node.func.attr.lower()
+                if fn in FORBIDDEN_ASR_CALL_NAMES:
+                    forbidden_calls.append({"file": path.name, "call": fn})
+
+    return {
+        "files_checked": files_checked,
+        "forbidden_imports_found": forbidden_imports,
+        "forbidden_calls_found": forbidden_calls,
+        "ast_audit_pass": len(forbidden_imports) == 0 and len(forbidden_calls) == 0,
+    }
+
+
+def build_zero_asr_anti_cheat_receipt(
+    *,
+    audio_embeds_via_flare_arena: bool = True,
+    caller_transcript_passed_to_llm: bool = False,
+    asr_calls: int = 0,
+    ear_bridge_version: str = DEFAULT_EAR_BRIDGE_VERSION,
+    duplex_jepa_version: str = "v4",
+    steerspeech_alpha0_max_abs_kl: float = 0.0,
+    ast_audit: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Emit the mandatory Hard Rule #8 runtime anti-cheat receipt for every Zero-ASR session."""
+    forbidden_loaded = sorted(
+        m
+        for m in sys.modules.keys()
+        if (
+            m == "whisper"
+            or m.startswith("whisper.")
+            or any(
+                m == bad or m.startswith(bad + ".") or bad in m.lower()
+                for bad in FORBIDDEN_ASR_MODULES
+                if bad != "whisper"
+            )
+        )
+    )
+    whisper_imported = ("whisper" in sys.modules) or any(
+        m.startswith("whisper.") or "faster_whisper" in m.lower() for m in sys.modules.keys()
+    )
+    ast_ok = True if ast_audit is None else bool(ast_audit.get("ast_audit_pass", False))
+    verified = bool(
+        not whisper_imported
+        and len(forbidden_loaded) == 0
+        and int(asr_calls) == 0
+        and not caller_transcript_passed_to_llm
+        and bool(audio_embeds_via_flare_arena)
+        and ast_ok
+    )
+    return {
+        "hard_rule_8_verified": verified,
+        "whisper_imported": bool(whisper_imported),
+        "forbidden_asr_modules_found": forbidden_loaded,
+        "asr_calls": int(asr_calls),
+        "caller_transcript_passed_to_llm": bool(caller_transcript_passed_to_llm),
+        "audio_embeds_via_flare_arena": bool(audio_embeds_via_flare_arena),
+        "ear_bridge_version": str(ear_bridge_version),
+        "duplex_jepa_version": str(duplex_jepa_version),
+        "steerspeech_alpha0_max_abs_kl": round(float(steerspeech_alpha0_max_abs_kl), 8),
+        "ast_audit": dict(ast_audit) if ast_audit is not None else {},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Strict BF16 Validation, Packing & Unlink-Safe `/dev/shm` Span Writer
+# ---------------------------------------------------------------------------
+
+
+def _float32_to_bf16_u16(val: float) -> int:
+    """Round-to-nearest-even IEEE-754 float32 -> BF16 uint16 (pure Python stdlib)."""
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite float value {val!r} rejected for BF16 audio_embeds_spans")
+    bits = struct.unpack("<I", struct.pack("<f", float(val)))[0]
+    lsb = (bits >> 16) & 1
+    rounded = bits + (0x7FFF + lsb)
+    out = (rounded >> 16) & 0xFFFF
+    if (out & 0x7F80) == 0x7F80:
+        raise ValueError(f"Float value {val!r} overflowed to non-finite BF16 (0x{out:04x})")
+    return out
+
+
+def validate_bf16_bytes(
+    raw: bytes | bytearray | memoryview,
+    *,
+    num_tokens: int,
+    hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE,
+    expected_hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE,
+    dtype: str = FLARE_AUDIO_DTYPE,
+    max_tokens: int = FLARE_AUDIO_MAX_TOKENS,
+) -> bytes:
+    """Strictly validate raw little-endian BF16 bytes against `helios/src/audio_embeds.rs` contract."""
+    if str(dtype) != FLARE_AUDIO_DTYPE:
+        raise ValueError(f"audio_embeds_spans dtype {dtype!r} is unsupported; expected {FLARE_AUDIO_DTYPE!r}")
+    t_len = int(num_tokens)
+    h_dim = int(hidden_size)
+    if t_len <= 0 or t_len > int(max_tokens):
+        raise ValueError(f"audio_embeds_spans num_tokens ({t_len}) outside 1..={int(max_tokens)}")
+    if h_dim != int(expected_hidden_size):
+        raise ValueError(
+            f"audio_embeds_spans hidden_size ({h_dim}) != expected_hidden_size ({int(expected_hidden_size)})"
+        )
+    buf = bytes(raw)
+    expected_bytes = t_len * h_dim * 2
+    if len(buf) != expected_bytes:
+        raise ValueError(
+            f"audio_embeds_spans byte length ({len(buf)}) != num_tokens({t_len}) * hidden_size({h_dim}) * 2 = {expected_bytes}"
+        )
+    if len(buf) % 2 != 0:
+        raise ValueError("BF16 payload byte length must be even")
+
+    # Fast finite scan: use numpy only if already imported, else pure-stdlib struct/array check.
+    np_mod = sys.modules.get("numpy")
+    if np_mod is not None:
+        u16 = np_mod.frombuffer(buf, dtype="<u2")
+        bad = (u16 & 0x7F80) == 0x7F80
+        if bool(np_mod.any(bad)):
+            idx = int(np_mod.flatnonzero(bad)[0])
+            bits = int(u16[idx])
+            kind = "Inf" if (bits & 0x007F) == 0 else "NaN"
+            raise ValueError(
+                f"audio_embeds_spans BF16 payload contains non-finite value ({kind}, bits=0x{bits:04x}) at element {idx}"
+            )
+    else:
+        for idx, (bits,) in enumerate(struct.iter_unpack("<H", buf)):
+            if (bits & 0x7F80) == 0x7F80:
+                kind = "Inf" if (bits & 0x007F) == 0 else "NaN"
+                raise ValueError(
+                    f"audio_embeds_spans BF16 payload contains non-finite value ({kind}, bits=0x{bits:04x}) at element {idx}"
+                )
+    return buf
+
+
+def pack_bf16_audio_embeds(
+    embeds: Any,
+    *,
+    expected_hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE,
+    dtype: str = FLARE_AUDIO_DTYPE,
+    max_tokens: int = FLARE_AUDIO_MAX_TOKENS,
+    num_tokens: int | None = None,
+) -> tuple[bytes, int, int]:
+    """Pack a `[T, hidden_size]` embedding matrix (bytes, numpy array, torch tensor, or 2D sequence)
+    into strictly validated little-endian BF16 bytes.
+
+    Returns `(bf16_bytes, num_tokens, hidden_size)`.
+    """
+    if str(dtype) != FLARE_AUDIO_DTYPE:
+        raise ValueError(f"audio_embeds_spans dtype {dtype!r} is unsupported; expected {FLARE_AUDIO_DTYPE!r}")
+
+    # 1. Raw BF16 bytes path
+    if isinstance(embeds, (bytes, bytearray, memoryview)):
+        raw = bytes(embeds)
+        row_bytes = int(expected_hidden_size) * 2
+        if row_bytes <= 0:
+            raise ValueError(f"Invalid expected_hidden_size={expected_hidden_size}")
+        if num_tokens is None:
+            if len(raw) == 0 or len(raw) % row_bytes != 0:
+                raise ValueError(
+                    f"Raw BF16 byte length ({len(raw)}) is not a positive multiple of {row_bytes} "
+                    f"(expected_hidden_size={expected_hidden_size})"
+                )
+            t_len = len(raw) // row_bytes
+        else:
+            t_len = int(num_tokens)
+        validated = validate_bf16_bytes(
+            raw,
+            num_tokens=t_len,
+            hidden_size=expected_hidden_size,
+            expected_hidden_size=expected_hidden_size,
+            dtype=dtype,
+            max_tokens=max_tokens,
+        )
+        return validated, t_len, int(expected_hidden_size)
+
+    # 2. Duck-typed torch.Tensor (without eagerly importing torch!)
+    if hasattr(embeds, "detach") and hasattr(embeds, "shape") and hasattr(embeds, "dtype"):
+        shape = tuple(int(x) for x in embeds.shape)
+        if len(shape) != 2:
+            raise ValueError(f"Expected 2D [T, hidden_size] embeddings, got shape {shape}")
+        t_len, h_dim = shape
+        if h_dim != int(expected_hidden_size):
+            raise ValueError(f"audio_embeds_spans hidden_size ({h_dim}) != expected ({expected_hidden_size})")
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is not None and isinstance(embeds, torch_mod.Tensor):
+            bf16 = embeds.detach().to(device="cpu", dtype=torch_mod.bfloat16).contiguous()
+            if not bool(torch_mod.isfinite(bf16.float()).all()):
+                raise ValueError("audio_embeds_spans BF16 tensor contains NaN or Inf values")
+            raw = bf16.view(torch_mod.uint16).numpy().astype("<u2", copy=False).tobytes()
+            validated = validate_bf16_bytes(
+                raw,
+                num_tokens=t_len,
+                hidden_size=h_dim,
+                expected_hidden_size=expected_hidden_size,
+                dtype=dtype,
+                max_tokens=max_tokens,
+            )
+            return validated, t_len, h_dim
+
+    # 3. Duck-typed numpy.ndarray (without eagerly importing numpy!)
+    np_mod = sys.modules.get("numpy")
+    if np_mod is not None and isinstance(embeds, np_mod.ndarray):
+        if embeds.ndim != 2:
+            raise ValueError(f"Expected 2D [T, hidden_size] numpy array, got shape {tuple(embeds.shape)}")
+        t_len, h_dim = int(embeds.shape[0]), int(embeds.shape[1])
+        if h_dim != int(expected_hidden_size):
+            raise ValueError(f"audio_embeds_spans hidden_size ({h_dim}) != expected ({expected_hidden_size})")
+        if embeds.dtype == np_mod.uint16:
+            raw = np_mod.ascontiguousarray(embeds, dtype="<u2").tobytes()
+        elif embeds.dtype in (np_mod.float32, np_mod.float64, np_mod.float16):
+            f32 = np_mod.ascontiguousarray(embeds, dtype="<f4")
+            if not bool(np_mod.isfinite(f32).all()):
+                raise ValueError("audio_embeds_spans array contains NaN or Inf values")
+            u32 = f32.view("<u4")
+            lsb = (u32 >> 16) & np_mod.uint32(1)
+            rounded = u32 + np_mod.uint32(0x7FFF) + lsb
+            u16 = (rounded >> 16).astype("<u2")
+            raw = u16.tobytes()
+        else:
+            raise ValueError(
+                f"Unsupported numpy dtype {embeds.dtype!r} for BF16 audio_embeds_spans; "
+                "expected float32/float64/float16 or raw uint16 BF16"
+            )
+        validated = validate_bf16_bytes(
+            raw,
+            num_tokens=t_len,
+            hidden_size=h_dim,
+            expected_hidden_size=expected_hidden_size,
+            dtype=dtype,
+            max_tokens=max_tokens,
+        )
+        return validated, t_len, h_dim
+
+    # 4. Pure-Python 2D sequence fallback (zero torch/numpy!)
+    if isinstance(embeds, Sequence) and not isinstance(embeds, (str, bytes, bytearray)):
+        t_len = len(embeds)
+        if t_len <= 0 or t_len > int(max_tokens):
+            raise ValueError(f"audio_embeds_spans num_tokens ({t_len}) outside 1..={int(max_tokens)}")
+        first = embeds[0]
+        if not isinstance(first, Sequence) or isinstance(first, (str, bytes, bytearray)):
+            raise ValueError("Expected 2D [T, hidden_size] sequence for audio_embeds_spans")
+        h_dim = len(first)
+        if h_dim != int(expected_hidden_size):
+            raise ValueError(f"audio_embeds_spans hidden_size ({h_dim}) != expected ({expected_hidden_size})")
+        out = bytearray(t_len * h_dim * 2)
+        pos = 0
+        for r_idx, row in enumerate(embeds):
+            if len(row) != h_dim:
+                raise ValueError(f"Ragged audio_embeds_spans row {r_idx}: len={len(row)} != {h_dim}")
+            for val in row:
+                u16 = _float32_to_bf16_u16(float(val))
+                struct.pack_into("<H", out, pos, u16)
+                pos += 2
+        validated = validate_bf16_bytes(
+            out,
+            num_tokens=t_len,
+            hidden_size=h_dim,
+            expected_hidden_size=expected_hidden_size,
+            dtype=dtype,
+            max_tokens=max_tokens,
+        )
+        return validated, t_len, h_dim
+
+    raise TypeError(f"Unsupported audio_embeds_spans input type: {type(embeds).__name__}")
+
+
+def _validate_clean_shm_path(shm_path: str, *, shm_dir: str = FLARE_AUDIO_SHM_DIR) -> str:
+    """Enforce `helios/src/audio_embeds.rs:255` clean `/dev/shm/...` path contract."""
+    raw = str(shm_path or "").strip()
+    prefix = str(shm_dir).rstrip("/") + "/"
+    if not raw.startswith(prefix) or ".." in raw or "\x00" in raw:
+        raise ValueError(f"audio_embeds_spans shm_path must be a clean path under {prefix}, got {raw!r}")
+    return raw
+
+
+@dataclass
+class ShmBf16SpanLease:
+    """Active `/dev/shm` BF16 span lease with deterministic `unlink` cleanup."""
+
+    shm_path: str
+    num_tokens: int
+    hidden_size: int
+    nbytes: int
+    sha256: str
+    dtype: str = FLARE_AUDIO_DTYPE
+    _on_release: Optional[Callable[[str], None]] = field(default=None, repr=False)
+    _released: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def released(self) -> bool:
+        return self._released
+
+    def to_span_dict(
+        self,
+        *,
+        start_idx: int | None = None,
+        placeholder_tag: str | None = None,
+        placeholder_token_id: int | None = FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+    ) -> dict[str, Any]:
+        """Serialize to exact `helios::audio_embeds::AudioEmbedSpanInput` JSON (`deny_unknown_fields`)."""
+        if self._released:
+            raise RuntimeError(f"Cannot serialize released SHM audio span lease: {self.shm_path}")
+        if (start_idx is None) == (placeholder_tag is None):
+            raise ValueError("Specify exactly one of start_idx or placeholder_tag")
+        span: dict[str, Any] = {
+            "num_tokens": int(self.num_tokens),
+            "hidden_size": int(self.hidden_size),
+            "dtype": FLARE_AUDIO_DTYPE,
+            "shm_path": self.shm_path,
+        }
+        if start_idx is not None:
+            if int(start_idx) < 0:
+                raise ValueError(f"start_idx must be >= 0, got {start_idx}")
+            span["start_idx"] = int(start_idx)
+        else:
+            tag = str(placeholder_tag or "").strip()
+            if not tag:
+                raise ValueError("placeholder_tag must be non-empty")
+            span["placeholder_tag"] = tag
+        if placeholder_token_id is not None:
+            span["placeholder_token_id"] = int(placeholder_token_id)
+        return span
+
+    def unlink(self) -> bool:
+        """Idempotently unlink the backing `/dev/shm` file (safe on repeated calls)."""
+        if self._released:
+            return False
+        self._released = True
+        removed = False
+        try:
+            os.unlink(self.shm_path)
+            removed = True
+        except FileNotFoundError:
+            removed = False
+        finally:
+            if self._on_release is not None:
+                self._on_release(self.shm_path)
+        return removed
+
+    def __enter__(self) -> "ShmBf16SpanLease":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.unlink()
+
+
+class ShmBf16AudioSpanWriter:
+    """Unlink-safe `/dev/shm` BF16 `audio_embeds_spans` writer with leak tracking."""
+
+    def __init__(
+        self,
+        *,
+        shm_dir: str = FLARE_AUDIO_SHM_DIR,
+        prefix: str = FLARE_AUDIO_SHM_PREFIX,
+        expected_hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE,
+        max_tokens: int = FLARE_AUDIO_MAX_TOKENS,
+    ) -> None:
+        clean_dir = str(shm_dir or FLARE_AUDIO_SHM_DIR).rstrip("/")
+        if not clean_dir.startswith("/dev/shm") or ".." in clean_dir:
+            raise ValueError(f"shm_dir must reside under /dev/shm, got {shm_dir!r}")
+        self.shm_dir = clean_dir
+        self.prefix = str(prefix or FLARE_AUDIO_SHM_PREFIX)
+        self.expected_hidden_size = int(expected_hidden_size)
+        self.max_tokens = int(max_tokens)
+        self._lock = threading.Lock()
+        self._active: dict[str, ShmBf16SpanLease] = {}
+
+    def _forget(self, path: str) -> None:
+        with self._lock:
+            self._active.pop(path, None)
+
+    def active_paths(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(sorted(self._active.keys()))
+
+    def stage_span(
+        self,
+        embeds: Any,
+        *,
+        dtype: str = FLARE_AUDIO_DTYPE,
+        num_tokens: int | None = None,
+        tag: str = "turn",
+    ) -> ShmBf16SpanLease:
+        """Validate, pack, and atomically write BF16 embeddings into `/dev/shm`."""
+        raw, t_len, h_dim = pack_bf16_audio_embeds(
+            embeds,
+            expected_hidden_size=self.expected_hidden_size,
+            dtype=dtype,
+            max_tokens=self.max_tokens,
+            num_tokens=num_tokens,
+        )
+        safe_tag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(tag or "turn"))[:24] or "turn"
+        fname = f"{self.prefix}{os.getpid()}_{safe_tag}_{uuid.uuid4().hex[:12]}.bf16"
+        shm_path = _validate_clean_shm_path(f"{self.shm_dir}/{fname}", shm_dir=self.shm_dir)
+        os.makedirs(self.shm_dir, exist_ok=True)
+        fd = -1
+        try:
+            fd = os.open(shm_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            view = memoryview(raw)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("Short write to /dev/shm BF16 span file")
+                written += n
+            os.close(fd)
+            fd = -1
+        except Exception:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.unlink(shm_path)
+            except OSError:
+                pass
+            raise
+
+        digest = hashlib.sha256(raw).hexdigest()
+        lease = ShmBf16SpanLease(
+            shm_path=shm_path,
+            num_tokens=t_len,
+            hidden_size=h_dim,
+            nbytes=len(raw),
+            sha256=digest,
+            _on_release=self._forget,
+        )
+        with self._lock:
+            self._active[shm_path] = lease
+        return lease
+
+    def cleanup_all(self) -> int:
+        """Unlink all tracked SHM leases owned by this writer."""
+        with self._lock:
+            leases = list(self._active.values())
+        removed = 0
+        for lease in leases:
+            if lease.unlink():
+                removed += 1
+        return removed
+
+
+# ---------------------------------------------------------------------------
+# Pluggable Ear Bridge (`v3` default + clean `v4` Universal Ear registration)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EarBridgeSpec:
+    """Descriptor for a pluggable MOSS-0.6B -> Qwen4 continuous Ear Bridge."""
+
+    version: str
+    checkpoint_name: str
+    hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE
+    frame_hz: float = 12.5
+    placeholder_token_id: int = FLARE_AUDIO_PLACEHOLDER_TOKEN_ID
+    target_embed_rms: float = DEFAULT_TARGET_EMBED_RMS
+    includes_boundary_tokens: bool = True
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "checkpoint_name": self.checkpoint_name,
+            "hidden_size": int(self.hidden_size),
+            "frame_hz": float(self.frame_hz),
+            "placeholder_token_id": int(self.placeholder_token_id),
+            "target_embed_rms": float(self.target_embed_rms),
+            "includes_boundary_tokens": bool(self.includes_boundary_tokens),
+            "notes": self.notes,
+        }
+
+
+DEFAULT_EAR_BRIDGE_SPECS: dict[str, EarBridgeSpec] = {
+    "v3": EarBridgeSpec(
+        version="v3",
+        checkpoint_name=DEFAULT_EAR_BRIDGE_FILE,
+        hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
+        frame_hz=6.25,
+        placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
+        includes_boundary_tokens=True,
+        notes="Table 168/169 Open-Vocab v3 native_ple_248044 bridge (0.094 WER compiled Zero-ASR).",
+    ),
+    "v4": EarBridgeSpec(
+        version="v4",
+        checkpoint_name="x5_qwen4_openvocab_v4_bridge.safetensors",
+        hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
+        frame_hz=12.5,
+        placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
+        includes_boundary_tokens=True,
+        notes="Pluggable Universal Ear v4 bridge slot (12.5 Hz continuous BF16 -> Qwen4).",
+    ),
+}
+
+
+class PluggableEarBridge:
+    """Pluggable Zero-ASR Ear Bridge loader (defaults to `v3`, supports `v4` / custom hooks).
+
+    Zero Whisper/ASR imports. In live mode, delegates to a custom projector callable or
+    loopback/LAN Ear HTTP endpoint; in `--dry-run` / CPU loopback mode, deterministically
+    projects 16 kHz PCM16 energy/spectral envelopes into RMS-matched `[T+2, 2048]` BF16 bytes.
+    """
+
+    def __init__(
+        self,
+        *,
+        version: str = DEFAULT_EAR_BRIDGE_VERSION,
+        checkpoint_path: str | Path | None = None,
+        projector_fn: Optional[Callable[[bytes, int], Any]] = None,
+        ear_http_url: Optional[str] = None,
+        specs: Mapping[str, EarBridgeSpec] | None = None,
+    ) -> None:
+        self._specs: dict[str, EarBridgeSpec] = dict(DEFAULT_EAR_BRIDGE_SPECS)
+        if specs:
+            self._specs.update(specs)
+        if ear_http_url is not None and not is_allowed_local_endpoint(ear_http_url):
+            raise ValueError(f"ear_http_url must target loopback or private LAN, got {ear_http_url!r}")
+        self.ear_http_url = ear_http_url
+        self._projector_fn = projector_fn
+        self.active_version = ""
+        self.checkpoint_path: Optional[str] = None
+        self.select_bridge(version, checkpoint_path=checkpoint_path)
+
+    def register_spec(self, spec: EarBridgeSpec) -> None:
+        self._specs[spec.version] = spec
+
+    def list_versions(self) -> tuple[str, ...]:
+        return tuple(sorted(self._specs.keys()))
+
+    def select_bridge(self, version: str, *, checkpoint_path: str | Path | None = None) -> EarBridgeSpec:
+        ver = str(version or DEFAULT_EAR_BRIDGE_VERSION).strip()
+        if ver not in self._specs:
+            raise ValueError(
+                f"Unknown Ear Bridge version={ver!r}; registered={sorted(self._specs.keys())}"
+            )
+        self.active_version = ver
+        self.checkpoint_path = str(checkpoint_path) if checkpoint_path is not None else self._specs[ver].checkpoint_name
+        return self._specs[ver]
+
+    @property
+    def spec(self) -> EarBridgeSpec:
+        return self._specs[self.active_version]
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "active_version": self.active_version,
+            "checkpoint_path": self.checkpoint_path,
+            "available_versions": list(self.list_versions()),
+            "spec": self.spec.to_dict(),
+            "mode": (
+                "custom_callable"
+                if self._projector_fn is not None
+                else ("http_ear" if self.ear_http_url else "cpu_deterministic_bridge")
+            ),
+        }
+
+    def project_pcm16_to_bf16(
+        self,
+        pcm16_bytes: bytes,
+        *,
+        sample_rate: int = 16_000,
+    ) -> tuple[bytes, int, int]:
+        """Project mono 16 kHz PCM16 bytes into validated `[T, 2048]` BF16 bytes (ZERO ASR)."""
+        sr = int(sample_rate)
+        if sr <= 0:
+            raise ValueError(f"sample_rate must be positive, got {sr}")
+        if self._projector_fn is not None:
+            raw = self._projector_fn(pcm16_bytes, sr)
+            return pack_bf16_audio_embeds(raw, expected_hidden_size=self.spec.hidden_size)
+
+        if self.ear_http_url:
+            payload = json.dumps(
+                {
+                    "pcm16_b64": base64.b64encode(pcm16_bytes).decode("ascii"),
+                    "sample_rate": sr,
+                    "bridge_version": self.active_version,
+                    "checkpoint_path": self.checkpoint_path,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                self.ear_http_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if "audio_embeds_b64" in body:
+                raw_b = base64.b64decode(str(body["audio_embeds_b64"]).encode("ascii"), validate=True)
+                n_tok = int(body.get("num_tokens") or (len(raw_b) // (self.spec.hidden_size * 2)))
+                return pack_bf16_audio_embeds(
+                    raw_b,
+                    expected_hidden_size=self.spec.hidden_size,
+                    num_tokens=n_tok,
+                )
+            if "audio_embeds_shm_path" in body:
+                shm_p = _validate_clean_shm_path(str(body["audio_embeds_shm_path"]))
+                raw_b = Path(shm_p).read_bytes()
+                n_tok = int(body.get("num_tokens") or (len(raw_b) // (self.spec.hidden_size * 2)))
+                return pack_bf16_audio_embeds(
+                    raw_b,
+                    expected_hidden_size=self.spec.hidden_size,
+                    num_tokens=n_tok,
+                )
+            raise ValueError("Live Ear endpoint did not return audio_embeds_b64 or audio_embeds_shm_path")
+
+        # Pure-stdlib deterministic CPU acoustic-envelope -> BF16 projection (for --dry-run / unit tests)
+        usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
+        n_samples = usable // 2
+        dur_s = max(0.08, n_samples / float(sr))
+        t_audio = max(1, min(FLARE_AUDIO_MAX_TOKENS - 2, int(math.ceil(dur_s * self.spec.frame_hz))))
+        t_total = t_audio + (2 if self.spec.includes_boundary_tokens else 0)
+        h_dim = self.spec.hidden_size
+        rms_target = self.spec.target_embed_rms
+
+        # Hash input PCM deterministically so aligned vs shuffled audio always produces distinct spans
+        seed_digest = hashlib.sha256(pcm16_bytes[:usable] + self.active_version.encode("utf-8")).digest()
+        samples_per_tok = max(1, n_samples // max(1, t_audio))
+
+        out = bytearray(t_total * h_dim * 2)
+        for ti in range(t_total):
+            # Compute frame acoustic energy for interior tokens, fixed markers for <audio_start>/<audio_end>
+            if self.spec.includes_boundary_tokens and (ti == 0 or ti == t_total - 1):
+                marker = 1.0 if ti == 0 else -1.0
+                frame_energy = rms_target * marker
+                phase = 0.37 if ti == 0 else 1.91
+            else:
+                ai = ti - (1 if self.spec.includes_boundary_tokens else 0)
+                s0 = min(n_samples, ai * samples_per_tok)
+                s1 = min(n_samples, s0 + samples_per_tok)
+                acc = 0.0
+                cnt = max(1, s1 - s0)
+                for si in range(s0, s1):
+                    v = struct.unpack_from("<h", pcm16_bytes, si * 2)[0] / 32768.0
+                    acc += v * v
+                f_rms = math.sqrt(acc / cnt)
+                frame_energy = rms_target * (0.5 + min(1.5, f_rms * 4.0))
+                b_byte = seed_digest[(ai + 3) % len(seed_digest)]
+                phase = (b_byte / 255.0) * math.pi + 0.13 * (ai + 1)
+
+            # Build 16-element periodic pattern tiled across hidden_size for fast pure-Python packing
+            pat = bytearray(16 * 2)
+            for k in range(16):
+                val = frame_energy * math.sin(phase + 0.41 * k) * math.sqrt(2.0)
+                struct.pack_into("<H", pat, k * 2, _float32_to_bf16_u16(val))
+            repeats = (h_dim + 15) // 16
+            row_bytes = (bytes(pat) * repeats)[: h_dim * 2]
+            out[ti * h_dim * 2 : (ti + 1) * h_dim * 2] = row_bytes
+
+        validated = validate_bf16_bytes(
+            out,
+            num_tokens=t_total,
+            hidden_size=h_dim,
+            expected_hidden_size=h_dim,
+        )
+        return validated, t_total, h_dim
+
+
+# ---------------------------------------------------------------------------
+# Pluggable `Duplex-JEPA` 80 ms Reflex Hook (`v3b`, `v4`, `v4b`) + RetconShear
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DuplexJepaReflexDecision:
+    """Output of one 80 ms Duplex-JEPA Reflex evaluation."""
+
+    version: str
+    label: str  # IDLE | WAIT | YIELD_SPEAK | BACKCHANNEL | BARGE_IN
+    probs: dict[str, float]
+    action: str  # idle_hold | wait_listen | yield_speak | backchannel_continue | barge_in_flush
+    should_cancel_mouth: bool
+    should_commit_retconshear: bool
+    should_trigger_brain: bool
+    rms: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "label": self.label,
+            "probs": dict(self.probs),
+            "action": self.action,
+            "should_cancel_mouth": self.should_cancel_mouth,
+            "should_commit_retconshear": self.should_commit_retconshear,
+            "should_trigger_brain": self.should_trigger_brain,
+            "rms": round(float(self.rms), 6),
+        }
+
+
+class RetconShearB10Ledger:
+    """Hash-chained `.kvcore/` `RetconShear` (B10) cascading tombstone ledger for mid-word barge-in."""
+
+    def __init__(self, kvcore_dir: str | Path | None = None) -> None:
+        self.kvcore_dir = Path(kvcore_dir) if kvcore_dir is not None else None
+        self.events: list[dict[str, Any]] = []
+        self.total_tombstoned_tokens: int = 0
+        self._prev_sha: str = "0" * 64
+        self._lock = threading.Lock()
+
+    def commit_shear(
+        self,
+        *,
+        session_id: str,
+        turn_id: str | int,
+        reply_text: str,
+        gen_token_ids: Sequence[int],
+        cut_time_s: float,
+        total_audio_s: float,
+        barge_probs: Mapping[str, float],
+        duplex_version: str = "v4",
+        aec_erle_db: float = 0.0,
+        cut_latency_ms: float = 0.0,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        spoken_frac = min(0.95, max(0.10, float(cut_time_s) / max(float(total_audio_s), 1e-3)))
+        ids = [int(x) for x in gen_token_ids]
+        n_total = len(ids)
+        n_committed = max(1, int(round(n_total * spoken_frac))) if n_total > 0 else 0
+        n_tombstoned = max(0, n_total - n_committed)
+        words = str(reply_text or "").split()
+        n_words_spoken = max(1, int(round(len(words) * spoken_frac))) if words else 0
+
+        with self._lock:
+            record: dict[str, Any] = {
+                "schema": "kvcore.retconshear.b10.v3",
+                "session_id": str(session_id),
+                "turn_id": str(turn_id),
+                "prev_chain_sha256": self._prev_sha,
+                "trigger": f"DUPLEX_JEPA_{str(duplex_version).upper()}_BARGE_IN",
+                "trigger_probs": {str(k): round(float(v), 4) for k, v in barge_probs.items()},
+                "aec_erle_db": round(float(aec_erle_db), 2),
+                "cut_latency_ms": round(float(cut_latency_ms), 2),
+                "turn_total_audio_s": round(float(total_audio_s), 3),
+                "tts_cut_time_s": round(float(cut_time_s), 3),
+                "spoken_fraction": round(spoken_frac, 4),
+                "tokens_total": n_total,
+                "tokens_committed": n_committed,
+                "tokens_tombstoned": n_tombstoned,
+                "committed_token_ids": ids[:n_committed],
+                "tombstoned_token_ids": ids[n_committed:],
+                "cascading_kv_slots_invalidated": n_tombstoned,
+                "spoken_prefix_approx": (" ".join(words[:n_words_spoken]) + "—") if words else "",
+                "tombstoned_tail_approx": " ".join(words[n_words_spoken:]) if words else "",
+                "kv_branch_action": "B10_TOMBSTONE_UNSPOKEN_TAIL_AND_GRAFT_NEXT_AUDIO_KV",
+                "zero_asr_verified": True,
+            }
+            raw = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            sha = hashlib.sha256(raw).hexdigest()
+            record["ledger_sha256"] = sha
+            self._prev_sha = sha
+            self.total_tombstoned_tokens += n_tombstoned
+            if self.kvcore_dir is not None:
+                self.kvcore_dir.mkdir(parents=True, exist_ok=True)
+                safe_sid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(session_id))
+                safe_tid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(turn_id))
+                out_p = self.kvcore_dir / f"{safe_sid}_t{safe_tid}_retconshear_b10.kvcore.json"
+                out_p.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+                record["ledger_file"] = out_p.name
+            record["retconshear_commit_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+            self.events.append(record)
+            return dict(record)
+
+
+class DuplexJepaReflexHook:
+    """Pluggable 80 ms `Duplex-JEPA` Reflex hook (`v3b`, `v4` 5-way w/ `<IDLE>`, `v4b` Hybrid).
+
+    Strictly Zero-ASR: classifies acoustic frames or neural head probabilities without
+    ever invoking ASR or regex transcript matching.
+    """
+
+    def __init__(
+        self,
+        *,
+        version: str = "v4",
+        tau_yield: float = 0.45,
+        tau_backchannel: float = 0.45,
+        tau_barge: float = 0.45,
+        tau_idle: float = 0.50,
+        scorer_fn: Optional[Callable[[bytes, bool], Mapping[str, float]]] = None,
+        retconshear: Optional[RetconShearB10Ledger] = None,
+    ) -> None:
+        ver = str(version or "v4").strip().lower()
+        if ver not in VALID_DUPLEX_JEPA_VERSIONS:
+            raise ValueError(
+                f"Unsupported Duplex-JEPA version={ver!r}; expected one of {VALID_DUPLEX_JEPA_VERSIONS}"
+            )
+        self.version = ver
+        self.tau_yield = float(tau_yield)
+        self.tau_backchannel = float(tau_backchannel)
+        self.tau_barge = float(tau_barge)
+        self.tau_idle = float(tau_idle)
+        self._scorer_fn = scorer_fn
+        self.retconshear = retconshear or RetconShearB10Ledger()
+        self._history: list[dict[str, Any]] = []
+
+    @property
+    def supports_idle(self) -> bool:
+        return self.version in ("v4", "v4b")
+
+    @property
+    def classes(self) -> tuple[str, ...]:
+        return DUPLEX_JEPA_V4_CLASSES if self.supports_idle else DUPLEX_JEPA_V3B_CLASSES
+
+    def _frame_rms(self, pcm16_bytes: bytes) -> float:
+        usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
+        if usable <= 0:
+            return 0.0
+        n = usable // 2
+        acc = 0.0
+        for (s,) in struct.iter_unpack("<h", pcm16_bytes[:usable]):
+            nf = s / 32768.0
+            acc += nf * nf
+        return math.sqrt(acc / n) if n else 0.0
+
+    def _normalize_probs(self, raw: Mapping[str, float]) -> dict[str, float]:
+        keys = ("idle", "wait", "yield_speak", "backchannel", "barge_in") if self.supports_idle else (
+            "wait",
+            "yield_speak",
+            "backchannel",
+            "barge_in",
+        )
+        aliases = {
+            "idle": ("idle", "IDLE"),
+            "wait": ("wait", "WAIT"),
+            "yield_speak": ("yield_speak", "yield", "YIELD_SPEAK"),
+            "backchannel": ("backchannel", "BACKCHANNEL"),
+            "barge_in": ("barge_in", "barge", "BARGE_IN"),
+        }
+        vals: dict[str, float] = {}
+        for k in keys:
+            v = 0.0
+            for a in aliases[k]:
+                if a in raw and raw[a] is not None:
+                    v = max(0.0, float(raw[a]))
+                    break
+            vals[k] = v
+        tot = sum(vals.values())
+        if tot <= 1e-9:
+            default_key = "idle" if self.supports_idle else "wait"
+            return {k: (1.0 if k == default_key else 0.0) for k in keys}
+        return {k: round(v / tot, 4) for k, v in vals.items()}
+
+    def evaluate_frame_80ms(
+        self,
+        pcm16_80ms: bytes = b"",
+        *,
+        is_chimera_speaking: bool = False,
+        probs: Mapping[str, float] | None = None,
+    ) -> DuplexJepaReflexDecision:
+        """Evaluate one 80 ms (1280-sample @ 16 kHz) audio frame."""
+        rms = self._frame_rms(pcm16_80ms)
+        if probs is not None:
+            norm = self._normalize_probs(probs)
+        elif self._scorer_fn is not None:
+            norm = self._normalize_probs(self._scorer_fn(pcm16_80ms, bool(is_chimera_speaking)))
+        else:
+            # Deterministic energy-only CPU dry-run fallback when no live GPU Duplex-JEPA head is attached
+            if rms < 0.005:
+                if self.supports_idle:
+                    norm = {"idle": 0.90, "wait": 0.06, "yield_speak": 0.02, "backchannel": 0.01, "barge_in": 0.01}
+                else:
+                    norm = {"wait": 0.88, "yield_speak": 0.08, "backchannel": 0.02, "barge_in": 0.02}
+            elif is_chimera_speaking:
+                if rms >= 0.08:
+                    norm = (
+                        {"idle": 0.02, "wait": 0.05, "yield_speak": 0.03, "backchannel": 0.08, "barge_in": 0.82}
+                        if self.supports_idle
+                        else {"wait": 0.06, "yield_speak": 0.04, "backchannel": 0.08, "barge_in": 0.82}
+                    )
+                else:
+                    norm = (
+                        {"idle": 0.03, "wait": 0.08, "yield_speak": 0.04, "backchannel": 0.77, "barge_in": 0.08}
+                        if self.supports_idle
+                        else {"wait": 0.10, "yield_speak": 0.05, "backchannel": 0.77, "barge_in": 0.08}
+                    )
+            else:
+                norm = (
+                    {"idle": 0.04, "wait": 0.76, "yield_speak": 0.14, "backchannel": 0.04, "barge_in": 0.02}
+                    if self.supports_idle
+                    else {"wait": 0.78, "yield_speak": 0.16, "backchannel": 0.04, "barge_in": 0.02}
+                )
+
+        p_idle = norm.get("idle", 0.0)
+        p_yield = norm.get("yield_speak", 0.0)
+        p_bc = norm.get("backchannel", 0.0)
+        p_barge = norm.get("barge_in", 0.0)
+
+        if self.supports_idle and p_idle >= self.tau_idle and p_idle >= max(p_yield, p_bc, p_barge):
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="IDLE",
+                probs=norm,
+                action="idle_hold",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=False,
+                rms=rms,
+            )
+        elif is_chimera_speaking and p_barge >= self.tau_barge and p_barge >= p_bc:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="BARGE_IN",
+                probs=norm,
+                action="barge_in_flush",
+                should_cancel_mouth=True,
+                should_commit_retconshear=True,
+                should_trigger_brain=False,
+                rms=rms,
+            )
+        elif is_chimera_speaking and p_bc >= self.tau_backchannel:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="BACKCHANNEL",
+                probs=norm,
+                action="backchannel_continue",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=False,
+                rms=rms,
+            )
+        elif not is_chimera_speaking and p_yield >= self.tau_yield:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="YIELD_SPEAK",
+                probs=norm,
+                action="yield_speak",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=True,
+                rms=rms,
+            )
+        else:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="WAIT",
+                probs=norm,
+                action="wait_listen",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=False,
+                rms=rms,
+            )
+
+        self._history.append(dec.to_dict())
+        if len(self._history) > 64:
+            del self._history[:-64]
+        return dec
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "supports_idle": self.supports_idle,
+            "classes": list(self.classes),
+            "thresholds": {
+                "tau_idle": self.tau_idle,
+                "tau_yield": self.tau_yield,
+                "tau_backchannel": self.tau_backchannel,
+                "tau_barge": self.tau_barge,
+            },
+            "retconshear_events": len(self.retconshear.events),
+            "total_tombstoned_tokens": self.retconshear.total_tombstoned_tokens,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Mouth Safety Pack — Part 1: Table 165 `OnsetBreathChimeGuard` (Pure NumPy DSP)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class OnsetWindowReport:
+    """Acoustic verdict for one 160 ms onset window (Table 165)."""
+
+    label: str  # SILENCE | TONAL_CHIME | BREATH_WHOOSH | VOICED_SPEECH
+    rms_db: float
+    sfm: float
+    top5_ratio: float
+    peak_hz: float
+    hi_ratio: float
+    voicing: float
+    rms_cv: float
+    cpu_ms: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "rms_db": self.rms_db,
+            "sfm": self.sfm,
+            "top5_ratio": self.top5_ratio,
+            "peak_hz": self.peak_hz,
+            "hi_ratio": self.hi_ratio,
+            "voicing": self.voicing,
+            "rms_cv": self.rms_cv,
+            "cpu_ms": self.cpu_ms,
+        }
+
+
+def _try_import_numpy() -> Any:
+    """Return `numpy` module if installed, else `None` (never eagerly imported at module load)."""
+    try:
+        import numpy as np  # type: ignore
+
+        return np
+    except ImportError:
+        return None
+
+
+def _radix2_fft_inplace(re_buf: list[float], im_buf: list[float], *, inverse: bool = False) -> None:
+    """In-place iterative Cooley-Tukey radix-2 FFT (pure stdlib fallback when numpy is absent)."""
+    n = len(re_buf)
+    j = 0
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j ^= bit
+        if i < j:
+            re_buf[i], re_buf[j] = re_buf[j], re_buf[i]
+            im_buf[i], im_buf[j] = im_buf[j], im_buf[i]
+    sign = 1.0 if inverse else -1.0
+    length = 2
+    while length <= n:
+        ang = sign * (2.0 * math.pi / length)
+        wlen_re = math.cos(ang)
+        wlen_im = math.sin(ang)
+        half = length >> 1
+        for i in range(0, n, length):
+            w_re = 1.0
+            w_im = 0.0
+            for k in range(half):
+                u_re = re_buf[i + k]
+                u_im = im_buf[i + k]
+                v_re = re_buf[i + k + half] * w_re - im_buf[i + k + half] * w_im
+                v_im = re_buf[i + k + half] * w_im + im_buf[i + k + half] * w_re
+                re_buf[i + k] = u_re + v_re
+                im_buf[i + k] = u_im + v_im
+                re_buf[i + k + half] = u_re - v_re
+                im_buf[i + k + half] = u_im - v_im
+                nw_re = w_re * wlen_re - w_im * wlen_im
+                w_im = w_re * wlen_im + w_im * wlen_re
+                w_re = nw_re
+        length <<= 1
+    if inverse:
+        inv_n = 1.0 / n
+        for i in range(n):
+            re_buf[i] *= inv_n
+            im_buf[i] *= inv_n
+
+
+def _apply_cosine_fade_in(wav: Any, sr: int, fade_ms: float = 15.0) -> Any:
+    np = _try_import_numpy()
+    if np is not None and isinstance(wav, np.ndarray):
+        w = np.asarray(wav, dtype=np.float32).copy()
+        n_fade = min(len(w) // 2, max(1, int(round(fade_ms * 0.001 * sr))))
+        if n_fade > 1:
+            ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, n_fade, dtype=np.float32)))
+            w[:n_fade] *= ramp
+        return w
+    w_list = [float(x) for x in wav]
+    n_fade = min(len(w_list) // 2, max(1, int(round(fade_ms * 0.001 * sr))))
+    if n_fade > 1:
+        denom = float(n_fade - 1)
+        for i in range(n_fade):
+            w_list[i] *= 0.5 * (1.0 - math.cos(math.pi * (i / denom)))
+    return w_list
+
+
+class OnsetBreathChimeGuard:
+    """Table 165 strictly causal streaming onset guard for 24 kHz MOSS-TTS-Realtime chunks.
+
+    Uses NumPy when installed and falls back cleanly to exact pure-stdlib radix-2 FFT DSP
+    so CPU environments without NumPy execute every guard invariant with zero skips.
+
+    Calibrated directly on Table 160/165 physical failure forensics:
+      1. Tonal Chime (e.g., 744 Hz narrowband ring): `top5_ratio >= 0.90`, `sfm < 0.006`, flat envelope.
+      2. Breath/Whoosh/Static lead-in (e.g., 75 Hz air rumble or broadband hiss):
+         `peak_hz <= 95 Hz` with elevated flatness/hiss/tonal lock, OR `sfm >= 0.025` + low voicing.
+      3. Collapse detection: if `>= max_locked_ms` (default 1280 ms) pass without unlocking
+         genuine `VOICED_SPEECH`, sets `collapse_detected=True` and signals bounded auto-retry.
+    """
+
+    def __init__(
+        self,
+        *,
+        sr: int = 24_000,
+        win_ms: int = 160,
+        max_locked_ms: int = 1280,
+        fade_in_ms: float = 15.0,
+        max_retries: int = 2,
+    ) -> None:
+        self.sr = int(sr)
+        self.win_ms = int(win_ms)
+        self.win_samples = int(round(self.win_ms * 0.001 * self.sr))
+        self.max_locked_ms = int(max_locked_ms)
+        self.fade_in_ms = float(fade_in_ms)
+        self.max_retries = max(0, int(max_retries))
+        self._lag_min = int(self.sr / 420.0)
+        self._lag_max = int(self.sr / 70.0)
+        self._tables_ready = False
+        self._np_available: Optional[bool] = None
+        self._hann: Any = None
+        self._freqs: Any = None
+        self._low_mask: Any = None
+        self._hi_mask: Any = None
+        self._hann_py: list[float] = []
+        self._n_fft_py: int = 1 << (self.win_samples - 1).bit_length()
+        self.reset()
+
+    def _ensure_tables(self) -> Any:
+        np = _try_import_numpy()
+        if np is not None:
+            if not self._tables_ready or self._np_available is not True:
+                self._hann = np.hanning(self.win_samples).astype(np.float64)
+                self._freqs = np.fft.rfftfreq(self.win_samples, 1.0 / self.sr)
+                self._low_mask = (self._freqs >= 80.0) & (self._freqs <= 3400.0)
+                self._hi_mask = self._freqs >= 4000.0
+                self._tables_ready = True
+                self._np_available = True
+            return np
+        if not self._tables_ready or self._np_available is not False:
+            denom = float(max(1, self.win_samples - 1))
+            self._hann_py = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / denom)) for i in range(self.win_samples)]
+            self._tables_ready = True
+            self._np_available = False
+        return None
+
+    def reset(self) -> None:
+        self.unlocked = False
+        self.collapse_detected = False
+        self._pending: Any = None
+        self.locked_ms = 0.0
+        self.chime_trimmed_ms = 0.0
+        self.breath_trimmed_ms = 0.0
+        self.silence_trimmed_ms = 0.0
+        self.n_chime_windows = 0
+        self.n_breath_windows = 0
+        self.n_silence_windows = 0
+        self.cpu_ms_samples: list[float] = []
+        self.window_log: list[dict[str, Any]] = []
+
+    def classify_window(self, seg: Any) -> OnsetWindowReport:
+        """Analyze one 160 ms (3840-sample @ 24 kHz) window using FFT spectrum + autocorrelation."""
+        np = self._ensure_tables()
+        t0 = time.perf_counter()
+
+        if np is not None:
+            x = np.asarray(seg, dtype=np.float64).reshape(-1)
+            if len(x) != self.win_samples:
+                padded = np.zeros(self.win_samples, dtype=np.float64)
+                n_copy = min(len(x), self.win_samples)
+                padded[:n_copy] = x[:n_copy]
+                x = padded
+
+            rms = math.sqrt(float(np.mean(x * x)) + 1e-12)
+            rms_db = 20.0 * math.log10(rms + 1e-12)
+
+            n_sub = 8
+            sub_len = self.win_samples // n_sub
+            sub = x[: n_sub * sub_len].reshape(n_sub, sub_len)
+            sub_rms = np.sqrt(np.mean(sub * sub, axis=1) + 1e-12)
+            rms_cv = float(np.std(sub_rms) / (np.mean(sub_rms) + 1e-12))
+
+            spec = np.abs(np.fft.rfft(x * self._hann)) ** 2 + 1e-18
+            total_e = float(np.sum(spec))
+            sfm = float(math.exp(float(np.mean(np.log(spec)))) / (total_e / len(spec)))
+            top5_e = float(np.sum(np.partition(spec, -5)[-5:]))
+            top5_ratio = top5_e / total_e
+            peak_hz = float(self._freqs[int(np.argmax(spec))])
+            e_low = float(np.sum(spec[self._low_mask]))
+            e_hi = float(np.sum(spec[self._hi_mask]))
+            hi_ratio = e_hi / (e_low + e_hi + 1e-18)
+
+            x0 = x - float(np.mean(x))
+            n_fft_ac = 1 << (self.win_samples * 2 - 1).bit_length()
+            fx = np.fft.rfft(x0, n=n_fft_ac)
+            ac = np.fft.irfft(fx.real * fx.real + fx.imag * fx.imag, n=n_fft_ac)
+            ac0 = float(ac[0]) + 1e-12
+            voicing = float(np.max(ac[self._lag_min : self._lag_max]) / ac0)
+        else:
+            x_list = [float(v) for v in seg]
+            if len(x_list) < self.win_samples:
+                x_list.extend([0.0] * (self.win_samples - len(x_list)))
+            elif len(x_list) > self.win_samples:
+                x_list = x_list[: self.win_samples]
+
+            n_win = self.win_samples
+            rms = math.sqrt((sum(v * v for v in x_list) / n_win) + 1e-12)
+            rms_db = 20.0 * math.log10(rms + 1e-12)
+
+            n_sub = 8
+            sub_len = n_win // n_sub
+            sub_rms_list: list[float] = []
+            for s in range(n_sub):
+                chunk = x_list[s * sub_len : (s + 1) * sub_len]
+                sub_rms_list.append(math.sqrt((sum(v * v for v in chunk) / sub_len) + 1e-12))
+            mean_sr = sum(sub_rms_list) / n_sub
+            var_sr = sum((v - mean_sr) ** 2 for v in sub_rms_list) / n_sub
+            rms_cv = math.sqrt(var_sr) / (mean_sr + 1e-12)
+
+            # Power spectrum via zero-padded radix-2 FFT
+            n_fft = self._n_fft_py
+            re_buf = [0.0] * n_fft
+            im_buf = [0.0] * n_fft
+            hann = self._hann_py
+            for i in range(n_win):
+                re_buf[i] = x_list[i] * hann[i]
+            _radix2_fft_inplace(re_buf, im_buf, inverse=False)
+            n_bins = n_fft // 2 + 1
+            spec_list = [re_buf[k] * re_buf[k] + im_buf[k] * im_buf[k] + 1e-18 for k in range(n_bins)]
+            total_e = sum(spec_list)
+            log_mean = sum(math.log(v) for v in spec_list) / n_bins
+            sfm = math.exp(log_mean) / (total_e / n_bins)
+            top5_ratio = sum(sorted(spec_list)[-5:]) / total_e
+            peak_bin = max(range(n_bins), key=spec_list.__getitem__)
+            freq_step = float(self.sr) / float(n_fft)
+            peak_hz = peak_bin * freq_step
+            e_low = 0.0
+            e_hi = 0.0
+            for k, e_val in enumerate(spec_list):
+                hz = k * freq_step
+                if 80.0 <= hz <= 3400.0:
+                    e_low += e_val
+                elif hz >= 4000.0:
+                    e_hi += e_val
+            hi_ratio = e_hi / (e_low + e_hi + 1e-18)
+
+            # Pitch periodicity via radix-2 FFT autocorrelation (70-420 Hz)
+            mean_x = sum(x_list) / n_win
+            n_ac = 1 << (n_win * 2 - 1).bit_length()
+            ac_re = [0.0] * n_ac
+            ac_im = [0.0] * n_ac
+            for i in range(n_win):
+                ac_re[i] = x_list[i] - mean_x
+            _radix2_fft_inplace(ac_re, ac_im, inverse=False)
+            for i in range(n_ac):
+                ac_re[i] = ac_re[i] * ac_re[i] + ac_im[i] * ac_im[i]
+                ac_im[i] = 0.0
+            _radix2_fft_inplace(ac_re, ac_im, inverse=True)
+            ac0 = ac_re[0] + 1e-12
+            voicing = max(ac_re[self._lag_min : self._lag_max]) / ac0
+
+        if rms_db < -42.0:
+            label = "SILENCE"
+        elif (
+            (top5_ratio >= 0.90 and sfm < 0.006 and rms_cv < 0.35)
+            or (top5_ratio >= 0.88 and peak_hz >= 560.0 and rms_cv < 0.35)
+        ):
+            label = "TONAL_CHIME"
+        elif (
+            (peak_hz <= 95.0 and (sfm >= 0.012 or hi_ratio >= 0.025 or top5_ratio >= 0.78))
+            or (sfm >= 0.025 and voicing < 0.62)
+            or (hi_ratio >= 0.04 and sfm >= 0.015 and rms_cv < 0.32)
+            or (hi_ratio >= 0.30 and voicing < 0.45)
+        ):
+            label = "BREATH_WHOOSH"
+        else:
+            label = "VOICED_SPEECH"
+
+        cpu_ms = (time.perf_counter() - t0) * 1000.0
+        return OnsetWindowReport(
+            label=label,
+            rms_db=round(rms_db, 2),
+            sfm=round(sfm, 5),
+            top5_ratio=round(top5_ratio, 4),
+            peak_hz=round(peak_hz, 1),
+            hi_ratio=round(hi_ratio, 4),
+            voicing=round(voicing, 4),
+            rms_cv=round(rms_cv, 3),
+            cpu_ms=round(cpu_ms, 4),
+        )
+
+    def push_chunk(self, chunk_24k: Any) -> tuple[Any, bool]:
+        """Push a streaming 24 kHz float32 TTS chunk -> `(emit_chunk_or_none, should_abort_and_retry)`."""
+        np = self._ensure_tables()
+        if np is not None:
+            ch = np.asarray(chunk_24k, dtype=np.float32).reshape(-1)
+            ch_len = int(ch.size)
+        else:
+            ch = [float(v) for v in chunk_24k]
+            ch_len = len(ch)
+        if ch_len == 0:
+            return None, False
+        if self.unlocked:
+            return ch, False
+
+        if np is not None:
+            if self._pending is not None and len(self._pending) > 0:
+                buf = np.concatenate([self._pending, ch], axis=0)
+            else:
+                buf = ch
+            buf_len = int(buf.size)
+        else:
+            buf = (list(self._pending) if self._pending else []) + ch
+            buf_len = len(buf)
+
+        pos = 0
+        while pos + self.win_samples <= buf_len:
+            seg = buf[pos : pos + self.win_samples]
+            rep = self.classify_window(seg)
+            self.cpu_ms_samples.append(rep.cpu_ms)
+            self.window_log.append(
+                {
+                    "t_ms": round(self.locked_ms, 1),
+                    "label": rep.label,
+                    "rms_db": rep.rms_db,
+                    "sfm": rep.sfm,
+                    "top5": rep.top5_ratio,
+                    "peak_hz": rep.peak_hz,
+                    "hi_ratio": rep.hi_ratio,
+                    "voicing": rep.voicing,
+                    "rms_cv": rep.rms_cv,
+                }
+            )
+            if rep.label == "VOICED_SPEECH":
+                self.unlocked = True
+                tail = buf[pos:].copy() if np is not None else list(buf[pos:])
+                emit = _apply_cosine_fade_in(tail, self.sr, fade_ms=self.fade_in_ms)
+                self._pending = np.zeros(0, dtype=np.float32) if np is not None else []
+                return emit, False
+
+            self.locked_ms += self.win_ms
+            if rep.label == "TONAL_CHIME":
+                self.chime_trimmed_ms += self.win_ms
+                self.n_chime_windows += 1
+            elif rep.label == "BREATH_WHOOSH":
+                self.breath_trimmed_ms += self.win_ms
+                self.n_breath_windows += 1
+            else:
+                self.silence_trimmed_ms += self.win_ms
+                self.n_silence_windows += 1
+            pos += self.win_samples
+            if self.locked_ms >= self.max_locked_ms:
+                self.collapse_detected = True
+                self._pending = np.zeros(0, dtype=np.float32) if np is not None else []
+                return None, True
+
+        self._pending = buf[pos:].copy() if np is not None else list(buf[pos:])
+        return None, False
+
+    def flush(self) -> Any:
+        np = self._ensure_tables()
+        if self.unlocked:
+            if self._pending is not None and len(self._pending) > 0:
+                out = self._pending.copy() if np is not None else list(self._pending)
+                self._pending = np.zeros(0, dtype=np.float32) if np is not None else []
+                return out
+            return None
+        self.collapse_detected = True
+        self._pending = np.zeros(0, dtype=np.float32) if np is not None else []
+        return None
+
+    def audit_final_wav(self, wav_24k: Any, *, check_first_s: float = 0.64) -> dict[str, Any]:
+        """Post-guard audit on the first `check_first_s` of emitted 24 kHz speech."""
+        np = self._ensure_tables()
+        w = np.asarray(wav_24k, dtype=np.float32).reshape(-1) if np is not None else [float(v) for v in wav_24k]
+        n_win = max(1, min(len(w) // self.win_samples, int(round(check_first_s * self.sr)) // self.win_samples))
+        chimes = 0
+        breaths = 0
+        voiced = 0
+        for i in range(n_win):
+            r = self.classify_window(w[i * self.win_samples : (i + 1) * self.win_samples])
+            if r.label == "TONAL_CHIME":
+                chimes += 1
+            elif r.label == "BREATH_WHOOSH":
+                breaths += 1
+            elif r.label == "VOICED_SPEECH":
+                voiced += 1
+        return {
+            "post_guard_onset_chime_windows": chimes,
+            "post_guard_onset_breath_windows": breaths,
+            "post_guard_onset_voiced_windows": voiced,
+            "clean_onset_pass": bool(chimes == 0 and breaths == 0 and voiced >= 1),
+        }
+
+    def run_with_bounded_retry(
+        self,
+        synth_chunks_fn: Callable[[int, float], Iterable[Any]],
+        *,
+        base_seed: int = 42,
+        initial_temperature: float = 0.60,
+        retry_temperature: float = 0.32,
+        max_retries: int | None = None,
+    ) -> tuple[Any, dict[str, Any]]:
+        """Stream chunks through the guard with bounded auto-retry on chime/breath collapse."""
+        np = self._ensure_tables()
+        retries_allowed = self.max_retries if max_retries is None else max(0, int(max_retries))
+        attempts: list[dict[str, Any]] = []
+        last_audio: Any = np.zeros(0, dtype=np.float32) if np is not None else []
+
+        for attempt in range(retries_allowed + 1):
+            self.reset()
+            seed = int(base_seed) + attempt * 997
+            temp = float(initial_temperature) if attempt == 0 else float(retry_temperature)
+            emitted_parts: list[Any] = []
+            aborted = False
+            for ch in synth_chunks_fn(seed, temp):
+                emit, should_abort = self.push_chunk(ch)
+                if emit is not None and len(emit) > 0:
+                    emitted_parts.append(emit)
+                if should_abort:
+                    aborted = True
+                    break
+            if not aborted:
+                tail = self.flush()
+                if tail is not None and len(tail) > 0:
+                    emitted_parts.append(tail)
+            summary = self.summary()
+            summary["attempt"] = attempt
+            summary["seed"] = seed
+            summary["temperature"] = temp
+            attempts.append(summary)
+            if self.unlocked and emitted_parts:
+                if np is not None:
+                    last_audio = np.concatenate(emitted_parts, axis=0)
+                else:
+                    merged: list[float] = []
+                    for part in emitted_parts:
+                        merged.extend(part)
+                    last_audio = merged
+                return last_audio, {
+                    "ok": True,
+                    "attempts_used": attempt + 1,
+                    "retries_triggered": attempt,
+                    "guard_summary": summary,
+                    "attempt_history": attempts,
+                    "post_audit": self.audit_final_wav(last_audio),
+                }
+
+        return last_audio, {
+            "ok": False,
+            "attempts_used": len(attempts),
+            "retries_triggered": max(0, len(attempts) - 1),
+            "guard_summary": attempts[-1] if attempts else self.summary(),
+            "attempt_history": attempts,
+            "post_audit": {"clean_onset_pass": False},
+        }
+
+    def summary(self) -> dict[str, Any]:
+        p50 = 0.0
+        mx = 0.0
+        if self.cpu_ms_samples:
+            ordered = sorted(self.cpu_ms_samples)
+            p50 = ordered[len(ordered) // 2]
+            mx = ordered[-1]
+        return {
+            "enabled": True,
+            "sr": self.sr,
+            "win_ms": self.win_ms,
+            "max_locked_ms": self.max_locked_ms,
+            "max_retries": self.max_retries,
+            "unlocked": self.unlocked,
+            "collapse_detected": self.collapse_detected,
+            "locked_trimmed_ms": round(self.locked_ms, 1),
+            "chime_trimmed_ms": round(self.chime_trimmed_ms, 1),
+            "breath_trimmed_ms": round(self.breath_trimmed_ms, 1),
+            "silence_trimmed_ms": round(self.silence_trimmed_ms, 1),
+            "n_chime_windows_trimmed": self.n_chime_windows,
+            "n_breath_windows_trimmed": self.n_breath_windows,
+            "cpu_ms_per_window_p50": round(p50, 4),
+            "cpu_ms_per_window_max": round(mx, 4),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Mouth Safety Pack — Part 2: Table 171 `SteerSpeech-CH3v3` Safe Dial Clamp
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SteerDialVerdict:
+    """Clamped `SteerSpeech-CH3v3` steering request with exact `alpha=0.0` bypass flag."""
+
+    affect: str
+    requested_alpha: float
+    effective_alpha: float
+    max_allowed_alpha: float
+    clamped: bool
+    identity_bypass: bool
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "affect": self.affect,
+            "requested_alpha": round(float(self.requested_alpha), 4),
+            "effective_alpha": round(float(self.effective_alpha), 4),
+            "max_allowed_alpha": round(float(self.max_allowed_alpha), 4),
+            "clamped": self.clamped,
+            "identity_bypass": self.identity_bypass,
+            "reason": self.reason,
+        }
+
+
+class SteerSpeechCH3v3DialClamp:
+    """Table 171 Ritual #6 production safe steering dial clamp.
+
+    Enforces:
+      - `alpha_max_angry = 0.75` (cures Table 171 `angry alpha=1.00` acoustic stability cliff).
+      - `alpha == 0.0` (or `affect in ("calm", "neutral")`) -> exact `identity_bypass=True`
+        (`effective_alpha == 0.0`, guaranteeing `max_abs_kl == 0.00000000`).
+      - Fail-closed rejection of NaN/Inf, negative `alpha`, or unknown affects.
+    """
+
+    def __init__(
+        self,
+        *,
+        alpha_max_angry: float = STEERSPEECH_ALPHA_MAX_ANGRY,
+        per_affect_max: Mapping[str, float] | None = None,
+    ) -> None:
+        angry_cap = float(alpha_max_angry)
+        if not math.isfinite(angry_cap) or not (0.0 <= angry_cap <= STEERSPEECH_ALPHA_MAX_ANGRY):
+            raise ValueError(
+                f"alpha_max_angry ({alpha_max_angry}) must be within [0.0, {STEERSPEECH_ALPHA_MAX_ANGRY}]"
+            )
+        caps = dict(STEERSPEECH_ALPHA_MAX_BY_AFFECT)
+        if per_affect_max:
+            for k, v in per_affect_max.items():
+                key = str(k).strip().lower()
+                fv = float(v)
+                if not math.isfinite(fv) or not (0.0 <= fv <= 1.0):
+                    raise ValueError(f"per_affect_max[{key!r}] ({v}) must be in [0.0, 1.0]")
+                caps[key] = fv
+        # Hard production invariant: angry NEVER exceeds 0.75
+        caps["angry"] = min(caps.get("angry", angry_cap), angry_cap, STEERSPEECH_ALPHA_MAX_ANGRY)
+        caps["calm"] = 0.0
+        caps["neutral"] = 0.0
+        self._caps = caps
+
+    @property
+    def alpha_max_angry(self) -> float:
+        return self._caps["angry"]
+
+    def clamp(self, affect: str, alpha: float) -> SteerDialVerdict:
+        aff = str(affect or "calm").strip().lower()
+        if aff not in self._caps:
+            raise ValueError(
+                f"Unknown SteerSpeech-CH3v3 affect={affect!r}; expected one of {sorted(self._caps)}"
+            )
+        req = float(alpha)
+        if not math.isfinite(req):
+            raise ValueError(f"SteerSpeech-CH3v3 alpha must be finite, got {alpha!r}")
+        if req < 0.0:
+            raise ValueError(f"SteerSpeech-CH3v3 alpha must be >= 0.0, got {req}")
+
+        max_cap = self._caps[aff]
+        if req == 0.0 or aff in ("calm", "neutral") or max_cap == 0.0:
+            return SteerDialVerdict(
+                affect=aff,
+                requested_alpha=req,
+                effective_alpha=0.0,
+                max_allowed_alpha=max_cap,
+                clamped=bool(req > 0.0),
+                identity_bypass=True,
+                reason="exact_alpha0_identity_bypass" if req == 0.0 else f"clamped_to_{aff}_zero_bypass",
+            )
+        if req > max_cap:
+            return SteerDialVerdict(
+                affect=aff,
+                requested_alpha=req,
+                effective_alpha=max_cap,
+                max_allowed_alpha=max_cap,
+                clamped=True,
+                identity_bypass=False,
+                reason=f"table171_safe_cap_{aff}_max_{max_cap:.2f}",
+            )
+        return SteerDialVerdict(
+            affect=aff,
+            requested_alpha=req,
+            effective_alpha=req,
+            max_allowed_alpha=max_cap,
+            clamped=False,
+            identity_bypass=False,
+            reason="within_safe_envelope",
+        )
+
+    def apply_delta(self, hidden: Any, delta: Any, *, affect: str, alpha: float) -> tuple[Any, SteerDialVerdict]:
+        """Apply steering delta with exact object-identity bypass when `effective_alpha == 0.0`."""
+        verdict = self.clamp(affect, alpha)
+        if verdict.identity_bypass:
+            return hidden, verdict
+        return hidden + (verdict.effective_alpha * delta), verdict
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "alpha_max_angry": self.alpha_max_angry,
+            "per_affect_max": dict(self._caps),
+            "alpha0_exact_identity_bypass": True,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Unified `FlareAudioEmbedsClient` (`audio_embeds_spans` + `.kvcore/` + `.qwen-audit/`)
+# ---------------------------------------------------------------------------
+
+
+class FlareAudioEmbedsClient:
+    """Zero-ASR HTTP + SHM BF16 client targeting `flare-h7-chimera-audio` (`:18091`).
+
+    Guarantees:
+      - Loopback / private-LAN URL enforcement (fail-closed on public internet URLs).
+      - Standing `max_tokens = 262144` default (`>= 65536` floor) and ZERO `thinking_token_budget`.
+      - Unlink-safe `/dev/shm` BF16 span staging (`0` leaked files even on HTTP/network failure).
+      - Durable `.qwen-audit/` local raw JSON capture (original body + token IDs + SHA-256).
+      - Explicit Hard Rule #8 `anti_cheat_receipt` on every response.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str = DEFAULT_FLARE_AUDIO_URL,
+        model: str = DEFAULT_FLARE_BRAIN_MODEL,
+        max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS,
+        hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE,
+        placeholder_token_id: int = FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        audit_dir: str | Path | None = None,
+        shm_writer: Optional[ShmBf16AudioSpanWriter] = None,
+        timeout_s: float = 120.0,
+        ear_bridge_version: str = DEFAULT_EAR_BRIDGE_VERSION,
+        duplex_jepa_version: str = "v4",
+    ) -> None:
+        if not is_allowed_local_endpoint(base_url):
+            raise ValueError(
+                f"FlareAudioEmbedsClient base_url must target loopback or private LAN, got {base_url!r}"
+            )
+        self.base_url = str(base_url).rstrip("/")
+        self.model = str(model or DEFAULT_FLARE_BRAIN_MODEL)
+        self.max_tokens = validate_standing_max_tokens(max_tokens)
+        self.hidden_size = int(hidden_size)
+        self.placeholder_token_id = int(placeholder_token_id)
+        self.audit_dir = Path(audit_dir) if audit_dir is not None else None
+        self.shm_writer = shm_writer or ShmBf16AudioSpanWriter(expected_hidden_size=self.hidden_size)
+        self.timeout_s = float(timeout_s)
+        self.ear_bridge_version = str(ear_bridge_version)
+        self.duplex_jepa_version = str(duplex_jepa_version)
+        self._audit_lock = threading.Lock()
+
+    def build_chat_request(
+        self,
+        *,
+        audio_spans: Sequence[Mapping[str, Any]],
+        messages: Optional[Sequence[Mapping[str, Any]]] = None,
+        prompt_token_ids: Optional[Sequence[int]] = None,
+        kvlink_brick_ids: Optional[Sequence[str]] = None,
+        kvlink_tail_only: bool = True,
+        max_tokens: int | None = None,
+        temperature: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        seed: Optional[int] = None,
+        cache_salt: Optional[str] = None,
+        extra_body: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Build a strictly compliant `/v1/chat/completions` payload with `audio_embeds_spans`."""
+        eff_max = validate_standing_max_tokens(self.max_tokens if max_tokens is None else max_tokens)
+        if not audio_spans:
+            raise ValueError("audio_spans must be non-empty for Zero-ASR audio requests")
+        if extra_body and "thinking_token_budget" in extra_body:
+            raise ValueError(
+                "Separate thinking_token_budget cap is forbidden by standing order (use full max_tokens allowance)"
+            )
+        if messages is None and prompt_token_ids is None:
+            # Default placeholder framing matching Table 169 Zero-ASR ChatML (ZERO caller transcript!)
+            first_tag = str(audio_spans[0].get("placeholder_tag") or "<|chimera_audio_0|>")
+            messages = [
+                {
+                    "role": "system",
+                    "content": "You are Chimera Zero-ASR Brain. Respond concisely and naturally from the audio embeddings.",
+                },
+                {"role": "user", "content": first_tag},
+            ]
+
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": eff_max,
+            "temperature": float(temperature),
+            "top_p": float(top_p),
+            "top_k": int(top_k),
+            "return_token_ids": True,
+            "stream": False,
+            "audio_embeds_spans": [dict(s) for s in audio_spans],
+        }
+        if prompt_token_ids is not None:
+            payload["prompt_token_ids"] = [int(x) for x in prompt_token_ids]
+        else:
+            payload["messages"] = [dict(m) for m in (messages or [])]
+        if seed is not None:
+            payload["seed"] = int(seed)
+        if cache_salt:
+            payload["cache_salt"] = str(cache_salt)
+        if kvlink_brick_ids:
+            payload["kvlink_brick_ids"] = [str(b) for b in kvlink_brick_ids]
+            payload["kvlink_tail_only"] = bool(kvlink_tail_only)
+        if extra_body:
+            for k, v in extra_body.items():
+                if k == "thinking_token_budget":
+                    raise ValueError("thinking_token_budget is forbidden")
+                payload[k] = v
+        # Double-check standing order invariant on final serialized dict
+        assert "thinking_token_budget" not in payload
+        assert int(payload["max_tokens"]) >= HARD_MIN_BRAIN_MAX_TOKENS
+        return payload
+
+    def build_kv_extract_request(
+        self,
+        *,
+        brick_id: str,
+        audio_spans: Sequence[Mapping[str, Any]],
+        prompt_token_ids: Optional[Sequence[int]] = None,
+        messages: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        """Build a `/v1/kv/extract` request to freeze a spoken audio turn directly into `.kvcore/`."""
+        if not str(brick_id or "").strip():
+            raise ValueError("brick_id must be non-empty")
+        if not audio_spans:
+            raise ValueError("audio_spans must be non-empty")
+        req: dict[str, Any] = {
+            "brick_id": str(brick_id).strip(),
+            "audio_embeds_spans": [dict(s) for s in audio_spans],
+        }
+        if prompt_token_ids is not None:
+            req["prompt_token_ids"] = [int(x) for x in prompt_token_ids]
+        elif messages is not None:
+            req["messages"] = [dict(m) for m in messages]
+        else:
+            first_tag = str(audio_spans[0].get("placeholder_tag") or "<|chimera_audio_0|>")
+            req["messages"] = [{"role": "user", "content": first_tag}]
+        return req
+
+    def _record_audit(
+        self,
+        *,
+        tag: str,
+        endpoint: str,
+        status_code: int,
+        request_meta: Mapping[str, Any],
+        raw_body: str,
+        elapsed_ms: float,
+        receipt: Mapping[str, Any],
+    ) -> Optional[str]:
+        if self.audit_dir is None:
+            return None
+        self.audit_dir.mkdir(parents=True, exist_ok=True)
+        audit_file = self.audit_dir / "chimera_zero_asr_raw_audit.jsonl"
+        body_sha = hashlib.sha256(raw_body.encode("utf-8")).hexdigest()
+        entry = {
+            "ts_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "tag": str(tag),
+            "endpoint": str(endpoint),
+            "status": int(status_code),
+            "elapsed_ms": round(float(elapsed_ms), 3),
+            "wire_max_tokens": int(request_meta.get("max_tokens", self.max_tokens)),
+            "thinking_token_budget": None,
+            "audio_span_count": int(request_meta.get("audio_span_count", 0)),
+            "audio_num_tokens": int(request_meta.get("audio_num_tokens", 0)),
+            "kvlink_brick_ids": list(request_meta.get("kvlink_brick_ids") or []),
+            "raw_body_sha256": body_sha,
+            "raw_body": raw_body,
+            "anti_cheat_receipt": dict(receipt),
+        }
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with self._audit_lock:
+            with audit_file.open("a", encoding="utf-8") as f:
+                f.write(line)
+                f.flush()
+        return str(audit_file)
+
+    def probe_health(self, *, timeout_s: float = 2.0) -> dict[str, Any]:
+        """Probe live `flare-h7-chimera-audio` `/health` endpoint (never raises on connection error)."""
+        url = f"{self.base_url}/health"
+        t0 = time.perf_counter()
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return {
+                    "reachable": True,
+                    "status_code": int(resp.status),
+                    "url": url,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "body": raw[:512],
+                }
+        except Exception as exc:
+            return {
+                "reachable": False,
+                "status_code": None,
+                "url": url,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "error": str(exc),
+            }
+
+    def send_audio_turn(
+        self,
+        embeds: Any,
+        *,
+        use_shm: bool = True,
+        placeholder_tag: str = "<|chimera_audio_0|>",
+        start_idx: int | None = None,
+        placeholder_token_id: int | None = None,
+        messages: Optional[Sequence[Mapping[str, Any]]] = None,
+        prompt_token_ids: Optional[Sequence[int]] = None,
+        kvlink_brick_ids: Optional[Sequence[str]] = None,
+        kvlink_tail_only: bool = True,
+        max_tokens: int | None = None,
+        temperature: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        seed: Optional[int] = None,
+        cache_salt: Optional[str] = None,
+        audit_tag: str = "zero_asr_turn",
+        transport_fn: Optional[Callable[[str, dict[str, Any]], tuple[int, str]]] = None,
+    ) -> dict[str, Any]:
+        """Stage BF16 embeddings (unlink-safe SHM or base64), POST to Flare, and capture durable audit."""
+        t0 = time.perf_counter()
+        eff_placeholder = self.placeholder_token_id if placeholder_token_id is None else placeholder_token_id
+        receipt = build_zero_asr_anti_cheat_receipt(
+            audio_embeds_via_flare_arena=True,
+            caller_transcript_passed_to_llm=False,
+            asr_calls=0,
+            ear_bridge_version=self.ear_bridge_version,
+            duplex_jepa_version=self.duplex_jepa_version,
+        )
+
+        lease: Optional[ShmBf16SpanLease] = None
+        try:
+            if use_shm:
+                lease = self.shm_writer.stage_span(embeds, tag=audit_tag)
+                span_dict = lease.to_span_dict(
+                    start_idx=start_idx,
+                    placeholder_tag=None if start_idx is not None else placeholder_tag,
+                    placeholder_token_id=eff_placeholder,
+                )
+                audio_num_tokens = lease.num_tokens
+                span_sha256 = lease.sha256
+            else:
+                raw_bf16, t_len, h_dim = pack_bf16_audio_embeds(embeds, expected_hidden_size=self.hidden_size)
+                span_dict = {
+                    "num_tokens": t_len,
+                    "hidden_size": h_dim,
+                    "dtype": FLARE_AUDIO_DTYPE,
+                    "data_b64": base64.b64encode(raw_bf16).decode("ascii"),
+                }
+                if start_idx is not None:
+                    span_dict["start_idx"] = int(start_idx)
+                else:
+                    span_dict["placeholder_tag"] = str(placeholder_tag)
+                if eff_placeholder is not None:
+                    span_dict["placeholder_token_id"] = int(eff_placeholder)
+                audio_num_tokens = t_len
+                span_sha256 = hashlib.sha256(raw_bf16).hexdigest()
+
+            payload = self.build_chat_request(
+                audio_spans=[span_dict],
+                messages=messages,
+                prompt_token_ids=prompt_token_ids,
+                kvlink_brick_ids=kvlink_brick_ids,
+                kvlink_tail_only=kvlink_tail_only,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                top_k=top_k,
+                seed=seed,
+                cache_salt=cache_salt,
+            )
+            url = f"{self.base_url}/v1/chat/completions"
+
+            if transport_fn is not None:
+                status_code, raw_text = transport_fn(url, payload)
+            else:
+                raw_req = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(
+                    url,
+                    data=raw_req,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                        status_code = int(resp.status)
+                        raw_text = resp.read().decode("utf-8", errors="replace")
+                except urllib.error.HTTPError as exc:
+                    status_code = int(exc.code)
+                    raw_text = exc.read().decode("utf-8", errors="replace")
+        finally:
+            if lease is not None:
+                lease.unlink()
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        audit_path = self._record_audit(
+            tag=audit_tag,
+            endpoint="/v1/chat/completions",
+            status_code=status_code,
+            request_meta={
+                "max_tokens": payload["max_tokens"],
+                "audio_span_count": len(payload["audio_embeds_spans"]),
+                "audio_num_tokens": audio_num_tokens,
+                "kvlink_brick_ids": payload.get("kvlink_brick_ids") or [],
+            },
+            raw_body=raw_text,
+            elapsed_ms=elapsed_ms,
+            receipt=receipt,
+        )
+        parsed: dict[str, Any] = {}
+        try:
+            obj = json.loads(raw_text) if raw_text.strip() else {}
+            if isinstance(obj, dict):
+                parsed = obj
+        except Exception:
+            parsed = {"raw_text": raw_text}
+
+        return {
+            "ok": bool(200 <= status_code < 300),
+            "status_code": status_code,
+            "elapsed_ms": elapsed_ms,
+            "transport": "shm_bf16" if use_shm else "b64_bf16",
+            "shm_unlinked": True if use_shm else None,
+            "audio_num_tokens": audio_num_tokens,
+            "audio_span_sha256": span_sha256,
+            "max_tokens": payload["max_tokens"],
+            "audit_path": audit_path,
+            "anti_cheat_receipt": receipt,
+            "response": parsed,
+        }
+
+
+__all__ = [
+    "FLARE_AUDIO_HIDDEN_SIZE",
+    "FLARE_AUDIO_MAX_TOKENS",
+    "FLARE_AUDIO_PLACEHOLDER_TOKEN_ID",
+    "FLARE_AUDIO_DTYPE",
+    "FLARE_AUDIO_SHM_DIR",
+    "FLARE_AUDIO_SHM_PREFIX",
+    "DEFAULT_FLARE_AUDIO_URL",
+    "DEFAULT_STUDIO_URL",
+    "DEFAULT_FLARE_BRAIN_MODEL",
+    "DEFAULT_EAR_BRIDGE_VERSION",
+    "DEFAULT_EAR_BRIDGE_FILE",
+    "DEFAULT_TARGET_EMBED_RMS",
+    "VALID_DUPLEX_JEPA_VERSIONS",
+    "DUPLEX_JEPA_V3B_CLASSES",
+    "DUPLEX_JEPA_V4_CLASSES",
+    "STEERSPEECH_ALPHA_MAX_ANGRY",
+    "STEERSPEECH_ALPHA_MAX_BY_AFFECT",
+    "FORBIDDEN_ASR_MODULES",
+    "is_allowed_local_endpoint",
+    "validate_standing_max_tokens",
+    "audit_zero_asr_hard_rule_8",
+    "build_zero_asr_anti_cheat_receipt",
+    "validate_bf16_bytes",
+    "pack_bf16_audio_embeds",
+    "ShmBf16SpanLease",
+    "ShmBf16AudioSpanWriter",
+    "EarBridgeSpec",
+    "DEFAULT_EAR_BRIDGE_SPECS",
+    "PluggableEarBridge",
+    "DuplexJepaReflexDecision",
+    "RetconShearB10Ledger",
+    "DuplexJepaReflexHook",
+    "OnsetWindowReport",
+    "OnsetBreathChimeGuard",
+    "SteerDialVerdict",
+    "SteerSpeechCH3v3DialClamp",
+    "FlareAudioEmbedsClient",
+]

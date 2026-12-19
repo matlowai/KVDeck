@@ -66,6 +66,19 @@ from kvlink.chimera.streaming_tts import (
     StreamingTTSConfig,
     enable_tcp_nodelay,
 )
+from kvlink.chimera.flare_audio_bridge import (
+    DEFAULT_EAR_BRIDGE_VERSION,
+    DEFAULT_FLARE_AUDIO_URL,
+    FLARE_AUDIO_HIDDEN_SIZE,
+    FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+    DuplexJepaReflexHook,
+    FlareAudioEmbedsClient,
+    OnsetBreathChimeGuard,
+    PluggableEarBridge,
+    RetconShearB10Ledger,
+    SteerSpeechCH3v3DialClamp,
+    build_zero_asr_anti_cheat_receipt,
+)
 
 DEFAULT_MOUTH_SAMPLE_RATE = 24_000
 _B10_FACT_RE = re.compile(
@@ -218,9 +231,23 @@ class ChimeraDaemon:
         config: SpeculativeTurnConfig | None = None,
         streaming_config: StreamingTTSConfig | None = None,
         session_id: str = "kvdeck-chimera-session",
+        flare_audio_url: Optional[str] = DEFAULT_FLARE_AUDIO_URL,
+        flare_audio_enabled: bool = False,
+        ear_bridge_version: str = DEFAULT_EAR_BRIDGE_VERSION,
+        duplex_jepa_version: str = "v4",
+        onset_guard_enabled: bool = True,
+        steerspeech_affect: str = "calm",
+        steerspeech_alpha: float = 0.0,
+        audit_dir: Optional[str] = None,
+        kvcore_dir: Optional[str] = None,
     ) -> None:
         if mode not in ("loopback_echo", "live"):
             raise ValueError(f"Unsupported chimerad mode={mode!r}; expected 'loopback_echo' or 'live'")
+        eff_flare_url = str(flare_audio_url or DEFAULT_FLARE_AUDIO_URL).strip().rstrip("/")
+        if not _is_allowed_local_endpoint(eff_flare_url):
+            raise ValueError(
+                f"flare_audio_url must target loopback or private LAN, got {flare_audio_url!r}"
+            )
         self.mode = mode
         self.endpoints = endpoints or OrganEndpointConfig()
         self.kernel = kernel
@@ -233,6 +260,33 @@ class ChimeraDaemon:
             cancellation=self.cancellation,
         )
         self._lock = threading.RLock()
+        self._flare_audio_url = eff_flare_url
+        self._flare_audio_enabled = bool(flare_audio_enabled)
+        self._flare_audit_dir = audit_dir
+        self.ear_bridge = PluggableEarBridge(
+            version=ear_bridge_version,
+            ear_http_url=self.endpoints.ear_url,
+        )
+        self.retconshear = RetconShearB10Ledger(kvcore_dir=kvcore_dir)
+        self.duplex_reflex = DuplexJepaReflexHook(
+            version=duplex_jepa_version,
+            tau_yield=float(self.controller.config.duplex_tau_yield),
+            tau_backchannel=float(self.controller.config.duplex_tau_backchannel),
+            tau_barge=float(self.controller.config.duplex_tau_barge),
+            retconshear=self.retconshear,
+        )
+        self._onset_guard_enabled = bool(onset_guard_enabled)
+        self.onset_guard = OnsetBreathChimeGuard()
+        self.steerspeech_clamp = SteerSpeechCH3v3DialClamp()
+        self._steerspeech_verdict = self.steerspeech_clamp.clamp(steerspeech_affect, steerspeech_alpha)
+        self.flare_client = FlareAudioEmbedsClient(
+            base_url=self._flare_audio_url,
+            model=self.endpoints.brain_model,
+            max_tokens=self.endpoints.max_tokens,
+            audit_dir=audit_dir,
+            ear_bridge_version=self.ear_bridge.active_version,
+            duplex_jepa_version=self.duplex_reflex.version,
+        )
         self._b10_facts: dict[str, dict[str, Any]] = {}
         self._b10_tombstones: list[dict[str, Any]] = []
         self._transcript_history: list[dict[str, Any]] = []
@@ -652,8 +706,59 @@ class ChimeraDaemon:
             "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
         }
 
+    def cleanup_shm(self) -> int:
+        """Unlink any active `/dev/shm` BF16 audio span leases owned by `flare_client`."""
+        return self.flare_client.shm_writer.cleanup_all()
+
+    def get_flare_audio_health(self, *, probe_live: bool = False) -> dict[str, Any]:
+        """Return live status of `flare-h7-chimera-audio`, Ear Bridge, Duplex-JEPA & Mouth Safety Pack."""
+        with self._lock:
+            flare_url = self._flare_audio_url
+            flare_active = bool(self._flare_audio_enabled)
+            ear_status = self.ear_bridge.status()
+            duplex_status = self.duplex_reflex.status()
+            onset_status = {**self.onset_guard.summary(), "enabled": self._onset_guard_enabled}
+            steer_status = {
+                **self.steerspeech_clamp.status(),
+                "active_dial": self._steerspeech_verdict.to_dict(),
+            }
+            max_tokens = int(self.endpoints.max_tokens)
+            active_shm = list(self.flare_client.shm_writer.active_paths())
+            client_ref = self.flare_client
+
+        live_probe = client_ref.probe_health() if probe_live else None
+        receipt = build_zero_asr_anti_cheat_receipt(
+            audio_embeds_via_flare_arena=True,
+            caller_transcript_passed_to_llm=False,
+            asr_calls=0,
+            ear_bridge_version=ear_status["active_version"],
+            duplex_jepa_version=duplex_status["version"],
+            steerspeech_alpha0_max_abs_kl=0.0,
+        )
+        return {
+            "ok": True,
+            "mode": self.mode,
+            "flare_audio_embeds": {
+                "active": flare_active,
+                "url": flare_url,
+                "transport": "shm_bf16",
+                "hidden_size": FLARE_AUDIO_HIDDEN_SIZE,
+                "placeholder_token_id": FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+                "max_tokens": max_tokens,
+                "thinking_token_budget": None,
+                "active_shm_leases": len(active_shm),
+                "live_probe": live_probe,
+            },
+            "ear_bridge": ear_status,
+            "duplex_jepa": duplex_status,
+            "onset_breath_chime_guard": onset_status,
+            "steerspeech_ch3v3": steer_status,
+            "anti_cheat_receipt": receipt,
+        }
+
     def get_config(self) -> dict[str, Any]:
-        """Return active Chimera Zero-ASR, streaming, Duplex-JEPA, AEC, and organ endpoint settings."""
+        """Return active Chimera Zero-ASR, streaming, Duplex-JEPA, AEC, Safety Pack & organ endpoint settings."""
+        flare_health = self.get_flare_audio_health(probe_live=False)
         with self._lock:
             return {
                 "ok": True,
@@ -666,6 +771,12 @@ class ChimeraDaemon:
                     "tau_barge": float(self.controller.config.duplex_tau_barge),
                     "tau_backchannel": float(self.controller.config.duplex_tau_backchannel),
                 },
+                "flare_audio_embeds": flare_health["flare_audio_embeds"],
+                "ear_bridge": flare_health["ear_bridge"],
+                "duplex_jepa": flare_health["duplex_jepa"],
+                "onset_breath_chime_guard": flare_health["onset_breath_chime_guard"],
+                "steerspeech_ch3v3": flare_health["steerspeech_ch3v3"],
+                "anti_cheat_receipt": flare_health["anti_cheat_receipt"],
                 "endpoints": {
                     "ear_url": self.endpoints.ear_url or "",
                     "reflex_url": self.endpoints.reflex_url or "",
@@ -723,7 +834,7 @@ class ChimeraDaemon:
                         raise ValueError("aec_erle_db must be finite")
                     self._zero_asr_config["aec_erle_db"] = round(erle, 2)
 
-            # Duplex-JEPA v3b 4-way sensitivity thresholds
+            # Duplex-JEPA v3b/v4/v4b sensitivity thresholds
             tau_y = data.get("duplex_tau_yield")
             tau_b = data.get("duplex_tau_barge")
             tau_bc = data.get("duplex_tau_backchannel")
@@ -732,6 +843,66 @@ class ChimeraDaemon:
                     tau_yield=float(tau_y) if tau_y is not None else None,
                     tau_barge=float(tau_b) if tau_b is not None else None,
                     tau_backchannel=float(tau_bc) if tau_bc is not None else None,
+                )
+                self.duplex_reflex.tau_yield = float(self.controller.config.duplex_tau_yield)
+                self.duplex_reflex.tau_barge = float(self.controller.config.duplex_tau_barge)
+                self.duplex_reflex.tau_backchannel = float(self.controller.config.duplex_tau_backchannel)
+
+            if "flare_audio_enabled" in data and data["flare_audio_enabled"] is not None:
+                self._flare_audio_enabled = bool(data["flare_audio_enabled"])
+
+            if "flare_audio_url" in data and data["flare_audio_url"] is not None:
+                furl = str(data["flare_audio_url"]).strip().rstrip("/")
+                if not _is_allowed_local_endpoint(furl):
+                    raise ValueError(
+                        f"flare_audio_url must target loopback or private LAN, got {furl!r}"
+                    )
+                self._flare_audio_url = furl
+
+            if "ear_bridge_version" in data and data["ear_bridge_version"] is not None:
+                self.ear_bridge.select_bridge(
+                    str(data["ear_bridge_version"]),
+                    checkpoint_path=data.get("ear_bridge_checkpoint"),
+                )
+
+            if "duplex_jepa_version" in data and data["duplex_jepa_version"] is not None:
+                self.duplex_reflex = DuplexJepaReflexHook(
+                    version=str(data["duplex_jepa_version"]),
+                    tau_yield=float(self.controller.config.duplex_tau_yield),
+                    tau_backchannel=float(self.controller.config.duplex_tau_backchannel),
+                    tau_barge=float(self.controller.config.duplex_tau_barge),
+                    retconshear=self.retconshear,
+                )
+
+            if "onset_guard_enabled" in data and data["onset_guard_enabled"] is not None:
+                self._onset_guard_enabled = bool(data["onset_guard_enabled"])
+
+            if "steerspeech_affect" in data or "steerspeech_alpha" in data:
+                aff = str(
+                    data.get("steerspeech_affect")
+                    if data.get("steerspeech_affect") is not None
+                    else self._steerspeech_verdict.affect
+                )
+                alp = float(
+                    data.get("steerspeech_alpha")
+                    if data.get("steerspeech_alpha") is not None
+                    else self._steerspeech_verdict.requested_alpha
+                )
+                self._steerspeech_verdict = self.steerspeech_clamp.clamp(aff, alp)
+
+            if (
+                "flare_audio_url" in data
+                or "ear_bridge_version" in data
+                or "duplex_jepa_version" in data
+            ):
+                self.flare_client = FlareAudioEmbedsClient(
+                    base_url=self._flare_audio_url,
+                    model=self.endpoints.brain_model,
+                    max_tokens=self.endpoints.max_tokens,
+                    audit_dir=self._flare_audit_dir,
+                    shm_writer=self.flare_client.shm_writer,
+                    ear_bridge_version=self.ear_bridge.active_version,
+                    duplex_jepa_version=self.duplex_reflex.version,
                 )
 
             # Optional organ endpoint routing updates (validated loopback/private-LAN!)
@@ -772,6 +943,7 @@ class ChimeraDaemon:
                 "tau_barge": float(self.controller.config.duplex_tau_barge),
                 "tau_backchannel": float(self.controller.config.duplex_tau_backchannel),
             }
+        flare_health = self.get_flare_audio_health(probe_live=False)
         return {
             "ok": True,
             "streaming_config": cfg_dict,
@@ -779,6 +951,12 @@ class ChimeraDaemon:
             "zero_asr_config": za_dict,
             "duplex_thresholds": dt_dict,
             "endpoints": ep_dict,
+            "flare_audio_embeds": flare_health["flare_audio_embeds"],
+            "ear_bridge": flare_health["ear_bridge"],
+            "duplex_jepa": flare_health["duplex_jepa"],
+            "onset_breath_chime_guard": flare_health["onset_breath_chime_guard"],
+            "steerspeech_ch3v3": flare_health["steerspeech_ch3v3"],
+            "anti_cheat_receipt": flare_health["anti_cheat_receipt"],
         }
 
     def mint_voice_persona(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -950,6 +1128,7 @@ class ChimeraDaemon:
             }
         snap = self.controller.snapshot()
         reduced = reduce_chimera_events(snap["recent_transitions"])
+        flare_health = self.get_flare_audio_health(probe_live=False)
         return {
             "ok": True,
             "mode": self.mode,
@@ -960,6 +1139,12 @@ class ChimeraDaemon:
             "sample_rate_out": DEFAULT_MOUTH_SAMPLE_RATE,
             "streaming_config": streaming_cfg,
             "zero_asr_config": zero_asr_cfg,
+            "flare_audio_embeds": flare_health["flare_audio_embeds"],
+            "ear_bridge": flare_health["ear_bridge"],
+            "duplex_jepa": flare_health["duplex_jepa"],
+            "onset_breath_chime_guard": flare_health["onset_breath_chime_guard"],
+            "steerspeech_ch3v3": flare_health["steerspeech_ch3v3"],
+            "anti_cheat_receipt": flare_health["anti_cheat_receipt"],
             "endpoints": endpoints_dict,
             "voice_pack": voice_pack,
             "last_latency": last_latency,
@@ -1206,9 +1391,18 @@ class _ChimeraRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        path = urllib.parse.urlsplit(self.path).path
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
         if path in ("/health", "/api/studio/chimera/status", "/status"):
             self._send_json(200, self.server.chimera.get_status())
+            return
+        if path in ("/config", "/api/studio/chimera/config"):
+            self._send_json(200, self.server.chimera.get_config())
+            return
+        if path in ("/flare_audio/health", "/api/studio/chimera/flare_audio/health"):
+            qs = urllib.parse.parse_qs(parsed.query)
+            probe = str((qs.get("probe") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+            self._send_json(200, self.server.chimera.get_flare_audio_health(probe_live=probe))
             return
         self._send_json(404, {"ok": False, "error": f"Unknown GET path: {path}"})
 

@@ -485,7 +485,7 @@ export function initChimeraVoiceUI({
       sock.onopen = () => {
         if (wsConn !== sock) return;
         updateWsBadge("WS Live · 80ms PCM16", "badge-emerald");
-        setStatusMessage(`Zero-ASR 80ms WebSocket connected (${targetUrl}).`);
+        setStatusMessage(`Direct Neural Audio 80ms WebSocket connected (${targetUrl}).`);
         try {
           sock.send(
             JSON.stringify({
@@ -534,7 +534,7 @@ export function initChimeraVoiceUI({
       sock.onerror = () => {
         if (wsConn !== sock) return;
         disconnectWs("WS Offline · HTTP Fallback");
-        setStatusMessage("Zero-ASR WebSocket offline — gracefully using HTTP loopback fallback.");
+        setStatusMessage("Direct Neural Audio WebSocket offline — gracefully using HTTP loopback fallback.");
       };
       sock.onclose = () => {
         if (wsConn !== sock) return;
@@ -543,7 +543,7 @@ export function initChimeraVoiceUI({
       };
     } catch {
       disconnectWs("WS Blocked · HTTP Fallback");
-      setStatusMessage("Zero-ASR WebSocket unavailable — gracefully using HTTP loopback fallback.");
+      setStatusMessage("Direct Neural Audio WebSocket unavailable — gracefully using HTTP loopback fallback.");
     }
   }
 
@@ -1009,7 +1009,7 @@ export function initChimeraVoiceUI({
     refreshMicDevices().catch(() => {});
     refreshStatus().catch(() => {});
     showBreadcrumb("Chimera Voice panel opened");
-    announceLive("Chimera Voice Zero-ASR full-duplex microphone panel opened.");
+    announceLive("Chimera Voice Direct Neural Audio full-duplex microphone panel opened.");
   }
 
   function closeDrawer() {
@@ -1073,7 +1073,7 @@ export function initChimeraVoiceUI({
   wsConnectBtn?.addEventListener("click", () => {
     if (wsConn && wsConn.readyState === WebSocket.OPEN) {
       disconnectWs("Disconnected · HTTP Fallback");
-      setStatusMessage("Zero-ASR WebSocket disconnected (HTTP loopback fallback active).");
+      setStatusMessage("Direct Neural Audio WebSocket disconnected (HTTP loopback fallback active).");
     } else {
       const urlVal = String(wsUrlInput?.value || "").trim();
       syncStreamingConfig({ transport_mode: "zero_asr_ws", ws_url: urlVal }).catch(() => {});

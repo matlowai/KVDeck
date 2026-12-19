@@ -925,13 +925,13 @@
     </div>
   </div>
 
-  <!-- Chimera Voice Live Mic & 6-Organ Zero-ASR Full-Duplex Operating Model Drawer -->
+  <!-- Chimera Voice Live Mic & 6-Organ Direct Neural Audio Full-Duplex Operating Model Drawer -->
   <div id="chimera-voice-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chimera-voice-title">
     <div class="chimera-drawer-panel">
       <div class="a11y-drawer-hdr">
         <div class="chimera-title-wrap">
-          <h2 id="chimera-voice-title">🎙 Chimera Voice · Zero-ASR Full-Duplex (80 ms)</h2>
-          <span id="chimera-zero-asr-badge" class="badge badge-emerald" title="Direct continuous audio-embedding seam (MOSS-Audio 12.5 Hz -> Qwen4 BF16, zero speech-to-text transcription pipeline)">Zero-ASR Direct Seam</span>
+          <h2 id="chimera-voice-title">🎙 Chimera Voice · Direct Neural Audio Full-Duplex (80 ms)</h2>
+          <span id="chimera-zero-asr-badge" class="badge badge-emerald" title="PlatoEar (MOSS-0.6B -> Qwen4-35B · 52 MB): Direct continuous audio-embedding bridge (MOSS-Audio 12.5 Hz -> Qwen4 BF16, no speech-to-text stage)">PlatoEar · Direct Neural Audio</span>
         </div>
         <button id="btn-close-chimera-voice" type="button" class="btn btn-xs" aria-label="Close Chimera Voice panel">✕</button>
       </div>
@@ -941,21 +941,21 @@
           <div id="chimera-latency-pill" class="chimera-latency-pill" aria-live="polite">p6_c1 · TTFA — · EOS→PCM16 —</div>
         </div>
 
-        <!-- Zero-ASR 80ms WebSocket Transport & Dual-Mouth Bar -->
-        <section class="chimera-transport-card" aria-label="Zero-ASR 80ms WebSocket transport, Dual-Mouth engine, Mic Device Picker, and AEC loopback">
+        <!-- Direct Neural Audio 80ms WebSocket Transport & Dual-Mouth Bar -->
+        <section class="chimera-transport-card" aria-label="Direct Neural Audio 80ms WebSocket transport, Dual-Mouth engine, Mic Device Picker, and AEC loopback">
           <div class="chimera-transport-grid">
             <label class="chimera-field-group" for="select-chimera-transport">
               <span class="chimera-dsp-label">Transport</span>
               <select id="select-chimera-transport" class="select-compact" aria-label="Chimera audio transport mode">
-                <option value="zero_asr_ws">Zero-ASR 80ms WebSocket</option>
+                <option value="zero_asr_ws">Direct Neural Audio 80ms WebSocket</option>
                 <option value="http_loopback">HTTP Loopback (CPU)</option>
               </select>
             </label>
             <label class="chimera-field-group chimera-ws-url-group" for="input-chimera-ws-url">
               <span class="chimera-dsp-label">80ms WS Endpoint</span>
               <div class="chimera-inline-join">
-                <input id="input-chimera-ws-url" type="text" class="input-compact" value="ws://127.0.0.1:8780/ws/chimera" placeholder="ws://box0:8780/ws/chimera" aria-label="Zero-ASR 80ms WebSocket endpoint URL" />
-                <button id="btn-chimera-ws-connect" type="button" class="btn btn-xs" aria-label="Connect or disconnect Zero-ASR WebSocket">Connect WS</button>
+                <input id="input-chimera-ws-url" type="text" class="input-compact" value="ws://127.0.0.1:8780/ws/chimera" placeholder="ws://box0:8780/ws/chimera" aria-label="Direct Neural Audio 80ms WebSocket endpoint URL" />
+                <button id="btn-chimera-ws-connect" type="button" class="btn btn-xs" aria-label="Connect or disconnect Direct Neural Audio WebSocket">Connect WS</button>
                 <span id="chimera-ws-status-pill" class="badge" role="status" aria-live="polite">HTTP Fallback</span>
               </div>
             </label>

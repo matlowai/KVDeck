@@ -1012,6 +1012,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.server.chimera.get_config())
             return
 
+        if path == "/api/studio/chimera/flare_audio/health":
+            probe_live = str((qs.get("probe") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+            self.send_json(200, self.server.chimera.get_flare_audio_health(probe_live=probe_live))
+            return
+
         if path == "/api/studio/timeline":
             view = self._resolve_caller_view(qs)
             if view.principal != "human":
