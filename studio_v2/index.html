@@ -85,12 +85,26 @@
           <div id="audio-dock" class="audio-dock is-collapsed" aria-hidden="true">
             <div class="audio-dock-head">
               <div>
-                <div class="audio-dock-title">PlatoEar (MOSS-0.6B → Qwen4-35B) · Direct Neural Audio</div>
+                <div id="audio-dock-title" class="audio-dock-title">PlatoEar v5 (MOSS-0.6B → Qwen4-35B) · Direct Neural Audio</div>
                 <div id="audio-dock-subtitle" class="muted-text">Checking live capability claims…</div>
               </div>
               <div class="audio-dock-actions">
-                <button id="btn-audio-connect" class="btn btn-secondary btn-sm" disabled>Connect WS</button>
-                <button id="btn-audio-bargein" class="btn btn-danger-ghost btn-sm" disabled>Barge-In</button>
+                <button type="button" id="btn-audio-connect" class="btn btn-secondary btn-sm" disabled>Connect WS</button>
+                <button type="button" id="btn-audio-mic" class="btn btn-primary btn-sm" disabled>Start Mic</button>
+                <button type="button" id="btn-audio-bargein" class="btn btn-danger-ghost btn-sm" disabled>Barge-In</button>
+              </div>
+            </div>
+            <div class="audio-mic-bar">
+              <label class="checkbox-label" title="Opt-in local browser mic capture and loopback verification on Tier 0">
+                <input id="chk-audio-loopback" type="checkbox" />
+                <span>Test local mic loopback</span>
+              </label>
+              <div class="mic-meter-wrap" title="Live microphone RMS level (16 kHz / 20 ms PCM16 frames)">
+                <span class="muted-text mono">Mic RMS</span>
+                <div class="mic-meter-track">
+                  <div id="mic-rms-fill" class="mic-meter-fill"></div>
+                </div>
+                <span id="mic-frames-label" class="muted-text mono">0 fr</span>
               </div>
             </div>
             <div id="audio-dock-body" class="audio-dock-body"></div>

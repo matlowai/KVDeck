@@ -498,6 +498,43 @@ code, pre, .mono {
 .audio-dock-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.audio-mic-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+}
+
+.mic-meter-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mic-meter-track {
+  width: 112px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.mic-meter-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--emerald), var(--emerald-hi));
+  transition: width 60ms linear;
 }
 
 .audio-dock-body {
@@ -1204,8 +1241,8 @@ code, pre, .mono {
 /* Toasts */
 .toast-region {
   position: fixed;
-  bottom: 16px;
-  left: 18px;
+  top: 66px;
+  right: 18px;
   display: flex;
   flex-direction: column;
   gap: 8px;

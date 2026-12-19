@@ -7,6 +7,7 @@ import {
   api,
   connectDirectAudioWs,
   createEpochSafeAudioReceiver,
+  createMicPcm16Streamer,
 } from "/v2/api.js";
 
 export function escapeHtml(val) {
@@ -29,6 +30,32 @@ export function formatTierDisplay(capabilities) {
   return { label: "Tier 0 · HTTP Mode", cls: "tier-0", level: 0 };
 }
 
+export function resolvePlatoEarPairing(capabilities, chimeraStatus, providerReceipt) {
+  const candidates = [
+    providerReceipt?.providers?.brain?.model_id,
+    providerReceipt?.providers?.brain?.provider_id,
+    chimeraStatus?.brain_model_id,
+    chimeraStatus?.model_id,
+    capabilities?.deployment?.model_id,
+  ].filter(Boolean).map(String);
+
+  const earVer = String(
+    chimeraStatus?.ear_version ||
+    chimeraStatus?.active_organs?.ear_version ||
+    providerReceipt?.providers?.ear?.version ||
+    "v5",
+  );
+  const earLabel = earVer.startsWith("v") ? `PlatoEar ${earVer}` : `PlatoEar ${earVer}`;
+  const combined = candidates.join(" ").toLowerCase();
+  if (combined.includes("muse") || combined.includes("glimmer")) {
+    return `${earLabel} (MOSS-0.6B → Muse-Glimmer-1.5-30B)`;
+  }
+  if (combined.includes("qwen4") || combined.includes("qwen-4")) {
+    return `${earLabel} (MOSS-0.6B → Qwen4-35B)`;
+  }
+  const primary = candidates[0] || "Qwen4-35B";
+  return `${earLabel} (MOSS-0.6B → ${primary})`;
+}
 function fmtNum(n) {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return "n/a";
   return Number(n).toLocaleString("en-US");
@@ -90,6 +117,11 @@ const state = {
   audioCtx: null,
   audioNextPlayTime: 0,
   audioReceiver: null,
+  micStreamer: null,
+  micActive: false,
+  micLoopbackOptIn: false,
+  micFramesSent: 0,
+  micRms: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -213,32 +245,55 @@ function renderAudioDock() {
   const audioDuplex = caps?.features?.["audio.duplex"] || { state: "unsupported", verified: false };
   const audioRollback = caps?.features?.["audio.gdn_restore"] || { state: "unsupported", verified: false };
   const isTier2Live = Boolean(audioDirect.verified && audioDuplex.verified && audioRollback.verified);
+  const canUseAudio = isTier2Live || state.micLoopbackOptIn;
 
+  const titleEl = $("audio-dock-title");
   const badge = $("audio-dock-state");
   const sub = $("audio-dock-subtitle");
   const btnConnect = $("btn-audio-connect");
+  const btnMic = $("btn-audio-mic");
   const btnBargeIn = $("btn-audio-bargein");
   const body = $("audio-dock-body");
 
   const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
   const receipt = snap.latestProviderReceipt || state.chimeraStatus?.provider_receipt || null;
   const execMode = audioDirect.execution_mode || state.chimeraStatus?.execution_mode || audioDirect.state || "standby";
+  const pairing = resolvePlatoEarPairing(caps, state.chimeraStatus, receipt);
+  if (titleEl) titleEl.textContent = `${pairing} · Direct Neural Audio`;
 
   if (isTier2Live) {
-    badge.textContent = state.audioWsStatus === "open" ? "Live WS" : "Ready";
+    badge.textContent = state.micActive ? "Mic Live" : (state.audioWsStatus === "open" ? "Live WS" : "Ready");
     badge.className = "mini-tag is-live";
     sub.textContent = "Tier 2 verified: Direct Neural Audio + Duplex-JEPA + device-verified GDN rollback online.";
     btnConnect.disabled = false;
     btnConnect.textContent = state.audioWsStatus === "open" ? "Disconnect WS" : "Connect WS";
+    btnMic.disabled = false;
+    btnMic.textContent = state.micActive ? "Stop Mic" : "Start Mic";
+    btnBargeIn.disabled = state.audioWsStatus !== "open";
+  } else if (state.micLoopbackOptIn) {
+    badge.textContent = state.micActive ? "Loopback Mic" : "Loopback Test";
+    badge.className = "mini-tag";
+    sub.textContent = `Local mic loopback opt-in active (${formatTierDisplay(caps).label}, unverified audio.direct=${audioDirect.state}). Streams 16 kHz / 20 ms PCM16 frames for local testing.`;
+    btnConnect.disabled = false;
+    btnConnect.textContent = state.audioWsStatus === "open" ? "Disconnect WS" : "Connect WS (Loopback)";
+    btnMic.disabled = false;
+    btnMic.textContent = state.micActive ? "Stop Mic" : "Start Mic";
     btnBargeIn.disabled = state.audioWsStatus !== "open";
   } else {
     badge.textContent = "Standby";
     badge.className = "mini-tag";
-    sub.textContent = `Honest standby (${formatTierDisplay(caps).label}): audio.direct=${audioDirect.state}, rollback=${audioRollback.rollback_mode || audioRollback.state}. Unlocks live WS when Tier 2 hardware verifies.`;
-    btnConnect.disabled = true;
+    sub.textContent = `Honest standby (${formatTierDisplay(caps).label}): audio.direct=${audioDirect.state}, rollback=${audioRollback.rollback_mode || audioRollback.state}. Unlocks live WS when Tier 2 verifies or opt-in loopback is checked.`;
+    btnConnect.disabled = !canUseAudio;
     btnConnect.textContent = "Connect WS (Tier 2)";
+    btnMic.disabled = true;
+    btnMic.textContent = "Start Mic (Tier 2)";
     btnBargeIn.disabled = true;
   }
+
+  const rmsFill = $("mic-rms-fill");
+  const framesLabel = $("mic-frames-label");
+  if (rmsFill) rmsFill.style.width = `${Math.min(100, Math.round(state.micRms * 260))}%`;
+  if (framesLabel) framesLabel.textContent = `${state.micFramesSent} fr`;
 
   const receiptSchema = receipt?.schema || "kvdeck.chimera.provider_receipt.v1";
   const brainMode = receipt?.providers?.brain?.mode || execMode;
@@ -259,7 +314,7 @@ function renderAudioDock() {
     </div>
     <div class="kv-mini">
       <div class="kv-mini-label">WS Audio Epoch</div>
-      <div class="kv-mini-val">${escapeHtml(state.audioWsStatus)} · ep=${escapeHtml(snap.activeEpoch ?? 0)} · rx=${escapeHtml(snap.playedChunks ?? 0)}</div>
+      <div class="kv-mini-val">${escapeHtml(state.audioWsStatus)} · ep=${escapeHtml(snap.activeEpoch ?? 0)} · tx=${escapeHtml(state.micFramesSent)} · rx=${escapeHtml(snap.playedChunks ?? 0)}</div>
     </div>
   `;
 }
@@ -809,8 +864,71 @@ function ensureAudioReceiver() {
   return state.audioReceiver;
 }
 
+function stopMicCapture({ sendCommit = false } = {}) {
+  if (state.micStreamer) {
+    state.micStreamer.stop();
+  }
+  state.micActive = false;
+  state.micRms = 0;
+  if (sendCommit && state.audioWs && state.audioWs.readyState === 1) {
+    try {
+      state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
+    } catch {
+      // ignore ws send failure during teardown
+    }
+  }
+  renderAudioDock();
+}
+
+async function toggleMicCapture() {
+  if (state.micActive) {
+    stopMicCapture({ sendCommit: true });
+    showToast("Microphone stopped");
+    return;
+  }
+  if (!state.audioWs || state.audioWs.readyState > 1) {
+    toggleDirectAudioWs();
+  }
+  if (!state.micStreamer) {
+    state.micStreamer = createMicPcm16Streamer({
+      targetSampleRate: 16000,
+      frameMs: 20,
+      onFrame(frameBytes) {
+        state.micFramesSent += 1;
+        if (state.audioWs && state.audioWs.readyState === 1) {
+          try {
+            state.audioWs.send(frameBytes.buffer);
+          } catch {
+            stopMicCapture();
+          }
+        }
+        const framesLabel = $("mic-frames-label");
+        if (framesLabel) framesLabel.textContent = `${state.micFramesSent} fr`;
+      },
+      onLevel(rms) {
+        state.micRms = rms;
+        const fill = $("mic-rms-fill");
+        if (fill) fill.style.width = `${Math.min(100, Math.round(rms * 260))}%`;
+      },
+      onError(err) {
+        showToast(`Mic error: ${err?.message || err}`, true);
+      },
+    });
+  }
+  try {
+    await state.micStreamer.start();
+    state.micActive = true;
+    renderAudioDock();
+    showToast("Microphone streaming (16 kHz / 20 ms PCM16)");
+  } catch {
+    state.micActive = false;
+    renderAudioDock();
+  }
+}
+
 function toggleDirectAudioWs() {
   if (state.audioWs && state.audioWs.readyState <= 1) {
+    stopMicCapture();
     state.audioWs.close();
     state.audioWs = null;
     state.audioWsStatus = "disconnected";
@@ -823,6 +941,9 @@ function toggleDirectAudioWs() {
   state.audioWs = connectDirectAudioWs({
     onStatus(st) {
       state.audioWsStatus = st;
+      if (st === "closed" || st === "error") {
+        stopMicCapture();
+      }
       renderAudioDock();
     },
     onJson(msg) {
@@ -1059,7 +1180,15 @@ function wireEvents() {
     renderAudioDock();
   });
   $("btn-audio-connect").addEventListener("click", toggleDirectAudioWs);
+  $("btn-audio-mic").addEventListener("click", toggleMicCapture);
   $("btn-audio-bargein").addEventListener("click", triggerDirectAudioBargeIn);
+  $("chk-audio-loopback").addEventListener("change", (evt) => {
+    state.micLoopbackOptIn = Boolean(evt.target.checked);
+    if (!state.micLoopbackOptIn && state.micActive) {
+      stopMicCapture();
+    }
+    renderAudioDock();
+  });
 
   // Door 2 controls
   $("btn-mount-file").addEventListener("click", async () => {

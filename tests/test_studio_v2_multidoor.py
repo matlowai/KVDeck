@@ -267,10 +267,16 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
             proc = subprocess.run([node, "--check", str(js_file)], capture_output=True, text=True, timeout=10)
             self.assertEqual(proc.returncode, 0, f"node --check failed on {js_file.name}:\n{proc.stderr}")
 
-        # Verify pure ES module helpers & epoch-safe binary WS receiver in Node.js
+        # Verify pure ES module helpers, epoch-safe WS receiver & 20 ms mic PCM16 streamer in Node.js
         api_uri = (STUDIO_V2_DIR / "api.js").resolve().as_uri()
         script = f"""
-        import {{ DEFAULT_MAX_TOKENS, MIN_THINKING_MAX_TOKENS, createEpochSafeAudioReceiver }} from {json.dumps(api_uri)};
+        import {{
+          DEFAULT_MAX_TOKENS,
+          MIN_THINKING_MAX_TOKENS,
+          createEpochSafeAudioReceiver,
+          createMicPcm16Streamer,
+          resampleFloat32ToPcm16,
+        }} from {json.dumps(api_uri)};
         if (DEFAULT_MAX_TOKENS !== 262144 || MIN_THINKING_MAX_TOKENS !== 65536) {{
           throw new Error("Invalid max_tokens defaults");
         }}
@@ -284,6 +290,27 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
         if (barge.type !== "barge_in" || barge.session_id !== "s1") throw new Error("Invalid barge-in frame");
         if (rx.handleBinary(pcm.buffer, {{ sessionId: "s1", epoch: 1 }}).accepted) throw new Error("Stale epoch accepted");
         if (rx.handleBinary(pcm.buffer, {{ sessionId: "foreign", epoch: 99 }}).accepted) throw new Error("Foreign session accepted");
+
+        // Verify 48 kHz -> 16 kHz / 20 ms (320 samples = 640 bytes) atomic PCM16 framing
+        const frames = [];
+        let lastLevel = 0;
+        const mic = createMicPcm16Streamer({{
+          targetSampleRate: 16000,
+          frameMs: 20,
+          onFrame: (buf, meta) => frames.push({{ len: buf.byteLength, meta }}),
+          onLevel: (r) => {{ lastLevel = r; }},
+        }});
+        // 48 kHz * 0.045 s = 2160 samples -> 720 samples @ 16 kHz -> 2 full 20 ms frames (640 B each) + 160 B pending
+        const sine = new Float32Array(2160);
+        for (let i = 0; i < sine.length; i += 1) sine[i] = 0.5 * Math.sin((2 * Math.PI * 440 * i) / 48000);
+        const emitted = mic.pushFloat32Samples(sine, 48000);
+        if (emitted !== 2 || frames.length !== 2) throw new Error("Expected 2 frames, got " + emitted);
+        if (frames[0].len !== 640 || frames[1].len !== 640) throw new Error("Frame bytes != 640");
+        if (!(lastLevel > 0.2 && lastLevel < 0.6)) throw new Error("Unexpected RMS: " + lastLevel);
+        const resampled = resampleFloat32ToPcm16(sine, 48000, 16000);
+        if (resampled.bytes.byteLength !== 1440) throw new Error("Unexpected resampled length: " + resampled.bytes.byteLength);
+        mic.stop();
+        if (mic.getStats().pendingBytes !== 0 || lastLevel !== 0) throw new Error("mic.stop() did not reset state");
         console.log("V2_NODE_HELPERS_OK");
         """
         proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
